@@ -116,11 +116,22 @@ component CommandPaletteSurface(
     embedded: Bool,
     title: String,
     backdrop_blur: Length,
+    loading: Bool = false,
+    error: Bool = false,
+    results_revision: Int? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
-    col(w: 100%, gap: $AppTokens.space.sm, skin: AppTextSkin, ...root, backdrop_blur: backdrop_blur)
-        as export part root: Skin<Paint> {
+    col(
+        w: 100%,
+        gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
+        ...root,
+        backdrop_blur: backdrop_blur,
+        loading: loading,
+        error: error,
+    ) as export part root: Skin<Paint> {
+        when results_revision != null { results_revision: results_revision }
         when embedded { h: clamp(0dp, .fit, 100vh) }
         slot trigger
         if embedded {
@@ -257,6 +268,7 @@ export component CommandPalette(
     loading: Bool = false,
     loading_label: String = "Loading…",
     error: String = "",
+    results_revision: Int? = null,
     placement_inset: Length = 0px,
     results_height: Int = 288,
     show_close: Bool = false,
@@ -274,6 +286,9 @@ export component CommandPalette(
         embedded: presentation == .Embedded,
         title: title,
         backdrop_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
+        loading: loading,
+        error: error != "",
+        results_revision: results_revision,
         ...root,
         open <=>? open,
         query: query,

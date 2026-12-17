@@ -344,6 +344,7 @@ fn app_inventory_exports_and_format_are_canonical() {
         "unbounded_popup_content_width",
         "string_semantic_prop",
         "desynced_bg_color_transition",
+        "implicit_icon_color",
     ] {
         assert_eq!(lints[rule].as_str(), Some("deny"), "{rule}");
     }

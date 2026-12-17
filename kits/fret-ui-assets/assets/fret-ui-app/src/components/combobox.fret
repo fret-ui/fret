@@ -536,6 +536,7 @@ export component Autocomplete<T>(
     loading: Bool = false,
     loading_label: String = "Loading…",
     error: String = "",
+    results_revision: Int? = null,
     results_height: Int = 140,
     inout open: Bool? = null,
     disabled: Bool = false,
@@ -549,6 +550,8 @@ export component Autocomplete<T>(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
+        loading: loading,
+        error: error != "",
         value <=> value,
         open <=>? open,
         disabled: disabled,
@@ -556,6 +559,7 @@ export component Autocomplete<T>(
     )
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
+        when results_revision != null { results_revision: results_revision }
         text(label, selectable: false)
         text_input &input(
             w: 100%,

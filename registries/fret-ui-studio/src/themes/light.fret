@@ -18,7 +18,7 @@ export theme studio_light for StudioTokens {
     text {
         primary = #1B1B1E
         secondary = #52525B
-        muted = #5E5E68
+        muted = #5B5B65
         disabled = #9898A3
     }
     accent {

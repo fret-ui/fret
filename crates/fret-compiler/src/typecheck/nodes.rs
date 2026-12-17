@@ -558,7 +558,8 @@ impl Controller {
                 "value" | "default_value",
             )
             | (Carousel, "page" | "default_page")
-            | (Combobox, "results_revision" | "selected_items")
+            | (Combobox | Autocomplete | CommandPalette, "results_revision")
+            | (Combobox, "selected_items")
             | (Menu, "placement_point")
             | (Button | HoldButton | Menu | MenuItem, "arg") => Any,
             (
@@ -610,7 +611,7 @@ impl Controller {
             | (TreeView, "row_template")
             | (Typewriter, "text") => Exact(TY_STRING_ID),
             (Toggle | Switch | MenuItemCheckbox | MenuItemRadio, "value" | "default_value")
-            | (Button | HoldButton | Combobox, "loading")
+            | (Button | HoldButton | Combobox | Autocomplete | CommandPalette, "loading")
             | (Switch | RadioGroup, "enter_activates")
             | (Field, "required" | "valid")
             | (PinInput, "mask")
@@ -629,7 +630,8 @@ impl Controller {
             )
             | (Listbox | Select | Combobox | ToggleGroup | Accordion, "multiple")
             | (ToggleGroup, "allow_empty")
-            | (Combobox, "local_filter" | "error")
+            | (Combobox, "local_filter")
+            | (Combobox | Autocomplete | CommandPalette, "error")
             | (
                 Select | Combobox | Menu | MenuItem | MenuItemCheckbox | MenuItemRadio,
                 "close_on_select",

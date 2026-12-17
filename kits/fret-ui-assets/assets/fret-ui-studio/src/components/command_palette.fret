@@ -35,6 +35,10 @@ export component CommandPalette(
     inout open: Bool,
     inout query: String = "",
     commands: List<CommandItem>? = null,
+    loading: Bool = false,
+    loading_label: String = "Loading…",
+    error: String = "",
+    results_revision: Int? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::CommandPalette {
     event open()
@@ -50,9 +54,12 @@ export component CommandPalette(
         open <=>? open,
         query: is_provided(query) ? query : local_query,
         authored_results: commands != null,
+        loading: loading,
+        error: error != "",
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
     ) {
+        when results_revision != null { results_revision: results_revision }
         on select(key: next) => {
             if let key = next {
                 emit self::select(key)
@@ -107,6 +114,24 @@ export component CommandPalette(
                 overscroll: .contain,
                 focusable: false,
             ) as export part results: Skin<Paint> {
+                if loading {
+                    text(
+                        loading_label,
+                        role: .status,
+                        a11y_live: .polite,
+                        color: $StudioTokens.text.secondary,
+                        selectable: false,
+                    )
+                }
+                if error != "" {
+                    text(
+                        error,
+                        role: .alert,
+                        color: $StudioTokens.status.danger,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    )
+                }
                 if let items = commands {
                     for command in items key command.id {
                         row &option(

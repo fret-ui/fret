@@ -49,6 +49,12 @@ Pass a single manifest path per call: `fret check --deny-warnings --root registr
 ### 2.6 Virtualized `DataTable` header contract
 `kits/fret-table` registers virtual column headers via `item_key: column.id`, an outer `overflow: .clip` wrapper (`column_clip`), a sibling `key: "data_table_resize"` divider, and an out-of-flow height reservation when `rows == null`. Omitting any of these disables column resize, double-click auto-fit, drag-reorder, and horizontal header sync without a compile error.
 
+### 2.7 Exact-key `extern` struct validation (`E410`)
+`DataStore::set` validates `UiValue::Object` keys against exported `.fret` `struct` declarations without auto-filling field defaults. Adding a defaulted field to an exported struct used in `extern` bindings (such as `TabItem`, `CommandItem`, or `DataTableColumn`) requires updating every Rust fixture that constructs that `UiValue::Object`.
+
+### 2.8 `axis` on wrapped `scroll_view` nodes
+`crates/fret-data/src/runtime/mount/style/props.rs` applies `axis` only when `node.tag` is `"scroll_view"` or `"scroll"`. When a `wraps headless::*` component replaces the tag (such as `DataTable` or `DataGrid`), also set explicit `overflow_x` and `overflow_y` (`.scroll` / `.visible`) so `scroll_axes()` enables 2D scrolling.
+
 ---
 
 ## 3. Runtime, Projection & Input Contracts
