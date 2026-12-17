@@ -1421,6 +1421,28 @@ impl Editor {
         Ok(())
     }
 
+    fn poll_instance_eyedropper(&mut self, id: SurfaceId, ui: &mut HostedSurface) -> Result<()> {
+        let Workspace {
+            panels,
+            document,
+            studio,
+            ..
+        } = self.workspace.as_mut();
+        let Some(panel) = panels.instances.get_mut(&id) else {
+            return Ok(());
+        };
+        let document_id = panel.binding.resolve(document.targets.document);
+        let Some(inspector) = panel.inspector() else {
+            return Ok(());
+        };
+        let Some(document) = document.get_mut(document_id) else {
+            inspector.cancel_eyedropper(studio.services.eyedropper());
+            return Ok(());
+        };
+        let _ = inspector.poll_eyedropper_for(ui, document, studio.services.eyedropper(), id)?;
+        Ok(())
+    }
+
     fn prepare_scene(
         &mut self,
         ui: &mut HostedSurface,
@@ -1640,6 +1662,10 @@ impl Editor {
 }
 
 impl HostApp for Editor {
+    fn install_platform_services(&mut self, services: fret_host::services::PlatformServices) {
+        self.workspace.studio.services = Box::new(services);
+    }
+
     fn dock_environment(&mut self, preferences: &fret_host::session::HostEnvironment) {
         self.theme = if preferences.high_contrast {
             "high_contrast"
@@ -1779,9 +1805,11 @@ impl HostApp for Editor {
                 Ok(())
             }
             Some(Route::Instance) => {
+                let studio = &mut self.workspace.studio;
                 let panel = self.workspace.panels.instances.get_mut(&id).unwrap();
                 if let Some(inspector) = panel.inspector() {
                     inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
+                    inspector.sync_eyedropper_for(studio.services.eyedropper(), id);
                     if !runtime.is_layout_feedback() {
                         inspector
                             .capture_color_text_commits(runtime.frame.tree, runtime.frame.store);
@@ -1851,6 +1879,7 @@ impl HostApp for Editor {
             }
             Some(Route::Instance) => {
                 report(self.prepare_instance(id, ui));
+                report(self.poll_instance_eyedropper(id, ui));
                 if let Some(inspector) = self
                     .workspace
                     .panels
@@ -2329,7 +2358,11 @@ impl HostApp for Editor {
             self.workspace.retire_focus(id);
         }
         if self.workspace.panels.instances.contains_key(&id) {
+            let studio = &mut self.workspace.studio;
             let panel = self.workspace.panels.instances.get_mut(&id).unwrap();
+            if let Some(inspector) = panel.inspector() {
+                inspector.cancel_eyedropper(studio.services.eyedropper());
+            }
             if matches!(
                 panel.content,
                 panels::Content::Placeholder(_) | panels::Content::Plugin(_)

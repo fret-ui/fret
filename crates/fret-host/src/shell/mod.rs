@@ -1478,6 +1478,9 @@ pub struct ActiveDocumentPane {
 }
 
 pub trait HostApp {
+    /// Transfers session-owned platform providers into the application before startup.
+    fn install_platform_services(&mut self, _services: crate::services::PlatformServices) {}
+
     /// Observes window-level preferences before preparing the primary dock layout.
     fn dock_environment(&mut self, _preferences: &HostEnvironment) {}
 
@@ -1759,6 +1762,11 @@ impl HostSession {
     /// Access attached services from an embedding event loop.
     pub fn platform_services(&mut self) -> Option<&mut crate::services::PlatformServices> {
         self.platform_services.as_deref_mut()
+    }
+
+    /// Takes the providers attached to this session for application-owned startup wiring.
+    pub fn take_platform_services(&mut self) -> Option<crate::services::PlatformServices> {
+        self.platform_services.take().map(|services| *services)
     }
 
     /// Polls the supplied backend in the native event loop. Input follows the chosen
@@ -2054,6 +2062,9 @@ impl HostSession {
         }
         if !cfg!(any(feature = "backend-cpu", feature = "backend-wgpu")) {
             return Err(HostError::BackendUnavailable);
+        }
+        if let Some(services) = self.take_platform_services() {
+            app.install_platform_services(services);
         }
         let events = EventLoop::new()?;
         let (proxy, receiver) = HostEventProxy::channel(events.create_proxy());

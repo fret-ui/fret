@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    hash::{Hash, Hasher},
     iter::successors,
     sync::{
         Arc,
@@ -570,7 +571,10 @@ impl Studio {
         } else {
             self.project_menu(&ui.tree, &context, "bar")
         };
-        self.services.menu().sync_menu_bar(&bar);
+        let context_key = menu_context_key(&context, self.commands.revision);
+        self.services
+            .menu()
+            .sync_menu_bar_for_context(context_key, &bar);
         set_value(&mut ui.store, "editor.menus", menu_bar(&bar, &self.icons));
     }
 
@@ -601,6 +605,9 @@ impl Studio {
                     fret_core::ChangeSource::Mouse,
                 );
             }
+        }
+        if self.services.menu().take_context_dismissed() {
+            self.native_context = None;
         }
         for (id, outcome) in self.services.file_dialog().poll_outcomes() {
             let Some((pending, kind)) = self.dialog else {
@@ -766,6 +773,38 @@ impl Studio {
         }
         Ok(true)
     }
+}
+
+fn menu_context_key(context: &CommandContext, revision: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    context.document.hash(&mut hasher);
+    context.surface.hash(&mut hasher);
+    context.seat.hash(&mut hasher);
+    revision.hash(&mut hasher);
+    context
+        .targets
+        .iter()
+        .for_each(|target| target.hash(&mut hasher));
+    match context.focus {
+        Focus::Scene => 0_u8.hash(&mut hasher),
+        Focus::Outliner => 1_u8.hash(&mut hasher),
+        Focus::Viewport => 2_u8.hash(&mut hasher),
+        Focus::Inspector(binding) => {
+            3_u8.hash(&mut hasher);
+            match binding {
+                panels::DocumentBinding::FollowActive => 0_u8.hash(&mut hasher),
+                panels::DocumentBinding::Pinned(document) => {
+                    1_u8.hash(&mut hasher);
+                    document.hash(&mut hasher);
+                }
+            }
+        }
+        Focus::Panel(surface) => {
+            4_u8.hash(&mut hasher);
+            surface.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 fn document_dialog(

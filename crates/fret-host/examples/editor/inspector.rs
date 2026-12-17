@@ -19,8 +19,8 @@ use fret_host::{
     session::HostedSurface,
 };
 use fret_inspector::{
-    ColorEditTarget, ColorPickerSession, InspectorAction, InspectorController, InspectorParts,
-    InspectorPin, InspectorSession, InspectorSkinError, TargetId,
+    ColorEditTarget, ColorPickerSession, DocumentId, InspectorAction, InspectorController,
+    InspectorParts, InspectorPin, InspectorSession, InspectorSkinError, TargetId,
     asset::ASSET_PICKER_TAG,
     color::{ColorEdit, ColorEditKind, ColorPickerParts, ColorPickerPopover, EyedropperRequest},
 };
@@ -67,6 +67,7 @@ pub(super) struct WorkbenchInspector {
     sample_target: Option<ColorEditTarget>,
     sample_origin: Option<SampleOrigin>,
     sampling: Option<(EyedropperRequest, Option<EyedropperRequestId>)>,
+    sampling_identity: Option<(super::SurfaceId, DocumentId)>,
     material: BundleMaterialBinding,
 }
 
@@ -141,6 +142,7 @@ impl WorkbenchInspector {
             sample_target: None,
             sample_origin: None,
             sampling: None,
+            sampling_identity: None,
             material,
         };
         inspector.set_selection(ui, document, selected)?;
@@ -578,11 +580,22 @@ impl WorkbenchInspector {
     }
 
     pub fn sync_eyedropper(&mut self, service: &mut EyedropperService) {
+        self.sync_eyedropper_for(service, super::SCENE);
+    }
+
+    pub fn sync_eyedropper_for(
+        &mut self,
+        service: &mut EyedropperService,
+        surface: super::SurfaceId,
+    ) {
         let request = self
             .color
             .controller()
             .and_then(|picker| picker.eyedropper_request());
-        if self.sampling.map(|(request, _)| request) == request {
+        let identity = request.map(|_| (surface, self.document));
+        if self.sampling.map(|(request, _)| request) == request
+            && self.sampling_identity == identity
+        {
             return;
         }
         if let Some((_, Some(id))) = self.sampling.take()
@@ -590,6 +603,7 @@ impl WorkbenchInspector {
         {
             service.cancel();
         }
+        self.sampling_identity = None;
         // Remember unavailable requests so the next frame keeps the UI sampler.
         self.sampling = request.map(|request| {
             let id = if self.sample_origin.is_some() && service.is_supported() {
@@ -601,8 +615,18 @@ impl WorkbenchInspector {
             } else {
                 None
             };
+            self.sampling_identity = Some((surface, self.document));
             (request, id)
         });
+    }
+
+    pub fn cancel_eyedropper(&mut self, service: &mut EyedropperService) {
+        if let Some((_, Some(id))) = self.sampling.take()
+            && service.active() == Some(id)
+        {
+            service.cancel();
+        }
+        self.sampling_identity = None;
     }
 
     pub fn poll_eyedropper(
@@ -611,11 +635,20 @@ impl WorkbenchInspector {
         document: &mut Document,
         service: &mut EyedropperService,
     ) -> Result<bool> {
-        if self.sampling.is_none() {
-            return Ok(false);
+        self.poll_eyedropper_for(ui, document, service, super::SCENE)
+    }
+
+    pub fn poll_eyedropper_for(
+        &mut self,
+        ui: &mut HostedSurface,
+        document: &mut Document,
+        service: &mut EyedropperService,
+        surface: super::SurfaceId,
+    ) -> Result<bool> {
+        if self.sampling.is_some() {
+            self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
         }
-        self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
-        self.sync_eyedropper(service);
+        self.sync_eyedropper_for(service, surface);
         let Some((request, Some(id))) = self.sampling else {
             return Ok(false);
         };
@@ -631,6 +664,7 @@ impl WorkbenchInspector {
             }
             Some(outcome) => {
                 self.sampling = None;
+                self.sampling_identity = None;
                 self.resolve_eyedropper(ui, document, request, outcome)
             }
         }
