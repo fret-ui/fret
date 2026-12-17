@@ -379,18 +379,12 @@ fn document_drag_in_both_directions_copies_and_paints_each_selected_slice() {
     for reverse in [false, true] {
         let (mut tree, root, [first, rich, last]) = document();
         let mut cache = view(&mut tree);
-        let start = DocumentTextPoint {
-            node: first,
-            offset: 1,
-        };
-        let end = DocumentTextPoint {
-            node: last,
-            offset: 2,
-        };
+        let start = DocumentTextPoint::new(first, 1);
+        let end = DocumentTextPoint::new(last, 2);
         let (anchor, focus) = if reverse { (end, start) } else { (start, end) };
-        let from = at(&tree, anchor.node, anchor.offset, &mut cache);
+        let from = at(&tree, anchor.node(), anchor.offset(), &mut cache);
         let via = at(&tree, rich, 1, &mut cache);
-        let to = at(&tree, focus.node, focus.offset, &mut cache);
+        let to = at(&tree, focus.node(), focus.offset(), &mut cache);
         let button = PointerButton::Primary;
         tree.clear_dirty();
         let _ = tree.dispatch(
@@ -519,14 +513,8 @@ fn document_double_and_triple_click_drags_include_both_units_in_either_direction
             let (from, to) = if backwards { (b, a) } else { (a, b) };
             document_drag(&mut tree, root, from, to, clicks);
             let selection = tree.document_selection(root).unwrap();
-            let start = DocumentTextPoint {
-                node: first,
-                offset: low,
-            };
-            let end = DocumentTextPoint {
-                node: last,
-                offset: high,
-            };
+            let start = DocumentTextPoint::new(first, low);
+            let end = DocumentTextPoint::new(last, high);
             assert_eq!(selection.anchor(), if backwards { end } else { start });
             assert_eq!(selection.focus(), if backwards { start } else { end });
             assert_eq!(tree.copy_document_selection(root), Some(expected));
@@ -678,8 +666,8 @@ fn document_select_all_filters_private_hidden_and_input_branches_in_tree_order()
         assert!(tree.set_focus_in(root, rich));
         assert!(document_key(&mut tree, root, "a").consumed);
         let selection = tree.document_selection(root).unwrap();
-        assert_eq!(selection.anchor().node, last);
-        assert_eq!(selection.focus().node, first);
+        assert_eq!(selection.anchor().node(), last);
+        assert_eq!(selection.focus().node(), first);
         assert_eq!(
             tree.document_selected_byte_range(nested),
             Some(0.."e\u{301}字".len())

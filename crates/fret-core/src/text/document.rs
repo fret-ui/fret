@@ -11,10 +11,25 @@ use crate::{
 /// A grapheme boundary in a selectable plain or rich text leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentTextPoint {
-    /// Leaf containing the boundary.
-    pub node: NodeId,
-    /// UTF-8 byte offset in this leaf.
-    pub offset: usize,
+    pub(crate) node: NodeId,
+    pub(crate) offset: usize,
+}
+
+impl DocumentTextPoint {
+    /// Creates a document text boundary at a UTF-8 byte offset within `node`.
+    pub const fn new(node: NodeId, offset: usize) -> Self {
+        Self { node, offset }
+    }
+
+    /// Returns the text leaf containing this boundary.
+    pub const fn node(self) -> NodeId {
+        self.node
+    }
+
+    /// Returns the UTF-8 byte offset within [`Self::node`].
+    pub const fn offset(self) -> usize {
+        self.offset
+    }
 }
 
 /// A directional selection within one read-only document scope.

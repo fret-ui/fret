@@ -25,7 +25,14 @@ pub enum TableQueryMode {
 
 /// Monotonically increasing request identity scoped to one table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TableQueryGeneration(pub u64);
+pub struct TableQueryGeneration(u64);
+
+impl TableQueryGeneration {
+    /// Returns the monotonic generation counter.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// Complete logical query snapshot for a host-managed table.
 #[derive(Clone, Debug, Default, PartialEq)]
