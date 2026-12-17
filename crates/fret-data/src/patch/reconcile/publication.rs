@@ -340,7 +340,12 @@ impl DataStore {
         mount.retire_if_lost(tree, self);
         mount.ensure_mounted(self)?;
         let source = Arc::clone(&program.source);
-        if !program.is_entry_template(&mount.template) {
+        let admitted = if mount.allow_row_template {
+            program.is_row_pool_template(&mount.template)
+        } else {
+            program.is_entry_template(&mount.template)
+        };
+        if !admitted {
             return Err(mount.bundle_source_error(
                 &source,
                 format!("entry component `{}` is missing", mount.template),

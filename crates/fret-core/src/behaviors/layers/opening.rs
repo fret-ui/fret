@@ -1163,41 +1163,43 @@ impl UiTree {
         }
         if (trapping || layer.kind.is_popover()) && self.is_available(id) {
             for seat in seats {
-                if layer.initial_focus_or_root && trapping {
-                    if !self
-                        .opening_autofocus(layer, surface, seat)
-                        .or(layer.initial_focus)
-                        .is_some_and(|child| {
-                            self.is_within(child, id)
-                                && self.restore_focus_directly(surface, seat, child)
-                        })
-                    {
-                        self.restore_focus_directly(surface, seat, id);
+                self.blur_if_displaced(seat, |tree| {
+                    if layer.initial_focus_or_root && trapping {
+                        if !tree
+                            .opening_autofocus(layer, surface, seat)
+                            .or(layer.initial_focus)
+                            .is_some_and(|child| {
+                                tree.is_within(child, id)
+                                    && tree.restore_focus_directly(surface, seat, child)
+                            })
+                        {
+                            tree.restore_focus_directly(surface, seat, id);
+                        }
+                        return;
                     }
-                    continue;
-                }
-                let focused = layer
-                    .initial_focus
-                    .filter(|&child| {
-                        self.is_within(child, id)
-                            && self.can_interact_for_seat(
-                                surface,
-                                seat,
-                                child,
-                                Interaction::Restore,
-                            )
-                    })
-                    .or_else(|| {
-                        (layer.kind == LayerKind::Modal || layer.kind.is_popover())
-                            .then(|| self.opening_autofocus(layer, surface, seat))
-                            .flatten()
-                    })
-                    .is_some_and(|child| {
-                        self.focus_in(surface, seat, Some(child), FocusCause::Restored)
-                    });
-                if !focused && trapping {
-                    self.focus_layer(surface, id, seat, |_, _| true);
-                }
+                    let focused = layer
+                        .initial_focus
+                        .filter(|&child| {
+                            tree.is_within(child, id)
+                                && tree.can_interact_for_seat(
+                                    surface,
+                                    seat,
+                                    child,
+                                    Interaction::Restore,
+                                )
+                        })
+                        .or_else(|| {
+                            (layer.kind == LayerKind::Modal || layer.kind.is_popover())
+                                .then(|| tree.opening_autofocus(layer, surface, seat))
+                                .flatten()
+                        })
+                        .is_some_and(|child| {
+                            tree.focus_in(surface, seat, Some(child), FocusCause::Restored)
+                        });
+                    if !focused && trapping {
+                        tree.focus_layer(surface, id, seat, |_, _| true);
+                    }
+                });
             }
         }
         self.on_lifecycle_transition(if trapping {

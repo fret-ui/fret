@@ -2175,13 +2175,12 @@ export component Main() {
         let popover_node = std::iter::successors(tree.parent(controls), |&n| tree.parent(n))
             .find(|&n| session.mount().tag(n) == Some("popover"))
             .unwrap();
-        let trigger = base
-            .state(base.control(popover_node).unwrap())
-            .unwrap()
-            .part(PartId("trigger"))
-            .unwrap();
+        let control_state = base.state(base.control(popover_node).unwrap()).unwrap();
+        let trigger = control_state.part(PartId("trigger")).unwrap();
+        let panel = control_state.part(PartId("content")).unwrap();
         (
             trigger,
+            panel,
             ColorPickerPopover::studio(tree, session.mount(), trigger).unwrap(),
         )
     };
@@ -2194,7 +2193,8 @@ export component Main() {
     let accent_addr = accent["address"].as_str().unwrap().to_owned();
 
     let mut color_session = ColorPickerSession::<ColorEditTarget>::default();
-    let (tint_trigger, tint_popover) = popover_for(&tree, &store, &session, &base, tint_id);
+    let (tint_trigger, _tint_panel, tint_popover) =
+        popover_for(&tree, &store, &session, &base, tint_id);
     let tint_target = session
         .color_edit_target(&tree, tint_trigger, &tint_addr)
         .unwrap();
@@ -2221,7 +2221,8 @@ export component Main() {
     );
 
     // Switch session to the second color field (weight, Rgb).
-    let (accent_trigger, accent_popover) = popover_for(&tree, &store, &session, &base, accent_id);
+    let (accent_trigger, _accent_panel, accent_popover) =
+        popover_for(&tree, &store, &session, &base, accent_id);
     let accent_target = session
         .color_edit_target(&tree, accent_trigger, &accent_addr)
         .unwrap();
@@ -2252,4 +2253,32 @@ export component Main() {
         field_by_path(&store, "weight")["picker_view"],
         UiValue::Null
     );
+
+    // Reopen tint, retire its panel subtree before retire_closed_inspector runs, and confirm
+    // picker_view drops to null immediately (and stays null across repeated publishes).
+    let (tint_trigger, tint_panel, tint_popover) =
+        popover_for(&tree, &store, &session, &base, tint_id);
+    let tint_target = session
+        .color_edit_target(&tree, tint_trigger, &tint_addr)
+        .unwrap();
+    color_session
+        .open_inspector(
+            &mut tree,
+            &mut store,
+            &mut session,
+            tint_popover,
+            tint_target,
+        )
+        .unwrap();
+    session.publish(&mut tree, &mut store).unwrap();
+    assert!(
+        field_by_path(&store, "tint")["picker_view"]
+            .as_object()
+            .is_some()
+    );
+    assert!(tree.remove_subtree(tint_panel));
+    session.publish(&mut tree, &mut store).unwrap();
+    assert_eq!(field_by_path(&store, "tint")["picker_view"], UiValue::Null);
+    session.publish(&mut tree, &mut store).unwrap();
+    assert_eq!(field_by_path(&store, "tint")["picker_view"], UiValue::Null);
 }

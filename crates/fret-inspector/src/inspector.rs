@@ -93,7 +93,9 @@ impl ColorEditTarget {
 pub(crate) struct ActiveColorPicker {
     pub(crate) path: SmolStr,
     pub(crate) generation: (u64, u64),
-    pub(crate) controls: NodeId,
+    pub(crate) controls: fret_core::OccupantId,
+    pub(crate) trigger: fret_core::OccupantId,
+    pub(crate) panel: fret_core::OccupantId,
     pub(crate) open: fret_data::PathId,
     pub(crate) view: fret_data::PathId,
     pub(crate) store: fret_data::store::StoreId,

@@ -1995,19 +1995,23 @@ extern dirty: Bool = "dirty""#,
 
 #[test]
 fn command_palette_disabled_reason_renders_only_when_set() {
+    let mut store = DataStore::new();
+    let disabled = store.path("disabled");
+    assert!(store.set(disabled, true.into()));
     let mut ui = mount(
         "app",
         "light",
-        r#"import "@fret_ui/app/core""#,
+        r#"import "@fret_ui/app/core"
+extern disabled: Bool = "disabled""#,
         r#"CommandPalette(
     presentation: .Embedded,
     open: true,
     items: [
         { id: 1u64, label: "Run" },
-        { id: 2u64, label: "Delete", disabled: true, disabled_reason: "Select a layer first" },
+        { id: 2u64, label: "Delete", disabled: disabled, disabled_reason: "Select a layer first" },
     ],
 )"#,
-        DataStore::new(),
+        store,
     );
     ui.pump_until_settled().unwrap();
     let reasons: Vec<_> = parts(&ui, "disabled_reason").collect();
@@ -2016,4 +2020,9 @@ fn command_palette_disabled_reason_renders_only_when_set() {
         ui.tree.text_content(reasons[0]).map(|text| text.as_str()),
         Some("Select a layer first")
     );
+
+    // Re-enabling an item hides its stale disabled_reason without requiring callers to clear it.
+    assert!(ui.store.set(disabled, false.into()));
+    ui.pump_until_settled().unwrap();
+    assert_eq!(parts(&ui, "disabled_reason").count(), 0);
 }

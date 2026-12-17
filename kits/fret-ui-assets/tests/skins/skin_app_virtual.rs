@@ -536,6 +536,7 @@ export component Main() {
 "#;
     let blueprint = crate::package_fixtures::fixture(source);
     let detail = "First detail line\nSecond detail line";
+    let reason = "First reason line\nSecond reason line";
     let entries = |rows: Vec<(ValueKey, UiValue)>| {
         VirtualAdapterSnapshot::new(1, 1, rows, 0..2, VirtualRowSize::Fixed(28.0)).unwrap()
     };
@@ -551,10 +552,17 @@ export component Main() {
                             record([
                                 ("id", id.into()),
                                 ("label", format!("Command {id}").into()),
-                                ("disabled", false.into()),
+                                ("disabled", (id == 2).into()),
                                 ("shortcut", UiValue::Null),
                                 ("detail", detail.into()),
-                                ("disabled_reason", UiValue::Null),
+                                (
+                                    "disabled_reason",
+                                    if id == 2 {
+                                        reason.into()
+                                    } else {
+                                        UiValue::Null
+                                    },
+                                ),
                             ]),
                         )
                     })
@@ -621,14 +629,31 @@ export component Main() {
         };
         let (command_height, _) = row_bounds(&ui, "option");
         assert!((command_height - 4.25 * env.viewport.root_font_size).abs() < 0.25);
-        for command in crate::package_fixtures::parts(&ui, "option") {
+        let mut options: Vec<_> = crate::package_fixtures::parts(&ui, "option").collect();
+        options.sort_by(|&a, &b| {
+            ui.tree
+                .bounds(a)
+                .unwrap()
+                .y
+                .total_cmp(&ui.tree.bounds(b).unwrap().y)
+        });
+        for (index, command) in options.into_iter().enumerate() {
             let labels = ui.tree.children(command)[0];
-            let detail_node = ui.tree.children(labels)[1];
-            assert_eq!(ui.tree.text_content(detail_node).unwrap().as_str(), detail);
-            let detail_box = ui.tree.bounds(detail_node).unwrap();
+            assert_eq!(ui.tree.children(labels).len(), 2);
+            let secondary = ui.tree.children(labels)[1];
+            let (expected_text, min_line_em) = if index == 0 {
+                (detail, 0.8125)
+            } else {
+                (reason, 0.75)
+            };
+            assert_eq!(
+                ui.tree.text_content(secondary).unwrap().as_str(),
+                expected_text
+            );
+            let secondary_box = ui.tree.bounds(secondary).unwrap();
             let content = ui.tree.content_bounds(command).unwrap();
-            assert!(detail_box.height > 2.0 * 0.8125 * env.viewport.root_font_size);
-            assert!(detail_box.y + detail_box.height <= content.y + content.height + 0.25);
+            assert!(secondary_box.height > 2.0 * min_line_em * env.viewport.root_font_size);
+            assert!(secondary_box.y + secondary_box.height <= content.y + content.height + 0.25);
         }
         let expected = 47.0_f32.max(0.875 * 1.4 * env.viewport.root_font_size + 8.0);
         assert_eq!(row_bounds(&ui, "row"), (expected, expected));

@@ -1232,6 +1232,37 @@ impl UiTree {
         self.focus_in_with_context(root, seat, None, FocusCause::Pointer, true, pointer_target)
     }
 
+    pub(super) fn blur_if_displaced(&mut self, seat: SeatId, run: impl FnOnce(&mut Self)) {
+        let previous = self
+            .focus
+            .seats
+            .get(seat)
+            .and_then(|state| state.target.map(|target| (target, state.surface)));
+        run(self);
+        if let Some((old, previous_surface)) = previous
+            && self.focus.seats.get(seat).and_then(|state| state.target) != Some(old)
+        {
+            self.emit_blur_for_node(old, previous_surface, seat, ChangeSource::Programmatic);
+        }
+    }
+
+    fn emit_blur_for_node(
+        &mut self,
+        old: NodeId,
+        previous_surface: Option<NodeId>,
+        seat: SeatId,
+        source: ChangeSource,
+    ) {
+        if self.kind(old).is_some() && !self.pseudo_state(old).contains(PseudoState::FOCUSED) {
+            let blur_surface = previous_surface
+                .filter(|&surface| self.kind(surface).is_some())
+                .unwrap_or_else(|| self.interaction_root(old));
+            self.with_input_origin(blur_surface, seat, |tree| {
+                let _ = tree.trigger_for_seat(old, &crate::EventKind::Blur, source, seat);
+            });
+        }
+    }
+
     pub(super) fn restore_focus_directly(
         &mut self,
         root: NodeId,
@@ -1320,6 +1351,7 @@ impl UiTree {
         let editor = id.is_some_and(|id| self.is_text_input(id));
         let focus = self.focus.seats.get_mut(seat);
         let old = std::mem::replace(&mut focus.target, id);
+        let previous_surface = focus.surface;
         let surface_changed = crate::value::update(&mut focus.surface, live_root.then_some(root));
         focus.cause = cause;
         let was_visible = focus.visible;
@@ -1415,9 +1447,7 @@ impl UiTree {
             && cause != FocusCause::Restored
             && let Some(old) = old
         {
-            if self.kind(old).is_some() && !self.pseudo_state(old).contains(PseudoState::FOCUSED) {
-                let _ = self.trigger_for_seat(old, &crate::EventKind::Blur, source, seat);
-            }
+            self.emit_blur_for_node(old, previous_surface, seat, source);
             // Pressing a non-focusable descendant inside an open layer blurs the prior control
             // without moving interaction outside that layer; preserve the containing layer.
             self.dismiss_focus_outside_layers(root, seat, old, id.or(pointer_target), source);
@@ -2513,5 +2543,73 @@ mod tests {
         assert_eq!(blurred(&mut tree), vec![(second, ActionId(2))]);
         assert!(tree.remove_subtree(first));
         assert!(blurred(&mut tree).is_empty());
+    }
+
+    #[test]
+    fn blur_event_preserves_origin_surface_on_cross_surface_dispatch() {
+        let mut tree = UiTree::new();
+        let surface_a = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let surface_b = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let focusable = NodeStyle::default().with(|style| style.focus_mode = FocusMode::All);
+        let first = tree
+            .spawn_child(surface_a, NodeKind::Box, focusable.clone())
+            .unwrap();
+        let second = tree
+            .spawn_child(surface_b, NodeKind::Box, focusable)
+            .unwrap();
+        tree.set_event_actions(first, &[(crate::EventKind::Blur, ActionId(1))]);
+        assert!(tree.set_focus_in(surface_a, first));
+        let _ = tree.drain_actions().count();
+
+        tree.with_input_origin(surface_b, SeatId::PRIMARY, |tree| {
+            assert!(tree.focus_in(
+                surface_b,
+                SeatId::PRIMARY,
+                Some(second),
+                FocusCause::Pointer
+            ));
+        });
+        let blurs: Vec<_> = tree
+            .drain_actions()
+            .filter_map(|action| match action {
+                crate::UiAction::Trigger {
+                    source,
+                    action,
+                    surface,
+                    ..
+                } => Some((source, action, surface.root)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blurs, vec![(first, ActionId(1), surface_a)]);
+    }
+
+    #[test]
+    fn blur_event_fires_when_opening_layer_displaces_live_focus() {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let focusable = NodeStyle::default().with(|style| style.focus_mode = FocusMode::All);
+        let editor = tree
+            .spawn_child(surface, NodeKind::Box, focusable.clone())
+            .unwrap();
+        let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let child = tree.spawn_child(modal, NodeKind::Box, focusable).unwrap();
+        tree.set_event_actions(editor, &[(crate::EventKind::Blur, ActionId(7))]);
+        assert!(tree.set_focus_in(surface, editor));
+        let _ = tree.drain_actions().count();
+
+        let layer = crate::behaviors::Layer::new(modal, crate::behaviors::LayerKind::Modal)
+            .with(|layer| layer.initial_focus = Some(child));
+        tree.open_presentation(crate::behaviors::OpenPresentation::surface(surface, layer))
+            .unwrap();
+        assert_eq!(tree.focused(), Some(child));
+        let blurs: Vec<_> = tree
+            .drain_actions()
+            .filter_map(|action| match action {
+                crate::UiAction::Trigger { source, action, .. } => Some((source, action)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blurs, vec![(editor, ActionId(7))]);
     }
 }

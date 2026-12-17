@@ -55,6 +55,19 @@ impl Appearance {
         }
     }
 
+    fn write_input(
+        store: &mut DataStore,
+        name: &'static str,
+        value: UiValue,
+    ) -> Result<(), DevToolsError> {
+        let path = store.path(name);
+        if store.get(path) == Some(&value) || store.set(path, value) {
+            Ok(())
+        } else {
+            Err(DevToolsError::InvalidPort(name))
+        }
+    }
+
     fn publish(self, store: &mut DataStore) -> Result<(), DevToolsError> {
         for name in Self::INPUTS {
             if let Some(path) = store.find_path(name)
@@ -63,11 +76,12 @@ impl Appearance {
                 return Err(DevToolsError::InvalidPort(name));
             }
         }
-        let theme = store.path(Self::THEME);
-        let height = store.path(Self::HEIGHT);
-        let _ = store.set(theme, self.theme.into());
-        let _ = store.set(height, UiValue::Length(Length::Px(self.row_height)));
-        Ok(())
+        Self::write_input(store, Self::THEME, self.theme.into())?;
+        Self::write_input(
+            store,
+            Self::HEIGHT,
+            UiValue::Length(Length::Px(self.row_height)),
+        )
     }
 
     fn skin(self) -> Result<DevToolsSkin, BlueprintError> {
@@ -128,8 +142,7 @@ impl Appearance {
         let appearance = Self::read(tree, store, root);
         store.with_mount_inputs(Self::INPUTS, |store| {
             appearance.publish(store)?;
-            let bundle_style = store.path(Self::BUNDLE_STYLE);
-            let _ = store.set(bundle_style, UiValue::Null);
+            Self::write_input(store, Self::BUNDLE_STYLE, UiValue::Null)?;
             tools.open(tree, store, root, parent, skin)
         })?;
         *self = appearance;
@@ -155,7 +168,7 @@ impl Appearance {
         Ok(())
     }
 
-    /// Updates the open caller-supplied skin when the inspected surface's appearance changes.
+    /// Updates the open caller-supplied skin when the inspected surface's appearance or skin changes.
     pub fn refresh_with_skin(
         &mut self,
         tools: &mut DevTools,
@@ -167,7 +180,7 @@ impl Appearance {
     ) -> Result<(), DevToolsError> {
         tools.check_owner(tree, store)?;
         let appearance = Self::read(tree, store, root);
-        if *self != appearance {
+        if *self != appearance || !tools.matches_skin(skin) {
             store.with_mount_inputs(Self::INPUTS, |store| {
                 appearance.publish(store)?;
                 tools.replace_skin(tree, store, mounts, skin)
@@ -530,5 +543,67 @@ export component CustomRow() {
             tree.find_by_key(tools.root().unwrap(), "custom_panel")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn refresh_with_skin_replaces_changed_skin_in_same_environment() {
+        let (mut tree, root) = surface();
+        let parent = tree.spawn(NodeKind::Box, Default::default());
+        tree.append_child(root, parent).unwrap();
+        let mut store = DataStore::new();
+        let mut tools = DevTools::default();
+        let mut appearance = Appearance::default();
+        let skin_a = custom_skin(20.0);
+        let skin_b = custom_skin(28.0);
+        appearance
+            .open_with_skin(&mut tools, &mut tree, &mut store, root, parent, &skin_a)
+            .unwrap();
+        let before_root = tools.root().unwrap();
+        assert!(tools.matches_skin(&skin_a));
+        assert!(!tools.matches_skin(&skin_b));
+
+        appearance
+            .refresh_with_skin(&mut tools, &mut tree, &mut store, root, &mut [], &skin_b)
+            .unwrap();
+        assert_ne!(tools.root().unwrap(), before_root);
+        assert!(tools.matches_skin(&skin_b));
+
+        // Invalid replacement under the same environment must still be validated and fail.
+        let invalid = DevToolsSkin::new(custom_module(), "MissingPanel", "CustomRow", 28.0, 8);
+        assert!(matches!(
+            appearance.refresh_with_skin(
+                &mut tools,
+                &mut tree,
+                &mut store,
+                root,
+                &mut [],
+                &invalid
+            ),
+            Err(DevToolsError::Blueprint(_))
+        ));
+        assert!(tools.matches_skin(&skin_b));
+    }
+
+    #[test]
+    fn open_with_skin_rejects_unwritable_host_theme_port() {
+        let (mut tree, root) = surface();
+        let parent = tree.spawn(NodeKind::Box, Default::default());
+        tree.append_child(root, parent).unwrap();
+        let mut store = DataStore::new();
+        let source = store.path("host.devtools.forced_theme");
+        assert!(store.set(source, "forced".into()));
+        let theme = store.path(Appearance::THEME);
+        store
+            .replace_computed([(theme, Some(fret_data::expr::CompiledExpr::Direct(source)))])
+            .unwrap();
+        let mut tools = DevTools::default();
+        let mut appearance = Appearance::default();
+        let skin = custom_skin(20.0);
+        assert!(matches!(
+            appearance.open_with_skin(&mut tools, &mut tree, &mut store, root, parent, &skin),
+            Err(DevToolsError::InvalidPort(Appearance::THEME))
+        ));
+        assert!(!tools.is_open());
+        assert_eq!(appearance, Appearance::default());
     }
 }

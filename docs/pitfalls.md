@@ -43,17 +43,19 @@ Adding a `PropSpec` in `crates/fret-base` alone is not enough for `.fret` author
 ### 2.4 `wraps headless::*` resolves custom host tags via `DeferredHost`
 A component declaring `wraps headless::DevToolsPanel` (or `headless::GraphCanvas`, `headless::TimelineDopeSheet`, etc.) lets a bare `devtools_panel(...)` node compile as `TagResolution::DeferredHost` during standalone library compilation without requiring `CustomTagSpec` registration (`crates/fret-compiler/src/typecheck/body/node/tags.rs`). Adding a new `wraps headless::*` wrapper also requires updating the canonical inventory in `crates/fret-compiler/tests/registries/registry_*.rs` where checked.
 
-### 2.5 `fret check` takes one manifest per invocation
-Pass a single manifest path per call: `fret check --deny-warnings --root registries registries/fret-ui-studio/fret.toml`.
+### 2.5 `fret check` takes one manifest per invocation; `fret-cli` & `skins` locations
+- `fret-cli` lives in the companion workspace (`--manifest-path kits/Cargo.toml -p fret-cli`). Pass a single manifest path per call: `fret check --deny-warnings --root registries registries/fret-ui-studio/fret.toml`.
+- `fret-ui-assets`'s `skins` tests compile as `mod skins;` inside `--test registries` rather than a separate `--test skins` target.
 
 ### 2.6 Virtualized `DataTable` header contract
 `kits/fret-table` registers virtual column headers via `item_key: column.id`, an outer `overflow: .clip` wrapper (`column_clip`), a sibling `key: "data_table_resize"` divider, and an out-of-flow height reservation when `rows == null`. Omitting any of these disables column resize, double-click auto-fit, drag-reorder, and horizontal header sync without a compile error.
 
-### 2.7 Exact-key `extern` struct validation (`E410`)
-`DataStore::set` validates `UiValue::Object` keys against exported `.fret` `struct` declarations without auto-filling field defaults. Adding a defaulted field to an exported struct used in `extern` bindings (such as `TabItem`, `CommandItem`, or `DataTableColumn`) requires updating every Rust fixture that constructs that `UiValue::Object`.
+### 2.7 Exact-key `extern` struct validation (`E410`) & flat DAG cap (`MAX_DAG_LEN = 256`)
+- `DataStore::set` validates `UiValue::Object` keys against exported `.fret` `struct` declarations without auto-filling field defaults. Adding a defaulted field to an exported struct used in `extern` bindings (such as `App::TabItem` with `dirty`, `App::CommandItem` with `disabled_reason`, `InspectorRowStatus` with `animated_unkeyed`/`can_copy`, or `DataTableColumn`) requires updating every Rust fixture that constructs that `UiValue::Object`.
+- `crates/fret-loader/src/expr_dag.rs` caps a single flat expression DAG at `MAX_DAG_LEN = 256`. Large inline `struct`/`List` literals (e.g. a `WorkbenchInspector` literal with ~7 `InspectorField` entries) expand every defaulted nested field into one DAG and fail ABI v1 bundle encoding (`E611`) even though `fret check` succeeds. Split large literals across smaller expressions or `extern` bindings.
 
 ### 2.8 `axis` on wrapped `scroll_view` nodes
-`crates/fret-data/src/runtime/mount/style/props.rs` applies `axis` only when `node.tag` is `"scroll_view"` or `"scroll"`. When a `wraps headless::*` component replaces the tag (such as `DataTable` or `DataGrid`), also set explicit `overflow_x` and `overflow_y` (`.scroll` / `.visible`) so `scroll_axes()` enables 2D scrolling.
+Since Plan 33, `crates/fret-data/src/runtime/mount/style/props.rs` checks `NodeDefaults::scroll_container` / `scroll_view` (recorded from the primitive before `wraps headless::*` rewrites `node.tag`), so `axis` and `ensure_visible_key` work on wrapped `scroll_view` nodes (such as `DataTable` or `DataGrid`) while preserving the wrapper's layout `topology` (e.g. `Col` stacking stays `Col` on `axis: .both` instead of switching to `Grid`).
 
 ---
 
@@ -79,6 +81,8 @@ When a HUD recipe (such as `CompassBar`, `DamageNumberPool`, or `ThreatRing`) au
 - `ImeProxy::focus_on_pointer_down` walks ancestors via `UiTree::pointer_focus_target` so tapping `forward_focus` padding or icons inside an input focuses the hidden proxy without stealing focus on unrelated canvas clicks.
 - Drain queued `UiCue` feedback via `fret_host::browser::drain_cues` to connect audio/haptic drivers.
 
-### 3.6 `headless::Collapsible` `READ_ONLY` cascade & `DevToolsSkin` row templates
-- Binding a read-only `open` prop to `headless::Collapsible` sets `PseudoState::READ_ONLY` on its root (`crates/fret-base/src/runtime.rs`), which `fret-core` inherits into descendants (`crates/fret-core/src/state.rs`) and silently blocks nested `Select`/`Popover` controls. Use a plain `.group` container with a `headless::Button` trigger for externally controlled fold sections (as in `WorkbenchInspector`'s `SyncedInspectorSection`).
-- `fret_devtools`'s `ElementRows::add_slot` mounts row templates via `CompiledModule::mount` (`is_entry_template`), which requires an `export component` entry rather than `export(package)`. When embedding a `DevTools` panel inside a host `DockTabBar`, place `DockTabBar` as a sibling of the five panes rather than wrapping them inside `fill panels`, otherwise the `headless::Tabs` boundary intercepts `DevToolsParts` anatomy attachment.
+### 3.6 `DevToolsSkin` row templates, `ColorPickerView` keys & `AssetPickerPopover` delegation
+- `headless::Collapsible` and `Accordion` strip `PseudoState::READ_ONLY` in `disclosure.rs` (Plan 33, matching `layers/projection.rs`), so binding a read-only `open` prop no longer poisons descendant controls.
+- `fret_devtools`'s `ElementRows::add_slot` mounts row templates via `CompiledModule::mount_row_template` (`is_row_pool_template`), so `export(package)` pool rows no longer need to be `export component` entries. However, the compiler only emits an `export(package)` component into `internal_row_entries` when referenced by a string literal in a `row_template` property/argument/parameter default (e.g. `devtools_panel(row_template: "DevToolsElementPoolRow", ...)`), and `DevToolsSkin::new` expects the qualified ROM entry name (e.g. `"@fret_ui/studio::DevToolsElementPoolRow"`). When embedding a `DevTools` panel inside a host `DockTabBar`, place `DockTabBar` as a sibling of the five panes rather than wrapping them inside `fill panels`, otherwise the `headless::Tabs` boundary intercepts `DevToolsParts` anatomy attachment.
+- `ColorPickerController` writes 26 keys with `linear_rgba` for `color_picker` (`STUDIO_TAG`), but 22 keys with `base_rgba` for generic/custom skins. Gate projections into `studio-model` on `open == true` and `linear_rgba` (or `is_studio()`) to avoid `E410` mismatches.
+- In `AssetPickerPopover`, without a compiler `is_writable` builtin, `delegate_open` defaults to `is_provided(open)` (true for both `open: expr` and `open <=> state`). Pass `delegate_open: false` to auto-toggle a writable `open`, and `delegate_dismiss: true` to veto Escape/outside-click dismissal.

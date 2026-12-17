@@ -483,6 +483,7 @@ impl ColorPickerSession<ColorEditTarget> {
             }
             if let Some(active) = &self.active
                 && active.controller.parts().is_studio()
+                && let Some(controls) = tree.occupant_id(active.popover.controls)
             {
                 let row_key = inspector
                     .mount()
@@ -490,7 +491,9 @@ impl ColorPickerSession<ColorEditTarget> {
                 let picker = crate::inspector::ActiveColorPicker {
                     path: active.target.path().into(),
                     generation: active.target.generation(),
-                    controls: active.popover.controls,
+                    controls,
+                    trigger: active.trigger,
+                    panel: active.panel,
                     open: active.popover.open,
                     view: active.controller.parts().view_path(),
                     store: store.id(),

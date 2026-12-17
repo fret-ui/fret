@@ -25,8 +25,13 @@ export struct CommandItem {
 // The fixed-window adapter uses the same scalable baseline as its authored row.
 const command_row_extent: Length = 4.25rem
 
-component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography, Motion, A11y>) {
+component CommandRow(
+    item: CommandItem,
+    compact_secondary: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
     event select(RowKey)
+    let show_disabled_reason = item.disabled && item.disabled_reason != null
     row &option(
         w: 100%,
         skin: OptionSkin,
@@ -52,29 +57,33 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
                 truncate: true,
                 selectable: false,
             ) as export part option_label: Skin<Paint, Typography>
-            if let detail = item.detail {
-                text(
-                    detail,
-                    color: $AppTokens.text.secondary,
-                    font_size: $AppTokens.font.size_sm,
-                    line_height: 1.4x,
-                    max_lines: 2,
-                    truncate: true,
-                    selectable: false,
-                ) @visual_from(&option, .disabled) {
-                    when .disabled { color: $AppTokens.text.disabled }
+            if !(compact_secondary && show_disabled_reason) {
+                if let detail = item.detail {
+                    text(
+                        detail,
+                        color: $AppTokens.text.secondary,
+                        font_size: $AppTokens.font.size_sm,
+                        line_height: 1.4x,
+                        max_lines: 2,
+                        truncate: true,
+                        selectable: false,
+                    ) @visual_from(&option, .disabled) {
+                        when .disabled { color: $AppTokens.text.disabled }
+                    }
                 }
             }
-            if let reason = item.disabled_reason {
-                text(
-                    reason,
-                    color: $AppTokens.text.disabled,
-                    font_size: $AppTokens.font.size_xs,
-                    line_height: 1.4x,
-                    max_lines: 2,
-                    truncate: true,
-                    selectable: false,
-                ) as export part disabled_reason: Skin<Paint, Typography>
+            if item.disabled {
+                if let reason = item.disabled_reason {
+                    text(
+                        reason,
+                        color: $AppTokens.text.disabled,
+                        font_size: $AppTokens.font.size_xs,
+                        line_height: 1.4x,
+                        max_lines: 2,
+                        truncate: true,
+                        selectable: false,
+                    ) as export part disabled_reason: Skin<Paint, Typography>
+                }
             }
         }
         if let hint = item.shortcut {
@@ -247,7 +256,8 @@ component CommandPalettePanel(
                     capacity: 64,
                     overscan: 4,
                 ) {
-                    CommandRow(item: item, h: command_row_extent) as export part option = option {
+                    CommandRow(item: item, compact_secondary: true, h: command_row_extent)
+                        as export part option = option {
                         export part option_label = option_label
                         export part shortcut = shortcut
                         export part disabled_reason = disabled_reason

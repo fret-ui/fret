@@ -919,17 +919,36 @@ fn editor_bindings(editors: &[UiValue]) -> HashMap<SmolStr, EditorBindings> {
 }
 
 enum ActivePickerMatch {
-    RowKey(u64, UiValue),
+    RowKey {
+        key: u64,
+        path: Option<SmolStr>,
+        view: UiValue,
+    },
     Path(SmolStr, UiValue),
 }
 
 impl ActivePickerMatch {
     fn for_field(&self, id: u64, path: Option<&str>) -> Option<&UiValue> {
         match self {
-            Self::RowKey(key, view) => (*key == id).then_some(view),
+            Self::RowKey {
+                key,
+                path: target,
+                view,
+            } => (*key == id
+                && target
+                    .as_deref()
+                    .is_none_or(|expected| path == Some(expected)))
+            .then_some(view),
             Self::Path(target, view) => (path == Some(target.as_str())).then_some(view),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PresentedPicker {
+    panel: fret_core::OccupantId,
+    generation: (u64, u64),
+    closed: bool,
 }
 
 fn resolve_active_color_picker(
@@ -938,21 +957,65 @@ fn resolve_active_color_picker(
     store: &DataStore,
     mount: &MountedBlueprint,
     sections: NodeId,
-    studio: &StudioProjection,
+    studio: &mut StudioProjection,
 ) -> Option<ActivePickerMatch> {
-    if let Some(active) = &controller.active_color_picker
-        && active.store == store.id()
-        && active.generation == controller.row_generation(&active.path)
-        && mount.is_live_node(active.controls)
-        && store.get(active.open) == Some(&UiValue::Bool(true))
-        && let Some(view) = crate::color::studio_view_if_open(store, active.view)
-    {
-        if let Some(key) = active.row_key
-            && studio.scalars.contains_key(&key)
+    if let Some(active) = &controller.active_color_picker {
+        let same_token = studio
+            .presented_picker
+            .filter(|state| state.panel == active.panel && state.generation == active.generation);
+        let in_layers = tree.layers().contains(active.panel.node);
+        let closed_after_open = match (same_token, in_layers) {
+            (Some(state), false) => {
+                studio.presented_picker = Some(PresentedPicker {
+                    closed: true,
+                    ..state
+                });
+                true
+            }
+            (Some(state), true) if state.closed => true,
+            (_, true) => {
+                studio.presented_picker = Some(PresentedPicker {
+                    panel: active.panel,
+                    generation: active.generation,
+                    closed: false,
+                });
+                false
+            }
+            (None, false) => {
+                studio.presented_picker = None;
+                false
+            }
+        };
+        let occupants_live = active.controls.is_live_in(tree)
+            && active.trigger.is_live_in(tree)
+            && active.panel.is_live_in(tree)
+            && !tree
+                .pseudo_state(active.panel.node)
+                .contains(fret_core::PseudoState::EXITING)
+            && !closed_after_open;
+        if occupants_live
+            && active.store == store.id()
+            && active.generation == controller.row_generation(&active.path)
+            && mount.is_live_node(active.controls.node)
+            && store.get(active.open) == Some(&UiValue::Bool(true))
+            && let Some(view) = crate::color::studio_view_if_open(store, active.view)
         {
-            return Some(ActivePickerMatch::RowKey(key, view));
+            if let Some(key) = active.row_key
+                && studio.scalars.contains_key(&key)
+            {
+                return Some(ActivePickerMatch::RowKey {
+                    key,
+                    path: Some(active.path.clone()),
+                    view,
+                });
+            }
+            return Some(ActivePickerMatch::Path(active.path.clone(), view));
         }
-        return Some(ActivePickerMatch::Path(active.path.clone(), view));
+        if !occupants_live && !closed_after_open {
+            studio.presented_picker = None;
+        }
+    } else {
+        studio.presented_picker = None;
     }
     let surface = tree.interaction_root(sections);
     for layer in tree.surface_layers(surface).rev() {
@@ -964,31 +1027,35 @@ fn resolve_active_color_picker(
         {
             continue;
         }
-        let Some(picker) = find_studio_color_picker(tree, mount, layer.root) else {
-            continue;
-        };
-        let Some(view) = crate::color::studio_picker_view(store, mount, picker) else {
-            continue;
-        };
-        if let Some(row_key) = mount.authored_row_key(store, picker) {
-            return Some(ActivePickerMatch::RowKey(row_key, view));
+        if let Some((key, view)) = find_open_studio_color_picker(tree, store, mount, layer.root) {
+            return Some(ActivePickerMatch::RowKey {
+                key,
+                path: None,
+                view,
+            });
         }
     }
     None
 }
 
-fn find_studio_color_picker(
+fn find_open_studio_color_picker(
     tree: &UiTree,
+    store: &DataStore,
     mount: &MountedBlueprint,
     root: NodeId,
-) -> Option<NodeId> {
+) -> Option<(u64, UiValue)> {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if !mount.is_live_node(node) {
             continue;
         }
         if mount.tag(node) == Some(ColorPickerParts::STUDIO_TAG.tag) {
-            return Some(node);
+            if let Some(view) = crate::color::studio_picker_view(store, mount, node)
+                && let Some(row_key) = mount.authored_row_key(store, node)
+            {
+                return Some((row_key, view));
+            }
+            continue;
         }
         if node != root
             && mount
@@ -999,7 +1066,7 @@ fn find_studio_color_picker(
         {
             continue;
         }
-        stack.extend_from_slice(tree.children(node));
+        stack.extend(tree.children(node).iter().copied().rev());
     }
     None
 }
@@ -1012,6 +1079,7 @@ struct StudioProjection {
     scalars: HashMap<u64, (SmolStr, StudioValueKind)>,
     channels: HashMap<u64, (u64, SmolStr)>,
     choices: HashMap<u64, (u64, SmolStr)>,
+    presented_picker: Option<PresentedPicker>,
 }
 
 impl StudioProjection {
@@ -1023,6 +1091,7 @@ impl StudioProjection {
             scalars: HashMap::new(),
             channels: HashMap::new(),
             choices: HashMap::new(),
+            presented_picker: None,
         }
     }
 

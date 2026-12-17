@@ -249,6 +249,7 @@ impl DevTools {
             _slot: slot,
             panel,
             rows,
+            skin: skin.clone(),
             elements: Elements::default(),
             overlays: Overlays::default(),
             events: EventTap::new(origin, store.id(), self.event_capacity),
@@ -260,6 +261,17 @@ impl DevTools {
             picking: false,
         });
         Ok(())
+    }
+
+    /// Returns `true` when DevTools is open with the same compiled module, templates, and row stride.
+    pub fn matches_skin(&self, skin: &DevToolsSkin) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            Arc::ptr_eq(&session.skin.module, &skin.module)
+                && session.skin.panel == skin.panel
+                && session.skin.element_row == skin.element_row
+                && session.skin.row_height.to_bits() == skin.row_height.to_bits()
+                && session.skin.row_capacity == skin.row_capacity
+        })
     }
 
     /// Validates a replacement before removing the current skin and retiring its interactions.
@@ -284,6 +296,7 @@ impl DevTools {
         tree.set_control_hidden(panel.mount.root(), session.picking);
         session.panel = panel;
         session.rows = rows;
+        session.skin = skin.clone();
         session.store_view = StoreView::default();
         session.events.routing_trace = None;
         session.update_input_trace(tree);
@@ -1004,6 +1017,7 @@ struct Session {
     _slot: ObserverSlot,
     panel: Panel,
     rows: ElementRows,
+    skin: DevToolsSkin,
     elements: Elements,
     overlays: Overlays,
     events: EventTap,

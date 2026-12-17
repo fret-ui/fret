@@ -153,6 +153,7 @@ data_records! {
         reload_impact: Option<super::PatchImpactReport>, retired: bool,
         mounted_bundle: Option<Box<MountedBundle>>, bundle_nodes: FxHashSet<NodeId>,
         bundle_projection_error: Option<BundleError>, controller_inputs: Option<ControllerInputs>,
+        pub(super) allow_row_template: bool,
     }
 }
 #[derive(Debug)]
@@ -169,6 +170,13 @@ impl Drop for MountedBlueprint {
             dropped.push(self.token, std::iter::empty());
         }
     }
+}
+
+struct CompiledMount {
+    options: MountOptions,
+    virtual_adapters: VirtualAdapters,
+    materials: Vec<crate::runtime::BundleMaterialBinding>,
+    allow_row_template: bool,
 }
 
 type PresenceSettlement<'a> =
@@ -1158,12 +1166,22 @@ accessors! {
         template: &str, mut options: MountOptions, custom_tags: &[CustomTagSpec], sandbox: Option<Sandbox>) -> Checked<MountedBlueprint> = {
         let program = Arc::new(CompiledModule::lower(source, custom_tags, sandbox)?);
         let virtual_adapters = options.virtual_adapters.take().unwrap_or_default();
-        mount_compiled(tree, store, program, template, options, virtual_adapters, Vec::new(), false)
+        mount_compiled(
+            tree,
+            store,
+            program,
+            template,
+            CompiledMount {
+                options,
+                virtual_adapters,
+                materials: Vec::new(),
+                allow_row_template: false,
+            },
+        )
         };
-    #[allow(clippy::too_many_arguments)]
     fn mount_compiled(tree: &mut UiTree, store: &mut DataStore, program: Arc<CompiledModule>,
-        template: &str, options: MountOptions, virtual_adapters: VirtualAdapters,
-        materials: Vec<crate::runtime::BundleMaterialBinding>, allow_row_template: bool) -> Checked<MountedBlueprint> = {
+        template: &str, request: CompiledMount) -> Checked<MountedBlueprint> = {
+        let CompiledMount { options, virtual_adapters, materials, allow_row_template } = request;
         let (mut mounted, initial) = init_compiled_mount(tree, store, Arc::clone(&program), template, options, virtual_adapters, allow_row_template)?;
         let bundle = program.bundle().ok_or_else(|| invalid(Span::default(), "expected a verified App bundle"))?;
         if let Err(error) = mounted.mount_bundle(bundle, InitialMount { materials, ..initial }, tree, store) {
@@ -1215,6 +1233,7 @@ accessors! {
         mounted.template = template.into();
         mounted.dropped_mounts = dropped_mounts;
         mounted.virtual_adapters = virtual_adapters;
+        mounted.allow_row_template = allow_row_template;
         Ok((mounted, initial))
     };
     fn empty_mount(tree: TreeId, store: StoreId, program: Arc<CompiledModule>, token: MountToken, namespace: MountId) -> MountedBlueprint = {
@@ -1225,7 +1244,7 @@ accessors! {
             virtual_adapters: VirtualAdapters::default(), virtual_dirty: false,
             reload_impact: None, retired: false,
             mounted_bundle: None, bundle_nodes: FxHashSet::default(),
-            bundle_projection_error: None, controller_inputs: None,
+            bundle_projection_error: None, controller_inputs: None, allow_row_template: false,
         }
         };
 }
@@ -1331,10 +1350,12 @@ impl CompiledModule {
             store,
             self.clone(),
             template,
-            options,
-            adapters,
-            Vec::new(),
-            true,
+            CompiledMount {
+                options,
+                virtual_adapters: adapters,
+                materials: Vec::new(),
+                allow_row_template: true,
+            },
         )
         .map_err(|error| self.source.attach_error_source(error.into()))
     }
@@ -1353,10 +1374,12 @@ impl CompiledModule {
             store,
             self.clone(),
             template,
-            options,
-            adapters,
-            Vec::new(),
-            false,
+            CompiledMount {
+                options,
+                virtual_adapters: adapters,
+                materials: Vec::new(),
+                allow_row_template: false,
+            },
         )
         .map_err(|error| self.source.attach_error_source(error.into()))
     }
@@ -1379,10 +1402,12 @@ impl CompiledModule {
             store,
             Arc::clone(self),
             template,
-            mount,
-            adapters,
-            materials,
-            false,
+            CompiledMount {
+                options: mount,
+                virtual_adapters: adapters,
+                materials,
+                allow_row_template: false,
+            },
         )
         .map_err(|error| self.source.attach_error_source(error.into()))
     }
@@ -1587,6 +1612,81 @@ export component Main() {
         let mut row = module
             .mount_row_template(&mut tree, &mut store, row_entry, MountOptions::default())
             .unwrap();
+        // Reloading a row-template mount preserves row-pool admission (same & updated module).
+        row.reload_module(&mut tree, &mut store, Arc::clone(&module))
+            .unwrap();
+        let updated_files = vec![
+            (
+                "app/fret.toml".into(),
+                b"[package]\nname = \"row_test\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/main.fret\"\n"
+                    .to_vec(),
+            ),
+            (
+                "app/src/widgets.fret".into(),
+                br#"@fret(1)
+export(package) component PoolRow() {
+    frame(w: 12dp)
+}
+export component Host(row_template: String = "PoolRow") {
+    frame
+}
+"#
+                .to_vec(),
+            ),
+            (
+                "app/src/main.fret".into(),
+                br#"@fret(1)
+import { Host } from "./widgets.fret"
+export component Main() {
+    Host()
+}
+"#
+                .to_vec(),
+            ),
+        ];
+        let updated = UiBlueprint::from_package_files("app", updated_files)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        row.reload_module(&mut tree, &mut store, updated).unwrap();
+        // Reloading fails if the replacement drops the row template reference.
+        let unreferenced_files = vec![
+            (
+                "app/fret.toml".into(),
+                b"[package]\nname = \"row_test\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/main.fret\"\n"
+                    .to_vec(),
+            ),
+            (
+                "app/src/widgets.fret".into(),
+                br#"@fret(1)
+export(package) component PoolRow() {
+    frame
+}
+export component Host() {
+    frame
+}
+"#
+                .to_vec(),
+            ),
+            (
+                "app/src/main.fret".into(),
+                br#"@fret(1)
+import { Host } from "./widgets.fret"
+export component Main() {
+    Host()
+}
+"#
+                .to_vec(),
+            ),
+        ];
+        let unreferenced = UiBlueprint::from_package_files("app", unreferenced_files)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        assert!(
+            row.reload_module(&mut tree, &mut store, unreferenced)
+                .is_err()
+        );
         row.unmount(&mut tree, &mut store);
 
         for rejected in [
