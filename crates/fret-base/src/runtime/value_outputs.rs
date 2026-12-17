@@ -51,6 +51,13 @@ impl BaseRuntime {
             peers.iter_mut().map(|peer| &mut **peer),
             &mut publication,
         )?;
+        for instance in std::iter::once(mount.root_instance())
+            .chain(peers.iter().map(|peer| peer.root_instance()))
+        {
+            publication
+                .controls
+                .settle_ime_announcements_for_mount(tree, instance);
+        }
         let admission = publication
             .admission
             .take()
@@ -360,11 +367,23 @@ impl<'a> BasePublication<'a> {
         }
     }
 
+    pub(crate) fn settle_bundle_ime_announcements(
+        &mut self,
+        tree: &mut UiTree,
+        bundles: impl IntoIterator<Item = InstanceId>,
+    ) {
+        for instance in bundles {
+            self.controls
+                .settle_ime_announcements_for_mount(tree, instance);
+        }
+    }
+
     pub(crate) fn finish_flush<'mount>(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         mounts: impl Iterator<Item = &'mount MountedBlueprint>,
+        settle_ime: bool,
         mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) {
         self.controls.floating.refresh(tree);
@@ -372,12 +391,17 @@ impl<'a> BasePublication<'a> {
             controls.floating.refresh(tree);
         }
         for mount in mounts {
+            let instance = mount.root_instance();
+            if settle_ime {
+                self.controls_for_mut(mount)
+                    .settle_ime_announcements_for_mount(tree, instance);
+            }
             if let Some(delta) = self.take_delta(mount) {
                 self.controls_for_mut(mount)
                     .settle_published_tree_skins(tree, store, mount);
                 receive(tree, store, mount, &delta);
                 self.controls_for_mut(mount)
-                    .recycle_mount_delta(mount.root_instance(), delta);
+                    .recycle_mount_delta(instance, delta);
             }
         }
     }
@@ -667,7 +691,7 @@ impl MountPublication for BasePublication<'_> {
             });
         mount.take_delta_into(store, &mut delta);
         controls.sync_closing_controls(tree, store, mount, presence);
-        controls.reconcile(tree, store, mount, &delta);
+        controls.reconcile_source(tree, store, mount, &delta);
         if let Some(replacements) = replacements {
             controls.publish_tree_view_pool_mounts(tree, store, mount, replacements)?;
         }
@@ -676,7 +700,7 @@ impl MountPublication for BasePublication<'_> {
         controls.sync_tabs_mount(ControlMount::Source(mount), store, true);
         if mount.commit_resumed_bindings(tree, store) {
             let resumed = mount.take_delta(store);
-            controls.reconcile(tree, store, mount, &resumed);
+            controls.reconcile_source(tree, store, mount, &resumed);
             for (changed, resumed) in [
                 (&mut delta.spawned, resumed.spawned),
                 (&mut delta.props_changed, resumed.props_changed),

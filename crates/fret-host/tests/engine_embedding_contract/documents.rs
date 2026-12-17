@@ -1,14 +1,7 @@
 use super::*;
-use fret_core::{
-    CollectionTopology, ItemEligibility, PseudoState, SelectionCore, SelectionDelta, WakeDemand,
-    behaviors::{Animation, KeyframeTrack, MotionProperty, SelectionMode},
-};
-use fret_data::SharedReadStore;
-use fret_inspector::{DocumentId, InspectorController, TargetId, TargetRef};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+
+#[path = "dual_inspector.rs"]
+mod dual_inspector;
 
 #[test]
 fn rejected_save_keeps_confirmation_until_host_writeback() {
@@ -109,321 +102,175 @@ export component Main() {
     assert!(!host.history.is_dirty() && !host.history.has_in_flight_save());
 }
 
-struct Page([u32; 2]);
-impl CollectionTopology<u32> for Page {
-    fn eligibility(&self, key: &u32) -> ItemEligibility {
-        if self.0.contains(key) {
-            ItemEligibility::all()
-        } else {
-            ItemEligibility::empty()
-        }
-    }
-    fn presentation_order<'a>(&'a self) -> impl DoubleEndedIterator<Item = &'a u32>
-    where
-        u32: 'a,
-    {
-        self.0.iter()
-    }
-}
-
-fn reopen_mid_exit(tree: &mut UiTree, root: NodeId, popup: NodeId) {
-    let layer = Layer::new(popup, LayerKind::Popover);
-    tree.set_exit_animation(
-        popup,
-        Some(Arc::new(Animation {
-            tracks: vec![
-                KeyframeTrack::new(
-                    MotionProperty::Opacity,
-                    vec![(0., 1.0.into()), (1., 0.0.into())],
-                )
-                .unwrap(),
-            ],
-            ..Default::default()
-        })),
-    );
-    let old = tree
-        .open_presentation(OpenPresentation::surface(root, layer))
-        .unwrap();
-    assert!(tree.start_exit(popup));
-    assert!(tree.tick_animations(0.5));
-    assert!(tree.pseudo_state(popup).contains(PseudoState::EXITING));
-    let new = tree
-        .open_presentation(OpenPresentation::surface(root, layer))
-        .unwrap();
-    assert_ne!(old, new);
-    assert!(!tree.close_presentation(old));
-    let _ = tree.tick_animations(1.);
-    assert_eq!(tree.opening_id(popup), Some(new));
-    assert!(!tree.has_active_animations());
-    assert!(tree.close_presentation(new));
-}
-
-struct Document {
-    tags: SelectionCore<u32>,
-    history: EditHistory<u32>,
-}
-
-impl Default for Document {
-    fn default() -> Self {
-        Self {
-            tags: SelectionCore::new(SelectionMode::Multiple),
-            history: EditHistory::default(),
-        }
-    }
-}
-
-type Documents = std::collections::BTreeMap<TargetRef, Document>;
-
-struct CaptionRequest {
-    target: TargetRef,
-    revision: u64,
-}
-
-struct Pane {
-    controller: InspectorController,
-    ui: HostedSurface,
-    mount: MountedBlueprint,
-    wakes: Arc<AtomicUsize>,
-}
-
-impl Pane {
-    fn target(&self) -> TargetRef {
-        self.controller.targets()[0]
-    }
-
-    fn show_tags(&mut self, docs: &Documents, expected: &str) {
-        let target = self.target();
-        let doc = &docs[&target];
-        let summary = format!(
-            "{}:{}:{}",
-            target.document.0,
-            doc.tags.len(),
-            doc.history.undo_len()
-        );
-        let path = self.ui.store.path("summary");
-        let _ = self.ui.store.set(path, summary.into());
-        self.mount
-            .flush(&mut self.ui.tree, &mut self.ui.store)
-            .unwrap();
-        let node = self.mount.named_node("tags").unwrap();
-        assert_eq!(self.ui.tree.text_content(node).unwrap().as_str(), expected);
-    }
-
-    fn request(&self) -> CaptionRequest {
-        let store = &self.ui.store;
-        let path = store.find_path("caption").unwrap();
-        CaptionRequest {
-            target: self.target(),
-            revision: store.inspect_path(path).unwrap().revision.unwrap(),
-        }
-    }
-
-    fn deliver(&mut self, request: &CaptionRequest, caption: &str) -> bool {
-        if self.target() != request.target {
-            return false;
-        }
-        let path = self.ui.store.find_path("caption").unwrap();
-        self.ui
-            .store
-            .edit_inspected_path_if_revision(path, request.revision, caption.into())
-            .unwrap_or(false)
-    }
+#[test]
+fn t09_pinned_and_following_inspectors_reject_stale_work_and_park() {
+    dual_inspector::run_t09();
 }
 
 #[test]
-fn t09_pinned_and_following_inspectors_reject_stale_work_and_park() {
-    let [a, b] = [1, 2].map(|id| TargetRef {
-        document: DocumentId(id),
-        target: TargetId(7),
-    });
-    let mut pinned = InspectorController::default();
-    pinned.pin_target(a);
-    let mut following = InspectorController::default();
-    following.set_selection(a.document, [a.target]);
-    let publisher = SharedReadStore::new();
-    assert!(publisher.set("caption", "first".into()));
-    let module = compile(
-        r#"@fret(1)
-extern caption: String
-extern summary: String
-export component Main() { text_input &search(value: ""); text &title(caption); text &tags(summary); frame &popup }"#,
-    );
-    let pane = |controller| {
-        let mut store = DataStore::with_fallback(&publisher);
+fn prepare_input_layout_preserves_deferred_ime_announcement_until_publication() {
+    use fret_base::{CONTROL_TAGS, builtin_descriptor_catalog};
+    use fret_core::layout::ViewportMetrics;
+    use fret_data::{UiBlueprint, UiValue, frame::SurfaceFrameInput, patch::MountOptions};
+    use fret_host::{HostApp, SurfaceId};
+
+    struct ComboApp {
+        mount: MountedBlueprint,
+    }
+    impl HostApp for ComboApp {
+        fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+            std::iter::once(&mut self.mount)
+        }
+    }
+
+    let source = r#"@fret(1)
+extern readonly rev: Int
+extern readonly busy: Bool
+extern readonly failed: Bool
+export component Main() {
+    combobox(key: "combo", local_filter: false, results_revision: rev, loading: busy, error: failed) {
+        text_input(key: "search", w: 160px, h: 24px) as export part input
+        col(key: "options", w: 200px) as export part content {
+            text("Loading") as export part loading
+            text("Failed") as export part failure
+        }
+    }
+}
+"#;
+    let catalog = builtin_descriptor_catalog().unwrap();
+    let descriptor = catalog
+        .get("fret-base", "combobox")
+        .unwrap()
+        .try_canonical_json()
+        .unwrap();
+    let manifest = "[package]\nname='ime_prep'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n[controls]\ncatalog='controls.json'";
+    let blueprint = UiBlueprint::from_package_files(
+        "",
+        [
+            ("fret.toml".to_owned(), manifest.as_bytes().to_vec()),
+            ("main.fret".to_owned(), source.as_bytes().to_vec()),
+            (
+                "controls.json".to_owned(),
+                format!("[{descriptor}]").into_bytes(),
+            ),
+        ],
+    )
+    .unwrap();
+    let module = blueprint.compile(CONTROL_TAGS).unwrap();
+
+    for supersede_with_commit in [true, false] {
         let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let rev_path = store.path("rev");
+        let busy_path = store.path("busy");
+        let failed_path = store.path("failed");
+        let _ = store.set(rev_path, UiValue::I64(0));
+        let _ = store.set(busy_path, false.into());
+        let _ = store.set(failed_path, false.into());
         let mount = module
-            .mount(&mut tree, &mut store, "Main", Default::default())
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions {
+                    track_changes: true,
+                    ..Default::default()
+                },
+            )
             .unwrap();
         let mut ui = HostedSurface::new(tree, store, Default::default(), mount.root());
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let count = wakes.clone();
-        ui.store.set_fallback_waker(move || {
-            count.fetch_add(1, Ordering::Relaxed);
-        });
-        Pane {
-            controller,
-            ui,
-            mount,
-            wakes,
-        }
-    };
-    let mut left = pane(pinned);
-    let mut right = pane(following);
-    let mut docs = Documents::from([(a, Document::default()), (b, Document::default())]);
-    let old = left.mount.named_node("search").unwrap();
-    let occupant = left.ui.tree.occupant_id(old).unwrap();
-    preedit(&mut left.ui.tree, left.ui.root, old);
-    assert!(
-        left.ui
-            .tree
-            .dispatch(
-                left.ui.root,
-                InputEvent::TextCommit("中文".into()),
-                Default::default()
-            )
-            .consumed
-    );
-    assert_eq!(left.ui.tree.text_edit(old).unwrap().draft(), "中文");
-    assert!(right.ui.tree.focused().is_none());
-    let Document { tags, history } = docs.get_mut(&left.target()).unwrap();
-    let mut delta = SelectionDelta::default();
-    let first = Page([11, 12]);
-    let second = Page([21, 22]);
-    tags.add(&11, &first, &mut delta);
-    tags.add(&12, &first, &mut delta);
-    tags.add(&21, &second, &mut delta);
-    assert_eq!(tags.len(), 3);
-    tags.remove(&11, &mut delta);
-    history.push(11);
-    assert!(!tags.contains(&11));
-    left.show_tags(&docs, "1:2:1");
-    right.show_tags(&docs, "1:2:1");
-    let stale_follow = right.request();
-    left.controller.set_selection(b.document, [b.target]);
-    right.controller.set_selection(b.document, [b.target]);
-    assert_eq!(left.controller.targets(), [a]);
-    assert_eq!(right.controller.targets(), [b]);
-    assert!(!right.deliver(&stale_follow, "late A"));
-    right.show_tags(&docs, "2:0:0");
-    assert!(
-        !docs
-            .get_mut(&right.target())
-            .unwrap()
-            .history
-            .try_undo(|_| Ok::<_, ()>(()))
-            .unwrap()
-    );
-    let Document { tags, history } = docs.get_mut(&left.target()).unwrap();
-    assert!(
-        history
-            .try_undo(|removed| {
-                for tag in removed {
-                    tags.add(tag, &first, &mut delta);
-                }
-                Ok::<_, ()>(())
-            })
-            .unwrap()
-    );
-    assert!(tags.contains(&11) && tags.contains(&12) && tags.contains(&21));
-    left.show_tags(&docs, "1:3:0");
-    right.show_tags(&docs, "2:0:0");
-    reopen_mid_exit(
-        &mut left.ui.tree,
-        left.ui.root,
-        left.mount.named_node("popup").unwrap(),
-    );
-    let path = left.ui.store.path("caption");
-    assert!(left.ui.store.set(path, "local A".into()));
-    left.mount
-        .flush(&mut left.ui.tree, &mut left.ui.store)
-        .unwrap();
-    let stale_pin = left.request();
-    let local_inbox = left.wakes.clone();
-    let remote_inbox = right.wakes.clone();
-    let before = left.ui.wake_demand(0).demand;
-    assert!(publisher.set("caption", "remote B".into()));
-    // Only effective changes schedule a pane.
-    assert!(!left.ui.store.has_pending_fallback());
-    assert!(right.ui.store.has_pending_fallback());
-    assert_eq!(local_inbox.load(Ordering::Relaxed), 0);
-    assert_eq!(left.ui.store.sync_fallback(), 0);
-    assert_eq!(left.ui.wake_demand(0).demand, before);
-    assert!(!left.ui.store.has_pending_fallback());
-    assert_eq!(remote_inbox.load(Ordering::Relaxed), 1);
-    right
-        .mount
-        .flush(&mut right.ui.tree, &mut right.ui.store)
-        .unwrap();
-    assert!(left.deliver(&stale_pin, "new A"));
-    left.mount
-        .flush(&mut left.ui.tree, &mut left.ui.store)
-        .unwrap();
-    assert!(!right.deliver(&stale_follow, "late A"));
-    assert!(!left.deliver(&stale_pin, "late A"));
-    assert!(
-        left.ui
-            .store
-            .edit_inspected_path_if_revision(path, stale_pin.revision, "late A".into())
-            .is_err()
-    );
-    let Pane {
-        ui: mut left,
-        mount: mut m,
-        ..
-    } = left;
-    let Pane {
-        ui: mut right,
-        mount: mut other,
-        ..
-    } = right;
-    m.unmount(&mut left.tree, &mut left.store);
-    assert!(!occupant.is_live_in(&left.tree));
-    let mut m = module
-        .mount(&mut left.tree, &mut left.store, "Main", Default::default())
-        .unwrap();
-    left.root = m.root();
-    assert!(left.tree.focused().is_none());
-    assert!(!occupant.is_live_in(&left.tree));
-    for (ui, mount, expected) in [
-        (&mut left, &mut m, "new A"),
-        (&mut right, &mut other, "remote B"),
-    ] {
-        let mut text = TextLayoutCache::new();
-        for _ in 0..3 {
-            ui.step(
-                fret_data::frame::SurfaceFrameInput::new(
-                    ui.root,
-                    fret_core::layout::ViewportMetrics::new([320., 240.]),
-                    1.,
-                    0.,
-                ),
-                &mut text,
-                [&mut *mount],
-            )
+        ui.controls
+            .attach(&mut ui.tree, &mut ui.store, &mount)
             .unwrap();
-        }
-        assert_eq!(
-            ui.tree
-                .text_content(mount.named_node("title").unwrap())
-                .unwrap()
-                .as_str(),
-            expected
+        let mut app = ComboApp { mount };
+        let mut text = TextLayoutCache::new();
+        let frame = |root| SurfaceFrameInput::new(root, ViewportMetrics::new([400., 300.]), 1., 0.);
+        ui.step_with_app(SurfaceId::ROOT, frame(ui.root), &mut text, &mut app)
+            .unwrap();
+        let combo = ui.tree.find_by_key(ui.root, "combo").unwrap();
+        let search = ui.tree.find_by_key(ui.root, "search").unwrap();
+        let control = ui.controls.control(combo).unwrap();
+        assert!(
+            ui.controls
+                .open_collection(&mut ui.tree, ui.root, control, SeatId::PRIMARY)
         );
-        assert!(!ui.store.has_pending_publication(&ui.tree));
-        assert_eq!(ui.wake_demand(0).demand, WakeDemand::Parked);
-        assert!(ui.tree.pending_actions().is_empty());
+        assert!(ui.tree.set_focus_in(ui.root, search));
+        let mut messages = ui.tree.subscribe_a11y_announcements(ui.root);
+
+        // Commit query "A" (rev 1), enter preedit, deliver failure during preedit.
+        let _ = ui.controls.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            ui.root,
+            InputEvent::TextCommit("A".into()),
+            Default::default(),
+        );
+        let _ = ui.store.set(busy_path, true.into());
+        ui.step_with_app(SurfaceId::ROOT, frame(ui.root), &mut text, &mut app)
+            .unwrap();
+        let _ = ui.controls.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            ui.root,
+            InputEvent::ImePreedit {
+                text: "汉".into(),
+                selection_utf16: None,
+            },
+            Default::default(),
+        );
+        let _ = ui.store.set(rev_path, UiValue::I64(1));
+        let _ = ui.store.set(busy_path, false.into());
+        let _ = ui.store.set(failed_path, true.into());
+        ui.step_with_app(SurfaceId::ROOT, frame(ui.root), &mut text, &mut app)
+            .unwrap();
+        assert!(messages.pull(&ui.tree).is_empty());
+
+        // Clear preedit (queues deferred announcement), then run prepare_input_layout for TextCommit.
+        let _ = ui.controls.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            ui.root,
+            InputEvent::ImePreedit {
+                text: "".into(),
+                selection_utf16: None,
+            },
+            Default::default(),
+        );
+        let commit = InputEvent::TextCommit("x".into());
+        ui.prepare_input_layout(
+            SurfaceId::ROOT,
+            &commit,
+            frame(ui.root),
+            &mut text,
+            &mut app,
+        )
+        .unwrap();
+        assert!(
+            messages.pull(&ui.tree).is_empty(),
+            "prepare_input_layout must not settle deferred IME announcements (supersede={supersede_with_commit})"
+        );
+
+        if supersede_with_commit {
+            let _ = ui.controls.dispatch(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.root,
+                commit,
+                Default::default(),
+            );
+            assert_eq!(ui.controls.collection(control).unwrap().query_revision(), 2);
+            ui.step_with_app(SurfaceId::ROOT, frame(ui.root), &mut text, &mut app)
+                .unwrap();
+            assert!(messages.pull(&ui.tree).is_empty());
+        } else {
+            ui.step_with_app(SurfaceId::ROOT, frame(ui.root), &mut text, &mut app)
+                .unwrap();
+            let received = messages.pull(&ui.tree);
+            assert_eq!(received.len(), 1, "{received:?}");
+            assert_eq!(received[0].text, "Failed to load results");
+            ui.step_with_app(SurfaceId::ROOT, frame(ui.root), &mut text, &mut app)
+                .unwrap();
+            assert!(messages.pull(&ui.tree).is_empty());
+        }
     }
-    assert!(left.store.unset(path));
-    assert_eq!(left.store.get(path).unwrap().as_str(), Some("remote B"));
-    assert!(publisher.set("caption", "shared again".into()));
-    assert_eq!(local_inbox.load(Ordering::Relaxed), 1);
-    assert_eq!(remote_inbox.load(Ordering::Relaxed), 2);
-    m.flush(&mut left.tree, &mut left.store).unwrap();
-    assert_eq!(
-        left.tree
-            .text_content(m.named_node("title").unwrap())
-            .unwrap()
-            .as_str(),
-        "shared again"
-    );
 }

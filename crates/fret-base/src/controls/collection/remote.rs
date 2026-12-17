@@ -54,6 +54,83 @@ impl AnnouncementFormatter {
 }
 
 impl BaseRuntime {
+    pub(in crate::runtime) fn queue_collection_ime_announcement(
+        &mut self,
+        tree: &UiTree,
+        id: ControlId,
+        input: NodeId,
+    ) {
+        if tree.semantic_flags(input).contains(F::SECRET) {
+            return;
+        }
+        if let Some(revision) = self
+            .collection(id)
+            .filter(|current| {
+                current.editable()
+                    && current.parts.input == Some(input)
+                    && current.open.presented
+                    && !current.exiting
+            })
+            .map(Collection::query_revision)
+        {
+            self.queue_ime_announcement(id, revision);
+        }
+    }
+
+    pub(super) fn queue_ime_announcement(&mut self, id: ControlId, revision: u64) {
+        if let Some((_, pending)) = self
+            .pending_ime_announcements
+            .iter_mut()
+            .find(|(pending_id, _)| *pending_id == id)
+        {
+            *pending = revision;
+        } else {
+            self.pending_ime_announcements.push((id, revision));
+        }
+    }
+
+    pub(super) fn clear_pending_ime_announcement(&mut self, id: ControlId) {
+        self.pending_ime_announcements
+            .retain(|(pending_id, _)| *pending_id != id);
+    }
+
+    pub(in crate::runtime) fn settle_ime_announcements_for_mount(
+        &mut self,
+        tree: &mut UiTree,
+        instance: fret_data::patch::InstanceId,
+    ) {
+        if self.pending_ime_announcements.is_empty()
+            || self.owner.is_none_or(|(owner, _)| owner != tree.id())
+        {
+            return;
+        }
+        let mut index = 0;
+        while index < self.pending_ime_announcements.len() {
+            let (id, revision) = self.pending_ime_announcements[index];
+            let Some(control) = self.controls.get_mut(id) else {
+                self.pending_ime_announcements.remove(index);
+                continue;
+            };
+            if control.mount_instance != Some(instance) {
+                index += 1;
+                continue;
+            }
+            self.pending_ime_announcements.remove(index);
+            if let Behavior::Collection(collection) = &mut control.behavior {
+                if collection.exiting || !collection.open_state(tree).presented {
+                    collection.remote.failure_pending = false;
+                } else if collection.query_revision() == revision {
+                    collection.sync_announcement(
+                        tree,
+                        control.root,
+                        &self.floating.announcements,
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
     /// Installs the formatter used by this runtime's editable collections.
     pub fn set_announcement_formatter(
         &mut self,
@@ -80,6 +157,7 @@ pub(super) struct RemoteResults {
     pub(super) ordered_keys: Option<u64>,
     last_settled: Option<SettledResults>,
     pub(super) failure: Option<SmolStr>,
+    pub(super) failure_pending: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -124,27 +202,41 @@ impl RemoteResults {
 }
 
 impl Collection {
+    pub(in crate::runtime) fn input_part(&self) -> Option<NodeId> {
+        self.parts.input
+    }
+
+    pub(in crate::runtime) fn clear_pending_failure(&mut self) {
+        self.remote.failure_pending = false;
+    }
+
     pub(super) fn sync_announcement(
         &mut self,
         tree: &mut UiTree,
         root: NodeId,
         formatter: &AnnouncementFormatter,
+        defer: bool,
     ) {
         if !self.editable() {
             return;
         }
         let failed = self.results_error();
-        let new_failure = failed && self.remote.failure.is_none();
-        if new_failure {
+        if failed && self.remote.failure.is_none() {
+            // The error description may be visible before an IME-safe announcement.
+            self.remote.failure_pending = self.open.presented;
             self.remote.failure = Some(formatter.format(CollectionAnnouncement::LoadFailed).into());
         } else if !failed {
+            self.remote.failure_pending = false;
             self.remote.failure = None;
         }
-        if self.loading() || self.composing(tree) {
+        if !self.open.presented {
+            self.remote.failure_pending = false;
+        }
+        if defer || self.loading() || self.composing(tree) {
             return;
         }
         let message = if let Some(failure) = &self.remote.failure {
-            if !new_failure || !self.open.presented {
+            if !std::mem::take(&mut self.remote.failure_pending) || !self.open.presented {
                 return;
             }
             failure.to_string()

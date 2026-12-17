@@ -946,3 +946,6 @@ export component Main() {
     assert!(deliver(&mut f, 2, "current"));
     assert_eq!(f.collection().highlighted_key(), Some("current"));
 }
+
+#[path = "remote_ime.rs"]
+mod remote_ime;

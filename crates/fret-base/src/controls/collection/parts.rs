@@ -504,6 +504,9 @@ impl BaseRuntime {
                     self.floating.unregister(tree, previous);
                 }
                 collection.open.retire();
+                collection.remote.failure_pending = false;
+                self.pending_ime_announcements
+                    .retain(|(pending, _)| *pending != id);
                 collection.end_exit(tree, &mut self.owners);
                 if !collection.embedded
                     && let Some(content) = content
@@ -519,6 +522,9 @@ impl BaseRuntime {
             && content.is_some_and(|content| self.floating.is_suspended(tree, content));
         if suspended {
             collection.open.retire();
+            collection.remote.failure_pending = false;
+            self.pending_ime_announcements
+                .retain(|(pending, _)| *pending != id);
         } else if !collection.embedded
             && collection.open.requested_open
             && !collection.open.presented
@@ -552,6 +558,8 @@ impl BaseRuntime {
             {
                 collection.close(tree, &mut self.owners, &mut self.floating);
                 self.floating.collections.remove(&id);
+                self.pending_ime_announcements
+                    .retain(|(pending, _)| *pending != id);
             }
         }
         if collection.embedded
@@ -623,7 +631,16 @@ impl BaseRuntime {
                 .selected_index(tree, &control.value_state.accepted)
                 .or_else(|| collection.initial_active(tree));
         }
-        collection.sync_announcement(tree, control.root, &self.floating.announcements);
+        let defer_announcement = self
+            .pending_ime_announcements
+            .iter()
+            .any(|(pending_id, _)| *pending_id == id);
+        collection.sync_announcement(
+            tree,
+            control.root,
+            &self.floating.announcements,
+            defer_announcement,
+        );
         if collection.registered_palette() {
             collection.fit_command_window(collection.reveal_after_layout);
             collection.sync_command_slots(tree);
