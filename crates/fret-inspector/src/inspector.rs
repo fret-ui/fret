@@ -78,11 +78,26 @@ impl ColorEditTarget {
         &self.path
     }
 
+    pub(crate) fn generation(&self) -> (u64, u64) {
+        self.generation
+    }
+
     fn owns(&self, origin: EditOrigin) -> bool {
         self.source == origin.source.node
             && self.surface == origin.surface
             && self.floor.0 < origin.tx.0
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveColorPicker {
+    pub(crate) path: SmolStr,
+    pub(crate) generation: (u64, u64),
+    pub(crate) controls: NodeId,
+    pub(crate) open: fret_data::PathId,
+    pub(crate) view: fret_data::PathId,
+    pub(crate) store: fret_data::store::StoreId,
+    pub(crate) row_key: Option<u64>,
 }
 
 /// Owns pane-local state, including drafts. Refresh from the host after applying a receipt,
@@ -114,6 +129,8 @@ pub struct InspectorController {
     pub widgets: FieldWidgetRegistry,
     query: SmolStr,
     pub(crate) soft_bounds: HashMap<SmolStr, [f64; 2]>,
+    copy_enabled: bool,
+    pub(crate) active_color_picker: Option<ActiveColorPicker>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +251,7 @@ impl InspectorController {
         self.driven.clear();
         self.map.rows.clear();
         self.list_revisions.clear();
+        self.active_color_picker = None;
     }
 
     pub fn targets(&self) -> &[TargetRef] {
@@ -426,6 +444,20 @@ impl InspectorController {
         } else {
             self.driven.remove(path);
         }
+    }
+
+    /// Enables or disables the copy affordance projected into Studio row status.
+    pub fn set_copy_enabled(&mut self, enabled: bool) {
+        self.copy_enabled = enabled;
+    }
+
+    /// Whether copying inspected field values is enabled for Studio row status.
+    pub fn copy_enabled(&self) -> bool {
+        self.copy_enabled
+    }
+
+    pub(crate) fn set_active_color_picker(&mut self, picker: ActiveColorPicker) {
+        self.active_color_picker = Some(picker);
     }
 
     /// A filtered view expands matches without writing the persistent fold preferences.
@@ -675,6 +707,11 @@ impl InspectorController {
 
     /// Retires the target and its preview before closing or replacing the picker.
     pub fn retire_color_target(&mut self, target: ColorEditTarget) {
+        if self.active_color_picker.as_ref().is_some_and(|active| {
+            active.path == target.path && active.generation == target.generation
+        }) {
+            self.active_color_picker = None;
+        }
         self.cancel_color_draft(&target);
     }
 

@@ -7,6 +7,7 @@ pub use skin::{
     ColorEdit, ColorEditKind, ColorPickerController, ColorPickerEvent, ColorPickerParts,
     ColorPickerPopover, ColorPickerSession, ColorSettlement, ColorSkinError, EyedropperRequest,
 };
+pub(crate) use skin::{studio_picker_view, studio_view_if_open};
 
 use fret_render::Color;
 use space::{decode_srgb, encode_srgb, from_hsv, from_okhsl, to_hsv, to_okhsl};

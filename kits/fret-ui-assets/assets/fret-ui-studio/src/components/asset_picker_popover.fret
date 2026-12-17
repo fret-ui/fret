@@ -65,7 +65,11 @@ export component AssetPickerRow(
         disabled: disabled,
         a11y_label: label,
     ) as export part item: Skin<Paint> {
-        on click => emit self::choose(row_key)
+        on click => {
+            if !disabled {
+                emit self::choose(row_key)
+            }
+        }
         text(
             label,
             w: 1fr,
@@ -102,13 +106,18 @@ export(package) component AssetPickerPoolRow() {
     }
 }
 
-component AssetPickerResults(matches_label: String = "Matching assets", hidden: Bool) wraps headless::TreeView {
+component AssetPickerResults(
+    matches_label: String = "Matching assets",
+    hidden: Bool,
+    disabled: Bool = false,
+) wraps headless::TreeView {
     event activate(key: RowKey)
 
     col &asset_picker_results(
         w: 1fr,
         key: "asset_picker_results",
         display: hidden ? .none : .auto,
+        disabled: disabled,
         row_template: "AssetPickerPoolRow",
         row_height: option_height(
             $StudioDensityTokens.density.row,
@@ -142,6 +151,7 @@ component InlinePickerResults(
     matches_label: String = "Matching assets",
     hidden: Bool,
     selected: RowKey?,
+    disabled: Bool = false,
 ) wraps headless::Listbox {
     event pick(key: RowKey)
 
@@ -149,7 +159,8 @@ component InlinePickerResults(
         w: 1fr,
         key: "asset_picker_results",
         display: hidden ? .none : .auto,
-        autofocus: true,
+        disabled: disabled,
+        autofocus: !disabled,
         value: selected,
         a11y_label: matches_label,
     ) {
@@ -185,6 +196,7 @@ export component AssetPickerPopover(
     search_label: String = "Search assets",
     inout open: Bool = false,
     delegate_open: Bool? = null,
+    delegate_dismiss: Bool = false,
     inout query: String = "",
     items: List<AssetPickerItem>? = null,
     empty: Bool? = null,
@@ -210,6 +222,7 @@ export component AssetPickerPopover(
         ...root,
         open <=>? open ?? local_open,
         delegate_open: delegate_open ?? is_provided(open),
+        delegate_dismiss: delegate_dismiss,
         disabled: disabled,
     ) @portal_host(space: .local, clip: .surface, modal: .surface) {
         row(w: 1fr) as export part drop_target: Skin<Paint> {
@@ -279,7 +292,7 @@ export component AssetPickerPopover(
                     disabled: disabled,
                     a11y_label: search_label,
                     placeholder: "Search assets…",
-                    autofocus: items == null || is_empty,
+                    autofocus: !disabled && (items == null || is_empty),
                 ) as export part search: Skin<Paint, Typography> {
                     on change(value) => emit self::search(value)
                 }
@@ -305,16 +318,19 @@ export component AssetPickerPopover(
                     matches_label: matches_label,
                     hidden: is_empty,
                     selected: expanded ? null : last_pick,
+                    disabled: disabled,
                 ) as export part results = results: Skin<Layout, Paint> {
                     on pick(key) => {
-                        // Acknowledge the listbox request on close. Each open starts unselected.
-                        set last_pick = key
-                        if is_provided(open) {
-                            emit write_intent(open, false)
-                        } else {
-                            set local_open = false
+                        if !disabled {
+                            // Acknowledge the listbox request on close. Each open starts unselected.
+                            set last_pick = key
+                            if is_provided(open) {
+                                emit write_intent(open, false)
+                            } else {
+                                set local_open = false
+                            }
+                            emit self::pick(key)
                         }
-                        emit self::pick(key)
                     }
                     fill {
                         if expanded {
@@ -323,7 +339,7 @@ export component AssetPickerPopover(
                                     AssetPickerRow(
                                         row_key: item.id,
                                         label: item.label,
-                                        disabled: item.disabled,
+                                        disabled: disabled || item.disabled,
                                     ) as part option = item
                                 }
                             }
@@ -331,15 +347,20 @@ export component AssetPickerPopover(
                     }
                 }
             } else {
-                AssetPickerResults(matches_label: matches_label, hidden: is_empty)
-                    as export part results = content: Skin<Layout, Paint> {
+                AssetPickerResults(
+                    matches_label: matches_label,
+                    hidden: is_empty,
+                    disabled: disabled,
+                ) as export part results = content: Skin<Layout, Paint> {
                     on activate(key) => {
-                        if is_provided(open) {
-                            emit write_intent(open, false)
-                        } else {
-                            set local_open = false
+                        if !disabled {
+                            if is_provided(open) {
+                                emit write_intent(open, false)
+                            } else {
+                                set local_open = false
+                            }
+                            emit self::pick(key)
                         }
-                        emit self::pick(key)
                     }
                     fill {
                         slot results

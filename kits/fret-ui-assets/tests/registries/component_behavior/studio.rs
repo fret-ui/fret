@@ -1966,3 +1966,268 @@ CanvasEditors(
         .collect();
     assert_eq!(names, vec!["added_key", "set_broken"]);
 }
+
+#[test]
+fn workbench_inspector_consumes_animated_unkeyed_picker_view_and_can_copy() {
+    // 1. Keyframe precedence: Driven > Keyed > Animated (animated_unkeyed) > None.
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio""#,
+        r#"
+WorkbenchInspector(
+    model: {
+        targets: [1u64],
+        groups: [{
+            id: 1u64,
+            label: "Animation",
+            fields: [
+                { id: 10u64, label: "Opacity", path: "opacity", value: .Number(0.5),
+                  status: { animated_unkeyed: true } },
+                { id: 11u64, label: "Scale", path: "scale", value: .Number(1.0),
+                  status: { keyframed: true, animated_unkeyed: true } },
+                { id: 12u64, label: "Gain", path: "gain", value: .Number(2.0),
+                  status: { driven: true, keyframed: true, animated_unkeyed: true } },
+            ],
+        }],
+    },
+    w: 100%,
+    h: 100%,
+)
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for label in ["Opacity: Animated", "Scale: Keyed", "Gain: Driven"] {
+        assert_eq!(
+            Finder::Label(label)
+                .and(Finder::Role(SemanticsRole::Status))
+                .find(&ui.snapshot())
+                .len(),
+            1,
+            "missing status {label}"
+        );
+    }
+    assert_eq!(
+        Finder::Label("Keyframe Opacity")
+            .and(Finder::Role(SemanticsRole::Button))
+            .find(&ui.snapshot())
+            .len(),
+        1
+    );
+
+    // 2. Per-field status.can_copy enables Copy button on Source without affecting Locked.
+    let mut copy_ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action copied_id(RowKey)
+action copied_path(String)"#,
+        r#"
+WorkbenchInspector(
+    model: {
+        targets: [1u64],
+        groups: [{
+            id: 1u64,
+            label: "Metadata",
+            fields: [
+                { id: 13u64, label: "Source", path: "source", value: .Text("hero.glb"),
+                  status: { read_only: true, can_copy: true } },
+                { id: 14u64, label: "Locked", path: "locked", value: .Text("fixed"),
+                  status: { read_only: true } },
+            ],
+        }],
+    },
+    w: 100%,
+    h: 100%,
+) {
+    on copy(field, path) => {
+        emit copied_id(field)
+        if let p = path {
+            emit copied_path(p)
+        }
+    }
+}
+"#,
+        DataStore::new(),
+    );
+    copy_ui.pump_until_settled().unwrap();
+    assert!(
+        Finder::Label("Copy Locked")
+            .find(&copy_ui.snapshot())
+            .is_empty()
+    );
+    copy_ui
+        .click(
+            &Finder::Label("Copy Source").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+    copy_ui.pump_until_settled().unwrap();
+    let actions = copy_ui.take_output().actions;
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        UiAction::Trigger { action, payload: Some(UiValue::U64(13)), .. }
+            if copy_ui.store.action_interner().resolve(*action) == Some("copied_id")
+    )));
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        UiAction::Trigger { action, payload: Some(UiValue::Str(payload)), .. }
+            if copy_ui.store.action_interner().resolve(*action) == Some("copied_path")
+                && &**payload == "source"
+    )));
+
+    // 3. picker_view feeds confirmed_view into the targeted color picker (OKHSL + Hex selected).
+    let mut color_ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio""#,
+        r##"
+WorkbenchInspector(
+    model: {
+        targets: [1u64],
+        groups: [{
+            id: 1u64,
+            label: "Shading",
+            fields: [
+                { id: 15u64, label: "Tint", path: "tint", kind: .Color, value: .Color(#336699),
+                  picker_view: { linear: #336699, plane_color: #336699, plane_mode: 1.0, readout: "hex", hex: "#336699" } },
+                { id: 16u64, label: "Rim", path: "rim", kind: .Color, value: .Color(#996633) },
+            ],
+        }],
+    },
+    w: 100%,
+    h: 100%,
+)
+"##,
+        DataStore::new(),
+    );
+    color_ui.pump_until_settled().unwrap();
+    let accent_subtle = registry_palette("studio", "dark")("$accent.subtle");
+    color_ui
+        .click(
+            &Finder::Label("Tint").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+    color_ui.pump_until_settled().unwrap();
+    let okhsl = only(
+        &color_ui,
+        Finder::Label("OKHSL").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let hsv = only(
+        &color_ui,
+        Finder::Label("HSV").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let hex_tab = only(
+        &color_ui,
+        Finder::Label("Hex").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert_eq!(
+        color_ui.tree.style(okhsl).unwrap().background,
+        accent_subtle
+    );
+    assert_ne!(color_ui.tree.style(hsv).unwrap().background, accent_subtle);
+    assert_eq!(
+        color_ui.tree.style(hex_tab).unwrap().background,
+        accent_subtle
+    );
+}
+
+#[test]
+fn asset_picker_popover_delegates_dismiss_and_disables_results_when_locked() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state open: Bool = false
+action dismissed()"#,
+        r#"
+AssetPickerPopover(
+    open <=> open,
+    delegate_open: false,
+    delegate_dismiss: true,
+    items: [{ id: 1u64, label: "Sphere" }],
+) {
+    on dismiss => emit dismissed()
+}
+"#,
+        DataStore::new(),
+    );
+    let open_path = ui.mounted().unwrap().state_path(None, "open").unwrap();
+    ui.pump_until_settled().unwrap();
+    ui.click(&Finder::Label("Choose Asset"), true).unwrap();
+    ui.pump_until_settled().unwrap();
+    assert_eq!(ui.store.get(open_path), Some(&true.into()));
+    let _ = ui.take_output();
+    key(&mut ui, KeyCode::Escape);
+    ui.pump_until_settled().unwrap();
+    assert!(ui.take_output().actions.iter().any(|action| matches!(
+        action,
+        UiAction::Trigger { action, .. }
+            if ui.store.action_interner().resolve(*action) == Some("dismissed")
+    )));
+    assert_eq!(
+        ui.store.get(open_path),
+        Some(&true.into()),
+        "delegate_dismiss should leave open state unchanged until host accepts"
+    );
+
+    let mut locked = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action picked(RowKey)"#,
+        r#"
+AssetPickerPopover(
+    open: true,
+    disabled: true,
+    items: [{ id: 1u64, label: "Sphere" }],
+) {
+    on pick(key) => emit picked(key)
+}
+"#,
+        DataStore::new(),
+    );
+    locked.pump_until_settled().unwrap();
+    let results = keyed(&locked, "asset_picker_results");
+    assert!(
+        locked
+            .tree
+            .pseudo_state(results)
+            .contains(PseudoState::DISABLED)
+    );
+    let option = locked
+        .tree
+        .node_ids()
+        .find(|&node| locked.tree.key(node) == Some("asset-picker-option"))
+        .expect("mounted asset-picker-option node");
+    assert!(
+        locked
+            .tree
+            .pseudo_state(option)
+            .contains(PseudoState::DISABLED)
+    );
+    assert!(
+        Finder::Label("Sphere")
+            .and(Finder::Key("asset-picker-option"))
+            .find(&locked.snapshot())
+            .is_empty(),
+        "disabled popover should not expose its option layer"
+    );
+    assert!(
+        !locked
+            .tree
+            .layers()
+            .contains(keyed(&locked, "asset-picker-panel")),
+        "disabled popover should not present its layer"
+    );
+    assert_ne!(locked.tree.focused(), Some(results));
+    let response = locked.dispatch(InputEvent::KeyDown {
+        stroke: fret_core::KeyStroke::logical(KeyCode::Enter, Default::default()),
+        repeat: false,
+    });
+    assert!(!response.consumed);
+    locked.pump_until_settled().unwrap();
+    assert!(locked.take_output().actions.is_empty());
+}

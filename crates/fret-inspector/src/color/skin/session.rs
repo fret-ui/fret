@@ -481,6 +481,23 @@ impl ColorPickerSession<ColorEditTarget> {
                 self.close_inspector(tree, store, inspector);
                 return Err(ColorSkinError::Port("open"));
             }
+            if let Some(active) = &self.active
+                && active.controller.parts().is_studio()
+            {
+                let row_key = inspector
+                    .mount()
+                    .authored_row_key(store, active.popover.controls);
+                let picker = crate::inspector::ActiveColorPicker {
+                    path: active.target.path().into(),
+                    generation: active.target.generation(),
+                    controls: active.popover.controls,
+                    open: active.popover.open,
+                    view: active.controller.parts().view_path(),
+                    store: store.id(),
+                    row_key,
+                };
+                inspector.controller_mut().set_active_color_picker(picker);
+            }
         }
         Ok(())
     }
