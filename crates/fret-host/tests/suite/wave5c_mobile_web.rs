@@ -41,6 +41,12 @@ pub fn verify_mobile_browser_contracts() {
     native_and_browser_share_virtual_viewport_membership();
     proxy_follows_forward_focus_and_sets_purpose_attributes();
     native_clipboard_with_controls_filters_pin_and_drains_cues();
+    browser_file_hover_and_drop_validate_the_live_offer();
+    browser_file_handles_are_bounded_and_never_reused();
+    browser_gamepads_emit_only_seat_local_deltas_and_neutral_resets();
+    browser_gamepad_standard_buttons_and_slot_replacement();
+    browser_eyedropper_rejects_malformed_colors_and_stale_promises();
+    browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus();
 }
 
 #[test]
@@ -1186,4 +1192,586 @@ fn editor_fixture(
         .with_mapping(mapping(extent, 3.0))
         .layout(&mut tree, &mut text);
     (tree, root, editor, text)
+}
+
+fn file_zone() -> (UiTree, NodeId, NodeId) {
+    use fret_core::input::{DragKindId, DropTarget};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let zone = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    for (node, bounds) in [
+        (root, Rect::new(0.0, 0.0, 200.0, 90.0)),
+        (zone, Rect::new(20.0, 10.0, 40.0, 40.0)),
+    ] {
+        tree.node_mut(node)
+            .and_then(|mut node| node.set_bounds(bounds))
+            .unwrap();
+    }
+    tree.set_drop_target(zone, Some(DropTarget::new(DragKindId::EXTERNAL_FILES)));
+    (tree, root, zone)
+}
+
+#[test]
+fn browser_file_hover_and_drop_validate_the_live_offer() {
+    use fret_core::{PseudoState, UiAction};
+    use fret_host::browser::{BrowserDropEffect, BrowserFileDrop, BrowserFileMeta};
+    use std::path::PathBuf;
+
+    let (mut tree, root, zone) = file_zone();
+    let channel = tree.intern_state_attr_channel("file-policy");
+    for (name, value) in [
+        ("data-accept", ".png"),
+        ("data-max-files", "2"),
+        ("data-max-file-size", "32"),
+    ] {
+        tree.set_state_attr(zone, channel, name, Some(value));
+    }
+    let coordinates = BrowserCoordinates {
+        canvas_origin: [100.0, 40.0],
+        visual_viewport_offset: [12.0, 6.0],
+    };
+    let point = [118.0, 54.0];
+    assert_eq!(coordinates.canvas_point(point), [30.0, 20.0]);
+    let mut dropper = BrowserFileDrop::<u32>::default();
+    let png = BrowserFileMeta::new(r"../folder\..\图.PNG", "image/png", 32);
+    let offer = std::slice::from_ref(&png);
+    for _ in 0..2 {
+        let result = dropper.drag_enter(&mut tree, root, coordinates, point, offer);
+        assert_eq!(result.drop_effect, BrowserDropEffect::Copy);
+        assert!(result.prevent_default && result.accepted_handles.is_empty());
+    }
+    dropper.drag_leave(&mut tree, root);
+    assert!(tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
+    dropper.drag_leave(&mut tree, root);
+    dropper.drag_leave(&mut tree, root);
+    assert!(!tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
+    assert!(
+        !dropper
+            .drag_over(&mut tree, root, coordinates, [0.0; 2], offer)
+            .prevent_default
+    );
+    assert!(
+        dropper
+            .protected_hover(&mut tree, root, coordinates, point, true)
+            .prevent_default
+    );
+    for batch in [
+        vec![png.clone(); 3],
+        vec![BrowserFileMeta::new("too.png", "", 33)],
+        vec![BrowserFileMeta::new("fake.exe", "image/png", 1)],
+        vec![BrowserFileMeta::new("..", "", 1)],
+        vec![BrowserFileMeta::new("bad\0.png", "", 1)],
+        vec![BrowserFileMeta::new("path/", "", 1)],
+    ] {
+        let hover = dropper.drag_over(&mut tree, root, coordinates, point, &batch);
+        assert_eq!(hover.drop_effect, BrowserDropEffect::None);
+        assert!(!hover.prevent_default);
+        assert_eq!(tree.state_attr(zone, "data-drop-rejected"), Some("true"));
+        let result = dropper.drop_files(
+            &mut tree,
+            root,
+            coordinates,
+            point,
+            batch.into_iter().map(|meta| (meta, 0)).collect(),
+        );
+        assert_eq!(result, Default::default());
+        assert!(tree.pending_actions().is_empty());
+    }
+    let result = dropper.drop_files(
+        &mut tree,
+        root,
+        coordinates,
+        point,
+        vec![(png.clone(), 17), (png, 18)],
+    );
+    assert!(result.prevent_default);
+    assert_eq!(result.drop_effect, BrowserDropEffect::Copy);
+    assert!(
+        matches!(tree.drain_actions().next(), Some(UiAction::ExternalFileDrop { target, paths, .. }) if target == zone && paths == vec![PathBuf::from("图.PNG"); 2])
+    );
+    let ids = result.accepted_handles;
+    assert_eq!(ids.len(), 2);
+    assert!(ids[0] < ids[1]);
+    assert_eq!(dropper.take_file(ids[0]), Some(17));
+    assert_eq!(dropper.take_file(ids[0]), None);
+    dropper.clear(&mut tree, root);
+    assert_eq!(dropper.take_file(ids[1]), None);
+    let after_clear = dropper.drop_files(
+        &mut tree,
+        root,
+        coordinates,
+        point,
+        vec![(BrowserFileMeta::new("valid.png", "", 1), 19)],
+    );
+    assert!(after_clear.accepted_handles[0] > ids[1]);
+}
+
+#[test]
+fn browser_file_handles_are_bounded_and_never_reused() {
+    use fret_host::browser::{BrowserFileDrop, BrowserFileMeta};
+    let (mut tree, root, _) = file_zone();
+    let mut dropper = BrowserFileDrop::<usize>::default();
+    let mut send = |dropper: &mut BrowserFileDrop<usize>, count| {
+        let files = (0..count)
+            .map(|i| (BrowserFileMeta::new("same.txt", "", 0), i))
+            .collect();
+        dropper
+            .drop_files(&mut tree, root, Default::default(), [30.0, 20.0], files)
+            .accepted_handles
+    };
+    let capacity = BrowserFileDrop::<usize>::CAPACITY;
+    assert!(send(&mut dropper, capacity + 1).is_empty());
+    let ids = send(&mut dropper, capacity);
+    assert_eq!(ids.len(), capacity);
+    let newest = send(&mut dropper, 1)[0];
+    assert!(newest > ids[capacity - 1]);
+    assert_eq!(dropper.take_file(ids[0]), None);
+    assert_eq!(dropper.take_file(ids[1]), Some(1));
+    assert_eq!(dropper.take_file(newest), Some(0));
+}
+
+#[test]
+fn browser_gamepads_emit_only_seat_local_deltas_and_neutral_resets() {
+    use fret_core::{
+        GamepadAxis, InputEvent, NavDirection, SeatId, behaviors::ControllerGlyphFamily,
+    };
+    use fret_host::browser::{
+        BrowserGamepadFamily as Family, BrowserGamepadPoller, BrowserGamepadSnapshot,
+    };
+    for (name, family) in [
+        ("DualSense", Family::PlayStation),
+        ("DualShock", Family::PlayStation),
+        ("054C", Family::PlayStation),
+        ("Nintendo", Family::Nintendo),
+        ("Switch", Family::Nintendo),
+        ("057e", Family::Nintendo),
+        ("Xbox", Family::Xbox),
+        ("XInput", Family::Xbox),
+        ("045E", Family::Xbox),
+        ("Unknown", Family::Generic),
+    ] {
+        assert_eq!(Family::from_id(name), family);
+    }
+    let mut first = BrowserGamepadSnapshot::standard(2, "DualSense");
+    first.buttons = vec![(false, 0.0); 18];
+    first.buttons[0] = (true, 1.0);
+    first.buttons[12] = (true, 1.0);
+    first.axes = vec![0.5, f32::NAN, 0.0, 0.0];
+    let mut second = first.clone();
+    second.index = 9;
+    second.id = "Switch".into();
+    second.buttons.fill((false, 0.0));
+    second.buttons[7] = (true, 0.75);
+    second.buttons[16] = (true, 1.0);
+    second.axes = vec![0.0, 0.0, 0.0, -2.0];
+    let mut poller = BrowserGamepadPoller::default();
+    let primary = SeatId::PRIMARY;
+    let other = SeatId(1);
+    let events = poller.poll(&[second.clone(), first.clone()]);
+    assert_eq!(poller.seat(2), Some(primary));
+    assert_eq!(poller.seat(9), Some(other));
+    assert_eq!(
+        poller.glyphs().collect::<Vec<_>>(),
+        [
+            (primary, ControllerGlyphFamily::PlayStation),
+            (other, ControllerGlyphFamily::Nintendo)
+        ]
+    );
+    assert_eq!(
+        events,
+        [
+            InputEvent::GamepadButton {
+                seat: primary,
+                button: KeyCode::GamepadSouth,
+                pressed: true,
+                repeat: false
+            },
+            InputEvent::GamepadNavigationHold {
+                seat: primary,
+                direction: Some(NavDirection::Up)
+            },
+            InputEvent::GamepadAxis {
+                seat: primary,
+                axis: GamepadAxis::LeftStickX,
+                value: 0.5
+            },
+            InputEvent::GamepadButton {
+                seat: other,
+                button: KeyCode::GamepadR2,
+                pressed: true,
+                repeat: false
+            },
+            InputEvent::GamepadAxis {
+                seat: other,
+                axis: GamepadAxis::RightStickY,
+                value: -1.0
+            },
+            InputEvent::GamepadAxis {
+                seat: other,
+                axis: GamepadAxis::R2,
+                value: 0.75
+            },
+        ]
+    );
+    assert!(poller.poll(&[first.clone(), second.clone()]).is_empty());
+    first.buttons[15].0 = true;
+    assert_eq!(
+        poller.poll(&[first.clone(), second.clone()]),
+        [InputEvent::GamepadNavigationHold {
+            seat: primary,
+            direction: Some(NavDirection::UpRight)
+        }]
+    );
+    first.connected = false;
+    assert_eq!(
+        poller.poll(&[first, second.clone()]),
+        [
+            InputEvent::GamepadButton {
+                seat: primary,
+                button: KeyCode::GamepadSouth,
+                pressed: false,
+                repeat: false
+            },
+            InputEvent::GamepadNavigationHold {
+                seat: primary,
+                direction: None
+            },
+            InputEvent::GamepadAxis {
+                seat: primary,
+                axis: GamepadAxis::LeftStickX,
+                value: 0.0
+            },
+        ]
+    );
+    assert_eq!(poller.seat(2), None);
+    assert_eq!(poller.seat(9), Some(other));
+    let reset = poller.reset();
+    assert_eq!(
+        reset,
+        [
+            InputEvent::GamepadButton {
+                seat: other,
+                button: KeyCode::GamepadR2,
+                pressed: false,
+                repeat: false
+            },
+            InputEvent::GamepadAxis {
+                seat: other,
+                axis: GamepadAxis::RightStickY,
+                value: 0.0
+            },
+            InputEvent::GamepadAxis {
+                seat: other,
+                axis: GamepadAxis::R2,
+                value: 0.0
+            },
+        ]
+    );
+    assert!(poller.reset().is_empty());
+    assert_eq!(poller.poll(std::slice::from_ref(&second)).len(), 3);
+    assert_eq!(poller.poll(&[]), reset);
+    second.standard_mapping = false;
+    assert!(poller.poll(&[second]).is_empty());
+}
+
+#[test]
+fn browser_gamepad_standard_buttons_and_slot_replacement() {
+    use fret_core::{GamepadAxis, InputEvent, NavDirection, SeatId};
+    use fret_host::browser::{BrowserGamepadPoller, BrowserGamepadSnapshot};
+
+    let seat = SeatId::PRIMARY;
+    let mut pad = BrowserGamepadSnapshot::standard(4, "Xbox");
+    let mut poller = BrowserGamepadPoller::default();
+    pad.buttons = vec![(true, 1.0); 18];
+    let mut expected: Vec<_> = [
+        KeyCode::GamepadSouth,
+        KeyCode::GamepadEast,
+        KeyCode::GamepadWest,
+        KeyCode::GamepadNorth,
+        KeyCode::GamepadL1,
+        KeyCode::GamepadR1,
+        KeyCode::GamepadL2,
+        KeyCode::GamepadR2,
+        KeyCode::GamepadSelect,
+        KeyCode::GamepadStart,
+        KeyCode::GamepadL3,
+        KeyCode::GamepadR3,
+    ]
+    .into_iter()
+    .map(|button| InputEvent::GamepadButton {
+        seat,
+        button,
+        pressed: true,
+        repeat: false,
+    })
+    .collect();
+    // Opposing directions cancel. Neither system nor vendor buttons generate shortcuts.
+    expected.extend(
+        [GamepadAxis::L2, GamepadAxis::R2].map(|axis| InputEvent::GamepadAxis {
+            seat,
+            axis,
+            value: 1.0,
+        }),
+    );
+    assert_eq!(poller.poll(std::slice::from_ref(&pad)), expected);
+    pad.buttons.clear();
+    assert_eq!(
+        poller.poll(std::slice::from_ref(&pad)).len(),
+        expected.len()
+    );
+    pad.buttons.resize(15, (false, 0.0));
+    pad.buttons[13].0 = true;
+    pad.buttons[14].0 = true;
+    let held = InputEvent::GamepadNavigationHold {
+        seat,
+        direction: Some(NavDirection::DownLeft),
+    };
+    let released = InputEvent::GamepadNavigationHold {
+        seat,
+        direction: None,
+    };
+    assert_eq!(poller.poll(std::slice::from_ref(&pad)), [held.clone()]);
+    pad.id = "DualShock".into();
+    assert_eq!(
+        poller.poll(std::slice::from_ref(&pad)),
+        [released.clone(), held]
+    );
+    pad.standard_mapping = false;
+    assert_eq!(poller.poll(&[pad]), [released]);
+    assert_eq!(poller.seat(4), None);
+}
+
+#[test]
+fn browser_eyedropper_rejects_malformed_colors_and_stale_promises() {
+    use fret_host::browser::{
+        BrowserEyeDropperAvailability::*, BrowserEyeDropperOutcome::*, BrowserEyeDropperState,
+        parse_srgb_hex,
+    };
+    use fret_render::Color;
+    for value in [
+        "",
+        "123456",
+        "#123",
+        "#abcd",
+        "#abcdef00",
+        "#gg0000",
+        " #012345",
+        "#12345é",
+        "#123456\n",
+        "#+12345",
+    ] {
+        assert_eq!(parse_srgb_hex(value), None);
+    }
+    assert_eq!(parse_srgb_hex("#000000"), Some(Color::BLACK));
+    assert_eq!(parse_srgb_hex("#FFFFFF"), Some(Color::WHITE));
+    assert_eq!(
+        parse_srgb_hex("#aB0080"),
+        Some(Color::from_srgb8(171, 0, 128, 255))
+    );
+    let mut picker = BrowserEyeDropperState::default();
+    assert_eq!(picker.begin(Unsupported), None);
+    let first = picker.begin(Supported).unwrap();
+    assert_eq!(picker.cancel(), Some(Cancelled));
+    assert_eq!(picker.cancel(), None);
+    let second = picker.begin(Supported).unwrap();
+    assert!(second > first);
+    assert_eq!(picker.complete(first, Sampled(Color::WHITE)), None);
+    let third = picker.begin(Supported).unwrap();
+    assert_eq!(picker.complete(second, Unavailable), None);
+    assert_eq!(
+        picker.complete(third, Sampled(Color::BLACK)),
+        Some(Sampled(Color::BLACK))
+    );
+    assert_eq!(picker.complete(third, Cancelled), None);
+    let blurred = picker.begin(Supported).unwrap();
+    assert_eq!(picker.cancel(), Some(Cancelled));
+    assert_eq!(picker.complete(blurred, Sampled(Color::WHITE)), None);
+}
+
+#[test]
+fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
+    use fret_a11y::SemanticPresentation;
+    use fret_core::{SeatId, semantics::LiveRegion};
+    let (mut tree, root, first, mut text) = editor_fixture("", TextEditConfig::default());
+    let second = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("".into()),
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(32.0);
+                style.focus_mode = FocusMode::All;
+            }),
+        )
+        .unwrap();
+    tree.set_text_input(second, Some(TextEditConfig::default()));
+    let stop = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.focus_mode = FocusMode::All;
+                style.width = Length::Px(24.0);
+                style.height = Length::Px(24.0);
+            }),
+        )
+        .unwrap();
+    tree.set_control_semantics(
+        second,
+        Some(ControlSemantics {
+            role: SemanticsRole::TextInput,
+            active_descendant: Some(stop),
+            live: Some(LiveRegion::Polite),
+            ..Default::default()
+        }),
+    );
+    let seat = SeatId(7);
+    assert!(tree.set_focus_for_seat(root, seat, second));
+    let extent = [480.0, 120.0];
+    SurfaceFrameInput::new(root, ViewportMetrics::new(extent), 1.0, 0.0)
+        .with_mapping(mapping(extent, 1.0))
+        .layout(&mut tree, &mut text);
+    let mut a = BrowserInput::default();
+    let mut b = BrowserInput::with_seat(seat);
+    assert_eq!(a.ime.seat(), SeatId::PRIMARY);
+    assert_eq!(a.aria.seat(), SeatId::PRIMARY);
+    assert_eq!(b.ime.seat(), seat);
+    assert_eq!(b.aria.seat(), seat);
+    let bounds = tree.bounds(second).unwrap();
+    let point = [bounds.x + 4.0, bounds.y + 4.0];
+    assert!(
+        !a.ime
+            .focus_on_pointer_down(&tree, root, point, |_| unreachable!())
+    );
+    assert!(b.ime.focus_on_pointer_down(&tree, root, point, |target| {
+        assert_eq!(target.node, second);
+    }));
+    assert_eq!(
+        SemanticPresentation::logical_focus(&tree, root),
+        Some(first)
+    );
+    assert_eq!(
+        SemanticPresentation::logical_focus_for_seat(&tree, root, seat),
+        Some(second)
+    );
+    assert_eq!(tree.ime_query(root, &mut text).unwrap().node, first);
+    assert_eq!(
+        tree.ime_query_for_seat(root, seat, &mut text).unwrap().node,
+        second
+    );
+    for (input, node) in [(&mut a, first), (&mut b, second)] {
+        input.aria.activate();
+        let snapshot = input
+            .ime
+            .synchronize(&tree, root, &mut text, Default::default())
+            .unwrap();
+        assert_eq!(snapshot.target.node, node);
+        let projection = input.aria.project(
+            &tree,
+            root,
+            Default::default(),
+            Some(snapshot.target),
+            |_| None,
+        );
+        assert_eq!(projection.focus, Some(AriaId::ImeProxy));
+        assert_eq!(projection.ime_proxy.unwrap().target.node, node);
+        assert!(input.ime.composition_start(&mut tree, root));
+    }
+    assert!(a.ime.composition_update(&mut tree, root, "あ", None));
+    assert!(b.ime.composition_update(&mut tree, root, "文", None));
+    assert!(a.ime.composition_end(&mut tree, root, "A", 10));
+    assert!(tree.marked_range_utf16(second).is_some());
+    assert!(b.ime.composition_end(&mut tree, root, "B", 11));
+    for (input, value) in [(&mut a, "A"), (&mut b, "B")] {
+        let snapshot = input
+            .ime
+            .synchronize(&tree, root, &mut text, Default::default())
+            .unwrap();
+        assert_eq!(snapshot.surrounding.unwrap().text, value);
+    }
+    let BrowserKeyDown::Dispatch(event) = b.key_down(
+        KeyStroke::logical(KeyCode::Backspace, Default::default()),
+        false,
+        false,
+        12,
+        ShortcutPlatform::Control,
+    ) else {
+        panic!("expected a key event");
+    };
+    assert_eq!(b.ime.dispatch_key(&mut tree, root, event).seat, seat);
+    assert_eq!(tree.text_edit(second).unwrap().draft(), "");
+    assert!(
+        b.ime
+            .text_input(
+                &mut tree,
+                root,
+                BrowserInputPhase::Input,
+                BrowserTextEdit::Insert("C"),
+                13
+            )
+            .consumed
+    );
+    assert_eq!(tree.text_edit(first).unwrap().draft(), "A");
+    assert_eq!(tree.text_edit(second).unwrap().draft(), "C");
+    assert!(b.ime.composition_start(&mut tree, root));
+    assert!(b.ime.composition_update(&mut tree, root, "仮", None));
+    assert!(b.ime.composition_update(&mut tree, root, "", None));
+    assert!(b.ime.composition_update(&mut tree, root, "文", None));
+    assert!(b.ime.composition_end(&mut tree, root, "", 14));
+    assert!(tree.marked_range_utf16(second).is_none());
+    assert_eq!(tree.text_edit(second).unwrap().draft(), "C");
+    let primary = a
+        .aria
+        .project(&tree, root, Default::default(), None, |_| None);
+    let secondary = b
+        .aria
+        .project(&tree, root, Default::default(), None, |_| None);
+    fn find(projection: &AriaProjection, node: NodeId) -> &fret_host::browser::AriaNode {
+        projection
+            .nodes
+            .iter()
+            .find(|entry| entry.target.node == node)
+            .unwrap()
+    }
+    assert_eq!(primary.focus.as_ref(), Some(&find(&primary, first).id));
+    assert_eq!(secondary.focus.as_ref(), Some(&find(&secondary, second).id));
+    assert_eq!(find(&primary, second).semantics.active_descendant, None);
+    assert_eq!(find(&primary, second).semantics.live, Some(LiveRegion::Off));
+    assert_eq!(
+        find(&secondary, second).semantics.active_descendant,
+        Some(stop)
+    );
+    assert_eq!(
+        find(&secondary, second).semantics.live,
+        Some(LiveRegion::Polite)
+    );
+    assert!(b.aria.focus_from_dom(
+        &mut tree,
+        &mut DataStore::new(),
+        &mut BaseRuntime::default(),
+        root,
+        find(&secondary, stop).action_target
+    ));
+    assert_eq!(tree.focused_for_seat(seat), Some(stop));
+    assert_eq!(tree.focused(), Some(first));
+    assert!(
+        b.ime
+            .synchronize(&tree, root, &mut text, Default::default())
+            .is_none()
+    );
+    b.ime.blur(&mut tree, root);
+    assert_eq!(b.ime.seat(), seat);
+    b.ime.set_seat(SeatId::PRIMARY);
+    b.aria.set_seat(SeatId::PRIMARY);
+    assert_eq!(
+        b.ime
+            .synchronize(&tree, root, &mut text, Default::default())
+            .unwrap()
+            .target
+            .node,
+        first
+    );
+    assert_eq!(b.aria.seat(), SeatId::PRIMARY);
 }

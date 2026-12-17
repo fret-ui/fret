@@ -1117,8 +1117,19 @@ impl UiTree {
     /// Focuses an eligible accessibility target on the primary seat.
     #[must_use]
     pub fn set_accessibility_focus(&mut self, root: NodeId, id: NodeId) -> bool {
+        self.set_accessibility_focus_for_seat(root, SeatId::PRIMARY, id)
+    }
+
+    /// Applies assistive focus within one seat's keyboard scope.
+    #[must_use]
+    pub fn set_accessibility_focus_for_seat(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        id: NodeId,
+    ) -> bool {
         self.accepts_accessibility_focus(id)
-            && self.focus_in(root, SeatId::PRIMARY, Some(id), FocusCause::Accessibility)
+            && self.focus_in(root, seat, Some(id), FocusCause::Accessibility)
     }
 
     /// Focuses a node for one seat using the given surface's keyboard scopes.
@@ -1476,7 +1487,17 @@ impl UiTree {
     /// Returns the node that receives pointer focus when activating `id` inside `root`,
     /// following any active `forward_focus` chain.
     pub fn pointer_focus_target(&self, root: NodeId, id: NodeId) -> Option<NodeId> {
-        let eligible = |target| self.can_interact_in(root, target, Interaction::Focus);
+        self.pointer_focus_target_for_seat(root, SeatId::PRIMARY, id)
+    }
+
+    /// Resolves pointer focus forwarding within the given seat's trap.
+    pub fn pointer_focus_target_for_seat(
+        &self,
+        root: NodeId,
+        seat: SeatId,
+        id: NodeId,
+    ) -> Option<NodeId> {
+        let eligible = |target| self.can_interact_for_seat(root, seat, target, Interaction::Focus);
         self.resolve_focus_for(id, FocusCause::Pointer, &eligible)
     }
 

@@ -1,8 +1,8 @@
 use std::fmt;
 
 use fret_core::{
-    InputEvent, KeyCode, KeyStroke, NodeId, OccupantId, SeatId, UiTree,
-    behaviors::Interaction,
+    ChangeSource, InputContext, InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke,
+    NodeId, OccupantId, SeatId, SeatStamp, UiTree,
     input::ShortcutPlatform,
     text::{DocRevision, ImePurpose, TextLayoutCache, Utf16Range},
 };
@@ -108,6 +108,7 @@ pub struct BrowserTextResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EditorSession {
+    seat: SeatStamp,
     root: NodeId,
     target: OccupantId,
     focus_revision: u64,
@@ -115,16 +116,14 @@ struct EditorSession {
 }
 
 impl EditorSession {
-    fn current(tree: &UiTree, root: NodeId) -> Option<Self> {
-        let id = tree.focused()?;
+    fn current(tree: &UiTree, root: NodeId, seat: SeatId) -> Option<Self> {
+        let id = tree.ime_target_for_seat(root, seat)?;
         let edit = tree.text_edit(id)?;
-        (edit.is_editing()
-            && tree.window_has_focus(root)
-            && tree.can_interact_in(root, id, Interaction::Edit))
-        .then_some(Self {
+        Some(Self {
+            seat: tree.seat_stamp(seat),
             root,
             target: tree.occupant_id(id)?,
-            focus_revision: tree.focus_revision_for_seat(SeatId::PRIMARY),
+            focus_revision: tree.focus_revision_for_seat(seat),
             incarnation: edit.editor_incarnation(),
         })
     }
@@ -132,6 +131,7 @@ impl EditorSession {
 
 #[derive(Debug, Default)]
 pub struct ImeProxy {
+    seat: SeatId,
     editor: Option<EditorSession>,
     composition: Option<DocRevision>,
     enter_lock: Option<u64>,
@@ -139,6 +139,45 @@ pub struct ImeProxy {
 }
 
 impl ImeProxy {
+    /// Creates an unbound proxy for one keyboard seat.
+    pub fn with_seat(seat: SeatId) -> Self {
+        Self {
+            seat,
+            ..Self::default()
+        }
+    }
+
+    /// The seat used for editor ownership, key dispatch and geometry.
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Invalidates the DOM binding on a seat change. Blur first to discard an active mark.
+    pub fn set_seat(&mut self, seat: SeatId) {
+        if self.seat != seat {
+            *self = Self::with_seat(seat);
+        }
+    }
+
+    fn context(&self, root: NodeId) -> InputContext<'static> {
+        InputContext {
+            surface: root,
+            seat: self.seat,
+            device: InputDeviceId::DEFAULT,
+            hit_filter: None,
+        }
+    }
+
+    /// Routes a BrowserKeyDown::Dispatch event or its key release to this proxy's seat.
+    pub fn dispatch_key(
+        &self,
+        tree: &mut UiTree,
+        root: NodeId,
+        event: InputEvent,
+    ) -> InputResponse {
+        tree.dispatch_input_with_context(self.context(root), event.into(), None, None, None)
+    }
+
     /// In the primary `pointerdown` handler, dispatch the pointer first and call this while
     /// still in the same turn. `focus` calls `preventDefault()` and focuses the textarea with
     /// `{ preventScroll: true }`. A hit on an eligible editor must agree with retained focus.
@@ -149,16 +188,17 @@ impl ImeProxy {
         point: [f32; 2],
         focus: impl FnOnce(OccupantId),
     ) -> bool {
-        let Some(hit) = tree.hit_test(root, point) else {
+        let Some(hit) = self.context(root).hit_at(tree, point) else {
             return false;
         };
-        let Some(editor) = EditorSession::current(tree, root).filter(|editor| {
+        let Some(editor) = EditorSession::current(tree, root, self.seat).filter(|editor| {
             editor.target.node == hit
                 || (hit != root
                     && std::iter::successors(Some(hit), |&node| tree.parent(node))
                         .take_while(|&node| node != root)
                         .any(|node| {
-                            tree.pointer_focus_target(root, node) == Some(editor.target.node)
+                            tree.pointer_focus_target_for_seat(root, self.seat, node)
+                                == Some(editor.target.node)
                         }))
         }) else {
             return false;
@@ -177,10 +217,10 @@ impl ImeProxy {
         text: &mut TextLayoutCache,
         coordinates: BrowserCoordinates,
     ) -> Option<ImeProxySnapshot> {
-        let editor = EditorSession::current(tree, root);
+        let editor = EditorSession::current(tree, root, self.seat);
         self.bind(editor);
         let editor = editor?;
-        let query = tree.ime_query(root, text)?;
+        let query = tree.ime_query_for_seat(root, self.seat, text)?;
         let edit = tree.text_edit(query.node)?;
         let config = edit.config()?;
         let input_mode = config.input_mode.map_or_else(
@@ -217,22 +257,22 @@ impl ImeProxy {
         if self.editor != editor {
             *self = Self {
                 editor,
-                ..Self::default()
+                ..Self::with_seat(self.seat)
             };
         }
     }
 
     fn current(&self, tree: &UiTree, root: NodeId) -> Option<NodeId> {
         let editor = self.editor?;
-        (EditorSession::current(tree, root) == Some(editor)).then_some(editor.target.node)
+        (EditorSession::current(tree, root, self.seat) == Some(editor))
+            .then_some(editor.target.node)
     }
 
     pub fn blur(&mut self, tree: &mut UiTree, root: NodeId) {
         if let Some(id) = self.current(tree, root) {
-            let _ = tree.discard_text_preedit(root, id);
-            tree.finish_ime_key_sequence(root);
+            tree.with_input_origin(root, self.seat, |tree| tree.discard_text_preedit(root, id));
         }
-        *self = Self::default();
+        *self = Self::with_seat(self.seat);
     }
 
     pub fn composition_start(&mut self, tree: &mut UiTree, root: NodeId) -> bool {
@@ -241,7 +281,7 @@ impl ImeProxy {
         };
         self.enter_lock = None;
         self.held_enter = false;
-        tree.resume_text_ime(root, id);
+        tree.with_input_origin(root, self.seat, |tree| tree.resume_text_ime(root, id));
         self.composition = tree.text_edit(id).map(|edit| edit.doc_revision());
         self.composition.is_some()
     }
@@ -261,13 +301,21 @@ impl ImeProxy {
         let Some(id) = self.composing(tree, root) else {
             return false;
         };
-        let result = tree.dispatch(
+        // An empty DOM update clears the mark while the browser still owns the session.
+        // Avoid arming the native confirm-key handoff on this intermediate event.
+        if text.is_empty() {
+            let changed =
+                tree.with_input_origin(root, self.seat, |tree| tree.discard_text_preedit(root, id));
+            self.composition = tree.text_edit(id).map(|edit| edit.doc_revision());
+            return changed;
+        }
+        let result = self.dispatch_key(
+            tree,
             root,
             InputEvent::ImePreedit {
                 text: text.into(),
                 selection_utf16,
             },
-            Default::default(),
         );
         self.composition = tree.text_edit(id).map(|edit| edit.doc_revision());
         result.consumed
@@ -285,19 +333,17 @@ impl ImeProxy {
         let Some(id) = id else {
             return false;
         };
-        let consumed = if text.is_empty() {
-            tree.discard_text_preedit(root, id)
+        // DOM owns the terminating key. Settle the stamped range directly so the native
+        // confirm-key handoff is never armed or cleared for a different seat.
+        let stamp = tree.with_input_origin(root, self.seat, |tree| tree.capture_ime_commit(id));
+        let consumed = if let Some(stamp) = stamp {
+            tree.commit_ime_text(root, stamp, text, ChangeSource::Keyboard)
+        } else if text.is_empty() {
+            false
         } else {
-            tree.dispatch(
-                root,
-                InputEvent::TextCommit(text.into()),
-                Default::default(),
-            )
-            .consumed
+            self.dispatch_key(tree, root, InputEvent::TextCommit(text.into()))
+                .consumed
         };
-        // The DOM adapter owns the terminating key. Retire the core's native handoff so a
-        // subsequent intentional Enter follows the ordinary keyboard route.
-        tree.finish_ime_key_sequence(root);
         self.enter_lock = Some(monotonic_ns.saturating_add(COMPOSITION_TAIL_NS));
         consumed
     }
@@ -392,7 +438,7 @@ impl ImeProxy {
         };
         let event = match edit {
             BrowserTextEdit::Insert(text) => {
-                tree.resume_text_ime(root, id);
+                tree.with_input_origin(root, self.seat, |tree| tree.resume_text_ime(root, id));
                 InputEvent::TextCommit(text.into())
             }
             BrowserTextEdit::DeleteBackward => key(KeyCode::Backspace),
@@ -415,7 +461,7 @@ impl ImeProxy {
                 return BrowserTextResult::default();
             }
         };
-        let consumed = tree.dispatch(root, event, Default::default()).consumed;
+        let consumed = self.dispatch_key(tree, root, event).consumed;
         BrowserTextResult {
             prevent_default,
             consumed,

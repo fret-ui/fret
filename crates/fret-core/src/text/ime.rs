@@ -547,11 +547,18 @@ impl UiTree {
             }
         };
         /// Returns the focused editor's candidate area using the current layout.
-        pub fn ime_query(&self, root: NodeId, text: &mut TextLayoutCache) -> Option<ImeQuery> = {
+        pub fn ime_query(&self, root: NodeId, text: &mut TextLayoutCache) -> Option<ImeQuery> =
+            self.ime_query_for_seat(root, self.event_seat(), text);
+        /// Returns the editor that owns this seat's active input method on the surface.
+        pub fn ime_target_for_seat(&self, root: NodeId, seat: SeatId) -> Option<NodeId> = {
             if !self.window_has_focus(root) { return None; }
-            let seat = self.event_seat();
             let node = self.focused_text_editor(root, seat)?;
             if !self.can_interact_for_seat(root, seat, node, Interaction::Edit) { return None; }
+            self.active_text_edit(node).map(|_| node)
+        };
+        /// Projects the named seat's caret and marked range using the current layout.
+        pub fn ime_query_for_seat(&self, root: NodeId, seat: SeatId, text: &mut TextLayoutCache) -> Option<ImeQuery> = {
+            let node = self.ime_target_for_seat(root, seat)?;
             let edit = self.active_text_edit(node)?;
             let view = text.editor_view(self, root, node)?;
             let marked = edit.marked_range();

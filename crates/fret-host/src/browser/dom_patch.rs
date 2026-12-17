@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use fret_core::{
     NodeId,
     semantics::{
-        HasPopup, SemanticsActions as Actions, SemanticsFlags as Flags, SemanticsNode,
+        HasPopup, LiveRegion, SemanticsActions as Actions, SemanticsFlags as Flags, SemanticsNode,
         SemanticsRole as Role,
     },
 };
@@ -220,8 +220,16 @@ pub(in crate::browser) fn attributes<E>(
             HasPopup::Dialog => "dialog",
         });
     let owns = (!children.is_empty()).then(|| children.join(" "));
+    let live = semantic
+        .and_then(|node| node.live)
+        .map(|priority| match priority {
+            LiveRegion::Polite => "polite",
+            LiveRegion::Assertive => "assertive",
+            LiveRegion::Off => "off",
+        });
     for (name, value) in [
         ("role", role_name),
+        ("aria-live", live),
         (
             "aria-label",
             semantic.and_then(|semantic| semantic.label.as_deref()),
@@ -650,6 +658,16 @@ mod tests {
             .unwrap();
         let mut owner = SemanticsNode::new(Role::ListBox);
         let mut owner_dom = Attributes::default();
+        for (priority, expected) in [
+            (Some(LiveRegion::Polite), Some("polite")),
+            (Some(LiveRegion::Assertive), Some("assertive")),
+            (Some(LiveRegion::Off), Some("off")),
+            (None, None),
+        ] {
+            owner.live = priority;
+            owner_dom.apply(Some(&owner), &HashMap::new());
+            assert_eq!(owner_dom.get("aria-live"), expected);
+        }
         let mut row_dom = Attributes::default();
         let mut ids = HashMap::from([(first, "item-1".into()), (second, "item-2".into())]);
         for (node, expected) in [(first, "item-1"), (second, "item-2")] {
