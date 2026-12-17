@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use allocation_counter::measure;
 use fret_core::{
-    NodeId, UiTree, UiValue,
+    InputEvent, KeyCode, KeyStroke, NodeId, SeatId, UiTree, UiValue,
     layout::{LayoutPass, ViewportMetrics},
 };
 use fret_data::{DataStore, blueprint::parse_blueprint_with_tags, patch::MountOptions};
@@ -366,14 +366,42 @@ fn lazy_row_selection_reuses_exception_storage_and_mounted_windows() {
             .table
             .set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
         let mut buffers = TableWindowBuffers::default();
+        mounted
+            .sync_window_into(tree, request(0.), &mut buffers, |_, _| {})
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([160., 120.])));
+        let first = mounted
+            .row_slot_token(&TableRowKey::Data("record-0".into()))
+            .unwrap();
+        let second = mounted
+            .row_slot_token(&TableRowKey::Data("record-1".into()))
+            .unwrap();
+        let surface = tree.interaction_root(first.occupant().node);
+        assert!(tree.set_focus_in(surface, first.occupant().node));
+        let primary = tree.shortcut_platform().primary_modifiers();
+        let select_all = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("a".into()), primary),
+            repeat: false,
+        };
         assert_idle(|| {
-            assert!(mounted.table.select_all_rows());
-            assert!(mounted.table.select_row("record-1", false, true));
-            assert_eq!(mounted.table.selected_row_count(), 499);
-            assert_eq!(mounted.table.selected_rows().next(), Some("record-0"));
-            mounted
+            let window = mounted
                 .sync_window_into(tree, request(0.), &mut buffers, |_, _| {})
                 .unwrap();
+            assert!(mounted.handle_row_key(tree, window, &select_all));
+            assert!(mounted.select_row_slot(
+                tree,
+                surface,
+                SeatId::PRIMARY,
+                first,
+                Default::default()
+            ));
+            assert_eq!(mounted.table.row_selection().len(), 1);
+            assert!(!mounted.table.is_all_rows_selected_except());
+            assert!(mounted.handle_row_key(tree, window, &select_all));
+            assert!(mounted.select_row_slot(tree, surface, SeatId::PRIMARY, second, primary));
+            assert_eq!(mounted.table.row_selection().exceptions().unwrap().len(), 1);
+            assert_eq!(mounted.table.selected_row_count(), 499);
+            assert_eq!(mounted.table.selected_rows().next(), Some("record-0"));
         });
     });
 }

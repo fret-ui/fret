@@ -110,8 +110,13 @@ impl Table {
         }
     }
 
-    /// Borrows the row model and its projection, including per-seat cursors.
-    pub fn row_selection(&self) -> RowSelection<'_> {
+    /// Borrows the row selection model, including exceptions and per-seat cursors.
+    pub fn row_selection(&self) -> &SelectionCore<RowKey> {
+        &self.selected_rows
+    }
+
+    /// Resolves lazy membership against the prepared rows and their eligibility.
+    pub fn row_selection_view(&self) -> RowSelection<'_> {
         RowSelection(self)
     }
 
@@ -189,20 +194,34 @@ impl Table {
         if self.selected_rows.mode() != SelectionMode::Multiple {
             return false;
         }
-        let Some(first) = focused.or_else(|| {
-            data_keys(&self.projected_rows).find(|key| !self.disabled_rows.contains(*key))
-        }) else {
-            return false;
-        };
-        seed_anchor(&mut self.selected_rows, seat, first);
         self.selected_rows.select_all_except();
+        if self
+            .selected_rows
+            .cursor(seat)
+            .and_then(|cursor| cursor.anchor.as_ref())
+            .is_some_and(|key| !self.row_selectable(key))
+        {
+            self.selected_rows
+                .set_cursor(seat, SeatSelectionCursor::default());
+        }
+        let first = focused.filter(|key| self.row_selectable(key)).or_else(|| {
+            data_keys(&self.projected_rows).find(|key| !self.disabled_rows.contains(*key))
+        });
+        if let Some(first) = first {
+            seed_anchor(&mut self.selected_rows, seat, first);
+        }
         self.row_selection_delta.clear();
         true
     }
 
     /// Selects a projected data row, using the current presentation order for a range.
     pub fn select_row(&mut self, row: &str, extend: bool, toggle: bool) -> bool {
-        self.select_projected_row(SeatId::PRIMARY, row, selection_op(extend, toggle), |_| true)
+        self.select_row_with(
+            SeatId::PRIMARY,
+            row,
+            selection_op(extend, toggle),
+            |disabled, key| !disabled.contains(key),
+        )
     }
 
     pub(crate) fn select_projected_row(
@@ -212,6 +231,16 @@ impl Table {
         op: SelectionOp,
         eligible: impl Fn(&RowKey) -> bool,
     ) -> bool {
+        self.select_row_with(seat, row, op, |_, key| eligible(key))
+    }
+
+    fn select_row_with(
+        &mut self,
+        seat: SeatId,
+        row: &str,
+        op: SelectionOp,
+        eligible: impl Fn(&HashSet<RowKey>, &RowKey) -> bool,
+    ) -> bool {
         self.prepare_rows();
         let Some(key) = self.raw.get(row).map(|row| &row.key) else {
             return false;
@@ -220,7 +249,7 @@ impl Table {
             &self.projected_rows,
             &self.raw,
             self.engine.prepared(),
-            eligible,
+            |key| eligible(&self.disabled_rows, key),
         );
         if !topology.eligibility(key).is_selectable() {
             return false;
