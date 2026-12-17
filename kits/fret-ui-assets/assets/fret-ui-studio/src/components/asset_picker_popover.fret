@@ -29,6 +29,11 @@ fn option_height(density: Length, text_scale: Number, hud_scale: Number) -> Numb
     max(density / 1dp, 1.4 * 16 * text_scale + 6) * hud_scale
 }
 
+skin AssetTriggerIconSkin {
+    color: $StudioTokens.text.secondary
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
 skin AssetPickerOptionSkin {
     ...StudioOptionSkin
     when .active && !.disabled {
@@ -212,7 +217,13 @@ export component AssetPickerPopover(
                 }
             }
             slot trigger {
-                Icon(glyph: $Icons.folder, size: 14dp, a11y: .decorative)
+                Icon(
+                    glyph: $Icons.folder,
+                    size: 14dp,
+                    color: null,
+                    skin: AssetTriggerIconSkin,
+                    a11y: .decorative,
+                ) @visual_from(&trigger, .disabled)
                 text(
                     reference == "" ? f"Choose {label}…" : reference,
                     w: 1fr,

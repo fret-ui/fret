@@ -19,6 +19,7 @@ export component TreeOutlinerRow(
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event rename(key: RowKey, label: String)
+    event cancel_rename(key: RowKey)
     event expand(key: RowKey)
 
     OutlinerRow(
@@ -34,6 +35,7 @@ export component TreeOutlinerRow(
         ...root,
     ) as export part item = item: Skin<Paint> {
         on rename(key, label) => emit self::rename(key, label)
+        on cancel_rename(key) => emit self::cancel_rename(key)
         on expand(key) => emit self::expand(key)
         fill accessories {
             slot accessories
@@ -146,11 +148,14 @@ component OutlinerPoolActionButton(
     disabled: Bool,
     ink: Color = $StudioTokens.text.secondary,
     pressed: Bool? = null,
+    checked: Bool? = null,
+    emit_click: Bool = true,
 ) {
     event activate()
 
     button(
         aria_pressed: pressed,
+        checked: checked,
         key: key,
         skin: OutlinerActionSkin,
         w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
@@ -159,12 +164,21 @@ component OutlinerPoolActionButton(
         a11y_label: label,
         disabled: disabled,
     ) as export part accessory: Skin<Paint> {
-        on click => emit self::activate()
+        on click => {
+            if emit_click {
+                emit self::activate()
+            }
+        }
         OutlinerActionGlyph(glyph: glyph, ink: disabled ? $StudioTokens.text.disabled : ink)
     }
 }
 
-component OutlinerPoolActions(label: String, actions: OutlinerActions, disabled: Bool) {
+component OutlinerPoolActions(
+    label: String,
+    actions: OutlinerActions,
+    disabled: Bool,
+    swipe_toggle: Bool = false,
+) {
     event visibility()
     event lock()
     event layer()
@@ -175,9 +189,11 @@ component OutlinerPoolActions(label: String, actions: OutlinerActions, disabled:
         glyph: actions.visible ? $Icons.eye : $Icons.eye_off,
         available: actions.can_toggle_visibility,
         disabled: disabled,
-        pressed: actions.visible,
+        pressed: swipe_toggle ? null : actions.visible,
+        checked: swipe_toggle ? actions.visible : null,
+        emit_click: !swipe_toggle,
         ink: actions.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
-    ) {
+    ) as export part visibility = accessory: Skin<Paint> {
         on activate => emit self::visibility()
     }
     OutlinerPoolActionButton(
@@ -230,6 +246,35 @@ export(package) component WorkbenchOutlinerPoolRow() {
     }
 }
 
+export(package) component WorkbenchOutlinerSwipePoolRow() {
+    state row_key: String = ""
+    state label: String = ""
+    state drop_zone: String = ""
+    state projection: WorkbenchOutlinerRowProjection? = null
+    let current = projection?.key == row_key ? projection : null
+    let actions: OutlinerActions = current?.actions ?? {}
+
+    OutlinerPoolRow(row_key: row_key, label: label, compact: true, drop_zone: drop_zone)
+        as export part item = item: Skin<Paint> {
+        export part indent = indent: Skin<Paint>
+        export part trigger = trigger: Skin<Paint>
+        export part input = input: Skin<Paint, Typography>
+        export part label = label: Skin<Paint, Typography>
+        fill accessories {
+            OutlinerPoolActions(
+                label: label,
+                actions: actions,
+                disabled: current?.disabled ?? false,
+                swipe_toggle: true,
+            ) as export part layer = layer: Skin<Paint> {
+                export part toggle = visibility: Skin<Paint>
+                on lock => emit outliner_lock(row_key)
+                on layer => emit outliner_layer(row_key)
+            }
+        }
+    }
+}
+
 component OutlinerInlineRows(label: String, inout selection: List<RowKey> = []) wraps headless::Listbox {
     event change(keys: List<RowKey>)
 
@@ -249,22 +294,30 @@ export component TreeOutliner(
     inout selection: List<RowKey> = [],
     view_height: Size = 144dp,
     drag_kind: Int? = null,
+    external_drop_kind: Int? = null,
+    activate_on_click: Bool = false,
     swipe_toggle: Bool = false,
     empty: Bool = false,
     empty_label: String = "No objects",
     compact: Bool = false,
-    row_template: String = compact ? "WorkbenchOutlinerPoolRow" : "TreeOutlinerPoolRow",
+    row_template: String = compact ? (
+        swipe_toggle ? "WorkbenchOutlinerSwipePoolRow" : "WorkbenchOutlinerPoolRow"
+    ) : "TreeOutlinerPoolRow",
     row_capacity: Int = 32,
     content_key: String = "outliner-content",
     loading: Bool = false,
     loading_label: String = "Loading objects…",
-    inline_rows: Bool = len(items ?? []) > 0,
+    inline_rows: Bool = items != null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(keys: List<RowKey>)
+    event activate(key: RowKey)
     event expand(key: RowKey)
     event rename(key: RowKey, label: String)
+    event cancel_rename(key: RowKey)
     event delete(keys: List<RowKey>)
+    event drop(sources: List<RowKey>, target: RowKey, zone: String)
+    event toggle(key: RowKey, checked: Bool)
 
     let suspended = loading || empty
 
@@ -317,6 +370,7 @@ export component TreeOutliner(
                             for item in items ?? [] key item.id {
                                 TreeOutlinerRow(item: item) as part option {
                                     on rename(key, label) => emit self::rename(key, label)
+                                    on cancel_rename(key) => emit self::cancel_rename(key)
                                     on expand(key) => emit self::expand(key)
                                 }
                             }
@@ -339,6 +393,8 @@ export component TreeOutliner(
                 row_capacity: row_capacity,
                 row_overscan: 2,
                 drag_kind: suspended ? null : drag_kind,
+                external_drop_kind: suspended ? null : external_drop_kind,
+                activate_on_click: activate_on_click,
                 swipe_toggle: swipe_toggle,
                 a11y_label: label,
             ) {
@@ -348,9 +404,29 @@ export component TreeOutliner(
                         emit self::select(keys)
                     }
                 }
+                on activate(key: key) => {
+                    if !suspended {
+                        emit self::activate(key)
+                    }
+                }
+                on expand(key: key, expanded: _) => {
+                    if !suspended {
+                        emit self::expand(key)
+                    }
+                }
                 on delete(keys) => {
                     if !suspended {
                         emit self::delete(keys)
+                    }
+                }
+                on drop(sources: sources, target: target, zone: zone) => {
+                    if !suspended {
+                        emit self::drop(sources, target, zone)
+                    }
+                }
+                on toggle(key: key, checked: checked) => {
+                    if !suspended {
+                        emit self::toggle(key, checked)
                     }
                 }
                 scroll_view(

@@ -57,6 +57,49 @@ fn body_count(syntax: &SyntaxNode) -> usize {
 }
 
 impl Lints<'_, '_> {
+    pub(super) fn implicit_icon_color(&mut self, node: &ast::Node) {
+        const RULE: &str = "implicit_icon_color";
+        if !self.enabled(RULE) {
+            return;
+        }
+        let Some((_, callee)) = super::super::component_call(self.source, node) else {
+            return;
+        };
+        if callee.name().map(name).as_deref() != Some("Icon") {
+            return;
+        }
+        let Some(color_index) = callee.parameters().and_then(|params| {
+            params.parameters().enumerate().find_map(|(index, param)| {
+                (param.name().map(name).as_deref() == Some("color")
+                    && param
+                        .default_value()
+                        .is_some_and(|default| !skins::null(&default)))
+                .then_some(index)
+            })
+        }) else {
+            return;
+        };
+        let has_color = node.actuals().is_some_and(|actuals| {
+            let mut positional = 0usize;
+            actuals.arguments().any(|arg| {
+                if let Some(arg_key) = arg.key() {
+                    key(Some(arg_key)).as_deref() == Some("color")
+                } else {
+                    let matches = positional == color_index;
+                    positional += 1;
+                    matches
+                }
+            })
+        });
+        if !has_color {
+            self.emit(
+                RULE,
+                node.syntax(),
+                "Icon omits `color:` and falls back to its fixed default; pass an explicit token `color:` or `color: null` to inherit",
+            );
+        }
+    }
+
     pub(super) fn live_region(&mut self, node: &ast::Node) {
         const RULE: &str = "live_region_label_masks_body";
         if self.enabled(RULE)

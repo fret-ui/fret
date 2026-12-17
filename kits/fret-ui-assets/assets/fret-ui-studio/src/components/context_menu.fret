@@ -90,7 +90,12 @@ component MenuCaption(
 ) {
     row(w: fit ? .fit : 1fr, align_y: .center, gap: $StudioTokens.space.sm, hit: .none) {
         if let icon = glyph {
-            Icon(glyph: icon, size: 14dp, a11y: .decorative)
+            Icon(
+                glyph: icon,
+                size: 14dp,
+                color: disabled ? $StudioTokens.text.disabled : destructive ? $StudioTokens.status.danger : $StudioTokens.text.primary,
+                a11y: .decorative,
+            )
         }
         text(
             label,
@@ -479,6 +484,7 @@ export component ContextMenu(
         open <=>? open,
         disabled: disabled,
         menu_group: menu_group,
+        close_on_select: close_on_select,
         placement_point: placement_point,
     ) {
         if show_trigger {
@@ -523,13 +529,14 @@ export component ContextMenu(
             ) {
             on dismiss => emit self::dismiss()
             slot items {
-                PluginLevel(items: plugin_menus) {
+                PluginLevel(items: plugin_menus, close_on_select: close_on_select) {
                     on select(key) => emit self::select(key)
                     fill branch(children) {
                         PluginBranches(
                             items: children,
                             depth_label: depth_label,
                             palette_label: palette_label,
+                            close_on_select: close_on_select,
                         ) {
                             on select(key) => emit self::select(key)
                             on fallback(key) => emit self::fallback(key)
@@ -579,7 +586,7 @@ export struct PluginMenu {
     items: List<PluginMenu> = []
 }
 
-component PluginLevel(items: List<PluginMenu>) {
+component PluginLevel(items: List<PluginMenu>, close_on_select: Bool? = null) {
     event select(key: RowKey)
     for entry in items key entry.id {
         if len(entry.items) > 0 {
@@ -596,7 +603,7 @@ component PluginLevel(items: List<PluginMenu>) {
             }
         } else {
             ActionMenuOption(
-                close_on_select: null,
+                close_on_select: close_on_select,
                 item: { id: entry.id, label: entry.label, disabled: entry.disabled },
             ) as part entry {
                 on select(key) => emit self::select(key)
@@ -605,31 +612,39 @@ component PluginLevel(items: List<PluginMenu>) {
     }
 }
 
-component PluginBranches(items: List<PluginMenu>, depth_label: String, palette_label: String) {
+component PluginBranches(
+    items: List<PluginMenu>,
+    depth_label: String,
+    palette_label: String,
+    close_on_select: Bool? = null,
+) {
     event select(key: RowKey)
     event fallback(key: RowKey)
-    PluginLevel(items: items) {
+    PluginLevel(items: items, close_on_select: close_on_select) {
         on select(key) => emit self::select(key)
         fill branch(third) {
-            PluginLevel(items: third) {
+            PluginLevel(items: third, close_on_select: close_on_select) {
                 on select(key) => emit self::select(key)
                 fill branch(fourth) {
-                    PluginLevel(items: fourth) {
+                    PluginLevel(items: fourth, close_on_select: close_on_select) {
                         on select(key) => emit self::select(key)
                         fill branch(fifth) {
                             for command in fifth key command.id {
                                 let overflow = len(command.items) > 0
-                                ActionMenuOption(
-                                    close_on_select: null,
-                                    item: {
-                                        id: command.id,
-                                        label: overflow ? f"{command.label} · {depth_label}" : command.label,
-                                        disabled: command.disabled || overflow,
-                                    },
-                                ) as part entry {
-                                    on select(key) => emit self::select(key)
-                                }
                                 if overflow {
+                                    row(
+                                        w: 1fr,
+                                        align_y: .center,
+                                        skin: MenuRowSkin(),
+                                        a11y_role: .menu_item,
+                                        a11y_label: f"{command.label} · {depth_label}",
+                                        disabled: true,
+                                    ) as part entry {
+                                        MenuCaption(
+                                            label: f"{command.label} · {depth_label}",
+                                            disabled: true,
+                                        )
+                                    }
                                     ActionMenuOption(
                                         close_on_select: true,
                                         item: {
@@ -639,6 +654,17 @@ component PluginBranches(items: List<PluginMenu>, depth_label: String, palette_l
                                         },
                                     ) as part entry {
                                         on select(key) => emit self::fallback(key)
+                                    }
+                                } else {
+                                    ActionMenuOption(
+                                        close_on_select: close_on_select,
+                                        item: {
+                                            id: command.id,
+                                            label: command.label,
+                                            disabled: command.disabled,
+                                        },
+                                    ) as part entry {
+                                        on select(key) => emit self::select(key)
                                     }
                                 }
                             }

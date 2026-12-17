@@ -35,6 +35,7 @@ export component PreviewAssetRow(
 export component PreviewInspector(
     inventory: PreviewInventory = {},
     windowed: Bool = false,
+    empty: Bool? = null,
     inout open: Bool = false,
     inout query: String = "",
     feedback: String = "",
@@ -47,6 +48,12 @@ export component PreviewInspector(
     event search(query: String)
 
     state local_open: Bool = false
+    let has_inline = inventory.inline_items != null
+    let is_empty = empty ?? (
+        windowed ? false : has_inline ? len(inventory.inline_items ?? []) == 0 : len(
+            inventory.options,
+        ) == 0
+    )
     let reason = match inventory.status {
         .Missing => "Preview mesh is missing",
         .Incompatible => "Asset is incompatible with mesh preview",
@@ -62,9 +69,10 @@ export component PreviewInspector(
                         label: "Preview Mesh",
                         reference: inventory.label,
                         can_clear: inventory.can_clear,
-                        empty: len(inventory.options) == 0 && len(inventory.inline_items ?? []) == 0,
+                        empty: is_empty,
                         items: windowed ? null : inventory.inline_items ?? [],
                     ) as export part picker = content: Skin<Paint> {
+                        export part results = results: Skin<Layout, Paint>
                         on open => {
                             if !is_provided(open) {
                                 set local_open = true
@@ -76,14 +84,17 @@ export component PreviewInspector(
                         on clear => emit self::clear()
                         on search(query) => emit self::search(query)
                         fill results {
-                            if !windowed {
-                                for item in inventory.inline_items ?? [] key item.id {
+                            if windowed {
+                                slot results
+                            } else if let inline_items = inventory.inline_items {
+                                for item in inline_items key item.id {
                                     AssetPickerRow(
                                         row_key: item.id,
                                         label: item.label,
                                         disabled: item.disabled,
                                     ) as part option = item
                                 }
+                            } else {
                                 for asset in inventory.options key asset.id {
                                     AssetPickerRow(row_key: asset.id, label: asset.label)
                                         as part option = item

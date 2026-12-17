@@ -1165,3 +1165,32 @@ export component Main() {{
         dips.len()
     );
 }
+
+#[test]
+fn toggle_button_checked_icon_switches_to_accent_ink() {
+    let mut ui = mount(
+        r#"
+import { Icons } from "@fret_ui/icons"
+import { ToggleButton } from "@fret_ui/studio"
+extern checked: Bool
+"#,
+        r#"ToggleButton(label: "Wireframe", icon: $Icons.mesh, checked <=> checked)"#,
+        &[("checked", false.into())],
+    );
+    ui.pump_until_settled().unwrap();
+    let trigger = labelled_role(&ui, "Wireframe", Some(SemanticsRole::Button));
+    let icon_leaf = ui.tree.children(trigger)[0];
+    let unchecked_ink = ui.tree.node_foreground(icon_leaf);
+    let path = ui.store.path("checked");
+    assert!(ui.store.set(path, true.into()));
+    tick(&mut ui);
+    let checked_ink = ui.tree.node_foreground(icon_leaf);
+    assert_eq!(
+        unchecked_ink,
+        fret_render::Color::from_srgb8(0xB4, 0xB4, 0xB4, 0xFF)
+    );
+    assert_eq!(
+        checked_ink,
+        fret_render::Color::from_srgb8(0x7C, 0xB4, 0xFF, 0xFF)
+    );
+}

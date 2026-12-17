@@ -36,12 +36,13 @@ skin TableCellSkin(numeric: Bool = false) {
 }
 
 component TableWindowViewport(height: Size, row_height: Length, label: String) wraps headless::DataTable {
-    col(
+    scroll_view(
         w: 1fr,
         h: height,
         key: "studio_data_table_viewport",
         row_height: row_height,
-        overflow: .clip,
+        axis: .y,
+        overscroll: .contain,
         a11y_role: .box,
         a11y_label: label,
     ) as export part viewport: Skin<Layout, Paint> {
@@ -83,9 +84,10 @@ export component DataTable(
     ) as export part table: Skin<Paint> {
         slot header
         if len(columns) > 0 {
+            let column_height: Size = clamp(row_height, .fit, 60dp)
             row(
                 w: 1fr,
-                h: clamp(row_height, .fit, 60dp),
+                h: column_height,
                 align_y: .center,
                 bg: $StudioTokens.surface.section,
                 key: "studio_data_table_columns",
@@ -94,33 +96,58 @@ export component DataTable(
                 a11y_role: .row,
             ) as export part columns: Skin<Paint> {
                 slot columns {
+                    if rows == null {
+                        // The table kit positions clips out of flow. Reserve their height here.
+                        frame(w: 0px, h: column_height, hit: .none, a11y: .decorative) {}
+                    }
                     for column in columns key column.id {
-                        frame(
+                        row(
                             w: column.width,
+                            h: column_height,
+                            align_y: .center,
                             overflow: .clip,
-                            key: column.id,
-                            a11y_role: .column_header,
-                            aria_sort: !column.sortable ? .none : column.sort_direction == .Ascending ? .ascending : column.sort_direction == .Descending ? .descending : .none,
-                        ) as part column {
-                            when column.numeric { direction: .ltr }
-                            if column.sortable {
-                                StudioAction(
-                                    label: column.label,
-                                    icon: $Icons.sort,
-                                    w: 1fr,
-                                    align_x: column.numeric ? .end : .start,
-                                ) {
-                                    on activate => emit self::sort(column.id)
+                            item_key: column.id,
+                        ) as export part column_clip: Skin<Paint> {
+                            frame(
+                                w: 1fr,
+                                overflow: .clip,
+                                key: column.id,
+                                item_key: column.id,
+                                a11y_role: .column_header,
+                                aria_sort: !column.sortable ? .none : column.sort_direction == .Ascending ? .ascending : column.sort_direction == .Descending ? .descending : .none,
+                            ) as part column {
+                                when column.numeric { direction: .ltr }
+                                if column.sortable {
+                                    StudioAction(
+                                        label: column.label,
+                                        icon: column.sort_direction == .Ascending ? $Icons.arrow_up : column.sort_direction == .Descending ? $Icons.arrow_down : $Icons.sort,
+                                        w: 1fr,
+                                        align_x: column.numeric ? .end : .start,
+                                    ) {
+                                        on activate => emit self::sort(column.id)
+                                    }
+                                } else {
+                                    text(
+                                        column.label,
+                                        w: 1fr,
+                                        font_weight: 600,
+                                        skin: TableCellSkin(numeric: column.numeric),
+                                        truncate: true,
+                                        selectable: false,
+                                    )
                                 }
-                            } else {
-                                text(
-                                    column.label,
-                                    w: 1fr,
-                                    font_weight: 600,
-                                    skin: TableCellSkin(numeric: column.numeric),
-                                    truncate: true,
-                                    selectable: false,
-                                )
+                            }
+                            if rows == null {
+                                frame(
+                                    key: "data_table_resize",
+                                    w: 8dp,
+                                    h: 100%,
+                                    cursor: .col_resize,
+                                    hit: .opaque,
+                                    item_key: column.id,
+                                ) as export part resize_divider: Skin<Paint> {
+                                    when .hover || .pressed { bg: $StudioTokens.border.strong }
+                                }
                             }
                         }
                     }

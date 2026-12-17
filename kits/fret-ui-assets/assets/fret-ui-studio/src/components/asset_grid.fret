@@ -83,7 +83,12 @@ component AssetTileBody(disabled: Bool, label: String, kind_label: String, glyph
 }
 
 component AssetThumbnail(disabled: Bool, kind_label: String, glyph: AssetRef<Icon>) {
-    Icon(glyph: glyph, size: 18dp, a11y: .decorative)
+    Icon(
+        glyph: glyph,
+        size: 18dp,
+        color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+        a11y: .decorative,
+    )
     text(
         kind_label,
         truncate: true,

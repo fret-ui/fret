@@ -173,6 +173,7 @@ export component DockTabBar(
                                                     Icon(
                                                         glyph: $Icons.dock_close,
                                                         size: 14dp,
+                                                        color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                                                         a11y: .decorative,
                                                     )
                                                 }

@@ -19,7 +19,7 @@ export tokens StudioTokens as studio {
     text {
         primary: Color = #ECECEC
         secondary: Color = #B4B4B4
-        muted: Color = #9C9C9C
+        muted: Color = #A1A1A1
         disabled: Color = #616161
         on_accent: Color = #FFFFFF
     }

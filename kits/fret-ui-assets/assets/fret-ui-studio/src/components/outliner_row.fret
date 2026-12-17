@@ -90,6 +90,7 @@ component OutlinerDisclosure(expanded: Bool, compact: Bool, disabled: Bool) wrap
 // Each edit session starts from the owner's latest accepted label.
 component RenameEditor(label: String, disabled: Bool) {
     event rename(next: String)
+    event cancel()
     state draft: String = label
 
     text_input &rename_input(
@@ -101,6 +102,7 @@ component RenameEditor(label: String, disabled: Bool) {
         disabled: disabled,
     ) as export part input: Skin<Paint, Typography> {
         on submit => emit self::rename(draft)
+        on cancel => emit self::cancel()
     }
 }
 
@@ -119,6 +121,7 @@ export component OutlinerRow(
 ) {
     event expand(key: RowKey)
     event rename(key: RowKey, label: String)
+    event cancel_rename(key: RowKey)
 
     row(
         w: 1fr,
@@ -143,7 +146,12 @@ export component OutlinerRow(
             spacer(studio_target($env.pointer_coarse, compact ? 16dp : 20dp))
         }
         if let icon = glyph {
-            Icon(glyph: icon, size: 14dp, a11y: .decorative)
+            Icon(
+                glyph: icon,
+                size: 14dp,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                a11y: .decorative,
+            )
         }
         stack(w: 1fr, h: .fit) {
             text(
@@ -160,6 +168,7 @@ export component OutlinerRow(
                     RenameEditor(label: label, disabled: disabled)
                         as export part input = input: Skin<Paint, Typography> {
                         on rename(next) => emit self::rename(identity, next)
+                        on cancel => emit self::cancel_rename(identity)
                     }
                 }
             }
@@ -179,7 +188,7 @@ export(package) component OutlinerPoolRow(
     compact: Bool = false,
     drop_zone: String = "",
 ) {
-    row(
+    row &item(
         w: 1fr,
         h: outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse),
         overflow: .clip,
@@ -231,7 +240,9 @@ export(package) component OutlinerPoolRow(
                 max_lines: 1,
                 color: $StudioTokens.text.primary,
                 selectable: false,
-            ) as export part label: Skin<Paint, Typography>
+            ) @visual_from(&item, .disabled) as export part label: Skin<Paint, Typography> {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
             text_input(
                 w: 1fr,
                 h: 1fr,
