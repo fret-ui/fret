@@ -184,9 +184,9 @@ fn unique(
     Ok(first)
 }
 
-/// Names are selected by the caller. Element rows accept either a public entry template or an
-/// `export(package)` row-pool template entry (for example `@fret_ui/studio::DevToolsElementPoolRow`)
-/// with a fixed logical row height.
+/// A panel and fixed-height element rows. Bare row names resolve at the `devtools_panel` declaration.
+/// Direct entry names and qualified row-pool names such as `@fret_ui/studio::DevToolsElementPoolRow`
+/// are also accepted.
 #[derive(Debug, Clone)]
 pub struct DevToolsSkin {
     pub(crate) module: Arc<CompiledModule>,

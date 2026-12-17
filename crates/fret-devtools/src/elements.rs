@@ -15,7 +15,7 @@ use smol_str::SmolStr;
 
 use crate::{
     DevToolsError, DevToolsSkin,
-    skin::{count, validate_row},
+    skin::{Panel, count, validate_row},
 };
 
 const ROW_FIELDS: [&str; 5] = ["label", "depth", "branch", "expanded", "selected"];
@@ -325,15 +325,19 @@ impl ElementRows {
     pub fn mount(
         tree: &mut UiTree,
         store: &mut DataStore,
-        viewport: NodeId,
-        host: NodeId,
+        panel: &Panel,
         skin: &DevToolsSkin,
     ) -> Result<Self, DevToolsError> {
         if skin.row_capacity == 0 || !skin.row_height.is_finite() || skin.row_height <= 0.0 {
             return Err(DevToolsError::RowGeometry);
         }
+        let viewport = panel.parts.element_viewport(tree)?;
+        let component = panel
+            .mount
+            .resolve_entry_template(panel.parts.panel, &skin.element_row)
+            .unwrap_or(&skin.element_row);
         let canvas = tree.spawn_child(
-            host,
+            panel.parts.element_rows,
             NodeKind::Box,
             NodeStyle::default().with(|style| {
                 style.width = Length::Percent(100.0);
@@ -344,7 +348,7 @@ impl ElementRows {
         )?;
         let mut rows = Self {
             module: skin.module.clone(),
-            component: skin.element_row.clone(),
+            component: component.into(),
             slots: Vec::new(),
             store: store.id(),
             canvas,

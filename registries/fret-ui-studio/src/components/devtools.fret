@@ -134,6 +134,19 @@ export component DevToolsElement(
     }
 }
 
+skin DevToolsElementChevronSkin {
+    radius: $StudioTokens.radius.xs
+    border: { width: 1px, color: #0000 }
+
+    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
+    when .hover { bg: $StudioTokens.surface.hover }
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+}
+
 export(package) component DevToolsElementPoolRow() wraps headless::DevToolsElement {
     state label: String = ""
     state depth: Int = 0
@@ -153,13 +166,26 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
             a11y_label: label,
         ) as export part item: Skin<Paint> {
             if branch {
-                IconButton(
-                    label: expanded ? f"Collapse {label}" : f"Expand {label}",
-                    icon: expanded ? $Icons.chevron_down : $Icons.chevron_right,
-                    mirror_rtl: !expanded,
+                row &branch_toggle(
+                    w: $StudioDensityTokens.density.row,
+                    h: $StudioDensityTokens.density.row,
+                    align_x: .center,
+                    align_y: .center,
+                    skin: DevToolsElementChevronSkin,
+                    focusable: true,
+                    hit: .opaque,
+                    a11y_role: .button,
+                    a11y_label: expanded ? f"Collapse {label}" : f"Expand {label}",
                     aria_expanded: expanded,
                 ) {
-                    on activate => emit devtools_toggle_branch()
+                    on click => emit devtools_toggle_branch()
+                    icon(
+                        expanded ? $Icons.chevron_down : $Icons.chevron_right,
+                        size: 16dp,
+                        color: $StudioTokens.text.secondary,
+                        mirror_rtl: !expanded,
+                        a11y: .decorative,
+                    )
                 }
             } else {
                 spacer($StudioDensityTokens.density.row)
