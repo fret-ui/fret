@@ -25,6 +25,8 @@ impl std::fmt::Debug for devtools_skin::DiagnosticOverlay<'_> {
 }
 
 pub use fret_driver::driver_core;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gamepad;
 pub mod hot_reload;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "shell/mod.rs"]

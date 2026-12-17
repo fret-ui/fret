@@ -217,6 +217,20 @@ impl UiTree {
         self.file_target(root, point, None)
     }
 
+    /// Tests the live receiver and its file policy without publishing hover or drop state.
+    /// Empty paths preview an unresolved offer. For known paths, omitted metadata means
+    /// unknown sizes, just as it does when dispatching a drop.
+    pub fn accepts_external_files(
+        &self,
+        root: NodeId,
+        point: [f32; 2],
+        paths: &[PathBuf],
+        metadata: &[FileMetadata],
+    ) -> bool {
+        self.external_file_target(root, point)
+            .is_some_and(|target| self.accepts_files(target, paths, metadata))
+    }
+
     fn file_target(
         &self,
         root: NodeId,
@@ -584,6 +598,79 @@ pub(super) mod paths {
 mod tests {
     use super::*;
     use crate::{NodeKind, NodeStyle};
+
+    #[test]
+    fn file_probe_checks_the_live_receiver_without_publishing_input() {
+        use crate::behaviors::{Layer, LayerKind, OpenPresentation};
+        use crate::input::DropTarget;
+        use fret_render::Rect;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let zone = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.set_bounds(root, Rect::new(0.0, 0.0, 100.0, 50.0));
+        tree.set_bounds(zone, Rect::new(0.0, 0.0, 40.0, 40.0));
+        tree.set_drop_target(zone, Some(DropTarget::new(DragKindId::EXTERNAL_FILES)));
+        let channel = tree.intern_state_attr_channel("files");
+        tree.set_state_attr(zone, channel, "data-accept", Some("image/*, .fret"));
+        tree.set_state_attr(zone, channel, "data-max-files", Some("1"));
+        tree.set_state_attr(zone, channel, "data-max-file-size", Some("20"));
+        let mut messages = tree.subscribe_a11y_announcements(root);
+        let point = [5.0, 10.0];
+        let paths = [PathBuf::from("photo.PNG")];
+        let metadata = [FileMetadata::Regular(20)];
+        tree.clear_dirty();
+        let probe = |tree: &UiTree| tree.accepts_external_files(root, point, &paths, &metadata);
+        assert!(tree.accepts_external_files(root, point, &[], &[]));
+        assert!(probe(&tree));
+        assert!(!tree.accepts_external_files(root, point, &["book.pdf".into()], &metadata));
+        assert!(!tree.accepts_external_files(root, point, &paths, &[FileMetadata::Regular(21)]));
+        assert!(!tree.accepts_external_files(root, point, &paths, &[]));
+        assert!(!tree.accepts_external_files(
+            root,
+            point,
+            &["a.png".into(), "b.fret".into()],
+            &[metadata[0]; 2]
+        ));
+        assert!(!tree.accepts_external_files(root, [70.0, 10.0], &[], &[]));
+        assert!(!tree.accepts_external_files(root, [f32::NAN, 10.0], &paths, &metadata));
+        assert!(tree.dirty_nodes().is_empty());
+        assert!(tree.input.file_hover.is_none());
+        assert!(!tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
+        assert_eq!(tree.state_attr(zone, "data-drop-rejected"), None);
+        assert!(tree.pending_actions().is_empty());
+        assert!(messages.pull(&tree).is_empty());
+
+        tree.set_pseudo_state(zone, PseudoState::DISABLED, true);
+        assert!(!probe(&tree));
+        tree.set_pseudo_state(zone, PseudoState::DISABLED, false);
+        assert!(probe(&tree));
+        tree.set_control_semantics(
+            zone,
+            Some(crate::semantics::ControlSemantics {
+                inert: true,
+                ..Default::default()
+            }),
+        );
+        assert!(!probe(&tree));
+        tree.set_control_semantics(zone, None);
+        assert!(probe(&tree));
+        let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
+        assert!(!probe(&tree));
+        assert!(tree.close_layer(modal));
+        tree.node_mut(zone)
+            .unwrap()
+            .edit_style(|style| style.pointer_filter = crate::PointerFilter::IgnoreTree)
+            .unwrap();
+        assert!(!probe(&tree));
+    }
 
     fn accepts(accept: Option<&str>, paths: &[&str], metadata: &[FileMetadata]) -> bool {
         accepts_with_limits(accept, None, None, None, paths, metadata)

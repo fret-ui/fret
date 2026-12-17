@@ -1706,6 +1706,7 @@ records! {
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
+        gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
         pointer_lock: window::PointerLock,
         monitor_work_areas: docking::native_dock::MonitorWorkAreas,
         modal_lock_window_id: Option<HostWindowId>,
@@ -1747,6 +1748,19 @@ impl std::fmt::Debug for HostSession {
 type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
 impl HostSession {
+    /// Polls the supplied backend in the native event loop. Input follows the chosen
+    /// surface between windows and pauses while it is inactive or its window loses focus.
+    /// Use [crate::gamepad::NativeGamepadBackend::with_source] for engine-owned devices.
+    #[must_use]
+    pub fn with_gamepad_backend(
+        mut self,
+        surface: SurfaceId,
+        backend: crate::gamepad::NativeGamepadBackend,
+    ) -> Self {
+        self.gamepads = Some((surface, Box::new(backend)));
+        self
+    }
+
     /// Installs a synchronous frame profiler. Passing None disables profiling.
     /// GPU texture synchronization and render-pass preparation each report Prepare.
     /// Sum both scopes for the frame's total preparation time.
@@ -1940,7 +1954,7 @@ impl HostSession {
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
-                drag: MouseDrag::default(), driver: HostSessionDriver::default(),
+                drag: MouseDrag::default(), driver: HostSessionDriver::default(), gamepads: None,
                 pointer_lock: Default::default(),
                 documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
                 clipboard: ClipboardService::default(),

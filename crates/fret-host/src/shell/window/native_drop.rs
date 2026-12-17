@@ -9,7 +9,7 @@ use super::super::driver::FileDropTarget;
 #[cfg(target_os = "linux")]
 use super::super::files;
 use crate::{HostWindowId, records};
-use fret_core::InputEvent;
+use fret_core::{InputEvent, input::FileMetadata};
 use winit::data_transfer::{DataTransferId, TypeHint};
 use winit::dpi::PhysicalPosition;
 use winit::event::WindowEvent;
@@ -106,12 +106,24 @@ struct FileOffer {
     id: DataTransferId,
     serial: AsyncRequestSerial,
     paths: Option<Arc<[PathBuf]>>,
+    metadata: Vec<FileMetadata>,
 }
 
 impl FileOffer {
     fn receive(&mut self, paths: impl FnOnce() -> std::io::Result<Vec<PathBuf>>) -> bool {
         match paths() {
-            Ok(paths) if !paths.is_empty() => self.paths = Some(paths.into()),
+            Ok(paths) if !paths.is_empty() => {
+                // Sample once for negotiation. Surface dispatch rechecks at delivery.
+                self.metadata = paths
+                    .iter()
+                    .map(|path| match std::fs::metadata(path) {
+                        Ok(info) if info.is_file() => FileMetadata::Regular(info.len()),
+                        Ok(_) => FileMetadata::NonFile,
+                        Err(_) => FileMetadata::Unknown,
+                    })
+                    .collect();
+                self.paths = Some(paths.into());
+            }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             _ => return false,
         }
@@ -170,10 +182,45 @@ impl FileDrag {
                 id,
                 serial,
                 paths: None,
+                metadata: Vec::new(),
             },
             position,
         ));
         self.hover_changed = true;
+    }
+
+    // Match before consuming the event so a failed URI read also revokes a preview.
+    pub(in crate::session) fn negotiation(&self, event: &WindowEvent) -> Option<DataTransferId> {
+        match event {
+            WindowEvent::DragEntered { id, .. } => Some(*id),
+            WindowEvent::DragPosition { id, .. } if self.hover.as_ref()?.0.id == *id => Some(*id),
+            WindowEvent::DataTransferReceived { id, serial, .. } => {
+                let offer = &self.hover.as_ref()?.0;
+                (offer.id == *id && offer.serial == *serial && offer.paths.is_none()).then_some(*id)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::session) fn actions(
+        &self,
+        id: DataTransferId,
+        target: Option<(&crate::session::HostedSurface, [f32; 2])>,
+    ) -> &'static [DndAction] {
+        if let Some((offer, Some(_))) = &self.hover
+            && offer.id == id
+            && let Some((ui, point)) = target
+            && ui.tree.accepts_external_files(
+                ui.root,
+                point,
+                offer.paths.as_deref().unwrap_or_default(),
+                &offer.metadata,
+            )
+        {
+            &[DndAction::Copy]
+        } else {
+            &[]
+        }
     }
 
     fn position(&mut self, id: DataTransferId, position: PhysicalPosition<f64>) {
@@ -319,11 +366,8 @@ pub(super) fn winit_file_drag(
                 && events
                     .data_transfer(id)
                     .is_ok_and(|offer| offer.has_type(&TypeHint::UriList));
-            if !accepts {
-                let _ = events.set_valid_dnd_actions(id, &[]);
-            } else if events.set_valid_dnd_actions(id, &[DndAction::Copy]).is_ok()
-                && let Ok(serial) = events.fetch_data_transfer(id, &TypeHint::UriList)
-            {
+            // Request paths even over a rejecting node so the drag can move into a target.
+            if accepts && let Ok(serial) = events.fetch_data_transfer(id, &TypeHint::UriList) {
                 drag.begin(id, serial, position);
             }
         }

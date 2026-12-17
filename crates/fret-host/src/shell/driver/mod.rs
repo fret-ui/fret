@@ -1780,6 +1780,45 @@ impl<A: HostApp> Driver<A> {
     }
 }
 
+impl<A: HostApp> Driver<A> {
+    fn poll_gamepads(&mut self, event_loop: &dyn ActiveEventLoop) -> Option<Instant> {
+        let (surface, mut backend) = self.session.gamepads.take()?;
+        let owner = self.session.window_for_surface(surface);
+        let active = |host: &HostSession| {
+            owner.filter(|id| {
+                host.windows
+                    .get(id)
+                    .is_some_and(|window| !window.retiring && window.active == Some(surface))
+            })
+        };
+        let focused = active(&self.session).is_some_and(|id| {
+            let window = &self.session.windows[&id];
+            window.has_focus()
+                && !window.occluded
+                && !self.session.modal_blocks_target(id, Some(surface))
+        });
+        backend.focus(focused);
+        backend.poll(|event| {
+            let Some(ui) = self.session.surface_mut(surface) else {
+                return;
+            };
+            let input = event.apply_to(&mut ui.tree);
+            // An earlier button in this batch may have switched tabs or closed the window.
+            let Some(window) = active(&self.session) else {
+                return;
+            };
+            if let Some(input) = input {
+                self.dispatch(event_loop, window, input);
+            } else {
+                self.session.windows[&window].request_redraw();
+            }
+        });
+        let next = backend.poll_deadline(Instant::now());
+        self.session.gamepads = Some((surface, backend));
+        next
+    }
+}
+
 impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, _cause: StartCause) {
         if self
@@ -1813,6 +1852,18 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         native: WindowId,
         event: WindowEvent,
     ) {
+        // A blur and refocus can both arrive before the next about_to_wait.
+        if matches!(event, WindowEvent::Focused(false))
+            && let Some((surface, backend)) = &mut self.session.gamepads
+            && let Some(window) = self.session.native.get(&native)
+            && self
+                .session
+                .windows
+                .get(window)
+                .is_some_and(|w| w.active == Some(*surface))
+        {
+            backend.focus(false);
+        }
         self.route_window_event(event_loop, native, event);
     }
 
@@ -1827,6 +1878,7 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.refresh_popup_work_areas(event_loop, Instant::now());
+        let gamepad_poll = self.poll_gamepads(event_loop);
         self.wait(event_loop);
         if self
             .session
@@ -1838,7 +1890,12 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
             // proxy wake here would take priority over pending input and paint messages.
             event_loop.set_control_flow(ControlFlow::Poll);
         }
-        if let Some(next) = self.popup_work_area_check {
+        if let Some(next) = self
+            .popup_work_area_check
+            .into_iter()
+            .chain(gamepad_poll)
+            .min()
+        {
             match event_loop.control_flow() {
                 ControlFlow::Wait => event_loop.set_control_flow(ControlFlow::WaitUntil(next)),
                 ControlFlow::WaitUntil(deadline) if next < deadline => {

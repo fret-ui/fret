@@ -40,6 +40,11 @@ pub(in crate::session::driver) struct FileDropHit {
 }
 
 impl FileDropHit {
+    fn receiver(self, surfaces: &crate::session::Surfaces) -> Option<(&HostedSurface, [f32; 2])> {
+        let (ui, _) = surfaces.get(&self.surface)?;
+        Some((ui.as_ref(), self.point))
+    }
+
     fn at(
         dock: Option<&DockContainer>,
         active: Option<SurfaceId>,
@@ -162,14 +167,30 @@ impl<A: HostApp> Driver<A> {
         if matches!(event, WindowEvent::DataTransferReceived { .. }) {
             self.prune_file_drops(now);
         }
-        let blocked = self.session.modal_blocks_window(id);
-        if let Some(window) = live_window(&mut self.session.windows, id) {
-            if blocked {
-                window.files.leave();
+        if matches!(event, WindowEvent::DragEntered { .. }) {
+            // A compositor can enter the next window before delivering the old leave.
+            for (&other, window) in &mut self.session.windows {
+                if other != id {
+                    window.files.leave();
+                }
             }
-            window
-                .window
-                .file_drag_event(event_loop, &mut window.files, event, !blocked);
+        }
+        let blocked = self.session.modal_blocks_window(id);
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return;
+        };
+        let negotiation = window.files.negotiation(&event);
+        window
+            .window
+            .file_drag_event(event_loop, &mut window.files, event, !blocked);
+        if let Some(offer) = negotiation {
+            // Winit's external offers already carry receiving-window coordinates, including
+            // on Wayland. A desktop pointer sample could belong to another seat or window.
+            let cursor = window.files.drop_position(offer);
+            let hit = cursor.and_then(|cursor| self.file_hit(id, cursor, None));
+            let target = hit.and_then(|hit| hit.receiver(&self.session.surfaces));
+            let actions = self.session.windows[&id].files.actions(offer, target);
+            let _ = event_loop.set_valid_dnd_actions(offer, actions);
         }
     }
 
