@@ -1,3 +1,5 @@
+mod carets;
+pub use carets::CaretPlacement;
 mod entries;
 mod fallback;
 mod features;
@@ -291,6 +293,17 @@ impl CachedTextLayout {
 
     fn editor_line(&self, layout: &TextLayout) -> Option<EditorLine> {
         self.editor_line.filter(|_| layout.len() == 1)
+    }
+
+    fn needs_ellipsis(&self, width: WidthKey) -> bool {
+        let count = line_count(&self.layout, self.style.max_lines);
+        self.layout
+            .lines()
+            .take(count)
+            .enumerate()
+            .any(|(index, line)| {
+                needs_ellipsis(&self.layout, line, index, count, width.map(f32::from_bits))
+            })
     }
 
     fn block(&self, editing: bool) -> TextBlock {
@@ -942,14 +955,7 @@ impl TextShaper {
             return;
         }
         let layout = &entry.layout;
-        let count = line_count(layout, entry.style.max_lines);
-        let width = width.map(f32::from_bits);
-        if !layout
-            .lines()
-            .take(count)
-            .enumerate()
-            .any(|(index, line)| needs_ellipsis(layout, line, index, count, width))
-        {
+        if !entry.needs_ellipsis(width) {
             return;
         }
         let style = entry.style();
@@ -1508,6 +1514,7 @@ pub struct TextLayoutCache {
     placeholders: Entries<CachedTextLayout>,
     measured: Entries<MeasuredEntry>,
     measure_scratch: Option<CachedTextLayout>,
+    caret_edges: Vec<carets::Edges>,
     shared_budget: usize,
     trees: FxHashMap<TreeId, TreeTextInput>,
     font_namespace: u64,
@@ -1602,6 +1609,7 @@ impl TextLayoutCache {
             placeholders: Entries::new(placeholder_bytes),
             measured: Entries::new(measure_cap.saturating_sub(MEASURE_SCRATCH_BUDGET)),
             measure_scratch: None,
+            caret_edges: Vec::new(),
             shared_budget,
             trees: FxHashMap::default(),
             font_namespace: fret_render::next_font_namespace(),
@@ -1612,7 +1620,11 @@ impl TextLayoutCache {
         let scratch = self.measure_scratch.as_ref().map_or(0, |entry| {
             size_of::<CachedTextLayout>() + entry.estimated_bytes()
         });
-        let reserved = self.measured.used_bytes().saturating_add(scratch);
+        let reserved = self
+            .measured
+            .used_bytes()
+            .saturating_add(scratch)
+            .saturating_add(self.caret_edges.capacity() * size_of::<carets::Edges>());
         self.shared_budget.saturating_sub(reserved)
     }
 
@@ -1625,6 +1637,7 @@ impl TextLayoutCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.placeholders.clear();
+        self.caret_edges = Vec::new();
         self.clear_measured();
         self.shaper.clear_layouts();
     }
@@ -1939,49 +1952,6 @@ impl TextLayoutCache {
         });
         self.entries.discard_transient();
         metrics
-    }
-
-    /// Visits public grapheme boundaries, including the end, in source order.
-    /// Each callback receives UTF-8 and UTF-16 offsets and the upstream and
-    /// downstream editor carets in tree layout coordinates. Masked nodes return
-    /// `None` without visiting any offsets.
-    pub fn visit_grapheme_carets(
-        &mut self,
-        tree: &UiTree,
-        id: NodeId,
-        mut visit: impl FnMut(usize, usize, Rect, Rect),
-    ) -> Option<()> {
-        let (entry, content) = self.geometry(tree, id, false)?;
-        if entry.presentation.is_masked() {
-            self.entries.discard_transient();
-            return None;
-        }
-        let origin = entry.local_origin(tree, id, content);
-        let geometry = entry.edit_geometry(content);
-        let edit = tree.text_edit(id);
-        let mut units = 0;
-        for (byte, grapheme) in entry
-            .text
-            .grapheme_indices(true)
-            .chain([(entry.text.len(), "")])
-        {
-            let selection = geometry.selection(
-                [byte; 2],
-                [super::Affinity::Upstream, super::Affinity::Downstream],
-            );
-            let utf16 = edit
-                .and_then(|state| state.utf16_at_byte(byte))
-                .unwrap_or(units);
-            visit(
-                byte,
-                utf16,
-                geometry.caret_rect(selection.anchor()).translated(origin),
-                geometry.caret_rect(selection.focus()).translated(origin),
-            );
-            units += grapheme.encode_utf16().count();
-        }
-        self.entries.discard_transient();
-        Some(())
     }
 
     /// Full text line byte ranges and bounds relative to the node's layout box.

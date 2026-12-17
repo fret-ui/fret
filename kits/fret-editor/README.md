@@ -9,9 +9,9 @@ Headless caret, selection, hit-test, and IME geometry for host-owned rich docume
 
 ## Usage
 
-After layout, call `push_text` for each mounted text leaf and `push_inline` for each atomic object. Supply object bounds in the same logical tree coordinates as the text, a baseline measured from the box top, and the resolved writing direction. Lay out leaves in consecutive rows, with each row in logical reading order.
+After layout, call `push_text` for each mounted text leaf and `push_inline` for each atomic object. Supply object bounds in the same logical tree coordinates as the text, a baseline measured from the box top, and the resolved writing direction. Append leaves in logical reading order. `push_text` returns `EditorError::InvalidGeometry` for masked, truncated, ellipsized, or partially revealed nodes. The core visitor returns `None` for these nodes before emitting any boundaries.
 
-Call `build` for the initial snapshot. Advance `EditorLayoutRevision` on every edit, reflow, or placement change and use `replace` to install the new builder. Validate a deferred hit's revision before using its position. Display points carry their revision and are checked on conversion.
+Call `build` for the initial snapshot. Advance `EditorLayoutRevision` on every edit, reflow, or placement change and use `replace` to install the new builder. For repeated builds, use `replace_reusing(&mut builder)` to recover the previous snapshot's buffers, then call `builder.clear(next_revision)` before appending the next generation. Oversized buffers shrink when the document contracts. Validate a deferred hit's revision before using its position. Display points carry their revision and are checked on conversion.
 
 Text offsets are leaf-local UTF-8 byte indices at extended grapheme boundaries. Objects have two offsets, 0 and 1. Use `utf8_to_utf16` and `utf16_to_utf8` for native text services. At a soft wrap, upstream places the caret on the preceding line and downstream places it on the following line. Display columns count graphemes from the line start. The display offset counts caret stops across leaves, keeping adjacent leaf edges distinct.
 

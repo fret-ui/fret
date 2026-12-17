@@ -130,6 +130,26 @@ impl BidiMap {
         source + before * CONTROL_BYTES
     }
 
+    pub(super) fn advance_display(&self, source: usize, before: &mut usize) -> [usize; 2] {
+        // Collapsed whitespace may produce the same source offset repeatedly.
+        while self
+            .insertions
+            .get(*before)
+            .is_some_and(|mark| mark.source < source)
+        {
+            *before += 1;
+        }
+        let mut after = *before;
+        while self
+            .insertions
+            .get(after)
+            .is_some_and(|mark| mark.source == source)
+        {
+            after += 1;
+        }
+        [*before, after].map(|count| source + count * CONTROL_BYTES)
+    }
+
     /// Both edges and every interior byte of an inserted control map to its source boundary.
     /// Copied bytes retain their offset within each span, including within a UTF-8 scalar.
     /// Offsets past the display end map to the source end.

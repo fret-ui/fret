@@ -477,7 +477,38 @@ impl EditGeometry {
     }
 
     pub(super) fn caret_rect(&self, cursor: Cursor) -> Rect {
-        let r = self.rect(cursor.geometry(&self.layout, self.layout.scale()));
+        // Attach to the logical neighbor directly. Following a visual
+        // neighbor can jump across an explicit break in an RTL paragraph.
+        let [before, after] = cursor.logical_clusters(&self.layout);
+        let before = before.filter(|cluster| !cluster.is_hard_line_break());
+        let upstream =
+            before.is_some() && (after.is_none() || cursor.affinity() == Affinity::Upstream);
+        if let Some(cluster) = if upstream { before } else { after } {
+            let mut x = cluster.visual_offset().unwrap_or_default();
+            if upstream != cluster.is_rtl() {
+                x += cluster.advance();
+            }
+            return self.line_caret(cluster.line().metrics(), x);
+        }
+        if let Some(line) = self.layout.get(self.layout.len().saturating_sub(1)) {
+            return self.line_caret(line.metrics(), line.metrics().offset);
+        }
+        first_line_caret(Rect::default(), self.font_size)
+    }
+
+    pub(super) fn line_caret(&self, metrics: &parley::layout::LineMetrics, x: f32) -> Rect {
+        let r = self.rect(BoundingBox::new(
+            x.into(),
+            metrics
+                .block_min_coord
+                .min(metrics.content_block_min_coord)
+                .into(),
+            (x + self.layout.scale()).into(),
+            metrics
+                .block_max_coord
+                .max(metrics.content_block_max_coord)
+                .into(),
+        ));
         if r.width > 0.0 {
             Rect {
                 height: positive_or(r.height, self.font_size),

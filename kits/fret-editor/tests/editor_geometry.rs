@@ -3,6 +3,11 @@
 #[path = "../examples/rich_document/host.rs"]
 mod host;
 
+#[path = "editor_geometry/conformance.rs"]
+mod conformance;
+#[path = "editor_geometry/host_and_reuse.rs"]
+mod host_and_reuse;
+
 use fret_core::{
     Direction, NodeKind, NodeStyle, UiTree,
     layout::{LayoutPass, ViewportMetrics},

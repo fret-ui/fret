@@ -35,7 +35,7 @@ REGISTRIES = (
     ("recipes/hud", "fret-ui-hud"),
 )
 LICENSED_KITS = {
-    "fret-datetime", "fret-dockspace", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
+    "fret-datetime", "fret-dockspace", "fret-editor", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
     "fret-timeline", "fret-tooling", "fret-ui-assets",
 }
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"

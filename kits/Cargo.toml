@@ -45,7 +45,6 @@ fret-compiler = { version = "0.1.0", path = "../crates/fret-compiler" }
 fret-core = { version = "0.1.0", path = "../crates/fret-core" }
 fret-data = { version = "0.1.0", path = "../crates/fret-data", default-features = false }
 fret-datetime = { version = "0.1.0", path = "fret-datetime" }
-fret-editor = { version = "0.1.0", path = "fret-editor" }
 fret-syntax = { version = "0.1.0", path = "../crates/fret-syntax" }
 fret-devtools = { version = "0.1.0", path = "../crates/fret-devtools" }
 fret-inspector = { version = "0.1.0", path = "../crates/fret-inspector" }

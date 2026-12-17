@@ -1,6 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
-use fret_core::{Direction, NodeId, UiTree, text::TextLayoutCache};
+use fret_core::{
+    Direction, NodeId, UiTree,
+    text::{CaretPlacement, TextLayoutCache},
+};
 use fret_render::Rect;
 
 use super::{
@@ -42,6 +45,9 @@ struct Leaf {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Line {
+    left: f32,
+    right: f32,
+    baseline: f32,
     top: f32,
     bottom: f32,
     first: usize,
@@ -49,8 +55,36 @@ struct Line {
     first_column: usize,
 }
 
+fn valid_bounds(rect: Rect) -> bool {
+    let right = rect.x + rect.width;
+    let bottom = rect.y + rect.height;
+    right.is_finite()
+        && bottom.is_finite()
+        && right > rect.x
+        && bottom > rect.y
+        && rect.x.is_finite()
+        && rect.y.is_finite()
+}
+
+impl Line {
+    fn shares_row(&self, bounds: Rect, baseline: f32) -> bool {
+        let bottom = bounds.y + bounds.height;
+        let disjoint = bounds.x >= self.right || bounds.x + bounds.width <= self.left;
+        let contained = (self.top <= bounds.y && bottom <= self.bottom)
+            || (bounds.y <= self.top && self.bottom <= bottom);
+        let aligned = self.baseline == baseline || self.top == bounds.y;
+        bounds.y < self.bottom
+            && self.top < bottom
+            && (aligned
+                || disjoint
+                    && (contained
+                        || (self.top..self.bottom).contains(&baseline)
+                            && (bounds.y..bottom).contains(&self.baseline)))
+    }
+}
+
 /// Collects text nodes and atomic boxes from one completed host layout.
-/// Append leaves in logical order, with lines progressing down the page.
+/// Append leaves in logical document order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorGeometryBuilder {
     layout: EditorGeometry,
@@ -62,7 +96,7 @@ impl EditorGeometryBuilder {
         Self {
             layout: EditorGeometry {
                 revision,
-                indices: BTreeMap::new(),
+                indices: HashMap::new(),
                 leaves: Vec::new(),
                 stops: Vec::new(),
                 lines: Vec::new(),
@@ -81,26 +115,33 @@ impl EditorGeometryBuilder {
     ) -> Result<(), EditorError> {
         let first = self.begin_leaf(key)?;
         tree.bounds(node).ok_or(EditorError::InvalidGeometry(key))?;
-        cache
-            .visit_grapheme_carets(tree, node, |byte, utf16, up, down| {
-                let upstream = self.place(up, up.y + up.height * 0.5);
-                let downstream = if up.y == down.y {
-                    Placement {
-                        rect: down,
-                        line: upstream.line,
-                    }
-                } else {
-                    self.place(down, down.y + down.height * 0.5)
-                };
-                self.layout.stops.push(Stop {
-                    leaf: self.layout.leaves.len(),
-                    byte,
-                    utf16,
-                    upstream,
-                    downstream,
-                });
-            })
-            .ok_or(EditorError::InvalidGeometry(key))?;
+        let line_count = self.layout.lines.len();
+        let previous = self.layout.lines.last().cloned();
+        let mut recent_lines = [None; 2];
+        let mut valid = true;
+        let visited = cache.visit_grapheme_carets(tree, node, |byte, utf16, up, down| {
+            if !valid || !valid_bounds(up.caret()) || !valid_bounds(down.caret()) {
+                valid = false;
+                return;
+            }
+            let upstream = self.text_placement(up, &mut recent_lines);
+            let downstream = self.text_placement(down, &mut recent_lines);
+            self.layout.stops.push(Stop {
+                leaf: self.layout.leaves.len(),
+                byte,
+                utf16,
+                upstream,
+                downstream,
+            });
+        });
+        if visited.is_none() || !valid || self.layout.stops.len() == first {
+            self.layout.stops.truncate(first);
+            self.layout.lines.truncate(line_count);
+            if let Some(previous) = previous {
+                self.layout.lines[line_count - 1] = previous;
+            }
+            return Err(EditorError::InvalidGeometry(key));
+        }
         self.finish_leaf(key, first, None);
         Ok(())
     }
@@ -121,13 +162,7 @@ impl EditorGeometryBuilder {
             width,
             height,
         } = bounds;
-        if ![x, y, width, height, x + width, y + height]
-            .into_iter()
-            .all(f32::is_finite)
-            || width <= 0.0
-            || height <= 0.0
-            || !(0.0..=height).contains(&baseline)
-        {
+        if !valid_bounds(bounds) || !(0.0..=height).contains(&baseline) {
             return Err(EditorError::InvalidGeometry(key));
         }
         let edges = if direction.is_rtl() {
@@ -135,8 +170,13 @@ impl EditorGeometryBuilder {
         } else {
             [x, x + width]
         };
+        let line = self.start_line(bounds, y + baseline, true);
+        self.layout.lines[line].last = first + 1;
         for (byte, edge) in edges.into_iter().enumerate() {
-            let placement = self.place(Rect::new(edge, y, 1.0, height), y + baseline);
+            let placement = Placement {
+                rect: Rect::new(edge, y, 1.0, height),
+                line,
+            };
             self.layout.stops.push(Stop {
                 leaf: self.layout.leaves.len(),
                 byte,
@@ -166,22 +206,49 @@ impl EditorGeometryBuilder {
         });
     }
 
-    fn place(&mut self, rect: Rect, reference_y: f32) -> Placement {
+    fn text_placement(
+        &mut self,
+        stop: CaretPlacement,
+        recent_lines: &mut [Option<(usize, usize)>; 2],
+    ) -> Placement {
+        // Several collapsed spaces can map to the same soft wrap, revisiting
+        // its upstream line after the downstream line has already started.
+        let local = stop.line_index();
+        let line = match recent_lines.iter().flatten().find(|(id, _)| *id == local) {
+            Some(&(_, index)) => index,
+            None => {
+                let index =
+                    self.start_line(stop.bounds(), stop.baseline(), recent_lines[0].is_none());
+                *recent_lines = [Some((local, index)), recent_lines[0]];
+                index
+            }
+        };
+        self.layout.lines[line].last = self.layout.stops.len();
+        Placement {
+            rect: stop.caret(),
+            line,
+        }
+    }
+
+    fn start_line(&mut self, bounds: Rect, baseline: f32, may_join: bool) -> usize {
         let index = self.layout.stops.len();
-        let bottom = rect.y + rect.height;
         let lines = &mut self.layout.lines;
-        if let Some(line) = lines.last_mut()
-            && reference_y >= line.top
-            && reference_y <= line.bottom
-            && rect.y < line.bottom
-            && bottom > line.top
+        let right = bounds.x + bounds.width;
+        let bottom = bounds.y + bounds.height;
+        if may_join
+            && let Some(line) = lines.last_mut()
+            && line.shares_row(bounds, baseline)
         {
-            line.top = line.top.min(rect.y);
+            line.left = line.left.min(bounds.x);
+            line.right = line.right.max(right);
+            line.top = line.top.min(bounds.y);
             line.bottom = line.bottom.max(bottom);
-            line.last = index;
         } else {
             lines.push(Line {
-                top: rect.y,
+                left: bounds.x,
+                right,
+                baseline,
+                top: bounds.y,
                 bottom,
                 first: index,
                 last: index,
@@ -189,10 +256,16 @@ impl EditorGeometryBuilder {
                 first_column: index - self.layout.leaves.len(),
             });
         }
-        Placement {
-            rect,
-            line: lines.len() - 1,
-        }
+        lines.len() - 1
+    }
+
+    /// Resets the builder for another generation, retaining reusable storage.
+    pub fn clear(&mut self, revision: EditorLayoutRevision) {
+        self.layout.revision = revision;
+        self.layout.indices.clear();
+        self.layout.leaves.clear();
+        self.layout.stops.clear();
+        self.layout.lines.clear();
     }
 
     /// Publishes the initial layout. Use [`EditorGeometry::replace`] for later generations.
@@ -206,10 +279,31 @@ impl EditorGeometryBuilder {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorGeometry {
     revision: EditorLayoutRevision,
-    indices: BTreeMap<EditorLeafKey, usize>,
+    indices: HashMap<EditorLeafKey, usize>,
     leaves: Vec<Leaf>,
     stops: Vec<Stop>,
     lines: Vec<Line>,
+}
+
+// Compare edges directly outside their span. At extreme query coordinates,
+// subtracting even in f64 can round the two distances to the same number.
+fn compare_distance(target: f32, a: f32, b: f32) -> std::cmp::Ordering {
+    if target >= a.max(b) {
+        b.total_cmp(&a)
+    } else if target <= a.min(b) {
+        a.total_cmp(&b)
+    } else {
+        let distance = |v| (f64::from(target) - f64::from(v)).abs();
+        distance(a).total_cmp(&distance(b))
+    }
+}
+
+fn retained(len: usize, capacity: usize) -> usize {
+    if capacity > 64 && len.saturating_mul(4) < capacity {
+        (len * 2).max(64)
+    } else {
+        capacity
+    }
 }
 
 impl EditorGeometry {
@@ -231,14 +325,41 @@ impl EditorGeometry {
 
     /// Installs a completed, strictly newer layout. A rejected update keeps the current snapshot.
     pub fn replace(&mut self, next: EditorGeometryBuilder) -> Result<(), EditorError> {
-        let supplied = next.layout.revision;
+        self.check_newer(next.layout.revision)?;
+        *self = next.build();
+        Ok(())
+    }
+
+    /// Installs a newer snapshot and returns the old buffers to the builder.
+    /// Call [`EditorGeometryBuilder::clear`] to set the next build revision.
+    pub fn replace_reusing(&mut self, next: &mut EditorGeometryBuilder) -> Result<(), EditorError> {
+        self.check_newer(next.layout.revision)?;
+        std::mem::swap(self, &mut next.layout);
+        next.clear(self.revision);
+        // Reclaim an oversized spare based on the newly installed document.
+        let spare = &mut next.layout;
+        spare
+            .leaves
+            .shrink_to(retained(self.leaves.len(), spare.leaves.capacity()));
+        spare
+            .stops
+            .shrink_to(retained(self.stops.len(), spare.stops.capacity()));
+        spare
+            .lines
+            .shrink_to(retained(self.lines.len(), spare.lines.capacity()));
+        spare
+            .indices
+            .shrink_to(retained(self.indices.len(), spare.indices.capacity()));
+        Ok(())
+    }
+
+    fn check_newer(&self, supplied: EditorLayoutRevision) -> Result<(), EditorError> {
         if supplied <= self.revision {
             return Err(EditorError::StaleRevision {
                 current: self.revision,
                 supplied,
             });
         }
-        *self = next.build();
         Ok(())
     }
 
@@ -356,26 +477,31 @@ impl EditorGeometry {
         let anchor = self.index(range.anchor)?;
         let focus = self.index(range.focus)?;
         out.clear();
-        let mut previous_leaf = None;
+        let mut previous = None;
+        let mut right: f32 = 0.0;
         for index in anchor.min(focus)..anchor.max(focus) {
             let Some(cell) = self.cell(index) else {
                 continue;
             };
-            let leaf = self.stops[index].leaf;
-            if previous_leaf == Some(leaf)
+            let start = self.stops[index];
+            let a = start.downstream;
+            let b = self.stops[index + 1].upstream;
+            // Compare the original shared edges. Reconstructing the far
+            // edge from a rounded width can leave a one-ulp gap.
+            let end = a.rect.x.max(b.rect.x);
+            if previous == Some((start.leaf, a))
                 && let Some(last) = out.last_mut()
                 && last.y == cell.y
                 && last.height == cell.height
-                && cell.x <= last.x + last.width
-                && cell.x + cell.width >= last.x
             {
-                let left = last.x.min(cell.x);
-                last.width = (last.x + last.width).max(cell.x + cell.width) - left;
-                last.x = left;
+                last.x = last.x.min(cell.x);
+                right = right.max(end);
+                last.width = right - last.x;
             } else {
                 out.push(cell);
+                right = end;
             }
-            previous_leaf = Some(leaf);
+            previous = Some((start.leaf, b));
         }
         Ok(())
     }
@@ -435,52 +561,70 @@ impl EditorGeometry {
         ))
     }
 
+    fn hit_cell(&self, index: usize, x: f32, y: f32) -> Option<(f64, usize, EditorAffinity)> {
+        let cell = self.cell(index)?;
+        let start = self.stops[index].downstream.rect.x;
+        let end = self.stops[index + 1].upstream.rect.x;
+        if !(start.min(end)..start.max(end)).contains(&x)
+            || !(cell.y..cell.y + cell.height).contains(&y)
+        {
+            return None;
+        }
+        let distance = (f64::from(y) - f64::from(cell.y) - f64::from(cell.height) * 0.5).abs();
+        let midpoint = (f64::from(start) + f64::from(end)) * 0.5;
+        Some(if (f64::from(x) >= midpoint) != (start > end) {
+            (distance, index + 1, EditorAffinity::Upstream)
+        } else {
+            (distance, index, EditorAffinity::Downstream)
+        })
+    }
+
     /// Clamps finite points to the nearest line and caret. Empty layouts and
     /// non-finite points have no hit.
     pub fn hit_test(&self, [x, y]: [f32; 2]) -> Option<EditorHit> {
         if self.lines.is_empty() || !x.is_finite() || !y.is_finite() {
             return None;
         }
-        // A shared horizontal edge belongs to the line beginning there.
-        let mut line_index = self.lines.partition_point(|line| line.bottom <= y);
-        if line_index == self.lines.len()
-            || (line_index > 0
-                && y - self.lines[line_index - 1].bottom < self.lines[line_index].top - y)
-        {
-            line_index -= 1;
-        }
-        let line = &self.lines[line_index];
+        // The host registers leaves in document order. Overlapping rows
+        // and out-of-order y positions are both valid.
+        let nearest_y = self
+            .lines
+            .iter()
+            .map(|line| y.clamp(line.top, line.bottom))
+            .min_by(|a, b| compare_distance(y, *a, *b))?;
         let mut nearest = None;
-        let mut distance = f32::INFINITY;
-        let mut inside = false;
-        for index in line.first..=line.last {
-            let stop = self.stops[index];
-            // Prefer the containing cell to a coincident edge in a different leaf.
-            if stop.downstream.line == line_index
-                && let Some(cell) = self.cell(index)
-                && cell.contains(x, y)
-                && x < cell.x + cell.width
-            {
-                let rtl = stop.downstream.rect.x > self.stops[index + 1].upstream.rect.x;
-                let after = (x >= cell.x + cell.width * 0.5) != rtl;
-                nearest = Some(if after {
-                    (index + 1, EditorAffinity::Upstream)
-                } else {
-                    (index, EditorAffinity::Downstream)
-                });
-                inside = true;
-                break;
+        let mut edge = None;
+        let mut inside = None;
+        let mut best_center = f64::INFINITY;
+        for (line_index, line) in self.lines.iter().enumerate() {
+            if !compare_distance(y, y.clamp(line.top, line.bottom), nearest_y).is_eq() {
+                continue;
             }
-            for affinity in [EditorAffinity::Downstream, EditorAffinity::Upstream] {
-                let placement = stop.placement(affinity);
-                let dx = (x - placement.rect.x).abs();
-                if placement.line == line_index && dx < distance {
-                    distance = dx;
-                    nearest = Some((index, affinity));
+            for index in line.first..=line.last {
+                let stop = self.stops[index];
+                if stop.downstream.line == line_index
+                    && let Some((distance, offset, affinity)) = self.hit_cell(index, x, y)
+                    && distance < best_center
+                {
+                    inside = Some((offset, affinity, line_index));
+                    best_center = distance;
+                }
+                if inside.is_some() {
+                    continue;
+                }
+                for affinity in [EditorAffinity::Downstream, EditorAffinity::Upstream] {
+                    let placement = stop.placement(affinity);
+                    let px = placement.rect.x;
+                    if placement.line == line_index
+                        && edge.is_none_or(|old| compare_distance(x, px, old).is_lt())
+                    {
+                        edge = Some(px);
+                        nearest = Some((index, affinity, line_index));
+                    }
                 }
             }
         }
-        let (index, affinity) = nearest?;
+        let (index, affinity, line_index) = inside.or(nearest)?;
         let position = self.position(index, affinity);
         let leaf_kind = if self.leaves[self.stops[index].leaf].object.is_some() {
             EditorLeafKind::InlineObject
@@ -491,8 +635,72 @@ impl EditorGeometry {
             position,
             leaf_kind,
             line_index,
-            is_inside: inside,
+            is_inside: inside.is_some(),
             revision: self.revision,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_merges_shared_edges_even_when_the_width_rounds_down() {
+        let key = EditorLeafKey::new(1);
+        let mut builder = EditorGeometryBuilder::new(EditorLayoutRevision::new(1));
+        for (byte, x) in [0.3, 1.4, 2.5].into_iter().enumerate() {
+            let placement = Placement {
+                rect: Rect::new(x, 0., 1., 12.),
+                line: 0,
+            };
+            builder.layout.stops.push(Stop {
+                leaf: 0,
+                byte,
+                utf16: byte,
+                upstream: placement,
+                downstream: placement,
+            });
+        }
+        builder.finish_leaf(key, 0, None);
+        let layout = builder.build();
+        let first = layout.cell(0).unwrap();
+        assert!(first.x + first.width < layout.cell(1).unwrap().x);
+        let pos = |byte| EditorPosition::new(key, byte, EditorAffinity::Downstream);
+        let mut rects = Vec::new();
+        layout
+            .selection_rects(&EditorRange::new(pos(0), pos(2)), &mut rects)
+            .unwrap();
+        assert_eq!(rects, [Rect::new(0.3, 0., 2.2, 12.)]);
+    }
+
+    #[test]
+    fn a_smaller_snapshot_reclaims_oversized_spare_storage() {
+        let build = |count, revision| {
+            let mut builder = EditorGeometryBuilder::new(EditorLayoutRevision::new(revision));
+            for index in 0..count {
+                let bounds = Rect::new(0., index as f32 * 20., 10., 18.);
+                builder
+                    .push_inline(EditorLeafKey::new(index), bounds, 12., Direction::Ltr)
+                    .unwrap();
+            }
+            builder
+        };
+        let mut layout = build(4096, 1).build();
+        let mut small = build(4, 2);
+        layout.replace_reusing(&mut small).unwrap();
+        assert_eq!(layout.lines.len(), 4);
+        let spare = small.layout;
+        assert!(
+            spare.stops.is_empty()
+                && spare.lines.is_empty()
+                && spare.leaves.is_empty()
+                && spare.indices.is_empty()
+        );
+        assert!(spare.stops.capacity() <= 64);
+        assert!(spare.lines.capacity() <= 64);
+        assert!(spare.leaves.capacity() <= 64);
+        // Hash tables round their requested capacity to a bucket count.
+        assert!(spare.indices.capacity() <= 128);
     }
 }

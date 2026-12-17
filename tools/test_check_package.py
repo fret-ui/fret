@@ -86,6 +86,13 @@ class PackageArchiveTests(unittest.TestCase):
             files = {"README.md": b"README", example: b"fn main() {}", "examples/rich_document/host.rs": b""}
             for name, data in files.items():
                 (crate / name).write_bytes(data)
+            root = Path(__file__).resolve().parents[1]
+            licenses = ("LICENSE-APACHE", "LICENSE-MIT")
+            files.update((name, (root / name).read_bytes()) for name in licenses)
+            for name in licenses:
+                with self.subTest(missing=name):
+                    archive.write_bytes(self.archive(missing=name, extra=files))
+                    self.assertIn(f"missing {name}", check_workspace(crate, [package])[0])
             archive.write_bytes(self.archive(missing=example, extra=files))
             self.assertIn(f"missing {example}", check_workspace(crate, [package])[0])
             archive.write_bytes(self.archive(extra=files))

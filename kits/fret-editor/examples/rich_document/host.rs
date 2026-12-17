@@ -4,12 +4,13 @@ use fret_core::{
     Direction, NodeKind, NodeStyle, UiTree,
     behaviors::EditHistory,
     layout::{AlignItems, FlexDirection, LayoutPass, Length, ViewportMetrics},
-    text::{FontStyle, FontWeight, RichText, TextLayoutCache, TextSpan},
+    text::{FontStyle, FontWeight, RichText, TextLayoutCache, TextSpan, grapheme_floor},
 };
 use fret_editor::{
     EditorAffinity, EditorError, EditorGeometry, EditorGeometryBuilder, EditorLayoutRevision,
     EditorLeafKey, EditorPosition, EditorRange,
 };
+use fret_render::{Affine2d, PixelSnap};
 
 pub const TITLE: EditorLeafKey = EditorLeafKey::new(42);
 pub const BODY: EditorLeafKey = EditorLeafKey::new(7);
@@ -45,10 +46,10 @@ impl Document {
             BODY => &mut self.body,
             _ => return Err(EditorError::UnknownLeaf(key)),
         };
-        if range.start > range.end || !leaf.text.is_char_boundary(range.start) {
+        if range.start > range.end || grapheme_floor(&leaf.text, range.start) != range.start {
             return Err(EditorError::InvalidOffset(key, range.start));
         }
-        if !leaf.text.is_char_boundary(range.end) {
+        if grapheme_floor(&leaf.text, range.end) != range.end {
             return Err(EditorError::InvalidOffset(key, range.end));
         }
         let mut text = leaf.text.to_string();
@@ -64,10 +65,15 @@ struct Change {
     after: Document,
 }
 
+struct Composition {
+    replacement: Range<usize>,
+    text: String,
+}
+
 pub(super) struct Host {
     pub(super) document: Document,
     history: EditHistory<Change>,
-    preedit: String,
+    preedit: Option<Composition>,
     generation: u64,
     cache: TextLayoutCache,
 }
@@ -95,7 +101,7 @@ impl Host {
                 body,
             },
             history: EditHistory::new(16),
-            preedit: String::new(),
+            preedit: None,
             generation: 0,
             cache: TextLayoutCache::with_bundled_fonts(),
         }
@@ -107,6 +113,7 @@ impl Host {
         range: Range<usize>,
         value: &str,
     ) -> Result<(), EditorError> {
+        self.preedit = None;
         let before = self.document.clone();
         self.document.replace(key, range, value)?;
         self.history.push(Change {
@@ -118,21 +125,36 @@ impl Host {
 
     // This host composes at the end of the italic leaf. Only commit records history.
     pub fn compose(&mut self, value: &str) -> EditorRange {
-        self.preedit = value.to_owned();
-        let start = self.document.body.text.len();
+        let mut preview = self.document.body.text.to_string();
+        let start = preview.len();
+        preview.push_str(value);
+        self.preedit = Some(Composition {
+            replacement: start..start,
+            text: value.to_owned(),
+        });
+        // A combining mark can join the last committed grapheme. Only
+        // the visual highlight extends into committed text.
         EditorRange::new(
-            EditorPosition::new(BODY, start, EditorAffinity::Downstream),
-            EditorPosition::new(BODY, start + value.len(), EditorAffinity::Upstream),
+            EditorPosition::new(
+                BODY,
+                grapheme_floor(&preview, start),
+                EditorAffinity::Downstream,
+            ),
+            EditorPosition::new(BODY, preview.len(), EditorAffinity::Upstream),
         )
     }
 
     pub fn commit(&mut self, value: &str) -> Result<(), EditorError> {
-        self.preedit.clear();
         let end = self.document.body.text.len();
-        self.edit(BODY, end..end, value)
+        let range = self
+            .preedit
+            .take()
+            .map_or(end..end, |preedit| preedit.replacement);
+        self.edit(BODY, range, value)
     }
 
     pub fn undo(&mut self) -> bool {
+        self.preedit = None;
         self.history
             .try_undo::<()>(|changes| {
                 self.document = changes[0].before.clone();
@@ -142,6 +164,7 @@ impl Host {
     }
 
     pub fn redo(&mut self) -> bool {
+        self.preedit = None;
         self.history
             .try_redo::<()>(|changes| {
                 self.document = changes[0].after.clone();
@@ -151,9 +174,14 @@ impl Host {
     }
 
     pub fn layout(&mut self) -> Result<EditorGeometry, EditorError> {
+        self.layout_at(480.0, 1.0)
+    }
+
+    pub fn layout_at(&mut self, width: f32, scale: f32) -> Result<EditorGeometry, EditorError> {
         let mut preview = self.document.clone();
-        let end = preview.body.text.len();
-        preview.replace(BODY, end..end, &self.preedit)?;
+        if let Some(preedit) = &self.preedit {
+            preview.replace(BODY, preedit.replacement.clone(), &preedit.text)?;
+        }
         let Document {
             title,
             mention,
@@ -164,6 +192,7 @@ impl Host {
         let row = tree.spawn(
             NodeKind::Box,
             NodeStyle::default().with(|style| {
+                style.width = Length::Px(width);
                 style.flex_direction = FlexDirection::Row;
                 style.align_items = AlignItems::START;
             }),
@@ -172,7 +201,7 @@ impl Host {
             .spawn_child(
                 row,
                 NodeKind::RichText(Arc::new(title)),
-                NodeStyle::default(),
+                NodeStyle::default().with(|style| style.flex_shrink = 0.0),
             )
             .unwrap();
         let chip = tree
@@ -180,6 +209,7 @@ impl Host {
                 row,
                 NodeKind::Box,
                 NodeStyle::default().with(|style| {
+                    style.flex_shrink = 0.0;
                     style.width = Length::Px(44.0);
                     style.height = Length::Px(20.0);
                 }),
@@ -189,17 +219,26 @@ impl Host {
             .spawn_child(
                 row,
                 NodeKind::RichText(Arc::new(body)),
-                NodeStyle::default(),
+                NodeStyle::default().with(|style| {
+                    style.flex_shrink = 1.0;
+                    style.min_width = Length::Px(0.0);
+                }),
             )
             .unwrap();
         tree.layout(
-            LayoutPass::new(ViewportMetrics::new([480.0, 80.0])).with_text(&mut self.cache, 1.0),
+            LayoutPass::new(ViewportMetrics::new([width, 480.0])).with_text(&mut self.cache, scale),
         );
 
         self.generation += 1;
         let mut builder = EditorGeometryBuilder::new(EditorLayoutRevision::new(self.generation));
         builder.push_text(TITLE, &tree, first, &mut self.cache)?;
-        builder.push_inline(mention, tree.bounds(chip).unwrap(), 14.0, Direction::Ltr)?;
+        let snap = PixelSnap::new(scale, Affine2d::IDENTITY)
+            .ok_or(EditorError::InvalidGeometry(mention))?;
+        let mut bounds = snap.rect(tree.bounds(chip).unwrap());
+        // Project the shared edge independently. At fractional DPI, adding
+        // a snapped width can round one ulp past the next text origin.
+        bounds.width = snap.rect(tree.bounds(last).unwrap()).x - bounds.x;
+        builder.push_inline(mention, bounds, 14.0, Direction::Ltr)?;
         builder.push_text(BODY, &tree, last, &mut self.cache)?;
         Ok(builder.build())
     }
