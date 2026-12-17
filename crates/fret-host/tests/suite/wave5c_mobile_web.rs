@@ -1532,7 +1532,10 @@ fn browser_gamepad_standard_buttons_and_slot_replacement() {
         seat,
         direction: None,
     };
-    assert_eq!(poller.poll(std::slice::from_ref(&pad)), [held.clone()]);
+    assert_eq!(
+        poller.poll(std::slice::from_ref(&pad)),
+        std::slice::from_ref(&held)
+    );
     pad.id = "DualShock".into();
     assert_eq!(
         poller.poll(std::slice::from_ref(&pad)),
