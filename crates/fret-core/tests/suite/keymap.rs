@@ -12,6 +12,22 @@ use fret_core::{
 };
 
 #[test]
+fn single_stroke_matching_distinguishes_binding_and_host_positions() {
+    let position = fret_core::PhysicalKey::from_ascii(b'Q').unwrap();
+    let logical = KeyStroke::logical(character("a"), Modifiers::default());
+    let physical = KeyStroke::physical(position, Modifiers::default());
+    let mut event = KeyStroke::logical(character("A"), Modifiers::default());
+    event.modifiers.caps_lock = true;
+    event.physical_key = Some(position);
+    assert!(logical.matches_event(&event));
+    assert!(physical.matches_event(&event));
+    assert!(!physical.matches_event(&logical));
+    event.modifiers.shift = true;
+    assert!(!logical.matches_event(&event));
+    assert!(!physical.matches_event(&event));
+}
+
+#[test]
 fn platform_keycaps_preserve_strokes_and_literal_plus_keys() {
     let chord = KeyChord::from_hint("Primary+K Primary+Shift+P").unwrap();
     for (platform, label, expected) in [
