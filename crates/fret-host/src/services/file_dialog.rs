@@ -6,7 +6,10 @@ use std::{
     fmt::Debug,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static NEXT_FILE_DIALOG_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileDialogKind {
@@ -185,6 +188,12 @@ pub trait FileDialogProvider: Debug {
     fn open(&mut self, id: FileDialogRequestId, request: &FileDialogRequest) -> bool;
     fn cancel(&mut self, id: FileDialogRequestId);
     fn poll_completed(&mut self) -> Vec<(FileDialogRequestId, FileDialogOutcome)>;
+    fn poll_completed_for(
+        &mut self,
+        _pending: &[FileDialogRequestId],
+    ) -> Vec<(FileDialogRequestId, FileDialogOutcome)> {
+        self.poll_completed()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -208,7 +217,6 @@ impl FileDialogProvider for NullFileDialogProvider {
 #[derive(Debug)]
 pub struct FileDialogService {
     provider: Box<dyn FileDialogProvider>,
-    generation: u64,
     capacity: usize,
     pending: BTreeMap<FileDialogRequestId, FileDialogKind>,
     unavailable: Vec<FileDialogRequestId>,
@@ -227,7 +235,6 @@ impl FileDialogService {
     pub fn with_capacity(provider: impl FileDialogProvider + 'static, capacity: usize) -> Self {
         Self {
             provider: Box::new(provider),
-            generation: 0,
             capacity,
             pending: BTreeMap::new(),
             unavailable: Vec::new(),
@@ -252,11 +259,13 @@ impl FileDialogService {
         if self.pending_count() >= self.capacity {
             return Err(FileDialogError::Capacity);
         }
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .ok_or(FileDialogError::Exhausted)?;
-        let id = FileDialogRequestId(self.generation);
+        let id = FileDialogRequestId(
+            NEXT_FILE_DIALOG_REQUEST_ID
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_add(1)
+                })
+                .map_err(|_| FileDialogError::Exhausted)?,
+        );
         if self.is_supported(request.kind) && self.provider.open(id, request) {
             self.pending.insert(id, request.kind);
         } else {
@@ -282,7 +291,8 @@ impl FileDialogService {
         }
     }
     pub fn poll_outcomes(&mut self) -> Vec<(FileDialogRequestId, FileDialogOutcome)> {
-        let mut results = self.provider.poll_completed();
+        let pending: Vec<_> = self.pending.keys().copied().collect();
+        let mut results = self.provider.poll_completed_for(&pending);
         results.retain_mut(|(id, outcome)| {
             let Some(kind) = self.pending.remove(id) else {
                 return false;
@@ -341,5 +351,23 @@ impl FileDialogProvider for QueuedFileDialogProvider {
     }
     fn poll_completed(&mut self) -> Vec<(FileDialogRequestId, FileDialogOutcome)> {
         std::mem::take(&mut self.0.borrow_mut().completed)
+    }
+    fn poll_completed_for(
+        &mut self,
+        pending: &[FileDialogRequestId],
+    ) -> Vec<(FileDialogRequestId, FileDialogOutcome)> {
+        let pending: std::collections::BTreeSet<_> = pending.iter().copied().collect();
+        let mut queue = self.0.borrow_mut();
+        let mut selected = Vec::new();
+        let mut retained = Vec::with_capacity(queue.completed.len());
+        for completion in queue.completed.drain(..) {
+            if pending.contains(&completion.0) {
+                selected.push(completion);
+            } else {
+                retained.push(completion);
+            }
+        }
+        queue.completed = retained;
+        selected
     }
 }

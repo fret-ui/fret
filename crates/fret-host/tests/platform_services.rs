@@ -88,6 +88,70 @@ fn bar_deduplicates_projections_and_checks_each_callback() {
 }
 
 #[test]
+fn menu_context_identity_retires_identical_projection_callbacks() {
+    let recording = RecordingMenuProvider::default();
+    let mut bridge = NativeMenuBridge::new(recording.clone());
+    let bar = projection(MenuSurfaceKind::MenuBar, true);
+    let MenuSyncUpdate::Updated(first) = bridge.sync_menu_bar_for_context(11, &bar) else {
+        panic!()
+    };
+    let MenuSyncUpdate::Updated(second) = bridge.sync_menu_bar_for_context(22, &bar) else {
+        panic!()
+    };
+    assert_ne!(first, second);
+    recording.activate(MenuActivation::new("bar", OPEN, first));
+    recording.activate(MenuActivation::new("bar", OPEN, second));
+    assert_eq!(bridge.poll_activations(), [OPEN]);
+}
+
+#[test]
+fn menu_provider_keeps_late_revision_for_destroyed_bridge_scoped() {
+    let recording = RecordingMenuProvider::default();
+    let bar = projection(MenuSurfaceKind::MenuBar, true);
+    let first = {
+        let mut bridge = NativeMenuBridge::new(recording.clone());
+        bridge.sync_menu_bar_for_context(1, &bar);
+        recording.bars().last().unwrap().0
+    };
+    let mut second_bridge = NativeMenuBridge::new(recording.clone());
+    second_bridge.sync_menu_bar_for_context(2, &bar);
+    let second = recording.bars().last().unwrap().0;
+    assert_ne!(first, second);
+    recording.activate(MenuActivation::new("bar", OPEN, first));
+    recording.activate(MenuActivation::new("bar", OPEN, second));
+    assert_eq!(second_bridge.poll_activations(), [OPEN]);
+}
+
+#[test]
+fn menu_provider_dismissal_retires_context_before_late_activation() {
+    let recording = RecordingMenuProvider::default();
+    let mut bridge = NativeMenuBridge::new(recording.clone());
+    let context = projection(MenuSurfaceKind::ContextMenu, true);
+    let revision = bridge.show_context_menu([20., 40.], &context).unwrap();
+    recording.os_dismiss("context", revision);
+    assert!(bridge.poll_activations().is_empty());
+    assert!(bridge.take_context_dismissed());
+    recording.activate(MenuActivation::new("context", OPEN, revision));
+    assert!(bridge.poll_activations().is_empty());
+}
+
+#[test]
+fn menu_bar_is_cleared_on_retirement_swap_and_drop() {
+    let recording = RecordingMenuProvider::default();
+    let mut bridge = NativeMenuBridge::new(recording.clone());
+    let bar = projection(MenuSurfaceKind::MenuBar, true);
+    bridge.sync_menu_bar(&bar);
+    bridge.retire_surfaces();
+    assert_eq!(recording.menu_bar_clears(), 1);
+    bridge.sync_menu_bar(&bar);
+    let replacement = RecordingMenuProvider::default();
+    bridge.set_provider(replacement.clone());
+    assert_eq!(recording.menu_bar_clears(), 2);
+    drop(bridge);
+    assert_eq!(replacement.menu_bar_clears(), 1);
+}
+
+#[test]
 fn context_callbacks_are_specific_to_one_opening() {
     let recording = RecordingMenuProvider::default();
     let mut bridge = NativeMenuBridge::new(recording.clone());
@@ -220,6 +284,23 @@ fn cancelled_duplicate_and_unknown_dialog_completions_are_discarded() {
 }
 
 #[test]
+fn dialog_provider_keeps_late_completion_for_destroyed_service_scoped() {
+    let queue = QueuedFileDialogProvider::default();
+    let request = FileDialogRequest::open_file();
+    let first = FileDialogService::new(queue.clone())
+        .open(&request)
+        .unwrap();
+    drop(FileDialogService::new(QueuedFileDialogProvider::default()));
+    let mut second_service = FileDialogService::new(queue.clone());
+    let second = second_service.open(&request).unwrap();
+    assert_ne!(first, second);
+    let selected = FileDialogOutcome::Selected(vec!["scene.fret".into()]);
+    queue.complete(first, selected.clone());
+    queue.complete(second, selected.clone());
+    assert_eq!(second_service.poll_outcomes(), [(second, selected)]);
+}
+
+#[test]
 fn sampling_supersedes_and_cancels_by_generation() {
     use EyedropperOutcome::{Cancelled, Sampled};
     let mock = MockEyedropperProvider::default();
@@ -258,6 +339,30 @@ fn sampling_supersedes_and_cancels_by_generation() {
         assert_eq!(service.poll(), Some(Cancelled));
         assert_eq!(service.active(), None);
     }
+}
+
+#[test]
+fn eyedropper_provider_keeps_late_completion_for_destroyed_service_scoped() {
+    let provider = MockEyedropperProvider::default();
+    let first = {
+        let mut service = EyedropperService::new(provider.clone());
+        service.begin().unwrap()
+    };
+    let mut second_service = EyedropperService::new(provider.clone());
+    let second = second_service.begin().unwrap();
+    assert_ne!(first, second);
+    let color = Color {
+        r: 0.2,
+        g: 0.4,
+        b: 0.6,
+        a: 1.0,
+    };
+    provider.complete(first, EyedropperOutcome::Sampled(color));
+    provider.complete(second, EyedropperOutcome::Sampled(color));
+    assert_eq!(
+        second_service.poll(),
+        Some(EyedropperOutcome::Sampled(color))
+    );
 }
 
 #[test]

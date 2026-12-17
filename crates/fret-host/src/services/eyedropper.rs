@@ -1,7 +1,15 @@
 //! One active system sampling request per service, including across provider swaps.
 
 use fret_render::Color;
-use std::{cell::RefCell, collections::VecDeque, fmt::Debug, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    fmt::Debug,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static NEXT_EYEDROPPER_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EyedropperRequestId(u64);
@@ -54,6 +62,12 @@ pub trait EyedropperProvider: Debug {
     fn cancel(&mut self, id: EyedropperRequestId);
     /// Pop one completion, returning None when the queue is empty.
     fn poll(&mut self) -> Option<(EyedropperRequestId, EyedropperOutcome)>;
+    fn poll_for(
+        &mut self,
+        id: EyedropperRequestId,
+    ) -> Option<(EyedropperRequestId, EyedropperOutcome)> {
+        self.poll().filter(|completion| completion.0 == id)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -77,7 +91,6 @@ impl EyedropperProvider for NullEyedropperProvider {
 #[derive(Debug)]
 pub struct EyedropperService {
     provider: Box<dyn EyedropperProvider>,
-    generation: u64,
     active: Option<EyedropperRequestId>,
     unavailable: bool,
 }
@@ -92,7 +105,6 @@ impl EyedropperService {
     pub fn new(provider: impl EyedropperProvider + 'static) -> Self {
         Self {
             provider: Box::new(provider),
-            generation: 0,
             active: None,
             unavailable: false,
         }
@@ -112,8 +124,13 @@ impl EyedropperService {
     pub fn begin(&mut self) -> Option<EyedropperRequestId> {
         self.cancel();
         self.unavailable = true;
-        self.generation = self.generation.checked_add(1)?;
-        let id = EyedropperRequestId(self.generation);
+        let id = EyedropperRequestId(
+            NEXT_EYEDROPPER_REQUEST_ID
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_add(1)
+                })
+                .ok()?,
+        );
         if self.is_supported() && self.provider.begin(id) {
             self.active = Some(id);
             self.unavailable = false;
@@ -130,10 +147,10 @@ impl EyedropperService {
         if std::mem::take(&mut self.unavailable) {
             return Some(EyedropperOutcome::Unavailable);
         }
-        while let Some((id, outcome)) = self.provider.poll() {
-            if self.active != Some(id) {
-                continue;
-            }
+        while let Some((id, outcome)) = self
+            .active
+            .and_then(|active| self.provider.poll_for(active))
+        {
             self.active = None;
             return Some(match outcome {
                 EyedropperOutcome::Sampled(color) => EyedropperSample::new(color)
@@ -189,5 +206,16 @@ impl EyedropperProvider for MockEyedropperProvider {
     }
     fn poll(&mut self) -> Option<(EyedropperRequestId, EyedropperOutcome)> {
         self.0.borrow_mut().completed.pop_front()
+    }
+    fn poll_for(
+        &mut self,
+        id: EyedropperRequestId,
+    ) -> Option<(EyedropperRequestId, EyedropperOutcome)> {
+        let mut queue = self.0.borrow_mut();
+        let index = queue
+            .completed
+            .iter()
+            .position(|completion| completion.0 == id)?;
+        queue.completed.remove(index)
     }
 }

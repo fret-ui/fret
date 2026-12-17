@@ -3,7 +3,15 @@
 use fret_core::{
     CommandAvailability, MenuSurfaceId, MenuSurfaceKind, ProjectedMenu, ProjectedMenuItem,
 };
-use std::{cell::RefCell, fmt::Debug, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    fmt::Debug,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static NEXT_NATIVE_MENU_REVISION: AtomicU64 = AtomicU64::new(1);
 
 /// Commands retain the interner identity of the projecting tree.
 pub use fret_core::ActionId as CommandId;
@@ -23,6 +31,15 @@ pub struct MenuActivation {
     surface: MenuSurfaceId,
     command: CommandId,
     revision: NativeMenuRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuProviderEvent {
+    Activated(MenuActivation),
+    Dismissed {
+        surface: MenuSurfaceId,
+        revision: NativeMenuRevision,
+    },
 }
 
 impl MenuActivation {
@@ -57,7 +74,17 @@ pub trait NativeMenuProvider: Debug {
         menu: &ProjectedMenu,
     ) -> bool;
     fn dismiss_context_menu(&mut self, surface: MenuSurfaceId);
+    fn clear_menu_bar(&mut self) {}
     fn drain_activations(&mut self) -> Vec<MenuActivation>;
+    fn drain_events(&mut self) -> Vec<MenuProviderEvent> {
+        self.drain_activations()
+            .into_iter()
+            .map(MenuProviderEvent::Activated)
+            .collect()
+    }
+    fn drain_events_for(&mut self, _revisions: &[NativeMenuRevision]) -> Vec<MenuProviderEvent> {
+        self.drain_events()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -71,6 +98,7 @@ impl NativeMenuProvider for NullMenuProvider {
         false
     }
     fn dismiss_context_menu(&mut self, _: MenuSurfaceId) {}
+    fn clear_menu_bar(&mut self) {}
     fn drain_activations(&mut self) -> Vec<MenuActivation> {
         Vec::new()
     }
@@ -80,6 +108,7 @@ impl NativeMenuProvider for NullMenuProvider {
 struct LiveMenu {
     revision: NativeMenuRevision,
     projection: ProjectedMenu,
+    context_key: u64,
 }
 
 impl LiveMenu {
@@ -104,9 +133,9 @@ fn enabled(menu: &ProjectedMenu, command: CommandId) -> bool {
 #[derive(Debug)]
 pub struct NativeMenuBridge {
     provider: Box<dyn NativeMenuProvider>,
-    generation: u64,
     bar: Option<LiveMenu>,
     context: Option<LiveMenu>,
+    context_dismissed: bool,
 }
 
 impl Default for NativeMenuBridge {
@@ -119,34 +148,46 @@ impl NativeMenuBridge {
     pub fn new(provider: impl NativeMenuProvider + 'static) -> Self {
         Self {
             provider: Box::new(provider),
-            generation: 0,
             bar: None,
             context: None,
+            context_dismissed: false,
         }
     }
 
     /// Replay the current projection for a newly attached provider.
     pub fn set_provider(&mut self, provider: impl NativeMenuProvider + 'static) {
         self.dismiss_context_menu();
+        self.provider.clear_menu_bar();
         self.provider = Box::new(provider);
         if let Some(bar) = self.bar.take() {
-            self.sync_menu_bar(&bar.projection);
+            self.sync_menu_bar_for_context(bar.context_key, &bar.projection);
         }
     }
 
     fn next_revision(&mut self) -> NativeMenuRevision {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("menu revisions exhausted");
-        NativeMenuRevision(self.generation)
+        NativeMenuRevision(
+            NEXT_NATIVE_MENU_REVISION
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_add(1)
+                })
+                .expect("menu revisions exhausted"),
+        )
     }
 
     pub fn sync_menu_bar(&mut self, menu: &ProjectedMenu) -> MenuSyncUpdate {
+        self.sync_menu_bar_for_context(0, menu)
+    }
+
+    pub fn sync_menu_bar_for_context(
+        &mut self,
+        context_key: u64,
+        menu: &ProjectedMenu,
+    ) -> MenuSyncUpdate {
         if menu.kind() != Some(MenuSurfaceKind::MenuBar) {
             return MenuSyncUpdate::InvalidSurface;
         }
         if let Some(bar) = &self.bar
+            && bar.context_key == context_key
             && bar.projection == *menu
         {
             return MenuSyncUpdate::Unchanged(bar.revision);
@@ -156,6 +197,7 @@ impl NativeMenuBridge {
         self.bar = Some(LiveMenu {
             revision,
             projection: menu.clone(),
+            context_key,
         });
         MenuSyncUpdate::Updated(revision)
     }
@@ -170,6 +212,7 @@ impl NativeMenuBridge {
         {
             return None;
         }
+        self.context_dismissed = false;
         self.dismiss_context_menu();
         let revision = self.next_revision();
         if !self
@@ -181,6 +224,7 @@ impl NativeMenuBridge {
         self.context = Some(LiveMenu {
             revision,
             projection: menu.clone(),
+            context_key: 0,
         });
         Some(revision)
     }
@@ -196,24 +240,53 @@ impl NativeMenuBridge {
     /// The next sync publishes a fresh revision even for an identical projection.
     pub fn retire_surfaces(&mut self) {
         self.dismiss_context_menu();
+        self.provider.clear_menu_bar();
         self.bar = None;
     }
 
     /// Preserve surface identity for clients that capture a distinct context-menu target.
     pub fn poll_selections(&mut self) -> Vec<MenuActivation> {
-        let mut selections = self.provider.drain_activations();
-        selections.retain(|event| {
-            if self
-                .context
-                .as_ref()
-                .is_some_and(|menu| menu.accepts(event))
-            {
-                self.dismiss_context_menu();
-                return true;
+        let revisions: Vec<_> = self
+            .bar
+            .iter()
+            .chain(self.context.iter())
+            .map(|menu| menu.revision)
+            .collect();
+        let events = self.provider.drain_events_for(&revisions);
+        let mut selections = Vec::new();
+        for event in events {
+            match event {
+                MenuProviderEvent::Activated(event) => {
+                    if self
+                        .context
+                        .as_ref()
+                        .is_some_and(|menu| menu.accepts(&event))
+                    {
+                        self.dismiss_context_menu();
+                        selections.push(event);
+                    } else if self.bar.as_ref().is_some_and(|menu| menu.accepts(&event)) {
+                        selections.push(event);
+                    }
+                }
+                MenuProviderEvent::Dismissed { surface, revision } => {
+                    if self.context.as_ref().is_some_and(|menu| {
+                        menu.revision == revision && menu.projection.id() == surface.as_str()
+                    }) {
+                        self.context = None;
+                        self.context_dismissed = true;
+                    }
+                }
             }
-            self.bar.as_ref().is_some_and(|menu| menu.accepts(event))
-        });
+        }
         selections
+    }
+
+    pub fn take_context_dismissed(&mut self) -> bool {
+        std::mem::take(&mut self.context_dismissed)
+    }
+
+    pub fn has_active_context_menu(&self) -> bool {
+        self.context.is_some()
     }
 
     /// The caller should still execute through the current tree's command route.
@@ -228,6 +301,7 @@ impl NativeMenuBridge {
 impl Drop for NativeMenuBridge {
     fn drop(&mut self) {
         self.dismiss_context_menu();
+        self.provider.clear_menu_bar();
     }
 }
 
@@ -236,7 +310,8 @@ struct MenuRecording {
     bars: Vec<(NativeMenuRevision, ProjectedMenu)>,
     contexts: Vec<(NativeMenuRevision, [f32; 2], ProjectedMenu)>,
     dismissed: Vec<MenuSurfaceId>,
-    activations: Vec<MenuActivation>,
+    events: VecDeque<MenuProviderEvent>,
+    menu_bar_clears: usize,
 }
 
 /// Clones observe the same recorded calls and feed the same callback queue.
@@ -254,7 +329,22 @@ impl RecordingMenuProvider {
         self.0.borrow().dismissed.clone()
     }
     pub fn activate(&self, activation: MenuActivation) {
-        self.0.borrow_mut().activations.push(activation);
+        self.0
+            .borrow_mut()
+            .events
+            .push_back(MenuProviderEvent::Activated(activation));
+    }
+    pub fn os_dismiss(&self, surface: impl Into<MenuSurfaceId>, revision: NativeMenuRevision) {
+        self.0
+            .borrow_mut()
+            .events
+            .push_back(MenuProviderEvent::Dismissed {
+                surface: surface.into(),
+                revision,
+            });
+    }
+    pub fn menu_bar_clears(&self) -> usize {
+        self.0.borrow().menu_bar_clears
     }
 }
 
@@ -277,7 +367,41 @@ impl NativeMenuProvider for RecordingMenuProvider {
     fn dismiss_context_menu(&mut self, surface: MenuSurfaceId) {
         self.0.borrow_mut().dismissed.push(surface);
     }
+    fn clear_menu_bar(&mut self) {
+        self.0.borrow_mut().menu_bar_clears += 1;
+    }
     fn drain_activations(&mut self) -> Vec<MenuActivation> {
-        std::mem::take(&mut self.0.borrow_mut().activations)
+        let mut queue = self.0.borrow_mut();
+        let mut activations = Vec::new();
+        let mut retained = VecDeque::new();
+        for event in queue.events.drain(..) {
+            match event {
+                MenuProviderEvent::Activated(activation) => activations.push(activation),
+                event => retained.push_back(event),
+            }
+        }
+        queue.events = retained;
+        activations
+    }
+    fn drain_events(&mut self) -> Vec<MenuProviderEvent> {
+        self.0.borrow_mut().events.drain(..).collect()
+    }
+    fn drain_events_for(&mut self, revisions: &[NativeMenuRevision]) -> Vec<MenuProviderEvent> {
+        let mut queue = self.0.borrow_mut();
+        let mut selected = Vec::new();
+        let mut retained = VecDeque::new();
+        for event in queue.events.drain(..) {
+            let revision = match &event {
+                MenuProviderEvent::Activated(activation) => activation.revision(),
+                MenuProviderEvent::Dismissed { revision, .. } => *revision,
+            };
+            if revisions.contains(&revision) {
+                selected.push(event);
+            } else {
+                retained.push_back(event);
+            }
+        }
+        queue.events = retained;
+        selected
     }
 }

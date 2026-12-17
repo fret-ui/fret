@@ -1,5 +1,5 @@
 use super::super::{get_str, panels, plugins};
-use fret_core::UiValue;
+use fret_core::{ActionId, UiValue};
 use fret_inspector::DocumentId;
 
 #[test]
@@ -45,6 +45,76 @@ fn native_menu_commands_route_to_the_scene_and_retire_document_dialogs() -> Resu
     dialogs.complete(save, FileDialogOutcome::Error("late reply".into()));
     editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
     assert_ne!(get_str(&scene.store, "editor.status"), Some("late reply"));
+    Ok(())
+}
+
+#[test]
+fn identical_document_menus_reject_callbacks_from_previous_focus() -> Result<()> {
+    use fret_host::services::{MenuActivation, RecordingMenuProvider};
+
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let menus = RecordingMenuProvider::default();
+    editor
+        .app
+        .workspace
+        .studio
+        .services
+        .menu()
+        .set_provider(menus.clone());
+    editor
+        .app
+        .workspace
+        .document
+        .get_mut(DocumentId(1))
+        .unwrap()
+        .toggle_visibility(0)?;
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let first = menus.bars().last().unwrap().0;
+    editor.app.workspace.activate(&mut scene, DocumentId(2))?;
+    editor
+        .app
+        .workspace
+        .document
+        .get_mut(DocumentId(2))
+        .unwrap()
+        .toggle_visibility(0)?;
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let second = menus.bars().last().unwrap().0;
+    assert_ne!(first, second);
+    let undo = scene.store.action_interner().lookup("editor.undo").unwrap();
+    menus.activate(MenuActivation::new("bar", undo, first));
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    assert_eq!(editor.app.workspace.document.get(DocumentId(2)).unwrap().history.undo_len(), 1);
+    menus.activate(MenuActivation::new("bar", undo, second));
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    assert_eq!(editor.app.workspace.document.get(DocumentId(2)).unwrap().history.undo_len(), 0);
+    Ok(())
+}
+
+#[test]
+fn native_context_dismissal_clears_editor_context_and_rejects_late_callback() -> Result<()> {
+    use std::sync::Arc;
+
+    use fret_host::services::{MenuActivation, RecordingMenuProvider};
+
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let menus = RecordingMenuProvider::default();
+    let studio = &mut editor.app.workspace.studio;
+    studio.services.menu().set_provider(menus.clone());
+    let context = Arc::new(studio.commands.context());
+    let menu = studio.project_menu(&scene.tree, &context, "properties");
+    let revision = studio
+        .services
+        .menu()
+        .show_context_menu([20., 40.], &menu)
+        .ok_or("native context menu unavailable")?;
+    studio.native_context = Some(Arc::clone(&context));
+    menus.os_dismiss("properties", revision);
+    studio.poll_platform(&mut scene);
+    assert!(studio.native_context.is_none());
+    menus.activate(MenuActivation::new("properties", ActionId(1), revision));
+    studio.poll_platform(&mut scene);
+    assert!(studio.native_context.is_none());
     Ok(())
 }
 
