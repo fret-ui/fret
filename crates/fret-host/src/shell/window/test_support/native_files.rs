@@ -359,13 +359,13 @@ fn compositor_local_drag_renegotiates_on_motion_and_late_uris_then_retires() {
         serial,
         value: std::sync::Arc::new(UriList(std::env::current_dir().unwrap().join(name))),
     };
-    let route = |files: &mut FileDrag, event: WindowEvent| {
+    let route = |ui: &crate::session::HostedSurface, files: &mut FileDrag, event: WindowEvent| {
         let offer = files.negotiation(&event);
         super::winit_file_drag(&NoWindows, files, event, true);
         offer.map(|offer| {
             let target = files
                 .drop_position(offer)
-                .map(|cursor| (&ui, metrics.logical(cursor.into())));
+                .map(|cursor| (ui, metrics.logical(cursor.into())));
             files.actions(offer, target).first().copied()
         })
     };
@@ -381,33 +381,35 @@ fn compositor_local_drag_renegotiates_on_motion_and_late_uris_then_retires() {
         Some(id)
     );
     files.begin(id, serial, Some(inside));
-    assert_eq!(route(&mut files, motion(inside)), copy);
-    assert_eq!(route(&mut files, receive(serial, "notes.txt")), reject);
-    assert_eq!(route(&mut files, motion(inside)), reject);
+    assert_eq!(route(&ui, &mut files, motion(inside)), copy);
+    assert_eq!(route(&ui, &mut files, receive(serial, "notes.txt")), reject);
+    assert_eq!(route(&ui, &mut files, motion(inside)), reject);
     let next = AsyncRequestSerial::get();
     files.begin(id, next, None);
-    assert_eq!(route(&mut files, receive(serial, "old.png")), None);
-    assert_eq!(route(&mut files, motion(outside)), reject);
-    assert_eq!(route(&mut files, receive(next, "image.png")), reject);
-    assert_eq!(route(&mut files, motion(inside)), copy);
+    assert_eq!(route(&ui, &mut files, receive(serial, "old.png")), None);
+    assert_eq!(route(&ui, &mut files, motion(outside)), reject);
+    assert_eq!(route(&ui, &mut files, receive(next, "image.png")), reject);
+    assert_eq!(route(&ui, &mut files, motion(inside)), copy);
     assert!(files.publish_action(id, Some(DndAction::Copy)));
     ui.tree.set_pseudo_state(zone, PseudoState::DISABLED, true);
-    let target = Some((&ui, metrics.logical(inside.into())));
-    assert_eq!(files.action_with_tentative(id, target, false), None);
+    assert_eq!(
+        files.action_with_tentative(id, Some((&ui, metrics.logical(inside.into()))), false),
+        None
+    );
     assert!(files.publish_action(id, None));
     ui.tree.set_pseudo_state(zone, PseudoState::DISABLED, false);
     assert_eq!(
-        files.action_with_tentative(id, target, false),
+        files.action_with_tentative(id, Some((&ui, metrics.logical(inside.into()))), false),
         Some(DndAction::Copy)
     );
     assert!(files.publish_action(id, Some(DndAction::Copy)));
-    assert_eq!(route(&mut files, motion(outside)), reject);
-    assert_eq!(route(&mut files, motion(inside)), copy);
+    assert_eq!(route(&ui, &mut files, motion(outside)), reject);
+    assert_eq!(route(&ui, &mut files, motion(inside)), copy);
     assert!(files.drain_hover(Some([15.0, 15.0])).is_some());
-    assert_eq!(route(&mut files, WindowEvent::DragLeft { id }), None);
+    assert_eq!(route(&ui, &mut files, WindowEvent::DragLeft { id }), None);
     assert!(matches!(files.drain_hover(None), Some(FileHover::Leave)));
-    assert_eq!(route(&mut files, receive(next, "late.png")), None);
-    assert_eq!(route(&mut files, motion(inside)), None);
+    assert_eq!(route(&ui, &mut files, receive(next, "late.png")), None);
+    assert_eq!(route(&ui, &mut files, motion(inside)), None);
     assert!(files.cursor().is_none());
     assert!(!files.pending());
 }

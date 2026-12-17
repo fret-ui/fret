@@ -215,6 +215,7 @@ impl FileDrag {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::session) fn actions(
         &self,
         id: DataTransferId,
