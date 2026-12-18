@@ -6,6 +6,11 @@ mod accessibility;
 mod bundle_session;
 #[cfg(all(not(target_arch = "wasm32"), feature = "devtools"))]
 mod canvas;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "backend-cpu", feature = "backend-wgpu")
+))]
+mod client_titlebar;
 #[cfg(not(target_arch = "wasm32"))]
 mod clipboard;
 mod common;

@@ -1,6 +1,184 @@
+#![warn(missing_docs)]
+
 use super::*;
+use crate::session::{ClientTitlebarConfig, TitlebarPlatform, TitlebarSafeInsets};
+use fret_core::Direction;
 use fret_dockspace::SurfaceHit;
 use fret_render::Rect;
+
+fn dimension(value: f32) -> f32 {
+    if value.is_finite() { value.max(0.) } else { 0. }
+}
+
+impl Default for ClientTitlebarConfig {
+    fn default() -> Self {
+        Self {
+            drag_empty_top_chrome: true,
+            double_click_maximize: true,
+            resize_border_width: 6.0,
+            double_click_max_interval_ms: 500,
+            double_click_max_distance: 4.0,
+            caption_buttons_width: 138.0,
+            macos_traffic_lights_width: 78.0,
+        }
+    }
+}
+
+impl ClientTitlebarConfig {
+    fn normalized(self) -> Self {
+        let Self {
+            drag_empty_top_chrome,
+            double_click_maximize,
+            resize_border_width,
+            double_click_max_interval_ms,
+            double_click_max_distance,
+            caption_buttons_width,
+            macos_traffic_lights_width,
+        } = self;
+        Self {
+            drag_empty_top_chrome,
+            double_click_maximize,
+            resize_border_width: dimension(resize_border_width),
+            double_click_max_interval_ms,
+            double_click_max_distance: dimension(double_click_max_distance),
+            caption_buttons_width: dimension(caption_buttons_width),
+            macos_traffic_lights_width: dimension(macos_traffic_lights_width),
+        }
+    }
+
+    /// Allow dragging from unclaimed top chrome (default true).
+    pub fn drag_empty_top_chrome(&self) -> bool {
+        self.drag_empty_top_chrome
+    }
+
+    /// Allow dragging from unclaimed top chrome.
+    #[must_use]
+    pub fn with_drag_empty_top_chrome(mut self, value: bool) -> Self {
+        self.drag_empty_top_chrome = value;
+        self
+    }
+
+    /// Toggle maximization on a qualifying double-click (default true).
+    pub fn double_click_maximize(&self) -> bool {
+        self.double_click_maximize
+    }
+
+    /// Toggle maximization on a qualifying double-click.
+    #[must_use]
+    pub fn with_double_click_maximize(mut self, value: bool) -> Self {
+        self.double_click_maximize = value;
+        self
+    }
+
+    /// Width of the inside resize band in logical pixels (default 6.0).
+    pub fn resize_border_width(&self) -> f32 {
+        self.resize_border_width
+    }
+
+    /// Width of the inside resize band in logical pixels.
+    #[must_use]
+    pub fn with_resize_border_width(mut self, value: f32) -> Self {
+        self.resize_border_width = dimension(value);
+        self
+    }
+
+    /// Maximum time between presses in milliseconds (default 500).
+    pub fn double_click_max_interval_ms(&self) -> u32 {
+        self.double_click_max_interval_ms
+    }
+
+    /// Maximum time between presses in milliseconds.
+    #[must_use]
+    pub fn with_double_click_max_interval_ms(mut self, value: u32) -> Self {
+        self.double_click_max_interval_ms = value;
+        self
+    }
+
+    /// Maximum Euclidean distance between presses in logical pixels (default 4.0).
+    pub fn double_click_max_distance(&self) -> f32 {
+        self.double_click_max_distance
+    }
+
+    /// Maximum Euclidean distance between presses in logical pixels.
+    #[must_use]
+    pub fn with_double_click_max_distance(mut self, value: f32) -> Self {
+        self.double_click_max_distance = dimension(value);
+        self
+    }
+
+    /// Width reserved for caption buttons in logical pixels (default 138.0).
+    pub fn caption_buttons_width(&self) -> f32 {
+        self.caption_buttons_width
+    }
+
+    /// Width reserved for caption buttons in logical pixels.
+    #[must_use]
+    pub fn with_caption_buttons_width(mut self, value: f32) -> Self {
+        self.caption_buttons_width = dimension(value);
+        self
+    }
+
+    /// Width reserved for macOS traffic lights in logical pixels (default 78.0).
+    pub fn macos_traffic_lights_width(&self) -> f32 {
+        self.macos_traffic_lights_width
+    }
+
+    /// Width reserved for macOS traffic lights in logical pixels.
+    #[must_use]
+    pub fn with_macos_traffic_lights_width(mut self, value: f32) -> Self {
+        self.macos_traffic_lights_width = dimension(value);
+        self
+    }
+}
+
+impl TitlebarSafeInsets {
+    /// Resolve logical padding for physically fixed native controls. RTL swaps
+    /// the horizontal reservations. The resize strip never exceeds the bar.
+    pub fn resolve(
+        platform: TitlebarPlatform,
+        direction: Direction,
+        top_bar_height: f32,
+        config: ClientTitlebarConfig,
+    ) -> Self {
+        let height = dimension(top_bar_height);
+        if height == 0. {
+            return Self::default();
+        }
+        let (left, right) = match platform {
+            TitlebarPlatform::MacOs => (config.macos_traffic_lights_width(), 0.),
+            TitlebarPlatform::Windows | TitlebarPlatform::Linux => {
+                (0., config.caption_buttons_width())
+            }
+        };
+        let (leading, trailing) = match direction {
+            Direction::Ltr => (left, right),
+            Direction::Rtl => (right, left),
+        };
+        Self {
+            leading,
+            trailing,
+            top: config.resize_border_width().min(height),
+            height,
+        }
+    }
+
+    /// Padding at the start of the inline axis.
+    pub fn leading(&self) -> f32 {
+        self.leading
+    }
+    /// Padding at the end of the inline axis.
+    pub fn trailing(&self) -> f32 {
+        self.trailing
+    }
+    /// Padding above interactive content for the resize band.
+    pub fn top(&self) -> f32 {
+        self.top
+    }
+    /// Total visible height of the top bar in logical pixels.
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+}
 
 /// Fixed-height bars in logical pixels and an optional full-client overlay.
 /// Top chrome gets first claim in a short window.
@@ -9,15 +187,30 @@ pub struct WindowChromeSlots {
     top: Option<(SurfaceId, f32)>,
     bottom: Option<(SurfaceId, f32)>,
     overlay: Option<SurfaceId>,
+    client_titlebar: Option<ClientTitlebarConfig>,
 }
 
 impl WindowChromeSlots {
+    /// Enable window gestures in unclaimed areas of the top slot.
+    #[must_use]
+    pub fn with_client_titlebar(mut self, config: ClientTitlebarConfig) -> Self {
+        self.client_titlebar = Some(config.normalized());
+        self
+    }
+
+    /// Return the optional gesture and safe-area policy.
+    pub fn client_titlebar(&self) -> Option<ClientTitlebarConfig> {
+        self.client_titlebar
+    }
+
+    /// Reserve the top bar with the given logical height.
     #[must_use]
     pub fn with_top(mut self, surface: SurfaceId, height: f32) -> Self {
         self.top = Some((surface, height));
         self
     }
 
+    /// Reserve the bottom bar with the given logical height.
     #[must_use]
     pub fn with_bottom(mut self, surface: SurfaceId, height: f32) -> Self {
         self.bottom = Some((surface, height));
@@ -31,13 +224,16 @@ impl WindowChromeSlots {
         self
     }
 
+    /// The configured full-client overlay surface.
     pub fn overlay(&self) -> Option<SurfaceId> {
         self.overlay
     }
 
+    /// The configured top surface and its requested logical height.
     pub fn top(&self) -> Option<(SurfaceId, f32)> {
         self.top
     }
+    /// The configured bottom surface and its requested logical height.
     pub fn bottom(&self) -> Option<(SurfaceId, f32)> {
         self.bottom
     }
@@ -47,6 +243,7 @@ impl WindowChromeSlots {
             top,
             bottom,
             overlay: _,
+            client_titlebar: _,
         } = self;
         let height = height.max(0.);
         let top_end = top.map_or(0., |(_, h)| h.max(0.).min(height));
@@ -54,6 +251,7 @@ impl WindowChromeSlots {
         [top_end, bottom_start]
     }
 
+    /// The remaining logical work area after both bars are allocated.
     pub fn work_rect(self, [width, height]: [f32; 2]) -> Rect {
         let [top_end, bottom_start] = self.boundaries(height);
         Rect::new(0., top_end, width.max(0.), bottom_start - top_end)
@@ -64,6 +262,7 @@ impl WindowChromeSlots {
 #[derive(Clone, Copy, Default)]
 pub(super) struct ChromeBindings {
     pub(super) config: WindowChromeSlots,
+    generation: u64,
     slots: [Option<(ItemId, SurfaceId)>; 3],
 }
 
@@ -77,9 +276,16 @@ impl ChromeBindings {
             top,
             bottom,
             overlay,
+            client_titlebar,
         } = config;
         let mut bindings = Self {
-            config,
+            config: WindowChromeSlots {
+                top,
+                bottom,
+                overlay,
+                client_titlebar: client_titlebar.map(ClientTitlebarConfig::normalized),
+            },
+            generation: dock.pending_slots.generation.wrapping_add(1),
             slots: [None; 3],
         };
         let bar = |(surface, height)| (surface, Some(height));
@@ -195,6 +401,10 @@ impl ChromeBindings {
 }
 
 impl DockContainer {
+    pub(in crate::session) fn titlebar_policy(&self) -> Option<(ClientTitlebarConfig, u64)> {
+        Some((self.slots.config.client_titlebar()?, self.slots.generation))
+    }
+
     pub(super) fn dock_item(&self, surface: SurfaceId) -> Result<ItemId, HostError> {
         self.bound_item(surface)
             .filter(|_| !self.reserves_chrome_surface(surface))
@@ -207,11 +417,52 @@ impl DockContainer {
 }
 
 impl HostSession {
+    /// Return padding for the committed primary top bar, or zero for windows
+    /// without one. Before the first presentation, use the staged bar height.
+    pub fn window_titlebar_safe_insets(&self, window: HostWindowId) -> TitlebarSafeInsets {
+        let Some(dock) = self
+            .dock
+            .as_ref()
+            .filter(|_| window == HostWindowId::PRIMARY)
+        else {
+            return TitlebarSafeInsets::default();
+        };
+        let (slots, direction, height) = if let Some(frame) = &dock.presented {
+            (
+                dock.slots.config,
+                frame.surface.layout().direction,
+                frame.surface.bars[0].map_or(0., |bar| bar.clip.height),
+            )
+        } else {
+            (
+                dock.pending_slots.config,
+                dock.metrics.direction,
+                dock.pending_slots.config.top().map_or(0., |bar| bar.1),
+            )
+        };
+        let Some(config) = slots.client_titlebar() else {
+            return TitlebarSafeInsets::default();
+        };
+        let platform = if cfg!(target_os = "macos") {
+            TitlebarPlatform::MacOs
+        } else if cfg!(target_os = "windows") {
+            TitlebarPlatform::Windows
+        } else {
+            TitlebarPlatform::Linux
+        };
+        let direction = match direction {
+            LayoutDirection::Ltr => Direction::Ltr,
+            LayoutDirection::Rtl => Direction::Rtl,
+        };
+        TitlebarSafeInsets::resolve(platform, direction, height, config)
+    }
+
     fn resolve_chrome_slots(&self, config: WindowChromeSlots) -> Result<ChromeBindings, HostError> {
         let WindowChromeSlots {
             top,
             bottom,
             overlay,
+            client_titlebar: _,
         } = config;
         for id in [top.map(|bar| bar.0), bottom.map(|bar| bar.0), overlay]
             .into_iter()
@@ -236,6 +487,7 @@ impl HostSession {
         self.dock.as_mut().ok_or(HostError::Dock)?.pending_slots = slots;
         let closed = self.close_overlay_menus_not_on(config.overlay());
         if let Some(window) = self.windows.get_mut(&HostWindowId::PRIMARY) {
+            window.reset_titlebar();
             window.request_redraw();
         }
         Ok(closed)
@@ -382,6 +634,26 @@ mod tests {
         WindowChromeSlots::default()
             .with_top(TOP, 48.)
             .with_bottom(BOTTOM, 36.)
+    }
+
+    #[test]
+    fn integrated_frame_is_opt_in_and_preserves_explicit_position() {
+        use crate::session::{HostConfig, window::window_attributes};
+        let mut config = HostConfig::default();
+        assert!(window_attributes(&config).decorations);
+        config.decorations = false;
+        assert!(!window_attributes(&config).decorations);
+        config.client_titlebar = true;
+        config.decorations = !cfg!(target_os = "macos");
+        config.position = Some([32, 64]);
+        let attributes = window_attributes(&config);
+        assert_eq!(attributes.decorations, cfg!(target_os = "macos"));
+        assert_eq!(
+            attributes.position,
+            Some(winit::dpi::PhysicalPosition::new(32, 64).into())
+        );
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        assert!(attributes.platform.is_some());
     }
 
     fn make_surface(id: SurfaceId, label: &str) -> HostedSurface {
@@ -746,6 +1018,8 @@ mod tests {
             }
         }
         let (mut host, _) = session();
+        host.set_window_chrome_slots(slots().with_client_titlebar(Default::default()))
+            .unwrap();
         let mut palette = DockChromeTheme::dark();
         palette.chrome = Color::from_srgb8(41, 55, 74, 255);
         palette.selected = Color::from_srgb8(54, 77, 104, 255);

@@ -63,6 +63,11 @@ pub use session::{
     MenuPopupFallback, MenuPopupPresentation, ResizeDirection, SurfaceRole, UiSurfaceRuntime,
     UserAttentionType, WindowChromeSlots, WindowLevel, gamepad_button_key,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use session::{
+    ClientTitlebarConfig, TitlebarPlatform, TitlebarSafeInsets, TitlebarState,
+    frameless_resize_direction, resize_direction_cursor,
+};
 #[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
 pub use session::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
 #[cfg(all(feature = "backend-cpu", not(target_arch = "wasm32")))]

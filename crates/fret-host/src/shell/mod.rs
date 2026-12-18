@@ -136,6 +136,10 @@ pub use popup_bridge::{
     ActiveMenuBarPopup, AnchoredMenuPopup, MenuPopupBridge, MenuPopupFallback,
     MenuPopupPresentation,
 };
+pub use window::{
+    ClientTitlebarConfig, TitlebarPlatform, TitlebarSafeInsets, TitlebarState,
+    frameless_resize_direction, resize_direction_cursor,
+};
 pub use window::{ContinuousGrab, ContinuousGrabMode, CursorGrab, SurfaceCoordinates};
 pub use winit::icon::Icon;
 pub use winit::monitor::Fullscreen;
@@ -201,6 +205,9 @@ records! {
         pub max_size: Option<[u32; 2]>,
         pub resizable: bool,
         pub decorations: bool,
+        /// Integrate the titlebar on macOS or use a frameless client on other platforms.
+        /// Configure the primary dock's drag region with [WindowChromeSlots::with_client_titlebar].
+        pub client_titlebar: bool,
         /// Requests a transparent native window with WGPU. Software windows are opaque.
         pub transparent: bool,
         /// Selects the renderer for all windows. Used when starting the session.
@@ -231,6 +238,7 @@ impl HostConfig {
             max_size: None,
             resizable: true,
             decorations: true,
+            client_titlebar: false,
             transparent: false,
             backend: HostBackend::default(),
             #[cfg(feature = "backend-wgpu")]
