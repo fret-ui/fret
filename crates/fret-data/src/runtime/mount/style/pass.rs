@@ -337,6 +337,7 @@ impl MountedBundle {
             let textures = media
                 .as_ref()
                 .map_or_else(Default::default, |media| media.texture_samples());
+            let icon = media.as_ref().and_then(|media| media.icon_sample());
             node.media_mask = match media {
                 Some(media) => media.publish(tree, id, node.media_mask)?,
                 None if node.media_mask != 0 => {
@@ -374,6 +375,7 @@ impl MountedBundle {
                 }
             }
             self.publish_texture_sample(index, tree, store, textures);
+            self.publish_icon_sample(index, tree, icon);
         }
         Ok(())
     }
@@ -410,7 +412,9 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        self.sync_visual_links(tree);
+        let has_icons = self.sync_visual_links(tree);
+        self.icon_inputs =
+            has_icons.then(|| super::super::resources::IconInputs::new(self, tree, store));
         let textures = super::super::resources::TextureInputs::new(self, tree, store);
         if let (Some(next), Some(previous)) = (&textures, &self.texture_inputs) {
             next.inherit_pending(previous);
@@ -425,7 +429,8 @@ impl MountedBundle {
         self.presentation_sites = super::super::presentation_reload::Sites::build(self);
     }
 
-    fn sync_visual_links(&mut self, tree: &mut UiTree) {
+    fn sync_visual_links(&mut self, tree: &mut UiTree) -> bool {
+        let mut has_icons = false;
         // Resolve a single nested editor at structural binding time. A group keeps its
         // own focus-within state and only borrows the editor's visual field flags.
         let instances = &self.instances;
@@ -433,6 +438,7 @@ impl MountedBundle {
             if tree.kind(node.node).is_none() {
                 continue;
             }
+            has_icons |= node.tag == "icon";
             let mut target = None;
             let mut mask = 0u16;
             for source in &mut node.visual_sources {
@@ -479,6 +485,7 @@ impl MountedBundle {
                 tree.unbind_visual_state(node.node);
             }
         }
+        has_icons
     }
 
     pub(in crate::runtime::mount) fn refresh_dirty(
@@ -758,6 +765,7 @@ impl MountedBundle {
         if tree.kind(node).is_none() {
             self.publish_mod_node_usage(node, usage);
             self.publish_texture_sample(index, tree, store, Default::default());
+            self.publish_icon_sample(index, tree, None);
             self.tables.node_cursors.remove(&node);
             self.record_control_node(node, index, false);
             return Ok(());
@@ -877,6 +885,7 @@ impl MountedBundle {
             material,
             text_reveal_mask,
             media_mask,
+            icon,
             textures,
             authored_pseudo_mask,
             authored_semantics_mask,
@@ -888,6 +897,7 @@ impl MountedBundle {
             host_slot_style,
         } = result?;
         self.publish_mod_node_usage(node, usage);
+        self.publish_icon_sample(index, tree, icon);
         self.publish_texture_sample(index, tree, store, textures);
         if ensure_visible.is_some() || self.tables.scroll_reveals.contains_key(&node) {
             self.update_scroll_reveal(tree, node, ensure_visible);
@@ -1648,6 +1658,7 @@ struct Published {
     material: bool,
     text_reveal_mask: u8,
     media_mask: u16,
+    icon: Option<super::super::resources::IconSample>,
     textures: super::super::resources::NodeTextures,
     authored_pseudo_mask: PseudoState,
     authored_semantics_mask: u32,
@@ -2528,6 +2539,7 @@ impl<'a> Projection<'a> {
         let text_reveal_mask = self
             .text_reveal
             .publish(tree, node, retained.text_reveal_mask)?;
+        let icon = self.media.icon_sample();
         let textures = self.media.texture_samples();
         let media_mask = self.media.publish(tree, node, retained.media_mask)?;
         if !retained.visible {
@@ -2555,6 +2567,7 @@ impl<'a> Projection<'a> {
             material,
             text_reveal_mask,
             media_mask,
+            icon,
             textures,
             authored_pseudo_mask: self.local_pseudo_mask,
             authored_semantics_mask,

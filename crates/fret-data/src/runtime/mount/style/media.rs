@@ -190,21 +190,42 @@ impl MediaProjection {
         &mut self,
         prop: BuiltinProp,
         value: vm::ValueRef<'_>,
-        bundle: &FretBundle,
+        input: &Inputs<'_>,
         tree: &vm::Scratch<'_>,
         node: NodeId,
         units: PixelUnits,
     ) {
         use BuiltinProp::*;
         match prop {
-            Path => self.inline_icon.read_path(
-                value
+            Path => {
+                let path = value
                     .as_text()
-                    .and_then(|text| text.resolve(tree, bundle.text_bytes())),
-                tree.tree().kind(node),
-            ),
+                    .and_then(|text| text.resolve(tree, input.image().0.text_bytes()));
+                if let Some(name) = path.and_then(|path| path.strip_prefix("icon://")) {
+                    self.inline_icon.path = None;
+                    self.inline_icon.name = Some(
+                        input
+                            .mount
+                            .tables
+                            .published_icons
+                            .get(&node)
+                            .filter(|sample| sample.name == name)
+                            .map_or_else(|| name.into(), |sample| sample.name.clone()),
+                    );
+                    self.inline_icon.asset = input
+                        .store()
+                        .icon(name)
+                        .or_else(|| input.mount.named_icons.get(name))
+                        .cloned();
+                } else {
+                    if self.inline_icon.name.is_some() {
+                        self.inline_icon.asset = None;
+                    }
+                    self.inline_icon.read_path(path, tree.tree().kind(node));
+                }
+            }
             ViewBox => {
-                self.inline_icon.view_box = (|| {
+                self.inline_icon.overrides.view_box = (|| {
                     let x = number(value.field(0)?)?;
                     let y = number(value.field(1)?)?;
                     let w = number(value.field(2)?)?;
@@ -214,12 +235,13 @@ impl MediaProjection {
                 })();
             }
             StrokeWidth => {
-                self.inline_icon.stroke_width = value.as_length().and_then(|v| units.pixels(v))
+                self.inline_icon.overrides.stroke_width =
+                    value.as_length().and_then(|v| units.pixels(v))
             }
-            FillRule => self.inline_icon.even_odd = Some(variant(value, "evenodd")),
+            FillRule => self.inline_icon.overrides.even_odd = Some(variant(value, "evenodd")),
             StrokeLinecap => {
                 use fret_render::StrokeLineCap as Cap;
-                self.inline_icon.cap = enum_value(
+                self.inline_icon.overrides.cap = enum_value(
                     value,
                     &[
                         ("butt", Cap::Butt),
@@ -230,7 +252,7 @@ impl MediaProjection {
             }
             StrokeLinejoin => {
                 use fret_render::StrokeLineJoin as Join;
-                self.inline_icon.join = enum_value(
+                self.inline_icon.overrides.join = enum_value(
                     value,
                     &[
                         ("miter", Join::Miter),
@@ -530,6 +552,13 @@ impl MediaProjection {
                 .and_then(|sample| ready_texture(sample.resolution))
                 .map(|texture| (texture, image));
         }
+    }
+
+    pub(super) fn icon_sample(&self) -> Option<super::super::resources::IconSample> {
+        Some(super::super::resources::IconSample {
+            name: self.inline_icon.name.clone()?,
+            overrides: self.inline_icon.overrides,
+        })
     }
 
     pub(super) fn texture_samples(&self) -> NodeTextures {

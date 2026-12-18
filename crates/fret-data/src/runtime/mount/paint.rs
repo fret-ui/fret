@@ -55,12 +55,116 @@ impl MountedBundle {
 #[derive(Default)]
 pub(super) struct InlineIcon {
     pub(super) path: Option<InlinePath>,
+    path_authored: bool,
     pub(super) asset: Option<Icon>,
+    pub(super) name: Option<smol_str::SmolStr>,
+    pub(super) overrides: IconOverrides,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct IconOverrides {
     pub(super) view_box: Option<Rect>,
     pub(super) stroke_width: Option<f32>,
     pub(super) even_odd: Option<bool>,
     pub(super) cap: Option<StrokeLineCap>,
     pub(super) join: Option<StrokeLineJoin>,
+}
+
+impl IconOverrides {
+    // A multi-path SVG can mix filled and stroked paths. The renderer's icon-level
+    // paint setters only support uniform masks, so resolve authored edits per path.
+    fn paint(self, path: &IconPath) -> (IconStyle, StrokeLineCap, StrokeLineJoin) {
+        let width = match self.stroke_width.filter(|w| w.is_finite() && *w >= 0.) {
+            Some(width) => width,
+            None => match path.style {
+                IconStyle::Stroke { width } => width,
+                _ => 0.,
+            },
+        };
+        if width > 0. {
+            (
+                IconStyle::Stroke { width },
+                self.cap.unwrap_or(path.line_cap),
+                self.join.unwrap_or(path.line_join),
+            )
+        } else {
+            let even_odd = self
+                .even_odd
+                .unwrap_or(path.style == IconStyle::EvenOddFill);
+            (
+                if even_odd {
+                    IconStyle::EvenOddFill
+                } else {
+                    IconStyle::Fill
+                },
+                path.line_cap,
+                path.line_join,
+            )
+        }
+    }
+
+    fn matches(self, source: &Icon, current: &Icon) -> bool {
+        if self == Self::default() {
+            return super::resources::same_icon(source, current);
+        }
+        self.view_box.unwrap_or(source.view_box()) == current.view_box()
+            && source.is_mirrored_horizontal() == current.is_mirrored_horizontal()
+            && source.paths().len() == current.paths().len()
+            && source
+                .paths()
+                .iter()
+                .zip(current.paths())
+                .all(|(path, existing)| {
+                    path.data == existing.data
+                        && self.paint(path)
+                            == (existing.style, existing.line_cap, existing.line_join)
+                })
+    }
+
+    fn resolve(self, source: &Icon) -> Icon {
+        if self.matches(source, source) {
+            return source.clone();
+        }
+        let mut paths = source.paths().to_vec();
+        for path in &mut paths {
+            (path.style, path.line_cap, path.line_join) = self.paint(path);
+        }
+        let icon =
+            Icon::new_with_mask_identity(paths, self.view_box.unwrap_or(source.view_box()), None);
+        if source.is_mirrored_horizontal() {
+            icon.mirrored_horizontal()
+        } else {
+            icon
+        }
+    }
+
+    pub(super) fn publish(
+        self,
+        tree: &mut UiTree,
+        id: NodeId,
+        source: Option<&Icon>,
+    ) -> Result<bool, BundleError> {
+        let current = match tree.kind(id) {
+            Some(NodeKind::Icon(icon)) => Some(icon),
+            _ => None,
+        };
+        let icon = if let Some(source) = source {
+            if current.is_some_and(|existing| self.matches(source, existing)) {
+                return Ok(false);
+            }
+            self.resolve(source)
+        } else {
+            if current.is_some_and(|existing| existing.paths().is_empty()) {
+                return Ok(false);
+            }
+            Icon::new([])
+        };
+        tree.node_mut(id)
+            .map_err(tree_error)?
+            .set_kind(NodeKind::Icon(icon))
+            .map_err(tree_error)?;
+        Ok(true)
+    }
 }
 
 pub(super) enum InlinePath {
@@ -70,10 +174,12 @@ pub(super) enum InlinePath {
 
 impl InlineIcon {
     pub(super) fn has_icon(&self) -> bool {
-        self.path.is_some() || self.asset.is_some()
+        self.path_authored || self.name.is_some() || self.asset.is_some()
     }
 
     pub(super) fn read_path(&mut self, path: Option<&str>, current: Option<&NodeKind>) {
+        self.name = None;
+        self.path_authored = true;
         self.path = path.filter(|path| !path.is_empty()).map(|path| {
             if Self::current(current).is_some_and(|(_, previous)| previous.data == path) {
                 InlinePath::Current
@@ -95,65 +201,37 @@ impl InlineIcon {
 
     pub(super) fn publish(self, tree: &mut UiTree, id: NodeId) -> Result<(), BundleError> {
         let Some(path) = self.path else {
-            let Some(mut icon) = self.asset else {
-                return Ok(());
-            };
-            if let Some(view_box) = self.view_box {
-                let _ = icon.set_view_box(view_box);
-            }
-            if let Some(width) = self
-                .stroke_width
-                .filter(|width| width.is_finite() && *width >= 0.0)
-            {
-                let _ = icon.set_stroke_width(width);
-            }
-            if let Some(even_odd) = self.even_odd {
-                let _ = icon.set_even_odd_fill(even_odd);
-            }
-            if let Some(cap) = self.cap {
-                let _ = icon.set_stroke_line_cap(cap);
-            }
-            if let Some(join) = self.join {
-                let _ = icon.set_stroke_line_join(join);
-            }
-            if let Some(NodeKind::Icon(existing)) = tree.kind(id)
-                && (existing == &icon
-                    || (existing.view_box() == icon.view_box()
-                        && existing.is_mirrored_horizontal() == icon.is_mirrored_horizontal()
-                        && existing.paths() == icon.paths()))
-            {
-                return Ok(());
-            }
-            return tree
-                .node_mut(id)
-                .map_err(tree_error)?
-                .set_kind(NodeKind::Icon(icon))
-                .map_err(tree_error);
+            return self
+                .overrides
+                .publish(tree, id, self.asset.as_ref())
+                .map(|_| ());
         };
         let stroke = self
+            .overrides
             .stroke_width
             .filter(|width| width.is_finite() && *width > 0.0);
         let (style, cap, join) = if let Some(width) = stroke {
             (
                 IconStyle::Stroke { width },
-                self.cap.unwrap_or_default(),
-                self.join.unwrap_or_default(),
+                self.overrides.cap.unwrap_or_default(),
+                self.overrides.join.unwrap_or_default(),
             )
         } else {
-            let style = if self.even_odd.unwrap_or(false) {
+            let style = if self.overrides.even_odd.unwrap_or(false) {
                 IconStyle::EvenOddFill
             } else {
                 IconStyle::Fill
             };
             (style, StrokeLineCap::default(), StrokeLineJoin::default())
         };
-        let view_box = self.view_box.unwrap_or(Icon::DEFAULT_VIEW_BOX);
+        let view_box = self.overrides.view_box.unwrap_or(Icon::DEFAULT_VIEW_BOX);
         let data = match path {
             InlinePath::Current => {
                 let Some((icon, path)) = Self::current(tree.kind(id)) else {
                     return Ok(());
                 };
                 if (path.style, path.line_cap, path.line_join) == (style, cap, join)
+                    && !icon.is_mirrored_horizontal()
                     && icon.view_box() == view_box
                 {
                     return Ok(());

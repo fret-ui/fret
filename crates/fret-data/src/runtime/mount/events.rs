@@ -847,6 +847,9 @@ impl MountedBundle {
         input_mount: MountToken,
     ) {
         self.binding_mount = Some(input_mount);
+        if let Some(icons) = &self.icon_inputs {
+            icons.set_binding_owner(input_mount);
+        }
         if let Some(textures) = &self.texture_inputs {
             textures.set_binding_owner(input_mount);
         }

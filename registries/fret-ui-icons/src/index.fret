@@ -46,17 +46,23 @@ export tokens Icons {
     minus: AssetRef<Icon> = "assets/icons/minus.svg"
     more_horizontal: AssetRef<Icon> = "assets/icons/more_horizontal.svg"
     more_vertical: AssetRef<Icon> = "assets/icons/more_vertical.svg"
+    move_tool: AssetRef<Icon> = "assets/icons/move_tool.svg"
     palette: AssetRef<Icon> = "assets/icons/palette.svg"
     paste: AssetRef<Icon> = "assets/icons/paste.svg"
     pause: AssetRef<Icon> = "assets/icons/pause.svg"
     pin: AssetRef<Icon> = "assets/icons/pin.svg"
     play: AssetRef<Icon> = "assets/icons/play.svg"
     plus: AssetRef<Icon> = "assets/icons/plus.svg"
+    point_light: AssetRef<Icon> = "assets/icons/point_light.svg"
+    prefab: AssetRef<Icon> = "assets/icons/prefab.svg"
     redo: AssetRef<Icon> = "assets/icons/redo.svg"
     refresh: AssetRef<Icon> = "assets/icons/refresh.svg"
     reset: AssetRef<Icon> = "assets/icons/reset.svg"
+    rotate_tool: AssetRef<Icon> = "assets/icons/rotate_tool.svg"
+    scale_tool: AssetRef<Icon> = "assets/icons/scale_tool.svg"
     scene: AssetRef<Icon> = "assets/icons/scene.svg"
     search: AssetRef<Icon> = "assets/icons/search.svg"
+    select: AssetRef<Icon> = "assets/icons/select.svg"
     settings: AssetRef<Icon> = "assets/icons/settings.svg"
     sliders: AssetRef<Icon> = "assets/icons/sliders.svg"
     sort: AssetRef<Icon> = "assets/icons/sort.svg"
@@ -89,6 +95,26 @@ export component Icon(
         h: size,
         mirror_rtl: mirror_rtl,
         stroke_width: (1.5 * 1px) * (24.0 / max(1.0, size_dp ?? (size / 1px))),
+        ...root,
+    ) as export part root: Skin<Paint> {
+        when color != null { color: color ?? $Icons.default_color }
+    }
+}
+
+/// Resolve a host-published vector by logical name, preserving the SVG's paint styles.
+/// Pass `color: null` to inherit the surrounding text color.
+export component NamedIcon(
+    name: String,
+    size: Length = 16dp,
+    color: Color? = $Icons.default_color,
+    mirror_rtl: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Hit, A11y>,
+) {
+    icon(
+        path: f"icon://{name}",
+        w: size,
+        h: size,
+        mirror_rtl: mirror_rtl,
         ...root,
     ) as export part root: Skin<Paint> {
         when color != null { color: color ?? $Icons.default_color }
