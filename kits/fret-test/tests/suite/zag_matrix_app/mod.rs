@@ -40,7 +40,19 @@ fn mount_at(
     size: (f32, f32),
     configure: impl FnOnce(&mut SurfaceEnvironment),
 ) -> FretTester {
-    let blueprint = crate::package_fixtures::fixture(source);
+    let module = crate::package_fixtures::fixture(source)
+        .compile(CONTROL_TAGS)
+        .unwrap();
+    mount_compiled_at(module, "Main", values, size, configure)
+}
+
+fn mount_compiled_at(
+    module: std::sync::Arc<fret_data::patch::CompiledModule>,
+    entry: &str,
+    values: &[(&str, UiValue)],
+    size: (f32, f32),
+    configure: impl FnOnce(&mut SurfaceEnvironment),
+) -> FretTester {
     let mut store = DataStore::new();
     for (name, value) in values {
         let path = store.path(name);
@@ -48,11 +60,10 @@ fn mount_at(
     }
     let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size.into()), 96.0, 1.0);
     configure(&mut environment);
-    let mut ui = FretTester::mount_with_options(
-        blueprint,
-        "Main",
+    let mut ui = FretTester::mount_compiled(
+        module,
+        entry,
         size,
-        CONTROL_TAGS,
         store,
         MountOptions {
             environment: EnvironmentScope::Initial(environment),

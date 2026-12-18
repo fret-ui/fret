@@ -265,6 +265,30 @@ pub struct MatrixFailure {
     pub source: Box<StepError>,
 }
 
+/// A fixture with lazy, per-revision compilation shared across contract runs.
+#[derive(Debug)]
+pub struct PreparedSkin<'a> {
+    fixture: SkinFixture<'a>,
+    cache: harness::FixtureCache,
+}
+
+impl<'a> PreparedSkin<'a> {
+    /// Selects another exported component from this module for subsequent cells.
+    pub fn set_template(&mut self, template: &'a str) {
+        self.fixture.template = template;
+    }
+}
+
+impl<'a> SkinFixture<'a> {
+    /// Binds the cache to these immutable sources, replacements and tag descriptors.
+    pub fn prepare(self) -> PreparedSkin<'a> {
+        PreparedSkin {
+            fixture: self,
+            cache: Default::default(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct MatrixRunner<'a> {
     config: MatrixConfig<'a>,
@@ -281,12 +305,22 @@ impl<'a> MatrixRunner<'a> {
         &self,
         case: &str,
         fixtures: &[SkinFixture<'_>],
+        contract: impl FnMut(&mut MatrixSession<'_>) -> Result<(), StepError>,
+    ) -> Result<usize, MatrixFailure> {
+        let mut skins: Vec<_> = fixtures.iter().copied().map(SkinFixture::prepare).collect();
+        self.run_prepared(case, &mut skins, contract)
+    }
+
+    /// Reuses compilation across cases and runners while mounting every cell afresh.
+    pub fn run_prepared(
+        &self,
+        case: &str,
+        skins: &mut [PreparedSkin<'_>],
         mut contract: impl FnMut(&mut MatrixSession<'_>) -> Result<(), StepError>,
     ) -> Result<usize, MatrixFailure> {
         let mut passed = 0;
-        for &fixture in fixtures {
-            // Each cell mounts fresh state from the same immutable skin module.
-            let mut compiled = None;
+        for skin in skins {
+            let fixture = skin.fixture;
             for &modality in self.config.modalities {
                 for &perturbation in self.config.perturbations {
                     let failure = |step_index, step: &str, error| MatrixFailure {
@@ -304,7 +338,7 @@ impl<'a> MatrixRunner<'a> {
                             modality,
                             perturbation,
                             self.config.oracles,
-                            &mut compiled,
+                            &mut skin.cache,
                         )
                     })
                     .map_err(|error| failure(0, "mount", error))?;
