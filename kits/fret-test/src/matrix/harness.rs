@@ -195,6 +195,7 @@ pub(super) struct FixtureCache {
 #[derive(Debug)]
 pub struct MatrixSession<'a> {
     ui: FretTester,
+    initial: Arc<CompiledModule>,
     reload: Arc<OnceLock<UiBlueprint>>,
     fixture: SkinFixture<'a>,
     modality: Modality,
@@ -259,7 +260,7 @@ impl<'a> MatrixSession<'a> {
         let mut store = (fixture.store)();
         let environment = initial_environment(&mut store, fixture.size, perturbation);
         let mut ui = FretTester::mount_compiled(
-            module,
+            Arc::clone(&module),
             fixture.template,
             fixture.size,
             store,
@@ -275,6 +276,7 @@ impl<'a> MatrixSession<'a> {
         }
         let mut session = Self {
             ui,
+            initial: module,
             reload: Arc::clone(&cache.reload),
             fixture,
             modality,
@@ -582,6 +584,7 @@ impl<'a> MatrixSession<'a> {
             }
             Perturbation::MidGestureHotReload => {
                 let fixture = self.fixture;
+                let initial = Arc::clone(&self.initial);
                 let reload = Arc::clone(&self.reload);
                 self.step_and_audit("reload fixture", |ui| {
                     require(!fixture.reload.is_empty(), || {
@@ -592,19 +595,23 @@ impl<'a> MatrixSession<'a> {
                         .ok_or(TestError::Unmounted)?
                         .module()
                         .custom_tags();
-                    // Keep Base admission and controller reconciliation live on every reload.
-                    let next = match reload.get() {
-                        Some(next) => next,
-                        None => {
-                            let next = fixture.assets.load_revision(
-                                fixture.entry,
-                                fixture.reload,
-                                tags,
-                            )?;
-                            reload.get_or_init(|| next)
-                        }
+                    let load = || {
+                        fixture
+                            .assets
+                            .load_revision(fixture.entry, fixture.reload, tags)
                     };
-                    ui.reload(next.clone())?;
+                    // Only the immutable fixture slice proves all tag contracts (including
+                    // private descriptor fields) match. A replaced module must load afresh.
+                    let next = if !std::ptr::eq(tags, initial.custom_tags()) {
+                        load()?
+                    } else if let Some(next) = reload.get() {
+                        next.clone()
+                    } else {
+                        let next = load()?;
+                        reload.get_or_init(|| next).clone()
+                    };
+                    // Keep Base admission and controller reconciliation live on every reload.
+                    ui.reload(next)?;
                     Ok(())
                 })?;
             }

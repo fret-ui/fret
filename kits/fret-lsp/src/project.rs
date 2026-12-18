@@ -256,14 +256,16 @@ impl Project {
         dirty: &BTreeSet<PathBuf>,
         initial: bool,
     ) -> (BTreeSet<AssetUri>, BTreeSet<AssetUri>) {
-        let package_changed = self.manifest.is_some()
+        let package_dirty = self.compilation.is_some()
             && dirty
                 .iter()
                 .any(|path| self.files.is_compilation_input(path));
-        if package_changed {
-            self.compilation = None;
-            self.root_interfaces.get_mut().remove(&None);
-        }
+        let overlay_transition = package_dirty
+            && dirty.iter().all(|path| {
+                self.opened.contains_key(path) != overlays.contains_key(path.as_path())
+                    && path.is_file()
+                    && self.files.logical(path).is_some()
+            });
         let opened = overlays
             .iter()
             .filter_map(|(&path, &(uri, _))| Some((path, uri, self.files.logical(path)?)));
@@ -282,12 +284,33 @@ impl Project {
             seeds.extend(opened.map(|(_, _, logical)| logical));
         }
         self.refresh_index(overlays, seeds);
+        // The refreshed index has already selected the live overlay, disk or builtin
+        // bytes. Keep publishing diagnostics even when this transition was a no-op.
+        if package_dirty && !(overlay_transition && self.matches_compilation(&dirty)) {
+            self.compilation = None;
+            self.root_interfaces.get_mut().remove(&None);
+        }
         affected.extend(dirty.iter().flat_map(|uri| self.index.affected_by(uri)));
         self.linked.retain(|uri, _| !affected.contains(uri));
         self.root_interfaces
             .get_mut()
             .retain(|entry, _| entry.as_ref().is_none_or(|uri| !affected.contains(uri)));
         (affected, dirty)
+    }
+
+    fn matches_compilation(&self, dirty: &BTreeSet<AssetUri>) -> bool {
+        let Some(package) = &self.compilation else {
+            return false;
+        };
+        !dirty.is_empty()
+            && dirty.iter().all(|uri| {
+                let Some(current) = self.index.source(uri) else {
+                    return false;
+                };
+                package.sources.values().any(|compiled| {
+                    compiled.uri() == uri.as_str() && compiled.text() == current.text()
+                })
+            })
     }
 
     fn refresh_index(&mut self, overlays: &Overlays<'_>, seeds: BTreeSet<AssetUri>) {

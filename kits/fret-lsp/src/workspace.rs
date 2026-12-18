@@ -1259,6 +1259,73 @@ mod incremental_tests {
     use tower_lsp_server::ls_types::Position;
 
     #[test]
+    fn identical_builtin_overlay_preserves_the_app_compilation_until_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("fret.toml"),
+            r#"[package]
+name = "app"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+[dependencies]
+"@fret_ui/icons" = "1.0.0"
+"#,
+        )
+        .unwrap();
+        let path = root.join("src/main.fret");
+        let entry = Uri::from_file_path(&path).unwrap();
+        let text = "@fret(1)\nimport \"@fret_ui/icons\" as icons\nexport component Main() { icons::Icon(glyph: $icons::Icons.check) }\n";
+        std::fs::write(&path, text).unwrap();
+        let mut workspace = Workspace::new(None);
+        workspace.configure(
+            vec![Uri::from_file_path(root).unwrap()],
+            Default::default(),
+            None,
+        );
+        let document = |uri: &Uri, text: &str| TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "fret".into(),
+            version: 1,
+            text: text.into(),
+        };
+        workspace.open(document(&entry, text));
+        let module = |workspace: &Workspace| {
+            let (project, id, _) = workspace.document(&entry).unwrap();
+            Arc::clone(&project.linked(&id).unwrap().module)
+        };
+        // ProjectCompilation caches its checked module, so identity observes cache hits
+        // without a timer or a protocol-only counter.
+        let original = module(&workspace);
+        let (project, _, _) = workspace.document(&entry).unwrap();
+        let icons = AssetUri::new("@fret_ui/icons/src/index.fret").unwrap();
+        let target = project.uri(&icons).unwrap();
+        let source = project.index.source(&icons).unwrap().text().to_owned();
+        workspace.open(document(&target, &source));
+        assert!(Arc::ptr_eq(&original, &module(&workspace)));
+        workspace.close(target.clone());
+        assert!(Arc::ptr_eq(&original, &module(&workspace)));
+        workspace.open(document(&target, &source));
+        workspace.change(
+            target.clone(),
+            2,
+            vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: format!("\n{source}"),
+            }],
+        );
+        let edited = module(&workspace);
+        assert!(!Arc::ptr_eq(&original, &edited));
+        workspace.close(target);
+        assert!(!Arc::ptr_eq(&edited, &module(&workspace)));
+        let (project, _, _) = workspace.document(&entry).unwrap();
+        assert_eq!(project.index.source(&icons).unwrap().text(), source);
+    }
+
+    #[test]
     fn tail_change_keeps_green_prefix_and_matches_fresh_semantics() {
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
