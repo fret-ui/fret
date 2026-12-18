@@ -364,7 +364,16 @@ impl<F> Painter<'_, F> {
     }
 
     fn label(&mut self, member: &TabMemberInfo, bounds: LogicalRect, clip: LogicalRect) {
-        let ink = self.theme().ink;
+        self.label_with_ink(member, bounds, clip, self.theme().ink);
+    }
+
+    fn label_with_ink(
+        &mut self,
+        member: &TabMemberInfo,
+        bounds: LogicalRect,
+        clip: LogicalRect,
+        ink: Color,
+    ) {
         let mut measurer = TabLabelMeasurer::new(
             self.text,
             &mut self.titles.nodes,
@@ -389,8 +398,11 @@ impl<F> Painter<'_, F> {
     }
 
     fn control(&mut self, bounds: LogicalRect, icon: &fret_render::Icon) {
+        self.control_with_ink(bounds, icon, self.theme().ink);
+    }
+
+    fn control_with_ink(&mut self, bounds: LogicalRect, icon: &fret_render::Icon, ink: Color) {
         let bounds = rect(bounds);
-        let ink = self.theme().ink;
         let size = bounds
             .width
             .min(bounds.height)
@@ -406,6 +418,24 @@ impl<F> Painter<'_, F> {
             chrome.draw(bounds, ChromePaint::Icon(icon.id(), ink));
         }
         self.list.push_icon(icon, bounds, ink);
+    }
+
+    fn paint_active_tab_indicator(&mut self, bounds: LogicalRect) {
+        let height = self.theme().active_tab_indicator_height;
+        let color = self.theme().active_tab_indicator;
+        if !height.is_finite()
+            || height <= 0.0
+            || !color.a.is_finite()
+            || color.a <= 0.0
+            || bounds.width() <= 0.0
+            || bounds.height() <= 0.0
+        {
+            return;
+        }
+        let height = f64::from(height).min(bounds.height());
+        if let Ok(indicator) = LogicalRect::new(bounds.x(), bounds.y(), bounds.width(), height) {
+            self.fill(indicator, color);
+        }
     }
 }
 
@@ -473,14 +503,22 @@ where
                 tab.visible_bounds,
                 tab.selected,
             );
+            if tab.selected {
+                self.paint_active_tab_indicator(tab.visible_bounds);
+            }
+            let tab_ink = if tab.selected {
+                palette.active_tab_ink
+            } else {
+                palette.inactive_tab_ink
+            };
             if tab.text_bounds.width() > 0.0
                 && let Some(member) = tabs.members.iter().find(|m| m.key == tab.key)
             {
-                self.label(member, tab.text_layout_bounds, tab.text_bounds);
+                self.label_with_ink(member, tab.text_layout_bounds, tab.text_bounds, tab_ink);
             }
             if let Some(close) = tab.close_bounds {
                 self.tab_control(tabs.node, TabStripHit::TabClose(tab.key), close, false);
-                self.control(close, &CLOSE);
+                self.control_with_ink(close, &CLOSE, tab_ink);
             }
         }
         let (backward, forward) = match strip.direction {
@@ -535,7 +573,7 @@ where
                 None,
             );
         } else {
-            self.fill(splitter.draw_bounds, self.theme().chrome);
+            self.fill(splitter.draw_bounds, self.theme().splitter);
         }
         Ok(())
     }
@@ -1443,6 +1481,7 @@ fn focused_splitter_paints_contrasting_divider() {
     let mut titles = DockTitles::default();
     let palette = DockPalette {
         chrome: Color::from_srgb8(34, 38, 46, 255),
+        splitter: Color::from_srgb8(50, 56, 68, 255),
         ..DockPalette::dark()
     };
     for focused in [false, true] {
@@ -1490,7 +1529,7 @@ fn focused_splitter_paints_contrasting_divider() {
         let expected = if focused {
             [96, 165, 250, 255]
         } else {
-            [34, 38, 46, 255]
+            [50, 56, 68, 255]
         };
         assert_eq!(&pixels[at..at + 4], &expected, "focused={focused}");
         if focused && let Some(path) = std::env::var_os("FRET_SPLITTER_CAPTURE") {
