@@ -35,12 +35,42 @@ fn presets_expose_distinct_tab_inks_splitter_and_indicator_with_wcag_contrast() 
     ];
 
     for (name, theme, min_contrast) in presets {
+        assert_eq!(
+            theme.active_tab_ink, None,
+            "{name}: preset active_tab_ink must default to None so ink overrides inherit"
+        );
+        assert_eq!(
+            theme.inactive_tab_ink, None,
+            "{name}: preset inactive_tab_ink must default to None so overrides adapt"
+        );
+        assert_eq!(
+            theme.splitter, None,
+            "{name}: preset splitter must default to None so chrome overrides adapt"
+        );
+        assert_eq!(
+            theme.active_tab_indicator, None,
+            "{name}: preset active_tab_indicator must default to None so focus inherits"
+        );
+
+        let active_ink = theme.resolved_active_tab_ink();
+        let inactive_ink = theme.resolved_inactive_tab_ink();
+        let splitter = theme.resolved_splitter();
+        let indicator = theme.resolved_active_tab_indicator();
+
+        assert_eq!(
+            active_ink, theme.ink,
+            "{name}: unresolved active_tab_ink must inherit theme.ink"
+        );
+        assert_eq!(
+            indicator, theme.focus,
+            "{name}: unresolved active_tab_indicator must inherit theme.focus"
+        );
         assert_ne!(
-            theme.active_tab_ink, theme.inactive_tab_ink,
+            active_ink, inactive_ink,
             "{name}: active and inactive tab inks must differ"
         );
         assert_ne!(
-            theme.splitter, theme.chrome,
+            splitter, theme.chrome,
             "{name}: splitter must be visually distinct from chrome"
         );
         assert_eq!(
@@ -48,21 +78,125 @@ fn presets_expose_distinct_tab_inks_splitter_and_indicator_with_wcag_contrast() 
             "{name}: active tab indicator height must default to 2.0 logical px"
         );
         assert!(
-            theme.active_tab_indicator.a > 0.0,
+            indicator.a > 0.0,
             "{name}: active tab indicator must be visible"
         );
 
-        let active_contrast = contrast_ratio(theme.active_tab_ink, theme.selected);
+        for (state, background) in [
+            ("selected", theme.selected),
+            ("hover", theme.hover),
+            ("pressed", theme.pressed),
+        ] {
+            let ratio = contrast_ratio(active_ink, background);
+            assert!(
+                ratio >= min_contrast,
+                "{name}: resolved_active_tab_ink contrast on {state} ({ratio:.2}) must be >= {min_contrast}"
+            );
+        }
+
+        for (state, background) in [
+            ("chrome", theme.chrome),
+            ("hover", theme.hover),
+            ("pressed", theme.pressed),
+        ] {
+            let ratio = contrast_ratio(inactive_ink, background);
+            assert!(
+                ratio >= min_contrast,
+                "{name}: resolved_inactive_tab_ink contrast on {state} ({ratio:.2}) must be >= {min_contrast}"
+            );
+        }
+
+        let splitter_contrast = contrast_ratio(splitter, theme.chrome);
         assert!(
-            active_contrast >= min_contrast,
-            "{name}: active_tab_ink contrast on selected ({active_contrast:.2}) must be >= {min_contrast}"
-        );
-        let inactive_contrast = contrast_ratio(theme.inactive_tab_ink, theme.chrome);
-        assert!(
-            inactive_contrast >= min_contrast,
-            "{name}: inactive_tab_ink contrast on chrome ({inactive_contrast:.2}) must be >= {min_contrast}"
+            splitter_contrast >= 3.0,
+            "{name}: resolved_splitter contrast on chrome ({splitter_contrast:.2}) must be >= 3.0"
         );
     }
+}
+
+#[test]
+fn legacy_ink_and_chrome_overrides_adapt_derived_tab_inks_and_splitter() {
+    let mut partial = DockChromeTheme::light();
+    partial.chrome = Color::BLACK;
+    partial.selected = Color::from_srgb8(24, 24, 30, 255);
+    partial.ink = Color::WHITE;
+
+    assert_eq!(partial.resolved_active_tab_ink(), Color::WHITE);
+    let partial_inactive = partial.resolved_inactive_tab_ink();
+    assert_ne!(partial_inactive, Color::WHITE);
+    assert!(
+        contrast_ratio(partial_inactive, partial.chrome) >= 4.5,
+        "partial legacy override inactive ink must stay readable on black chrome"
+    );
+    assert!(
+        contrast_ratio(partial.resolved_splitter(), partial.chrome) >= 3.0,
+        "partial legacy override splitter must contrast with black chrome"
+    );
+    assert_eq!(partial.resolved_active_tab_indicator(), partial.focus);
+
+    let mut dark_override = DockChromeTheme::light();
+    dark_override.chrome = Color::BLACK;
+    dark_override.selected = Color::from_srgb8(24, 24, 30, 255);
+    dark_override.hover = Color::from_srgb8(42, 48, 58, 255);
+    dark_override.pressed = Color::from_srgb8(28, 36, 48, 255);
+    dark_override.ink = Color::WHITE;
+
+    assert_eq!(dark_override.resolved_active_tab_ink(), Color::WHITE);
+    let derived_inactive = dark_override.resolved_inactive_tab_ink();
+    assert_ne!(derived_inactive, Color::WHITE);
+    for (state, bg) in [
+        ("chrome", dark_override.chrome),
+        ("hover", dark_override.hover),
+        ("pressed", dark_override.pressed),
+    ] {
+        let ratio = contrast_ratio(derived_inactive, bg);
+        assert!(
+            ratio >= 4.5,
+            "legacy override inactive ink contrast on {state} ({ratio:.2}) must be >= 4.5"
+        );
+    }
+    let splitter_ratio = contrast_ratio(dark_override.resolved_splitter(), dark_override.chrome);
+    assert!(
+        splitter_ratio >= 3.0,
+        "legacy override splitter contrast on chrome ({splitter_ratio:.2}) must be >= 3.0"
+    );
+
+    let hdr = Color::from_linear(1.5, 0.75, 0.25, 1.0);
+    let explicit_inactive = Color::from_srgb8(70, 210, 240, 255);
+    let explicit_splitter = Color::from_srgb8(220, 40, 180, 255);
+    let explicit_indicator = Color::from_srgb8(255, 96, 32, 255);
+    let mut explicit = DockChromeTheme::dark();
+    explicit.active_tab_ink = Some(hdr);
+    explicit.inactive_tab_ink = Some(explicit_inactive);
+    explicit.splitter = Some(explicit_splitter);
+    explicit.active_tab_indicator = Some(explicit_indicator);
+
+    assert_eq!(explicit.resolved_active_tab_ink(), hdr);
+    assert_eq!(explicit.resolved_inactive_tab_ink(), explicit_inactive);
+    assert_eq!(explicit.resolved_splitter(), explicit_splitter);
+    assert_eq!(explicit.resolved_active_tab_indicator(), explicit_indicator);
+
+    let mut non_finite = DockChromeTheme::dark();
+    non_finite.active_tab_indicator = Some(Color::from_linear(f32::NAN, 0.5, 0.8, 1.0));
+    non_finite.splitter = Some(Color::from_linear(
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        0.4,
+        2.5,
+    ));
+    non_finite.active_tab_ink = Some(Color::from_linear(0.5, 0.5, 0.5, f32::NAN));
+    assert_eq!(
+        non_finite.resolved_active_tab_indicator(),
+        Color::from_linear(0.0, 0.5, 0.8, 1.0)
+    );
+    assert_eq!(
+        non_finite.resolved_splitter(),
+        Color::from_linear(0.0, 0.0, 0.4, 1.0)
+    );
+    assert_eq!(
+        non_finite.resolved_active_tab_ink(),
+        Color::from_linear(0.5, 0.5, 0.5, 0.0)
+    );
 }
 
 #[cfg(feature = "backend-cpu")]
@@ -115,10 +249,10 @@ mod support {
         let mut theme = DockChromeTheme::dark();
         theme.chrome = color(CHROME_RGB);
         theme.selected = color(SELECTED_RGB);
-        theme.splitter = color(SPLITTER_RGB);
-        theme.active_tab_ink = color(ACTIVE_INK_RGB);
-        theme.inactive_tab_ink = color(INACTIVE_INK_RGB);
-        theme.active_tab_indicator = color(INDICATOR_RGB);
+        theme.splitter = Some(color(SPLITTER_RGB));
+        theme.active_tab_ink = Some(color(ACTIVE_INK_RGB));
+        theme.inactive_tab_ink = Some(color(INACTIVE_INK_RGB));
+        theme.active_tab_indicator = Some(color(INDICATOR_RGB));
         theme.active_tab_indicator_height = 2.0;
         theme
     }
@@ -417,8 +551,8 @@ fn dock_composite_renders_active_indicator_tab_inks_and_splitter_across_themes()
     );
     assert_eq!(
         pixel(&dark_img, sx, 90),
-        [86, 98, 114, 255],
-        "dark preset splitter must paint palette.splitter"
+        [135, 137, 139, 255],
+        "dark preset splitter must paint resolved_splitter"
     );
     maybe_save_png(&dark_img, "dock-theme-dark.png");
 
@@ -431,14 +565,14 @@ fn dock_composite_renders_active_indicator_tab_inks_and_splitter_across_themes()
     assert_eq!(light_img.size(), [WIDTH, HEIGHT]);
     assert!(
         count_in_rect(&light_img, geometry.scene.visible, Some(0), Some(2), |p| {
-            p == [37, 99, 209, 255]
+            p == [25, 74, 167, 255]
         }) > 0,
-        "light preset must paint active tab indicator"
+        "light preset must paint active tab indicator inheriting focus"
     );
     assert_eq!(
         pixel(&light_img, sx, 90),
-        [184, 188, 198, 255],
-        "light preset splitter must paint palette.splitter"
+        [121, 121, 124, 255],
+        "light preset splitter must paint resolved_splitter"
     );
     maybe_save_png(&light_img, "dock-theme-light.png");
 
@@ -454,12 +588,63 @@ fn dock_composite_renders_active_indicator_tab_inks_and_splitter_across_themes()
         assert_eq!(
             pixel(&custom_img, sx, sy),
             rgba(SPLITTER_RGB),
-            "splitter column at ({sx}, {sy}) must paint palette.splitter instead of chrome"
+            "splitter column at ({sx}, {sy}) must paint explicit splitter override"
         );
     }
     maybe_save_png(&custom_img, "dock-theme-custom.png");
 
-    for disabled_height in [0.0_f32, -2.0, f32::NAN] {
+    let mut legacy = DockChromeTheme::light();
+    legacy.chrome = Color::BLACK;
+    legacy.selected = Color::from_srgb8(24, 24, 30, 255);
+    legacy.hover = Color::from_srgb8(42, 48, 58, 255);
+    legacy.pressed = Color::from_srgb8(28, 36, 48, 255);
+    legacy.ink = Color::WHITE;
+    let mut legacy_app = ThemeApp { theme: legacy };
+    let legacy_img = host
+        .capture_dock_composite(&mut legacy_app, coordinates())
+        .expect("capture legacy override dock composite");
+    let is_light_text = |[r, g, b, a]: [u8; 4]| a == 255 && r > 150 && g > 150 && b > 150;
+    assert!(
+        count_in_rect(
+            &legacy_img,
+            geometry.scene.text,
+            Some(2),
+            None,
+            is_light_text
+        ) > 0,
+        "legacy ink override must paint light active tab text on black chrome"
+    );
+    assert!(
+        count_in_rect(
+            &legacy_img,
+            geometry.assets.text,
+            Some(2),
+            None,
+            is_light_text
+        ) > 0,
+        "legacy ink override must paint light derived inactive tab text on black chrome"
+    );
+    assert_eq!(
+        pixel(&legacy_img, sx, 90),
+        [116, 116, 116, 255],
+        "legacy override splitter must adapt to black chrome"
+    );
+
+    let mut nan_theme = custom_theme();
+    nan_theme.active_tab_indicator = Some(Color::from_linear(f32::NAN, 0.5, 0.8, 1.0));
+    let mut nan_app = ThemeApp { theme: nan_theme };
+    let nan_first = host
+        .capture_dock_composite(&mut nan_app, coordinates())
+        .expect("capture first frame with sanitized NaN indicator");
+    let nan_second = host
+        .capture_dock_composite(&mut nan_app, coordinates())
+        .expect("capture second frame with sanitized NaN indicator");
+    assert_eq!(
+        nan_first, nan_second,
+        "sanitized non-finite theme must produce deterministic identical frames"
+    );
+
+    for disabled_height in [0.0_f32, -2.0, f32::NAN, f32::INFINITY] {
         let mut theme = custom_theme();
         theme.active_tab_indicator_height = disabled_height;
         let mut app = ThemeApp { theme };

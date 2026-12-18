@@ -17,7 +17,7 @@ use super::super::HostError;
 use super::dock_damage::{ChromeFrame, ChromePaint};
 
 pub(super) use super::super::docking::DockChromeTheme as DockPalette;
-use super::super::docking::DockTitles;
+use super::super::docking::{DockTitles, sanitize_color};
 use fret_dockspace::dockspace_chrome::TabStripHit;
 pub(super) struct Painter<'a, F> {
     pub(super) list: &'a mut DrawList,
@@ -52,12 +52,13 @@ fn shrink_rect(rect: Rect, inset: f32) -> Rect {
 }
 
 fn scale_alpha(color: Color, factor: f32) -> Color {
-    Color::from_linear(
-        color.r,
-        color.g,
-        color.b,
-        (color.a * factor).clamp(0.0, 1.0),
-    )
+    let color = sanitize_color(color);
+    let alpha = if factor.is_finite() {
+        (color.a * factor).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Color::from_linear(color.r, color.g, color.b, alpha)
 }
 
 fn tab_gap_marker(strip: &SolvedTabStrip, index: usize) -> Option<LogicalRect> {
@@ -141,6 +142,12 @@ impl<F> Painter<'_, F> {
         mut paint: QuadPaint,
         shadow: Option<BoxShadow>,
     ) {
+        let color = sanitize_color(color);
+        paint.border_color = sanitize_color(paint.border_color);
+        let shadow = shadow.map(|mut shadow| {
+            shadow.color = sanitize_color(shadow.color);
+            shadow
+        });
         #[cfg(feature = "backend-cpu")]
         if let Some(chrome) = &mut self.chrome {
             let pad = shadow.map_or(0.0, BoxShadow::outer_outset);
@@ -344,21 +351,31 @@ impl<F> Painter<'_, F> {
         self.palette
     }
 
-    fn tab_control(&mut self, node: NodeId, hit: TabStripHit, bounds: LogicalRect, active: bool) {
-        let key = Some((node, hit));
+    fn tab_control_fill(
+        &self,
+        key: Option<(NodeId, TabStripHit)>,
+        active: bool,
+    ) -> (Color, bool, bool) {
         let palette = self.theme();
-        let fill = if self.titles.hover == key && self.titles.pressed == key {
+        let focused = self.titles.focus == key;
+        let hovered = self.titles.hover == key;
+        let fill = if hovered && self.titles.pressed == key {
             palette.pressed
-        } else if self.titles.hover == key {
+        } else if hovered {
             palette.hover
         } else if active {
             palette.selected
         } else {
             palette.chrome
         };
-        if self.titles.focus == key {
-            self.fill_framed(bounds, fill, palette.focus);
-        } else if active || self.titles.hover == key {
+        (fill, focused, focused || active || hovered)
+    }
+
+    fn tab_control(&mut self, node: NodeId, hit: TabStripHit, bounds: LogicalRect, active: bool) {
+        let (fill, focused, paint_fill) = self.tab_control_fill(Some((node, hit)), active);
+        if focused {
+            self.fill_framed(bounds, fill, self.theme().focus);
+        } else if paint_fill {
             self.fill(bounds, fill);
         }
     }
@@ -374,6 +391,7 @@ impl<F> Painter<'_, F> {
         clip: LogicalRect,
         ink: Color,
     ) {
+        let ink = sanitize_color(ink);
         let mut measurer = TabLabelMeasurer::new(
             self.text,
             &mut self.titles.nodes,
@@ -402,6 +420,7 @@ impl<F> Painter<'_, F> {
     }
 
     fn control_with_ink(&mut self, bounds: LogicalRect, icon: &fret_render::Icon, ink: Color) {
+        let ink = sanitize_color(ink);
         let bounds = rect(bounds);
         let size = bounds
             .width
@@ -422,10 +441,9 @@ impl<F> Painter<'_, F> {
 
     fn paint_active_tab_indicator(&mut self, bounds: LogicalRect) {
         let height = self.theme().active_tab_indicator_height;
-        let color = self.theme().active_tab_indicator;
+        let color = sanitize_color(self.theme().resolved_active_tab_indicator());
         if !height.is_finite()
             || height <= 0.0
-            || !color.a.is_finite()
             || color.a <= 0.0
             || bounds.width() <= 0.0
             || bounds.height() <= 0.0
@@ -491,25 +509,31 @@ where
         strip: Option<&SolvedTabStrip>,
     ) -> Result<(), HostError> {
         let palette = self.theme();
+        let active_tab_ink = palette.resolved_active_tab_ink();
+        let inactive_tab_ink = palette.resolved_inactive_tab_ink();
         self.fill(tabs.bounds, palette.chrome);
         let Some(strip) = strip else {
             return Ok(());
         };
         self.fill(strip.header_bounds, palette.chrome);
         for tab in &strip.tabs {
-            self.tab_control(
-                tabs.node,
-                TabStripHit::TabBody(tab.key),
-                tab.visible_bounds,
+            let (fill, focused, paint_fill) = self.tab_control_fill(
+                Some((tabs.node, TabStripHit::TabBody(tab.key))),
                 tab.selected,
             );
+            if paint_fill {
+                self.fill(tab.visible_bounds, fill);
+            }
             if tab.selected {
                 self.paint_active_tab_indicator(tab.visible_bounds);
             }
+            if focused {
+                self.fill_framed(tab.visible_bounds, Color::TRANSPARENT, palette.focus);
+            }
             let tab_ink = if tab.selected {
-                palette.active_tab_ink
+                active_tab_ink
             } else {
-                palette.inactive_tab_ink
+                inactive_tab_ink
             };
             if tab.text_bounds.width() > 0.0
                 && let Some(member) = tabs.members.iter().find(|m| m.key == tab.key)
@@ -573,7 +597,7 @@ where
                 None,
             );
         } else {
-            self.fill(splitter.draw_bounds, self.theme().splitter);
+            self.fill(splitter.draw_bounds, self.theme().resolved_splitter());
         }
         Ok(())
     }
@@ -1481,7 +1505,7 @@ fn focused_splitter_paints_contrasting_divider() {
     let mut titles = DockTitles::default();
     let palette = DockPalette {
         chrome: Color::from_srgb8(34, 38, 46, 255),
-        splitter: Color::from_srgb8(50, 56, 68, 255),
+        splitter: Some(Color::from_srgb8(50, 56, 68, 255)),
         ..DockPalette::dark()
     };
     for focused in [false, true] {
@@ -1544,4 +1568,249 @@ fn focused_splitter_paints_contrasting_divider() {
                 .unwrap();
         }
     }
+}
+
+#[cfg(all(test, feature = "backend-cpu"))]
+#[test]
+fn non_finite_theme_colors_sanitize_and_keep_steady_state_damage_empty() {
+    use dockspace::{Axis, DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
+    use fret_dockspace::{DockChromeState, StaticMetrics};
+
+    use super::{super::SurfaceCoordinates, dock_damage::DockDamage};
+
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 120;
+    let surface = SurfaceId::const_new::<1>();
+    let [left, right, side] = [1, 2, 3].map(|id| ItemId::try_new(id).unwrap());
+    let layout = DockLayout::single(
+        DockNode::equal_split(
+            Axis::Horizontal,
+            [DockNode::tabs([left, right]), DockNode::pane(side)],
+        )
+        .unwrap(),
+    );
+    let dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();
+    let mut text = TextLayoutCache::new();
+    let mut titles = DockTitles::default();
+    titles.set_title(left, "Scene");
+    titles.set_title(right, "Assets");
+    titles.set_title(side, "Inspector");
+    let mut chrome = DockChromeState::new();
+    let metrics = StaticMetrics::default();
+    let bounds = LogicalRect::new(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT)).unwrap();
+    let solved = {
+        let mut measurer = TabLabelMeasurer::new(
+            &mut text,
+            &mut titles,
+            super::super::DockMetrics::default().style(),
+            1.0,
+        );
+        chrome
+            .solve(
+                &dock,
+                surface,
+                bounds,
+                LayoutDirection::Ltr,
+                &metrics,
+                &mut measurer,
+            )
+            .unwrap()
+    };
+
+    let mut palette = DockPalette::dark();
+    palette.active_tab_indicator = Some(Color::from_linear(f32::NAN, 0.5, 0.8, 1.0));
+    palette.splitter = Some(Color::from_linear(f32::INFINITY, 0.25, 0.5, 1.0));
+    palette.active_tab_ink = Some(Color::from_linear(f32::NEG_INFINITY, 0.8, 0.9, 1.0));
+    palette.inactive_tab_ink = Some(Color::from_linear(0.5, f32::NAN, 0.7, 1.5));
+
+    let mapping = SurfaceCoordinates::new([WIDTH, HEIGHT], 1.0, 1.0).mapping();
+    let mut damage = DockDamage::default();
+    let mut list = DrawList::new();
+    let assert_finite = |color: Color| {
+        assert!(
+            color.r.is_finite()
+                && color.g.is_finite()
+                && color.b.is_finite()
+                && color.a.is_finite()
+                && (0.0..=1.0).contains(&color.a),
+            "non-finite color escaped painter: {color:?}"
+        );
+    };
+
+    for frame in 0..2 {
+        list.clear();
+        damage.begin(true, list.font_scope());
+        fret_dockspace::paint_surface(
+            &solved,
+            &mut Painter {
+                list: &mut list,
+                text: &mut text,
+                titles: &mut titles,
+                strips: solved.strips(),
+                floating: &solved.layout().contained,
+                scale: 1.0,
+                palette,
+                chrome: Some(damage.chrome()),
+                pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+            },
+        )
+        .unwrap();
+
+        let mut saw_sanitized_indicator = false;
+        let mut saw_sanitized_splitter = false;
+        for cmd in list.commands() {
+            match *cmd {
+                DrawCmd::SdfQuad { fill, paint, .. } => {
+                    assert_finite(fill);
+                    if fill == Color::from_linear(0.0, 0.5, 0.8, 1.0) {
+                        saw_sanitized_indicator = true;
+                    }
+                    if fill == Color::from_linear(0.0, 0.25, 0.5, 1.0) {
+                        saw_sanitized_splitter = true;
+                    }
+                    if let Some(paint) = paint.and_then(|id| list.quad_paint(id)) {
+                        assert_finite(paint.border_color);
+                    }
+                }
+                DrawCmd::GlyphRun { color, .. } => {
+                    assert_finite(color);
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_sanitized_indicator,
+            "frame {frame}: expected sanitized indicator"
+        );
+        assert!(
+            saw_sanitized_splitter,
+            "frame {frame}: expected sanitized splitter"
+        );
+
+        let region = damage.finish(mapping);
+        if frame == 0 {
+            assert!(region.is_full(), "initial frame must emit full damage");
+        } else {
+            assert!(
+                region.is_empty(),
+                "steady-state frame with sanitized non-finite theme must emit empty damage"
+            );
+        }
+        damage.commit();
+    }
+}
+
+#[cfg(all(test, feature = "backend-cpu"))]
+#[test]
+fn oversized_active_tab_indicator_never_covers_keyboard_focus_frame() {
+    use dockspace::{DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_dockspace::{DockChromeState, StaticMetrics};
+    use fret_render::DamageRegion;
+
+    const SIZE: [u32; 2] = [240, 80];
+    let surface = SurfaceId::const_new::<1>();
+    let [first, second] = [1, 2].map(|id| ItemId::try_new(id).unwrap());
+    let mut dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::tabs([first, second])),
+        DockPolicy::default(),
+    )
+    .unwrap();
+    let mut chrome = DockChromeState::new();
+    chrome.strip_config.min_tab_width = 96.0;
+    chrome.strip_config.max_tab_width = 96.0;
+    let mut text = TextLayoutCache::new();
+    let mut titles = DockTitles::default();
+    let frame = {
+        let mut measurer =
+            TabLabelMeasurer::new(&mut text, &mut titles.nodes, titles.metrics.style(), 1.0);
+        chrome
+            .solve_frame(
+                &mut dock,
+                surface,
+                LogicalRect::new(0.0, 0.0, f64::from(SIZE[0]), f64::from(SIZE[1])).unwrap(),
+                LayoutDirection::Ltr,
+                &StaticMetrics::default(),
+                &mut measurer,
+            )
+            .unwrap()
+    };
+    let tabs = frame.layout().all_tabs().next().unwrap();
+    let strip = frame.strip(tabs.node).unwrap();
+    let active = strip.tabs.iter().find(|tab| tab.selected).unwrap();
+    titles.focus = Some((tabs.node, TabStripHit::TabBody(active.key)));
+
+    let mut palette = DockPalette::dark();
+    palette.focus = Color::from_srgb8(0, 255, 0, 255);
+    palette.active_tab_indicator = Some(Color::from_srgb8(255, 96, 32, 255));
+    palette.active_tab_indicator_height = 128.0;
+
+    let mut list = DrawList::new();
+    Painter {
+        list: &mut list,
+        text: &mut text,
+        titles: &mut titles,
+        strips: frame.strips(),
+        floating: &[],
+        scale: 1.0,
+        palette,
+        pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+        chrome: None,
+    }
+    .paint_tabs_chrome(surface, tabs, Some(strip))
+    .unwrap();
+
+    let mut pixels = vec![0_u8; (SIZE[0] * SIZE[1] * 4) as usize];
+    CpuUiRenderer::new()
+        .render(
+            &list,
+            CpuTarget {
+                pixels: &mut pixels,
+                width: SIZE[0],
+                height: SIZE[1],
+                stride: SIZE[0] as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: 1.0,
+            },
+            DamageRegion::FULL,
+            &text,
+        )
+        .unwrap();
+
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        let start = (y * SIZE[0] as usize + x) * 4;
+        pixels[start..start + 4].try_into().unwrap()
+    };
+    let x0 = active.visible_bounds.x().round() as usize;
+    let x1 = active.visible_bounds.max().x().round() as usize - 1;
+    let y0 = active.visible_bounds.y().round() as usize;
+    let y1 = active.visible_bounds.max().y().round() as usize - 1;
+    let cx = active.visible_bounds.center().x() as usize;
+    let cy = active.visible_bounds.center().y() as usize;
+
+    assert_eq!(
+        pixel(cx, y0),
+        [0, 255, 0, 255],
+        "top focus border must remain visible above oversized indicator"
+    );
+    assert_eq!(
+        pixel(cx, y1),
+        [0, 255, 0, 255],
+        "bottom focus border must remain visible above oversized indicator"
+    );
+    assert_eq!(
+        pixel(x0, cy),
+        [0, 255, 0, 255],
+        "left focus border must remain visible above oversized indicator"
+    );
+    assert_eq!(
+        pixel(x1, cy),
+        [0, 255, 0, 255],
+        "right focus border must remain visible above oversized indicator"
+    );
+    assert_eq!(
+        pixel(cx, y0 + 2),
+        [255, 96, 32, 255],
+        "active tab indicator must still paint inside the focus frame"
+    );
 }
