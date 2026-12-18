@@ -63,8 +63,9 @@ pub use trace::{
     RoutingTraceSubscription, ScrollCandidate, ScrollDecision, SkippedHit,
 };
 pub use world::{
-    OverlayHostScope, PointerVerdict, Ray3, WorldPointerRouter, WorldPointerTarget, WorldUiFace,
-    WorldUiHit, WorldUiPanel, WorldUiQuad, ray_depth_occluded,
+    CylinderFacing, OverlayHostScope, PointerVerdict, Ray3, WorldPointerRouter, WorldPointerTarget,
+    WorldUiCylinder, WorldUiFace, WorldUiGeometry, WorldUiHit, WorldUiPanel, WorldUiQuad,
+    WorldUiSurface, ray_depth_occluded,
 };
 
 use std::{iter::successors, path::PathBuf, sync::Arc};

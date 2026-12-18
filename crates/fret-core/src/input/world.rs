@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    f64::consts::{PI, TAU},
+    sync::Arc,
+};
 
 use fret_render::UiSurface;
 use rustc_hash::FxHashMap;
@@ -149,6 +152,495 @@ impl WorldUiQuad {
     }
 }
 
+/// Chooses which side of a cylindrical UI is its front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CylinderFacing {
+    /// Face the cylinder axis, as on the inside of a cockpit visor.
+    Inward,
+    /// Face away from the axis, as on a convex kiosk or pillar.
+    Outward,
+}
+
+/// A finite UI arc on the lateral surface of a cylinder, with a logical pixel extent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldUiCylinder {
+    origin: [f32; 3],
+    right: [f64; 3],
+    up: [f64; 3],
+    forward: [f64; 3],
+    radius: f32,
+    arc_radians: f64,
+    height: f32,
+    width_px: f32,
+    height_px: f32,
+    facing: CylinderFacing,
+}
+
+impl WorldUiCylinder {
+    /// Centers the cylinder axis vertically at `origin` and the UI arc on `forward`.
+    /// Normalizes `axis_up` and projects `forward` perpendicular to it. The local right axis
+    /// is `axis_up × forward`. Logical X follows positive azimuth for inward-facing arcs and
+    /// negative azimuth for outward-facing arcs. Logical Y increases down the axis.
+    ///
+    /// Returns `None` for non-finite inputs, a degenerate basis, non-positive extents, or a
+    /// sweep outside `(0, TAU]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        origin: [f32; 3],
+        axis_up: [f32; 3],
+        forward: [f32; 3],
+        radius: f32,
+        arc_radians: f32,
+        height: f32,
+        width_px: f32,
+        height_px: f32,
+        facing: CylinderFacing,
+    ) -> Option<Self> {
+        if ![origin, axis_up, forward]
+            .into_iter()
+            .flatten()
+            .all(f32::is_finite)
+            || ![radius, arc_radians, height, width_px, height_px]
+                .into_iter()
+                .all(positive)
+            || arc_radians > std::f32::consts::TAU
+        {
+            return None;
+        }
+        let axis_up = axis_up.map(f64::from);
+        let right = unit64(cross64(axis_up, forward.map(f64::from)))?;
+        let up = unit64(axis_up)?;
+        let forward = unit64(cross64(right, up))?;
+        let arc_radians = if arc_radians == std::f32::consts::TAU {
+            TAU
+        } else {
+            f64::from(arc_radians)
+        };
+        Some(Self {
+            origin,
+            right,
+            up,
+            forward,
+            radius,
+            arc_radians,
+            height,
+            width_px,
+            height_px,
+            facing,
+        })
+    }
+
+    /// Returns the center of the cylinder axis at its vertical midpoint.
+    pub fn origin(&self) -> [f32; 3] {
+        self.origin
+    }
+
+    /// Returns the unit axis pointing toward the top edge.
+    pub fn axis_up(&self) -> [f32; 3] {
+        self.up.map(|value| value as f32)
+    }
+
+    /// Returns the unit radial direction toward the center of the UI arc.
+    pub fn forward(&self) -> [f32; 3] {
+        self.forward.map(|value| value as f32)
+    }
+
+    /// Returns the radius in world units.
+    pub fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    /// Returns the angular sweep in radians.
+    pub fn arc_radians(&self) -> f32 {
+        self.arc_radians as f32
+    }
+
+    /// Returns the height in world units.
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    /// Returns the width in logical pixels.
+    pub fn width_px(&self) -> f32 {
+        self.width_px
+    }
+
+    /// Returns the height in logical pixels.
+    pub fn height_px(&self) -> f32 {
+        self.height_px
+    }
+
+    /// Returns which side of the cylinder forms the front of the UI.
+    pub fn facing(&self) -> CylinderFacing {
+        self.facing
+    }
+
+    /// Returns the nearest forward intersection within the arc and height, skipping culled faces.
+    /// At a full turn, the exact coincident seam is picked at positive pi azimuth.
+    pub fn pick(&self, ray: Ray3, cull: Option<WorldUiFace>) -> Option<WorldUiHit> {
+        // Admit edge roundoff from rays and world positions supplied as f32.
+        const EDGE_EPSILON: f64 = 8.0 * f32::EPSILON as f64;
+        self.local_ray(ray)?
+            .intersections(f64::from(self.radius), self.facing)
+            .into_iter()
+            .flatten()
+            .find_map(|hit| {
+                let uv = self.uv(hit);
+                if cull == Some(hit.face())
+                    || !uv
+                        .into_iter()
+                        .all(|v| (-EDGE_EPSILON..=1.0 + EDGE_EPSILON).contains(&v))
+                {
+                    return None;
+                }
+                self.logical_hit(hit, uv.map(|v| v.clamp(0.0, 1.0)))
+            })
+    }
+
+    /// Projects a captured ray onto the unbounded cylinder, including both faces.
+    /// With two forward intersections, uses the one closest to the arc center. A ray grazing
+    /// past the silhouette extrapolates from the corresponding silhouette edge in its tangent
+    /// frame. Returned coordinates may extend past the UI bounds within the principal azimuth
+    /// turn. [WorldPointerRouter::dispatch_world_surfaces] tracks capture across its seam.
+    pub fn project_capture(&self, ray: Ray3) -> Option<WorldUiHit> {
+        self.capture_hit(ray, None)
+    }
+
+    /// Converts an in-bounds logical pixel position to a world point and unit front normal.
+    /// Returns `None` if the coordinates or world point are outside their representable bounds.
+    pub fn surface_point_and_normal(&self, x_px: f32, y_px: f32) -> Option<([f32; 3], [f32; 3])> {
+        if !(0.0..=self.width_px).contains(&x_px) || !(0.0..=self.height_px).contains(&y_px) {
+            return None;
+        }
+        self.surface_at_uv(
+            f64::from(x_px) / f64::from(self.width_px),
+            f64::from(y_px) / f64::from(self.height_px),
+        )
+    }
+
+    /// Replaces the buffers with a row-major grid of world positions, top-left-origin UVs,
+    /// and counterclockwise front-facing triangle indices. Existing capacity is reused.
+    /// A full turn duplicates the seam positions at U = 0 and U = 1.
+    ///
+    /// Returns false for a zero dimension, more than 65,535 vertices, or one column on a
+    /// full turn, where the only horizontal segment would collapse at the seam. Invalid
+    /// dimensions leave the buffers intact. An unrepresentable world point clears all outputs.
+    pub fn mesh_grid(
+        &self,
+        cols: u32,
+        rows: u32,
+        out_positions: &mut Vec<[f32; 3]>,
+        out_uvs: &mut Vec<[f32; 2]>,
+        out_indices: &mut Vec<u32>,
+    ) -> bool {
+        let vertices = (u64::from(cols) + 1).saturating_mul(u64::from(rows) + 1);
+        if cols == 0 || rows == 0 || vertices > 65_535 || (self.arc_radians == TAU && cols == 1) {
+            return false;
+        }
+        out_positions.clear();
+        out_uvs.clear();
+        out_indices.clear();
+        out_positions.reserve(vertices as usize);
+        out_uvs.reserve(vertices as usize);
+        out_indices.reserve((cols * rows * 6) as usize);
+        for row in 0..=rows {
+            let v = f64::from(row) / f64::from(rows);
+            for col in 0..=cols {
+                let u = f64::from(col) / f64::from(cols);
+                let Some((point, _)) = self.surface_at_uv(u, v) else {
+                    out_positions.clear();
+                    out_uvs.clear();
+                    return false;
+                };
+                out_positions.push(point);
+                out_uvs.push([u as f32, v as f32]);
+            }
+        }
+        let stride = cols + 1;
+        for row in 0..rows {
+            for col in 0..cols {
+                let top_left = row * stride + col;
+                let top_right = top_left + 1;
+                let bottom_left = top_left + stride;
+                let bottom_right = bottom_left + 1;
+                out_indices.extend_from_slice(&[
+                    top_left,
+                    top_right,
+                    bottom_left,
+                    top_right,
+                    bottom_right,
+                    bottom_left,
+                ]);
+            }
+        }
+        true
+    }
+
+    fn azimuth_sign(&self) -> f64 {
+        match self.facing {
+            CylinderFacing::Inward => 1.0,
+            CylinderFacing::Outward => -1.0,
+        }
+    }
+
+    fn surface_at_uv(&self, u: f64, v: f64) -> Option<([f32; 3], [f32; 3])> {
+        let sign = self.azimuth_sign();
+        let theta = sign * (u - 0.5) * self.arc_radians;
+        let (sin, cos) = if theta.abs() == PI {
+            (0.0, -1.0)
+        } else {
+            theta.sin_cos()
+        };
+        let y = (0.5 - v) * f64::from(self.height);
+        let outward: [f64; 3] =
+            std::array::from_fn(|i| sin * self.right[i] + cos * self.forward[i]);
+        let point = std::array::from_fn(|i| {
+            (f64::from(self.origin[i]) + y * self.up[i] + f64::from(self.radius) * outward[i])
+                as f32
+        });
+        let front = outward.map(|value| (-sign * value) as f32);
+        point
+            .into_iter()
+            .all(f32::is_finite)
+            .then_some((point, front))
+    }
+
+    fn local_ray(&self, ray: Ray3) -> Option<CylinderRay> {
+        if ![ray.origin, ray.dir]
+            .into_iter()
+            .flatten()
+            .all(f32::is_finite)
+        {
+            return None;
+        }
+        let offset = std::array::from_fn(|i| f64::from(ray.origin[i]) - f64::from(self.origin[i]));
+        let to_local = |v| {
+            [
+                dot64(v, self.right),
+                dot64(v, self.up),
+                dot64(v, self.forward),
+            ]
+        };
+        CylinderRay::new(to_local(offset), to_local(ray.dir.map(f64::from)))
+    }
+
+    fn uv(&self, hit: CylinderHit) -> [f64; 2] {
+        [
+            0.5 + self.azimuth_sign() * hit.theta / self.arc_radians,
+            0.5 - hit.y / f64::from(self.height),
+        ]
+    }
+
+    fn logical_hit(&self, hit: CylinderHit, [u, v]: [f64; 2]) -> Option<WorldUiHit> {
+        let x = (u * f64::from(self.width_px)) as f32;
+        let y = (v * f64::from(self.height_px)) as f32;
+        let distance = hit.distance as f32;
+        [x, y, distance]
+            .into_iter()
+            .all(f32::is_finite)
+            .then_some(WorldUiHit {
+                x,
+                y,
+                distance,
+                front_facing: hit.front_facing,
+            })
+    }
+
+    fn capture_hit(&self, ray: Ray3, previous: Option<(f32, bool)>) -> Option<WorldUiHit> {
+        let ray = self.local_ray(ray)?;
+        let radius = f64::from(self.radius);
+        let previous_face = previous.map(|(_, front_facing)| front_facing);
+        let mut hit = match ray.intersections(radius, self.facing) {
+            [Some(near), Some(far)] => {
+                let use_near = match previous_face {
+                    Some(front_facing) if near.front_facing != far.front_facing => {
+                        near.front_facing == front_facing
+                    }
+                    _ => near.theta.abs() <= far.theta.abs(),
+                };
+                if use_near { near } else { far }
+            }
+            [Some(hit), None] | [None, Some(hit)] => hit,
+            [None, None] => ray.project_silhouette(radius, self.facing, previous_face)?,
+        };
+        if let Some((x, _)) = previous {
+            // Keep accumulated motion continuous across the atan2 branch cut.
+            let theta = self.azimuth_sign()
+                * (f64::from(x) / f64::from(self.width_px) - 0.5)
+                * self.arc_radians;
+            hit.theta += ((theta - hit.theta) / TAU).round() * TAU;
+        }
+        self.logical_hit(hit, self.uv(hit))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CylinderHit {
+    theta: f64,
+    y: f64,
+    distance: f64,
+    front_facing: bool,
+}
+
+impl CylinderHit {
+    fn face(self) -> WorldUiFace {
+        if self.front_facing {
+            WorldUiFace::Front
+        } else {
+            WorldUiFace::Back
+        }
+    }
+}
+
+struct CylinderRay {
+    origin: [f64; 3],
+    dir: [f64; 3],
+    radial_speed: f64,
+    offset: f64,
+}
+
+impl CylinderRay {
+    fn new(origin: [f64; 3], dir: [f64; 3]) -> Option<Self> {
+        let [ox, _, oz] = origin;
+        let [dx, _, dz] = dir;
+        let radial_speed = dx.hypot(dz);
+        if radial_speed == 0.0 {
+            return None;
+        }
+        // Preserve the difference of products for nearly radial rays from distant origins.
+        let product = oz * dx;
+        let offset = (ox.mul_add(dz, -product) + (-oz).mul_add(dx, product)) / radial_speed;
+        Some(Self {
+            origin,
+            dir,
+            radial_speed,
+            offset,
+        })
+    }
+
+    fn intersections(&self, radius: f64, facing: CylinderFacing) -> [Option<CylinderHit>; 2] {
+        let [ox, oy, oz] = self.origin;
+        let [dx, dy, dz] = self.dir;
+        let offset = self.offset.abs();
+        if offset > radius {
+            return [None, None];
+        }
+        // Solve the quadratic in radial travel units. The discriminant form avoids
+        // subtracting squared distances to the ray origin. Vieta's formula protects
+        // the short root when the origin is close to the cylinder wall.
+        let closest = -(ox * dx + oz * dz) / self.radial_speed;
+        let half_chord = ((radius - offset) * (radius + offset)).sqrt();
+        let distant_root = closest + half_chord.copysign(closest);
+        let short_root = if half_chord == 0.0 {
+            closest
+        } else {
+            let origin_radius = ox.hypot(oz);
+            (origin_radius - radius) * (origin_radius + radius) / distant_root
+        };
+        let (near, far) = if closest.is_sign_negative() {
+            (distant_root, short_root)
+        } else {
+            (short_root, distant_root)
+        };
+        let rx = dx / self.radial_speed;
+        let rz = dz / self.radial_speed;
+        [
+            (near, -half_chord, CylinderFacing::Outward),
+            (far, half_chord, CylinderFacing::Inward),
+        ]
+        .map(|(travel, along, front)| {
+            let distance = travel / self.radial_speed;
+            if distance < 0.0 {
+                return None;
+            }
+            // Reconstruct the radial point around closest approach. The radial dot
+            // product with the outward normal has the sign of along, including zero
+            // at a tangent. Using that sign avoids cancellation at grazing angles.
+            let x = self.offset * rz + along * rx;
+            let z = -self.offset * rx + along * rz;
+            Some(CylinderHit {
+                theta: principal_angle(x.atan2(z)),
+                y: dy.mul_add(distance, oy),
+                distance,
+                front_facing: half_chord > 0.0 && facing == front,
+            })
+        })
+    }
+
+    fn project_silhouette(
+        &self,
+        radius: f64,
+        facing: CylinderFacing,
+        previous_face: Option<bool>,
+    ) -> Option<CylinderHit> {
+        let [ox, oy, oz] = self.origin;
+        let [dx, dy, dz] = self.dir;
+        let origin_radius = ox.hypot(oz);
+        if self.offset.abs() <= radius || origin_radius <= radius {
+            return None;
+        }
+        let side = self.offset.signum();
+        let edge = principal_angle(ox.atan2(oz) - side * (radius / origin_radius).acos());
+        let (sin, cos) = edge.sin_cos();
+        // The tangent plane contains the ray origin. Sample at the silhouette depth in
+        // the tangent frame, and use the signed gap from that plane to extend azimuth.
+        let along = side * (sin * dz - cos * dx);
+        if along <= 0.0 {
+            return None;
+        }
+        let tangent_travel = ((origin_radius - radius) * (origin_radius + radius)).sqrt();
+        let distance = tangent_travel / along;
+        let normal_dot = sin * dx + cos * dz;
+        let angle_past_edge = (tangent_travel * normal_dot).atan2(radius * along);
+        // Entry and exit hits approach the edge from opposite sides.
+        let near = previous_face.map_or(side * edge <= 0.0, |front_facing| {
+            front_facing == (facing == CylinderFacing::Outward)
+        });
+        let theta = if near {
+            edge - side * angle_past_edge
+        } else {
+            edge + side * angle_past_edge
+        };
+        Some(CylinderHit {
+            theta: principal_angle(theta),
+            y: dy.mul_add(distance, oy),
+            distance,
+            front_facing: match facing {
+                CylinderFacing::Inward => normal_dot > 0.0,
+                CylinderFacing::Outward => normal_dot < 0.0,
+            },
+        })
+    }
+}
+
+fn principal_angle(theta: f64) -> f64 {
+    if theta <= -PI {
+        theta + TAU
+    } else if theta > PI {
+        theta - TAU
+    } else {
+        theta
+    }
+}
+
+fn unit64(vector: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot64(vector, vector).sqrt();
+    (length > 0.0).then(|| vector.map(|v| v / length))
+}
+
+fn dot64(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross64(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 fn positive(x: f32) -> bool {
     x.is_finite() && x > 0.0
 }
@@ -163,6 +655,66 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// Geometry of a presented world-space UI surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum WorldUiGeometry {
+    /// A planar surface with an affine basis.
+    Quad(WorldUiQuad),
+    /// A cylindrical surface with a finite arc and height.
+    Cylinder(WorldUiCylinder),
+}
+
+impl WorldUiGeometry {
+    /// Returns the nearest finite, unculled hit.
+    pub fn pick(&self, ray: Ray3, cull: Option<WorldUiFace>) -> Option<WorldUiHit> {
+        match self {
+            Self::Quad(quad) => quad.pick(ray, cull),
+            Self::Cylinder(cylinder) => cylinder.pick(ray, cull),
+        }
+    }
+
+    /// Projects a captured ray with the geometry's unbounded capture mapping.
+    pub fn project_capture(&self, ray: Ray3) -> Option<WorldUiHit> {
+        self.capture_hit(ray, None)
+    }
+
+    /// Returns the logical width in pixels.
+    pub fn width_px(&self) -> f32 {
+        match self {
+            Self::Quad(quad) => quad.width_px,
+            Self::Cylinder(cylinder) => cylinder.width_px(),
+        }
+    }
+
+    /// Returns the logical height in pixels.
+    pub fn height_px(&self) -> f32 {
+        match self {
+            Self::Quad(quad) => quad.height_px,
+            Self::Cylinder(cylinder) => cylinder.height_px(),
+        }
+    }
+
+    fn capture_hit(&self, ray: Ray3, previous: Option<(f32, bool)>) -> Option<WorldUiHit> {
+        match self {
+            Self::Quad(quad) => quad.project_capture(ray),
+            Self::Cylinder(cylinder) => cylinder.capture_hit(ray, previous),
+        }
+    }
+}
+
+impl From<WorldUiQuad> for WorldUiGeometry {
+    fn from(quad: WorldUiQuad) -> Self {
+        Self::Quad(quad)
+    }
+}
+
+impl From<WorldUiCylinder> for WorldUiGeometry {
+    fn from(cylinder: WorldUiCylinder) -> Self {
+        Self::Cylinder(cylinder)
+    }
+}
+
 /// A presented panel and its stable, caller-owned surface key.
 #[derive(Debug, Clone, Copy)]
 pub struct WorldUiPanel<S> {
@@ -174,6 +726,53 @@ pub struct WorldUiPanel<S> {
     pub cull: Option<WorldUiFace>,
 }
 
+/// A presented planar or cylindrical UI surface and its stable, caller-owned key.
+#[derive(Debug, Clone, Copy)]
+pub struct WorldUiSurface<S> {
+    /// Stable surface key used to route hits to the caller's UI.
+    pub id: S,
+    /// Presented geometry and logical pixel extent.
+    pub geometry: WorldUiGeometry,
+    /// Face to exclude from fresh picks, or no culling for two-sided hits.
+    pub cull: Option<WorldUiFace>,
+}
+
+impl<S> From<WorldUiPanel<S>> for WorldUiSurface<S> {
+    fn from(panel: WorldUiPanel<S>) -> Self {
+        let WorldUiPanel { id, quad, cull } = panel;
+        Self {
+            id,
+            geometry: quad.into(),
+            cull,
+        }
+    }
+}
+
+impl<S> WorldUiSurface<S> {
+    /// Returns the nearest hit that survives this surface's culling rule and finite bounds.
+    pub fn pick(&self, ray: Ray3) -> Option<WorldUiHit> {
+        self.geometry.pick(ray, self.cull)
+    }
+
+    /// Projects a ray using the surface's unbounded capture mapping.
+    pub fn project_capture(&self, ray: Ray3) -> Option<WorldUiHit> {
+        self.geometry.project_capture(ray)
+    }
+
+    /// Projects or clears `data-occluded` on the UI root from the nearest unculled hit and
+    /// the host's scene depth. Both depths use the same ray parameter. Returns whether the
+    /// projection changed.
+    pub fn project_occlusion(
+        &self,
+        tree: &mut UiTree,
+        root: NodeId,
+        ray: Ray3,
+        scene_distance: Option<f32>,
+    ) -> bool {
+        project_surface_occlusion(tree, root, self.pick(ray), scene_distance)
+    }
+}
+
 /// Whether a scene hit is nearer than or coincident with a UI hit along the same ray.
 /// Both distances use the ray's original direction and scale.
 pub fn ray_depth_occluded(hit_distance: f32, scene_distance: Option<f32>) -> bool {
@@ -183,9 +782,8 @@ pub fn ray_depth_occluded(hit_distance: f32, scene_distance: Option<f32>) -> boo
 }
 
 impl<S> WorldUiPanel<S> {
-    fn depth_hit(&self, ray: Ray3, scene_distance: Option<f32>) -> Option<(WorldUiHit, bool)> {
-        let hit = self.quad.pick(ray, self.cull)?;
-        Some((hit, ray_depth_occluded(hit.distance, scene_distance)))
+    fn pick(&self, ray: Ray3) -> Option<WorldUiHit> {
+        self.quad.pick(ray, self.cull)
     }
 
     /// Projects `[data-occluded="true"]` onto this panel's UI root using the host's ray
@@ -199,11 +797,52 @@ impl<S> WorldUiPanel<S> {
         ray: Ray3,
         scene_distance: Option<f32>,
     ) -> bool {
-        let occluded = self
-            .depth_hit(ray, scene_distance)
-            .is_some_and(|(_, occluded)| occluded);
-        let channel = tree.intern_state_attr_channel("fret.world-panel-occlusion");
-        tree.set_state_attr(root, channel, "data-occluded", occluded.then_some("true"))
+        project_surface_occlusion(tree, root, self.pick(ray), scene_distance)
+    }
+}
+
+fn project_surface_occlusion(
+    tree: &mut UiTree,
+    root: NodeId,
+    hit: Option<WorldUiHit>,
+    scene_distance: Option<f32>,
+) -> bool {
+    let occluded = hit.is_some_and(|hit| ray_depth_occluded(hit.distance, scene_distance));
+    let channel = tree.intern_state_attr_channel("fret.world-panel-occlusion");
+    tree.set_state_attr(root, channel, "data-occluded", occluded.then_some("true"))
+}
+
+trait RoutedWorldSurface<S> {
+    fn id(&self) -> S;
+    fn pick(&self, ray: Ray3) -> Option<WorldUiHit>;
+    fn capture_hit(&self, ray: Ray3, previous: (f32, bool)) -> Option<WorldUiHit>;
+}
+
+impl<S: Copy> RoutedWorldSurface<S> for WorldUiPanel<S> {
+    fn id(&self) -> S {
+        self.id
+    }
+
+    fn pick(&self, ray: Ray3) -> Option<WorldUiHit> {
+        self.pick(ray)
+    }
+
+    fn capture_hit(&self, ray: Ray3, _previous: (f32, bool)) -> Option<WorldUiHit> {
+        self.quad.project_capture(ray)
+    }
+}
+
+impl<S: Copy> RoutedWorldSurface<S> for WorldUiSurface<S> {
+    fn id(&self) -> S {
+        self.id
+    }
+
+    fn pick(&self, ray: Ray3) -> Option<WorldUiHit> {
+        self.pick(ray)
+    }
+
+    fn capture_hit(&self, ray: Ray3, previous: (f32, bool)) -> Option<WorldUiHit> {
+        self.geometry.capture_hit(ray, Some(previous))
     }
 }
 
@@ -378,6 +1017,8 @@ struct WorldPress<S> {
     owner: WorldPointerTarget<S>,
     // Capture deltas start at the press even when a different surface owns hover.
     point: [f32; 2],
+    // Cylinders keep the entry or exit intersection selected at the press.
+    front_facing: bool,
 }
 
 /// Press ownership for one physical pointer in one presenting window. Keep it through button-up.
@@ -389,9 +1030,11 @@ pub struct WorldPointerRouter<S> {
     last: Option<(WorldPointerTarget<S>, [f32; 2])>,
     phased_scroll: Option<ScrollRecipients<S>>,
     scroll_sources: FxHashMap<ScrollSourceId, WorldScroll<S>>,
+    visible_hits: WorldHits,
 }
 
 type ScrollRecipients<S> = SmallVec<[(WorldPointerTarget<S>, [f32; 2]); 2]>;
+type WorldHits = SmallVec<[(usize, WorldUiHit); 4]>;
 
 #[derive(Debug)]
 struct WorldScroll<S> {
@@ -415,6 +1058,7 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
             last: None,
             phased_scroll: None,
             scroll_sources: FxHashMap::default(),
+            visible_hits: SmallVec::new(),
         }
     }
 
@@ -465,7 +1109,10 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
         if offer(Hud, handoff, screen) {
             return Hud;
         }
-        for (id, hit) in visible_panel_hits(ray, scene_distance, panels) {
+        let mut hits = SmallVec::new();
+        collect_visible_hits(ray, scene_distance, panels, &mut hits);
+        for (index, hit) in hits {
+            let id = panels[index].id;
             if offer(Panel(id), handoff, [hit.x, hit.y]) {
                 return Panel(id);
             }
@@ -631,6 +1278,33 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
         ray: Ray3,
         scene_distance: Option<f32>,
         panels: &[WorldUiPanel<S>],
+        dispatch: impl FnMut(WorldPointerTarget<S>, InputEvent) -> bool,
+    ) -> Option<WorldPointerTarget<S>> {
+        self.route_with_surfaces(phase, screen, ray, scene_distance, panels, dispatch)
+    }
+
+    /// Routes HUD, mixed planar and cylindrical surfaces, and scene through retained pointer
+    /// ownership. See [Self::route] for ordering, depth ties, and dispatch semantics.
+    /// A captured cylinder keeps its pressed face and tracks motion across the azimuth seam.
+    pub fn dispatch_world_surfaces(
+        &mut self,
+        phase: PointerPhase,
+        screen: [f32; 2],
+        ray: Ray3,
+        scene_distance: Option<f32>,
+        surfaces: &[WorldUiSurface<S>],
+        dispatch: impl FnMut(WorldPointerTarget<S>, InputEvent) -> bool,
+    ) -> Option<WorldPointerTarget<S>> {
+        self.route_with_surfaces(phase, screen, ray, scene_distance, surfaces, dispatch)
+    }
+
+    fn route_with_surfaces(
+        &mut self,
+        phase: PointerPhase,
+        screen: [f32; 2],
+        ray: Ray3,
+        scene_distance: Option<f32>,
+        surfaces: &[impl RoutedWorldSurface<S>],
         mut dispatch: impl FnMut(WorldPointerTarget<S>, InputEvent) -> bool,
     ) -> Option<WorldPointerTarget<S>> {
         if matches!(
@@ -648,7 +1322,7 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
                 screen,
                 ray,
                 scene_distance,
-                panels,
+                surfaces,
                 track_scroll_recipients(&mut recipients, &mut dispatch),
             );
             let result = self.finish_pointer_route(result, &mut dispatch);
@@ -657,7 +1331,7 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
             result
         } else {
             let result =
-                self.route_pointer(phase, screen, ray, scene_distance, panels, &mut dispatch);
+                self.route_pointer(phase, screen, ray, scene_distance, surfaces, &mut dispatch);
             self.finish_pointer_route(result, dispatch)
         }
     }
@@ -698,7 +1372,7 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
         screen: [f32; 2],
         ray: Ray3,
         scene_distance: Option<f32>,
-        panels: &[WorldUiPanel<S>],
+        surfaces: &[impl RoutedWorldSurface<S>],
         mut dispatch: impl FnMut(WorldPointerTarget<S>, InputEvent) -> bool,
     ) -> Result<WorldPointerTarget<S>, RouteFailure> {
         use WorldPointerTarget::{Hud, Panel, Scene};
@@ -726,12 +1400,18 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
             }
             _ => None,
         };
-        if let Some(target) = released.map(|index| self.buttons[index].owner).or(previous) {
+        let routed_press = released
+            .map(|index| self.buttons[index])
+            .or_else(|| self.buttons.first().copied());
+        if let Some(press) = routed_press {
+            let target = press.owner;
             let point = match target {
-                Panel(id) => panels
+                Panel(id) => surfaces
                     .iter()
-                    .find(|panel| panel.id == id)
-                    .and_then(|panel| panel.quad.project_capture(ray))
+                    .find(|surface| surface.id() == id)
+                    .and_then(|surface| {
+                        surface.capture_hit(ray, (press.point[0], press.front_facing))
+                    })
                     .map(|hit| [hit.x, hit.y])
                     .ok_or(RouteFailure::Unprojectable)?,
                 Hud | Scene => screen,
@@ -767,6 +1447,7 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
                     button,
                     owner: recipient,
                     point: press_point,
+                    front_facing: press.front_facing,
                 });
             }
             if let Some(index) = released {
@@ -778,36 +1459,55 @@ impl<S: Copy + Eq> WorldPointerRouter<S> {
             return Ok(recipient);
         }
 
-        let mut offer = |target, point| {
-            if dispatch(target, self.event(target, phase, point)) || target == Scene {
-                self.update_hover(target, phase, point, &mut dispatch);
-                if let PointerPhase::Down(button) = phase {
-                    self.buttons.push(WorldPress {
-                        button,
-                        owner: target,
-                        point,
-                    });
-                }
-                true
-            } else {
-                if matches!(phase, PointerPhase::Move(_))
-                    && self.last.is_some_and(|(previous, _)| previous == target)
-                {
-                    self.clear_hover(&mut dispatch);
-                }
-                false
-            }
-        };
-        if offer(Hud, screen) {
+        if self.offer_pointer(Hud, phase, screen, false, &mut dispatch) {
             return Ok(Hud);
         }
-        for (id, hit) in visible_panel_hits(ray, scene_distance, panels) {
-            if offer(Panel(id), [hit.x, hit.y]) {
-                return Ok(Panel(id));
+        collect_visible_hits(ray, scene_distance, surfaces, &mut self.visible_hits);
+        for i in 0..self.visible_hits.len() {
+            let (index, hit) = self.visible_hits[i];
+            let target = Panel(surfaces[index].id());
+            if self.offer_pointer(
+                target,
+                phase,
+                [hit.x, hit.y],
+                hit.front_facing,
+                &mut dispatch,
+            ) {
+                return Ok(target);
             }
         }
-        offer(Scene, screen);
+        self.offer_pointer(Scene, phase, screen, false, &mut dispatch);
         Ok(Scene)
+    }
+
+    fn offer_pointer(
+        &mut self,
+        target: WorldPointerTarget<S>,
+        phase: PointerPhase,
+        point: [f32; 2],
+        front_facing: bool,
+        dispatch: &mut impl FnMut(WorldPointerTarget<S>, InputEvent) -> bool,
+    ) -> bool {
+        if dispatch(target, self.event(target, phase, point)) || target == WorldPointerTarget::Scene
+        {
+            self.update_hover(target, phase, point, dispatch);
+            if let PointerPhase::Down(button) = phase {
+                self.buttons.push(WorldPress {
+                    button,
+                    owner: target,
+                    point,
+                    front_facing,
+                });
+            }
+            true
+        } else {
+            if matches!(phase, PointerPhase::Move(_))
+                && self.last.is_some_and(|(previous, _)| previous == target)
+            {
+                self.clear_hover(dispatch);
+            }
+            false
+        }
     }
 
     fn update_hover(
@@ -1024,17 +1724,19 @@ fn track_scroll_recipients<S: Copy + Eq>(
     }
 }
 
-fn visible_panel_hits<S: Copy>(
+fn collect_visible_hits<S>(
     ray: Ray3,
     scene_distance: Option<f32>,
-    panels: &[WorldUiPanel<S>],
-) -> SmallVec<[(S, WorldUiHit); 4]> {
-    let mut hits = SmallVec::<[(S, WorldUiHit); 4]>::new();
-    for panel in panels {
-        if let Some((hit, false)) = panel.depth_hit(ray, scene_distance) {
-            hits.push((panel.id, hit));
+    surfaces: &[impl RoutedWorldSurface<S>],
+    hits: &mut WorldHits,
+) {
+    hits.clear();
+    for (index, surface) in surfaces.iter().enumerate() {
+        if let Some(hit) = surface.pick(ray)
+            && !ray_depth_occluded(hit.distance, scene_distance)
+        {
+            hits.push((index, hit));
         }
     }
-    hits.sort_by(|a, b| a.1.distance.total_cmp(&b.1.distance));
-    hits
+    hits.sort_unstable_by(|a, b| a.1.distance.total_cmp(&b.1.distance).then(a.0.cmp(&b.0)));
 }

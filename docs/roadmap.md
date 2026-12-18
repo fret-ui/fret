@@ -90,9 +90,12 @@ Inspired by Blender 4.x, Godot 4 Editor, Dear ImGui, and Rerun:
 - **`[IN PROGRESS]` Input & Shortcut Polish**
   - `[DONE]` One-axis discrete perpendicular wheel delta folding (preserving two-axis containers and native 2D trackpad scroll).
   - `[DONE]` Automated WCAG contrast guardrails for custom accent token pairings (`accent.text` across `surface.*`, `text.on_accent` across `accent.primary`/`accent.hover`/`accent.active`) in `fret tokens check`.
-  - `[PLANNED]` Unified keymap collision catalog merging built-in editing/navigation shortcuts with application command bindings, plus reusable `MenuRegistry` structure over `CommandDescriptor` and platform-native chord rendering in `Kbd`.
+  - `[DONE]` `ShortcutCatalog` merges built-in editing and navigation shortcuts, host key bindings, and command hints. `MenuRegistry` projects placement, groups, and submenus from `CommandDescriptor`, with platform-native chord labels. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
+  - `[PLANNED]` Wire platform-native chord formatting into `Kbd`.
 - **`[IN PROGRESS]` Native OS Multi-Viewport Plumbing & Multi-Monitor HiDPI Polish (`fret-host` + `dockspace`)**
   - `fret-host` already supports native pane tear-out (`HostCommand::TearOutPane`), pointer passthrough, and mixed-DPI popup testing alongside `dockspace` contained floating. Remaining verification covers full Wayland fractional-scale sync, cross-window occlusion, and IME candidate positioning after live window moves.
+- **`[DONE]` Studio Window Chrome, Menu Popups & Compact Workbench Controls**
+  - Window chrome uses a full-window overlay portal. `MenuPopupBridge` promotes MenuBar popups to native windows where supported and falls back to the portal. Dock chrome has independent active/inactive tab ink, splitter color, and an active-tab indicator. `AssetTile` supports optional caption ellipsis and `LogConsole` supports an optional single-row toolbar. [Plan 38](plans/38-window-overlay-popup-bridge-and-studio-polish.md)
 - **`[DONE]` Keyed Table Scroll Anchors**
   - `fret-table` preserves the first visible data or group `TableRowKey` and its intra-row `SubPx` offset across prepend, sort, filter, and grouping changes (plus explicit `window_at_row`), falling back deterministically to the nearest surviving neighbor in prior projected order or `0` when disjoint/empty.
 
@@ -110,6 +113,7 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
   - Scheme-aware `AssetProvider` and host-published texture resolution for sprites and
     viewports. Bundled registries have a SHA-256 asset manifest.
 - **`[PLANNED]` Crisp `WorldSpace3D` MSDF Text & Text Rendering Refinements**
+  - `[DONE]` The offline `WorldSpace3D` matrix covers single-channel SDF, coverage/bitmap fallback, raster scale, and CPU/GPU parity. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
   - Compare bitmap glyphs with an optional multi-channel signed distance field (MSDF) atlas
     at oblique angles, at distance, and during a continuous dolly. Measure atlas peak bytes
     before choosing a tier and keep the shader cap.
@@ -118,20 +122,18 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
   - Track upstream `parley` vertical-writing (`writing-mode: vertical-rl`) support for CJK diegetic banners and visual-novel layouts without forking text shaping.
 - **`[DONE]` Controller and Click-Through HUD Recipes**
   - Completed under archived Plan 14 (`14a`/`14b`): ship copyable wireframe recipes (`Hotbar`, `RadialWheel`, `DialogBox`, `QuestTracker`, `InventoryGrid`) plus an alpha-threshold click-through helper verifying transparent edges pass rays to the 3D scene.
-- **`[PLANNED]` Resource Producers and Incremental Asset Bundles**
-  - Supply example producers for `asset://` compressed textures, `rt://` or `scene://` resolved
-    render targets, `ninepatch://`, and optional async banners. Build verifiable incremental
-    LiveOps distribution for `.fret`, Fluent messages, and sprite atlases on the hashed manifest.
-- **`[PLANNED]` Declarative Inline Sprite Authoring**
-  - Expose `.fret` authoring for existing Parley inline boxes, for example gamepad icons in
-    wrapped mixed CJK/Latin text.
-- **`[PLANNED]` Mobile Keyboard Occlusion and Rotation**
-  - Provide a mobile host recipe that injects keyboard occlusion in the surface coordinate
-    mapping. Test keyboard show/hide and rotation during IME preedit, including reflow and
-    scrolling the focused editor into view.
-- **`[EXPLORATORY]` Optional Scripting Bridge Crate (`fret-lua` / `fret-rhai`) & Curved Mesh HUD Projection**
+- **`[DONE]` Incremental LiveOps Asset Bundles**
+  - Hashed asset manifests support incremental updates of `.fret` sources, Fluent catalogs, and sprite atlases. Host-side LiveOps transactions add prepare, commit, rollback, and generation receipts for texture, font, translation, and theme updates. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
+- **`[PLANNED]` Resource Producer Examples**
+  - Supply example producers for `asset://` compressed textures, `rt://` or `scene://` resolved render targets, `ninepatch://`, and optional async banners. The resource map and host publication paths are documented. [Engine integration](engine-integration.md)
+- **`[DONE]` Declarative Inline Sprite Authoring**
+  - The `t(..., inline:)` adapter binds inline sprites and icons to Parley boxes, including baselines, RTL layout, accessible alternatives, and paint-only sprite swaps. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
+- **`[DONE]` Mobile Keyboard Occlusion and Rotation**
+  - The browser host applies keyboard occlusion to surface mapping. Mobile host coverage exercises keyboard show/hide and rotation during IME preedit, including reflow and revealing the focused editor. [Mobile web coverage](../crates/fret-host/tests/suite/wave5c_mobile_web.rs)
+- **`[IN PROGRESS]` Curved Cylindrical HUD Projection**
+  - Cylindrical geometry, mesh UVs, and pointer arbitration for helmet, VR, and racing HUDs alongside planar `WorldSpace3D`. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
+- **`[EXPLORATORY]` Optional Scripting Bridge Crate (`fret-lua` / `fret-rhai`)**
   - Optional external crate sitting cleanly outside `DataStore` + `UiAction` for complex LiveOps client-side UI logic (inventory sorting/filtering, combat formula formatting) without bloating core `.fret` expressions.
-  - Curved mesh UV projection seam for helmet/VR/racing diegetic HUDs alongside existing planar `WorldSpace3D`.
 - **`[EXPLORATORY]` 2D Skeletal Motion & Rich Haptic/Audio Feedback**
   - Clean offscreen/texture seam for embedding pure-Rust 2D skeletal animations (e.g., Spine2D) inside UI hierarchies, paired with richer `UiCue` routing to engine audio & gamepad haptics.
 
@@ -141,18 +143,17 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
 
 Expanding visual expressiveness while preserving zero shader permutation explosion and our allowlisted universal-primitive `.wgsl` manifest:
 
-- **`[PLANNED]` Native `.wesl` Custom Material Authoring**
-  - Support modular `.wesl` shader composition (`import`, `@if`) for caller-registered `MaterialId` pipelines (outer glow, soft masking, stylized borders, frosted glass, scanlines, health-bar trails) with smooth animation interpolation of custom `material-param.*` uniforms.
+- **`[DONE]` Native WGSL/WESL Custom Material Admission**
+  - Admit authored `.wgsl` and modular `.wesl` for caller-registered `MaterialId` pipelines. Validate binding and uniform reflection against `MaterialLayoutDigest`, enforce resource and complexity budgets, and retain the last working pipeline on failure. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
 - **`[PLANNED]` Vector Backend Evolution (`vello_gpu` Sparse Strips / `vello_cpu` / `velato`)**
   - Measure the existing sparse-strip `vello_gpu` path across devices. Evaluate `vello_cpu` for
     deterministic software CI, `velato` for Lottie playback, and `glifo` for glyph extraction.
-- **`[PLANNED]` Offscreen VRAM and Tile Bandwidth**
-  - Extend `FrameStats` with backdrop copy bytes, peak offscreen attachment bytes, and filter
-    pass counts. Compare inline draws, external textures, and backdrop glass on Apple Silicon
-    and a mobile tile-based deferred renderer (TBDR). Use the comparison to set budgets and
-    choose fallbacks without adding a separate telemetry crate or more built-in shaders.
-- **`[PLANNED]` Pointer-Drag Zero-Trail Springs & Injected-Clock `ScrollBounce` (`fret-core`)**
-  - Support direct pointer-tracking springs (`with_travel(!dragging)`) that eliminate drag lag while handing live velocity seamlessly into spring settlement on release, plus platform-tuned render-only elastic overscroll (`ScrollBounce`) that preserves logical scroll position and runs strictly on Fret's injected clock (zero ambient `Instant::now()`).
+- **`[DONE]` GPU Debug Labeling & Frame Telemetry**
+  - Static GPU labels, paired debug groups, and a boundary check cover resources and render passes. `FrameStats` reports pass traffic, overdraw estimates, peak offscreen attachment and estimated VRAM bytes, backdrop copy bytes, and filter pass counts. Renderer telemetry is available in DevTools. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
+- **`[PLANNED]` Offscreen VRAM and Tile Bandwidth Benchmarks**
+  - Compare inline draws, external textures, and backdrop glass on Apple Silicon and a mobile tile-based deferred renderer (TBDR). Use the comparison to set budgets and choose fallbacks without adding a separate telemetry crate or more built-in shaders.
+- **`[DONE]` Pointer-Drag Zero-Trail Springs & Injected-Clock `ScrollBounce` (`fret-core`)**
+  - `DragSpring` and `DragSpring2D` track the pointer directly with `with_travel(false)` and hand off the sampled velocity on release. Per-container `ScrollBounceConfig` tunes render-only elastic overscroll, which preserves the logical scroll position and advances on the injected clock. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
 - **`[EXPLORATORY]` Declarative Animation State Machine**
   - Rive-inspired data-driven `state-machine` layer in `.fret` compiled to zero-alloc static tables: blend continuous analog inputs (stick deflection, charge progress, drag damping) across states on top of existing transitions, springs, and keyframes.
 
@@ -170,10 +171,11 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
 - **`[DONE]` Local Authoring Loop**
   - Completed in archived Plan 11: `fret-lsp`, shared CLI/MCP diagnostics and preview, transactional source writeback, and open `fret add`.
 - **`[IN PROGRESS]` Offscreen Driver, Live-Window Automation & Test Ergonomics (`fret drive` / `FRET_DRIVER` / `fret-test`)**
-  - Completed under archived Plan 16 (`16a`): unified hostless observation/action driver informed by `cua-driver` (`get_surface_state` bundling semantic tree + `element_token` + pixels + single-use `capture_id`, verifiable Action Ladder, startup-locked capability manifests) shared across `fret drive`, `.fret-test`, `kits/fret-test`, and `fret mcp` with zero runtime overhead in core.
-  - Add an opt-in in-process live-window automation driver (`FRET_DRIVER=stdin|socket` in `fret-host`) guarded by a three-lock boundary (`feature` + `debug_assertions` + env var), exposing semantic selectors (`click role:button label:Save within=dialog`, `drag`, `scroll`, `key`, `screenshot`, `record`) over `fret-a11y` and `fret-wgpu` readback, `deny_input(window)` for sensitive windows, offscreen frame capture when occluded, and error replies listing visible labels/paths.
-  - Pair with `fret-test` ergonomic upgrades: `within(scope)` scoping without wrapper nodes, modifier-preserving clicks, stable `(y, x)` `find_all`, and visible-path diagnostics on assertion failure.
-  - Structured input-routing telemetry (`blockedBy`, `moved_target`, `clipped_target`), motion settlement reports (`settled`, `reasons`), and deterministic work-count budgets for layout, text shaping, and atlas rasterization.
+  - `[DONE]` Archived Plan 16 (`16a`) delivered the shared hostless observation/action driver with semantic state, element and capture tokens, pixel snapshots, and startup-locked capability manifests.
+  - `[DONE]` The default-off `external-driver` feature supports `FRET_DRIVER=stdin` and local `FRET_DRIVER=socket:...` endpoints with authenticated socket requests, bounded queues, semantic queries and actions, pointer and key dispatch, and deterministic advance and settlement reports. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
+  - `[DONE]` `fret-test` supports `within(scope)` without wrapper nodes, modifier-preserving clicks, stable `(y, x)` `find_all`, and visible-label and path diagnostics.
+  - `[PLANNED]` Extend the live driver with per-window input denial, offscreen screenshots of occluded windows, and recording.
+  - `[PLANNED]` Add structured input-routing telemetry (`blockedBy`, `moved_target`, `clipped_target`) and deterministic work-count budgets for layout, text shaping, and atlas rasterization.
 - **`[DONE]` Interactive Catalog, Browser Playground, Theme DX & Transactional `fret upgrade`**
   - Completed under archived Plan 14 (`14a`/`14b`/`14d`): single-source standalone `.fret` stories powering native Gallery, WebGPU/Canvas2D Browser Playground, `fret theme init`, `fret tokens check`, `fret skin check --suite l1-l2`, and `fret diff`/`fret upgrade`.
   - Expand the reproducible cross-framework benchmark matrix to include `egui` with and without
@@ -202,18 +204,20 @@ High-leverage, hostless-compatible UI protocols benchmarked against mature open-
 - **`[PLANNED]` Declarative Layout & Shared-Element FLIP Transitions (`fret-core`, `fret-compiler`, `fret-data`)**
   - *Reference benchmarks*: Framer Motion (`layout` / `layoutId`), Flutter (`Hero`), CSS View Transitions.
   - Lift the existing core FLIP primitive (`behaviors/motion/flip.rs`) to declarative `@fret(1)` layout-transition bindings with scale-compensated child/radius correction for tab indicators, segmented controls, dock tab reorders, and inventory item flights without frame flicker.
-- **`[IN PROGRESS]` Unified Command Descriptor Registry, Context Predicates, `EditHistory<T>` & Form State (`fret-core`, `fret-base`)**
+- **`[DONE]` Unified Command Descriptor Registry, Context Predicates, `EditHistory<T>` & Form State (`fret-core`, `fret-base`)**
   - `[DONE]` Hostless injected-clock `EditHistory<T>` (`crates/fret-core/src/behaviors/history.rs`) with explicit transactions, timed `group_interval` coalescing, `ignoring` reentrancy guard, `max_undos == 0` redo clearing, and savepoint isolation; `CommandDescriptor`/`CommandRegistry`/`ContextKey` projections; field-level `dirty`/`touched`/async form validation.
-  - `[PLANNED]` Reusable `MenuRegistry` placement/group/submenu layer over `CommandDescriptor`, unified built-in + app shortcut collision catalog, and cross-field form validation dependencies.
-- **`[IN PROGRESS]` Headless Collection Data Pipeline & O(1) Selection Model (`fret-core`, `kits/fret-table`, `kits/fret-grid`)**
+  - `[DONE]` `MenuRegistry` placement, grouping, and submenus over `CommandDescriptor`, a unified shortcut collision catalog, and cross-field form validation dependencies with atomic revalidation. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
+- **`[DONE]` Headless Collection Data Pipeline & O(1) Selection Model (`fret-core`, `kits/fret-table`, `kits/fret-grid`)**
   - `[DONE]` Left/right column pinning, column visibility/order persistence, TreeGrid expansion/grouping, and local sorting & filtering (`kits/fret-table`).
-  - `[PLANNED]` `SelectionModel::AllExcept(excluded)` so `Ctrl+A` over 100k+ rows runs in O(1) memory, plus explicit hybrid host-managed sort/filter request & stale-response rejection protocol.
-- **`[PLANNED]` Cross-Node Selectable Document Scope (`fret-core`, `fret-base`)**
+  - `[DONE]` The all-except selection model (`SelectionCore::select_all_except`) selects 100k+ rows without enumerating them and stores only exceptions. `TableQueryMode::Remote` delegates sort and filter requests to the host and rejects stale generations. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
+- **`[DONE]` Cross-Node Selectable Document Scope (`fret-core`, `fret-base`)**
   - *Reference benchmarks*: Browser `Selection`/`Range`, Zed Rope multi-block text selection.
-  - Support contiguous drag-selection and copy across sibling `text` nodes inside a declared selection scope (`LogConsole`, DevTools diagnostics, error details, streaming prose) alongside virtualized large-log views.
-- **`[PLANNED]` Gamepad-First Activatable Input Action Stack & Adaptive Prompt Router (`fret-core`, `kits/fret-game`)**
+  - A declared document scope supports contiguous pointer and keyboard selection, select-all, and ordered copy across eligible sibling `text` nodes, including read-only logs and diagnostics. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
+- **`[DONE]` Gamepad-First Activatable Input Action Stack & Adaptive Prompt Router (`fret-core`, `kits/fret-game`)**
   - *Reference benchmarks*: Unreal CommonUI (`CommonInputSubsystem` / `InputActionRouter`), W3C Focusgroup / Spatial Navigation.
-  - Add an activatable panel input-routing stack (automatically muting underlying HUD bindings when modals, radial menus, or overlays activate) paired with automatic controller-vendor glyph switching (Keyboard+Mouse / Xbox / DualSense / Switch / Steam Deck).
+  - `ActivatableStack` routes actions to the highest eligible layer for each seat, applies lower-HUD suppression and fallthrough policies, and resolves prompt actions using the same active layer and device glyph family. [Plan 36](plans/36-cross-platform-host-capabilities.md)
+- **`[DONE]` Native File Drop Negotiation, Cross-Platform Input & Platform Services (`fret-host`)**
+  - Native file drags renegotiate acceptance across targets during hover. Desktop and browser backends provide gamepad input with seat routing and disconnect cleanup. The browser also exposes file drop, EyeDropper, and seat-aware ARIA and IME. Native menu projection, open/save dialogs, and system eyedropper providers use safe host service seams integrated with the editor. [Plan 36](plans/36-cross-platform-host-capabilities.md)
 - **`[PLANNED]` Typed OS Drag/Clipboard Negotiation & Native macOS Global MenuBar (`fret-host`)**
   - *Reference benchmarks*: GPUI (Zed), Flutter (`SuperClipboard`), `muda`.
   - Add MIME/custom-type lazy clipboard & cross-process drag payload negotiation unified with Fret `DropTarget` preview semantics, plus macOS global top MenuBar projection driven by the shared Command Descriptor registry.
@@ -239,13 +243,14 @@ Guided by Rust's own design ethic — **make illegal states unrepresentable, com
 - **`[DONE]` Thin `fret` Umbrella Facade Crate & Pre-1.0 Cross-Seam Public API Stability Gate**
   - Ship a thin `fret` umbrella crate with clean feature flags (`core`, `data`, `base`, `render`, `wgpu`, `host`, `a11y`) re-exporting matching workspace crates under `fret::{core, data, base, render, wgpu, host}` so downstream engines depend on one version-aligned entry crate while keeping every underlying crate independently usable and hostless.
   - Before tagging 1.0, complete a workspace-wide `#[non_exhaustive]` + private-field builder audit across cross-crate seam types (`QuadDecoration`, `BundleMountOptions`, `DispatchOptions`, `HostConfig`, etc.) paired with `trybuild` `compile_fail` boundary guards and a CI `cargo-semver-checks` gate so 1.x upgrades never break downstream engines.
-- **`[PLANNED]` Headless Control Composable Primitives (`fret-base` Slimming)**
+- **`[DONE]` Headless Control Composable Primitives (`fret-base` Slimming)**
   - *Reference benchmarks*: Zag.js composable state primitives, React Aria (`useControlledState` / `useFocusable` / `usePress`).
-  - Extract a minimal `ControlledChannel<T>` (unifying controlled, read-only controlled, and self-backed state transitions) and typed property reader (`TypedProps`) to collapse repetitive control boilerplate across `form`, `range`, `collection`, `menus`, and `layers`, eliminating asymmetric controlled/uncontrolled edge cases.
-- **`[PLANNED]` Unified Mount & Reload Reconciler (`fret-data` Slimming)**
+  - `ControlledChannel<T>` and `TypedProps` consolidate control state transitions and property reads. Disclosure controls activate on seat-scoped Space release, and receipt outcomes and write-back helpers are shared across disclosure controls, menus, and layers. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
+- **`[DONE]` Unified Mount & Reload Reconciler (`fret-data` Slimming)**
   - *Reference benchmarks*: Flutter `Element.updateChild`, React Fiber, Dioxus `DiffState`.
-  - Converge first-time mount (`build.rs`) and incremental hot reload (`reload.rs`) onto one shared reconciliation pipeline (treating initial mount as reconciliation from an empty tree) so cold-mount vs. reload semantic drift becomes structurally impossible.
-- **`[PLANNED]` Staged Host Input Pipeline & `AppHost` Shell Consolidation (`fret-host` & Examples)**
-  - Break the monolithic `shell/driver/input.rs` router into small, pure, testable input stages and migrate standalone examples (`live_hud`, `phantom_hud`, `three_kingdoms_menu`, `editor`) onto the shared `AppHost` shell so every desktop/engine host automatically inherits modifier cleanup, gamepad polling, IME fencing, multi-window pointer lock, and deferred dirty-close confirmation.
+  - `MountCommitPipeline` shares ordered reconciliation publication across cold mount, full reload, and scoped reload. Reloads preserve surviving identities and eligible editor sessions. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
+- **`[IN PROGRESS]` Staged Host Input Pipeline & `AppHost` Shell Consolidation (`fret-host` & Examples)**
+  - `[DONE]` Dock routing and surface dispatch use focused input stages and an explicit dispatch clock. `editor`, `gallery`, and `table_showcase` use `AppHost`. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
+  - `[PLANNED]` Migrate `live_hud`, `phantom_hud`, and `three_kingdoms_menu` to the shared `AppHost` shell for its input and window lifecycle handling.
 
 
