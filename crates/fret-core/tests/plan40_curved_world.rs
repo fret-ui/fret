@@ -1,6 +1,6 @@
 //! Integration coverage for cylindrical world UI geometry and pointer routing.
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use fret_core::input::{
     CylinderFacing, InputEvent, PointerButton, PointerId, PointerPhase, PointerVerdict, Ray3,
@@ -245,6 +245,34 @@ fn full_turn_mesh_duplicates_the_uv_seam() {
     let cylinder = cylinder(CylinderFacing::Outward, TAU);
     let (mut positions, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     assert!(!cylinder.mesh_grid(1, 1, &mut positions, &mut uvs, &mut indices));
+    assert!(!cylinder.mesh_grid(2, 1, &mut positions, &mut uvs, &mut indices));
+    assert!(positions.is_empty() && uvs.is_empty() && indices.is_empty());
+    assert!(cylinder.mesh_grid(3, 1, &mut positions, &mut uvs, &mut indices));
+    assert_eq!((positions.len(), uvs.len(), indices.len()), (8, 8, 18));
+    for triangle in indices.as_chunks::<3>().0 {
+        let (a, b, c) = (
+            triangle[0] as usize,
+            triangle[1] as usize,
+            triangle[2] as usize,
+        );
+        let u = (uvs[a][0] + uvs[b][0] + uvs[c][0]) / 3.0;
+        let (_, normal) = cylinder
+            .surface_point_and_normal(u * WIDTH_PX, HEIGHT_PX / 2.0)
+            .unwrap();
+        let winding = cross(
+            sub(positions[b], positions[a]),
+            sub(positions[c], positions[a]),
+        );
+        assert!(dot(winding, normal) > 0.0);
+    }
+    let saved_positions = positions.clone();
+    let saved_uvs = uvs.clone();
+    let saved_indices = indices.clone();
+    assert!(!cylinder.mesh_grid(2, 1, &mut positions, &mut uvs, &mut indices));
+    assert_eq!(positions, saved_positions);
+    assert_eq!(uvs, saved_uvs);
+    assert_eq!(indices, saved_indices);
+
     assert!(cylinder.mesh_grid(8, 1, &mut positions, &mut uvs, &mut indices));
     for row in 0..=1 {
         let first = row * 9;
@@ -252,6 +280,24 @@ fn full_turn_mesh_duplicates_the_uv_seam() {
         assert_eq!(uvs[first], [0.0, row as f32]);
         assert_eq!(uvs[first + 8], [1.0, row as f32]);
     }
+
+    for wide_arc in [PI, PI + 0.5] {
+        let wide = cylinder_with_origin(ORIGIN, CylinderFacing::Inward, wide_arc);
+        let before = (positions.clone(), uvs.clone(), indices.clone());
+        assert!(!wide.mesh_grid(1, 1, &mut positions, &mut uvs, &mut indices));
+        assert_eq!(
+            (&positions, &uvs, &indices),
+            (&before.0, &before.1, &before.2)
+        );
+        assert!(wide.mesh_grid(2, 1, &mut positions, &mut uvs, &mut indices));
+    }
+}
+
+fn cylinder_with_origin(origin: [f32; 3], facing: CylinderFacing, arc: f32) -> WorldUiCylinder {
+    WorldUiCylinder::new(
+        origin, UP, FORWARD, RADIUS, arc, HEIGHT, WIDTH_PX, HEIGHT_PX, facing,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -321,11 +367,7 @@ fn planar_panel(id: u8, depth: f32) -> WorldUiPanel<u8> {
 }
 
 fn curved_surface(id: u8, facing: CylinderFacing, arc: f32) -> WorldUiSurface<u8> {
-    WorldUiSurface {
-        id,
-        geometry: cylinder(facing, arc).into(),
-        cull: Some(WorldUiFace::Back),
-    }
+    WorldUiSurface::new(id, cylinder(facing, arc)).with_cull(Some(WorldUiFace::Back))
 }
 
 type RouteResult = (
@@ -358,16 +400,19 @@ fn mixed_surfaces_depth_order_and_transition_hover_between_targets() {
     let surfaces = [flat.into(), curved];
     let center = outside_ray(0.0, 0.0);
     let planar_only = outside_ray(0.6, 0.0);
-    assert_eq!(surfaces[0].geometry, WorldUiGeometry::from(flat.quad));
+    assert_eq!(*surfaces[0].id(), FLAT);
+    assert_eq!(surfaces[0].cull(), Some(WorldUiFace::Back));
+    assert_eq!(surfaces[0].geometry(), WorldUiGeometry::from(flat.quad));
+    assert_eq!(WorldUiSurface::new(FLAT, flat.quad).cull(), None);
     assert_eq!(
         (
-            surfaces[0].geometry.width_px(),
-            surfaces[0].geometry.height_px()
+            surfaces[0].geometry().width_px(),
+            surfaces[0].geometry().height_px()
         ),
         (120.0, 80.0)
     );
     assert_eq!(
-        (curved.geometry.width_px(), curved.geometry.height_px()),
+        (curved.geometry().width_px(), curved.geometry().height_px()),
         (WIDTH_PX, HEIGHT_PX)
     );
     assert_eq!(surfaces[0].pick(center).unwrap().distance, 4.0);
@@ -681,4 +726,365 @@ fn rejects_nonfinite_extents_degenerate_bases_and_unprojectable_rays() {
             .surface_point_and_normal(WIDTH_PX + 1.0, 0.0)
             .is_none()
     );
+}
+
+#[test]
+fn rejects_rays_parallel_to_a_tilted_cylinder_axis() {
+    let tilted = WorldUiCylinder::new(
+        ORIGIN,
+        [1.0, 2.0, 3.0],
+        [0.0, 0.0, 1.0],
+        RADIUS,
+        TAU,
+        HEIGHT,
+        WIDTH_PX,
+        HEIGHT_PX,
+        CylinderFacing::Outward,
+    )
+    .unwrap();
+    let parallel_dirs = [
+        [1.0, 2.0, 3.0],
+        [10.0, 20.0, 30.0],
+        [1e-3, 2e-3, 3e-3],
+        [-1.0, -2.0, -3.0],
+    ];
+    for dir in parallel_dirs {
+        let ray = Ray3 {
+            origin: [0.0, 0.0, RADIUS],
+            dir,
+        };
+        assert!(tilted.pick(ray, None).is_none());
+        assert!(tilted.project_capture(ray).is_none());
+    }
+
+    let surfaces = [WorldUiSurface::new(CURVED, tilted)];
+    let mut router = WorldPointerRouter::new(PointerId::Mouse, 9);
+    let (point, normal) = tilted
+        .surface_point_and_normal(WIDTH_PX / 2.0, HEIGHT_PX / 2.0)
+        .unwrap();
+    let press_ray = Ray3 {
+        origin: std::array::from_fn(|i| point[i] + normal[i]),
+        dir: normal.map(|v| -v),
+    };
+    assert_eq!(
+        record_route(&mut router, &surfaces, DOWN, press_ray, None).0,
+        Some(WorldPointerTarget::Panel(CURVED))
+    );
+    let (owner, events) = record_route(
+        &mut router,
+        &surfaces,
+        MOVE,
+        Ray3 {
+            origin: press_ray.origin,
+            dir: [1.0, 2.0, 3.0],
+        },
+        None,
+    );
+    assert_eq!(owner, None);
+    assert!(matches!(
+        events.as_slice(),
+        [(
+            WorldPointerTarget::Panel(CURVED),
+            InputEvent::PointerCancel { .. }
+        )]
+    ));
+}
+
+#[test]
+fn cylinder_capture_preserves_root_branch_across_wall_crossings() {
+    use WorldPointerTarget::Panel;
+
+    // Outside -> inside crossing on an Outward near wall: must never jump to the far wall.
+    for arc in [FRAC_PI_2, TAU] {
+        let surfaces = [curved_surface(CURVED, CylinderFacing::Outward, arc)];
+        let mut router = WorldPointerRouter::new(PointerId::Mouse, 7);
+        let outside_press = Ray3 {
+            origin: [0.0, 0.0, RADIUS + 0.01],
+            dir: [0.0, 0.0, -1.0],
+        };
+        let (owner, events) = record_route(&mut router, &surfaces, DOWN, outside_press, None);
+        assert_eq!(owner, Some(Panel(CURVED)));
+        let Some((_, InputEvent::PointerDown { point, .. })) = events.last() else {
+            panic!("expected press on near wall, got {events:?}");
+        };
+        near(point[0], WIDTH_PX / 2.0, 1e-3);
+
+        // Moving across the wall while continuing -Z places the near wall behind the origin;
+        // capture cancels cleanly instead of jumping half a turn to the opposite wall.
+        let inside_past = Ray3 {
+            origin: [0.0, 0.0, RADIUS - 0.01],
+            dir: [0.0, 0.0, -1.0],
+        };
+        let (owner, events) = record_route(&mut router, &surfaces, MOVE, inside_past, None);
+        assert_eq!(owner, None);
+        assert!(matches!(
+            events.as_slice(),
+            [(
+                Panel(CURVED),
+                InputEvent::PointerCancel {
+                    id: PointerId::Ray(7)
+                }
+            )]
+        ));
+        assert_eq!(router.owner(), None);
+
+        // Crossing inside while looking back at the pressed wall uses bounded tangent fallback
+        // without jumping to the opposite wall, then resumes the near branch back outside.
+        assert_eq!(
+            record_route(&mut router, &surfaces, DOWN, outside_press, None).0,
+            Some(Panel(CURVED))
+        );
+        let inside_looking_back = Ray3 {
+            origin: [0.0, 0.0, RADIUS - 0.01],
+            dir: [0.0, 0.0, 1.0],
+        };
+        let (owner, events) = record_route(&mut router, &surfaces, MOVE, inside_looking_back, None);
+        assert_eq!(owner, Some(Panel(CURVED)));
+        let [(_, InputEvent::PointerMove { point, delta, .. })] = events.as_slice() else {
+            panic!("expected tangent fallback motion, got {events:?}");
+        };
+        near(point[0], WIDTH_PX / 2.0, 1e-3);
+        near(delta[0], 0.0, 1e-3);
+        let (owner, events) = record_route(&mut router, &surfaces, MOVE, outside_press, None);
+        assert_eq!(owner, Some(Panel(CURVED)));
+        let [(_, InputEvent::PointerMove { point, delta, .. })] = events.as_slice() else {
+            panic!("expected resumed near-branch motion, got {events:?}");
+        };
+        near(point[0], WIDTH_PX / 2.0, 1e-3);
+        near(delta[0], 0.0, 1e-3);
+    }
+
+    // Inside -> outside crossing forward through the pressed Inward far wall cancels cleanly.
+    let inward = [curved_surface(CURVED, CylinderFacing::Inward, TAU)];
+    let mut router = WorldPointerRouter::new(PointerId::Mouse, 7);
+    let inside_forward = Ray3 {
+        origin: [0.0, 0.0, RADIUS - 0.01],
+        dir: [0.0, 0.0, 1.0],
+    };
+    assert_eq!(
+        record_route(&mut router, &inward, DOWN, inside_forward, None).0,
+        Some(Panel(CURVED))
+    );
+    let outside_forward = Ray3 {
+        origin: [0.0, 0.0, RADIUS + 0.01],
+        dir: [0.0, 0.0, 1.0],
+    };
+    let (owner, events) = record_route(&mut router, &inward, MOVE, outside_forward, None);
+    assert_eq!(owner, None);
+    assert!(matches!(
+        events.as_slice(),
+        [(Panel(CURVED), InputEvent::PointerCancel { .. })]
+    ));
+
+    // Inside -> outside -> inside backing through the opposite wall on a two-sided cylinder:
+    // stays locked to the pressed far wall even when the opposite near wall enters the ray.
+    let two_sided_outward = [WorldUiSurface::new(
+        CURVED,
+        cylinder(CylinderFacing::Outward, TAU),
+    )];
+    let inside_back = Ray3 {
+        origin: [0.0, 0.0, -(RADIUS - 0.01)],
+        dir: [0.0, 0.0, 1.0],
+    };
+    let outside_back = Ray3 {
+        origin: [0.0, 0.0, -(RADIUS + 0.01)],
+        dir: [0.0, 0.0, 1.0],
+    };
+    assert_eq!(
+        record_route(&mut router, &two_sided_outward, DOWN, inside_back, None).0,
+        Some(Panel(CURVED))
+    );
+    for ray in [outside_back, inside_back] {
+        let (owner, events) = record_route(&mut router, &two_sided_outward, MOVE, ray, None);
+        assert_eq!(owner, Some(Panel(CURVED)));
+        let [(_, InputEvent::PointerMove { point, delta, .. })] = events.as_slice() else {
+            panic!("expected continuous far-branch capture, got {events:?}");
+        };
+        near(point[0], WIDTH_PX / 2.0, 1e-3);
+        near(delta[0], 0.0, 1e-3);
+    }
+    assert_eq!(
+        record_route(&mut router, &two_sided_outward, UP_EVENT, inside_back, None).0,
+        Some(Panel(CURVED))
+    );
+
+    // Reverse crossing (outside -> inside -> outside) on an Inward far face stays continuous.
+    let outside_near_wall = Ray3 {
+        origin: [0.0, 0.0, RADIUS + 0.01],
+        dir: [0.0, 0.0, -1.0],
+    };
+    let inside_near_wall = Ray3 {
+        origin: [0.0, 0.0, RADIUS - 0.01],
+        dir: [0.0, 0.0, -1.0],
+    };
+    assert_eq!(
+        record_route(&mut router, &inward, DOWN, outside_near_wall, None).0,
+        Some(Panel(CURVED))
+    );
+    for ray in [inside_near_wall, outside_near_wall] {
+        let (owner, events) = record_route(&mut router, &inward, MOVE, ray, None);
+        assert_eq!(owner, Some(Panel(CURVED)));
+        let [(_, InputEvent::PointerMove { point, delta, .. })] = events.as_slice() else {
+            panic!("expected continuous inward far-face capture, got {events:?}");
+        };
+        near(point[0], WIDTH_PX, 1e-3);
+        near(delta[0], 0.0, 1e-3);
+    }
+}
+
+#[test]
+fn releasing_seam_crossing_cylinder_capture_normalizes_hover_baseline() {
+    use WorldPointerTarget::Panel;
+
+    let surfaces = [curved_surface(CURVED, CylinderFacing::Inward, TAU)];
+    let mut router = WorldPointerRouter::new(PointerId::Mouse, 7);
+    let ray_for_x = |x: f32| {
+        let theta = (x / WIDTH_PX - 0.5) * TAU;
+        Ray3 {
+            origin: ORIGIN,
+            dir: [theta.sin(), 0.0, theta.cos()],
+        }
+    };
+
+    let before_seam = ray_for_x(799.0);
+    let after_seam = ray_for_x(1.0);
+    let further_past_seam = ray_for_x(3.0);
+
+    // Single primary-button drag across seam followed by release and stationary hover.
+    assert_eq!(
+        record_route(&mut router, &surfaces, DOWN, before_seam, None).0,
+        Some(Panel(CURVED))
+    );
+    let (owner, events) = record_route(&mut router, &surfaces, MOVE, after_seam, None);
+    assert_eq!(owner, Some(Panel(CURVED)));
+    let [(_, InputEvent::PointerMove { point, delta, .. })] = events.as_slice() else {
+        panic!("expected unwrapped drag across seam, got {events:?}");
+    };
+    near(point[0], 801.0, 1e-2);
+    near(delta[0], 2.0, 1e-2);
+    assert_eq!(
+        record_route(&mut router, &surfaces, UP_EVENT, after_seam, None).0,
+        Some(Panel(CURVED))
+    );
+    assert_eq!(router.owner(), None);
+    let (owner, events) = record_route(&mut router, &surfaces, MOVE, after_seam, None);
+    assert_eq!(owner, Some(Panel(CURVED)));
+    let Some((_, InputEvent::PointerMove { point, delta, .. })) = events.last() else {
+        panic!("expected stationary hover after primary seam release, got {events:?}");
+    };
+    near(point[0], 1.0, 1e-2);
+    assert!(
+        delta[0].abs() < 1e-3,
+        "unexpected post-release hover delta: {}",
+        delta[0]
+    );
+
+    let (owner, events) = record_route(&mut router, &surfaces, DOWN, before_seam, None);
+    assert_eq!(owner, Some(Panel(CURVED)));
+    let Some((_, InputEvent::PointerDown { point, .. })) = events.last() else {
+        panic!("expected press near seam, got {events:?}");
+    };
+    near(point[0], 799.0, 1e-2);
+
+    // Drag across the seam: unwrapped coordinates stay continuous during capture.
+    let (owner, events) = record_route(&mut router, &surfaces, MOVE, after_seam, None);
+    assert_eq!(owner, Some(Panel(CURVED)));
+    let [(_, InputEvent::PointerMove { point, delta, .. })] = events.as_slice() else {
+        panic!("expected unwrapped drag across seam, got {events:?}");
+    };
+    near(point[0], 801.0, 1e-2);
+    near(delta[0], 2.0, 1e-2);
+
+    // Chord press keeps unwrapped coordinates until the last button releases.
+    assert_eq!(
+        record_route(
+            &mut router,
+            &surfaces,
+            PointerPhase::Down(PointerButton::Secondary),
+            after_seam,
+            None,
+        )
+        .0,
+        Some(Panel(CURVED))
+    );
+    assert_eq!(
+        record_route(&mut router, &surfaces, UP_EVENT, after_seam, None).0,
+        Some(Panel(CURVED))
+    );
+    let (owner, events) = record_route(&mut router, &surfaces, MOVE, further_past_seam, None);
+    assert_eq!(owner, Some(Panel(CURVED)));
+    let [(_, InputEvent::PointerMove { point, delta, .. })] = events.as_slice() else {
+        panic!("expected unwrapped chord capture across seam, got {events:?}");
+    };
+    near(point[0], 803.0, 1e-2);
+    near(delta[0], 2.0, 1e-2);
+
+    // Releasing the final button normalizes hover baseline to principal coordinates.
+    assert_eq!(
+        record_route(
+            &mut router,
+            &surfaces,
+            PointerPhase::Up(PointerButton::Secondary),
+            further_past_seam,
+            None,
+        )
+        .0,
+        Some(Panel(CURVED))
+    );
+    assert_eq!(router.owner(), None);
+
+    let (owner, events) = record_route(&mut router, &surfaces, MOVE, further_past_seam, None);
+    assert_eq!(owner, Some(Panel(CURVED)));
+    let Some((_, InputEvent::PointerMove { point, delta, .. })) = events.last() else {
+        panic!("expected stationary hover after seam release, got {events:?}");
+    };
+    near(point[0], 3.0, 1e-2);
+    assert!(
+        delta[0].abs() < 1e-3,
+        "unexpected post-release hover delta: {}",
+        delta[0]
+    );
+}
+
+#[test]
+fn zero_distance_tangent_cylinders_preserve_slice_order_without_negative_zero() {
+    use WorldPointerTarget::Panel;
+
+    let front_cylinder = cylinder_with_origin([0.0, 0.0, 4.0], CylinderFacing::Outward, TAU);
+    let back_cylinder = cylinder_with_origin([0.0, 0.0, 0.0], CylinderFacing::Outward, TAU);
+    let first = WorldUiSurface::new(1, front_cylinder);
+    let second = WorldUiSurface::new(2, back_cylinder);
+    let ray = Ray3 {
+        origin: [0.0, 0.0, 2.0],
+        dir: [0.0, 0.0, 1.0],
+    };
+
+    let first_hit = first.pick(ray).unwrap();
+    let second_hit = second.pick(ray).unwrap();
+    assert_eq!(first_hit.distance, 0.0);
+    assert_eq!(second_hit.distance, 0.0);
+    assert!(first_hit.distance.is_sign_positive());
+    assert!(second_hit.distance.is_sign_positive());
+
+    let quad = planar_panel(3, 2.0).quad;
+    for dir in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+        let quad_hit = quad
+            .project_capture(Ray3 {
+                origin: [0.0, 0.0, 2.0],
+                dir,
+            })
+            .unwrap();
+        assert_eq!(quad_hit.distance, 0.0);
+        assert!(quad_hit.distance.is_sign_positive());
+    }
+
+    let mut router = WorldPointerRouter::new(PointerId::Mouse, 1);
+    let surfaces = [first, second];
+    let (owner, _) = record_route(&mut router, &surfaces, MOVE, ray, None);
+    assert_eq!(owner, Some(Panel(1)));
+
+    let mut reverse_router = WorldPointerRouter::new(PointerId::Mouse, 2);
+    let reversed = [second, first];
+    let (owner, _) = record_route(&mut reverse_router, &reversed, MOVE, ray, None);
+    assert_eq!(owner, Some(Panel(2)));
 }

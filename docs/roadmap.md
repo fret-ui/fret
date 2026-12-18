@@ -112,14 +112,12 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
     `pointer-filter=ignore-self` and host-wired `AlphaHitMask` in a `HitFilter`.
   - Scheme-aware `AssetProvider` and host-published texture resolution for sprites and
     viewports. Bundled registries have a SHA-256 asset manifest.
-- **`[PLANNED]` Crisp `WorldSpace3D` MSDF Text & Text Rendering Refinements**
+- **`[IN PROGRESS]` Crisp `WorldSpace3D` MTSDF Text & Text Rendering Refinements**
   - `[DONE]` The offline `WorldSpace3D` matrix covers single-channel SDF, coverage/bitmap fallback, raster scale, and CPU/GPU parity. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
-  - Compare bitmap glyphs with an optional multi-channel signed distance field (MSDF) atlas
-    at oblique angles, at distance, and during a continuous dolly. Measure atlas peak bytes
-    before choosing a tier and keep the shader cap.
-  - Compare small Windows 100% DPI glyphs against DirectWrite/ClearType on light, dark, and
-    translucent surfaces before adjusting grayscale gamma or contrast.
-  - Track upstream `parley` vertical-writing (`writing-mode: vertical-rl`) support for CJK diegetic banners and visual-novel layouts without forking text shaping.
+  - `[DONE]` Opt-in 3-channel `DistanceFieldMode::Mtsdf` (`Rgba8Unorm`) distance-field atlas with Chlumský edge coloring, contour overlap resolution, automatic EDT fallback, and real-GPU 6×/oblique corner-sharpness and VRAM accounting inside the existing `glyph.wgsl` shader. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
+  - `[PLANNED]` Benchmark continuous dolly transitions across bitmap, SDF, and MTSDF tiers to guide default tier selection.
+  - `[PLANNED]` Compare small Windows 100% DPI glyphs against DirectWrite/ClearType on light, dark, and translucent surfaces before adjusting grayscale gamma or contrast.
+  - `[PLANNED]` Track upstream `parley` vertical-writing (`writing-mode: vertical-rl`) support for CJK diegetic banners and visual-novel layouts without forking text shaping.
 - **`[DONE]` Controller and Click-Through HUD Recipes**
   - Completed under archived Plan 14 (`14a`/`14b`): ship copyable wireframe recipes (`Hotbar`, `RadialWheel`, `DialogBox`, `QuestTracker`, `InventoryGrid`) plus an alpha-threshold click-through helper verifying transparent edges pass rays to the 3D scene.
 - **`[DONE]` Incremental LiveOps Asset Bundles**
@@ -130,8 +128,8 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
   - The `t(..., inline:)` adapter binds inline sprites and icons to Parley boxes, including baselines, RTL layout, accessible alternatives, and paint-only sprite swaps. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
 - **`[DONE]` Mobile Keyboard Occlusion and Rotation**
   - The browser host applies keyboard occlusion to surface mapping. Mobile host coverage exercises keyboard show/hide and rotation during IME preedit, including reflow and revealing the focused editor. [Mobile web coverage](../crates/fret-host/tests/suite/wave5c_mobile_web.rs)
-- **`[IN PROGRESS]` Curved Cylindrical HUD Projection**
-  - Cylindrical geometry, mesh UVs, and pointer arbitration for helmet, VR, and racing HUDs alongside planar `WorldSpace3D`. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
+- **`[DONE]` Curved Cylindrical HUD Projection (`fret-core`)**
+  - Hostless cylindrical `WorldUiCylinder`, `WorldUiGeometry`, and `WorldUiSurface<S>` analytical ray projection, front/back culling, UV mesh tessellation (`mesh_grid`), seam-continuous branch-preserving drag capture, and `WorldPointerRouter::dispatch_world_surfaces` arbitration alongside planar `WorldSpace3D`. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
 - **`[EXPLORATORY]` Optional Scripting Bridge Crate (`fret-lua` / `fret-rhai`)**
   - Optional external crate sitting cleanly outside `DataStore` + `UiAction` for complex LiveOps client-side UI logic (inventory sorting/filtering, combat formula formatting) without bloating core `.fret` expressions.
 - **`[EXPLORATORY]` 2D Skeletal Motion & Rich Haptic/Audio Feedback**
@@ -201,9 +199,10 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
 
 High-leverage, hostless-compatible UI protocols benchmarked against mature open-source architectures (while preserving Fret's compiled static topology, single-node `O(1)` selector firewall, and zero-alloc steady-state budget):
 
-- **`[PLANNED]` Declarative Layout & Shared-Element FLIP Transitions (`fret-core`, `fret-compiler`, `fret-data`)**
+- **`[IN PROGRESS]` Declarative Layout & Shared-Element FLIP Transitions (`fret-core`, `fret-compiler`, `fret-data`)**
   - *Reference benchmarks*: Framer Motion (`layout` / `layoutId`), Flutter (`Hero`), CSS View Transitions.
-  - Lift the existing core FLIP primitive (`behaviors/motion/flip.rs`) to declarative `@fret(1)` layout-transition bindings with scale-compensated child/radius correction for tab indicators, segmented controls, dock tab reorders, and inventory item flights without frame flicker.
+  - `[DONE]` Core cross-node `SharedElementKey` Hero FLIP (`fret-core`) capturing mid-flight visual bounds and velocity on unmount, hide, collapse, or re-key with bounded same-surface departure snapshots, `FlipMode::Scale` / `FlipMode::Redraw`, frame-epoch TTL expiry, and `reduced_motion` instant snap. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
+  - `[PLANNED]` Lift the core FLIP primitive (`behaviors/motion/flip.rs`) to declarative `@fret(1)` layout-transition bindings with scale-compensated child/radius correction for tab indicators, segmented controls, dock tab reorders, and inventory item flights without frame flicker.
 - **`[DONE]` Unified Command Descriptor Registry, Context Predicates, `EditHistory<T>` & Form State (`fret-core`, `fret-base`)**
   - `[DONE]` Hostless injected-clock `EditHistory<T>` (`crates/fret-core/src/behaviors/history.rs`) with explicit transactions, timed `group_interval` coalescing, `ignoring` reentrancy guard, `max_undos == 0` redo clearing, and savepoint isolation; `CommandDescriptor`/`CommandRegistry`/`ContextKey` projections; field-level `dirty`/`touched`/async form validation.
   - `[DONE]` `MenuRegistry` placement, grouping, and submenus over `CommandDescriptor`, a unified shortcut collision catalog, and cross-field form validation dependencies with atomic revalidation. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
@@ -221,8 +220,10 @@ High-leverage, hostless-compatible UI protocols benchmarked against mature open-
 - **`[PLANNED]` Typed OS Drag/Clipboard Negotiation & Native macOS Global MenuBar (`fret-host`)**
   - *Reference benchmarks*: GPUI (Zed), Flutter (`SuperClipboard`), `muda`.
   - Add MIME/custom-type lazy clipboard & cross-process drag payload negotiation unified with Fret `DropTarget` preview semantics, plus macOS global top MenuBar projection driven by the shared Command Descriptor registry.
-- **`[PLANNED]` Shared Infinite-Canvas Viewport Primitives, Typed Navigation Stack & Narrow Rich-Editor Geometry Seam (`kits/`)**
-  - *Reference benchmarks*: tldraw / Excalidraw (pan/zoom camera, LOD grid, marquee, smart alignment guides shared across `fret-canvas`, `fret-graph`, and `fret-timeline`), TanStack Router / GoRouter (declarative page/menu stack with dirty-state leave guards), GPUI Kit (`editor_host`: narrow `BlockNode` + `u64 leaf_key` in -> opaque `LeafGeometry` out geometry bridge enabling rich script/shader/dialogue editors without coupling `fret-core` to rope/tree-sitter/markdown crates).
+- **`[IN PROGRESS]` Typed Navigation Stack, Infinite-Canvas Viewport Primitives & Narrow Rich-Editor Geometry Seam (`fret-core`, `kits/`)**
+  - *Reference benchmarks*: TanStack Router / GoRouter (page/menu stack with dirty-state leave guards), tldraw / Excalidraw (pan/zoom camera, LOD grid, marquee, smart alignment guides shared across `fret-canvas`, `fret-graph`, and `fret-timeline`), GPUI Kit (`editor_host`: narrow `BlockNode` + `u64 leaf_key` in -> opaque `LeafGeometry` out geometry bridge enabling rich script/shader/dialogue editors without coupling `fret-core` to rope/tree-sitter/markdown crates).
+  - `[DONE]` Hostless typed `NavigationStack<R>` (`fret-core`) with `NavigationIntent<R>`, monotonic `NavigationEntryId` and `NavigationGuardToken`, monotonic `NavigationBudget::tighten()`, dirty-state `LeaveGuard` / `PendingNavigation<R>` confirm/cancel transactions, and per-entry focus and scroll `NavigationRestorableState`. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
+  - `[PLANNED]` Lift `NavigationStack<R>` into declarative `@fret(1)` route-stack bindings and unify remaining shared viewport helpers across `fret-canvas`, `fret-graph`, `fret-timeline`, and `fret-editor`.
 
 ---
 
