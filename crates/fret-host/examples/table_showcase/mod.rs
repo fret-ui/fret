@@ -2201,17 +2201,22 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn run_native() -> Result<()> {
+fn build_app_host(headless: bool) -> Result<(AppHost, TableShowcaseApp)> {
     let (app, ui) = build_showcase()?;
-    let host = AppHost::new(
-        HostConfig::new(
-            "Fret DataTable Workbench (gridloom-core 0.2)",
-            WINDOW_SIZE[0],
-            WINDOW_SIZE[1],
-        ),
-        ui,
-    )
-    .with_text_cache(Box::new(showcase_fonts(false)));
+    let mut config = HostConfig::new(
+        "Fret DataTable Workbench (gridloom-core 0.2)",
+        WINDOW_SIZE[0],
+        WINDOW_SIZE[1],
+    );
+    if headless {
+        config.backend = fret_host::HostBackend::Cpu;
+    }
+    let host = AppHost::new(config, ui).with_text_cache(Box::new(showcase_fonts(headless)));
+    Ok((host, app))
+}
+
+fn run_native() -> Result<()> {
+    let (host, app) = build_app_host(false)?;
     host.run(app)?;
     Ok(())
 }
@@ -2261,15 +2266,17 @@ mod tests {
 
     #[test]
     fn app_host_bootstrap_registers_primary_surface() -> Result<()> {
-        let (app, ui) = build_showcase()?;
-        let mut config = HostConfig::default();
-        config.backend = fret_host::HostBackend::Cpu;
-        let mut host = AppHost::new(config, ui)
-            .with_text_cache(Box::new(showcase_fonts(true)))
-            .into_session()?;
-        assert!(host.surface_mut(SurfaceId::ROOT).is_some());
-        assert!(host.surface_mut(SurfaceId(2)).is_none());
-        drop(app);
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let (host, _app) = build_app_host(true).map_err(|error| error.to_string())?;
+                let mut session = host.into_session().map_err(|error| error.to_string())?;
+                assert!(session.surface_mut(SurfaceId::ROOT).is_some());
+                assert!(session.surface_mut(SurfaceId(2)).is_none());
+                Ok::<(), String>(())
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         Ok(())
     }
 }

@@ -2564,21 +2564,29 @@ mod tests {
 
     #[test]
     fn app_host_bootstrap_registers_gallery_surfaces() -> Result<()> {
-        let (host, _app, story_count) = build_app_host(true)?;
-        let mut session = host.into_session()?;
-        for id in [APP_SURFACE, STUDIO_SURFACE, DUAL_SURFACE, CATALOG_SURFACE] {
-            assert!(
-                session.surface_mut(id).is_some(),
-                "missing gallery surface {id:?}"
-            );
-        }
-        for index in 0..story_count {
-            let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
-            assert!(
-                session.surface_mut(id).is_some(),
-                "missing story surface {id:?}"
-            );
-        }
+        std::thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn(|| {
+                let (host, _app, story_count) =
+                    build_app_host(true).map_err(|error| error.to_string())?;
+                let mut session = host.into_session().map_err(|error| error.to_string())?;
+                for id in [APP_SURFACE, STUDIO_SURFACE, DUAL_SURFACE, CATALOG_SURFACE] {
+                    assert!(
+                        session.surface_mut(id).is_some(),
+                        "missing gallery surface {id:?}"
+                    );
+                }
+                for index in 0..story_count {
+                    let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
+                    assert!(
+                        session.surface_mut(id).is_some(),
+                        "missing story surface {id:?}"
+                    );
+                }
+                Ok::<(), String>(())
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         Ok(())
     }
 
