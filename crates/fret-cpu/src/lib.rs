@@ -623,7 +623,7 @@ fn composite_world(
         let start = y * target.stride;
         let row = &mut target.pixels[start..start + extent.width() * 4];
         let ndc_y = 1.0 - (y as f32 + 0.5) * dy;
-        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let ndc_x = (x as f32 + 0.5) * dx - 1.0;
             let color = image
                 .and_then(|image| image.sample([ndc_x, ndc_y]))
@@ -632,7 +632,7 @@ fn composite_world(
             if target.format == CpuPixelFormat::Bgra8Srgb {
                 rgba.swap(0, 2);
             }
-            pixel.copy_from_slice(&rgba);
+            *pixel = rgba;
         }
     }
 }

@@ -1155,6 +1155,7 @@ impl Directions {
 pub(super) struct LocaleKey {
     locale: Option<u64>,
     catalog_revision: Option<u64>,
+    localizer_generation: u64,
 }
 
 impl LocaleKey {
@@ -1164,6 +1165,7 @@ impl LocaleKey {
                 .catalog_locale()
                 .map(|locale| fret_loader::blake3_64(locale.as_bytes())),
             catalog_revision: store.localizer().map(crate::i18n::Localizer::revision),
+            localizer_generation: store.localizer_generation(),
         }
     }
 }

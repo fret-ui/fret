@@ -928,6 +928,8 @@ impl DataStore {
                 || !journal.attributions.is_empty()
                 || journal.evaluation_faults != self.evaluation_faults
                 || journal.environment.locale_revision != self.state.environment.locale_revision
+                || journal.environment.localizer_generation
+                    != self.state.environment.localizer_generation
                 || journal.environment.system_locale != self.state.environment.system_locale
                 || journal.topology.is_some()
             {

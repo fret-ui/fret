@@ -68,7 +68,9 @@ pub(super) struct SurfaceRemovals {
 
 data_records! {
     [Clone, Default] pub(super) struct Environment {
-        pub(super) locale_revision: Option<Option<u64>>, pub(super) language: Option<(Direction, Option<SmolStr>)>,
+        pub(super) locale_revision: Option<Option<u64>>,
+        pub(super) localizer_generation: u64,
+        pub(super) language: Option<(Direction, Option<SmolStr>)>,
         pub(super) system_locale: Option<(Direction, SmolStr)>,
     }
 }
@@ -606,11 +608,16 @@ impl DataStore {
     accessors! {
         /// Installs or clears the host's localizer and invalidates the cached locale revision.
         pub fn set_localizer(&mut self, localizer: Option<Box<dyn Localizer>>) -> () = {
-            if localizer.is_some() || self.state.localizer.is_some() { self.state.environment.locale_revision = None; }
+            if localizer.is_some() || self.state.localizer.is_some() {
+                self.state.environment.locale_revision = None;
+                self.state.environment.localizer_generation =
+                    self.state.environment.localizer_generation.wrapping_add(1);
+            }
             self.state.localizer = localizer;
         };
         /// Returns the current localizer, if one is installed.
         pub fn localizer(&self) -> Option<&dyn Localizer> = self.state.localizer.as_deref();
+        pub(crate) fn localizer_generation(&self) -> u64 = self.state.environment.localizer_generation;
         pub(crate) fn catalog_locale(&self) -> Option<&str> = self.localizer().map(Localizer::locale)
             .or_else(|| self.state.environment.system_locale.as_ref().map(|(_, tag)| tag.as_str()));
         /// Returns the injected localizer for host catalog updates.
@@ -618,7 +625,11 @@ impl DataStore {
         /// Removes and returns the current localizer.
         pub fn take_localizer(&mut self) -> Option<Box<dyn Localizer>> = {
             let localizer = self.state.localizer.take();
-            if localizer.is_some() { self.state.environment.locale_revision = None; }
+            if localizer.is_some() {
+                self.state.environment.locale_revision = None;
+                self.state.environment.localizer_generation =
+                    self.state.environment.localizer_generation.wrapping_add(1);
+            }
             localizer
         };
         pub(crate) fn sync_localizer(&mut self) -> () = {
