@@ -1,6 +1,6 @@
 # Plan 42: `dockspace 0.7.0` Upgrade, Card-Style Dock Chrome, Frameless Client Titlebar & Named SVG Icons
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Tier A (`P42-W1` || `P42-W4`) -> Tier B (`P42-W2` || `P42-W3`) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Core Contracts](../contracts.md), [Architecture](../architecture.md), [Component Craft Standards](../component-craft-standards.md), [`@fret(1)` Language Spec](../fret-language-spec.md)
