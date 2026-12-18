@@ -11,8 +11,6 @@ pub(super) use decode::{PendingRawRelease, RawReleaseWait};
 pub(super) use decode::{native_touch_input, wheel_phase};
 pub(in crate::session) use dock_router::DockScroll;
 pub(in crate::session) use file_drop::FileDropTarget;
-#[cfg(test)]
-pub(super) use surface_dispatch::dispatch_stamped_input;
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) use surface_dispatch::{apply_input_lock, failed_lock_acquisition};
 
@@ -64,6 +62,17 @@ use winit::{
     event::{MouseScrollDelta, ScrollSource, TouchPhase},
 };
 
+#[cfg(test)]
+pub(super) fn dispatch_stamped_input(
+    ui: &mut HostedSurface,
+    event: &InputEvent,
+    origin: InputOrigin,
+    stamp: InputStamp,
+    clipboard: impl FnOnce(Option<&str>) -> Option<String>,
+) -> InputResponse {
+    surface_dispatch::dispatch_stamped_input(ui, event, origin, stamp, Instant::now(), clipboard)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(in crate::session) enum InputStamp<'a> {
     #[default]
@@ -112,8 +121,19 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
+        sample: InputSample,
+        stamp: InputStamp,
+    ) -> InputResponse {
+        self.dispatch_native_sample_at(event_loop, id, sample, stamp, Instant::now())
+    }
+
+    fn dispatch_native_sample_at(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
         mut sample: InputSample,
         stamp: InputStamp,
+        now: Instant,
     ) -> InputResponse {
         self.session.driver.note_input();
         if self.session.modal_blocks_window(id) && !stamp.modal_cleanup(&mut sample.event) {
@@ -134,7 +154,7 @@ impl<A: HostApp> Driver<A> {
                         .remove(&(source.device, source.pointer))
                 });
                 if let Some(old) = old {
-                    self.end_dock_scroll_stream(event_loop, old, scroll.sample.time_ns, false);
+                    self.end_dock_scroll_stream(event_loop, old, scroll.sample.time_ns, false, now);
                 }
             }
             let contact = (stamp.device().unwrap_or_default(), PointerId::Mouse);
@@ -162,7 +182,7 @@ impl<A: HostApp> Driver<A> {
             }
             response
         } else {
-            self.dispatch_to(event_loop, id, None, sample, stamp)
+            self.dispatch_to_at(event_loop, id, None, sample, stamp, now)
         }
     }
 

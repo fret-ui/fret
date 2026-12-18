@@ -60,19 +60,21 @@ impl<A: HostApp> Driver<A> {
                 && let Some(surface) = owner_surface
             {
                 let cancel = NativeScroll::cancel(source, scroll.sample.time_ns);
-                self.dispatch_surface_with_stamp(
+                self.dispatch_surface_input_at(
                     event_loop,
                     id,
                     surface,
                     cancel.event().into(),
                     InputStamp::Scroll(cancel),
+                    now,
                 );
             }
-            self.dispatch_native_sample(
+            self.dispatch_native_sample_at(
                 event_loop,
                 id,
                 scroll.event().into(),
                 InputStamp::Scroll(scroll),
+                now,
             );
         }
     }
@@ -115,7 +117,7 @@ impl<A: HostApp> Driver<A> {
             }
         }
         for stream in streams {
-            self.end_dock_scroll_stream(event_loop, stream, time_ns, false);
+            self.end_dock_scroll_stream(event_loop, stream, time_ns, false, now);
         }
     }
 
@@ -153,12 +155,13 @@ impl<A: HostApp> Driver<A> {
             if !docked && let Some(surface) = window.active {
                 for source in sources {
                     let cancel = NativeScroll::cancel(source, time_ns);
-                    self.dispatch_surface_with_stamp(
+                    self.dispatch_surface_input_at(
                         event_loop,
                         id,
                         surface,
                         cancel.event().into(),
                         InputStamp::Scroll(cancel),
+                        now,
                     );
                 }
             }
@@ -186,7 +189,7 @@ impl<A: HostApp> Driver<A> {
             .map(|(_, stream)| stream)
             .collect();
         for stream in expired {
-            self.end_dock_scroll_stream(event_loop, stream, time_ns, true);
+            self.end_dock_scroll_stream(event_loop, stream, time_ns, true, now);
         }
     }
 
@@ -196,6 +199,7 @@ impl<A: HostApp> Driver<A> {
         stream: DockScrollStream,
         time_ns: u64,
         finished: bool,
+        now: Instant,
     ) {
         let id = HostWindowId::PRIMARY;
         let source = stream.source;
@@ -215,12 +219,13 @@ impl<A: HostApp> Driver<A> {
                 modifiers: Modifiers::default(),
                 state: Some(ScrollSessionState::Direct),
             };
-            self.dispatch_surface_with_stamp(
+            self.dispatch_surface_input_at(
                 event_loop,
                 id,
                 surface,
                 scroll.event().into(),
                 InputStamp::Scroll(scroll),
+                now,
             );
         }
     }

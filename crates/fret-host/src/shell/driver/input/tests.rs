@@ -188,7 +188,7 @@ fn injected_surface_dispatch_clock_uses_controlled_virtual_deltas() {
     let start = ui.clock.instant_at(Duration::from_secs(10)).unwrap();
     assert!(!ui.advance_shortcut_clock(start));
     assert!(
-        dispatch_stamped_input(
+        surface_dispatch::dispatch_stamped_input(
             &mut ui,
             &InputEvent::KeyDown {
                 stroke: prefix,
@@ -196,6 +196,7 @@ fn injected_surface_dispatch_clock_uses_controlled_virtual_deltas() {
             },
             InputOrigin::Real,
             InputStamp::Unstamped,
+            start,
             |_| None,
         )
         .consumed
@@ -214,6 +215,151 @@ fn injected_surface_dispatch_clock_uses_controlled_virtual_deltas() {
     ));
 }
 
+#[test]
+fn injected_dispatch_time_sets_the_control_timer_deadline() {
+    use fret_base::{BaseRuntime, Toast};
+    use fret_data::{DataStore, parse_blueprint};
+    use std::time::Duration;
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut controls = BaseRuntime::default();
+    let blueprint = parse_blueprint(
+        r#"@fret(1)
+        export component Main() {
+            toast_viewport(key: "deck", default_expanded: true) {
+                frame(w: 100dp, h: 20dp) as part item {
+                    text("") as part message
+                }
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    let mount = controls
+        .mount(&mut tree, &mut store, blueprint, "Main", Default::default())
+        .unwrap();
+    let root = mount.root();
+    let deck = controls
+        .control(tree.find_by_key(root, "deck").unwrap())
+        .unwrap();
+    let mut ui = HostedSurface::new(tree, store, controls, root);
+    let now = ui.clock.instant_at(Duration::from_secs(60)).unwrap();
+    surface_dispatch::dispatch_stamped_input(
+        &mut ui,
+        &InputEvent::WindowFocus(true),
+        InputOrigin::Real,
+        InputStamp::Unstamped,
+        now,
+        |_| None,
+    );
+    let timeout = Duration::from_secs(1);
+    ui.controls
+        .push_toast(&mut ui.tree, deck, Toast::new("Saved", Some(timeout)))
+        .unwrap();
+    assert_eq!(ui.control_timer_deadline(now), Some(now + timeout));
+}
+
+fn dock_scroll_session(config: crate::session::HostConfig) -> crate::session::HostSession {
+    use dockspace::{DockLayout, DockNode};
+    use fret_core::{NodeKind, NodeStyle};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let item = ItemId::try_new(SurfaceId::ROOT.0).unwrap();
+    let mut session =
+        crate::session::HostSession::new_with_fonts(config, ui, crate::FontPolicy::BundledOnly);
+    session
+        .set_dockspace(DockLayout::single(DockNode::pane(item)))
+        .unwrap();
+    session
+}
+
+fn seed_dock_scroll(driver: &mut Driver<()>) {
+    let dock = driver.session.dock.as_mut().unwrap();
+    let placement = fret_dockspace::PanePlacement {
+        surface: DOCK_SURFACE,
+        item: dock.bound_item(SurfaceId::ROOT).unwrap(),
+        layout_bounds: Default::default(),
+        clip: Default::default(),
+    };
+    let source = ScrollSourceId {
+        device: InputDeviceId::DEFAULT,
+        pointer: PointerId::Mouse,
+        sequence: fret_core::PhysicalSequenceId(1),
+    };
+    dock.scroll.sequences.insert(
+        (source.device, source.pointer),
+        DockScrollStream {
+            source,
+            receiver: ScrollReceiver::Pane(PaneCapture {
+                placement,
+                local: [10.0; 2],
+            }),
+            await_until_ns: None,
+        },
+    );
+}
+
+#[test]
+fn dock_scroll_cancel_uses_injected_time_for_retirement() {
+    use crate::session::driver::native_shutdown::NoWindows;
+    use std::time::Duration;
+
+    let mut driver = Driver::new(dock_scroll_session(Default::default()), ());
+    seed_dock_scroll(&mut driver);
+    let surface = SurfaceId::ROOT;
+    let now = driver.session.surfaces[&surface]
+        .0
+        .clock
+        .instant_at(Duration::from_secs(60))
+        .unwrap();
+    driver.cancel_dock_scroll_at(&NoWindows, Some(surface), now);
+    assert_eq!(driver.session.drag.native.instant_at(0), Some(now));
+    let dock = driver.session.dock.as_ref().unwrap();
+    let stream = &dock.scroll.sequences[&(InputDeviceId::DEFAULT, PointerId::Mouse)];
+    assert!(matches!(stream.receiver, ScrollReceiver::Blocked));
+}
+
+#[cfg(feature = "backend-cpu")]
+fn native_dock_scroll_cancel_uses_injected_time(
+    events: &dyn ActiveEventLoop,
+    proxy: &crate::session::HostEventProxy,
+) {
+    use crate::session::{HostBackend, HostConfig};
+    use std::time::Duration;
+
+    let session = dock_scroll_session(HostConfig {
+        backend: HostBackend::Cpu,
+        ..HostConfig::new("Dock scroll clock", 800, 600)
+    });
+    let mut driver = Driver::open_native_test_window(session, (), events, proxy);
+    let id = HostWindowId::PRIMARY;
+    let surface = SurfaceId::ROOT;
+    driver.native_test_event(events, id, WindowEvent::RedrawRequested);
+    let start = driver.session.surfaces[&surface]
+        .0
+        .clock
+        .instant_at(Duration::from_secs(60))
+        .unwrap();
+    driver.dispatch_surface_input_at(
+        events,
+        id,
+        surface,
+        InputEvent::WindowFocus(true).into(),
+        InputStamp::Unstamped,
+        start,
+    );
+    let ui = &driver.session.surfaces[&surface].0;
+    assert_eq!(ui.tree.frame_monotonic_ns(), ui.control_clock_ns(start));
+    seed_dock_scroll(&mut driver);
+    let cancel_at = start + Duration::from_millis(250);
+    driver.cancel_dock_scroll_at(events, Some(surface), cancel_at);
+    let ui = &driver.session.surfaces[&surface].0;
+    assert_eq!(ui.tree.frame_monotonic_ns(), ui.control_clock_ns(cancel_at));
+}
+
 #[cfg(feature = "backend-cpu")]
 impl Driver<()> {
     pub(in crate::session) fn native_input_cleanup_fence(
@@ -226,6 +372,8 @@ impl Driver<()> {
             ActionId, EditMode, EditPhase, KeyCode, KeyStroke, NodeKind, NodeStyle,
             PhysicalSequenceId,
         };
+
+        native_dock_scroll_cancel_uses_injected_time(events, proxy);
 
         #[derive(Default)]
         struct App {

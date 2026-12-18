@@ -31,11 +31,12 @@ mod reconciliation;
 
 use admission::dispatch_frame_input;
 
-pub(in crate::session::driver) fn dispatch_stamped_input(
+pub(super) fn dispatch_stamped_input(
     ui: &mut HostedSurface,
     event: &InputEvent,
     origin: InputOrigin,
     stamp: InputStamp,
+    now: Instant,
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
     match stamp {
@@ -48,6 +49,7 @@ pub(in crate::session::driver) fn dispatch_stamped_input(
             origin,
             stamp.scroll(event),
             (stamp.device(), stamp.press()),
+            now,
             clipboard,
         ),
     }
@@ -98,7 +100,7 @@ impl<A: HostApp> Driver<A> {
             .active_mut(id)
             .is_some_and(|(_, _, ui, _)| ui.advance_shortcut_clock(now))
         {
-            self.actions(event_loop, id, None, InputResponse::default());
+            self.actions_with_press_at(event_loop, id, None, InputResponse::default(), None, now);
         }
     }
 
@@ -117,8 +119,20 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
         event: impl Into<ActionEvent<'event>>,
+        response: InputResponse,
+        press: Option<PhysicalPress>,
+    ) -> InputResponse {
+        self.actions_with_press_at(event_loop, id, event, response, press, Instant::now())
+    }
+
+    fn actions_with_press_at<'event>(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        event: impl Into<ActionEvent<'event>>,
         mut response: InputResponse,
         press: Option<PhysicalPress>,
+        now: Instant,
     ) -> InputResponse {
         let event = event.into();
         let engine_motion = matches!(event, ActionEvent::EngineMotion(_));
@@ -166,7 +180,9 @@ impl<A: HostApp> Driver<A> {
                 id: lock_press.map_or(PointerId::Mouse, |press| press.pointer),
             };
             response =
-                dispatch_stamped_input(ui, &cancel, InputOrigin::Programmatic, stamp, |_| None);
+                dispatch_stamped_input(ui, &cancel, InputOrigin::Programmatic, stamp, now, |_| {
+                    None
+                });
             commands.extend(drain_actions(
                 &mut self.app,
                 (
@@ -441,8 +457,14 @@ impl<A: HostApp> Driver<A> {
             if let Some(mut input) = dispatch_frame_input(window, dock, surface, ui) {
                 window.sync_input_environment(surface, ui, &mut self.app, &mut input);
             }
-            let prior =
-                self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+            let prior = self.actions_for_surface_at(
+                event_loop,
+                (id, surface),
+                None,
+                InputResponse::default(),
+                None,
+                now,
+            );
             if prior.suppressed || !target_is_current(&self.session, &event) {
                 return self.cleanup_input_at(
                     id,
@@ -595,15 +617,16 @@ impl<A: HostApp> Driver<A> {
             }
             cancel_intercepted_key_chord(ui, &event);
             if let Some(lock) = ui.tree.take_pointer_lock_request() {
-                return self.actions_for_surface(
+                return self.actions_for_surface_at(
                     event_loop,
-                    id,
-                    surface,
+                    (id, surface),
                     None,
                     InputResponse::default().with(|response| {
                         response.consumed = true;
                         response.pointer_lock = Some(lock);
                     }),
+                    None,
+                    now,
                 );
             }
             window.apply_input_effects(
@@ -616,7 +639,7 @@ impl<A: HostApp> Driver<A> {
             return InputResponse::default().with(|response| response.consumed = true);
         }
         let mut clipboard_error = None;
-        let mut response = dispatch_stamped_input(ui, &event, origin, stamp, |write| {
+        let mut response = dispatch_stamped_input(ui, &event, origin, stamp, now, |write| {
             let result = match write {
                 Some(text) => host.clipboard.set_text(text).map(|()| String::new()),
                 None => host
@@ -669,13 +692,13 @@ impl<A: HostApp> Driver<A> {
                 self.retire_dock_pointer(event_loop, (press.device, press.pointer), Some(press));
             }
         }
-        self.actions_for_surface_with_press(
+        self.actions_for_surface_at(
             event_loop,
-            id,
-            surface,
+            (id, surface),
             Some(&event),
             response,
             stamp.press(),
+            now,
         )
     }
 
@@ -687,24 +710,31 @@ impl<A: HostApp> Driver<A> {
         event: Option<&InputEvent>,
         response: InputResponse,
     ) -> InputResponse {
-        self.actions_for_surface_with_press(event_loop, id, surface, event, response, None)
+        self.actions_for_surface_at(
+            event_loop,
+            (id, surface),
+            event,
+            response,
+            None,
+            Instant::now(),
+        )
     }
 
-    fn actions_for_surface_with_press(
+    fn actions_for_surface_at(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
-        id: HostWindowId,
-        surface: SurfaceId,
+        (id, surface): (HostWindowId, SurfaceId),
         event: Option<&InputEvent>,
         mut response: InputResponse,
         press: Option<PhysicalPress>,
+        now: Instant,
     ) -> InputResponse {
         let host = &mut self.session;
         let Some(window) = live_window(&mut host.windows, id) else {
             return InputResponse::default();
         };
         if window.active == Some(surface) {
-            return self.actions_with_press(event_loop, id, event, response, press);
+            return self.actions_with_press_at(event_loop, id, event, response, press, now);
         }
         let Some((ui, _)) = host.surfaces.get_mut(&surface) else {
             return InputResponse::default();
