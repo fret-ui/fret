@@ -1,0 +1,39 @@
+[package]
+name = "fret-dopesheet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Hostless dopesheet, F-Curve, and NLE timeline adapter for Fret backed by dopesheet"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[features]
+default = []
+serde = ["dopesheet/serde"]
+gltf = ["dopesheet/gltf"]
+otio = ["dopesheet/otio"]
+parallel = ["dopesheet/parallel"]
+
+[dependencies]
+dopesheet = { version = "0.2.0", default-features = false, features = ["edit", "binary", "std"] }
+fret-base.workspace = true
+fret-canvas.workspace = true
+fret-core.workspace = true
+fret-data.workspace = true
+fret-render.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true
+smol_str.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
+fret-cpu.workspace = true
+fret-data = { workspace = true, features = ["source"] }
+png.workspace = true
+
+[lints]
+workspace = true

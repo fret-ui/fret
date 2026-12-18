@@ -5,6 +5,7 @@ members = [
     "fret-datetime",
     "fret-derive",
     "fret-dockspace",
+    "fret-dopesheet",
     "fret-editor",
     "fret-fluent",
     "fret-game",
