@@ -39,6 +39,7 @@ export tokens AppTokens as app {
         selection_hover: Color = #1D4ED8
         selection_active: Color = #1E40AF
         selection_subtle: Color = #EFF6FF
+        selection_mark: Color = $app.accent.selection
     }
     border {
         subtle: Color = #00000026

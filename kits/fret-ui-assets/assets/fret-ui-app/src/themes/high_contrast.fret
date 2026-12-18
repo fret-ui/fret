@@ -35,6 +35,7 @@ export theme high_contrast for AppTokens {
         selection_hover = #A6D7FF
         selection_active = #5EB4FF
         selection_subtle = #10243A
+        selection_mark = $AppTokens.accent.selection
     }
     border {
         subtle = #8C8C8C

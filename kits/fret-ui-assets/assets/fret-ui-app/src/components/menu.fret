@@ -118,7 +118,7 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
         icon(
             $Icons.check,
             size: 14dp,
-            color: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection,
+            color: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection_mark,
             visible: item.id == selected,
             a11y: .decorative,
             hit: .none,
@@ -159,7 +159,7 @@ component MenuCheckbox(
         icon(
             $Icons.check,
             size: 14dp,
-            color: $AppTokens.accent.selection,
+            color: $AppTokens.accent.selection_mark,
             opacity: 0.0,
             a11y: .decorative,
             hit: .none,

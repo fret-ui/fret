@@ -443,6 +443,100 @@ fn datatable_empty_rows_uses_empty_slot_and_declarative_select_and_sort() {
 }
 
 #[test]
+fn datatable_readonly_sort_preserves_the_indicator_without_activation() {
+    use fret_core::{
+        UiAction,
+        semantics::{SemanticsActions, SemanticsFlags, SortDirection},
+    };
+
+    let arrow = fret_render::Icon::from_svg_bytes(include_bytes!(
+        "../../../assets/fret-ui-icons/assets/icons/arrow_down.svg"
+    ))
+    .unwrap();
+    let tap = |ui: &mut FretTester, code| {
+        let stroke = KeyStroke::logical(code, Default::default());
+        ui.dispatch(InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        });
+        ui.dispatch(InputEvent::KeyUp { stroke });
+    };
+    for sortable in ["false", "can_sort"] {
+        let mut store = DataStore::new();
+        let can_sort = store.path("can_sort");
+        assert!(store.set(can_sort, true.into()));
+        let mut ui = mount(
+            "app",
+            "light",
+            r#"import "@fret_ui/app"
+            extern readonly can_sort: Bool
+            action sorted(RowKey)"#,
+            &format!(
+                r#"DataTable(
+                columns: [{{ id: 1u64, label: "Name" }}, {{ id: 2u64, label: "Size" }}],
+                rows: [], sortable: {sortable}, sort_column: 1u64, sort_direction: .Descending,
+            ) {{ on sort(col) => emit sorted(col) }}"#
+            ),
+            store,
+        );
+        ui.pump(Duration::ZERO).unwrap();
+        let header = |ui: &FretTester, label: &str| {
+            only(
+                ui,
+                Finder::Label(label).and(Finder::Role(SemanticsRole::ColumnHeader)),
+            )
+        };
+        let sorted = |ui: &mut FretTester| {
+            ui.take_output().actions.iter().filter(|event| matches!(event,
+                UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("sorted")
+            )).count()
+        };
+        if sortable == "can_sort" {
+            let name = header(&ui, "Name");
+            ui.click(&Finder::Id(name), true).unwrap();
+            assert_eq!(sorted(&mut ui), 1);
+            assert_eq!(ui.tree.focused(), Some(name));
+            for code in [KeyCode::Enter, KeyCode::Space] {
+                tap(&mut ui, code);
+                assert_eq!(sorted(&mut ui), 1);
+            }
+            assert!(ui.store.set(can_sort, false.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            // Check stale keyboard focus before another pointer event can move it.
+            tap(&mut ui, KeyCode::Enter);
+            tap(&mut ui, KeyCode::Space);
+            assert_eq!(sorted(&mut ui), 0);
+        }
+
+        let name = header(&ui, "Name");
+        assert_eq!(
+            ui.tree
+                .semantic_node(name)
+                .unwrap()
+                .properties
+                .as_ref()
+                .unwrap()
+                .sort_direction,
+            Some(SortDirection::Descending)
+        );
+        let [icon] = ui.draw_list().icons() else {
+            panic!("expected one sort arrow")
+        };
+        assert_eq!(icon.paths()[0].data, arrow.paths()[0].data);
+        for column in [name, header(&ui, "Size")] {
+            let node = ui.tree.semantic_node(column).unwrap();
+            assert!(!node.flags.contains(SemanticsFlags::FOCUSABLE));
+            assert!(!node.actions.contains(SemanticsActions::ACTIVATE));
+            ui.click(&Finder::Id(column), false).unwrap();
+            assert_ne!(ui.tree.focused(), Some(column));
+            tap(&mut ui, KeyCode::Enter);
+            tap(&mut ui, KeyCode::Space);
+            assert_eq!(sorted(&mut ui), 0, "sortable: {sortable}, {column:?}");
+        }
+    }
+}
+
+#[test]
 fn datagrid_forwards_multiple_and_scroll_axis() {
     let mut ui = mount(
         "app",
