@@ -600,11 +600,22 @@ fn stale_generation_discard_retries_pending_and_rejected_edit_stops_on_empty_wak
     assert!(sources.load(&mut HudAssets(&mut assets), None)?.is_some());
     sources.commit(&mut assets);
 
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()?
+            .write_image_data(&[255, 255, 255, 255])?;
+    }
+    let test_atlas = AssetBytes::Shared(png_bytes.into());
+
     let (wake_tx, wake_rx) = mpsc::channel();
     let source = Source {
         assets,
         sources,
-        atlas_bytes: AssetBytes::Static(b""),
+        atlas_bytes: test_atlas.clone(),
         pending: Changes::default(),
         awaiting_pending: false,
         retry_pending: false,
@@ -723,7 +734,7 @@ fn stale_generation_discard_retries_pending_and_rejected_edit_stops_on_empty_wak
     let mut direct = Source {
         assets: direct_assets,
         sources: direct_sources,
-        atlas_bytes: AssetBytes::Static(b""),
+        atlas_bytes: test_atlas,
         pending: Changes {
             blueprint: true,
             ..Changes::default()
