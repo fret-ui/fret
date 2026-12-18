@@ -863,7 +863,7 @@ fn format_pointer_button(button: PointerButton) -> SmolStr {
         PointerButton::Primary => "Mouse(Primary)",
         PointerButton::Secondary => "Mouse(Secondary)",
         PointerButton::Middle => "Mouse(Middle)",
-        _ => "Mouse(Other)",
+        PointerButton::Other(code) => return smol_str::format_smolstr!("Mouse(Other({code}))"),
     })
 }
 

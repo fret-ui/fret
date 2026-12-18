@@ -774,6 +774,224 @@ fn fixed_header_selection_and_pool_traversal_follow_the_current_table_order() {
 }
 
 #[test]
+fn raw_shoulders_move_only_the_requesting_seats_row_once() {
+    for (button, destination) in [(KeyCode::GamepadL1, 0), (KeyCode::GamepadR1, 2)] {
+        let mut ui = Fixture::new();
+        let surface = ui.mounted.root();
+        let table = ui.tables.get_mut(ui.id).unwrap();
+        table
+            .table
+            .set_rows(["a", "b", "c"].map(Row::new).into())
+            .unwrap();
+        let window = table.table.window(window_request([120.0, 80.0]));
+        reconcile(&mut ui.tree, table, &window);
+        layout_and_settle(&mut ui.tree, table);
+        let seat = SeatId(2);
+        let [a, b, c] = ["a", "b", "c"].map(|key| table.row_node(&row(key)).unwrap());
+        assert!(ui.tree.set_focus_in(surface, a));
+        assert!(ui.tree.set_focus_for_seat(surface, seat, b));
+        let event = |pressed, repeat| InputEvent::GamepadButton {
+            button: button.clone(),
+            seat,
+            pressed,
+            repeat,
+        };
+        for input in [event(false, false), event(true, true)] {
+            assert!(!table.handle_row_key(&mut ui.tree, &window, &input));
+        }
+        let target = if destination == 0 { a } else { c };
+        ui.tree
+            .set_pseudo_state(target, PseudoState::DISABLED, true);
+        assert!(!table.handle_row_key(&mut ui.tree, &window, &event(true, false)));
+        assert_eq!(table.table.row_order()[1].key, row("b"));
+        ui.tree
+            .set_pseudo_state(target, PseudoState::DISABLED, false);
+        assert!(table.handle_row_key(&mut ui.tree, &window, &event(true, false)));
+        assert_eq!(table.table.row_order()[destination].key, row("b"));
+    }
+}
+
+#[test]
+fn repeated_activation_preserves_row_selection_and_group_expansion() {
+    let mut ui = Fixture::new();
+    let table = ui.tables.get_mut(ui.id).unwrap();
+    table
+        .table
+        .set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    table
+        .table
+        .set_rows(["a", "b"].map(Row::new).into())
+        .unwrap();
+    set_columns(table, [("group", 40.0)]);
+    let request = window_request([120.0, 80.0]);
+    let window = table.table.window(request);
+    reconcile(&mut ui.tree, table, &window);
+    layout_and_settle(&mut ui.tree, table);
+    ui.tree.set_focus(table.row_node(&row("a")));
+    let event = |key, modifiers, repeat| InputEvent::KeyDown {
+        stroke: KeyStroke::logical(key, modifiers),
+        repeat,
+    };
+    let primary = ui.tree.shortcut_platform().primary_modifiers();
+    for repeat in [false, true] {
+        assert!(table.handle_row_key(
+            &mut ui.tree,
+            &window,
+            &event(KeyCode::Space, primary, repeat)
+        ));
+        assert_eq!(table.table.row_selection_view().len(), 1);
+    }
+    assert!(table.handle_row_key(
+        &mut ui.tree,
+        &window,
+        &event(
+            KeyCode::Arrow(NavDirection::Down),
+            Modifiers::default(),
+            true
+        )
+    ));
+    reconcile(&mut ui.tree, table, &window);
+    layout_and_settle(&mut ui.tree, table);
+    assert_eq!(ui.tree.focused(), table.row_node(&row("b")));
+    table.table.set_group_by(Some("group".into()));
+    for (code, count) in [
+        (KeyCode::Enter, 1),
+        (KeyCode::Space, 3),
+        (KeyCode::NumpadEnter, 1),
+    ] {
+        for repeat in [false, true] {
+            let window = table.table.window(request);
+            reconcile(&mut ui.tree, table, &window);
+            layout_and_settle(&mut ui.tree, table);
+            ui.tree.set_focus(table.row_node(&window.rows[0].row.key));
+            assert!(table.handle_row_key(
+                &mut ui.tree,
+                &window,
+                &event(code.clone(), Modifiers::default(), repeat)
+            ));
+            assert_eq!(table.table.window(request).rows.len(), count);
+        }
+    }
+}
+
+#[test]
+fn paging_reverses_at_disabled_edges_without_crossing_the_anchor() {
+    for cells in [false, true] {
+        for forward in [false, true] {
+            for blocked in 1..=3 {
+                let mut ui = Fixture::new();
+                let table = ui.tables.get_mut(ui.id).unwrap();
+                let mut keys = ["a", "b", "c", "d", "e"];
+                table.table.set_rows(keys.map(Row::new).into()).unwrap();
+                set_columns(table, [("value", 40.0)]);
+                table
+                    .table
+                    .set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+                let window = table.table.window(window_request([120.0, 100.0]));
+                reconcile(&mut ui.tree, table, &window);
+                layout_and_settle(&mut ui.tree, table);
+                if !forward {
+                    keys.reverse();
+                }
+                let nodes = keys.map(|key| {
+                    if cells {
+                        table.cell_node(&cell(key, "value"))
+                    } else {
+                        table.row_node(&row(key))
+                    }
+                    .unwrap()
+                });
+                ui.tree.set_focus(Some(nodes[1]));
+                for &node in &nodes[5 - blocked..] {
+                    ui.tree.set_pseudo_state(node, PseudoState::DISABLED, true);
+                }
+                let code = if forward {
+                    KeyCode::PageDown
+                } else {
+                    KeyCode::PageUp
+                };
+                let stroke = KeyStroke::logical(
+                    code,
+                    Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                );
+                assert!(table.handle_row_key(
+                    &mut ui.tree,
+                    &window,
+                    &InputEvent::KeyDown {
+                        stroke,
+                        repeat: true
+                    }
+                ));
+                reconcile(&mut ui.tree, table, &window);
+                layout_and_settle(&mut ui.tree, table);
+                assert_eq!(ui.tree.focused(), Some(nodes[4 - blocked]));
+                let mut selected: Vec<_> = if cells {
+                    table.table.selected_cells().map(|(row, _)| row).collect()
+                } else {
+                    table
+                        .table
+                        .row_selection()
+                        .iter()
+                        .map(|row| row.as_str())
+                        .collect()
+                };
+                selected.sort_unstable();
+                let mut expected = if blocked == 3 {
+                    vec![]
+                } else {
+                    keys[1..5 - blocked].to_vec()
+                };
+                expected.sort_unstable();
+                assert_eq!(selected, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn page_up_skips_a_disabled_group_for_rows_and_cells() {
+    for cells in [false, true] {
+        let mut ui = Fixture::new();
+        let table = ui.tables.get_mut(ui.id).unwrap();
+        table
+            .table
+            .set_rows(["a", "b", "c"].map(Row::new).into())
+            .unwrap();
+        set_columns(table, [("group", 40.0)]);
+        table.table.set_group_by(Some("group".into()));
+        let window = table.table.window(window_request([120.0, 100.0]));
+        reconcile(&mut ui.tree, table, &window);
+        layout_and_settle(&mut ui.tree, table);
+        let group = table.row_node(&window.rows[0].row.key).unwrap();
+        let target = |name| {
+            if cells {
+                table.cell_node(&cell(name, "group"))
+            } else {
+                table.row_node(&row(name))
+            }
+        };
+        ui.tree.set_focus(target("c"));
+        ui.tree.set_pseudo_state(group, PseudoState::DISABLED, true);
+        let expected = target("a");
+        let stroke = KeyStroke::logical(KeyCode::PageUp, Modifiers::default());
+        assert!(table.handle_row_key(
+            &mut ui.tree,
+            &window,
+            &InputEvent::KeyDown {
+                stroke,
+                repeat: false
+            }
+        ));
+        reconcile(&mut ui.tree, table, &window);
+        layout_and_settle(&mut ui.tree, table);
+        assert_eq!(ui.tree.focused(), expected);
+    }
+}
+
+#[test]
 fn paging_select_all_typeahead_and_reorder_share_the_projected_rows() {
     let mut ui = Fixture::new();
     let surface = ui.mounted.root();
@@ -970,15 +1188,17 @@ fn group_arrows_collapse_then_expand_the_focused_group() {
         layout_and_settle(&mut ui.tree, table);
         let group = table.row_node(&window.rows[0].row.key).unwrap();
         assert!(ui.tree.set_focus_in(ui.mounted.root(), group));
-        let event = InputEvent::KeyDown {
-            stroke: KeyStroke::logical(KeyCode::Arrow(direction), Modifiers::default()),
-            repeat: false,
-        };
-        assert!(table.handle_row_key(&mut ui.tree, &window, &event));
-        assert_eq!(
-            table.table.window(window_request([120.0, 80.0])).rows.len(),
-            count
-        );
+        for repeat in [true, false] {
+            let event = InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Arrow(direction), Modifiers::default()),
+                repeat,
+            };
+            assert!(table.handle_row_key(&mut ui.tree, &window, &event));
+            assert_eq!(
+                table.table.window(window_request([120.0, 80.0])).rows.len(),
+                if repeat { window.rows.len() } else { count }
+            );
+        }
     }
 }
 

@@ -60,7 +60,7 @@ pub(super) struct MenuRuntime {
     radial_aims: FxHashMap<(NodeId, SeatId), SmallVec<[ControlId; 1]>>,
     radial_triggers: FxHashMap<(SeatId, GamepadAxis), RadialTriggerPress>,
     menu_key_entries: FxHashMap<(NodeId, SeatId), MenuKeyEntry>,
-    menu_alt_presses: FxHashMap<(NodeId, SeatId, InputDeviceId), fret_core::SeatStamp>,
+    menu_alt_presses: FxHashMap<(NodeId, SeatId, InputDeviceId), (fret_core::SeatStamp, u64)>,
     menu_bar_presses: FxHashMap<(NodeId, PointerContact), MenuBarPress>,
     wrapped_menu_triggers: FxHashMap<NodeId, ControlId>,
     menu_pointer_focus: MenuPointerFocusTable,
@@ -169,9 +169,12 @@ impl MenuRuntime {
     }
 
     pub(super) fn retire_missing_surfaces(&mut self, tree: &UiTree) {
-        self.menu_alt_presses.retain(|&(surface, _, _), stamp| {
-            tree.kind(surface).is_some() && tree.is_seat_stamp_live(*stamp)
-        });
+        self.menu_alt_presses
+            .retain(|&(surface, seat, _), (stamp, revision)| {
+                tree.kind(surface).is_some()
+                    && tree.is_seat_stamp_live(*stamp)
+                    && tree.focus_revision_for_seat(seat) == *revision
+            });
         self.radial_triggers.retain(|_, press| press.is_live(tree));
     }
 

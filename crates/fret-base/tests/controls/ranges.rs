@@ -421,6 +421,123 @@ fn slider_collision_modes_keep_the_gap_and_one_host_transaction() {
 }
 
 #[test]
+fn slider_collisions_respect_protected_peers_across_input_routes() {
+    for mode in ["push", "swap", "none"] {
+        for flag in [PseudoState::READ_ONLY, PseudoState::DISABLED] {
+            for route in ["pointer", "keyboard", "semantic"] {
+                let initial = values(&[20.0, 50.0, 80.0]);
+                let mut ui = Surface::new(
+                    &SLIDER.replace("@COLLISION@", mode),
+                    &[("channels", initial.clone())],
+                );
+                ui.focus("peg-a");
+                let middle = ui.node("peg-b");
+                ui.tree.set_pseudo_state(middle, flag, true);
+                match route {
+                    "pointer" => {
+                        let from = ui.center("peg-a");
+                        let rail = ui.tree.bounds(ui.node("groove")).unwrap();
+                        let to = [rail.x + 6.0 + (rail.width - 12.0) * 0.65, from[1]];
+                        assert!(ui.pointer(PointerButton::Primary, from, true));
+                        ui.motion(from, to);
+                        ui.pointer(PointerButton::Primary, to, false);
+                    }
+                    "keyboard" => {
+                        ui.key(KeyCode::End, Modifiers::default());
+                    }
+                    _ => {
+                        ui.semantic("peg-a", SemanticsActions::SET_VALUE, Some(65.0));
+                    }
+                }
+                let expected = if mode == "swap" {
+                    initial
+                } else {
+                    values(&[40.0, 50.0, 80.0])
+                };
+                let mut committed = false;
+                for action in ui.actions() {
+                    if let UiAction::SetPath {
+                        phase: phase @ (EditPhase::Live | EditPhase::Commit),
+                        mode: EditMode::Absolute(value),
+                        ..
+                    } = action
+                    {
+                        assert_eq!(value, expected, "{mode} {route} {flag:?}");
+                        committed |= phase == EditPhase::Commit;
+                    }
+                }
+                if mode != "swap" {
+                    assert!(committed, "{mode} {route} {flag:?}");
+                    let numeric = ui
+                        .tree
+                        .semantic_node(ui.node("peg-a"))
+                        .unwrap()
+                        .numeric
+                        .unwrap();
+                    assert_eq!(numeric.max, 40.0);
+                }
+                assert_eq!(ui.tree.focused(), Some(ui.node("peg-a")));
+                assert_eq!(
+                    ui.tree
+                        .semantic_node(middle)
+                        .unwrap()
+                        .numeric
+                        .unwrap()
+                        .value,
+                    50.0
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn slider_release_rechecks_a_peer_locked_after_the_last_motion() {
+    let initial = values(&[20.0, 50.0, 80.0]);
+    let mut ui = Surface::new(
+        &SLIDER.replace("@COLLISION@", "push"),
+        &[("channels", initial.clone())],
+    );
+    let from = ui.center("peg-a");
+    let to = ui.center("peg-c");
+    assert!(ui.pointer(PointerButton::Primary, from, true));
+    assert!(ui.motion(from, to));
+    assert_eq!(
+        ui.state("beam").draft_value(),
+        Some(&values(&[80.0, 90.0, 100.0]))
+    );
+    ui.tree
+        .set_pseudo_state(ui.node("peg-b"), PseudoState::READ_ONLY, true);
+    ui.pointer(PointerButton::Primary, to, false);
+    assert_eq!(ui.state("beam").displayed_value(), &initial);
+    assert!(!ui.actions().iter().any(|action| matches!(
+        action,
+        UiAction::SetPath {
+            phase: EditPhase::Commit,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn slider_push_stops_a_chain_at_a_protected_endpoint() {
+    let mut ui = Surface::new(
+        &SLIDER.replace("@COLLISION@", "push"),
+        &[("channels", values(&[20.0, 50.0, 80.0]))],
+    );
+    ui.tree
+        .set_pseudo_state(ui.node("peg-a"), PseudoState::READ_ONLY, true);
+    assert!(ui.semantic("peg-c", SemanticsActions::SET_VALUE, Some(0.0)));
+    assert!(
+        ui.actions()
+            .iter()
+            .any(|action| matches!(action, UiAction::SetPath {
+        phase: EditPhase::Commit, mode: EditMode::Absolute(value), ..
+    } if value == &values(&[20.0, 30.0, 40.0])))
+    );
+}
+
+#[test]
 fn slider_stationary_release_revalidates_a_live_domain_change() {
     let source = SLIDER
         .replace("@COLLISION@", "none")

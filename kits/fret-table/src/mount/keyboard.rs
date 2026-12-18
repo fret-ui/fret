@@ -104,7 +104,14 @@ impl MountedTable {
                 return true;
             }
         }
+        let repeat = matches!(event, InputEvent::KeyDown { repeat: true, .. });
         let (code, modifiers) = match event {
+            InputEvent::GamepadButton {
+                button: button @ (KeyCode::GamepadL1 | KeyCode::GamepadR1),
+                pressed: true,
+                repeat: false,
+                ..
+            } => (button.clone(), Modifiers::default()),
             InputEvent::KeyDown { stroke, .. } => {
                 if stroke.primary_letter_for(tree.shortcut_platform(), b'a') {
                     self.snapshot_slot_eligibility(tree);
@@ -122,6 +129,9 @@ impl MountedTable {
             InputEvent::Confirm { .. } => (KeyCode::Enter, Modifiers::default()),
             _ => return false,
         };
+        if repeat && matches!(code, KeyCode::GamepadL1 | KeyCode::GamepadR1) {
+            return true;
+        }
         let alt_only = modifiers.alt && !modifiers.ctrl && !modifiers.meta && !modifiers.shift;
         match code {
             KeyCode::Arrow(NavDirection::Up) if alt_only => {
@@ -143,9 +153,10 @@ impl MountedTable {
             && !modifiers.shift
             && let KeyCode::Arrow(direction @ (NavDirection::Left | NavDirection::Right)) = code
         {
-            return self
-                .table
-                .set_expanded(key, direction == NavDirection::Right);
+            return repeat
+                || self
+                    .table
+                    .set_expanded(key, direction == NavDirection::Right);
         }
         let last = self.table.projected_rows.len() - 1;
         let (start, forward) = match code {
@@ -164,6 +175,9 @@ impl MountedTable {
                 (next.min(last), forward)
             }
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                if repeat {
+                    return true;
+                }
                 return match key {
                     TableRowKey::Data(key) => self.select_row_for_seat(
                         self.interaction(tree, surface, seat),
@@ -179,19 +193,13 @@ impl MountedTable {
             _ => return false,
         };
         let access = self.interaction(tree, surface, seat);
-        let direction = if forward {
-            NavDirection::Down
-        } else {
-            NavDirection::Up
-        };
-        let rows = &self.table.projected_rows;
-        let candidates = if forward {
-            &rows[start..]
-        } else {
-            &rows[..=start]
-        };
-        let Some(next) = navigate_indexed(
-            candidates.iter().map(|row| &row.key),
+        let page_origin = matches!(code, KeyCode::PageUp | KeyCode::PageDown).then_some(current);
+        let Some(next) = navigate_rows(
+            &self.table.projected_rows,
+            start,
+            forward,
+            page_origin,
+            |row| Some(&row.key),
             |key| {
                 access.allows(
                     &self.rows,
@@ -200,7 +208,6 @@ impl MountedTable {
                     Interaction::Activate,
                 )
             },
-            direction,
         ) else {
             return true;
         };
@@ -330,6 +337,9 @@ impl MountedTable {
                     KeyCode::PageUp => (NavDirection::Up, true),
                     KeyCode::PageDown => (NavDirection::Down, true),
                     KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                        if matches!(event, InputEvent::KeyDown { repeat: true, .. }) {
+                            return true;
+                        }
                         return self.select_cell_for_seat(
                             access,
                             &key,
@@ -409,17 +419,17 @@ impl MountedTable {
                     ) else {
                         return false;
                     };
-                    let rows = &self.table.projected_rows;
-                    let Some(last) = rows.len().checked_sub(1) else {
-                        return false;
-                    };
-                    let next = next.min(last);
-                    let candidates = if forward {
-                        &rows[next..]
-                    } else {
-                        &rows[..=next]
-                    };
-                    navigate_indexed(data_keys(candidates), eligible, direction)
+                    navigate_rows(
+                        &self.table.projected_rows,
+                        next,
+                        forward,
+                        Some(projected_index),
+                        |row| match &row.key {
+                            TableRowKey::Data(key) => Some(key),
+                            TableRowKey::Group { .. } => None,
+                        },
+                        eligible,
+                    )
                 } else {
                     let rows = &self.table.projected_rows;
                     let candidates = if forward {
@@ -574,6 +584,41 @@ impl MountedTable {
             _ => false,
         }
     }
+}
+
+// Search beyond the page target first. If the edge is blocked, walk back
+// through the skipped part of the page, excluding the original focus.
+fn navigate_rows<K: Eq + Clone>(
+    rows: &[crate::TableRow],
+    start: usize,
+    forward: bool,
+    page_origin: Option<usize>,
+    key: impl Fn(&crate::TableRow) -> Option<&K> + Copy,
+    eligible: impl Fn(&K) -> bool,
+) -> Option<K> {
+    let start = start.min(rows.len().checked_sub(1)?);
+    let search = |rows: &[crate::TableRow], forward| {
+        let direction = if forward {
+            NavDirection::Down
+        } else {
+            NavDirection::Up
+        };
+        navigate_indexed(rows.iter().filter_map(key), &eligible, direction)
+    };
+    let candidates = if forward {
+        &rows[start..]
+    } else {
+        &rows[..=start]
+    };
+    search(candidates, forward).or_else(|| {
+        let origin = page_origin?;
+        let skipped = if forward {
+            rows.get(origin + 1..start)?
+        } else {
+            rows.get(start + 1..origin)?
+        };
+        search(skipped, !forward)
+    })
 }
 
 struct Navigation<'order, K, I, F> {

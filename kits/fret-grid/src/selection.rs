@@ -854,14 +854,22 @@ impl Grid {
                 }
                 self.set_cursor_for_seat(seat, key);
             }
-            InputEvent::KeyDown { stroke, .. }
-                if !response.consumed
-                    && matches!(stroke.key, KeyCode::GamepadL1 | KeyCode::GamepadR1)
-                    && tree.focused_for_seat(seat).is_some_and(|node| {
-                        node == parent || self.resident_item(tree, node).is_some()
-                    }) =>
+            InputEvent::GamepadButton {
+                button,
+                pressed: true,
+                repeat: false,
+                ..
+            }
+            | InputEvent::KeyDown {
+                stroke: fret_core::KeyStroke { key: button, .. },
+                repeat: false,
+            } if !response.consumed
+                && matches!(button, KeyCode::GamepadL1 | KeyCode::GamepadR1)
+                && tree.focused_for_seat(seat).is_some_and(|node| {
+                    node == parent || self.resident_item(tree, node).is_some()
+                }) =>
             {
-                let direction = if stroke.key == KeyCode::GamepadL1 {
+                let direction = if *button == KeyCode::GamepadL1 {
                     NavDirection::Up
                 } else {
                     NavDirection::Down
@@ -874,7 +882,13 @@ impl Grid {
                     return false;
                 }
             }
-            InputEvent::Confirm { .. }
+            InputEvent::GamepadButton {
+                button: KeyCode::GamepadSouth,
+                pressed: true,
+                repeat: false,
+                ..
+            }
+            | InputEvent::Confirm { .. }
             | InputEvent::KeyDown {
                 stroke:
                     fret_core::KeyStroke {
@@ -882,7 +896,7 @@ impl Grid {
                         ..
                     },
                 repeat: false,
-            } => {
+            } if !response.consumed || !matches!(event, InputEvent::GamepadButton { .. }) => {
                 let Some(target) = tree.input_activation().or(response.target) else {
                     return false;
                 };
