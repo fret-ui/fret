@@ -5,6 +5,7 @@ mod focus;
 pub mod history;
 mod layers;
 mod motion;
+pub mod navigation;
 mod placement;
 pub mod scope;
 pub mod selection;
@@ -34,6 +35,11 @@ pub use motion::{
     CurveTrack, DragSpring, DragSpring2D, DragSpringConfig, FlipState, KeyframeError,
     KeyframeTrack, MarkerEvent, MaterialParam, MotionProperty, MotionSample, SpringState,
     TransitionSpec, rubber_band,
+};
+pub use navigation::{
+    LeaveGuard, NavigationBudget, NavigationEntry, NavigationEntryId, NavigationEntryMut,
+    NavigationError, NavigationGuardToken, NavigationIntent, NavigationOutcome,
+    NavigationRestorableState, NavigationRestorableStateMut, NavigationStack, PendingNavigation,
 };
 pub use placement::{
     BehindPolicy, CollisionPolicy, FallbackStrategy, FitPlan, FitStatus, FloatingEngine,

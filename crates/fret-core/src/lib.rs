@@ -39,9 +39,12 @@ pub mod value;
 
 pub use behaviors::wake::{WakeLease, WakeLeaseId, WakeLeaseSnapshot, WakeReason, WakeRegistry};
 pub use behaviors::{
-    CollectionTopology, ControlledValue, CoreEditProposal, EditAddress, EditSession, FloatingSpec,
-    FocusScopeBranch, InputRoutePolicy, ItemEligibility, NavContinuation, NavDelegate,
-    OpenPresentation, OpeningId, PlacementStatus, PopupHopCredential, PresentationDestination,
+    CollectionTopology, ControlledValue, CoreEditProposal, EditAddress, EditHistory, EditSession,
+    FloatingSpec, FocusScopeBranch, InputRoutePolicy, ItemEligibility, LeaveGuard, NavContinuation,
+    NavDelegate, NavigationBudget, NavigationEntry, NavigationEntryId, NavigationEntryMut,
+    NavigationError, NavigationGuardToken, NavigationIntent, NavigationOutcome,
+    NavigationRestorableState, NavigationRestorableStateMut, NavigationStack, OpenPresentation,
+    OpeningId, PendingNavigation, PlacementStatus, PopupHopCredential, PresentationDestination,
     PresentationSeat, PresentationSource, PresentationUpdate, RoutingVerdict, ScopeExtent, ScopeId,
     ScopeKind, ScopePolicy, ScopeTree, SeatSelectionCursor, SelectionCore, SelectionDelta,
     TransactionSink, TransactionTargetStatus, WriterAuthority,
