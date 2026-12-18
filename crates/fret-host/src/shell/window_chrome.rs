@@ -131,6 +131,23 @@ impl ClientTitlebarConfig {
     }
 }
 
+impl TitlebarPlatform {
+    pub(in crate::session) fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+
+    /// Whether the client owns edge resizing. AppKit retains the native frame.
+    pub fn supports_client_resize(self) -> bool {
+        matches!(self, Self::Windows | Self::Linux)
+    }
+}
+
 impl TitlebarSafeInsets {
     /// Resolve logical padding for physically fixed native controls. RTL swaps
     /// the horizontal reservations. The resize strip never exceeds the bar.
@@ -157,7 +174,11 @@ impl TitlebarSafeInsets {
         Self {
             leading,
             trailing,
-            top: config.resize_border_width().min(height),
+            top: if platform.supports_client_resize() {
+                config.resize_border_width().min(height)
+            } else {
+                0.
+            },
             height,
         }
     }
@@ -443,13 +464,7 @@ impl HostSession {
         let Some(config) = slots.client_titlebar() else {
             return TitlebarSafeInsets::default();
         };
-        let platform = if cfg!(target_os = "macos") {
-            TitlebarPlatform::MacOs
-        } else if cfg!(target_os = "windows") {
-            TitlebarPlatform::Windows
-        } else {
-            TitlebarPlatform::Linux
-        };
+        let platform = TitlebarPlatform::current();
         let direction = match direction {
             LayoutDirection::Ltr => Direction::Ltr,
             LayoutDirection::Rtl => Direction::Rtl,
@@ -718,6 +733,103 @@ mod tests {
         host.set_dockspace(DockLayout::single(split)).unwrap();
         host.set_window_chrome_slots(slots()).unwrap();
         (host, publisher)
+    }
+
+    #[test]
+    fn moved_window_breaks_a_double_click_at_the_same_client_position() {
+        use crate::{HostCommand, HostConfig, TitlebarState};
+        use fret_core::InputDeviceId;
+        use std::time::{Duration, Instant};
+        use winit::{dpi::PhysicalPosition, event::WindowEvent};
+        let mut state = TitlebarState::new(HostWindowId::PRIMARY, &HostConfig::default());
+        let start = Instant::now();
+        let click = |state: &mut TitlebarState, ms| {
+            state.empty_press(
+                InputDeviceId::DEFAULT,
+                [100., 20.],
+                start + Duration::from_millis(ms),
+                (Default::default(), 1),
+            )
+        };
+        state.observe_geometry(&WindowEvent::Moved(PhysicalPosition::new(10, 10)));
+        assert!(matches!(
+            click(&mut state, 0),
+            Some(HostCommand::DragWindow { .. })
+        ));
+        state.observe_geometry(&WindowEvent::Moved(PhysicalPosition::new(60, 10)));
+        assert!(matches!(
+            click(&mut state, 100),
+            Some(HostCommand::DragWindow { .. })
+        ));
+        assert!(matches!(
+            click(&mut state, 200),
+            Some(HostCommand::SetMaximized { .. })
+        ));
+    }
+
+    #[test]
+    fn operable_splitter_and_drawer_own_their_edge_intersections() {
+        use crate::{HostConfig, TitlebarPlatform, TitlebarState};
+        use dockspace::{DockRoot, DockSide, DockSurface, EdgeDockSpec, RootId};
+        use fret_core::{PointerButton, PointerId, input::PointerPhase};
+        let (mut host, _) = session();
+        let item = |id: SurfaceId| DockNode::pane(ItemId::try_new(id.0).unwrap());
+        let split = DockNode::equal_split(Axis::Horizontal, [item(LEFT), item(RIGHT)]).unwrap();
+        let surface =
+            DockSurface::new(DOCK_SURFACE, DockRoot::new(RootId::const_new::<1>(), split))
+                .with_edge_dock(EdgeDockSpec::new(
+                    DockSide::Left,
+                    DockRoot::new(RootId::const_new::<2>(), item(TOP)),
+                    160.,
+                ));
+        host.set_window_chrome_slots(Default::default()).unwrap();
+        host.set_dockspace(DockLayout::new([surface]).unwrap())
+            .unwrap();
+        host.present_dock_layout(&(), SurfaceCoordinates::new([800, 400], 1., 1.))
+            .unwrap();
+        let frame = &host
+            .dock
+            .as_ref()
+            .unwrap()
+            .presented
+            .as_ref()
+            .unwrap()
+            .surface;
+        let layout = frame.layout();
+        let split = layout
+            .all_splitters()
+            .next()
+            .unwrap()
+            .draw_bounds
+            .center()
+            .x();
+        let drawer = layout.edge_docks[0].resize_handle.unwrap().center().x();
+        let points = [split, drawer].map(|x| LogicalPoint::new(x, 2.).unwrap());
+        assert!(matches!(
+            frame.hit_test(points[0]),
+            Some(SurfaceHit::Splitter { .. })
+        ));
+        assert!(matches!(
+            frame.hit_test(points[1]),
+            Some(SurfaceHit::EdgeDockResize { .. })
+        ));
+        let mut config = HostConfig::new("test", 800, 400);
+        config.client_titlebar = true;
+        let mut state = TitlebarState::new(HostWindowId::PRIMARY, &config)
+            .with_platform(TitlebarPlatform::Windows);
+        for point in points {
+            for phase in [
+                PointerPhase::Move([0.; 2]),
+                PointerPhase::Down(PointerButton::Primary),
+            ] {
+                let event = phase.at(PointerId::Mouse, [point.x() as f32, point.y() as f32]);
+                let (response, command) = host
+                    .dispatch_titlebar_input(&mut (), &mut state, &event, std::time::Instant::now())
+                    .unwrap();
+                assert!(!response.consumed && command.is_none());
+                assert_eq!(state.resize_cursor(), None);
+            }
+        }
     }
 
     #[test]

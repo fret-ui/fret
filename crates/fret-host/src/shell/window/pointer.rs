@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::TitlebarPlatform;
 use crate::{ClientTitlebarConfig, HostCommand, HostConfig, HostWindowId, ResizeDirection};
 use fret_core::{CursorIcon, InputDeviceId, PointerButton};
 use winit::dpi::PhysicalPosition;
@@ -76,6 +77,7 @@ pub struct TitlebarState {
     pub(in crate::session) window: HostWindowId,
     pub(in crate::session) enabled: bool,
     pub(in crate::session) size: [f32; 2],
+    client_resize: bool,
     maximized: bool,
     fullscreen: bool,
     resizable: bool,
@@ -87,17 +89,40 @@ pub struct TitlebarState {
 impl TitlebarState {
     /// Start a window lifetime with its logical client size and frame policy.
     pub fn new(window: HostWindowId, config: &HostConfig) -> Self {
+        Self::from_frame(
+            window,
+            config.client_titlebar,
+            config.resizable,
+            [config.width as f32, config.height as f32],
+        )
+    }
+
+    pub(super) fn from_frame(
+        window: HostWindowId,
+        enabled: bool,
+        resizable: bool,
+        size: [f32; 2],
+    ) -> Self {
         Self {
             window,
-            enabled: config.client_titlebar,
-            size: [config.width as f32, config.height as f32],
+            enabled,
+            size,
+            client_resize: TitlebarPlatform::current().supports_client_resize(),
             maximized: false,
             fullscreen: false,
-            resizable: config.resizable,
+            resizable,
             cursor: None,
             previous: None,
             claimed: None,
         }
+    }
+
+    /// Select a frame convention for a headless host. Defaults to the current platform.
+    #[must_use]
+    pub fn with_platform(mut self, platform: TitlebarPlatform) -> Self {
+        self.reset();
+        self.client_resize = platform.supports_client_resize();
+        self
     }
 
     /// Update observed window flags, including changes made outside the host.
@@ -110,7 +135,18 @@ impl TitlebarState {
         }
     }
 
-    /// Forget click history and cursor on focus loss, resize or slot replacement.
+    pub(in crate::session) fn observe_geometry(&mut self, event: &WindowEvent) {
+        if matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::SurfaceResized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            self.reset();
+        }
+    }
+
+    /// Forget click history and cursor on focus loss, geometry, modal or slot changes.
     pub fn reset(&mut self) {
         self.previous = None;
         self.cursor = None;
@@ -139,16 +175,23 @@ impl TitlebarState {
     }
 
     pub(in crate::session) fn resize_hit(
-        &mut self,
+        &self,
         point: [f32; 2],
         width: f32,
     ) -> Option<ResizeDirection> {
-        if !self.enabled || !self.resizable || self.fullscreen || self.maximized {
+        if !self.enabled
+            || !self.client_resize
+            || !self.resizable
+            || self.fullscreen
+            || self.maximized
+        {
             return None;
         }
-        let direction = frameless_resize_direction(point, self.size, width)?;
+        frameless_resize_direction(point, self.size, width)
+    }
+
+    pub(in crate::session) fn show_resize_cursor(&mut self, direction: ResizeDirection) {
         self.cursor = Some(resize_direction_cursor(direction));
-        Some(direction)
     }
 
     pub(in crate::session) fn empty_press(
@@ -159,7 +202,8 @@ impl TitlebarState {
         (config, generation): (ClientTitlebarConfig, u64),
     ) -> Option<HostCommand> {
         let window = self.window;
-        if config.double_click_maximize()
+        let can_toggle = config.double_click_maximize() && self.resizable && !self.fullscreen;
+        if can_toggle
             && self.previous.take().is_some_and(|last| {
                 last.device == device
                     && last.generation == generation
@@ -178,7 +222,7 @@ impl TitlebarState {
                 maximized: self.maximized,
             });
         }
-        self.previous = config.double_click_maximize().then_some(EmptyPress {
+        self.previous = can_toggle.then_some(EmptyPress {
             device,
             at,
             point,

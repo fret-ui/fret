@@ -116,9 +116,10 @@ impl HostSession {
         options: WindowOptions,
     ) -> Result<NativeWindow, HostError> {
         #[cfg(feature = "backend-wgpu")]
-        let options = WindowOptions {
-            transparent: attributes.transparent,
-            ..options
+        let options = {
+            let mut options = options;
+            options.transparent = attributes.transparent;
+            options
         };
         #[cfg(target_os = "macos")]
         let attributes = if !attributes.decorations
@@ -143,8 +144,7 @@ impl HostSession {
             .ok_or(HostError::BackendUnavailable)?
             .clone();
         let accesskit = accessibility::attach(event_loop, window.as_ref(), proxy)?;
-        let titlebar = super::TitlebarState::new(HostWindowId::PRIMARY, &self.config);
-        Ok(NativeWindow::new(window, accesskit, options, titlebar))
+        Ok(NativeWindow::new(window, accesskit, options))
     }
 
     #[cfg(feature = "backend-wgpu")]
