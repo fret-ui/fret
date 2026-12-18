@@ -1081,6 +1081,7 @@ dependencies = [
  "fret-driver",
  "fret-render",
  "fret-wgpu",
+ "js-sys",
  "kqueue",
  "notify",
  "objc2 0.6.5",
