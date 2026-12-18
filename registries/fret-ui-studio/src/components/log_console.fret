@@ -242,7 +242,7 @@ component LogFilter(
 
 skin LogHeaderSkin(compact: Bool = false) {
     w: 1fr
-    h: clamp($StudioDensityTokens.density.section, .fit, 112dp)
+    h: clamp($StudioDensityTokens.density.section, .fit, .unbounded)
     pad_x: $StudioTokens.space.sm
     gap: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section
@@ -254,39 +254,30 @@ skin LogHeaderSkin(compact: Bool = false) {
     }
 }
 
+skin LogFiltersSkin(compact: Bool = false) {
+    w: 100%
+    gap: $StudioTokens.space.sm
+    pad_y: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    when !compact { border_top: { width: 1px, color: $StudioTokens.border.default } }
+    when compact {
+        w: clamp(5.5rem, 1fr, 100%)
+        gap: $StudioTokens.space.xs
+        pad_y: 0dp
+        font_size: $StudioTokens.font.size_sm
+    }
+}
+
 component LogToolbar(compact: Bool, filters: Bool) {
-    if compact {
-        flow(key: "header", skin: LogHeaderSkin(compact: true), wrap: true, align_y: .center)
-            as export part header: Skin<Paint> {
-            slot heading
-            if filters {
-                flow(
-                    w: clamp(5.5rem, 1fr, 100%),
-                    wrap: true,
-                    align_y: .center,
-                    gap: $StudioTokens.space.xs,
-                    font_size: $StudioTokens.font.size_sm,
-                ) as export part filters: Skin<Paint> {
-                    slot controls
-                }
-            }
-            slot actions
-        }
-    } else {
-        flow(key: "header", skin: LogHeaderSkin, wrap: true, align_y: .center)
-            as export part header: Skin<Paint> {
-            slot heading
-            slot actions
-        }
+    flow(key: "header", skin: LogHeaderSkin(compact: compact), wrap: true, align_y: .center)
+        @container(axis: .inline) as export part header: Skin<Paint> {
+        slot heading
+        slot actions
         if filters {
-            flow(
-                w: 1fr,
-                wrap: true,
-                align_y: .center,
-                gap: $StudioTokens.space.sm,
-                pad: $StudioTokens.space.sm,
-                bg: $StudioTokens.surface.section,
-            ) as export part filters: Skin<Paint> {
+            flow(skin: LogFiltersSkin(compact: compact), wrap: true, align_y: .center)
+                as export part filters: Skin<Paint> {
+                when container.w < 108dp { w: 100% }
+                when container.w < 6rem { w: 100% }
                 slot controls
             }
         }
@@ -367,7 +358,9 @@ export component LogConsole(
                     font_weight: 600,
                     truncate: true,
                     selectable: false,
-                ) as export part title: Skin<Paint, Typography>
+                ) as export part title: Skin<Paint, Typography> {
+                    when container.w < 6rem { w: 1fr }
+                }
                 if let summary = count {
                     text(
                         summary,
@@ -386,6 +379,8 @@ export component LogConsole(
                     a11y_label: search_label,
                     placeholder: "Search logs…",
                 ) as export part search: Skin<Paint, Typography> {
+                    when container.w < 108dp { w: 100% }
+                    when container.w < 6rem { w: 100% }
                     on change(value) => emit self::search(value)
                 }
                 LogFilter(

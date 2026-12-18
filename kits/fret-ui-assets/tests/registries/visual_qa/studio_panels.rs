@@ -194,8 +194,10 @@ fn exercise_console(ui: &mut FretTester) {
 fn log_console_compact_merges_toolbar_into_single_row_and_preserves_filtering() {
     let mut standard = log_console(false, [880, 220], 1.0);
     let standard_height = assert_toolbar(&standard, false);
-    let header = visual(&standard, part(&standard, "header"));
-    assert!(visual(&standard, part(&standard, "search")).y >= header.y + header.height);
+    let title = visual(&standard, part(&standard, "title"));
+    let filters = visual(&standard, part(&standard, "filters"));
+    assert!(filters.y >= title.y + title.height - 0.1);
+    assert!(visual(&standard, part(&standard, "search")).y >= title.y + title.height - 0.1);
     exercise_console(&mut standard);
     for size in [[880, 220], [360, 200]] {
         for scale in [1.0, 2.0] {
@@ -210,4 +212,202 @@ fn log_console_compact_merges_toolbar_into_single_row_and_preserves_filtering() 
             }
         }
     }
+}
+
+#[test]
+fn log_console_compact_narrow_dock_at_double_text_scale_avoids_horizontal_overflow() {
+    let ui = log_console(true, [160, 320], 2.0);
+    let header = visual(&ui, part(&ui, "header"));
+    let filters = visual(&ui, part(&ui, "filters"));
+    let search = visual(&ui, part(&ui, "search"));
+    let viewport = visual(&ui, part(&ui, "viewport"));
+    assert!(
+        header.width > 0.0 && header.x >= -0.1 && header.x + header.width <= 160.1,
+        "{header:?}"
+    );
+    assert!(
+        filters.width > 0.0 && filters.x >= -0.1 && filters.x + filters.width <= 160.1,
+        "{filters:?}"
+    );
+    assert!(
+        search.width > 0.0 && search.x >= -0.1 && search.x + search.width <= 160.1,
+        "{search:?}"
+    );
+    assert!(
+        viewport.height > 0.0 && viewport.y >= header.y + header.height - 0.1,
+        "{header:?} vs {viewport:?}"
+    );
+    assert!(
+        search.y + search.height <= viewport.y + 0.1,
+        "{search:?} overlaps {viewport:?}"
+    );
+    for label in ["Info", "Warnings", "Errors", "Success"] {
+        let name = format!("Show {label}");
+        let toggle = only(
+            &ui,
+            Finder::Label(&name).and(Finder::Role(SemanticsRole::CheckBox)),
+        );
+        let rect = visual(&ui, toggle);
+        assert!(
+            rect.width > 0.0 && rect.x >= -0.1 && rect.x + rect.width <= 160.1,
+            "{label} {rect:?}"
+        );
+        assert!(
+            rect.y + rect.height <= viewport.y + 0.1,
+            "{label} {rect:?} overlaps {viewport:?}"
+        );
+    }
+}
+
+#[test]
+fn log_console_compact_with_tall_tools_pushes_viewport_down_without_overlap() {
+    const SOURCE: &str = r#"@fret(1)
+import { LogConsole, touch } from "@fret_ui/studio"
+
+export component Scene() {
+    col(w: 100vw, h: 100vh) @theme(apply: touch) {
+        LogConsole(
+            compact: true,
+            h: 1fr,
+            view_height: 1fr,
+            rows: [{ id: 1u64, message: "Ready" }],
+        ) {
+            fill tools {
+                button(
+                    w: 100%,
+                    h: 72dp,
+                    key: "tall_tool",
+                    align_y: .center,
+                    a11y_label: "Export logs",
+                ) {
+                    text("Export logs", selectable: false)
+                }
+            }
+        }
+    }
+}
+"#;
+    let ui = SceneBuilder::new(SOURCE, [320, 420]).mount();
+    let header = visual(&ui, part(&ui, "header"));
+    let tool = visual(&ui, keyed(&ui, "tall_tool"));
+    let filters = visual(&ui, part(&ui, "filters"));
+    let viewport = visual(&ui, part(&ui, "viewport"));
+    assert!(header.height > 112.0, "{header:?}");
+    assert!(tool.height >= 71.9, "{tool:?}");
+    assert!(viewport.height > 0.0, "{viewport:?}");
+    assert!(
+        header.y + header.height <= viewport.y + 0.1,
+        "{header:?} overlaps {viewport:?}"
+    );
+    assert!(
+        tool.y + tool.height <= viewport.y + 0.1,
+        "{tool:?} overlaps {viewport:?}"
+    );
+    assert!(
+        filters.y + filters.height <= viewport.y + 0.1,
+        "{filters:?} overlaps {viewport:?}"
+    );
+    assert!(!rects_overlap(header, viewport, 0.1));
+    assert!(!rects_overlap(tool, viewport, 0.1));
+    assert!(!rects_overlap(filters, viewport, 0.1));
+}
+
+#[test]
+fn log_console_toggling_compact_preserves_search_focus_and_node_identity() {
+    const SOURCE: &str = r#"@fret(1)
+import { LogConsole } from "@fret_ui/studio"
+
+extern compact_mode: Bool = "compact"
+
+export component Scene() {
+    col(w: 100vw, h: 100vh) {
+        LogConsole(
+            compact: compact_mode,
+            h: 1fr,
+            view_height: 1fr,
+            rows: [{ id: 1u64, message: "Ready" }],
+        )
+    }
+}
+"#;
+    let mut store = fret_data::DataStore::new();
+    let compact = store.path("compact");
+    assert!(store.set(compact, false.into()));
+    let mut ui = SceneBuilder::new(SOURCE, [880, 220]).store(store).mount();
+    let search = part(&ui, "search");
+    let occupant = ui.tree.occupant_id(search);
+    ui.click(&Finder::Id(search), true).unwrap();
+    assert!(ui.dispatch(InputEvent::TextCommit("warn".into())).consumed);
+    ui.pump_until_settled().unwrap();
+    assert_eq!(ui.tree.focused(), Some(search));
+    assert_eq!(ui.tree.text_edit(search).unwrap().draft(), "warn");
+
+    for next in [true, false] {
+        assert!(ui.store.set(compact, next.into()));
+        ui.pump_until_settled().unwrap();
+        assert_eq!(part(&ui, "search"), search);
+        assert_eq!(ui.tree.occupant_id(search), occupant);
+        assert_eq!(ui.tree.focused(), Some(search));
+        assert_eq!(ui.tree.text_edit(search).unwrap().draft(), "warn");
+    }
+}
+
+#[test]
+fn virtual_asset_grid_forwards_truncate_caption_to_virtual_rows_slot() {
+    const SOURCE: &str = r#"@fret(1)
+import { AssetGrid, AssetTile, StudioTokens } from "@fret_ui/studio"
+
+export component Scene() {
+    col(w: 100vw, h: 100vh, bg: $StudioTokens.surface.panel, text_style: $StudioTokens.font.body) {
+        AssetGrid(
+            virtualized: true,
+            truncate_caption: true,
+            view_height: 160dp,
+            content_height: 110dp,
+        ) {
+            fill virtual_rows(truncate_caption: single_line) {
+                row(w: 1fr, h: 100dp) {
+                    AssetTile(
+                        asset_key: 1u64,
+                        label: "vault-lighting.scene.ron",
+                        truncate_caption: single_line,
+                    ) as part option = option
+                }
+            }
+        }
+        AssetGrid(
+            virtualized: true,
+            multiple: true,
+            truncate_caption: false,
+            view_height: 160dp,
+            content_height: 110dp,
+        ) {
+            fill virtual_rows {
+                row(w: 1fr, h: 100dp) {
+                    AssetTile(asset_key: 2u64, label: "legacy-caller.scene.ron")
+                        as part option = option
+                }
+            }
+        }
+    }
+}
+"#;
+    let ui = SceneBuilder::new(SOURCE, [160, 420]).mount();
+    let truncated_tile = only(
+        &ui,
+        Finder::Label("vault-lighting.scene.ron").and(Finder::Key("tile")),
+    );
+    let caption = part_in(&ui, truncated_tile, "caption");
+    let options = ui.tree.node_text_leaf_options(caption).unwrap();
+    assert!(options.truncate);
+    assert_eq!(options.max_lines.unwrap().get(), 1);
+    let bounds = visual(&ui, caption);
+    assert!(bounds.height > 0.0 && bounds.height <= 18.0, "{bounds:?}");
+
+    let legacy_tile = only(
+        &ui,
+        Finder::Label("legacy-caller.scene.ron").and(Finder::Key("tile")),
+    );
+    let legacy_caption = part_in(&ui, legacy_tile, "caption");
+    assert!(ui.tree.node_text_leaf_options(legacy_caption).is_none());
 }
