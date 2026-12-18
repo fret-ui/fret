@@ -551,5 +551,99 @@ cpu_only! {
     use super::SCALE;
     use crate::cpu_preview;
     include!("contrast_cpu.rs");
+
+    #[test]
+    fn app_selection_checkmark_contrast() {
+        use fret_core::PointerButton;
+        use fret_test::golden::{RgbaImage, contrast_ratio};
+
+        let mut cpu = CpuGoldenRenderer::default();
+        let capture_dir = std::env::var_os("FRET_CAPTURE_P44_APP_PNG_DIR");
+        let mut strips = Vec::new();
+        for theme in ["light", "dark", "high-contrast"] {
+            let palette = registry_palette("app", theme);
+            let ink = palette("$accent.selection_mark");
+            let minimum = if theme == "dark" { 4.5 } else { 3.0 };
+            assert!(color_contrast(ink, palette("$surface.base")) >= minimum, "{theme}");
+            let selected = "$accent.selection_subtle";
+            let choice = [selected, "$accent.subtle"];
+            for (component, role, backgrounds, body) in [
+                ("Select", SemanticsRole::Option, choice, r#"Select(open <=> opened, value <=> chosen,
+                    options: [{id: 1u64, label: "Select"}, {id: 2u64, label: "Other"}])"#),
+                ("Combobox", SemanticsRole::Option, choice, r#"Combobox(open <=> opened, value <=> chosen,
+                    items: [{id: 1u64, label: "Combobox"}, {id: 2u64, label: "Other"}])"#),
+                // Menu keeps the selected fill when the pointer moves onto the item.
+                ("Menu", SemanticsRole::MenuItem, [selected, selected], r#"Menu(open <=> opened, selected: 1u64,
+                    items: [{id: 1u64, label: "Menu"}, {id: 2u64, label: "Other"}])"#),
+                ("Menu", SemanticsRole::MenuItemCheckBox, ["$surface.overlay", "$surface.hover"],
+                    r#"Menu(open <=> opened, items: [
+                        {id: 1u64, label: "Menu checkbox", checked: true}, {id: 2u64, label: "Other"}
+                    ])"#),
+            ] {
+                let mut store = DataStore::new();
+                let open = store.path("opened");
+                let chosen = store.path("chosen");
+                assert!(store.set(open, true.into()));
+                assert!(store.set(chosen, 1u64.into()));
+                let mut ui = mount_with_declarations(
+                    "app", theme, &[component], "extern opened: Bool?\nextern chosen: RowKey?", body, store,
+                );
+                settle(&mut ui);
+                let row = if role == SemanticsRole::MenuItemCheckBox {
+                    only(&ui, Finder::Role(role))
+                } else {
+                    only(&ui, Finder::Role(role).and(Finder::Label(component)))
+                };
+                let mark = if role == SemanticsRole::Option {
+                    ui.tree.find_by_key(row, "choice_checkmark").unwrap()
+                } else {
+                    part_in(&ui, row, "indicator")
+                };
+                let other_role = if role == SemanticsRole::Option { role } else { SemanticsRole::MenuItem };
+                let other = only(&ui, Finder::Label("Other").and(Finder::Role(other_role)));
+                let hover = PointerPhase::Move([0.0; 2]);
+                for (state, target, phase, expected) in [
+                    ("selected", other, hover, backgrounds[0]),
+                    ("active", row, hover, backgrounds[1]),
+                    ("pressed", row, PointerPhase::Down(PointerButton::Primary), "$surface.pressed"),
+                ] {
+                    let point = center(visual(&ui, target));
+                    ui.dispatch(phase.at(PointerId::Mouse, point));
+                    settle(&mut ui);
+                    let context = format!("{theme}/{component}/{role:?}/{state}");
+                    let bounds = visual(&ui, mark);
+                    let image = cpu.capture(&ui).unwrap().image;
+                    let x = (bounds.x * SCALE) as u32;
+                    let y = (bounds.y * SCALE) as u32;
+                    let bg = image.pixel(x - 2, y).unwrap();
+                    let [r, g, b, a] = bg;
+                    assert_eq!(Color::from_srgb8(r, g, b, a), palette(expected), "{context}");
+                    assert_eq!(ui.tree.node_foreground(mark), ink, "{context}");
+                    // Measure the stroke interior, excluding antialiased edge pixels.
+                    let mut ratio = 1.0_f32;
+                    for py in y..y + (bounds.height * SCALE) as u32 {
+                        for px in x..x + (bounds.width * SCALE) as u32 {
+                            ratio = ratio.max(contrast_ratio(image.pixel(px, py).unwrap(), bg));
+                        }
+                    }
+                    assert!(ratio >= minimum, "{context}: {ratio:.3}:1");
+                    if theme == "dark" && capture_dir.is_some() {
+                        eprintln!("{context}: {ratio:.3}:1");
+                        let rect = visual(&ui, row);
+                        let stride = image.size()[0] as usize * 4;
+                        let top = (rect.y * SCALE) as usize;
+                        let bottom = ((rect.y + rect.height) * SCALE) as usize;
+                        strips.extend_from_slice(&image.bytes()[top * stride..bottom * stride]);
+                    }
+                }
+            }
+        }
+        if let Some(dir) = capture_dir {
+            let width = super::SIZE[0] * SCALE as u32;
+            let height = strips.len() as u32 / (4 * width);
+            RgbaImage::from_rgba8([width, height], strips).unwrap()
+                .save_png(&std::path::Path::new(&dir).join("dark-choice-checkmarks.png")).unwrap();
+        }
+    }
 }
 gpu_only! { include!("contrast_gpu.rs"); }

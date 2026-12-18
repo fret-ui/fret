@@ -75,7 +75,7 @@ export(package) component ChoiceRow<K>(
             $Icons.check,
             key: "choice_checkmark",
             size: 16dp,
-            color: $AppTokens.accent.selection,
+            color: $AppTokens.accent.selection_mark,
             opacity: 0.0,
             a11y: .decorative,
         ) @visual_from(&option, .selected, .disabled) {

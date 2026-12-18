@@ -123,6 +123,32 @@ component TableRow(
     }
 }
 
+component SortHeading(label: String, direction: SortDirection) {
+    row(w: 100%, h: 100%, align_y: .center, gap: $AppTokens.space.xs, hit: .none) {
+        text(
+            label,
+            w: 1fr,
+            font_size: $AppTokens.font.size_md,
+            line_height: 1.4x,
+            font_weight: 500,
+            selectable: false,
+            truncate: true,
+            hit: .none,
+        )
+        Icon(
+            glyph: match direction {
+                .Ascending => $Icons.arrow_up,
+                .Descending => $Icons.arrow_down,
+                .None => $Icons.sort,
+            },
+            size: 12dp,
+            color: direction == .None ? $AppTokens.text.muted : $AppTokens.text.primary,
+            a11y: .decorative,
+            hit: .none,
+        )
+    }
+}
+
 export component DataTable(
     label: String = "Data table",
     variant: DataTableVariant = .Default,
@@ -191,8 +217,8 @@ export component DataTable(
                             overflow: .clip,
                             item_key: column.id,
                         ) as export part column_clip: Skin<Paint> {
-                            if sortable || sort_column == column.id {
-                                let active_sort: SortDirection = sort_column == column.id ? sort_direction : .None
+                            let active_sort: SortDirection = sort_column == column.id ? sort_direction : .None
+                            if sortable {
                                 button(
                                     key: column.id,
                                     w: 1fr,
@@ -215,35 +241,22 @@ export component DataTable(
                                 ) as export part column: Skin<Paint, Typography> {
                                     when .hover { bg: $AppTokens.surface.hover }
                                     on click => emit self::sort(column.id)
-                                    row(
-                                        w: 100%,
-                                        h: 100%,
-                                        align_y: .center,
-                                        gap: $AppTokens.space.xs,
-                                        hit: .none,
-                                    ) {
-                                        text(
-                                            column.label,
-                                            w: 1fr,
-                                            font_size: $AppTokens.font.size_md,
-                                            line_height: 1.4x,
-                                            font_weight: 500,
-                                            selectable: false,
-                                            truncate: true,
-                                            hit: .none,
-                                        )
-                                        Icon(
-                                            glyph: match active_sort {
-                                                .Ascending => $Icons.arrow_up,
-                                                .Descending => $Icons.arrow_down,
-                                                .None => $Icons.sort,
-                                            },
-                                            size: 12dp,
-                                            color: active_sort == .None ? $AppTokens.text.muted : $AppTokens.text.primary,
-                                            a11y: .decorative,
-                                            hit: .none,
-                                        )
-                                    }
+                                    SortHeading(label: column.label, direction: active_sort)
+                                }
+                            } else if active_sort != .None {
+                                row(
+                                    key: column.id,
+                                    w: 1fr,
+                                    h: 100%,
+                                    pad_start: $AppTokens.space.sm,
+                                    pad_end: $AppTokens.space.sm,
+                                    color: $AppTokens.text.primary,
+                                    item_key: column.id,
+                                    role: .columnheader,
+                                    aria_sort: active_sort == .Ascending ? .ascending : .descending,
+                                    a11y_label: column.label,
+                                ) as export part column: Skin<Paint, Typography> {
+                                    SortHeading(label: column.label, direction: active_sort)
                                 }
                             } else {
                                 text(

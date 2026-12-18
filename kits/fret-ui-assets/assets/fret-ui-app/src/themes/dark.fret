@@ -33,6 +33,7 @@ export theme dark for AppTokens {
         selection_hover = #2F6FEB
         selection_active = #1D4ED8
         selection_subtle = #1C2A40
+        selection_mark = #93C5FD
     }
     border {
         // The mid-gray source keeps both decorative borders soft over the dark surface ladder.
