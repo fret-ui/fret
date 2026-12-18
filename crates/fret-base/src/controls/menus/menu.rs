@@ -1241,6 +1241,79 @@ impl BaseRuntime {
                 menu.open.presented != self.floating.opening(tree, layer).is_some()
             })
     }
+
+    /// Detaches and parks a menu control's in-tree layer so a host popup or window
+    /// overlay portal can present it without emitting a `Commit(Bool(false))` write.
+    ///
+    /// Returns `true` when `target` resolved to a popup menu control whose in-tree
+    /// layer presentation was handed off.
+    pub fn handoff_menu_presentation(&mut self, tree: &mut UiTree, target: NodeId) -> bool {
+        let Some(id) = self
+            .control(target)
+            .or_else(|| self.part_owner(target).map(|owner| owner.control))
+        else {
+            return false;
+        };
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let Behavior::Menus(menu) = &control.behavior else {
+            return false;
+        };
+        if !menu.popup() {
+            return false;
+        }
+        let content = control.part(CONTENT).or(menu.layer);
+        let parent = menu.parent;
+        let mut closed_layer = false;
+        if let Some(layer) = content {
+            closed_layer |= self.floating.close(tree, layer);
+            if tree.layers().contains(layer) {
+                closed_layer |= tree.close_layer(layer);
+            }
+            if !tree.layers().is_layer_root(layer) {
+                self.floating.park(tree, layer);
+            }
+        }
+        let close = if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
+            menu.detached = true;
+            menu.closing = false;
+            menu.pending_open.clear();
+            menu.opening = None;
+            menu.hover = None;
+            menu.hover_leave = None;
+            menu.branch_hovers.clear();
+            menu.open.set_requested_open(false);
+            menu.open.retire();
+            if let Some(hold) = menu.context_hold.take() {
+                hold.cancel(tree);
+            }
+            menu.completion.take().map(|(_, close)| close)
+        } else {
+            None
+        };
+        if let Some(owner) = parent
+            && let Some(group) = self.controls.get_mut(owner)
+            && let Behavior::Menus(menu) = &mut group.behavior
+            && menu.active_child == Some(id)
+        {
+            menu.active_child = None;
+        }
+        self.menus.menu_bar_presses.retain(|_, press| {
+            if press.menu != id && press.panel.is_none_or(|(owner, _)| owner != id) {
+                return true;
+            }
+            press.lease.release(tree);
+            false
+        });
+        self.timed.remove(&id);
+        self.anchored_overlays.remove(&id);
+        if let Some(close) = close {
+            self.abort_menu_close(tree, close);
+        }
+        self.project_synced_control(tree, id);
+        closed_layer || content.is_some()
+    }
 }
 
 fn invoker_direction(tree: &UiTree, root: NodeId, anchor: Option<NodeId>) -> LayoutDirection {

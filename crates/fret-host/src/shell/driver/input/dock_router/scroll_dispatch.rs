@@ -11,6 +11,13 @@ impl<A: HostApp> Driver<A> {
         now: Instant,
     ) {
         self.retire_blocked_scrolls(event_loop, now);
+        let overlay_excluded = self.session.modal_input_lock().is_some_and(|lock| {
+            self.session
+                .overlay_surface()
+                .is_some_and(|overlay_surface| {
+                    lock.blocks_target(&self.session, id, Some(overlay_surface))
+                })
+        });
         let host = &mut self.session;
         let native = &mut host.drag.native;
         let key = (device, PointerId::Mouse);
@@ -20,7 +27,7 @@ impl<A: HostApp> Driver<A> {
         let dock = host.dock.as_ref().filter(|_| id == HostWindowId::PRIMARY);
         let previous_source = window.trackpad.source(key);
         let current_surface = if let Some(dock) = dock {
-            dock.scroll_pane_hit(&host.surfaces, device, point)
+            dock.primary_surface_hit(&host.surfaces, key, point, |_| !overlay_excluded)
                 .map(|(surface, _)| surface)
         } else {
             window.active

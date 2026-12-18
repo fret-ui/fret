@@ -197,10 +197,12 @@ impl ChromeBindings {
 impl DockContainer {
     pub(super) fn dock_item(&self, surface: SurfaceId) -> Result<ItemId, HostError> {
         self.bound_item(surface)
-            .filter(|_| {
-                self.slots.item(surface).is_none() && self.pending_slots.item(surface).is_none()
-            })
+            .filter(|_| !self.reserves_chrome_surface(surface))
             .ok_or(HostError::Dock)
+    }
+
+    pub(in crate::session) fn reserves_chrome_surface(&self, surface: SurfaceId) -> bool {
+        self.slots.item(surface).is_some() || self.pending_slots.item(surface).is_some()
     }
 }
 
@@ -226,14 +228,23 @@ impl HostSession {
         ChromeBindings::resolve(config, dock, &self.surfaces)
     }
 
-    /// Stages registered chrome for the next successful presentation. Input and
-    /// accessibility keep their committed placements until that frame is visible.
-    pub fn set_window_chrome_slots(&mut self, config: WindowChromeSlots) -> Result<(), HostError> {
+    pub(in crate::session) fn set_window_chrome_slots_returning_closed(
+        &mut self,
+        config: WindowChromeSlots,
+    ) -> Result<Vec<crate::session::popup_bridge::OverlayMenuState>, HostError> {
         let slots = self.resolve_chrome_slots(config)?;
         self.dock.as_mut().ok_or(HostError::Dock)?.pending_slots = slots;
+        let closed = self.close_overlay_menus_not_on(config.overlay());
         if let Some(window) = self.windows.get_mut(&HostWindowId::PRIMARY) {
             window.request_redraw();
         }
+        Ok(closed)
+    }
+
+    /// Stages registered chrome for the next successful presentation. Input and
+    /// accessibility keep their committed placements until that frame is visible.
+    pub fn set_window_chrome_slots(&mut self, config: WindowChromeSlots) -> Result<(), HostError> {
+        let _ = self.set_window_chrome_slots_returning_closed(config)?;
         Ok(())
     }
 }
@@ -786,5 +797,47 @@ mod tests {
             assert_eq!(pixel(x, 363), [r, g, b, 255]);
         }
         assert_eq!(pixel(400, 200), [86, 98, 114, 255]);
+    }
+
+    #[test]
+    fn pending_overlay_slot_reserves_surface_against_same_batch_open_window() {
+        use crate::session::{
+            HostConfig,
+            driver::{Driver, native_shutdown::NoWindows},
+            window::{WindowOptions, window_attributes},
+        };
+
+        const OVERLAY: SurfaceId = SurfaceId(5);
+        let (mut host, _publisher) = session();
+        assert!(host.add_tab(OVERLAY, make_surface(LEFT, "Overlay"), KeepLifecycle::Keep));
+        let mut driver = Driver::new(host, ());
+        driver
+            .set_window_chrome_slots(&NoWindows, slots().with_overlay(OVERLAY))
+            .unwrap();
+
+        // Staged slot is reserved for presentation admission before the first redraw,
+        // while committed visibility queries remain strictly on committed slots.
+        assert!(
+            driver
+                .session
+                .dock
+                .as_ref()
+                .unwrap()
+                .reserves_chrome_surface(OVERLAY)
+        );
+        assert!(driver.session.surface_is_reserved_for_presentation(OVERLAY));
+        assert_eq!(driver.session.overlay_surface(), None);
+
+        let config = HostConfig::default();
+        let err = driver
+            .open_independent(
+                &NoWindows,
+                OVERLAY,
+                HostWindowId(2),
+                window_attributes(&config),
+                WindowOptions::from(&config),
+            )
+            .unwrap_err();
+        assert!(matches!(err, HostError::SurfaceAlreadyPresented(OVERLAY)));
     }
 }

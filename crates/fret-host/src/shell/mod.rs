@@ -1806,7 +1806,11 @@ records! {
         shutdown_deadline: Option<std::time::Instant>, exiting: bool,
         deferred_close: HashMap<HostWindowId, ClosePlan>, exit_pending: Option<Vec<ExitClose>>,
         closing_surfaces: HashMap<SurfaceId, HostWindowId>,
+        overlay_modal_return_surface: Option<SurfaceId>,
         overlay_menus: Vec<popup_bridge::OverlayMenuState>,
+        parked_overlay_menu_roots: HashMap<SurfaceId, NodeId>,
+        #[cfg(feature = "backend-cpu")]
+        capture_mismatched_layouts: HashMap<SurfaceId, (fret_core::TreeId, u64, [f32; 2])>,
         menu_popup_epoch: u64,
     }
 }
@@ -1883,6 +1887,15 @@ impl HostSession {
                 .dock
                 .as_ref()
                 .is_some_and(|dock| dock.closing.contains(&surface))
+    }
+
+    pub(super) fn surface_is_reserved_for_presentation(&self, surface: SurfaceId) -> bool {
+        self.surface_is_closing(surface)
+            || self.window_for_surface(surface).is_some()
+            || self
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.reserves_chrome_surface(surface))
     }
 
     fn check_surface_admission(&self, surface: SurfaceId) -> Result<(), HostError> {
@@ -1998,6 +2011,16 @@ impl HostSession {
             && let Some(dock) = &self.dock
         {
             if let Some(pane) = dock.placement(surface) {
+                #[cfg(feature = "backend-cpu")]
+                if let Some(&(tree_id, revision, captured_size)) =
+                    self.capture_mismatched_layouts.get(&surface)
+                    && ui.tree.id() == tree_id
+                    && ui.tree.settled_layout_revision() == revision
+                    && ((captured_size[0] - pane.layout_bounds.width).abs() > 0.5
+                        || (captured_size[1] - pane.layout_bounds.height).abs() > 0.5)
+                {
+                    return None;
+                }
                 rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
                 return rect.intersection(pane.clip);
             }
@@ -2143,7 +2166,12 @@ impl HostSession {
                 cpu_display: None,
                 next_window: 2, fatal: None, shutdown_deadline: None, exiting: false,
                 deferred_close: HashMap::new(), exit_pending: None, closing_surfaces: HashMap::new(),
-                overlay_menus: Vec::new(), menu_popup_epoch: 0,
+                overlay_modal_return_surface: None,
+                overlay_menus: Vec::new(),
+                parked_overlay_menu_roots: HashMap::new(),
+                #[cfg(feature = "backend-cpu")]
+                capture_mismatched_layouts: HashMap::new(),
+                menu_popup_epoch: 0,
             }
         };
         fn active_mut(&mut self, id: HostWindowId) -> Option<(&mut NativeWindow, SurfaceId, &mut HostedSurface, &mut TextLayoutCache)> = {

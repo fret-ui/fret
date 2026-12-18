@@ -15,6 +15,13 @@ impl<A: HostApp> Driver<A> {
         let modal = self.session.modal_input_lock();
         let scope = self.session.dock_modal_scope(modal);
         let chrome_blocked = scope.blocks(None);
+        let overlay_excluded = modal.is_some_and(|lock| {
+            self.session
+                .overlay_surface()
+                .is_some_and(|overlay_surface| {
+                    lock.blocks_target(&self.session, id, Some(overlay_surface))
+                })
+        });
         let now = self.session.dock.as_ref()?.input_clock.elapsed();
         let button = match *event {
             InputEvent::PointerDown { button, .. } | InputEvent::PointerUp { button, .. } => button,
@@ -164,8 +171,32 @@ impl<A: HostApp> Driver<A> {
                 *released = point;
             }
         }
-        let overlay =
-            position.and_then(|_| dock.overlay_hit(&self.session.surfaces, contact, point));
+        if matches!(phase, Mouse::Down(_) | Mouse::Up(_))
+            && self.route_overlay_menu_outside_press_with_point(
+                event_loop,
+                id,
+                contact,
+                phase,
+                position.map(|_| point),
+            )
+        {
+            if let Some(dock) = self.session.dock.as_mut() {
+                dock.physical_presses.remove(&contact);
+                if matches!(phase, Mouse::Down(PointerButton::Primary))
+                    && contact.1 != PointerId::Mouse
+                {
+                    dock.swallowed_release.insert(contact);
+                }
+            }
+            return None;
+        }
+        let window = self.session.windows.get_mut(&id)?;
+        let dock = self.session.dock.as_mut()?;
+        let overlay = position.and_then(|_| {
+            dock.overlay_hit_allowed(&self.session.surfaces, contact, point, |_| {
+                !overlay_excluded
+            })
+        });
         let clearance = {
             let frame = dock.presented.as_ref()?;
             let in_bounds = !window.occluded && frame.mapping.contains_logical_point(point);
