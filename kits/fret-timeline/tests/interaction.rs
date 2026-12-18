@@ -1606,7 +1606,7 @@ fn clipboard_keeps_subframe_offsets_authored_tangents_holds_and_event_labels() {
         meta: true,
         ..Default::default()
     };
-    let pane = TimelinePane::CurveEditor;
+    let pane = TimelinePane::DopeSheet;
     assert_eq!(
         press(&mut timeline, &mut doc, character("c"), ctrl, pane),
         Ok(TimelineKeyOutcome::Copied(5))
@@ -2010,8 +2010,24 @@ fn curve_shortcuts_skip_event_tracks_and_preserve_other_seat_anchors() {
         press(&mut timeline, &mut doc, step, alt, pane),
         Ok(TimelineKeyOutcome::Playhead(2.0))
     );
-    // A selection carried across a pane switch must not delete a hidden event either.
+    // Carry both the selection and a whole-timeline clipboard across the pane switch.
+    timeline.set_mode(TimelineMode::CurveEditor);
+    assert!(timeline.set_playhead(5.0));
+    assert_eq!(timeline.copy_selected_keys(), Ok(1));
+    let clipboard = timeline.clipboard().clone();
     for (key, mods) in [
+        (character("I"), Modifiers::default()),
+        (KeyCode::Insert, Modifiers::default()),
+        (character("d"), Modifiers::PRIMARY),
+        (
+            character("D"),
+            Modifiers {
+                meta: true,
+                ..Default::default()
+            },
+        ),
+        (character("c"), Modifiers::PRIMARY),
+        (character("v"), Modifiers::PRIMARY),
         (KeyCode::Delete, Modifiers::default()),
         (character("x"), Modifiers::PRIMARY),
     ] {
@@ -2020,6 +2036,8 @@ fn curve_shortcuts_skip_event_tracks_and_preserve_other_seat_anchors() {
             Ok(TimelineKeyOutcome::Handled)
         );
         assert_eq!(doc.attempts, 0);
+        assert_eq!(timeline.clipboard(), &clipboard);
+        assert!(timeline.selection().contains(&event_id));
     }
     let primary = Modifiers {
         meta: true,
@@ -2069,4 +2087,89 @@ fn curve_shortcuts_skip_event_tracks_and_preserve_other_seat_anchors() {
         doc.snapshot.track(EVENTS).unwrap().event_keys().unwrap(),
         [event(8, 1.5), event(9, 3.0)]
     );
+}
+
+#[test]
+fn curve_authoring_filters_mixed_selections_and_whole_timeline_clipboards() {
+    let pane = TimelinePane::CurveEditor;
+    for (key, mods) in [
+        (character("i"), Modifiers::default()),
+        (KeyCode::Insert, Modifiers::default()),
+        (character("d"), Modifiers::PRIMARY),
+        (character("v"), Modifiers::PRIMARY),
+        (character("x"), Modifiers::PRIMARY),
+        (KeyCode::Delete, Modifiers::default()),
+    ] {
+        let (model, ids) = snapshot();
+        let mut timeline = TimelineController::new(model);
+        let mut doc = Document::default();
+        select_keys(
+            &mut timeline,
+            &[
+                TimelineSelectId::Key(EVENTS, KeyId::Event(8)),
+                TimelineSelectId::Key(NUMERIC, ids[1].into()),
+            ],
+        );
+        timeline.set_mode(TimelineMode::CurveEditor);
+        assert!(timeline.set_playhead(5.0));
+        assert_eq!(
+            press(
+                &mut timeline,
+                &mut doc,
+                character("c"),
+                Modifiers::PRIMARY,
+                pane
+            ),
+            Ok(TimelineKeyOutcome::Copied(1))
+        );
+        assert_eq!(timeline.clipboard().keys()[0].track, NUMERIC);
+        assert_eq!(timeline.clipboard().keys()[0].time_offset, 0.0);
+        assert_eq!(timeline.copy_selected_keys(), Ok(2));
+        assert!(matches!(
+            press(&mut timeline, &mut doc, key, mods, pane),
+            Ok(TimelineKeyOutcome::Committed(_))
+        ));
+        assert_eq!(doc.attempts, 1);
+        assert_eq!(doc.undo[0].changes().len(), 1);
+        assert_eq!(doc.undo[0].changes()[0].track(), NUMERIC);
+        assert_eq!(
+            doc.snapshot.track(EVENTS).unwrap().event_keys().unwrap(),
+            [event(8, 1.5), event(9, 3.0)]
+        );
+    }
+}
+
+#[test]
+fn explicit_authoring_commands_keep_their_whole_timeline_scope() {
+    let mut timeline = TimelineController::new(snapshot().0);
+    let mut doc = Document::default();
+    let seat = SeatId::PRIMARY;
+    select_keys(
+        &mut timeline,
+        &[TimelineSelectId::Key(EVENTS, KeyId::Event(8))],
+    );
+    timeline.set_mode(TimelineMode::CurveEditor);
+    assert_eq!(timeline.copy_selected_keys(), Ok(1));
+    assert!(timeline.set_playhead(5.0));
+    assert!(
+        timeline
+            .duplicate_selected_keys(seat, &mut doc)
+            .unwrap()
+            .is_some()
+    );
+    assert!(timeline.set_playhead(6.0));
+    assert!(
+        timeline
+            .insert_at_playhead(seat, &mut doc)
+            .unwrap()
+            .is_some()
+    );
+    assert!(timeline.set_playhead(7.0));
+    assert!(timeline.paste_keys(seat, &mut doc).unwrap().is_some());
+    assert!(timeline.delete_selected_keys(&mut doc).unwrap().is_some());
+    assert_eq!(doc.attempts, 4);
+    for tx in &doc.undo {
+        assert_eq!(tx.changes().len(), 1);
+        assert_eq!(tx.changes()[0].track(), EVENTS);
+    }
 }

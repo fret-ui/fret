@@ -165,11 +165,13 @@ export component OutlinerRow(
                 selectable: false,
             ) as export part label: Skin<Paint, Typography>
             if editing {
-                for identity in [row_key] key f"{identity}:{label}" {
-                    RenameEditor(label: label, disabled: disabled)
-                        as export part input = input: Skin<Paint, Typography> {
-                        on rename(next) => emit self::rename(identity, next)
-                        on cancel => emit self::cancel_rename(identity)
+                for identity in [row_key] key identity {
+                    for accepted in [label] key accepted {
+                        RenameEditor(label: accepted, disabled: disabled)
+                            as export part input = input: Skin<Paint, Typography> {
+                            on rename(next) => emit self::rename(identity, next)
+                            on cancel => emit self::cancel_rename(identity)
+                        }
                     }
                 }
             }

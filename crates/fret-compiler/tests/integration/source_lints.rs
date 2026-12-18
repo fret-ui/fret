@@ -202,6 +202,49 @@ export component App(angle: Angle = 45deg, show: Bool = false) {
 }
 
 #[test]
+fn formatted_row_keys_can_alias_retained_state_even_in_singleton_loops() {
+    expect_warnings(
+        r#"
+struct Item { id: RowKey }
+component Draft() {
+    state draft: String = ""
+    text(draft)
+}
+component Wrapper() { row { Draft() } }
+export component App(owner: RowKey, label: String, rows: List<Item>, ids: List<RowKey>) {
+    state current: RowKey = owner
+    let alias = current
+    col {
+        for tag in [label] key f"{alias}:{tag}" { Draft() }
+        for identity in [owner] key f"{identity}:{label}" { Wrapper() }
+        for item in rows key f"row:{item.id}" { text_input() }
+        for id in ids key f"{id}" { Draft() }
+        for value in [label] key f"{owner}:{value}" { text_area() }
+    }
+}
+"#,
+        "duplicate_or_shadowed_key",
+        5,
+    );
+    expect_warnings(
+        r#"
+component Editor() { text_input() }
+export component App(owner: RowKey, label: String, row_key: String) {
+    col {
+        for identity in [owner] key identity {
+            for accepted in [label] key accepted { Editor() }
+        }
+        for identity in [owner] key f"{identity}:{label}" { text(label) }
+        for identity in [row_key] key f"row:{identity}" { Editor() }
+    }
+}
+"#,
+        "duplicate_or_shadowed_key",
+        0,
+    );
+}
+
+#[test]
 fn duplicate_or_shadowed_key_tracks_ancestors_and_feasible_siblings() {
     expect_warnings(
         r##"

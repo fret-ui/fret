@@ -1212,14 +1212,22 @@ impl Lints<'_, '_> {
                 if let Some(source) = for_node.source()
                     && source.virtualization().is_none()
                     && let Some(key_expr) = source.key_expression()
-                    && constant_loop_key(&key_expr)
-                    && !singleton_iterable(source.iterable(), locals)
                 {
-                    self.emit(
-                        "duplicate_or_shadowed_key",
-                        key_expr.syntax(),
-                        "constant loop key collides across iterations",
-                    );
+                    if constant_loop_key(&key_expr)
+                        && !singleton_iterable(source.iterable(), locals)
+                    {
+                        self.emit(
+                            "duplicate_or_shadowed_key",
+                            key_expr.syntax(),
+                            "constant loop key collides across iterations",
+                        );
+                    } else if super::loop_keys::loses_identity(self.source, &for_node, &key_expr) {
+                        self.emit(
+                            "duplicate_or_shadowed_key",
+                            key_expr.syntax(),
+                            "formatting a RowKey can reuse another row's local state. Key the loop on the raw RowKey and use a nested key for the edit session",
+                        );
+                    }
                 }
                 if let Some(body) = for_node.body() {
                     self.key_block(body.syntax(), locals, ancestors, siblings, active);

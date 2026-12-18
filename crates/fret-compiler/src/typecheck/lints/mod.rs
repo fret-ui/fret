@@ -6,6 +6,7 @@ mod craft;
 pub(in crate::typecheck) mod events;
 mod frame_control;
 mod length_tokens;
+mod loop_keys;
 mod presentation_cost;
 mod rtl;
 mod sizing;

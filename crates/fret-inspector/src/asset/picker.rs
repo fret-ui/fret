@@ -496,10 +496,9 @@ impl AssetPicker {
             options.with_drop_allowed(&drop_allowed),
         );
         if !response.suppressed {
-            let target = response.target;
             response.consumed |=
                 self.browser
-                    .route_marquee(tree, self.surface.root, &event, target, captured);
+                    .route_marquee(tree, self.surface.root, &event, &response, captured);
             if let Some(id) = self
                 .browser
                 .route(tree, self.surface.root, &event, &mut response)
@@ -536,26 +535,32 @@ impl AssetPicker {
         if !self.owns(tree, store) || request.semantics_id != tree.semantics_id(request.target) {
             return false;
         }
-        if request.action == SemanticsActions::ACTIVATE && self.parts.clear == Some(request.target)
-        {
-            return tree.semantic_action_allowed(self.surface.root, request.target, request.action)
-                && tree.trigger_for_seat(
+        if request.action == SemanticsActions::ACTIVATE {
+            if !tree.semantic_action_allowed_for_seat(
+                self.surface.root,
+                seat,
+                request.target,
+                request.action,
+            ) {
+                return false;
+            }
+            if self.parts.clear == Some(request.target) {
+                return tree.trigger_for_seat(
                     request.target,
                     &EventKind::Click,
                     ChangeSource::Programmatic,
                     seat,
                 );
-        }
-        if request.action == SemanticsActions::ACTIVATE
-            && tree.semantic_action_allowed(self.surface.root, request.target, request.action)
-            && let Some(id) = self
+            }
+            if let Some(id) = self
                 .browser
                 .activate(tree, self.surface.root, seat, request.target)
-            && self.accepts(catalog, id)
-        {
-            self.emit_pick(tree, id, ChangeSource::Programmatic, seat);
-            self.browser.project(tree);
-            return true;
+                && self.accepts(catalog, id)
+            {
+                self.emit_pick(tree, id, ChangeSource::Programmatic, seat);
+                self.browser.project(tree);
+                return true;
+            }
         }
         runtime
             .dispatch_semantic_detailed(tree, store, self.surface.root, seat, request)
@@ -592,9 +597,10 @@ impl AssetPicker {
         {
             return None;
         }
-        let (source, assignment, edit_key) = match action {
+        let (source, seat, assignment, edit_key) = match action {
             UiAction::Trigger {
                 source,
+                seat,
                 action: id,
                 payload,
                 surface,
@@ -612,10 +618,11 @@ impl AssetPicker {
                 } else {
                     return None;
                 };
-                (*source, AssetAssignment::Set(asset), key)
+                (*source, *seat, AssetAssignment::Set(asset), key)
             }
             UiAction::Trigger {
                 source,
+                seat,
                 action: id,
                 payload: None,
                 surface,
@@ -624,7 +631,7 @@ impl AssetPicker {
                 && *id == self.clear
                 && self.parts.clear == Some(*source) =>
             {
-                (*source, AssetAssignment::Clear, None)
+                (*source, *seat, AssetAssignment::Clear, None)
             }
             UiAction::DragDrop {
                 target,
@@ -634,12 +641,14 @@ impl AssetPicker {
                 ..
             } if *surface == self.surface && self.parts.drop_target == Some(*target) => (
                 *target,
+                // DragDrop carries no seat. Match the drop target's admission check.
+                SeatId::PRIMARY,
                 AssetAssignment::Set(AssetId::from_drag_payload(payload)?),
                 None,
             ),
             _ => return None,
         };
-        tree.can_interact_in(self.surface.root, source, Interaction::Edit)
+        tree.can_interact_for_seat(self.surface.root, seat, source, Interaction::Edit)
             .then_some(AssetPickerRequest {
                 assignment,
                 edit_key,

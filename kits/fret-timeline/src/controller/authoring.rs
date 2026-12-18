@@ -46,6 +46,12 @@ struct Insertion {
     value: TimelineKeyValue,
 }
 
+impl TimelinePane {
+    fn includes(self, track: &TimelineTrack) -> bool {
+        self == Self::DopeSheet || track.curve().is_some()
+    }
+}
+
 impl TimelineController {
     /// Routes a focused pane's keyboard input. Escape cancels an edit owned by the input seat.
     /// Playhead outcomes carry a host seek intent.
@@ -98,10 +104,7 @@ impl TimelineController {
                 return Ok(Outcome::Handled);
             }
             KeyCode::Character(key) if exact_primary && key.eq_ignore_ascii_case("x") => {
-                let mut keys = self.selected_keys();
-                if input.pane == TimelinePane::CurveEditor {
-                    keys.retain(|key| self.snapshot.tracks[key.track].curve().is_some());
-                }
+                let keys = self.editable_keys(input.pane);
                 if keys.is_empty() {
                     return Ok(Outcome::Handled);
                 }
@@ -113,10 +116,11 @@ impl TimelineController {
                 receipt
             }
             KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("d") => {
-                self.duplicate_selected_keys(input.seat, sink)?
+                self.duplicate_in_pane(input.seat, input.pane, sink)?
             }
             KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("c") => {
-                let count = self.copy_selected_keys()?;
+                let keys = self.editable_keys(input.pane);
+                let count = self.copy_keys(&keys)?;
                 return Ok(if count == 0 {
                     Outcome::Handled
                 } else {
@@ -124,7 +128,7 @@ impl TimelineController {
                 });
             }
             KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("v") => {
-                self.paste_keys(input.seat, sink)?
+                self.paste_in_pane(input.seat, input.pane, sink)?
             }
             _ if primary => return Ok(Outcome::Ignored),
             KeyCode::Space => return Ok(Outcome::TogglePlayback),
@@ -137,9 +141,9 @@ impl TimelineController {
             KeyCode::Backspace | KeyCode::Delete => {
                 self.delete_in_pane(input.seat, input.pane, sink)?
             }
-            KeyCode::Insert => self.insert_at_playhead(input.seat, sink)?,
+            KeyCode::Insert => self.insert_in_pane(input.seat, input.pane, sink)?,
             KeyCode::Character(key) if key.eq_ignore_ascii_case("i") => {
-                self.insert_at_playhead(input.seat, sink)?
+                self.insert_in_pane(input.seat, input.pane, sink)?
             }
             KeyCode::Arrow(NavDirection::Left | NavDirection::Right) => {
                 let frames = if input.modifiers.shift { 10.0 } else { 1.0 };
@@ -234,10 +238,14 @@ impl TimelineController {
             .filter_map(|&id| self.visible_key(id))
             .collect();
         keys.sort_unstable_by_key(|key| (key.track, key.index));
+        self.copy_keys(&keys)
+    }
+
+    fn copy_keys(&mut self, keys: &[DragKey]) -> Result<usize, TimelineError> {
         if keys.is_empty() {
             return Ok(0);
         }
-        self.clipboard = self.copy_payload(&keys)?;
+        self.clipboard = self.copy_payload(keys)?;
         Ok(keys.len())
     }
 
@@ -248,11 +256,19 @@ impl TimelineController {
         seat: SeatId,
         sink: &mut S,
     ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
+        self.insert_in_pane(seat, TimelinePane::DopeSheet, sink)
+    }
+
+    fn insert_in_pane<S: TransactionSink<TimelineTransaction>>(
+        &mut self,
+        seat: SeatId,
+        pane: TimelinePane,
+        sink: &mut S,
+    ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
         self.ensure_idle()?;
         let mut tracks: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|id| self.editable_track(id.track()))
+            .editable_selection(pane)
+            .map(|(index, _)| index)
             .collect();
         tracks.sort_unstable();
         tracks.dedup();
@@ -290,18 +306,8 @@ impl TimelineController {
     ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
         self.ensure_idle()?;
         let mut keys: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|&id| {
-                if let TimelineSelectId::Key(track, key) = id {
-                    let index = self.editable_track(track)?;
-                    (pane == TimelinePane::DopeSheet
-                        || self.snapshot.tracks[index].curve().is_some())
-                    .then_some((index, key))
-                } else {
-                    None
-                }
-            })
+            .editable_selection(pane)
+            .filter_map(|(index, key)| Some((index, key?)))
             .collect();
         if keys.is_empty() {
             return Ok(None);
@@ -326,8 +332,17 @@ impl TimelineController {
         seat: SeatId,
         sink: &mut S,
     ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
+        self.duplicate_in_pane(seat, TimelinePane::DopeSheet, sink)
+    }
+
+    fn duplicate_in_pane<S: TransactionSink<TimelineTransaction>>(
+        &mut self,
+        seat: SeatId,
+        pane: TimelinePane,
+        sink: &mut S,
+    ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
         self.ensure_idle()?;
-        let keys = self.selected_keys();
+        let keys = self.editable_keys(pane);
         let Some(range) = key_extent(keys.iter().copied()) else {
             return Ok(None);
         };
@@ -337,7 +352,7 @@ impl TimelineController {
             self.playhead
         };
         let payload = self.copy_payload(&keys)?;
-        let drafts = self.clipboard_drafts(&payload, time)?;
+        let drafts = self.clipboard_drafts(&payload, time, pane)?;
         self.insert_batch(seat, TimelineEdit::DuplicateKeys, drafts, sink)
     }
 
@@ -348,15 +363,62 @@ impl TimelineController {
         seat: SeatId,
         sink: &mut S,
     ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
+        self.paste_in_pane(seat, TimelinePane::DopeSheet, sink)
+    }
+
+    fn paste_in_pane<S: TransactionSink<TimelineTransaction>>(
+        &mut self,
+        seat: SeatId,
+        pane: TimelinePane,
+        sink: &mut S,
+    ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
         self.ensure_idle()?;
-        let drafts = self.clipboard_drafts(&self.clipboard, self.playhead)?;
+        let drafts = self.clipboard_drafts(&self.clipboard, self.playhead, pane)?;
         self.insert_batch(seat, TimelineEdit::InsertKeys, drafts, sink)
     }
 
-    fn editable_track(&self, track: TrackId) -> Option<usize> {
-        let index = self.snapshot.index(track)?;
+    fn editable_selection(
+        &self,
+        pane: TimelinePane,
+    ) -> impl Iterator<Item = (usize, Option<KeyId>)> {
+        self.selection.iter().filter_map(move |&id| {
+            let index = self.editable_track(id.track(), pane).ok()??;
+            let key = match id {
+                TimelineSelectId::Track(_) => None,
+                TimelineSelectId::Key(_, key) => Some(key),
+            };
+            Some((index, key))
+        })
+    }
+
+    pub(super) fn editable_keys(&self, pane: TimelinePane) -> Vec<DragKey> {
+        let mut keys: Vec<_> = self
+            .editable_selection(pane)
+            .filter_map(|(track, key)| self.key_on_track(track, key?))
+            .collect();
+        keys.sort_unstable_by_key(|key| (key.track, key.index));
+        keys
+    }
+
+    // Ignore tracks outside the pane. Invalid destinations within it must still
+    // reject an entire paste, even though selection commands skip them.
+    fn editable_track(
+        &self,
+        track: TrackId,
+        pane: TimelinePane,
+    ) -> Result<Option<usize>, TimelineError> {
+        let index = self
+            .snapshot
+            .index(track)
+            .ok_or(TimelineError::Uneditable)?;
         let track = &self.snapshot.tracks[index];
-        (self.snapshot.is_expanded(index) && !track.locked && !track.is_group()).then_some(index)
+        if !pane.includes(track) {
+            return Ok(None);
+        }
+        if !self.snapshot.is_expanded(index) || track.locked || track.is_group() {
+            return Err(TimelineError::Uneditable);
+        }
+        Ok(Some(index))
     }
 
     fn copy_payload(&self, keys: &[DragKey]) -> Result<TimelineClipboard, TimelineError> {
@@ -382,24 +444,24 @@ impl TimelineController {
         &self,
         payload: &TimelineClipboard,
         origin: f64,
+        pane: TimelinePane,
     ) -> Result<Vec<Insertion>, TimelineError> {
-        payload
-            .keys()
-            .iter()
-            .map(|key| {
-                let time = origin + key.time_offset;
-                if !time.is_finite() {
-                    return Err(TimelineError::InvalidPosition);
-                }
-                Ok(Insertion {
-                    track: self
-                        .editable_track(key.track)
-                        .ok_or(TimelineError::Uneditable)?,
-                    time,
-                    value: key.value.clone(),
-                })
-            })
-            .collect()
+        let mut drafts = Vec::new();
+        for key in payload.keys() {
+            let Some(track) = self.editable_track(key.track, pane)? else {
+                continue;
+            };
+            let time = origin + key.time_offset;
+            if !time.is_finite() {
+                return Err(TimelineError::InvalidPosition);
+            }
+            drafts.push(Insertion {
+                track,
+                time,
+                value: key.value.clone(),
+            });
+        }
+        Ok(drafts)
     }
 
     fn insert_batch<S: TransactionSink<TimelineTransaction>>(
@@ -493,14 +555,12 @@ impl TimelineController {
     }
 
     fn navigation_extent(&self, pane: TimelinePane, bounds: Rect) -> Option<TimeRange> {
-        let selected = key_extent(self.selection.iter().filter_map(|&id| {
-            if pane == TimelinePane::CurveEditor
-                && !matches!(id, TimelineSelectId::Key(_, KeyId::Curve(_)))
-            {
-                return None;
-            }
-            self.visible_key(id)
-        }));
+        let selected = key_extent(
+            self.selection
+                .iter()
+                .filter_map(|&id| self.visible_key(id))
+                .filter(|key| pane.includes(&self.snapshot.tracks[key.track])),
+        );
         selected.or_else(|| track_extent(self.pane_tracks(pane, bounds)))
     }
 

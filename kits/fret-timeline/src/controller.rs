@@ -1114,10 +1114,14 @@ impl TimelineController {
             return None;
         };
         let track = self.snapshot.index(track)?;
-        let model = &self.snapshot.tracks[track];
         if !self.snapshot.is_expanded(track) {
             return None;
         }
+        self.key_on_track(track, key)
+    }
+
+    fn key_on_track(&self, track: usize, key: KeyId) -> Option<DragKey> {
+        let model = &self.snapshot.tracks[track];
         let index = model.key_index(key)?;
         Some(DragKey {
             track,
@@ -1127,13 +1131,7 @@ impl TimelineController {
     }
 
     fn selected_keys(&self) -> Vec<DragKey> {
-        let mut keys: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|&id| self.drag_key(id))
-            .collect();
-        keys.sort_unstable_by_key(|key| (key.track, key.index));
-        keys
+        self.editable_keys(TimelinePane::DopeSheet)
     }
 
     fn capture_tracks(&self, indices: impl IntoIterator<Item = usize>) -> TrackBaselines {

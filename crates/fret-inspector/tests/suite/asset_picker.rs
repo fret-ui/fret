@@ -207,6 +207,10 @@ impl Cabinet {
     }
 
     fn semantic_activate(&mut self, target: NodeId) -> bool {
+        self.semantic_activate_for(SeatId::PRIMARY, target)
+    }
+
+    fn semantic_activate_for(&mut self, seat: SeatId, target: NodeId) -> bool {
         let request =
             SemanticActionRequest::new(&self.tree, target, SemanticsActions::ACTIVATE, None);
         self.picker.dispatch_semantic(
@@ -214,7 +218,7 @@ impl Cabinet {
             &mut self.store,
             &mut self.runtime,
             &self.catalog,
-            SeatId::PRIMARY,
+            seat,
             request,
         )
     }
@@ -574,6 +578,60 @@ fn asset_browser_highlight_tracks_tree_focus_without_changing_selection() {
             .contains(SemanticsFlags::SELECTED)
     );
     assert!(ui.actions().is_empty());
+}
+
+#[test]
+fn picker_uses_the_originating_seat_inside_local_traps_and_respects_global_modals() {
+    use fret_core::behaviors::{FocusScope, Layer, LayerKind, OpenPresentation};
+    use fret_core::{NodeKind, NodeStyle};
+
+    let mut ui = Cabinet::new(inventory(), "models/table", false);
+    let root = ui.mount.root();
+    let seat = SeatId(1);
+    let search = ui.picker.parts().search;
+    let clear = ui.picker.parts().clear.unwrap();
+    let results = ui.picker.parts().results;
+    ui.tree.set_focus_scope(
+        search,
+        Some(FocusScope {
+            trap: true,
+            ..Default::default()
+        }),
+    );
+    ui.focus(ui.node("phrase"));
+    assert!(ui.tree.set_focus_for_seat(root, seat, results));
+    assert!(!ui.semantic_activate(clear));
+    let confirm = InputEvent::Confirm {
+        seat,
+        device: ActiveInputDevice::Gamepad,
+    };
+    assert!(ui.send(confirm.clone()).consumed);
+    let (action, request) = ui.action();
+    assert!(matches!(
+        action,
+        UiAction::Trigger {
+            seat: SeatId(1),
+            ..
+        }
+    ));
+    assert_eq!(request.assignment, AssetAssignment::Set(CHAIR));
+    assert!(ui.semantic_activate_for(seat, ui.row(STAGE)));
+    assert_eq!(ui.action().1.assignment, AssetAssignment::Set(STAGE));
+    assert!(ui.semantic_activate_for(seat, clear));
+    assert_eq!(ui.action().1.assignment, AssetAssignment::Clear);
+
+    let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+    ui.tree
+        .open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
+    assert!(ui.picker.request(&ui.tree, &ui.runtime, &action).is_none());
+    assert!(!ui.semantic_activate_for(seat, ui.row(STAGE)));
+    assert!(!ui.semantic_activate_for(seat, clear));
+    ui.send(confirm);
+    assert!(ui.tree.pending_actions().is_empty());
 }
 
 #[test]
