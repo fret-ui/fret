@@ -1235,38 +1235,13 @@ impl FretBundle {
         )?;
         mount.host_environment = host_environment;
         mount.sandbox_surface = surface;
-        let surface = mount.sandbox_presentation_surface(tree);
-        let events = (|| {
-            if mount.sandbox_gpu_lease.is_none() {
-                mount.prepare_sandbox_gpu(
-                    None,
-                    tree,
-                    store,
-                    surface,
-                    GpuAdmissionBudget::default(),
-                )?;
-            }
-            let events = mount.prepare_events(tree, store)?;
-            mount.update_choreography(tree, store, None)?;
-            Ok(events)
-        })();
-        let events = match events {
-            Ok(events) => events,
-            Err(error) => {
-                mount.forget_choreography(store);
-                mount.remove_sandbox_gpu_lease(store);
-                let _ = tree.remove_subtree(mount.root);
-                store.action_interner_mut().rollback(checkpoint);
-                return Err(error);
-            }
-        };
-        reload::MountCommitPipeline::begin(&mut mount, tree, store);
-        let indices = 0..mount.nodes.len();
-        reload::MountCommitPipeline::structure(&mut mount, tree, indices);
-        mount.activate_events(tree, store, events, None, false, None);
-        mount.publish_sandbox_gpu(None, store, surface);
-        mount.bind_invalidation(tree, store);
-        reload::MountCommitPipeline::finish(&mut mount, tree, store);
+        if let Err(error) = reload::MountCommitPipeline::publish_cold(&mut mount, tree, store) {
+            mount.forget_choreography(store);
+            mount.remove_sandbox_gpu_lease(store);
+            let _ = tree.remove_subtree(mount.root);
+            store.action_interner_mut().rollback(checkpoint);
+            return Err(error);
+        }
         mount.presence_changes.clear();
         Ok(*mount)
     }
