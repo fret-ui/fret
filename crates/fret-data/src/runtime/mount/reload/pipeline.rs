@@ -1,9 +1,49 @@
 //! Shared staging, admission, and publication order for mounted trees.
 
-use super::super::{BundleError, DataStore, MountedBundle, NodeId, UiTree, tree_error};
-use super::{PreparedReload, ReconcileAdmission, ReloadPlan, ThemeTopology};
+use super::super::{
+    BundleError, DataStore, GpuAdmissionBudget, MountedBundle, NodeId, UiTree,
+    controls::StructureChanges,
+    events::{self, EventSurvivors, PreparedEvents, PreservedRoutes},
+    rom, tree_error,
+};
+use super::{PreparedReload, PriorState, ReconcileAdmission, ReloadPlan, ThemeTopology};
+use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) enum Publication<'a> {
+    Cold {
+        surface: NodeId,
+    },
+    Full {
+        previous: &'a mut MountedBundle,
+        plan: &'a mut ReloadPlan,
+        reset_focus: Vec<(fret_core::SeatId, NodeId)>,
+        query_hosts: Vec<NodeId>,
+        routes: Option<&'a PreservedRoutes>,
+    },
+    Scoped {
+        previous: &'a mut Option<events::Scope>,
+        prior_frames: &'a [Option<usize>],
+        old_nodes: &'a [Option<usize>],
+        old_frames: &'a [Option<usize>],
+        nodes: &'a [usize],
+        parents: &'a [NodeId],
+        query_hosts: Vec<NodeId>,
+        routes: &'a PreservedRoutes,
+    },
+}
+
+pub(super) enum ControlUpdate<'a> {
+    Full {
+        previous: &'a mut MountedBundle,
+        managed: &'a FxHashSet<NodeId>,
+        exiting_portals: &'a FxHashSet<NodeId>,
+    },
+    Scoped {
+        removed: &'a FxHashSet<NodeId>,
+    },
+}
 
 /// Common publication order for cold, full and scoped structural updates.
 /// Reap only old exits, before the new closing layers enter the removal queue.
@@ -77,6 +117,269 @@ impl MountCommitPipeline {
             mount.sync_theme_parent(index, tree);
         }
     }
+    pub(in crate::runtime::mount) fn publish_cold(
+        mount: &mut MountedBundle,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), BundleError> {
+        let surface = mount.sandbox_presentation_surface(tree);
+        if mount.sandbox_gpu_lease.is_none() {
+            mount.prepare_sandbox_gpu(None, tree, store, surface, GpuAdmissionBudget::default())?;
+        }
+        let events = mount.prepare_events(tree, store)?;
+        mount.update_choreography(tree, store, None)?;
+        Self::begin(mount, tree, store);
+        let indices = 0..mount.nodes.len();
+        Self::structure(mount, tree, indices);
+        Self::publish(mount, tree, store, events, Publication::Cold { surface })
+    }
+
+    pub(super) fn bind(
+        current: &mut MountedBundle,
+        candidate: &mut MountedBundle,
+        plan: &ReloadPlan,
+        staging: &UiTree,
+        tree: &mut UiTree,
+        anchors: super::StagedAnchors,
+    ) -> Result<FxHashMap<NodeId, NodeId>, BundleError> {
+        let ids = candidate.bind_staged_nodes(current, plan, staging, tree, anchors)?;
+        if plan.scoped.is_none() {
+            current.transfer_survivors(candidate, plan, tree);
+            if plan.replacement {
+                candidate.rebind_virtual_geometry(|node| ids[&node]);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn controls(
+        mount: &mut MountedBundle,
+        tree: &mut UiTree,
+        structure: StructureChanges,
+        retiring: BTreeSet<NodeId>,
+        update: ControlUpdate<'_>,
+    ) {
+        match update {
+            ControlUpdate::Full {
+                previous,
+                managed,
+                exiting_portals,
+            } => {
+                mount.inherit_control_changes(previous, managed, structure, retiring);
+                mount.retain_node_tables(
+                    tree,
+                    |node| managed.contains(&node),
+                    |node| exiting_portals.contains(&node),
+                );
+                let indices = 0..mount.nodes.len();
+                Self::structure(mount, tree, indices);
+            }
+            ControlUpdate::Scoped { removed } => {
+                mount.control_changes.structure.merge(structure);
+                for &node in removed {
+                    mount.remove_scoped_control(node, retiring.contains(&node));
+                }
+            }
+        }
+    }
+
+    pub(super) fn restore_projections(
+        current: &mut MountedBundle,
+        candidate: &mut MountedBundle,
+        tree: &UiTree,
+        plan: &ReloadPlan,
+        mut reopened_motion: BTreeMap<NodeId, Box<super::super::motion::Projection>>,
+    ) {
+        for (index, node) in candidate.nodes.iter_mut().enumerate() {
+            node.restore_projection(
+                tree,
+                plan.previous[index].map(|prior| &mut current.nodes[prior]),
+                plan.reopening.get(&index),
+                plan.reset || plan.reset_sessions.contains(&node.node),
+                reopened_motion.remove(&node.node),
+            );
+        }
+    }
+
+    pub(super) fn rebind_queries(
+        candidate: &mut MountedBundle,
+        tree: &mut UiTree,
+        ids: &FxHashMap<NodeId, NodeId>,
+        previous: &super::super::queries::Queries,
+        scoped_nodes: Option<&[usize]>,
+    ) -> Result<Vec<NodeId>, BundleError> {
+        if let Some(nodes) = scoped_nodes {
+            candidate.queries.rebase(|index| nodes[index]);
+        }
+        candidate.queries.rebind(|node| ids[&node], previous, tree)
+    }
+
+    pub(super) fn preserve_routes(
+        tree: &UiTree,
+        store: &DataStore,
+        nodes: impl Iterator<Item = NodeId>,
+    ) -> PreservedRoutes {
+        let mut routes = PreservedRoutes::new();
+        for node in nodes {
+            if let Some(fingerprints) = store.bundle_route_fingerprints(tree.id(), node) {
+                routes.insert(node, fingerprints);
+            }
+        }
+        routes
+    }
+
+    pub(super) fn publish(
+        mount: &mut MountedBundle,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        events: Option<PreparedEvents>,
+        mut publication: Publication<'_>,
+    ) -> Result<(), BundleError> {
+        let (survivors, reset, routes, local_bindings) = match &mut publication {
+            Publication::Cold { .. } => (None, false, None, None),
+            Publication::Full {
+                previous,
+                plan,
+                routes,
+                ..
+            } => {
+                mount.refresh_values(tree, store)?;
+                mount.update_choreography_with(
+                    tree,
+                    store,
+                    Some((previous, plan.replacement)),
+                    plan.replacement
+                        .then(|| std::mem::take(&mut plan.choreography)),
+                )?;
+                mount.start_closing_rows(previous, std::mem::take(&mut plan.closing), tree, store);
+                if plan.window_nodes.is_none() {
+                    mount.publish_nodes(tree, store)?;
+                    mount.queries.record_projected_layout(tree);
+                }
+                let prior = PriorState::borrow(previous, &plan.indices);
+                (
+                    EventSurvivors::reload(previous, prior),
+                    plan.reset,
+                    *routes,
+                    None,
+                )
+            }
+            Publication::Scoped {
+                previous,
+                prior_frames,
+                routes,
+                nodes,
+                ..
+            } => {
+                mount.link_structure()?;
+                let prior = previous
+                    .as_ref()
+                    .map(|scope| EventSurvivors::same_image(scope, prior_frames));
+                (
+                    prior,
+                    false,
+                    Some(*routes),
+                    events.is_none().then_some(*nodes),
+                )
+            }
+        };
+        if let Some(indices) = local_bindings {
+            for &index in indices {
+                mount.install_node_write_bindings(tree, index);
+            }
+        } else {
+            mount.activate_events(tree, store, events, survivors, reset, routes);
+        }
+
+        let pending = match &mut publication {
+            Publication::Cold { surface } => {
+                mount.publish_sandbox_gpu(None, store, *surface);
+                None
+            }
+            Publication::Full {
+                previous,
+                plan,
+                query_hosts,
+                ..
+            } => {
+                if let Some(nodes) = plan.window_nodes.take() {
+                    mount.bind_invalidation(tree, store);
+                    if let Some(dirty) = &mut mount.invalidation {
+                        for index in nodes {
+                            dirty.mark_node(index);
+                        }
+                    }
+                    mount.refresh_dirty(tree, store)?;
+                }
+                if plan.replacement {
+                    mount.publish_virtual_extents(tree)?;
+                } else {
+                    mount.refresh_virtual_geometry(tree, store)?;
+                }
+                mount.publish_shortcuts(tree, std::mem::take(&mut plan.shortcuts));
+                mount.install_focus_scopes(tree, store);
+                mount.refresh_portals(tree, store)?;
+                mount
+                    .queries
+                    .publish_rebound(tree, std::mem::take(query_hosts))?;
+                previous.retire_events(tree, store);
+                None
+            }
+            Publication::Scoped { previous, .. } => {
+                if let Some(scope) = previous.take() {
+                    scope.retire(tree, store);
+                }
+                mount.invalidation.take()
+            }
+        };
+        mount.bind_invalidation(tree, store);
+        match publication {
+            Publication::Cold { .. } => {}
+            Publication::Full {
+                plan, reset_focus, ..
+            } => mount.recover_sessions(tree, plan, reset_focus),
+            Publication::Scoped {
+                old_nodes,
+                old_frames,
+                nodes,
+                parents,
+                query_hosts,
+                ..
+            } => {
+                let dirty = mount.invalidation.as_mut().ok_or(rom::INVALID)?;
+                if let Some(pending) = pending {
+                    dirty.inherit_scope_work(
+                        pending,
+                        |index| old_nodes[index],
+                        |index| old_frames[index],
+                    );
+                }
+                for &index in nodes {
+                    dirty.mark_node(index);
+                }
+                mount.flush_projection(tree, store)?;
+                mount.queries.publish_rebound(tree, query_hosts)?;
+                if !mount.focus_policy_sites.is_empty() {
+                    let ancestors: FxHashSet<_> = parents
+                        .iter()
+                        .copied()
+                        .flat_map(|parent| {
+                            std::iter::successors(Some(parent), |&id| tree.parent(id))
+                        })
+                        .collect();
+                    mount.refresh_focus_policies(
+                        tree,
+                        store,
+                        |node| ancestors.contains(&node),
+                        &Default::default(),
+                    );
+                }
+            }
+        }
+        Self::finish(mount, tree, store);
+        Ok(())
+    }
+
     pub(in crate::runtime::mount) fn finish(
         mount: &mut MountedBundle,
         tree: &mut UiTree,

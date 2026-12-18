@@ -14,7 +14,7 @@ use crate::runtime::mount::{
     build::{Expansion, ScopeSelection},
     controls::StructureChanges,
     dirty::Features,
-    events::{EventSurvivors, PreparedEvents, PreservedRoutes},
+    events::PreparedEvents,
     style::PropKey,
 };
 
@@ -541,17 +541,17 @@ impl MountedBundle {
             *index = old_node(*index);
         }
         let mut structure = StructureChanges::default();
-        let mut routes = PreservedRoutes::new();
-        for site in &self.event_sites {
-            let node = self.nodes[site.node].node;
-            if let Some(fingerprints) = store.bundle_route_fingerprints(tree.id(), node) {
-                routes.insert(node, fingerprints);
-            }
-        }
+        let routes = MountCommitPipeline::preserve_routes(
+            tree,
+            store,
+            self.event_sites
+                .iter()
+                .map(|site| self.nodes[site.node].node),
+        );
         self.clear_event_routes(tree, store);
-        let previous_events = self.event_scope.take();
+        let mut previous_events = self.event_scope.take();
         let mut orders = FxHashMap::<NodeId, (Vec<NodeId>, Vec<NodeId>)>::default();
-        let ids = candidate.bind_staged_nodes(self, &plan, &staging, tree, anchors)?;
+        let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
         let mut reopened_motion = BTreeMap::new();
         self.row_exits.retain_mut(|exit| {
             if plan.reopened_roots.contains(&exit.root) {
@@ -561,19 +561,20 @@ impl MountedBundle {
                 true
             }
         });
-        for (index, node) in candidate.nodes.iter_mut().enumerate() {
-            node.restore_projection(
-                tree,
-                plan.previous[index].map(|prior| &mut self.nodes[prior]),
-                plan.reopening.get(&index),
-                false,
-                reopened_motion.remove(&node.node),
-            );
-        }
-        candidate.queries.rebase(next_node);
-        let query_hosts = candidate
-            .queries
-            .rebind(|node| ids[&node], &previous_queries, tree)?;
+        MountCommitPipeline::restore_projections(
+            self,
+            &mut candidate,
+            tree,
+            &plan,
+            reopened_motion,
+        );
+        let query_hosts = MountCommitPipeline::rebind_queries(
+            &mut candidate,
+            tree,
+            &ids,
+            &previous_queries,
+            Some(&nodes.next),
+        )?;
         self.queries.merge_scope(candidate.queries);
         let saved: FxHashSet<_> = ids.values().copied().collect();
         let removed: FxHashSet<_> = edits
@@ -613,10 +614,13 @@ impl MountedBundle {
                 record_order(tree, parent);
             }
         }
-        self.control_changes.structure.merge(structure);
-        for &node in &removed {
-            self.remove_scoped_control(node, plan.retiring_host_attachments.contains(&node));
-        }
+        MountCommitPipeline::controls(
+            self,
+            tree,
+            structure,
+            plan.retiring_host_attachments,
+            pipeline::ControlUpdate::Scoped { removed: &removed },
+        );
         for root in plan.retiring_roots {
             retire_subtree(tree, store, root);
         }
@@ -826,39 +830,22 @@ impl MountedBundle {
         self.structure_direction = candidate.structure_direction;
         self.structure_generation = self.structure_generation.wrapping_add(1);
         self.extend_structural_theme_schemas(candidate.structural_theme_schemas);
-        self.link_structure()?;
-        if events.is_some() {
-            self.activate_events(
-                tree,
-                store,
-                events,
-                previous_events
-                    .as_ref()
-                    .map(|scope| EventSurvivors::same_image(scope, &scoped.prior_frames)),
-                false,
-                Some(&routes),
-            );
-        } else {
-            for &index in &nodes.next {
-                self.install_node_write_bindings(tree, index);
-            }
-        }
-        if let Some(scope) = previous_events {
-            scope.retire(tree, store);
-        }
-        let previous = self.invalidation.take();
-        self.bind_invalidation(tree, store);
-        let mut dirty = self.invalidation.take().ok_or(rom::INVALID)?;
-        if let Some(previous) = previous {
-            dirty.inherit_scope_work(previous, |i| nodes.old[i], |i| frames.old[i]);
-        }
-        for &index in &nodes.next {
-            dirty.mark_node(index);
-        }
-        self.invalidation = Some(dirty);
-        self.flush_projection(tree, store)?;
-        self.queries.publish_rebound(tree, query_hosts)?;
-        Ok(())
+        MountCommitPipeline::publish(
+            self,
+            tree,
+            store,
+            events,
+            pipeline::Publication::Scoped {
+                previous: &mut previous_events,
+                prior_frames: &scoped.prior_frames,
+                old_nodes: &nodes.old,
+                old_frames: &frames.old,
+                nodes: &nodes.next,
+                parents: &plan.scope_parents,
+                query_hosts,
+                routes: &routes,
+            },
+        )
     }
 }
 

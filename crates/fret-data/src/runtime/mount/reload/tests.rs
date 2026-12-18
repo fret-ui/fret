@@ -4,6 +4,260 @@ use super::prior::{GLOBAL_PROBES, INDEX_BUILDS, SLOT_COMPARISONS};
 use super::*;
 
 #[test]
+fn cold_full_and_scoped_publication_rebind_routes_parts_and_focus_reads() {
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+extern readonly shown: Bool
+extern readonly request: Int
+state clicked: Bool = false
+export component Main() {
+    col {
+        if shown {
+            button &target(focusable: true, w: 32px, h: 16px) @focus(request: request) as part trigger {
+                on click => { set clicked = true }
+            }
+        }
+        text("stable")
+        stack &host(w: 32px, h: 16px) @portal_host(space: .local, clip: .panel, modal: .local) {
+            frame &popup(w: 8px, h: 8px, open: true) @portal(to: &host)
+        }
+    }
+}"#).unwrap();
+    for mode in ["cold", "scoped", "full"] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let [shown, request] = ["shown", "request"].map(|name| store.path(name));
+        assert!(store.set(shown, (mode == "cold").into()));
+        assert!(store.set(request, 0.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[shown, request]),
+            )
+            .unwrap();
+        let popup = mount.named_node("popup").unwrap();
+        let opening = tree.opening_id(popup).unwrap();
+        if mode != "cold" {
+            assert!(store.set(shown, true.into()));
+            let prepared = mount
+                .prepare_structure(
+                    &mut tree,
+                    &mut store,
+                    None,
+                    None,
+                    BundleReconcile {
+                        force: mode == "full",
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(prepared.plan.scoped.is_some(), mode == "scoped");
+            mount
+                .publish_reconciliation(*prepared, &mut tree, &mut store)
+                .unwrap();
+        }
+        let target = mount.named_node("target").unwrap();
+        assert_eq!(mount.named_node("popup"), Some(popup));
+        assert_eq!(tree.opening_id(popup), Some(opening));
+        assert_eq!(mount.part(target), Some("trigger"));
+        assert!(store.bundle_route_fingerprints(tree.id(), target).is_some());
+        assert_eq!(
+            mount.tables.focus_observations.get(&target),
+            Some(&UiValue::I64(0))
+        );
+        tree.layout(fret_core::layout::LayoutPass::new(
+            fret_core::layout::ViewportMetrics::new([120., 60.]),
+        ));
+        assert!(store.set(request, 1.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        store.settle_focus_requests(&mut tree, None);
+        assert_eq!(tree.focused(), Some(target), "{mode}");
+        assert!(store.set(shown, false.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(store.bundle_route_fingerprints(tree.id(), target).is_none());
+        assert!(!mount.tables.focus_observations.contains_key(&target));
+    }
+}
+
+#[test]
+fn choreography_and_portals_survive_structural_fallback() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly shown: Bool
+state running: Bool = false
+keyframes fade { from { opacity: 0.75 } to { opacity: 0.25 } }
+export component Main() {
+    choreography flow(running) {
+        from false -> true { &card { play fade duration: 100ms curve: .linear } }
+    }
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        if shown { text("extra") }
+        frame &card(opacity: 0.75)
+        frame &popup(w: 20px, h: 20px, open: true) @portal(to: &host)
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    assert!(store.set(shown, false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[shown]),
+        )
+        .unwrap();
+    let popup = mount.named_node("popup").unwrap();
+    let opening = tree.opening_id(popup).unwrap();
+    let root = crate::InstanceId(1);
+    for change in [None, Some(true), Some(false)] {
+        if let Some(value) = change {
+            assert!(store.set(shown, value.into()));
+            let prepared = mount
+                .prepare_structure(
+                    &mut tree,
+                    &mut store,
+                    None,
+                    None,
+                    BundleReconcile::default(),
+                )
+                .unwrap()
+                .unwrap();
+            assert!(prepared.plan.scoped.is_none());
+            mount
+                .publish_reconciliation(*prepared, &mut tree, &mut store)
+                .unwrap();
+        }
+        assert_eq!(mount.named_node("popup"), Some(popup));
+        assert_eq!(tree.opening_id(popup), Some(opening));
+        assert!(mount.set_choreography_clock_domain(
+            &tree,
+            &mut store,
+            root,
+            root,
+            "flow",
+            fret_core::ClockDomain::Sim
+        ));
+    }
+}
+
+#[test]
+fn keyed_editor_preserves_draft_selection_and_ime_when_reveal_changes() {
+    use fret_core::{InputEvent, Utf16Range};
+    for secret in [false, true] {
+        let privacy = if secret { "secret " } else { "" };
+        let reveal = if secret {
+            ", secret: true, reveal: allow_reveal"
+        } else {
+            ""
+        };
+        let bundle = FretBundle::compile_single_module(&format!(
+            r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly allow_reveal: Bool
+extern {privacy}draft: String
+export component Main() {{
+    col &panel {{
+        for item in items key item {{
+            text_input(value <=> draft using .enter, w: 120px, h: 24px{reveal})
+        }}
+    }}
+}}"#
+        ))
+        .unwrap();
+        for force in [false, true] {
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let [items, allow, draft] =
+                ["items", "allow_reveal", "draft"].map(|name| store.path(name));
+            assert!(store.set(items, vec![7_i64.into()].into()));
+            assert!(store.set(allow, false.into()));
+            assert!(store.set(draft, "initial".into()));
+            if secret {
+                assert!(store.set_privacy(draft, crate::PathPrivacy::Secret));
+            }
+            let mut mount = bundle
+                .mount(
+                    "Main",
+                    &mut tree,
+                    &mut store,
+                    BundleMountOptions::default().with_extern_paths(&[items, allow, draft]),
+                )
+                .unwrap();
+            let panel = mount.named_node("panel").unwrap();
+            let editor = tree.children(panel)[0];
+            let epoch = tree.occupant_epoch(editor).unwrap();
+            assert!(tree.set_focus_in(mount.root(), editor));
+            assert!(
+                tree.dispatch(
+                    mount.root(),
+                    InputEvent::TextCommit("draft".into()),
+                    Default::default()
+                )
+                .consumed
+            );
+            assert!(tree.set_text_selection_utf16(editor, [1, 3]));
+            for visible in [true, false] {
+                if !visible {
+                    assert!(
+                        tree.dispatch(
+                            mount.root(),
+                            InputEvent::ImePreedit {
+                                text: "compose".into(),
+                                selection_utf16: Some(Utf16Range::new(1, 3)),
+                            },
+                            Default::default()
+                        )
+                        .consumed
+                    );
+                }
+                let edit = tree.text_edit(editor).unwrap();
+                let saved = edit.draft().to_owned();
+                let selection = edit.selection();
+                let marked = tree.marked_range_utf16(editor);
+                assert_eq!(marked.is_some(), !visible);
+                assert_eq!(edit.config().unwrap().reveal_masked, secret && !visible);
+                let keys: Vec<UiValue> = if visible {
+                    vec![9_i64.into(), 7_i64.into()]
+                } else {
+                    vec![7_i64.into()]
+                };
+                assert!(store.set(items, UiValue::from(keys)));
+                assert!(store.set(allow, visible.into()));
+                let prepared = mount
+                    .prepare_structure(
+                        &mut tree,
+                        &mut store,
+                        None,
+                        None,
+                        BundleReconcile {
+                            force,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(prepared.plan.scoped.is_none(), force);
+                assert!(prepared.plan.reset_sessions.is_empty());
+                mount
+                    .publish_reconciliation(*prepared, &mut tree, &mut store)
+                    .unwrap();
+                assert_eq!(tree.children(panel).last(), Some(&editor));
+                assert_eq!(tree.occupant_epoch(editor), Some(epoch));
+                assert_eq!(tree.focused(), Some(editor));
+                let edit = tree.text_edit(editor).unwrap();
+                assert_eq!(edit.config().unwrap().reveal_masked, secret && visible);
+                assert_eq!(edit.draft(), saved);
+                assert_eq!(edit.selection(), selection);
+                assert_eq!(tree.marked_range_utf16(editor), marked);
+            }
+        }
+    }
+}
+
+#[test]
 fn global_survivors_build_one_index_and_probe_linearly() {
     use std::fmt::Write;
     for count in [128, 256, 512] {

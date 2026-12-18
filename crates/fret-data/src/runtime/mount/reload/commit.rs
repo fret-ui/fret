@@ -1,7 +1,10 @@
 //! Publish survivor reconciliation and retire detached branches.
 
 use super::super::{BundleError, DataStore, MountedBundle, NodeId, UiTree, rom, tree_error};
-use super::{MountCommitPipeline, PreparedReload, ReloadPlan, prior::PriorState};
+use super::{
+    MountCommitPipeline, PreparedReload, ReloadPlan,
+    pipeline::{ControlUpdate, Publication},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -214,33 +217,18 @@ impl ReloadPlan {
 impl MountedBundle {
     pub(in crate::runtime::mount) fn publish_reconciliation(
         &mut self,
-        mut prepared: PreparedReload,
+        prepared: PreparedReload,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
         if prepared.plan.scoped.is_some() {
-            let parents = std::mem::take(&mut prepared.plan.scope_parents);
             if let Some(dirty) = &mut self.invalidation {
                 dirty.scoped_handles_changed();
             }
-            self.commit_scoped(prepared, tree, store)?;
-            if !self.focus_policy_sites.is_empty() {
-                let ancestors: FxHashSet<_> = parents
-                    .into_iter()
-                    .flat_map(|parent| std::iter::successors(Some(parent), |&id| tree.parent(id)))
-                    .collect();
-                self.refresh_focus_policies(
-                    tree,
-                    store,
-                    |node| ancestors.contains(&node),
-                    &Default::default(),
-                );
-            }
+            self.commit_scoped(prepared, tree, store)
         } else {
-            self.commit_reload(prepared, tree, store)?;
+            self.commit_reload(prepared, tree, store)
         }
-        MountCommitPipeline::finish(self, tree, store);
-        Ok(())
     }
 }
 
@@ -290,8 +278,7 @@ impl MountedBundle {
         // stay attached until its newly closing layers establish their snapshots.
         MountCommitPipeline::begin(self, tree, store);
         candidate.closing_layers = std::mem::take(&mut plan.closing_layers);
-        let reset_sessions = std::mem::take(&mut plan.reset_sessions);
-        let window_nodes = plan.window_nodes.take();
+        let reset_sessions = &plan.reset_sessions;
         if plan.reset {
             for node in &self.nodes {
                 tree.reset_interactive_state(node.node);
@@ -305,7 +292,7 @@ impl MountedBundle {
             let _ = tree.cancel_text_editing(id);
             tree.clear_focus_for_seat(seat);
         }
-        for &id in &reset_sessions {
+        for &id in reset_sessions {
             tree.reset_interactive_state(id);
             tree.retire_occupant(id).ok_or(rom::INVALID)?;
         }
@@ -317,63 +304,7 @@ impl MountedBundle {
             }
         }
 
-        let ids = candidate.bind_staged_nodes(self, &plan, &staging, tree, anchors)?;
-        for (node, &prior) in candidate.nodes.iter().zip(&plan.previous) {
-            if let Some(index) = prior {
-                let old = &self.nodes[index];
-                if old
-                    .features
-                    .has(super::super::dirty::Features::COMMAND_CONTEXT)
-                    && !node
-                        .features
-                        .has(super::super::dirty::Features::COMMAND_CONTEXT)
-                {
-                    tree.set_owned_command_context_slots(
-                        node.node,
-                        [],
-                        std::sync::Arc::downgrade(&self.lifetime),
-                    );
-                }
-                if !plan.reset
-                    && !reset_sessions.contains(&old.node)
-                    && old.input_role == node.input_role
-                    && let Some(observation) = self.tables.focus_observations.remove(&old.node)
-                {
-                    candidate
-                        .tables
-                        .focus_observations
-                        .insert(node.node, observation);
-                }
-                if plan.rebind_parts.contains(&node.node)
-                    || plan.replacement
-                        && match (
-                            crate::schema::registered_tag(&self.tags, &old.tag),
-                            crate::schema::registered_tag(&candidate.tags, &node.tag),
-                        ) {
-                            (Some(old), Some(next)) => !old.is_compatible_with(next),
-                            (None, None) => false,
-                            _ => true,
-                        }
-                    || old.part_name != node.part_name
-                    || old.self_part != node.self_part
-                    || old.parts != node.parts
-                {
-                    candidate.changed_parts.insert(node.node);
-                }
-                if resets_portal(old, node, plan.reset || reset_sessions.contains(&old.node))
-                    && self
-                        .tables
-                        .portal_bindings
-                        .remove(&old.node)
-                        .is_some_and(|binding| binding.controlled_placement().is_some())
-                {
-                    self.changed_properties.insert(old.node);
-                }
-            }
-        }
-        if plan.replacement {
-            candidate.rebind_virtual_geometry(|node| ids[&node]);
-        }
+        let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
         let managed: FxHashSet<_> = ids.values().copied().collect();
         let parent_of = |mount: &Self, node: &super::super::Retained| {
             node.parent
@@ -418,11 +349,11 @@ impl MountedBundle {
         }
         // Reparenting rescues retained children of obsolete containers. Retire the
         // old scopes before using the slots reserved for their replacements.
-        for old in plan.retiring_roots {
+        for old in plan.retiring_roots.drain(..) {
             retire_subtree(tree, store, old);
         }
         candidate.exit_removals = std::mem::take(&mut self.exit_removals);
-        candidate.exit_removals.extend(plan.exit_removals);
+        candidate.exit_removals.append(&mut plan.exit_removals);
         let mut reopened_motion = BTreeMap::new();
         for mut exit in std::mem::take(&mut self.row_exits) {
             if plan.reopened_roots.contains(&exit.root) {
@@ -506,20 +437,18 @@ impl MountedBundle {
             .motion_generation
             .wrapping_add(u64::from(plan.replacement));
         candidate.structure_generation = self.structure_generation.wrapping_add(1);
-        for (index, (node, &prior)) in candidate.nodes.iter_mut().zip(&plan.previous).enumerate() {
-            node.restore_projection(
-                tree,
-                prior.map(|index| &mut self.nodes[index]),
-                plan.reopening.get(&index),
-                plan.reset || reset_sessions.contains(&node.node),
-                reopened_motion.remove(&node.node),
-            );
-        }
+        MountCommitPipeline::restore_projections(
+            self,
+            &mut candidate,
+            tree,
+            &plan,
+            reopened_motion,
+        );
         candidate.tables.inherit_reload(
             &mut self.tables,
             tree,
             self.bundle.same_image(&candidate.bundle),
-            window_nodes.is_some(),
+            plan.window_nodes.is_some(),
             candidate.capture_properties,
         );
         candidate.property_scratch = std::mem::take(&mut self.property_scratch);
@@ -532,19 +461,17 @@ impl MountedBundle {
         candidate.changed_properties.clear();
         candidate.presence_changes.clear();
         let prune_portals = plan.replacement || !structure.is_empty();
-        candidate.inherit_control_changes(
-            self,
-            &managed,
-            structure,
-            plan.retiring_host_attachments,
-        );
-        candidate.retain_node_tables(
+        MountCommitPipeline::controls(
+            &mut candidate,
             tree,
-            |node| managed.contains(&node),
-            |node| exiting_portals.contains(&node),
+            structure,
+            std::mem::take(&mut plan.retiring_host_attachments),
+            ControlUpdate::Full {
+                previous: self,
+                managed: &managed,
+                exiting_portals: &exiting_portals,
+            },
         );
-        let indices = 0..candidate.nodes.len();
-        MountCommitPipeline::structure(&mut candidate, tree, indices);
 
         for (index, &prior) in plan.previous.iter().enumerate() {
             let Some(old_index) = prior else { continue };
@@ -566,21 +493,20 @@ impl MountedBundle {
             }
         }
         let preserved_routes = if !plan.reset {
-            let mut map = super::super::events::PreservedRoutes::new();
-            for &id in &managed {
-                if !reset_sessions.contains(&id)
-                    && let Some(routes) = store.bundle_route_fingerprints(tree.id(), id)
-                {
-                    map.insert(id, routes);
-                }
-            }
+            let map = MountCommitPipeline::preserve_routes(
+                tree,
+                store,
+                managed
+                    .iter()
+                    .copied()
+                    .filter(|id| !reset_sessions.contains(id)),
+            );
             (!map.is_empty()).then_some(map)
         } else {
             None
         };
-        let query_hosts = candidate
-            .queries
-            .rebind(|id| ids[&id], &self.queries, tree)?;
+        let query_hosts =
+            MountCommitPipeline::rebind_queries(&mut candidate, tree, &ids, &self.queries, None)?;
         self.clear_event_routes(tree, store);
         let surface = self.sandbox_presentation_surface(tree);
         candidate.publish_sandbox_gpu(Some(self), store, surface);
@@ -594,14 +520,92 @@ impl MountedBundle {
                 })
             });
         }
-        self.refresh_values(tree, store)?;
-        self.update_choreography_with(
+        MountCommitPipeline::publish(
+            self,
             tree,
             store,
-            Some((&previous, plan.replacement)),
-            plan.replacement.then_some(plan.choreography),
-        )?;
-        let mut closing = plan.closing;
+            events,
+            Publication::Full {
+                previous: &mut previous,
+                plan: &mut plan,
+                reset_focus,
+                query_hosts,
+                routes: preserved_routes.as_ref(),
+            },
+        )
+    }
+
+    pub(super) fn transfer_survivors(
+        &mut self,
+        candidate: &mut Self,
+        plan: &ReloadPlan,
+        tree: &mut UiTree,
+    ) {
+        for (node, &prior) in candidate.nodes.iter().zip(&plan.previous) {
+            if let Some(index) = prior {
+                let old = &self.nodes[index];
+                if old
+                    .features
+                    .has(super::super::dirty::Features::COMMAND_CONTEXT)
+                    && !node
+                        .features
+                        .has(super::super::dirty::Features::COMMAND_CONTEXT)
+                {
+                    tree.set_owned_command_context_slots(
+                        node.node,
+                        [],
+                        std::sync::Arc::downgrade(&self.lifetime),
+                    );
+                }
+                if !plan.reset
+                    && !plan.reset_sessions.contains(&old.node)
+                    && old.input_role == node.input_role
+                    && let Some(observation) = self.tables.focus_observations.remove(&old.node)
+                {
+                    candidate
+                        .tables
+                        .focus_observations
+                        .insert(node.node, observation);
+                }
+                if plan.rebind_parts.contains(&node.node)
+                    || plan.replacement
+                        && match (
+                            crate::schema::registered_tag(&self.tags, &old.tag),
+                            crate::schema::registered_tag(&candidate.tags, &node.tag),
+                        ) {
+                            (Some(old), Some(next)) => !old.is_compatible_with(next),
+                            (None, None) => false,
+                            _ => true,
+                        }
+                    || old.part_name != node.part_name
+                    || old.self_part != node.self_part
+                    || old.parts != node.parts
+                {
+                    candidate.changed_parts.insert(node.node);
+                }
+                if resets_portal(
+                    old,
+                    node,
+                    plan.reset || plan.reset_sessions.contains(&old.node),
+                ) && self
+                    .tables
+                    .portal_bindings
+                    .remove(&old.node)
+                    .is_some_and(|binding| binding.controlled_placement().is_some())
+                {
+                    self.changed_properties.insert(old.node);
+                }
+            }
+        }
+    }
+
+    pub(super) fn start_closing_rows(
+        &mut self,
+        previous: &mut Self,
+        mut closing: Vec<RowExit>,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) {
         let closing_nodes: BTreeMap<_, _> = closing
             .iter()
             .enumerate()
@@ -626,42 +630,15 @@ impl MountedBundle {
                 retire_subtree(tree, store, exit.root);
             }
         }
-        if window_nodes.is_none() {
-            self.publish_nodes(tree, store)?;
-            self.queries.record_projected_layout(tree);
-        }
-        self.activate_events(
-            tree,
-            store,
-            events,
-            super::super::events::EventSurvivors::reload(
-                &previous,
-                PriorState::borrow(&previous, &plan.indices),
-            ),
-            plan.reset,
-            preserved_routes.as_ref(),
-        );
-        if let Some(nodes) = window_nodes {
-            self.bind_invalidation(tree, store);
-            if let Some(dirty) = &mut self.invalidation {
-                for index in nodes {
-                    dirty.mark_node(index);
-                }
-            }
-            self.refresh_dirty(tree, store)?;
-        }
-        if plan.replacement {
-            self.publish_virtual_extents(tree)?;
-        } else {
-            self.refresh_virtual_geometry(tree, store)?;
-        }
-        self.publish_shortcuts(tree, plan.shortcuts);
-        self.install_focus_scopes(tree, store);
-        self.refresh_portals(tree, store)?;
-        // The staged definitions use the candidate's base style and portal layout roots.
-        self.queries.publish_rebound(tree, query_hosts)?;
-        previous.retire_events(tree, store);
-        self.bind_invalidation(tree, store);
+    }
+
+    pub(super) fn recover_sessions(
+        &mut self,
+        tree: &mut UiTree,
+        plan: &mut ReloadPlan,
+        reset_focus: Vec<(fret_core::SeatId, NodeId)>,
+    ) {
+        let reset_sessions = std::mem::take(&mut plan.reset_sessions);
         let remaining_positional: BTreeSet<_> = self
             .nodes
             .iter()
@@ -680,7 +657,6 @@ impl MountedBundle {
         } else {
             self.reset_sessions.extend(reset_sessions);
         }
-        Ok(())
     }
 
     fn clear_ambiguous_loop_focus(&self, candidate: &Self, plan: &ReloadPlan, tree: &mut UiTree) {
