@@ -1,18 +1,86 @@
 use fret_render::Rect;
 use rustc_hash::FxHashMap;
 
-use super::{TransitionSpec, curve::CurveTrack, spring::Epsilon, valid_duration};
+use super::{MotionProperty, TransitionSpec, curve::CurveTrack, spring::Epsilon, valid_duration};
 use crate::{
-    ChangeSource, ClockDomain, DirtyFlags, EventKind, FlipMode, NodeId, OccupantEpoch, UiTree,
-    WakeDemand, WakeReason, spatial::FlipProjection,
+    ChangeSource, ClockDomain, DirtyFlags, EventKind, FlipMode, NodeId, OccupantEpoch,
+    SharedElementKey, UiTree, WakeDemand, WakeReason, spatial::FlipProjection,
 };
+
+const MAX_SHARED_ELEMENT_DEPARTURES: usize = 256;
+const SHARED_ELEMENT_DEPARTURE_TTL: u64 = 2;
 
 #[derive(Debug, Default)]
 pub(crate) struct LayoutTransitions {
     specs: FxHashMap<NodeId, (TransitionSpec, FlipMode)>,
     tracks: FxHashMap<NodeId, Flip>,
+    shared_elements: FxHashMap<NodeId, SharedElementKey>,
+    departures: SharedElementDepartures,
+    shared_arrivals: FxHashMap<NodeId, SharedElementSample>,
+    shared_arrival_revision: u64,
     changed_scratch: Vec<NodeId>,
     completed_scratch: Vec<(NodeId, OccupantEpoch)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SharedElementSample {
+    surface_bounds: Rect,
+    velocity: Option<[f32; 4]>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SharedElementDeparture {
+    node: NodeId,
+    hidden: bool,
+    sample: SharedElementSample,
+    captured_tick: u64,
+    sequence: u64,
+}
+
+#[derive(Debug, Default)]
+struct SharedElementDepartures {
+    entries: FxHashMap<(NodeId, SharedElementKey), SharedElementDeparture>,
+    sequence: u64,
+}
+
+impl SharedElementDepartures {
+    fn insert(
+        &mut self,
+        key: (NodeId, SharedElementKey),
+        node: NodeId,
+        hidden: bool,
+        sample: SharedElementSample,
+        captured_tick: u64,
+    ) {
+        self.sequence = self.sequence.wrapping_add(1);
+        if self.entries.len() == MAX_SHARED_ELEMENT_DEPARTURES
+            && !self.entries.contains_key(&key)
+            && let Some((&oldest, _)) = self
+                .entries
+                .iter()
+                .max_by_key(|(_, departure)| self.sequence.wrapping_sub(departure.sequence))
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(
+            key,
+            SharedElementDeparture {
+                node,
+                hidden,
+                sample,
+                captured_tick,
+                sequence: self.sequence,
+            },
+        );
+    }
+}
+
+fn rect_sample(bounds: Rect) -> [f32; 4] {
+    [bounds.x, bounds.y, bounds.width, bounds.height]
+}
+
+fn positive_bounds(bounds: Rect) -> bool {
+    bounds.width > 0.0 && bounds.height > 0.0 && rect_sample(bounds).into_iter().all(f32::is_finite)
 }
 
 /// A FLIP sample in the layout parent's coordinates, before inherited transforms.
@@ -50,6 +118,23 @@ impl LayoutTransitions {
     pub(super) fn remove(&mut self, id: NodeId) {
         self.specs.remove(&id);
         self.tracks.remove(&id);
+        self.shared_elements.remove(&id);
+        self.shared_arrivals.remove(&id);
+    }
+
+    pub(super) fn expire_shared_element_departures(&mut self, tick: u64) {
+        if !self.departures.entries.is_empty() {
+            self.departures.entries.retain(|_, departure| {
+                tick.wrapping_sub(departure.captured_tick) <= SHARED_ELEMENT_DEPARTURE_TTL
+            });
+        }
+    }
+
+    fn sync_shared_arrival_revision(&mut self, revision: u64) {
+        if self.shared_arrival_revision != revision {
+            self.shared_arrivals.clear();
+            self.shared_arrival_revision = revision;
+        }
     }
 
     pub(crate) fn running(&self) -> bool {
@@ -181,7 +266,230 @@ impl UiTree {
         }
     }
 
+    /// Assigns or clears a shared-element key. Replacing a live key captures its departure.
+    pub fn set_shared_element_key(&mut self, id: NodeId, key: Option<SharedElementKey>) {
+        if self.shared_element_key(id) == key || self.kind(id).is_none() {
+            return;
+        }
+        self.capture_shared_element_departure(id);
+        self.motion.flips.shared_arrivals.remove(&id);
+        if let Some(key) = key {
+            self.motion.flips.shared_elements.insert(id, key);
+        } else {
+            self.motion.flips.shared_elements.remove(&id);
+        }
+    }
+
+    /// Returns the node's assigned shared-element key.
+    pub fn shared_element_key(&self, id: NodeId) -> Option<SharedElementKey> {
+        self.motion.flips.shared_elements.get(&id).copied()
+    }
+
+    /// Assigns a shared-element key and the timing and paint mode for incoming layout transitions.
+    pub fn set_shared_element_transition(
+        &mut self,
+        id: NodeId,
+        key: SharedElementKey,
+        spec: TransitionSpec,
+        mode: FlipMode,
+    ) {
+        self.set_shared_element_key(id, Some(key));
+        self.set_layout_transition_with_mode(id, Some(spec), mode);
+    }
+
+    /// Captures the keyed node's current border box in surface layout coordinates.
+    /// The snapshot includes active FLIP geometry and velocity and stays eligible for the next
+    /// two animation ticks.
+    /// Returns `true` when a visible box with finite coordinates and positive size was captured.
+    pub fn capture_shared_element_departure(&mut self, id: NodeId) -> bool {
+        let Some(key) = self.shared_element_key(id) else {
+            return false;
+        };
+        self.is_painted(id) && self.record_shared_element_departure(id, key, false)
+    }
+
+    /// Discards pending shared-element handoffs across all surfaces.
+    pub fn clear_shared_element_departures(&mut self) {
+        self.motion.flips.departures.entries.clear();
+    }
+
+    fn shared_element_sample(&self, id: NodeId) -> Option<SharedElementSample> {
+        let bounds = self.bounds(id).filter(|&bounds| positive_bounds(bounds))?;
+        let flip = self
+            .motion
+            .flips
+            .tracks
+            .get(&id)
+            .copied()
+            .filter(|flip| self.occupant_epoch(id) == Some(flip.occupant));
+        let (surface_bounds, velocity) = flip.map_or((bounds, None), |flip| {
+            let sample = flip.track.sample();
+            // The layout-parent origin translates the live rectangle. Its FLIP tangent
+            // is already in logical pixels per second on the same axes.
+            (
+                flip.project(bounds, sample.position).bounds,
+                Some(sample.velocity),
+            )
+        });
+        positive_bounds(surface_bounds).then_some(SharedElementSample {
+            surface_bounds,
+            velocity,
+        })
+    }
+
+    fn record_shared_element_departure(
+        &mut self,
+        id: NodeId,
+        key: SharedElementKey,
+        hidden: bool,
+    ) -> bool {
+        let Some(sample) = self.shared_element_sample(id) else {
+            return false;
+        };
+        let surface = self.layout_surface_root(id);
+        self.motion.flips.departures.insert(
+            (surface, key),
+            id,
+            hidden,
+            sample,
+            self.motion.tick_count,
+        );
+        true
+    }
+
+    pub(crate) fn capture_removed_shared_elements(&mut self, roots: &[NodeId]) {
+        let mut departures = std::mem::take(&mut self.motion.flips.departures);
+        let removed = |id| roots.iter().any(|&root| self.is_lexically_within(id, root));
+        departures
+            .entries
+            .retain(|&(surface, _), _| !removed(surface));
+        for (&id, &key) in &self.motion.flips.shared_elements {
+            if removed(id) && self.is_painted(id) {
+                let surface = self.layout_surface_root(id);
+                if !removed(surface)
+                    && let Some(sample) = self.shared_element_sample(id)
+                {
+                    departures.insert((surface, key), id, false, sample, self.motion.tick_count);
+                }
+            }
+        }
+        self.motion.flips.departures = departures;
+    }
+
+    pub(crate) fn hide_shared_elements_in(&mut self, root: NodeId) {
+        let elements = std::mem::take(&mut self.motion.flips.shared_elements);
+        for (&id, &key) in &elements {
+            // The style has already hidden the root, but its last layout box is still live.
+            if self.surface_ancestors(id).any(|ancestor| ancestor == root)
+                && self
+                    .surface_ancestors(id)
+                    .all(|ancestor| ancestor == root || self.eligibility(ancestor).is_painted())
+            {
+                self.record_shared_element_departure(id, key, true);
+                self.retire_flip_occupant(id);
+            }
+        }
+        self.motion.flips.shared_elements = elements;
+    }
+
+    pub(crate) fn capture_collapsing_shared_element(&mut self, id: NodeId, bounds: Rect) {
+        if let Some(key) = self.shared_element_key(id)
+            && !positive_bounds(bounds)
+            && self.is_painted(id)
+        {
+            self.record_shared_element_departure(id, key, true);
+        }
+    }
+
+    pub(crate) fn layout_shared_element_arrival(
+        &mut self,
+        id: NodeId,
+        previous: Rect,
+        bounds: Rect,
+    ) -> bool {
+        if self.motion.flips.departures.entries.is_empty() {
+            return false;
+        }
+        let Some(key) = self.shared_element_key(id) else {
+            return false;
+        };
+        let Some(&(spec, mode)) = self.motion.flips.specs.get(&id) else {
+            return false;
+        };
+        if !positive_bounds(bounds) {
+            return false;
+        }
+        let departure_key = (self.layout_surface_root(id), key);
+        let Some(departure) = self.motion.flips.departures.entries.get(&departure_key) else {
+            return false;
+        };
+        if departure.node == id && !departure.hidden && positive_bounds(previous) {
+            return false;
+        }
+        let sample = departure.sample;
+        self.motion.flips.departures.entries.remove(&departure_key);
+        if self.reduced_motion() {
+            self.retire_flip_occupant(id);
+        } else {
+            self.motion.glide_starts.remove(&id);
+            self.start_shared_element_flip(id, spec, mode, sample, bounds);
+            let revision = self.settled_layout_revision();
+            self.motion.flips.sync_shared_arrival_revision(revision);
+            self.motion.flips.shared_arrivals.insert(id, sample);
+        }
+        true
+    }
+
+    pub(crate) fn rebase_shared_element_arrivals(&mut self, ancestor: NodeId) {
+        if self.motion.flips.shared_arrivals.is_empty() {
+            return;
+        }
+        // Layout can publish a new child's box before its parent publishes its origin.
+        let revision = self.settled_layout_revision();
+        self.motion.flips.sync_shared_arrival_revision(revision);
+        let arrivals = std::mem::take(&mut self.motion.flips.shared_arrivals);
+        for (&id, &sample) in &arrivals {
+            if std::iter::successors(self.layout_parent(id), |&node| self.layout_parent(node))
+                .any(|node| node == ancestor)
+                && let Some(&(spec, mode)) = self.motion.flips.specs.get(&id)
+                && let Some(bounds) = self.local_bounds(id)
+            {
+                self.start_shared_element_flip(id, spec, mode, sample, bounds);
+            }
+        }
+        self.motion.flips.shared_arrivals = arrivals;
+    }
+
+    fn start_shared_element_flip(
+        &mut self,
+        id: NodeId,
+        spec: TransitionSpec,
+        mode: FlipMode,
+        sample: SharedElementSample,
+        bounds: Rect,
+    ) {
+        let Some(occupant) = self.occupant_epoch(id) else {
+            return;
+        };
+        let from = rect_sample(self.relative_bounds(id, sample.surface_bounds));
+        let target = rect_sample(bounds);
+        let track = if from.into_iter().all(f32::is_finite) {
+            // Every channel of a layout rectangle uses the pixel convergence tolerance.
+            CurveTrack::segment(
+                MotionProperty::TranslateX,
+                spec,
+                from,
+                target,
+                sample.velocity,
+            )
+        } else {
+            None
+        };
+        self.install_flip(id, occupant, mode, track);
+    }
+
     pub(crate) fn retire_flip_occupant(&mut self, id: NodeId) {
+        self.motion.flips.shared_arrivals.remove(&id);
         if self.motion.flips.tracks.remove(&id).is_some() {
             self.invalidate_flip(id);
         }
@@ -226,14 +534,24 @@ impl UiTree {
             .get(&id)
             .filter(|flip| flip.occupant == occupant)
             .map(|flip| flip.track);
-        let from = prior.map_or(
-            [previous.x, previous.y, previous.width, previous.height],
-            |track| track.sample().position,
-        );
-        let target = [bounds.x, bounds.y, bounds.width, bounds.height];
-        if from.into_iter().chain(target).all(f32::is_finite)
-            && let Some(track) = CurveTrack::new(spec, from, target, prior, Epsilon::PIXELS)
-        {
+        let from = prior.map_or(rect_sample(previous), |track| track.sample().position);
+        let target = rect_sample(bounds);
+        let track = if from.into_iter().chain(target).all(f32::is_finite) {
+            CurveTrack::new(spec, from, target, prior, Epsilon::PIXELS)
+        } else {
+            None
+        };
+        self.install_flip(id, occupant, mode, track);
+    }
+
+    fn install_flip(
+        &mut self,
+        id: NodeId,
+        occupant: OccupantEpoch,
+        mode: FlipMode,
+        track: Option<CurveTrack>,
+    ) {
+        if let Some(track) = track {
             self.motion.flips.tracks.insert(
                 id,
                 Flip {
@@ -243,12 +561,13 @@ impl UiTree {
                 },
             );
             self.invalidate_flip(id);
-        } else {
-            self.retire_flip_occupant(id);
+        } else if self.motion.flips.tracks.remove(&id).is_some() {
+            self.invalidate_flip(id);
         }
     }
 
     pub(super) fn tick_layout_transitions(&mut self, deltas: [f32; 2]) -> bool {
+        self.motion.flips.shared_arrivals.clear();
         let reduced = self.reduced_motion();
         let mut changed = std::mem::take(&mut self.motion.flips.changed_scratch);
         let mut completed = std::mem::take(&mut self.motion.flips.completed_scratch);

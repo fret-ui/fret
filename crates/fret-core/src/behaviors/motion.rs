@@ -3514,6 +3514,9 @@ impl UiTree {
 
     fn begin_motion_frame(&mut self) {
         self.motion.tick_count = self.motion.tick_count.wrapping_add(1);
+        self.motion
+            .flips
+            .expire_shared_element_departures(self.motion.tick_count);
         self.motion.frame_start = self.motion.elapsed;
         self.motion.real_dt = 0.0;
         if let Some(budget) = self.motion.marker_budget {

@@ -113,6 +113,34 @@ pub(crate) struct FlipProjection {
     pub(crate) mode: FlipMode,
 }
 
+/// Identifies corresponding layout boxes within one presenting surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SharedElementKey(u64);
+
+impl SharedElementKey {
+    /// Creates a key from a caller-assigned number.
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Hashes a name's UTF-8 bytes with deterministic 64-bit FNV-1a.
+    pub const fn from_str_hash(name: &str) -> Self {
+        let bytes = name.as_bytes();
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut index = 0;
+        while index < bytes.len() {
+            hash = (hash ^ bytes[index] as u64).wrapping_mul(0x0100_0000_01b3);
+            index += 1;
+        }
+        Self(hash)
+    }
+
+    /// Returns the underlying key value.
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
 impl FlipProjection {
     fn redraw_bounds(self, layout: Rect) -> Rect {
         if self.mode == FlipMode::Redraw {
@@ -985,17 +1013,27 @@ impl UiTree {
             return false;
         };
         if old != local {
+            self.capture_collapsing_shared_element(id, local);
             if self.motion.flips.contains(id) {
                 self.retain_glide_start(id);
             } else if self.translation_motion_endpoints(id).is_none() {
                 self.motion.glide_starts.remove(&id);
             }
         }
-        if !self.spatial.write(id, local) {
+        let changed = self.spatial.write(id, local);
+        if changed {
+            self.mark_subtree_paint(id);
+        }
+        let shared = self.layout_shared_element_arrival(id, old, local);
+        if !changed {
             return false;
         }
-        self.mark_subtree_paint(id);
-        self.layout_transition_changed(id, old, local);
+        if !shared {
+            self.layout_transition_changed(id, old, local);
+        }
+        if (old.x, old.y) != (local.x, local.y) {
+            self.rebase_shared_element_arrivals(id);
+        }
         if (old.width, old.height) == (local.width, local.height) {
             self.mark_semantic_geometry(id);
         } else {

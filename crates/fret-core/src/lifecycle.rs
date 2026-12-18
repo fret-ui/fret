@@ -69,8 +69,17 @@ impl UiTree {
             | Transition::NodeDisabled(root)
             | Transition::SubtreeSuspended(root)
             | Transition::NodeRemoved(root) => {
-                if matches!(transition, Transition::NodeRemoved(_)) {
-                    self.retire_unmounted_captures(root);
+                match transition {
+                    Transition::NodeRemoved(_) => {
+                        self.capture_removed_shared_elements(&[root]);
+                        self.retire_unmounted_captures(root);
+                    }
+                    Transition::NodeHidden(_)
+                        if self.styles.flags[root].display() == crate::layout::Display::None =>
+                    {
+                        self.hide_shared_elements_in(root);
+                    }
+                    _ => {}
                 }
                 self.invalidate_command_scope(root);
                 self.cancel_text_edits_in(root);
@@ -111,6 +120,7 @@ impl UiTree {
                 self.retire_subtree_flips(roots);
             }
             Transition::NodesRemoved(roots) => {
+                self.capture_removed_shared_elements(roots);
                 for &root in roots {
                     self.retire_unmounted_captures(root);
                 }
