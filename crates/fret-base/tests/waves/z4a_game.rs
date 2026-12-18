@@ -77,10 +77,14 @@ struct Scene {
 
 impl Scene {
     fn new(source: &str) -> Self {
+        Self::with_binding(source, "Unset")
+    }
+
+    fn with_binding(source: &str, binding: &str) -> Self {
         let mut store = DataStore::new();
         if source == BINDING {
             let path = store.path("binding");
-            assert!(store.set(path, "Unset".into()));
+            assert!(store.set(path, UiValue::from(binding)));
         }
         let (mut base, mut tree, store, mount) = crate::common::mount(source, "Main", store);
         tree.layout(LayoutPass::new(ViewportMetrics::new([320.0, 240.0])));
@@ -756,6 +760,62 @@ fn keybind_capture_requires_a_core_verified_pointer_activation() {
     scene.pointer(FIRST_MOUSE, None, true, "trigger");
     assert!(scene.pointer(FIRST_MOUSE, None, false, "trigger").consumed);
     assert!(scene.base.input_capture_is_armed(control));
+}
+
+#[test]
+fn side_button_bindings_round_trip_and_swallow_only_their_own_release() {
+    let mut saved = String::from("Unset");
+    let mut bindings = std::collections::HashSet::new();
+    for (code, fresh) in [(4, true), (5, true), (4, false)] {
+        let mut scene = Scene::with_binding(BINDING, &saved);
+        let control = scene.control("capture");
+        assert_eq!(
+            scene.base.state(control).unwrap().accepted_value().as_str(),
+            Some(saved.as_str())
+        );
+        scene.focus("trigger");
+        assert!(scene.send(confirm()).consumed);
+        let point = scene.point("other");
+        let id = PointerId::Mouse;
+        let button = PointerButton::Other(code);
+        scene
+            .tree
+            .set_pointer_device_seat(InputDeviceId::DEFAULT, PLAYER);
+        assert!(
+            scene
+                .send(InputEvent::PointerDown { id, button, point })
+                .consumed
+        );
+        assert_release_routes(
+            &mut scene,
+            InputEvent::PointerUp {
+                id,
+                button: PointerButton::Other(9 - code),
+                point,
+            },
+            InputEvent::PointerUp { id, button, point },
+        );
+        let actions = scene.actions();
+        let [
+            UiAction::SetPath {
+                phase: EditPhase::Begin,
+                ..
+            },
+            UiAction::SetPath {
+                phase: EditPhase::Commit,
+                seat: PLAYER,
+                mode: EditMode::Absolute(UiValue::Str(value)),
+                ..
+            },
+        ] = actions.as_slice()
+        else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(value.as_ref(), format!("Mouse(Other({code}))"));
+        saved = value.to_string();
+        assert_eq!(bindings.insert(saved.clone()), fresh);
+    }
+    assert_eq!(bindings.len(), 2);
 }
 
 #[test]

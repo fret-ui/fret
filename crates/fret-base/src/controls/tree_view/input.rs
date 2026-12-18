@@ -498,12 +498,25 @@ impl BaseRuntime {
             }
             return false;
         }
-        let shoulder = match input.key() {
-            Some(KeyCode::GamepadL1) => Some(NavDirection::Up),
-            Some(KeyCode::GamepadR1) => Some(NavDirection::Down),
+        let shoulder = match input.event {
+            InputEvent::GamepadButton {
+                button,
+                pressed: true,
+                repeat: false,
+                ..
+            }
+            | InputEvent::KeyDown {
+                stroke: fret_core::KeyStroke { key: button, .. },
+                repeat: false,
+            } => match button {
+                KeyCode::GamepadL1 => Some(NavDirection::Up),
+                KeyCode::GamepadR1 => Some(NavDirection::Down),
+                _ => None,
+            },
             _ => None,
         };
         if let Some(direction) = shoulder
+            && input.tree.input_activation().is_none()
             && let Some((id, _)) = input.before.and_then(|node| self.target(input.tree, node))
         {
             return self.reorder_tree_item(

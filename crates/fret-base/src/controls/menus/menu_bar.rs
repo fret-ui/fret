@@ -12,6 +12,12 @@ pub(in crate::runtime) struct MenuKeyEntry {
 }
 
 impl BaseRuntime {
+    pub(in crate::runtime) fn cancel_menu_alt(&mut self, surface: NodeId, seat: SeatId) {
+        self.menus
+            .menu_alt_presses
+            .retain(|&(root, owner, _), _| (root, owner) != (surface, seat));
+    }
+
     pub(in crate::runtime) fn route_menu_entry_key(
         &mut self,
         tree: &mut UiTree,
@@ -66,9 +72,10 @@ impl BaseRuntime {
                     && !modifiers.shift
                     && !modifiers.meta
                 {
-                    self.menus
-                        .menu_alt_presses
-                        .insert(alt_key, tree.seat_stamp(seat));
+                    self.menus.menu_alt_presses.insert(
+                        alt_key,
+                        (tree.seat_stamp(seat), tree.focus_revision_for_seat(seat)),
+                    );
                 }
                 stroke.key == KeyCode::Function(10)
                     && !modifiers.shortcut()
@@ -81,7 +88,10 @@ impl BaseRuntime {
                 self.menus
                     .menu_alt_presses
                     .remove(&alt_key)
-                    .is_some_and(|stamp| tree.is_seat_stamp_live(stamp))
+                    .is_some_and(|(stamp, revision)| {
+                        tree.is_seat_stamp_live(stamp)
+                            && tree.focus_revision_for_seat(seat) == revision
+                    })
             }
             _ => false,
         };

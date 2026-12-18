@@ -626,7 +626,19 @@ fn native_activation_and_gamepad_confirmation_toggle_independently_of_mouse_clic
         stroke,
         repeat: true
     }));
-    grid.assert_selection(&[first, RowKey::Uint(7)]);
+    grid.assert_selection(&[first.clone(), RowKey::Uint(7)]);
+    let event = InputEvent::GamepadButton {
+        seat: SeatId::PRIMARY,
+        button: KeyCode::GamepadSouth,
+        pressed: true,
+        repeat: false,
+    };
+    let mut response = grid
+        .tree
+        .dispatch(surface, event.clone(), Default::default());
+    assert!(grid.route(&event, &mut response));
+    assert!(!grid.route(&event, &mut response));
+    grid.assert_selection(&[first]);
 }
 
 #[test]

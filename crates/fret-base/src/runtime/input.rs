@@ -991,6 +991,12 @@ impl BaseRuntime {
         }
         self.retire_stale_edits(tree);
         let context = snapshot.context(surface, options.hit_filter);
+        if matches!(event, InputEvent::PointerDown { .. })
+            || matches!(event, InputEvent::PointerMove { id, .. }
+                if tree.pointer_capture_for_device(context.device, *id).is_some())
+        {
+            self.cancel_menu_alt(surface, context.seat);
+        }
         if let Some(response) = super::input_capture::InputCapture::intercept_pre_dispatch(
             self,
             tree,

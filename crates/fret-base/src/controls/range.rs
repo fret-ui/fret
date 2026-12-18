@@ -405,7 +405,24 @@ struct SwapFocus {
     proposal: UiValue,
 }
 
+fn thumb_editable(tree: &UiTree, root: NodeId, seat: SeatId) -> impl Fn(NodeId) -> bool + '_ {
+    let surface = tree.interaction_root(root);
+    move |thumb| tree.can_interact_for_seat(surface, seat, thumb, Interaction::Edit)
+}
+
 impl Slider {
+    fn changes_allowed(
+        &self,
+        before: &[f64],
+        after: &[f64],
+        editable: impl Fn(NodeId) -> bool,
+    ) -> bool {
+        self.thumbs
+            .iter()
+            .enumerate()
+            .all(|(i, &thumb)| before[i] == after[i] || editable(thumb))
+    }
+
     fn canonical_thumb(&self, focus: &SwapFocus, accepted: &UiValue) -> Option<NodeId> {
         let proposed = self
             .thumbs
@@ -474,18 +491,29 @@ impl Slider {
         values
     }
 
-    fn numeric(&self, values: &[f64], index: usize) -> SemanticsNumeric {
+    fn numeric(
+        &self,
+        values: &[f64],
+        index: usize,
+        editable: impl Fn(NodeId) -> bool,
+    ) -> SemanticsNumeric {
         let mut domain = self.domain;
         match self.collision {
             Collision::None => domain = self.neighbor_domain(values, index),
             Collision::Push => {
                 let gap = self.gap();
-                domain.min = (decimal_add(domain.min, decimal_mul_steps(gap, index as f64)))
-                    .min(values[index]);
-                domain.max = (decimal_sub(
-                    domain.max,
-                    decimal_mul_steps(gap, (values.len() - 1 - index) as f64),
-                ))
+                // Each protected peer acts as a fixed endpoint for the push chain.
+                let lower = (0..index).rev().find(|&i| !editable(self.thumbs[i]));
+                let upper = (index + 1..values.len()).find(|&i| !editable(self.thumbs[i]));
+                domain.min = decimal_add(
+                    lower.map_or(domain.min, |i| values[i]),
+                    decimal_mul_steps(gap, (index - lower.unwrap_or(0)) as f64),
+                )
+                .min(values[index]);
+                domain.max = decimal_sub(
+                    upper.map_or(domain.max, |i| values[i]),
+                    decimal_mul_steps(gap, (upper.unwrap_or(values.len() - 1) - index) as f64),
+                )
                 .max(values[index]);
             }
             Collision::Swap => {}
@@ -518,9 +546,11 @@ impl Slider {
         previous: &UiValue,
         index: usize,
         edit: SliderEdit,
+        editable: impl Fn(NodeId) -> bool,
     ) -> Option<(UiValue, usize)> {
         let mut values = self.values(previous);
         let old_value = *values.get(index)?;
+        let original = (self.collision != Collision::None).then(|| values.clone());
         let raw = match edit {
             SliderEdit::Discrete(value) | SliderEdit::Pointer { value, .. } => value,
             SliderEdit::Revalidate => old_value,
@@ -532,12 +562,8 @@ impl Slider {
         let gap = self.gap();
         let mut active = index;
         if matches!(self.collision, Collision::Push) {
-            let lower = decimal_add(self.domain.min, decimal_mul_steps(gap, index as f64));
-            let upper = decimal_sub(
-                self.domain.max,
-                decimal_mul_steps(gap, (values.len() - 1 - index) as f64),
-            );
-            values[index] = value.clamp(lower.min(upper), upper);
+            let limits = self.numeric(&values, index, &editable);
+            values[index] = value.clamp(limits.min, limits.max);
             for peer in (0..index).rev() {
                 values[peer] = values[peer]
                     .min(decimal_sub(values[peer + 1], gap))
@@ -593,10 +619,21 @@ impl Slider {
             }
             values[active] = value.clamp(lower.min(upper), upper);
         }
+        if let Some(original) = original
+            && !self.changes_allowed(&original, &values, editable)
+        {
+            return None;
+        }
         Some((self.encode(values, previous), active))
     }
 
-    fn edge(&self, previous: &UiValue, node: NodeId, end: bool) -> Option<(NodeId, UiValue)> {
+    fn edge(
+        &self,
+        previous: &UiValue,
+        node: NodeId,
+        end: bool,
+        editable: impl Fn(NodeId) -> bool,
+    ) -> Option<(NodeId, UiValue)> {
         let index = self.thumbs.iter().position(|&thumb| thumb == node)?;
         if !matches!(self.collision, Collision::None) {
             let boundary = if end {
@@ -604,7 +641,8 @@ impl Slider {
             } else {
                 self.domain.min
             };
-            let (next, active) = self.adjust(previous, index, SliderEdit::Discrete(boundary))?;
+            let (next, active) =
+                self.adjust(previous, index, SliderEdit::Discrete(boundary), editable)?;
             return Some((self.thumbs[active], next));
         }
         let mut values = self.values(previous);
@@ -1386,7 +1424,11 @@ impl Range {
                 let numeric_values = slider.values(&control.accepted);
                 let mut centers = [None; 2];
                 for (index, thumb) in slider.thumbs.iter().copied().enumerate() {
-                    let numeric = slider.numeric(&numeric_values, index);
+                    let numeric = slider.numeric(
+                        &numeric_values,
+                        index,
+                        thumb_editable(tree, root, SeatId::PRIMARY),
+                    );
                     self.project_part(
                         projector,
                         tree,
@@ -1737,7 +1779,9 @@ impl Range {
                     .iter()
                     .enumerate()
                     .filter_map(|(index, &thumb)| {
-                        let domain = slider.numeric(&values, index);
+                        let domain = slider.numeric(&values, index, |peer| {
+                            tree.can_interact_for_seat(surface, seat, peer, Interaction::Edit)
+                        });
                         if domain.min >= domain.max
                             || !tree.can_interact_for_seat(surface, seat, thumb, Interaction::Edit)
                         {
@@ -1832,14 +1876,19 @@ impl Range {
         })
     }
 
-    fn numeric(&self, target: Target, value: &UiValue) -> Option<SemanticsNumeric> {
+    fn numeric(
+        &self,
+        target: Target,
+        value: &UiValue,
+        editable: impl Fn(NodeId) -> bool,
+    ) -> Option<SemanticsNumeric> {
         Some(match &self.model {
             Model::Slider(slider) => {
                 let index = slider
                     .thumbs
                     .iter()
                     .position(|&thumb| thumb == target.node)?;
-                slider.numeric(&slider.values(value), index)
+                slider.numeric(&slider.values(value), index, editable)
             }
             Model::Split(split) => split.numeric(self.step, scalar(value).unwrap_or(0.5)),
             Model::Bar(bar) => bar.current.domain(self.step).numeric(bar.current.offset),
@@ -1869,6 +1918,7 @@ impl Range {
         control: &ControlState,
         target: Target,
         value: f64,
+        editable: impl Fn(NodeId) -> bool,
     ) -> Option<(NodeId, UiValue)> {
         let previous = control.displayed_value();
         if let Model::Slider(slider) = &self.model {
@@ -1876,10 +1926,11 @@ impl Range {
                 .thumbs
                 .iter()
                 .position(|&thumb| thumb == target.node)?;
-            let (next, active) = slider.adjust(previous, index, SliderEdit::Discrete(value))?;
+            let (next, active) =
+                slider.adjust(previous, index, SliderEdit::Discrete(value), editable)?;
             return Some((slider.thumbs[active], next));
         }
-        let numeric = self.numeric(target, previous)?;
+        let numeric = self.numeric(target, previous, editable)?;
         (!value.is_nan()).then(|| {
             (
                 target.node,
@@ -1900,10 +1951,15 @@ impl Range {
             node: drag.target(),
             axis: drag.axis,
         };
+        let editable = thumb_editable(tree, control.root, drag.lease.seat());
         if revalidate && let Model::Slider(slider) = &self.model {
             let index = slider.thumbs.iter().position(|&node| node == target.node)?;
-            let (next, active) =
-                slider.adjust(control.displayed_value(), index, SliderEdit::Revalidate)?;
+            let (next, active) = slider.adjust(
+                control.displayed_value(),
+                index,
+                SliderEdit::Revalidate,
+                editable,
+            )?;
             drag.slider_revalidate = false;
             return Some((slider.thumbs[active], next));
         }
@@ -1922,7 +1978,8 @@ impl Range {
                     value,
                     previous: drag.slider_sample,
                 };
-                let (next, active) = slider.adjust(control.displayed_value(), index, edit)?;
+                let (next, active) =
+                    slider.adjust(control.displayed_value(), index, edit, editable)?;
                 drag.slider_sample = Some(value);
                 drag.slider_revalidate = false;
                 return Some((slider.thumbs[active], next));
@@ -1933,7 +1990,7 @@ impl Range {
             Model::Bar(bar) => bar.current.domain(self.step).at(fraction),
             Model::Area(axes) => axes[axis_index(target.axis)].domain(self.step).at(fraction),
         };
-        self.adjust(control, target, value)
+        self.adjust(control, target, value, editable)
     }
 
     fn key_value(
@@ -1943,14 +2000,21 @@ impl Range {
         target: Target,
         key: &KeyCode,
         shift: bool,
+        seat: SeatId,
     ) -> Option<(NodeId, UiValue)> {
+        let editable = thumb_editable(tree, control.root, seat);
         use KeyCode::{Arrow, End, Home, PageDown, PageUp};
         use NavDirection::{Down, Left, Right, Up};
-        let numeric = self.numeric(target, control.displayed_value())?;
+        let numeric = self.numeric(target, control.displayed_value(), &editable)?;
         if let Model::Slider(slider) = &self.model
             && matches!(key, Home | End)
         {
-            return slider.edge(control.displayed_value(), target.node, *key == End);
+            return slider.edge(
+                control.displayed_value(),
+                target.node,
+                *key == End,
+                editable,
+            );
         }
         if let Model::Split(split) = &self.model
             && matches!(key, KeyCode::Enter | KeyCode::NumpadEnter)
@@ -1964,7 +2028,7 @@ impl Range {
                     .or_else(|| (split.reset > numeric.min).then_some(split.reset))
                     .unwrap_or(numeric.max)
             };
-            return self.adjust(control, target, value);
+            return self.adjust(control, target, value, editable);
         }
         let scroll = match &self.model {
             Model::Bar(bar) => Some(bar.current),
@@ -1975,11 +2039,11 @@ impl Range {
             && let Some(value) =
                 key.scroll_page_offset(numeric.value, scroll.limit, scroll.page, shift)
         {
-            return self.adjust(control, target, value);
+            return self.adjust(control, target, value, editable);
         }
         let sign = match (&self.model, key) {
-            (_, Home) => return self.adjust(control, target, numeric.min),
-            (_, End) => return self.adjust(control, target, numeric.max),
+            (_, Home) => return self.adjust(control, target, numeric.min, editable),
+            (_, End) => return self.adjust(control, target, numeric.max, editable),
             (Model::Slider(_), Arrow(Up)) => 1.0,
             (Model::Slider(_), Arrow(Down)) => -1.0,
             (Model::Slider(_), Arrow(direction @ (Right | Left))) => f64::from(inline_step(
@@ -2010,6 +2074,7 @@ impl Range {
             } else {
                 numeric.value + step * sign
             },
+            editable,
         )
     }
 
@@ -2018,9 +2083,10 @@ impl Range {
         control: &ControlState,
         target: NodeId,
         request: SemanticActionRequest,
+        editable: impl Fn(NodeId) -> bool,
     ) -> Option<(NodeId, UiValue)> {
         let target = self.target(control, target)?;
-        let numeric = self.numeric(target, &control.accepted)?;
+        let numeric = self.numeric(target, &control.accepted, &editable)?;
         let value = match (request.action, request.numeric) {
             (A::INCREMENT | A::DECREMENT, Some(value)) if value.is_finite() => value,
             _ => numeric.action_value(request.action, request.numeric)?,
@@ -2028,9 +2094,14 @@ impl Range {
         if let Model::Slider(slider) = &self.model
             && (value <= numeric.min || value >= numeric.max)
         {
-            return slider.edge(control.displayed_value(), target.node, value >= numeric.max);
+            return slider.edge(
+                control.displayed_value(),
+                target.node,
+                value >= numeric.max,
+                editable,
+            );
         }
-        self.adjust(control, target, value)
+        self.adjust(control, target, value, editable)
     }
 }
 
@@ -2460,7 +2531,11 @@ impl BaseRuntime {
             return None;
         }
         let target = range.pick(tree, control, hit, point, (surface, seat))?;
-        let numeric = range.numeric(target, &control.accepted)?;
+        let numeric = range.numeric(
+            target,
+            &control.accepted,
+            thumb_editable(tree, control.root, seat),
+        )?;
         if numeric.min >= numeric.max
             || !tree.can_interact_for_seat(surface, seat, target.node, Interaction::Edit)
         {
@@ -2632,7 +2707,7 @@ impl BaseRuntime {
                     if input.tree.pointer_press_count_for_device(device, pointer) == Some(2) =>
                 {
                     return range
-                        .adjust(control, press.target, split.reset)
+                        .adjust(control, press.target, split.reset, |_| true)
                         .is_some_and(|(next, value)| {
                             self.edit_range(input, id, press.target, next, value, pointer.source())
                                 .is_some()
@@ -2765,6 +2840,24 @@ impl BaseRuntime {
                         .and_then(|gesture| input.tree.gesture_arena().sequence(gesture))
                         .is_some_and(|sequence| sequence.phase == SequencePhase::Ended),
                 }
+        });
+        // A peer displaced in a live draft may have become protected before release.
+        let release = release.filter(|drag| {
+            let control = &self.controls[self.range_drags[&contact]];
+            if let Behavior::Range(range) = &control.behavior
+                && let Model::Slider(slider) = &range.model
+                && slider.collision != Collision::None
+                && let Some(draft) = control.draft_value()
+            {
+                let before = slider.values(control.accepted_value());
+                let after = slider.values(draft);
+                return slider.changes_allowed(
+                    &before,
+                    &after,
+                    thumb_editable(input.tree, control.root, drag.lease.seat()),
+                );
+            }
+            true
         });
         let mut submit = release.is_some();
         if let Some(drag) = release {
@@ -3184,7 +3277,9 @@ impl BaseRuntime {
         {
             return false;
         }
-        let Some((next, value)) = range.key_value(input.tree, control, target, &key, shift) else {
+        let Some((next, value)) =
+            range.key_value(input.tree, control, target, &key, shift, input.seat)
+        else {
             return false;
         };
         self.edit_range(input, id, target, next, value, input.source())
@@ -3255,7 +3350,7 @@ impl BaseRuntime {
         let Some(target) = range.target(control, node) else {
             return false;
         };
-        let Some((next, value)) = range.adjust(control, target, split.reset) else {
+        let Some((next, value)) = range.adjust(control, target, split.reset, |_| true) else {
             return false;
         };
         self.edit_range(input, id, target, next, value, input.source())
@@ -3290,9 +3385,18 @@ impl BaseRuntime {
             } else {
                 NavDirection::Down
             };
-            range.key_value(tree, control, target, &KeyCode::Arrow(direction), false)?
+            range.key_value(
+                tree,
+                control,
+                target,
+                &KeyCode::Arrow(direction),
+                false,
+                seat,
+            )?
         } else {
-            range.semantic(control, target.node, request)?
+            range.semantic(control, target.node, request, |node| {
+                tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
+            })?
         };
         self.commit_range(
             tree,

@@ -289,6 +289,57 @@ fn tab_edges_pages_and_space_use_the_logical_matrix() {
 }
 
 #[test]
+fn raw_gamepad_selects_and_reorders_once_for_the_focused_seat() {
+    let (mut grid, mut tree, surface, owner) = fixture();
+    grid.set_viewport([20.0, 80.0]).unwrap();
+    grid.insert_cell(Cell::new(1, 0), item("second")).unwrap();
+    sync(&mut grid, &mut tree, owner);
+    let seat = SeatId(2);
+    assert!(tree.set_focus_for_seat(surface, seat, owner));
+    let send = |grid: &mut Grid, tree: &mut UiTree, button, pressed, repeat| {
+        let event = InputEvent::GamepadButton {
+            seat,
+            button,
+            pressed,
+            repeat,
+        };
+        let mut response = tree.dispatch(surface, event.clone(), Default::default());
+        assert_eq!(response.seat, seat);
+        grid.handle_selection_input(tree, &event, &mut response)
+    };
+    let first = RowKey::from("first");
+    for (button, row) in [
+        (KeyCode::GamepadSouth, 0),
+        (KeyCode::GamepadR1, 1),
+        (KeyCode::GamepadL1, 0),
+    ] {
+        assert!(!send(&mut grid, &mut tree, button.clone(), false, false));
+        assert!(!send(&mut grid, &mut tree, button.clone(), true, true));
+        if button != KeyCode::GamepadSouth {
+            let target = grid.node(&GridSlot::Item("second".into())).unwrap();
+            tree.set_pseudo_state(target, PseudoState::DISABLED, true);
+            assert!(!send(&mut grid, &mut tree, button.clone(), true, false));
+            tree.set_pseudo_state(target, PseudoState::DISABLED, false);
+        }
+        assert!(send(&mut grid, &mut tree, button, true, false));
+        assert_eq!(grid.selection_cursor_for_seat(seat), Some(&first));
+        assert!(grid.selection_cursor_for_seat(SeatId::PRIMARY).is_none());
+        assert_eq!(grid.cell_of(&first), Some(Cell::new(row, 0)));
+        assert_selected(&grid, &["first"]);
+        sync(&mut grid, &mut tree, owner);
+    }
+    let target = grid.node(&GridSlot::Item(first)).unwrap();
+    tree.set_pseudo_state(target, PseudoState::DISABLED, true);
+    assert!(!send(
+        &mut grid,
+        &mut tree,
+        KeyCode::GamepadSouth,
+        true,
+        false
+    ));
+}
+
+#[test]
 fn keyboard_reorder_checks_edit_eligibility_of_matrix_endpoints_and_group_members() {
     let (mut grid, mut tree, surface, owner) = fixture();
     grid.set_viewport([20.0, 80.0]).unwrap();

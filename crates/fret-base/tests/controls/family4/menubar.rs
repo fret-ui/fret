@@ -569,6 +569,95 @@ fn immediate_menu_tab_continues_from_the_invoker_on_the_requesting_seat() {
     }
 }
 
+fn alt_event(pressed: bool) -> InputEvent {
+    let stroke = KeyStroke::logical(
+        KeyCode::Modifier,
+        Modifiers {
+            alt: pressed,
+            ..Default::default()
+        },
+    );
+    if pressed {
+        InputEvent::KeyDown {
+            stroke,
+            repeat: false,
+        }
+    } else {
+        InputEvent::KeyUp { stroke }
+    }
+}
+
+#[test]
+fn alt_click_drag_and_focus_round_trip_cancel_menu_entry() {
+    let source = SOURCE.replace("button &after", "text_input &after");
+    for gesture in ["editor", "click", "drag", "focus"] {
+        let mut ui = Ui::new(&source);
+        let before = ui.node("before");
+        let root = ui.root();
+        assert!(ui.tree.set_focus_in(root, before));
+        let point = ui.center("before");
+        let id = PointerId::Mouse;
+        let button = PointerButton::Primary;
+        if gesture == "drag" {
+            ui.dispatch(InputEvent::PointerDown { id, button, point });
+        }
+        ui.dispatch(alt_event(true));
+        match gesture {
+            "editor" => click_at(&mut ui, "after", id, button),
+            "click" => click_at(&mut ui, "before", id, button),
+            "drag" => {
+                ui.dispatch(InputEvent::PointerMove {
+                    id,
+                    point: ui.center("after"),
+                    delta: [0.0, 80.0],
+                });
+                ui.dispatch(InputEvent::PointerUp { id, button, point });
+            }
+            _ => {
+                assert!(ui.tree.set_focus_in(root, ui.node("after")));
+                assert!(ui.tree.set_focus_in(root, before));
+            }
+        }
+        let expected = if gesture == "editor" {
+            ui.node("after")
+        } else {
+            before
+        };
+        assert_eq!(ui.tree.focused(), Some(expected));
+        ui.dispatch(alt_event(false));
+        assert_eq!(ui.tree.focused(), Some(expected), "{gesture}");
+    }
+}
+
+#[test]
+fn mouse_press_preserves_another_seats_alt_tap() {
+    let mut ui = Ui::new(SOURCE);
+    let root = ui.root();
+    let before = ui.node("before");
+    let seat = SeatId(2);
+    let keyboard = InputDeviceId(41);
+    ui.tree.set_pointer_device_seat(keyboard, seat);
+    assert!(ui.tree.set_focus_for_seat(root, seat, before));
+    let alt = |ui: &mut Ui, pressed| {
+        ui.base.dispatch_for_pointer(
+            &mut ui.tree,
+            &mut ui.store,
+            root,
+            alt_event(pressed),
+            Default::default(),
+            (Some(keyboard), None),
+        )
+    };
+    alt(&mut ui, true);
+    click_at(&mut ui, "after", PointerId::Mouse, PointerButton::Primary);
+    assert!(alt(&mut ui, false).consumed);
+    assert_eq!(
+        ui.tree.focused_for_seat(seat),
+        Some(ui.node("first_trigger"))
+    );
+    assert_eq!(ui.tree.focused(), Some(ui.node("after")));
+}
+
 #[test]
 fn menubar_f10_and_alt_publish_keyboard_focus_after_mouse_input() {
     for alt in [false, true] {

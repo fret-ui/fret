@@ -2595,6 +2595,68 @@ fn wheel_refreshes_the_virtual_window_while_the_rename_editor_stays_pinned() {
 }
 
 #[test]
+fn raw_tree_shoulders_emit_one_drop_for_the_requesting_seat() {
+    let seat = SeatId(2);
+    for (button, target, zone) in [
+        (KeyCode::GamepadL1, "a", "before"),
+        (KeyCode::GamepadR1, "c", "after"),
+    ] {
+        for disabled in [true, false] {
+            let mut scene = Scene::from_source(&with_drop_action(SCENE));
+            scene.set_rows(["a", "b", "c"].map(|key| {
+                let mut row = TreeRow::new(key, key);
+                row.disabled = disabled && key == target;
+                row
+            }));
+            scene.install_skin(4, Some(DragKindId(7)));
+            assert!(
+                scene
+                    .tree
+                    .set_focus_for_seat(scene.mount.root(), seat, scene.root)
+            );
+            let direction = if target == "a" && disabled {
+                NavDirection::Up
+            } else {
+                NavDirection::Down
+            };
+            scene.dispatch(InputEvent::Navigate {
+                seat,
+                direction,
+                device: fret_core::ActiveInputDevice::Gamepad,
+            });
+            let _ = scene.store.publish_frame(&mut scene.tree, []).unwrap();
+            for (pressed, repeat) in [(false, false), (true, true), (true, false)] {
+                let response = scene.dispatch(InputEvent::GamepadButton {
+                    seat,
+                    button: button.clone(),
+                    pressed,
+                    repeat,
+                });
+                assert_eq!(response.seat, seat);
+                let actions = scene
+                    .store
+                    .publish_frame(&mut scene.tree, [])
+                    .unwrap()
+                    .into_actions()
+                    .collect::<Vec<_>>();
+                if !pressed || repeat || disabled {
+                    assert!(actions.is_empty(), "{actions:?}");
+                } else {
+                    assert!(response.consumed);
+                    assert!(
+                        matches!(actions.as_slice(), [UiAction::Trigger { seat: owner, source_kind: ChangeSource::Gamepad, payload: Some(value), .. }]
+                        if *owner == seat && value.as_object().is_some_and(|fields|
+                            fields["target"].as_str() == Some(target) && fields["zone"].as_str() == Some(zone)
+                            && fields["sources"].as_list().unwrap() == [UiValue::from("b")])),
+                        "{actions:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn drop_zones_reject_cycles_and_expand_after_a_caller_clocked_dwell() {
     let source = with_drop_action(SCENE);
     let mut scene = Scene::from_source(&source);
