@@ -7,6 +7,7 @@ import sys
 import unittest
 import tomllib
 from contextlib import redirect_stderr, redirect_stdout
+from functools import cache, partial
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -310,6 +311,23 @@ class SourcePackagingTests(unittest.TestCase):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents, encoding="utf-8")
+
+    def test_packaging_checks_case_distinct_siblings(self):
+        self.write("crates/sample/Cargo.toml", "[package]\nname = 'sample'\n")
+        directory = self.root / "crates/sample/src"
+        # Simulate a case-sensitive directory even on a case-insensitive volume.
+        sources = {"Thing.rs": "mod clean;", "thing.rs": 'include!("../../outside.rs");'}
+        files = check_boundaries.SourceFiles()
+        errors = []
+        with (
+            patch.object(Path, "rglob", return_value=[directory / name for name in sources]),
+            patch.object(Path, "read_text", autospec=True, side_effect=lambda path, **_: sources[path.name]),
+        ):
+            check_boundaries.check_src_packaging(errors, files)
+        self.assertEqual({p.name: text for p, text in files.rust_sources(directory).items()}, sources)
+        self.assertEqual(errors, [
+            "crates/sample/src/thing.rs:1: packaging input '../../outside.rs' escapes the crate root",
+        ])
 
     def test_package_root_and_exclusions_apply_to_every_publishable_family(self):
         for family in ("crates", "kits", "ffi", "bridges"):
@@ -964,15 +982,13 @@ class BoundaryReportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.shader_paths = check_boundaries.collect_shader_paths()
-        cls.facade_manifests = {
-            relative: check_boundaries.read_manifest(check_boundaries.ROOT / relative)
-            for source, mirror, _ in check_boundaries.OFFICIAL_LIBRARY_FACADES
-            for relative in (source, mirror)
-        }
+        # Capture the real reader before report() patches it. Failed reads propagate
+        # to the facade checker for the requested path, never to class setup.
+        cls.read_facade = staticmethod(cache(check_boundaries.read_manifest))
 
     def report(
         self, dependencies=None, resolved=None, manifests=None, package_paths=None, trees=None,
-        *, offline="false", cargo_errors=None,
+        *, offline="false", cargo_errors=None, rust_sources=None, library_sources=None,
     ):
         dependencies = dependencies or {}
         resolved = resolved or {}
@@ -1053,7 +1069,7 @@ class BoundaryReportTests(unittest.TestCase):
             if relative in manifests:
                 return manifests[relative]
             if path.name == "fret.toml":
-                return self.facade_manifests[relative]
+                return self.read_facade(path)
             if relative == "Cargo.toml":
                 return {
                     "workspace": default_root_workspace,
@@ -1074,9 +1090,13 @@ class BoundaryReportTests(unittest.TestCase):
             patch.object(check_boundaries.subprocess, "check_output", side_effect=check_output),
             patch.object(check_boundaries.subprocess, "run", side_effect=run),
             patch.object(check_boundaries, "read_manifest", side_effect=read_manifest),
-            patch.object(check_boundaries.SourceFiles, "rust_sources", return_value={}),
-            patch.object(check_boundaries, "check_rust_sources"),
-            patch.object(check_boundaries, "check_official_library_externs"),
+            patch.object(check_boundaries.SourceFiles, "rust_sources", side_effect=rust_sources, return_value={}),
+            patch.object(check_boundaries, "check_rust_sources",
+                         side_effect=check_boundaries.check_rust_sources if rust_sources else None),
+            patch.object(check_boundaries, "check_official_library_externs", side_effect=(
+                partial(check_boundaries.check_official_library_externs, sources=library_sources)
+                if library_sources is not None else None
+            )),
             patch.object(check_boundaries, "collect_shader_paths", return_value=self.shader_paths),
             patch.object(check_boundaries, "walk_source_roots", return_value=()),
             patch.object(check_boundaries, "collect_legacy_sources", return_value=seam_sources),
@@ -1085,10 +1105,50 @@ class BoundaryReportTests(unittest.TestCase):
             status = check_boundaries.main()
         return status, stdout.getvalue(), stderr.getvalue(), commands
 
+    def test_source_checks_pass_on_repository_and_propagate_failures_through_main(self):
+        errors = []
+        files = check_boundaries.SourceFiles()
+        check_boundaries.check_rust_sources(files, errors)
+        check_boundaries.check_official_library_externs(errors)
+        check_boundaries.check_taffy_workspace(errors, files)
+        self.assertEqual(errors, [])
+
+        root = check_boundaries.ROOT
+        runtime = root / "crates/fret-core/src/lib.rs"
+        host = root / "crates/fret-host/src/surface/native.rs"
+        library = root / "registries/fret-ui-app/src/sample.fret"
+        samples = {
+            runtime.parent: {runtime: "fn tick() { Instant::now(); }"},
+            host.parent.parent: {host: "use winit::window::Window;"},
+        }
+        status, _, stderr, _ = self.report(
+            rust_sources=lambda directory: samples.get(directory, {}),
+            library_sources={library: 'extern readonly demo: String = "app.demo"'},
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("crates/fret-core/src/lib.rs:1: Instant::now is forbidden", stderr)
+        self.assertIn("fret-host/src/surface/native.rs:1: winit: native window types", stderr)
+        self.assertIn("registries/fret-ui-app/src/sample.fret:1: reusable library module declares", stderr)
+
     def test_curated_official_library_facades_pass(self):
         errors = []
         check_boundaries.check_official_library_facades(errors)
         self.assertEqual(errors, [])
+
+    def test_broken_facade_is_reported_when_requested(self):
+        relative = check_boundaries.OFFICIAL_LIBRARY_FACADES[0][0]
+        read = self.read_facade
+
+        def broken(path):
+            if path == check_boundaries.ROOT / relative:
+                return tomllib.loads("[exports")
+            return read(path)
+
+        with patch.object(self, "read_facade", side_effect=broken):
+            status, _, stderr, _ = self.report()
+        self.assertEqual(status, 1)
+        self.assertIn(f"{relative}: could not read library manifest:", stderr)
+        self.assertEqual(stderr.count("could not read library manifest"), 1)
 
     def test_official_library_facades_reject_deep_exports_in_registries_and_mirrors(self):
         leaks = (

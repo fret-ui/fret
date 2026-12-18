@@ -20,7 +20,7 @@ import sys
 import tempfile
 import tomllib
 from bisect import bisect_right
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator, Mapping, MutableMapping
 from pathlib import Path, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -734,7 +734,7 @@ def ambient_runtime_api(tokens: list[str], groups: dict[int, int], index: int) -
 
 
 def scan_production_rust_file(
-    path: Path, source: str, files: set[Path],
+    path: Path, source: str, files: Container[Path],
     rule: Callable[[list[str], dict[int, int], int], str | None],
 ) -> tuple[list[tuple[int, str]], list[tuple[Path, bool]]]:
     violations: list[tuple[int, str]] = []
@@ -819,7 +819,7 @@ def scan_production_rust_file(
     return [(bisect_right(newlines, offset) + 1, api) for offset, api in violations], modules
 
 
-def check_runtime_sources(sources: dict[Path, str], errors: list[str]) -> None:
+def check_runtime_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
     if not any(RUNTIME_API.search(source) for source in sources.values()):
         return
     for path, line, api in production_rust_violations(sources, ambient_runtime_api):
@@ -828,22 +828,33 @@ def check_runtime_sources(sources: dict[Path, str], errors: list[str]) -> None:
 
 
 def production_rust_violations(
-    sources: dict[Path, str], rule: Callable[[list[str], dict[int, int], int], str | None],
+    sources: Mapping[Path, str], rule: Callable[[list[str], dict[int, int], int], str | None],
     test_file: Callable[[Path], bool] = lambda _path: False,
+    *, markers: tuple[str, ...] = (),
 ) -> Iterator[tuple[Path, int, str]]:
-    files = set(sources)
-    scans = {path: scan_production_rust_file(path, source, files, rule) for path, source in sources.items()}
-    referenced = {target for _, modules in scans.values() for target, _ in modules}
-    pending = [path for path in files - referenced if not test_file(path)]
+    scans = {
+        str(path): scan_production_rust_file(path, source, sources, rule)
+        for path, source in sources.items()
+        if not markers or any(marker in source for marker in markers)
+    }
+    if not any(violations for violations, _ in scans.values()):
+        return
+    # Only a potential violation needs the rest of the graph to classify test-only modules.
+    for path, source in sources.items():
+        if str(path) not in scans and re.search(r"mod\b", source):
+            scans[str(path)] = scan_production_rust_file(path, source, sources, rule)
+    referenced = {str(target) for _, modules in scans.values() for target, _ in modules}
+    pending = [key for key in scans.keys() - referenced if not test_file(Path(key))]
     production = set(pending)
     while pending:
         _, modules = scans[pending.pop()]
         for target, test_only in modules:
-            if not test_only and not test_file(target) and target not in production:
-                production.add(target)
-                pending.append(target)
-    for path in sorted(production):
-        for line, api in scans[path][0]:
+            key = str(target)
+            if not test_only and key in scans and key not in production and not test_file(target):
+                production.add(key)
+                pending.append(key)
+    for path in sorted(map(Path, production)):
+        for line, api in scans[str(path)][0]:
             yield path, line, api
 
 
@@ -864,9 +875,10 @@ def raw_presentation_call(tokens: list[str], _groups: dict[int, int], index: int
     return None
 
 
-def check_base_floating(sources: dict[Path, str], errors: list[str]) -> None:
+def check_base_floating(sources: Mapping[Path, str], errors: list[str]) -> None:
     controls = ROOT / "crates" / "fret-base" / "src" / "controls"
-    for path, line, api in production_rust_violations(sources, raw_presentation_call):
+    markers = (*RAW_PRESENTATION_METHODS, "Layer")
+    for path, line, api in production_rust_violations(sources, raw_presentation_call, markers=markers):
         if path.is_relative_to(controls) and api in RAW_PRESENTATION_METHODS | {"Layer::new"}:
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {api}; use BaseRuntime's floating subsystem")
 
@@ -949,7 +961,7 @@ def strip_fret_comments_and_strings(source: str) -> str:
 
 def check_official_library_externs(
     errors: list[str],
-    sources: dict[Path, str] | None = None,
+    sources: Mapping[Path, str] | None = None,
 ) -> None:
     """Forbid global `extern` host-key bindings in reusable official library modules.
 
@@ -958,7 +970,7 @@ def check_official_library_externs(
     collisions without being able to import the library's `extern` (E109).
     """
     if sources is None:
-        sources = {}
+        sources = _SourceTree()
         for source_manifest, mirror_manifest, _ in OFFICIAL_LIBRARY_FACADES:
             for manifest_rel in (source_manifest, mirror_manifest):
                 src_dir = (ROOT / manifest_rel).parent / "src"
@@ -967,7 +979,7 @@ def check_official_library_externs(
                         sources[path] = path.read_text(encoding="utf-8")
     for path, content in sorted(sources.items()):
         rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.as_posix()
-        if rel in OFFICIAL_LIBRARY_EXTERN_ALLOWLIST:
+        if rel in OFFICIAL_LIBRARY_EXTERN_ALLOWLIST or "extern" not in content:
             continue
         cleaned = strip_fret_comments_and_strings(content)
         for lineno, line in enumerate(cleaned.splitlines(), start=1):
@@ -3529,25 +3541,57 @@ def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
                 errors.append(f"{key}:{line}: {name} needs a private field or #[non_exhaustive] and Default")
 
 
+class _SourceTree(MutableMapping[Path, str]):
+    """Keep Path lookups without WindowsPath folding distinct directory entries."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[Path, str]] = {}
+
+    def __getitem__(self, path: Path) -> str:
+        return self._entries[str(path)][1]
+
+    def __setitem__(self, path: Path, text: str) -> None:
+        self._entries[str(path)] = (path, text)
+
+    def __delitem__(self, path: Path) -> None:
+        del self._entries[str(path)]
+
+    def __iter__(self) -> Iterator[Path]:
+        return (path for path, _ in self._entries.values())
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def copy(self) -> _SourceTree:
+        tree = _SourceTree()
+        tree._entries = self._entries.copy()
+        return tree
+
+
 class SourceFiles:
     """Share reads within one report, keeping unfiltered Rust trees distinct from pruned walks."""
 
     def __init__(self) -> None:
-        self._text: dict[Path, str] = {}
-        self._rust_trees: dict[Path, dict[Path, str]] = {}
+        self._text: dict[str, str] = {}
+        self._rust_trees: dict[str, _SourceTree] = {}
         self._roots: dict[str, tuple[Path, ...]] = {}
 
     def read(self, path: Path, *, errors: str = "strict") -> str:
-        if path not in self._text:
+        key = str(path)
+        if key not in self._text:
             if errors != "strict":
                 return path.read_text(encoding="utf-8", errors=errors)
-            self._text[path] = path.read_text(encoding="utf-8")
-        return self._text[path]
+            self._text[key] = path.read_text(encoding="utf-8")
+        return self._text[key]
 
-    def rust_sources(self, directory: Path) -> dict[Path, str]:
-        if directory not in self._rust_trees:
-            self._rust_trees[directory] = {path: self.read(path) for path in directory.rglob("*.rs")}
-        return self._rust_trees[directory]
+    def rust_sources(self, directory: Path) -> _SourceTree:
+        key = str(directory)
+        if key not in self._rust_trees:
+            tree = _SourceTree()
+            for path in directory.rglob("*.rs"):
+                tree[path] = self.read(path)
+            self._rust_trees[key] = tree
+        return self._rust_trees[key]
 
     def walk(self, roots: tuple[str, ...]) -> Iterator[Path]:
         for root in roots:
@@ -3754,12 +3798,15 @@ def resolved_dependency_chain(
     return None
 
 
-def check_host_sources(sources: dict[Path, str], errors: list[str]) -> None:
+def check_host_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
     host = ROOT / "crates" / "fret-host"
     for path, source in sorted(sources.items()):
         relative = path.relative_to(host)
         layer = relative.parts[1] if relative.parts[0] == "src" else ""
         inner_layer = layer in {"driver_core", "surface"}
+        if not ("__private" in source or "include" in source or "path" in source
+                or inner_layer and any(name in source for name in ("winit", "shell", "session", "app_host"))):
+            continue
         tokens = list(rust_tokens(source))
         for index, (token, offset) in enumerate(tokens):
             previous = tokens[index - 1][0] if index else ""
@@ -3926,9 +3973,9 @@ def base_seat_api(tokens: list[str], _groups: dict[int, int], index: int) -> str
     return None
 
 
-def check_base_seat_hygiene(sources: dict[Path, str], errors: list[str]) -> None:
+def check_base_seat_hygiene(sources: Mapping[Path, str], errors: list[str]) -> None:
     """Ratchet: fret-base production code must use explicit seat and input context APIs."""
-    for path, line, api in production_rust_violations(sources, base_seat_api):
+    for path, line, api in production_rust_violations(sources, base_seat_api, markers=tuple(BASE_SEAT_APIS)):
         if api in BASE_SEAT_APIS:
             report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
             errors.append(f"{report_path}:{line}: {BASE_SEAT_APIS[api]}")
@@ -3947,8 +3994,9 @@ def implicit_primary_call(tokens: list[str], groups: dict[int, int], index: int)
     return None
 
 
-def check_implicit_primary(sources: dict[Path, str], errors: list[str]) -> None:
-    for path, line, api in production_rust_violations(sources, implicit_primary_call):
+def check_implicit_primary(sources: Mapping[Path, str], errors: list[str]) -> None:
+    markers = ("can_interact_in", "input_modifiers")
+    for path, line, api in production_rust_violations(sources, implicit_primary_call, markers=markers):
         if api in {"can_interact_in", "input_modifiers"}:
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {BASE_SEAT_APIS[api]}")
 
@@ -4302,11 +4350,9 @@ def check_gpu_debug_labels(root: Path, files: SourceFiles | None = None) -> list
     """Checks production GPU descriptors, capture markers, and debug group guard hygiene."""
     root = root.resolve()
     files = files or SourceFiles()
-    sources = {
-        path: text
-        for directory in GPU_DEBUG_LABEL_DIRECTORIES
-        for path, text in files.rust_sources(root / directory).items()
-    }
+    sources = _SourceTree()
+    for directory in GPU_DEBUG_LABEL_DIRECTORIES:
+        sources.update(files.rust_sources(root / directory))
 
     def test_file(path: Path) -> bool:
         return path.name == "tests.rs" or any(
@@ -4315,7 +4361,8 @@ def check_gpu_debug_labels(root: Path, files: SourceFiles | None = None) -> list
 
     errors = []
     groups: dict[str, tuple[list[int], list[int]]] = {}
-    for path, line, diagnostic in production_rust_violations(sources, gpu_debug_label_rule, test_file):
+    markers = (*GPU_DESCRIPTORS, *GPU_DESCRIPTOR_CREATORS, "debug_group", "insert_debug_marker")
+    for path, line, diagnostic in production_rust_violations(sources, gpu_debug_label_rule, test_file, markers=markers):
         relative = path.relative_to(root).as_posix()
         api, _, problem = diagnostic.partition(": ")
         if api in {"push_debug_group", "pop_debug_group"}:
@@ -4377,10 +4424,20 @@ def path_attributes(tokens: list[str], groups: dict[int, int], start: int, end: 
             index = groups.get(index, index) + 1
 
 
+# A path attribute starts after '[' or a cfg_attr comma, possibly after a comment.
+PATH_ATTRIBUTE = re.compile(r"(?:\[|,|\*/|\n)\s*(?:r#)?path\s*[=/]")
+INCLUDE_MACRO = re.compile(r"include(?:_str|_bytes)?\s*[!/]")
+
+
+def may_have_path_attribute(source: str) -> bool:
+    return "path" in source and "#" in source and PATH_ATTRIBUTE.search(source) is not None
+
+
 def package_path_inputs(
     path: Path, source: str, crate: Path, *, attributes_only: bool = False, target_root: bool = False,
 ) -> Iterator[tuple[int, Path, str | None]]:
-    if "path" not in source and (attributes_only or "include" not in source):
+    # A slash may start a comment separating the identifier and punctuation.
+    if not may_have_path_attribute(source) and (attributes_only or not INCLUDE_MACRO.search(source)):
         return
     lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
@@ -4476,10 +4533,10 @@ def check_module_path_boundaries(errors: list[str], files: SourceFiles | None = 
         return next((parent for parent in (path, *path.parents) if parent in packages), None)
 
     pending = [(path, path in packages.get(owner(path), ()))
-               for path in paths if path.suffix == ".rs"]
+               for path in paths if path.suffix == ".rs" and may_have_path_attribute(files.read(path))]
     visited = set()
     for source, target_root in pending:
-        key = (source.resolve(), target_root)
+        key = (str(source.resolve()), target_root)
         if key in visited:
             continue
         visited.add(key)
@@ -4727,7 +4784,7 @@ def _scan_taffy_production_violations(source: str, is_fret_core: bool) -> list[t
 
 def check_taffy_encapsulation(
     root_manifest: dict,
-    sources: dict[Path, str],
+    sources: Mapping[Path, str],
     errors: list[str],
     core_manifest: dict | None = None,
     other_manifests: dict[str, dict] | None = None,
@@ -4813,7 +4870,7 @@ def walk_source_roots(roots: tuple[str, ...]) -> Iterator[Path]:
 def check_taffy_workspace(errors: list[str], files: SourceFiles | None = None) -> None:
     files = files or SourceFiles()
     core_manifest = ROOT / "crates" / "fret-core" / "Cargo.toml"
-    sources, other_manifests = {}, {}
+    sources, other_manifests = _SourceTree(), {}
     for path in files.walk(TAFFY_SCAN_ROOTS):
         if path.suffix == ".rs":
             sources[path] = files.read(path)

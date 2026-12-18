@@ -76,6 +76,11 @@ async fn canonical_story_resolves_to_its_exact_builtin_source() {
             .iter()
             .all(|issue| issue["severity"] != 1)
     );
+    let symbol = at(&entry, &source, source.find("::Story").unwrap() + 2);
+    assert_eq!(
+        lsp.request("textDocument/definition", symbol.clone()).await,
+        definitions
+    );
     let draft = format!("\n{opened}\nexport component StoryDraft() {{ row() }}\n");
     lsp.replace_text(&target, 2, &draft).await;
     assert!(
@@ -84,7 +89,6 @@ async fn canonical_story_resolves_to_its_exact_builtin_source() {
             .iter()
             .all(|issue| issue["severity"] != 1)
     );
-    let symbol = at(&entry, &source, source.find("::Story").unwrap() + 2);
     let current = lsp.request("textDocument/definition", symbol.clone()).await;
     assert_eq!(current[0]["uri"], target.as_str());
     assert_eq!(

@@ -244,6 +244,65 @@ const VENDOR_LOCATORS: &[(&str, Locator<'_>)] = &[
 ];
 const VENDOR_TAGS: &[CustomTagSpec] = &[CustomTagSpec::new("vendor_frame", &[])];
 
+#[test]
+fn prepared_reload_validates_the_live_mount_tags_in_either_order() {
+    let fixture = SkinFixture::new(
+        SkinVariant::RenamedThirdParty,
+        "main.fret",
+        "Main",
+        SIZE,
+        MemoryFixtureAssets::new(&[(
+            "main.fret",
+            "@fret(1)\nexport component Main() { frame() }\n",
+        )]),
+        &[],
+    )
+    .with_custom_tags(VENDOR_TAGS)
+    .with_reload(&[(
+        "main.fret",
+        "@fret(1)\nexport component Main() { vendor_frame() }\n",
+    )]);
+    let runner = MatrixRunner::new(MatrixConfig {
+        modalities: &[Modality::Mouse],
+        perturbations: &[Perturbation::MidGestureHotReload],
+        oracles: StepOracles {
+            mask: OracleMask::NONE,
+            ..Default::default()
+        },
+    });
+    for order in [[false, true], [true, false]] {
+        let mut skins = [fixture.prepare()];
+        for remove_vendor in order {
+            let result = runner.run_prepared("live tags", &mut skins, |session| {
+                if remove_vendor {
+                    session.step_and_audit("remove vendor tag", |ui| {
+                        let original = ui.mounted().unwrap().module().documents().clone();
+                        *ui = fret_test::FretTester::mount(
+                            original,
+                            "Main",
+                            SIZE,
+                            fret_base::CONTROL_TAGS,
+                        )?;
+                        Ok(())
+                    })?;
+                }
+                session.interrupt()
+            });
+            if remove_vendor {
+                let failure = result.unwrap_err();
+                assert_eq!(failure.step, "reload fixture");
+                assert!(
+                    matches!(failure.source.as_ref(), StepError::Contract(message)
+                    if message.starts_with("load main.fret:") && message.contains("vendor_frame")),
+                    "{failure}"
+                );
+            } else {
+                assert_eq!(result.unwrap(), 1);
+            }
+        }
+    }
+}
+
 fn app_fixtures() -> [SkinFixture<'static>; 2] {
     [
         SkinFixture::new(
