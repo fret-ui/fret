@@ -240,7 +240,7 @@ component LogFilter(
     }
 }
 
-skin LogHeaderSkin {
+skin LogHeaderSkin(compact: Bool = false) {
     w: 1fr
     h: clamp($StudioDensityTokens.density.section, .fit, 112dp)
     pad_x: $StudioTokens.space.sm
@@ -248,11 +248,15 @@ skin LogHeaderSkin {
     bg: $StudioTokens.surface.section
     border_bottom_width: 1px
     border_color: $StudioTokens.border.default
+    when compact {
+        pad_x: $StudioTokens.space.xs
+        gap: $StudioTokens.space.xs
+    }
 }
 
 component LogToolbar(compact: Bool, filters: Bool) {
     if compact {
-        flow(key: "header", skin: LogHeaderSkin, wrap: true, align_y: .center)
+        flow(key: "header", skin: LogHeaderSkin(compact: true), wrap: true, align_y: .center)
             as export part header: Skin<Paint> {
             slot heading
             if filters {
