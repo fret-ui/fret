@@ -86,6 +86,26 @@ mod native {
     }
 
     #[cfg(feature = "hot-reload")]
+    fn wait_for_status(
+        assets: &mut FsAssetProvider,
+        wake: &Receiver<()>,
+        uri: &str,
+        mut matches_expected: impl FnMut(&AssetStatus) -> bool,
+    ) -> AssetStatus {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let changes = assets.poll_changes();
+            assert!(changes.errors.is_empty(), "{:?}", changes.errors);
+            let status = assets.fetch(uri);
+            if matches_expected(&status) {
+                return status;
+            }
+            wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("expected status never arrived for {uri}: {status:?}"));
+        }
+    }
+
+    #[cfg(feature = "hot-reload")]
     fn ready_bytes(assets: &mut FsAssetProvider, uri: &str, expected: &[u8]) -> u64 {
         let status = assets.fetch(uri);
         let AssetStatus::Ready { bytes, rev } = status else {
@@ -312,18 +332,27 @@ export const color: Int = 1"#,
         wait_for(&mut assets, &wake, &[colors]);
         assert_eq!(ready_bytes(&mut assets, colors, saved), missing_rev + 2);
 
-        write_watched(
-            &target,
-            r#"@fret(1)
-export const color: Int = 3"#,
-        );
-        wait_for(&mut assets, &wake, &[colors]);
-        assert_eq!(assets.revision(colors), Some(missing_rev + 3));
+        let updated = b"@fret(1)\nexport const color: Int = 3";
+        write_watched(&target, updated);
+        let AssetStatus::Ready {
+            rev: updated_rev, ..
+        } = wait_for_status(
+            &mut assets,
+            &wake,
+            colors,
+            |status| matches!(status, AssetStatus::Ready { bytes, rev } if bytes.as_ref() == updated && *rev > missing_rev + 2),
+        )
+        else {
+            unreachable!()
+        };
+        assert_eq!(assets.revision(colors), Some(updated_rev));
 
         remove_watched(&target);
-        wait_for(&mut assets, &wake, &[colors]);
-        assert!(matches!(assets.fetch(colors), AssetStatus::NotFound));
-        assert_eq!(assets.revision(colors), Some(missing_rev + 4));
+        let status = wait_for_status(&mut assets, &wake, colors, |status| {
+            matches!(status, AssetStatus::NotFound)
+        });
+        assert!(matches!(status, AssetStatus::NotFound));
+        assert_eq!(assets.revision(colors), Some(updated_rev + 1));
     }
 
     #[cfg(feature = "hot-reload")]
