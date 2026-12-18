@@ -7,6 +7,7 @@ use serde::{
 use std::fmt;
 
 impl PanelArchive {
+    /// Decodes and validates panel data under explicit resource limits.
     pub fn decode<'de, D: Deserializer<'de>>(
         decoder: D,
         limits: PanelArchiveLimits,

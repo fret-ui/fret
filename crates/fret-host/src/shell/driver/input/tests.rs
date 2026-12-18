@@ -1549,34 +1549,31 @@ fn dock_release_prefers_the_desktop_sample_even_outside_the_client() {
         over_foreign_window: false,
         over_own_chrome: false,
         monitors: Vec::new(),
-        viewports: vec![ViewportSnapshot {
-            surface: DOCK_SURFACE,
-            outer_bounds: PhysicalRect::new(-208.0, 60.0, 416.0, 248.0).unwrap(),
-            client_bounds: PhysicalRect::new(-200.0, 100.0, 400.0, 200.0).unwrap(),
-            logical_bounds: LogicalRect::new(0.0, 0.0, 200.0, 100.0).unwrap(),
-            scale_factor: ScaleFactor::new(1.0).unwrap(),
-            is_focused: true,
-        }],
+        viewports: vec![ViewportSnapshot::from_element_bounds(
+            DOCK_SURFACE,
+            PhysicalRect::new(-208.0, 60.0, 416.0, 248.0).unwrap(),
+            PhysicalRect::new(-200.0, 100.0, 400.0, 200.0).unwrap(),
+            LogicalRect::new(0.0, 0.0, 200.0, 100.0).unwrap(),
+            ScaleFactor::new(2.0).unwrap(),
+            ScaleFactor::new(1.0).unwrap(),
+            true,
+        )],
     };
-    let mapping = SurfaceCoordinates::new([400, 200], 1.0, 2.0).mapping();
     let up = Mouse::Up(PointerButton::Primary);
     let release = LogicalPoint::new(-10.0, 25.0).unwrap();
     assert_eq!(
-        dock_pointer_position(up, [5.0, 5.0], Some(&desktop), mapping),
+        dock_pointer_position(up, [5.0, 5.0], Some(&desktop)),
         Some(release)
     );
     assert_eq!(
-        dock_pointer_position(up, [f32::NAN; 2], Some(&desktop), mapping),
+        dock_pointer_position(up, [f32::NAN; 2], Some(&desktop)),
         Some(release)
     );
     assert_eq!(
-        dock_pointer_position(up, [-10.0, 25.0], None, mapping),
+        dock_pointer_position(up, [-10.0, 25.0], None),
         Some(release)
     );
-    assert_eq!(
-        dock_pointer_position(up, [f32::NAN; 2], None, mapping),
-        None
-    );
+    assert_eq!(dock_pointer_position(up, [f32::NAN; 2], None), None);
 }
 
 #[test]

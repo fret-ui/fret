@@ -181,7 +181,11 @@ use crate::a11y::{Accessibility, ActionResult, VirtualReveal};
 use crate::driver_core::{DriverClockSample, EditLeases, HostSessionDriver, SurfaceClock};
 use crate::{HostWindowId, SurfaceId, accessors, records};
 use docking::DockContainer;
-pub use fret_dockspace::{PointerClearance, SolvedSurface};
+pub use fret_dockspace::{
+    PointerClearance, SolvedSurface,
+    dockspace::{DockSide, EdgeDockMode, EdgeInsets, LayoutConfig, NodeId as DockNodeId},
+    dockspace_chrome::{HeaderActionId, HeaderActionSlot},
+};
 
 records! {
     #[derive(Debug, Clone)]
@@ -1560,6 +1564,9 @@ pub trait HostApp {
     fn pane_sizing(&self, _surface: SurfaceId) -> Option<dockspace::PaneSizing> {
         None
     }
+
+    /// Receives a primary click on a registered dock header action after release.
+    fn on_dock_header_action(&mut self, _group: DockNodeId, _action: HeaderActionId) {}
 
     /// A custom dock palette. Native high-contrast preferences take precedence.
     fn dock_chrome_theme(&self) -> Option<DockChromeTheme> {

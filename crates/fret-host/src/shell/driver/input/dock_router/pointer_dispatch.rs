@@ -152,9 +152,7 @@ impl<A: HostApp> Driver<A> {
             dock.physical_presses.remove(&contact);
             return None;
         }
-        let window = self.session.windows.get_mut(&id)?;
-        let position =
-            dock_pointer_position(phase, point, desktop.as_ref(), window.input_mapping());
+        let position = dock_pointer_position(phase, point, desktop.as_ref());
         if let Some(position) = position {
             if let Some(desktop) = &mut desktop
                 && dock.presented.as_ref()?.surface.classify_drag(position).1

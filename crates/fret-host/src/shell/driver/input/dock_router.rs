@@ -252,6 +252,9 @@ impl<A: HostApp> Driver<A> {
         if outcome.repaint {
             self.request_dock_redraw();
         }
+        if let Some((group, action)) = outcome.header_action {
+            self.app.on_dock_header_action(group, action);
+        }
         self.run_dock_effects(event_loop, outcome.window_effects);
         if has_pending_closes && let Err(error) = self.approve_dock_closes(event_loop) {
             self.app.on_error(HostWindowId::PRIMARY, &error.to_string());

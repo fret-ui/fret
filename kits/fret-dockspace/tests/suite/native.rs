@@ -389,3 +389,56 @@ fn restore_clamps_to_the_nearest_monitor_after_disconnect() {
     assert_eq!(fit_to_monitors(saved, [secondary, main]), Some(expected));
     assert_eq!(fit_to_monitors(saved, []), None);
 }
+
+#[test]
+fn surface_batch_veto_keeps_both_native_panes_and_their_bindings() {
+    use fret_dockspace::dockspace::{ClosePolicy, SurfaceCloseBatch, SurfaceCloseStart};
+    let first = SurfaceId::const_new::<1>();
+    let items = [ItemId::const_new::<1>(), ItemId::const_new::<2>()];
+    let mut dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::tabs(items)),
+        DockPolicy {
+            allow_multiview: true,
+            close: ClosePolicy::Confirm,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let second = dock
+        .pop_out(native_pane(&dock, items[1]).unwrap(), None, None)
+        .unwrap();
+    dock.drain_effects();
+    let surfaces = [first, second];
+    let before = dock.to_layout();
+    let SurfaceCloseStart::Pending {
+        mut batch,
+        new_plans,
+    } = SurfaceCloseBatch::begin(&mut dock, surfaces).unwrap()
+    else {
+        panic!("expected confirmation")
+    };
+    assert_eq!(new_plans.len(), 2);
+    let token = |i: usize| new_plans[i].pending_items[0].token;
+    assert!(matches!(
+        batch.resolve(&mut dock, &surfaces, token(0), CloseDecision::Approve, true),
+        Some(CloseResolution::Waiting { remaining: 1, .. })
+    ));
+    assert!(matches!(
+        batch.resolve(&mut dock, &surfaces, token(1), CloseDecision::Veto, true),
+        Some(CloseResolution::Cancelled { .. })
+    ));
+    assert_eq!(dock.to_layout(), before);
+    assert!(dock.drain_effects().is_empty());
+}
+
+#[test]
+fn monitor_coordinate_space_is_explicit_even_at_unit_density() {
+    use fret_dockspace::dockspace::ViewportCoordinateSpace;
+    let area = PhysicalRect::new(-640., 0., 640., 480.).unwrap();
+    let scale = ScaleFactor::new(1.).unwrap();
+    let physical = MonitorWorkArea::physical(area, area, scale, true);
+    let logical = MonitorWorkArea::logical_desktop(area, area, scale, true);
+    assert_eq!(physical.desktop_unit_scale, logical.desktop_unit_scale);
+    assert_eq!(physical.coordinate_space, ViewportCoordinateSpace::Physical);
+    assert_eq!(logical.coordinate_space, ViewportCoordinateSpace::Logical);
+}

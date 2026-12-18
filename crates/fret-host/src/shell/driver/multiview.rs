@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use dockspace::{
-    DesktopDragInput, DockEffect, LogicalPoint, PhysicalRect, ScaleFactor,
+    DesktopDragInput, DockEffect, EdgeInsets, LogicalRect, LogicalSize, PhysicalRect, ScaleFactor,
     SurfaceId as DockSurfaceId, SurfaceKind, ViewportCoordinateSpace, ViewportPlacement,
     ViewportSnapshot, ViewportWindowState,
 };
@@ -20,7 +20,9 @@ use super::super::docking::{
         platform_coordinate_space, restore_bounds,
     },
 };
-use super::super::window::{WindowOptions, live_window, native_drop_target, window_attributes};
+use super::super::window::{
+    PlatformWindowSeam, WindowOptions, live_window, native_drop_target, window_attributes,
+};
 use super::super::{HostApp, HostCommand, HostError, HostSession};
 use super::Driver;
 use crate::{HostWindowId, SurfaceId};
@@ -622,28 +624,107 @@ impl HostSession {
         let presentation = dock.presented.as_ref()?;
         let outer = outer_bounds(window.window.as_ref())?;
         let client = client_bounds(window.window.as_ref())?;
-        let logical = presentation.surface.layout().bounds;
+        let viewport = dock_viewport(
+            outer,
+            client,
+            presentation.mapping,
+            presentation.surface.layout().bounds,
+            window.window.desktop_scale(),
+            window.window.scale_factor(),
+            window.has_focus(),
+        )?;
         let hit = native_drop_target(self, id);
-        let hovered = hit.filter(|(hit, _)| *hit == id).and_then(|(_, position)| {
-            let point = window.point(position)?;
-            let point = LogicalPoint::new(point[0].into(), point[1].into()).ok()?;
-            presentation.surface.classify_drag(point).0
-        });
+        let hovered = hit
+            .filter(|(hit, _)| *hit == id && viewport.contains_desktop_point(cursor))
+            .and_then(|_| viewport.desktop_to_local(cursor).ok());
         Some(DesktopDragInput {
             cursor,
             hovered_surface: hovered.map(|_| DOCK_SURFACE),
             hovered_local_pos: hovered,
             over_foreign_window: hit.is_none() && client.contains(cursor),
-            over_own_chrome: hit.is_some() && hovered.is_none(),
+            over_own_chrome: hovered.is_none()
+                && (hit.is_some() || (outer.contains(cursor) && !client.contains(cursor))),
             monitors: monitors(self, window.window.as_ref()).to_vec(),
-            viewports: vec![ViewportSnapshot {
-                surface: DOCK_SURFACE,
-                outer_bounds: outer,
-                client_bounds: client,
-                logical_bounds: logical,
-                scale_factor: ScaleFactor::new(window.window.scale_factor()).ok()?,
-                is_focused: window.has_focus(),
-            }],
+            viewports: vec![viewport],
         })
+    }
+}
+
+// Window DPI, desktop units (points on AppKit), and canvas zoom are independent.
+fn dock_viewport(
+    outer: PhysicalRect,
+    client: PhysicalRect,
+    mapping: fret_render::SurfaceMapping,
+    work: LogicalRect,
+    backing_per_unit: f64,
+    dpi: f64,
+    focused: bool,
+) -> Option<ViewportSnapshot> {
+    let units = ScaleFactor::new(f64::from(mapping.scale()) / backing_per_unit).ok()?;
+    let scale = ScaleFactor::new(dpi).ok()?;
+    let content = mapping.physical_content_rect();
+    let [width, height] = mapping.logical_size().map(f64::from);
+    if content.x == 0. && content.y == 0. {
+        return ViewportSnapshot::with_chrome_insets(
+            DOCK_SURFACE,
+            outer,
+            client,
+            LogicalSize::new(width, height).ok()?,
+            EdgeInsets::new(
+                work.x(),
+                work.y(),
+                width - work.max().x(),
+                height - work.max().y(),
+            ),
+            units,
+            scale,
+            focused,
+        )
+        .ok();
+    }
+    // A letterboxed canvas has its own origin inside the full client area.
+    let element = PhysicalRect::new(
+        client.x() + f64::from(content.x) / backing_per_unit + work.x() * units.get(),
+        client.y() + f64::from(content.y) / backing_per_unit + work.y() * units.get(),
+        work.width() * units.get(),
+        work.height() * units.get(),
+    )
+    .ok()?;
+    let mut viewport = ViewportSnapshot::from_element_bounds(
+        DOCK_SURFACE,
+        outer,
+        element,
+        work,
+        units,
+        scale,
+        focused,
+    );
+    viewport.window_client_bounds = Some(client);
+    Some(viewport)
+}
+
+#[test]
+fn viewport_maps_inset_work_area_in_desktop_units() {
+    let client = PhysicalRect::new(-500., 30., 400., 300.).unwrap();
+    for x in [0., 40.] {
+        let mapping = fret_render::SurfaceMapping::new(
+            [800., 600.],
+            fret_render::Rect::new(x, 0., 800. - x, 600.),
+            2.,
+            4.,
+            [0.; 4],
+        );
+        let work = LogicalRect::new(0., 20., f64::from(mapping.logical_size()[0]), 100.).unwrap();
+        let viewport = dock_viewport(client, client, mapping, work, 2., 2., true).unwrap();
+        assert_eq!(viewport.window_client_bounds, Some(client));
+        assert_eq!(viewport.logical_bounds, work);
+        let local = dockspace::LogicalPoint::new(10., 25.).unwrap();
+        let point = viewport.local_to_desktop(local).unwrap();
+        assert_eq!(point.x(), -480. + f64::from(x) / 2.);
+        assert_eq!(point.y(), 80.);
+        assert_eq!(viewport.desktop_to_local(point).unwrap(), local);
+        assert!(
+            !viewport.contains_desktop_point(dockspace::PhysicalPoint::new(-400., 69.).unwrap())
+        );
     }
 }

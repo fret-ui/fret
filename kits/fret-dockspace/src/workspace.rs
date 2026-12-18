@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use dockspace::{DockError, DockLayout, Dockspace, ItemId, SurfaceId, ZoomTarget};
+use dockspace::{
+    DockError, DockLayout, DockSide, Dockspace, EdgeDockMode, ItemId, LayoutConfig, SurfaceId,
+    ZoomTarget,
+};
 
 /// Errors produced when saving/applying workspace presets or toggling pane zoom.
 #[derive(Debug)]
@@ -33,8 +36,36 @@ pub struct WorkspaceManager {
 }
 
 impl WorkspaceManager {
+    /// Creates a workspace manager with no presets.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Replaces geometry between gestures without resetting the tree or pane identities.
+    pub fn set_layout_config(
+        dock: &mut Dockspace,
+        config: LayoutConfig,
+    ) -> Result<bool, DockError> {
+        if dock.config() == &config {
+            return Ok(false);
+        }
+        if dock.has_active_gesture() {
+            return Err(DockError::PolicyRejected(
+                "layout change during dock gesture",
+            ));
+        }
+        *dock.config_mut() = config;
+        Ok(true)
+    }
+
+    /// Switches an existing drawer through the engine's policy and event path.
+    pub fn set_edge_dock_mode(
+        dock: &mut Dockspace,
+        surface: SurfaceId,
+        side: DockSide,
+        mode: EdgeDockMode,
+    ) -> Result<bool, DockError> {
+        dock.set_edge_dock_mode(surface, side, mode)
     }
 
     /// Returns whether `item`'s container or root is currently zoomed on `surface`.

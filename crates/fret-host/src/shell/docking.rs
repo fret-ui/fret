@@ -13,10 +13,10 @@ use fret_core::text::ResolvedTextStyle;
 use fret_core::{PointerButton, PointerId, input::InputDeviceId, text::TextLayoutCache};
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_dockspace::TabLabelMeasurer;
-use fret_dockspace::TabTextNodes;
 use fret_dockspace::{
     DockChromeState, DockInputController, PaneCapture, PanePlacement, SolvedSurface, StaticMetrics,
 };
+use fret_dockspace::{TabTextNodes, WorkspaceManager, dockspace_chrome::HeaderActionSlot};
 use fret_render::Color;
 use fret_render::{DrawList, SurfaceMapping};
 use winit::window::Theme;
@@ -704,6 +704,7 @@ impl DockContainer {
         // A solve mutates tab scroll, popup state, configuration and reveal requests.
         // Keep those changes and temporary title nodes out of the native session.
         let mut copy = Self::new(self.dock.clone(), self.keys.clone(), self.bindings.clone())?;
+        *copy.dock.config_mut() = self.dock.config().clone();
         copy.pending_slots = self.pending_slots;
         copy.chrome = self.chrome.clone();
         copy.titles.metrics = self.titles.metrics;
@@ -1226,12 +1227,14 @@ impl DockContainer {
             self.solve_cache.solved = None;
             self.titles.clear(text);
             self.titles.metrics = environment;
-            self.chrome = DockChromeState::new();
+            self.chrome.reset_interaction();
+            self.chrome.strip_config = Default::default();
             let cfg = &mut self.chrome.strip_config;
             cfg.min_tab_width *= factor;
             cfg.max_tab_width *= factor;
             cfg.close_button_extent *= factor;
             cfg.overflow_button_extent *= factor;
+            cfg.action_spacing *= factor;
             self.dock.config_mut().tabs_chrome.header_height =
                 environment.header_height.max(20.) * factor;
             self.popup_highlight = None;
@@ -1457,6 +1460,73 @@ impl HostSession {
         dock.theme = theme;
         dock.metrics = metrics;
         Ok(())
+    }
+
+    /// Current geometry of the installed workspace, including host metric overrides.
+    pub fn dock_layout_config(&self) -> Option<&dockspace::LayoutConfig> {
+        Some(self.dock.as_ref()?.dock.config())
+    }
+
+    /// Replaces layout geometry between gestures. Changes to DockMetrics still set header height.
+    pub fn set_dock_layout_config(
+        &mut self,
+        config: dockspace::LayoutConfig,
+    ) -> Result<bool, HostError> {
+        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        let changed = WorkspaceManager::set_layout_config(&mut dock.dock, config)?;
+        if changed {
+            self.redraw_dock_workspace();
+        }
+        Ok(changed)
+    }
+
+    /// Returns the presentation mode of a primary workspace drawer, if present.
+    pub fn edge_dock_mode(&self, side: dockspace::DockSide) -> Option<dockspace::EdgeDockMode> {
+        self.dock.as_ref()?.dock.edge_dock_mode(DOCK_SURFACE, side)
+    }
+
+    /// Changes a primary drawer's presentation without rebuilding the workspace.
+    pub fn set_edge_dock_mode(
+        &mut self,
+        side: dockspace::DockSide,
+        mode: dockspace::EdgeDockMode,
+    ) -> Result<bool, HostError> {
+        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        let changed =
+            WorkspaceManager::set_edge_dock_mode(&mut dock.dock, DOCK_SURFACE, side, mode)?;
+        if changed {
+            self.redraw_dock_workspace();
+        }
+        Ok(changed)
+    }
+
+    /// Finds the current tab group for a registered pane, including before first presentation.
+    pub fn dock_tabs_node(&self, pane: SurfaceId) -> Option<dockspace::NodeId> {
+        let dock = self.dock.as_ref()?;
+        let location = dock.dock.item_location(dock.bound_item(pane)?)?;
+        location.tab_index.map(|_| location.node)
+    }
+
+    /// Sets logical leading and trailing slots. Two empty slices remove the registration.
+    pub fn set_dock_header_actions(
+        &mut self,
+        node: dockspace::NodeId,
+        leading: &[HeaderActionSlot],
+        trailing: &[HeaderActionSlot],
+    ) -> Result<(), HostError> {
+        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        if !(leading.is_empty() && trailing.is_empty()) && dock.dock.tabs_members(node).is_none() {
+            return Err(HostError::Dock);
+        }
+        dock.chrome.set_header_actions(node, leading, trailing);
+        self.redraw_dock_workspace();
+        Ok(())
+    }
+
+    fn redraw_dock_workspace(&mut self) {
+        if let Some(window) = self.windows.get_mut(&HostWindowId::PRIMARY) {
+            window.request_redraw();
+        }
     }
 
     /// Installs a contained docking workspace before the native event loop starts.

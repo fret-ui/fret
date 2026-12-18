@@ -24,22 +24,12 @@ pub(in crate::session::driver::input) fn dock_pointer_position(
     phase: fret_core::input::PointerPhase,
     point: [f32; 2],
     desktop: Option<&DesktopDragInput>,
-    mapping: fret_render::SurfaceMapping,
 ) -> Option<LogicalPoint> {
     let local = LogicalPoint::new(f64::from(point[0]), f64::from(point[1])).ok();
     let from_desktop = || {
         let desktop = desktop?;
         let viewport = desktop.viewport(DOCK_SURFACE)?;
-        let scale = if cfg!(target_os = "macos") {
-            viewport.scale_factor.get()
-        } else {
-            1.0
-        };
-        let [x, y] = mapping.logical_point([
-            ((desktop.cursor.x() - viewport.client_bounds.x()) * scale) as f32,
-            ((desktop.cursor.y() - viewport.client_bounds.y()) * scale) as f32,
-        ]);
-        LogicalPoint::new(x.into(), y.into()).ok()
+        viewport.desktop_to_local(desktop.cursor).ok()
     };
     match phase {
         fret_core::input::PointerPhase::Up(PointerButton::Primary) => from_desktop().or(local),

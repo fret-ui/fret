@@ -24,7 +24,7 @@ pub(super) struct Painter<'a, F> {
     pub(super) text: &'a mut TextLayoutCache,
     pub(super) titles: &'a mut DockTitles,
     pub(super) strips: &'a BTreeMap<NodeId, SolvedTabStrip>,
-    pub(super) floating: &'a [SolvedFloating],
+    pub(super) layout: Option<&'a dockspace::SurfaceLayout>,
     pub(super) scale: f32,
     pub(super) palette: DockPalette,
     pub(super) pane: F,
@@ -209,11 +209,19 @@ impl<F> Painter<'_, F> {
     }
 
     fn paint_drop_target(&mut self, overlay: &SolvedOverlay) {
-        let clip = overlay.target_floating.and_then(|target| {
-            self.floating
+        use dockspace::SurfaceHitOwner;
+        let clip = self.layout.and_then(|layout| match overlay.target_owner? {
+            SurfaceHitOwner::Main => Some(layout.main_bounds),
+            SurfaceHitOwner::DockedEdge(root) | SurfaceHitOwner::IslandEdge(root) => layout
+                .edge_docks
                 .iter()
-                .find(|frame| frame.id == target)
-                .map(|frame| frame.clip_bounds)
+                .find(|edge| edge.root == root)
+                .map(|edge| edge.bounds),
+            SurfaceHitOwner::Floating(id) => layout
+                .contained
+                .iter()
+                .find(|frame| frame.id == id)
+                .map(|frame| frame.clip_bounds),
         });
         if let Some(clip) = clip {
             self.list
@@ -796,7 +804,7 @@ fn scroll_buttons_paint_and_scroll_logically_in_ltr_and_rtl() {
                 text: &mut text,
                 titles: &mut titles,
                 strips: frame.strips(),
-                floating: &[],
+                layout: None,
                 scale: 1.,
                 palette,
                 pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
@@ -1142,6 +1150,7 @@ fn dock_overlay_marks_only_legal_gaps_and_clips_dwell_to_the_floating_strip() {
             index: slot.index,
             header_bounds: strip.header_bounds,
         }),
+        target_owner: Some(dockspace::SurfaceHitOwner::Floating(floating)),
         target_floating: Some(floating),
         hovered_tab_dwell: Some(TabDwellIndicator {
             tabs_node,
@@ -1157,7 +1166,7 @@ fn dock_overlay_marks_only_legal_gaps_and_clips_dwell_to_the_floating_strip() {
         text: &mut text,
         titles: &mut titles,
         strips: solved.strips(),
-        floating: &solved.layout().contained,
+        layout: Some(solved.layout()),
         scale: 1.0,
         palette: DockPalette::dark(),
         #[cfg(feature = "backend-cpu")]
@@ -1267,7 +1276,7 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
                 text: &mut text,
                 titles: &mut titles,
                 strips: solved.strips(),
-                floating: &solved.layout().contained,
+                layout: Some(solved.layout()),
                 scale: mapping.scale(),
                 palette: DockPalette::dark(),
                 #[cfg(feature = "backend-cpu")]
@@ -1405,7 +1414,7 @@ fn drop_guide_renders_five_way_directional_cues_in_dark_and_light() {
             text: &mut text,
             titles: &mut titles,
             strips: &strips,
-            floating: &[],
+            layout: None,
             scale: 1.0,
             palette,
             #[cfg(feature = "backend-cpu")]
@@ -1523,7 +1532,7 @@ fn focused_splitter_paints_contrasting_divider() {
             text: &mut text,
             titles: &mut titles,
             strips: &BTreeMap::new(),
-            floating: &[],
+            layout: None,
             scale: 1.,
             palette,
             pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
@@ -1647,7 +1656,7 @@ fn non_finite_theme_colors_sanitize_and_keep_steady_state_damage_empty() {
                 text: &mut text,
                 titles: &mut titles,
                 strips: solved.strips(),
-                floating: &solved.layout().contained,
+                layout: Some(solved.layout()),
                 scale: 1.0,
                 palette,
                 chrome: Some(damage.chrome()),
@@ -1751,7 +1760,7 @@ fn oversized_active_tab_indicator_never_covers_keyboard_focus_frame() {
         text: &mut text,
         titles: &mut titles,
         strips: frame.strips(),
-        floating: &[],
+        layout: None,
         scale: 1.0,
         palette,
         pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),

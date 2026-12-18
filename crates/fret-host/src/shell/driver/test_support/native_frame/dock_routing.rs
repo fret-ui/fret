@@ -41,6 +41,56 @@ fn session(layout: DockNode) -> HostSession {
     host
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+#[test]
+fn header_slots_survive_metric_changes_and_invalidate_cached_headers() {
+    use fret_dockspace::dockspace_chrome::{HeaderActionId, HeaderActionSlot};
+    let items = [SURFACE, SIBLING].map(|s| ItemId::try_new(s.0).unwrap());
+    let mut host = session(DockNode::tabs(items));
+    let group = host.dock_tabs_node(SURFACE).unwrap();
+    let prepare = |host: &mut HostSession| {
+        host.dock
+            .as_mut()
+            .unwrap()
+            .prepare(&(), &mut host.text, [800., 600.], 1.)
+            .unwrap()
+    };
+    let before = prepare(&mut host);
+    let action = HeaderActionId::Pin;
+    host.set_dock_header_actions(group, &[], &[HeaderActionSlot::new(action, 24., 1)])
+        .unwrap();
+    let after = prepare(&mut host);
+    assert!(before.strip(group).unwrap().action_bounds(action).is_none());
+    assert_eq!(
+        after
+            .strip(group)
+            .unwrap()
+            .action_bounds(action)
+            .unwrap()
+            .max()
+            .x(),
+        800.
+    );
+    let metrics = crate::session::DockMetrics {
+        direction: dockspace::LayoutDirection::Rtl,
+        ..Default::default()
+    };
+    host.set_dock_chrome(None, metrics).unwrap();
+    let rtl = prepare(&mut host);
+    assert_eq!(
+        rtl.strip(group).unwrap().action_bounds(action).unwrap().x(),
+        0.
+    );
+    host.set_dock_header_actions(group, &[], &[]).unwrap();
+    assert!(
+        prepare(&mut host)
+            .strip(group)
+            .unwrap()
+            .action_bounds(action)
+            .is_none()
+    );
+}
+
 fn publish_accessibility(host: &mut HostSession, focused: SurfaceId) {
     let dock = host.dock.as_mut().unwrap();
     let frame = dock.presented.as_ref().unwrap();
@@ -127,7 +177,7 @@ fn single_tab_floating_pane_paints_its_title_and_offers_close() {
             text: &mut host.text,
             titles: &mut dock.titles,
             strips: frame.strips(),
-            floating: &frame.layout().contained,
+            layout: Some(frame.layout()),
             scale: mapping.scale(),
             palette: DockPalette::from_environment(None, false),
             #[cfg(feature = "backend-cpu")]

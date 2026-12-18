@@ -11,38 +11,54 @@ use std::{
 
 mod decode;
 
+/// Failures validating a saved layout and its panel descriptors.
 #[derive(Debug, thiserror::Error, PartialEq)]
 #[non_exhaustive]
 pub enum PanelArchiveError {
+    /// The docking engine rejected the layout.
     #[error(transparent)]
     Dock(#[from] DockError),
+    /// The archive format version is unsupported.
     #[error("unsupported panel archive version {0}")]
     Version(u32),
+    /// A panel has no instance key.
     #[error("empty panel instance key")]
     EmptyId,
+    /// A panel has no plugin kind.
     #[error("empty panel kind")]
     EmptyKind,
+    /// Multiple descriptors share this key.
     #[error("duplicate panel {0:?}")]
     Duplicate(ExternalKey),
+    /// A layout item lacks a descriptor.
     #[error("missing descriptor for {0:?}")]
     Missing(ExternalKey),
+    /// A descriptor has no matching layout item.
     #[error("orphan descriptor for {0:?}")]
     Orphan(ExternalKey),
+    /// The number of panels exceeds the configured limit.
     #[error("too many panels")]
     PanelCount,
+    /// One panel exceeds the payload limit.
     #[error("panel payload exceeds its byte limit")]
     Payload,
+    /// Combined panel data exceeds the total byte limit.
     #[error("aggregate panel payload exceeds its byte limit")]
     Total,
+    /// The input cannot be decoded as a panel archive.
     #[error("malformed panel archive: {0}")]
     Decode(String),
 }
 
+/// Bounds on panel counts and opaque state sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PanelArchiveLimits {
+    /// Maximum number of panel instances.
     pub max_panels: usize,
+    /// Maximum bytes in a single panel's state.
     pub max_payload_bytes: usize,
+    /// Maximum combined bytes across all panel states.
     pub max_total_bytes: usize,
 }
 impl Default for PanelArchiveLimits {
@@ -55,6 +71,7 @@ impl Default for PanelArchiveLimits {
     }
 }
 impl PanelArchiveLimits {
+    /// Takes the smaller limit for each independent budget.
     #[must_use]
     pub fn tighten(self, other: Self) -> Self {
         let Self {
@@ -89,6 +106,7 @@ pub struct PanelState {
     opaque_state: Arc<[u8]>,
 }
 impl PanelState {
+    /// Validates a panel payload against the default limits.
     pub fn new(
         kind: impl Into<String>,
         version: u32,
@@ -96,6 +114,7 @@ impl PanelState {
     ) -> Result<Self, PanelArchiveError> {
         Self::with_limits(kind, version, bytes, PanelArchiveLimits::default())
     }
+    /// Validates a panel payload against explicit limits.
     pub fn with_limits(
         kind: impl Into<String>,
         state_version: u32,
@@ -113,12 +132,15 @@ impl PanelState {
             opaque_state: bytes.into(),
         })
     }
+    /// Plugin kind that owns this state.
     pub fn kind(&self) -> &str {
         &self.kind
     }
+    /// Plugin-defined payload version.
     pub fn state_version(&self) -> u32 {
         self.state_version
     }
+    /// Uninterpreted bytes retained for the owning plugin.
     pub fn opaque_state(&self) -> &[u8] {
         &self.opaque_state
     }
@@ -157,13 +179,17 @@ impl Serialize for PanelArchive {
     }
 }
 impl PanelArchive {
+    /// Current archive format version.
     pub const VERSION: u32 = 1;
+    /// Format version of this archive.
     pub fn version(&self) -> u32 {
         self.version
     }
+    /// Saved layout using durable instance keys.
     pub fn layout(&self) -> &DockDocument {
         &self.layout
     }
+    /// Checks panel descriptors against the layout and byte budgets.
     pub fn new(
         layout: DockDocument,
         entries: impl IntoIterator<Item = (ExternalKey, PanelState)>,
@@ -244,6 +270,7 @@ impl PanelArchive {
     }
 }
 
+/// Validated layout and panel state ready for restoration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelDocument {
     layout: DockDocument,
@@ -251,6 +278,7 @@ pub struct PanelDocument {
     limits: PanelArchiveLimits,
 }
 impl PanelDocument {
+    /// Converts this document to the current wire format.
     pub fn into_archive(self) -> PanelArchive {
         let Self {
             layout,
@@ -264,10 +292,12 @@ impl PanelDocument {
             limits,
         }
     }
+    /// Imports an archive under its existing limits.
     pub fn from_archive(archive: PanelArchive) -> Result<Self, PanelArchiveError> {
         let limits = archive.limits;
         Self::import(archive, limits)
     }
+    /// Revalidates an archive with additional local limits.
     pub fn import(
         archive: PanelArchive,
         limits: PanelArchiveLimits,
@@ -286,6 +316,7 @@ impl PanelDocument {
             limits,
         })
     }
+    /// Restores the layout, retaining placeholders for unavailable plugins.
     pub fn restore(
         self,
         policy: DockPolicy,
@@ -340,12 +371,14 @@ pub struct PanelSlots {
 }
 
 impl PanelSlots {
+    /// Creates a panel registry with explicit storage limits.
     pub fn with_limits(limits: PanelArchiveLimits) -> Self {
         Self {
             limits,
             ..Default::default()
         }
     }
+    /// Sets the application version included in future snapshots.
     pub fn set_app_version(&mut self, version: Option<u32>) {
         self.app_version = version;
     }
@@ -371,12 +404,15 @@ impl PanelSlots {
         self.states.insert(item, state);
         Ok(())
     }
+    /// Looks up the runtime identity of a durable panel key.
     pub fn item(&self, key: &ExternalKey) -> Option<ItemId> {
         self.keys.id_of(key)
     }
+    /// Returns the last retained payload, including for disabled panels.
     pub fn state(&self, item: ItemId) -> Option<&PanelState> {
         self.states.get(&item)
     }
+    /// Marks a known panel unavailable without discarding its state.
     pub fn disable(&mut self, item: ItemId) -> bool {
         if !self.states.contains_key(&item) {
             return false;
@@ -384,6 +420,7 @@ impl PanelSlots {
         self.pending.insert(item);
         self.inactive.insert(item)
     }
+    /// Returns a fallback title for an unavailable panel.
     pub fn placeholder_title(&self, item: ItemId) -> Option<String> {
         self.inactive
             .contains(&item)
@@ -409,6 +446,7 @@ impl PanelSlots {
         self.pending.remove(&item);
         Ok(removed || old.is_some())
     }
+    /// Captures the live layout and state of every registered layout item.
     pub fn snapshot(&self, dock: &Dockspace) -> Result<PanelDocument, PanelArchiveError> {
         let layout = DockDocument::from_layout(&dock.to_layout(), &self.keys, self.app_version)?;
         let mut panels = Descriptors::new();
