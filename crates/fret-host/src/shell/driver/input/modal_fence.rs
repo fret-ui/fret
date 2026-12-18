@@ -293,13 +293,14 @@ impl<A: HostApp> Driver<A> {
         true
     }
 
-    pub(super) fn cleanup_input(
+    pub(super) fn cleanup_input_at(
         &mut self,
         id: HostWindowId,
         (target, surface): (Option<SurfaceId>, SurfaceId),
         mut sample: InputSample,
         stamp: InputStamp,
         fence: Option<&InputFence>,
+        now: Instant,
     ) -> InputResponse {
         let mut response = InputResponse::default();
         let host = &mut self.session;
@@ -348,7 +349,7 @@ impl<A: HostApp> Driver<A> {
                 if !response.suppressed
                     && let Some(scroll) = stamp.scroll(&sample.event)
                 {
-                    ui.accessibility_scroll.observe(scroll, Instant::now());
+                    ui.accessibility_scroll.observe(scroll, now);
                 }
                 !response.suppressed
             } else {
