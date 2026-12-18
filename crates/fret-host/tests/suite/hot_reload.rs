@@ -276,16 +276,31 @@ export const color: Int = 1"#,
         wait_for(&mut assets, &wake, &[colors]);
         assert_eq!(ready_bytes(&mut assets, colors, saved), missing_rev + 2);
 
-        fs::write(
-            root.join(colors),
-            r#"@fret(1)
+        let retry_sharing_violation = |mut op: Box<dyn FnMut() -> std::io::Result<()>>| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while let Err(error) = op() {
+                assert!(
+                    cfg!(windows)
+                        && error.raw_os_error() == Some(32)
+                        && std::time::Instant::now() < deadline,
+                    "unexpected file I/O failure: {error}"
+                );
+                std::thread::yield_now();
+            }
+        };
+
+        let target = root.join(colors);
+        retry_sharing_violation(Box::new(|| {
+            fs::write(
+                &target,
+                r#"@fret(1)
 export const color: Int = 3"#,
-        )
-        .unwrap();
+            )
+        }));
         wait_for(&mut assets, &wake, &[colors]);
         assert_eq!(assets.revision(colors), Some(missing_rev + 3));
 
-        fs::remove_file(root.join(colors)).unwrap();
+        retry_sharing_violation(Box::new(|| fs::remove_file(&target)));
         wait_for(&mut assets, &wake, &[colors]);
         assert!(matches!(assets.fetch(colors), AssetStatus::NotFound));
         assert_eq!(assets.revision(colors), Some(missing_rev + 4));
