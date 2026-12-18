@@ -20,6 +20,7 @@ mod handles;
 #[cfg(feature = "hot-reload")]
 pub mod hot_reload;
 pub mod i18n;
+pub mod liveops;
 mod lowering;
 mod macros;
 mod motion;
@@ -50,6 +51,11 @@ pub use fret_core::{ActionId, ActionInterner, UiAction};
 #[cfg(feature = "source")]
 pub use fret_syntax::ParseLimits;
 pub use handles::{ChannelPath, ChannelScalar, ReadChannelPath, ReadScopedPath};
+pub use liveops::{
+    LiveOpsAssetDigest, LiveOpsBudget, LiveOpsError, LiveOpsOverlay, LiveOpsPatchEntry,
+    LiveOpsPatchManifest, LiveOpsReceipt, LiveOpsReloadPlan, LiveOpsResourceClass,
+    LiveOpsStagedEntry, LiveOpsTransaction, PreparedLiveOpsTransaction,
+};
 pub use motion::scrub::{ScrubTrack, ScrubTrackError};
 pub use patch::{
     ContainerAxisProof, EditorSubmitProvenance, GuardedRowAction, GuardedVirtualDrop, InstanceId,

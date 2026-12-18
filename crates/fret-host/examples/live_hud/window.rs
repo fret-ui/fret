@@ -95,10 +95,14 @@ impl ApplicationHandler for App {
                         "HUD reload committed in {:.2} ms{shader}",
                         reload.elapsed.as_secs_f64() * 1000.0
                     );
+                    state.window.set_title(&state.live.window_title());
                     state.window.request_redraw();
                 }
                 Ok(None) => {}
-                Err(error) => eprintln!("HUD edit rejected ({error})"),
+                Err(error) => {
+                    state.window.set_title(&state.live.window_title());
+                    eprintln!("HUD edit rejected ({error})");
+                }
             }
         }
     }
@@ -318,6 +322,7 @@ impl Windowed {
         surface.configure(&gpu.device, &config);
         gpu.observe_loss(wake_loop(proxy.clone()));
         let live = Live::new(gpu, root, wake_loop(proxy.clone()))?;
+        window.set_title(&live.window_title());
         window.request_redraw();
         let coordinates = SurfaceCoordinates::new([width, height], window.scale_factor(), 1.0);
         Ok(Self {
@@ -374,6 +379,9 @@ impl Windowed {
         self.config = config;
         self.surface = Some(surface);
         self.live.gpu = gpu;
+        let (material, glow) = self.live.gpu.active_material();
+        self.live.hud.set_material(material, glow);
+        self.window.set_title(&self.live.window_title());
         self.inner_size = size;
         self.coordinates.pixels = pixels;
         self.window.request_redraw();
@@ -486,7 +494,10 @@ impl Windowed {
         };
         self.overlay.visibility.set_occluded(false);
         let surface = self.coordinates.surface();
-        let view = frame.texture.create_view(&Default::default());
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("fret.live_hud.surface_view"),
+            ..Default::default()
+        });
         self.live
             .gpu
             .draw(&mut self.live.hud, &view, surface, Instant::now())?;

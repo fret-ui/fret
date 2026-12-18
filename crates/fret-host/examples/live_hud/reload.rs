@@ -1,5 +1,6 @@
 //! A single outstanding candidate keeps watcher revisions and GPU publication in lockstep.
 use super::*;
+use fret_data::{LiveOpsBudget, LiveOpsPatchEntry, LiveOpsPatchManifest, LiveOpsResourceClass};
 use std::{
     sync::{
         Arc,
@@ -46,7 +47,14 @@ struct Candidate {
     blueprint: Option<HudBlueprint>,
     shader: Option<String>,
     fonts: Option<fret_core::text::TextLayoutCache>,
-    atlas: Option<(hud::PanelSprite, gpu::DecodedPage, AssetBytes)>,
+    atlas: Option<AtlasCandidate>,
+}
+
+struct AtlasCandidate {
+    sprite: hud::PanelSprite,
+    image: AssetUri,
+    bytes: AssetBytes,
+    decoded: std::result::Result<gpu::DecodedPage, String>,
 }
 impl Source {
     fn prepare(&mut self) -> Result<Option<Candidate>> {
@@ -78,26 +86,34 @@ impl Source {
         let atlas = if self.pending.atlas {
             let (sprite, page) = hud::atlas(&mut self.assets)?;
             let bytes = hud::read_asset(&mut self.assets, page.image.as_str())?;
-            let view = Gpu::decode_page(page, bytes.clone(), sprite.frame, self.limit)?;
-            Some((sprite, view, bytes))
+            let image = page.image.clone();
+            let decoded = Gpu::decode_page(page, bytes.clone(), sprite.frame, self.limit)
+                .map_err(|error| error.to_string());
+            Some(AtlasCandidate {
+                sprite,
+                image,
+                bytes,
+                decoded,
+            })
         } else {
             None
         };
         let source_start = Instant::now();
-        let blueprint = if self.pending.blueprint {
-            let atlas_bytes = atlas
-                .as_ref()
-                .map_or(&self.atlas_bytes, |(_, _, bytes)| bytes);
-            let Some(blueprint) = self
-                .sources
-                .load(&mut HudAssets(&mut self.assets), Some(atlas_bytes))?
-            else {
-                return Ok(None);
+        let blueprint =
+            if self.pending.blueprint && atlas.as_ref().is_none_or(|atlas| atlas.decoded.is_ok()) {
+                let atlas_bytes = atlas
+                    .as_ref()
+                    .map_or(&self.atlas_bytes, |atlas| &atlas.bytes);
+                let Some(blueprint) = self
+                    .sources
+                    .load(&mut HudAssets(&mut self.assets), Some(atlas_bytes))?
+                else {
+                    return Ok(None);
+                };
+                Some(blueprint)
+            } else {
+                None
             };
-            Some(blueprint)
-        } else {
-            None
-        };
         let source_time = source_start.elapsed();
         let shader = self
             .pending
@@ -118,6 +134,45 @@ impl Source {
             fonts,
             atlas,
         }))
+    }
+}
+
+pub(super) fn publish_atlas(
+    liveops: &mut LiveOpsOverlay,
+    uri: AssetUri,
+    bytes: &AssetBytes,
+    publish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let base = liveops.generation();
+    let target = base
+        .checked_add(1)
+        .ok_or("HUD atlas generation exhausted")?;
+    let budget = LiveOpsBudget::default()
+        .with_max_entries(1)
+        .with_allowed_classes([LiveOpsResourceClass::Texture]);
+    let entry =
+        LiveOpsPatchEntry::from_payload(uri.clone(), LiveOpsResourceClass::Texture, bytes.as_ref());
+    let manifest = LiveOpsPatchManifest::new(target, [entry])?.with_expected_base_generation(base);
+    let prepared = liveops.prepare(
+        manifest,
+        |key| (key == &uri).then(|| bytes.clone()),
+        &budget,
+    )?;
+
+    // The atlas is a single entry. GPU staging drops its candidate on failure,
+    // and LiveOps keeps the previous bytes available until publication succeeds.
+    let mut publish = Some(publish);
+    let receipt = liveops.commit_with(
+        prepared,
+        |_| {
+            let publish = publish.take().ok_or("HUD atlas was staged twice")?;
+            publish().map_err(|error| error.to_string().into())
+        },
+        |_, _, _| Ok(()),
+    );
+    match receipt.failure() {
+        Some(error) => Err(error.clone().into()),
+        None => Ok(()),
     }
 }
 
@@ -181,7 +236,12 @@ impl Worker {
             handle: Some(handle),
         })
     }
-    pub fn publish(&self, hud: &mut Hud, gpu: &mut Gpu) -> Result<Option<Reload>> {
+    pub fn publish(
+        &self,
+        hud: &mut Hud,
+        gpu: &mut Gpu,
+        liveops: &mut LiveOpsOverlay,
+    ) -> Result<Option<Reload>> {
         let (generation, candidate) = match self.ready.try_recv() {
             Ok(value) => value,
             Err(mpsc::TryRecvError::Empty) => return Ok(None),
@@ -200,8 +260,9 @@ impl Worker {
                 fonts,
                 atlas,
             } = candidate?;
+            let defer_shader = blueprint.is_some() || atlas.is_some();
             let shader = shader
-                .map(|source| gpu.prepare_shader_source(source))
+                .map(|source| gpu.prepare_shader_source(source, defer_shader))
                 .transpose()?;
             let mount_start = Instant::now();
             let changed = blueprint.is_some();
@@ -212,9 +273,17 @@ impl Worker {
                     Ok(())
                 }
             };
-            let atlas = if let Some((sprite, page, bytes)) = atlas {
-                let view = gpu.upload_page(page)?;
-                gpu.patch_page(sprite.texture, view, patch)?;
+            let atlas = if let Some(AtlasCandidate {
+                sprite,
+                image,
+                bytes,
+                decoded,
+            }) = atlas
+            {
+                publish_atlas(liveops, image, &bytes, || {
+                    let view = gpu.upload_page(decoded?)?;
+                    gpu.patch_page(sprite.texture, view, patch)
+                })?;
                 hud.set_sprite(sprite);
                 Some(bytes)
             } else {

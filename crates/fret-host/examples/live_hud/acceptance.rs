@@ -15,7 +15,7 @@ use fret_core::{
     UiAction,
 };
 use fret_data::{
-    UiValue,
+    LiveOpsError, LiveOpsResourceClass, UiValue,
     asset::{AssetBytes, MemoryAssetProvider},
 };
 use fret_devtools::{DevTools, DevToolsView};
@@ -357,6 +357,21 @@ fn run_offscreen(repository: &Path) -> Result<()> {
             format!("missing HUD material, nine-slice sprite, or text in {stats:?}").into(),
         );
     }
+    if stats.viewport_pixels != u64::from(SIZE.width) * u64::from(SIZE.height)
+        || stats.estimated_shaded_pixels == 0
+        || stats.pass_pixel_traffic < stats.viewport_pixels
+        || stats.peak_vram_estimate_bytes == 0
+    {
+        return Err(format!("HUD renderer telemetry is incomplete: {stats:?}").into());
+    }
+    println!(
+        "HUD UI frame — {} viewport pixels, {} shaded pixels, {:.2}× overdraw, {} pass pixels, {} estimated peak VRAM bytes",
+        stats.viewport_pixels,
+        stats.estimated_shaded_pixels,
+        stats.estimated_overdraw(),
+        stats.pass_pixel_traffic,
+        stats.peak_vram_estimate_bytes,
+    );
     let before = output.pixels(&live.gpu)?;
     let original_glow = [0.08, 0.90, 0.62];
     verify_glow(&live.hud, &before, original_glow)?;
@@ -450,8 +465,25 @@ fn run_offscreen(repository: &Path) -> Result<()> {
         return Err("valid blueprint reload did not update the retained title and frame".into());
     }
 
+    let good_material = live
+        .gpu
+        .last_known_good_material()
+        .ok_or("HUD material was not admitted")?;
     let (_, rejected) = edit(&mut live, &wake, &shader_file, b"fn invalid_shader(")?;
     reject(rejected, "invalid WGSL")?;
+    if live.gpu.last_known_good_material() != Some(good_material)
+        || live
+            .gpu
+            .material_receipt()
+            .and_then(|receipt| receipt.retained_previous_generation())
+            != Some(good_material.0)
+    {
+        return Err("invalid WGSL changed the HUD material generation or digest".into());
+    }
+    println!(
+        "Material admission retained HUD pipeline generation {}",
+        good_material.0
+    );
     let (_, rejected) = edit(&mut live, &wake, &blueprint_file, blueprint.as_bytes())?;
     reject(rejected, "valid blueprint while a shader edit is invalid")?;
     let replacement = Offscreen::new(&live.gpu.device);
@@ -569,15 +601,51 @@ fn run_offscreen(repository: &Path) -> Result<()> {
             .write_header()?
             .write_image_data(&[31, 55, 84, 255].repeat((width * height) as usize))?;
     }
-    apply(
-        &mut live,
-        &root.join(atlas_page.image.as_str()),
-        &png_bytes,
-        None,
-    )?;
-    if output.pixels(&live.gpu)? == atlas_pixels {
+    let atlas_path = root.join(atlas_page.image.as_str());
+    let base = live.liveops.generation();
+    apply(&mut live, &atlas_path, &png_bytes, None)?;
+    let after_atlas = output.pixels(&live.gpu)?;
+    if after_atlas == atlas_pixels {
         return Err("atlas PNG reload did not change the rendered panel".into());
     }
+    let receipt = live
+        .liveops
+        .last_receipt()
+        .ok_or("missing atlas LiveOps receipt")?;
+    if receipt.source_generation() != base
+        || receipt.committed_generation() != base + 1
+        || receipt.changed_classes() != [LiveOpsResourceClass::Texture]
+        || receipt.applied_uris() != std::slice::from_ref(&atlas_page.image)
+        || receipt.failure().is_some()
+    {
+        return Err(format!("unexpected atlas publication receipt: {receipt:?}").into());
+    }
+    println!(
+        "Atlas LiveOps committed generation {} ({})",
+        receipt.committed_generation(),
+        receipt.manifest_digest()
+    );
+
+    let (_, rejected) = edit(&mut live, &wake, &atlas_path, b"invalid PNG")?;
+    reject(rejected, "invalid atlas PNG")?;
+    let receipt = live
+        .liveops
+        .last_receipt()
+        .ok_or("missing atlas rollback receipt")?;
+    if !receipt.rolled_back()
+        || receipt.committed_generation() != base + 1
+        || receipt.committed_generation() != receipt.source_generation()
+        || !matches!(receipt.failure(), Some(LiveOpsError::ApplyFailed { uri, class: LiveOpsResourceClass::Texture, .. }) if uri == &atlas_page.image)
+        || live.liveops.get(&atlas_page.image).map(AsRef::as_ref) != Some(png_bytes.as_slice())
+    {
+        return Err(format!("atlas rollback lost the committed resource: {receipt:?}").into());
+    }
+    output.draw(&mut live, now)?;
+    if output.pixels(&live.gpu)? != after_atlas {
+        return Err("invalid atlas PNG changed the committed frame".into());
+    }
+    let (_, restored) = edit(&mut live, &wake, &atlas_path, &png_bytes)?;
+    restored?;
 
     if live.hud.tree.focused() != Some(note)
         || live.hud.node("note") != Some(note)
@@ -619,7 +687,20 @@ fn run_offscreen(repository: &Path) -> Result<()> {
         .into());
     }
     verify_inspector(&mut live.hud, now, |hud| {
-        live.gpu.draw(hud, &output.view, SURFACE, now).map(|_| ())
+        let stats = live.gpu.draw(hud, &output.view, SURFACE, now)?;
+        let snapshot = hud
+            .inspector()
+            .and_then(DevTools::renderer_stats)
+            .ok_or("missing renderer sample in DevTools")?;
+        if snapshot.viewport_pixels != stats.viewport_pixels
+            || snapshot.estimated_shaded_pixels != stats.estimated_shaded_pixels
+            || snapshot.estimated_overdraw_thousandths != stats.estimated_overdraw_thousandths
+            || snapshot.pass_pixel_traffic != stats.pass_pixel_traffic
+            || snapshot.peak_vram_estimate_bytes != stats.peak_vram_estimate_bytes
+        {
+            return Err("DevTools did not publish the finalized HUD renderer sample".into());
+        }
+        Ok(())
     })?;
     println!(
         "DevTools offscreen picking, box overlays, frame counters, live preview, and Store editing passed."
@@ -631,6 +712,8 @@ fn run_offscreen(repository: &Path) -> Result<()> {
     let replacement_instance = wgpu::Instance::default();
     let replacement_adapter = super::gpu::adapter(&replacement_instance, None)?;
     live.gpu = live.gpu.rebuild(&replacement_adapter, FORMAT)?;
+    let (material, glow) = live.gpu.active_material();
+    live.hud.set_material(material, glow);
     let restored = Offscreen::new(&live.gpu.device);
     restored.draw(&mut live, now)?;
     if restored.pixels(&live.gpu)? != before {
@@ -997,7 +1080,7 @@ struct Offscreen {
 impl Offscreen {
     fn new(device: &wgpu::Device) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("HUD acceptance target"),
+            label: Some("fret.live_hud.acceptance_target"),
             size: SIZE,
             mip_level_count: 1,
             sample_count: 1,
@@ -1006,7 +1089,10 @@ impl Offscreen {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let view = texture.create_view(&Default::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("fret.live_hud.acceptance_view"),
+            ..Default::default()
+        });
         Self { texture, view }
     }
 
@@ -1017,12 +1103,16 @@ impl Offscreen {
     fn pixels(&self, gpu: &Gpu) -> Result<Vec<u8>> {
         let row = SIZE.width * 4;
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("HUD acceptance readback"),
+            label: Some("fret.live_hud.acceptance_readback"),
             size: u64::from(row * SIZE.height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fret.live_hud.acceptance_copy"),
+            });
         encoder.copy_texture_to_buffer(
             self.texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {

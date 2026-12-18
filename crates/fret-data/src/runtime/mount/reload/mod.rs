@@ -13,6 +13,7 @@ use super::{
     BundleError, BundleMountOptions, DataStore, FretBundle, Instance, MountedBundle, NodeId,
     UiTree, UiValue, VirtualAdapters, WriteTarget, build::ScopeSelection, rom, tree_error,
 };
+use crate::liveops::{LiveOpsReceipt, LiveOpsReloadPlan};
 
 mod commit;
 mod pipeline;
@@ -695,6 +696,12 @@ impl MountedBundle {
             .invalidation
             .as_ref()
             .is_none_or(|dirty| !dirty.has_missing_visible(self, tree, store))
+    }
+
+    /// Maps committed LiveOps classes to the host refreshes for a mounted bundle.
+    /// The returned plan leaves decoding and refresh timing to the host.
+    pub fn liveops_reload_plan(receipt: &LiveOpsReceipt) -> LiveOpsReloadPlan {
+        LiveOpsReloadPlan::from_receipt(receipt)
     }
 
     /// Admits a replacement App image before reconciling its retained nodes.

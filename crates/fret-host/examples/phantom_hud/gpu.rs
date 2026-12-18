@@ -39,13 +39,17 @@ struct Attachments {
 
 impl Gpu {
     pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat, hud: &Hud) -> Result<Self> {
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("fret.phantom_hud.device"),
+                ..Default::default()
+            }))?;
         let mut renderer = WgpuUiRenderer::new(&device, adapter)?;
         for sprite in &hud.sprites {
             let texture = upload_srgb_sprite(
                 &device,
                 &queue,
-                Some("Phantom sprite"),
+                Some("fret.phantom_hud.sprite"),
                 sprite.size,
                 &[&sprite.rgba],
                 TextureSamplerDesc::LINEAR,
@@ -95,7 +99,7 @@ impl Gpu {
             height: size[1],
             depth_or_array_layers: 1,
         };
-        let descriptor = |label, format, usage| wgpu::TextureDescriptor {
+        let descriptor = |label: &'static str, format, usage| wgpu::TextureDescriptor {
             label: Some(label),
             size: extent,
             mip_level_count: 1,
@@ -113,11 +117,14 @@ impl Gpu {
             let scene = self
                 .device
                 .create_texture(&descriptor(
-                    "Vault scene color",
+                    "fret.phantom_hud.arena_color",
                     self.target.color_format(),
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 ))
-                .create_view(&Default::default());
+                .create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("fret.phantom_hud.arena_color_view"),
+                    ..Default::default()
+                });
             self.renderer.register_external_texture(
                 ARENA_TEXTURE,
                 ExternalTextureDesc::new(
@@ -132,11 +139,14 @@ impl Gpu {
                 depth: self
                     .device
                     .create_texture(&descriptor(
-                        "Vault reverse Z",
+                        "fret.phantom_hud.arena_depth",
                         DEPTH,
                         wgpu::TextureUsages::RENDER_ATTACHMENT,
                     ))
-                    .create_view(&Default::default()),
+                    .create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("fret.phantom_hud.arena_depth_view"),
+                        ..Default::default()
+                    }),
                 scene,
             });
         }
@@ -151,10 +161,15 @@ impl Gpu {
             0,
             bytemuck::bytes_of(&[cos, sin, width / height, 0.0]),
         );
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fret.phantom_hud.frame"),
+            });
         self.arena.record(
             &mut begin(
                 &mut encoder,
+                "fret.phantom_hud.arena_pass",
                 &attachments.scene,
                 Some(&attachments.depth),
                 wgpu::Color::TRANSPARENT,
@@ -164,7 +179,11 @@ impl Gpu {
         self.renderer.mark_texture_updated(ARENA_TEXTURE);
         self.record_ui(hud, view, surface, slot, &mut encoder)?;
         self.queue.submit([encoder.finish()]);
-        Ok(self.ui.last_stats())
+        Ok(self.frame_stats())
+    }
+
+    pub(super) fn frame_stats(&self) -> FrameStats {
+        self.ui.last_stats()
     }
 
     fn record_ui(
@@ -200,7 +219,7 @@ impl Gpu {
         let size = [view.texture().width(), view.texture().height()];
         self.renderer
             .prepare_layers(&mut self.ui, encoder, size, BackdropSource::Clear(CLEAR))?;
-        let mut pass = begin(encoder, view, None, CLEAR);
+        let mut pass = begin(encoder, "fret.phantom_hud.ui_pass", view, None, CLEAR);
         self.renderer
             .render_screen(&self.ui, &mut UiRenderPass::new(&mut pass, size))?;
         Ok(())
@@ -209,12 +228,13 @@ impl Gpu {
 
 fn begin<'encoder>(
     encoder: &'encoder mut wgpu::CommandEncoder,
+    label: &'static str,
     color: &wgpu::TextureView,
     depth: Option<&wgpu::TextureView>,
     clear: wgpu::Color,
 ) -> wgpu::RenderPass<'encoder> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Cinder Vault"),
+        label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color,
             resolve_target: None,
@@ -246,9 +266,12 @@ struct Arena {
 
 impl Arena {
     fn new(device: &wgpu::Device, target: PassTargetKey) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("arena.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fret.phantom_hud.arena_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("arena.wgsl").into()),
+        });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Vault faceted mesh"),
+            label: Some("fret.phantom_hud.arena_pipeline"),
             layout: None,
             vertex: wgpu::VertexState {
                 module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(),
@@ -268,13 +291,13 @@ impl Arena {
             cache: None,
         });
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Vault orbit camera"),
+            label: Some("fret.phantom_hud.arena_camera"),
             size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
+            label: Some("fret.phantom_hud.arena_binding"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -283,7 +306,7 @@ impl Arena {
         });
         let mesh = mesh::arena();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Vault world geometry"),
+            label: Some("fret.phantom_hud.arena_vertices"),
             contents: bytemuck::cast_slice(&mesh),
             usage: wgpu::BufferUsages::VERTEX,
         });
@@ -325,7 +348,7 @@ fn glass_samples_the_scene_in_authored_order() -> Result<()> {
     let mut gpu = Gpu::new(&adapter, format, &hud)?;
     let texture = |side, usage| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
+            label: Some("fret.phantom_hud.glass_test_texture"),
             size: wgpu::Extent3d {
                 width: side,
                 height: side,
@@ -352,7 +375,10 @@ fn glass_samples_the_scene_in_authored_order() -> Result<()> {
     gpu.renderer.register_external_texture(
         ARENA_TEXTURE,
         ExternalTextureDesc::new(
-            scene.create_view(&Default::default()),
+            scene.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("fret.phantom_hud.glass_test_scene"),
+                ..Default::default()
+            }),
             ColorTransfer::Linear,
             AlphaMode::Premultiplied,
             TextureSamplerDesc::LINEAR,
@@ -389,16 +415,23 @@ fn glass_samples_the_scene_in_authored_order() -> Result<()> {
         height: 64.0,
         scale_factor: 1.0,
     };
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("fret.phantom_hud.glass_test_frame"),
+        });
     gpu.record_ui(
         &mut hud,
-        &output.create_view(&Default::default()),
+        &output.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("fret.phantom_hud.glass_test_output"),
+            ..Default::default()
+        }),
         surface,
         1,
         &mut encoder,
     )?;
     assert_eq!(hud.list.commands()[1], slot);
-    let stats = gpu.ui.last_stats();
+    let stats = gpu.frame_stats();
     assert_eq!((stats.external_textures, stats.filter_pass_count), (1, 2));
     assert!(stats.backdrop_copy_bytes > 0);
     if adapter.get_info().backend == wgpu::Backend::Noop {

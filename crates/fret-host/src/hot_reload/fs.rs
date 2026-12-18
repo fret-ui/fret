@@ -13,6 +13,7 @@ use fret_data::asset::{
     AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri,
     PackageRootError, PackageRoots,
 };
+use fret_data::liveops::{LiveOpsBudget, LiveOpsError, LiveOpsPatchManifest};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use thiserror::Error;
 
@@ -59,7 +60,7 @@ impl From<notify::Error> for WatchError {
 }
 
 records! {
-    /// Failure to open or watch an asset directory.
+    /// Failure to open, watch, or stage filesystem assets.
     #[derive(Debug, Error)]
     #[non_exhaustive]
     pub enum FsAssetError {
@@ -73,6 +74,17 @@ records! {
         Worker(io::Error),
         #[error(transparent)]
         Watch(#[from] WatchError),
+        /// The declared patch exceeds its staging budget.
+        #[error(transparent)]
+        LiveOpsBudget(#[from] LiveOpsError),
+        /// The payload could not be read from an admitted root within its size limit.
+        #[error("staging LiveOps payload {uri}: {source}")]
+        LiveOpsPayload {
+            /// The requested asset URI.
+            uri: AssetUri,
+            /// The filesystem read or confinement error.
+            source: io::Error,
+        },
     }
 
     /// Changes to fetched assets and any filesystem watcher errors seen during this poll.
@@ -431,7 +443,16 @@ impl OpenedAsset {
     }
 }
 
-fn read_checked(logical: &Path, path: &Path, _root: &Path) -> io::Result<AssetBytes> {
+fn read_checked(logical: &Path, path: &Path, root: &Path) -> io::Result<AssetBytes> {
+    read_checked_with_limit(logical, path, root, MAX_ASSET_BYTES)
+}
+
+fn read_checked_with_limit(
+    logical: &Path,
+    path: &Path,
+    _root: &Path,
+    limit: u64,
+) -> io::Result<AssetBytes> {
     #[cfg(windows)]
     let opened = OpenedAsset::open_pinned_path(_root, path)?;
     let expected = fs::symlink_metadata(path)?;
@@ -440,14 +461,25 @@ fn read_checked(logical: &Path, path: &Path, _root: &Path) -> io::Result<AssetBy
     }
     #[cfg(not(windows))]
     let opened = OpenedAsset::open(path)?;
-    read_opened(logical, path, &expected, &opened.file)
+    read_opened_with_limit(logical, path, &expected, &opened.file, limit)
 }
 
+#[cfg(all(test, unix))]
 fn read_opened(
     logical: &Path,
     path: &Path,
     expected: &fs::Metadata,
     file: &File,
+) -> io::Result<AssetBytes> {
+    read_opened_with_limit(logical, path, expected, file, MAX_ASSET_BYTES)
+}
+
+fn read_opened_with_limit(
+    logical: &Path,
+    path: &Path,
+    expected: &fs::Metadata,
+    file: &File,
+    limit: u64,
 ) -> io::Result<AssetBytes> {
     let before = file.metadata()?;
     if !before.is_file() {
@@ -457,7 +489,7 @@ fn read_opened(
     if !same_file_version(expected, &before) {
         return Err(changed_during_read());
     }
-    let bytes = bounded_bytes(file, before.len(), MAX_ASSET_BYTES)?;
+    let bytes = bounded_bytes(file, before.len(), limit)?;
     let after = file.metadata()?;
     verify_opened_path(logical, path, file, &after)?;
     if !same_file_version(&before, &after) {
@@ -770,6 +802,45 @@ fn watch_root<W: AssetWatcher + 'static>(
 impl FsAssetProvider {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, FsAssetError> {
         Self::with_wakeup(root, || {})
+    }
+
+    /// Reads a manifest's payloads synchronously from the workspace and mounted packages.
+    /// Each file must stay within its registered root and satisfy both the provider's
+    /// file limit and the declared length as an upper bound. Pass the returned bytes
+    /// to [LiveOpsOverlay::prepare](fret_data::LiveOpsOverlay::prepare) for exact length,
+    /// digest, and generation checks.
+    pub fn stage_liveops_payloads(
+        &self,
+        manifest: &LiveOpsPatchManifest,
+        budget: &LiveOpsBudget,
+    ) -> Result<HashMap<AssetUri, AssetBytes>, FsAssetError> {
+        manifest.validate_budget(budget)?;
+        let mut payloads = HashMap::with_capacity(manifest.entries().len());
+        for entry in manifest.entries() {
+            let uri = entry.uri();
+            let read = || {
+                if uri.scheme().is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "expected a filesystem asset URI",
+                    ));
+                }
+                let root = match uri.package_id() {
+                    Some(package) => self.packages.get(package).ok_or(io::ErrorKind::NotFound)?,
+                    None => &self.root,
+                };
+                let logical = root.join(uri.rel_path());
+                let canonical = within_root(root, &logical)?;
+                let limit = MAX_ASSET_BYTES.min(entry.byte_len() as u64);
+                read_checked_with_limit(&logical, &canonical, root, limit)
+            };
+            let bytes = read().map_err(|source| FsAssetError::LiveOpsPayload {
+                uri: uri.clone(),
+                source,
+            })?;
+            payloads.insert(uri.clone(), bytes);
+        }
+        Ok(payloads)
     }
 
     /// Invokes `wake` on a background thread when a poll is needed. The callback may re-enter

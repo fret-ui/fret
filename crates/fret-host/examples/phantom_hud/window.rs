@@ -54,7 +54,7 @@ fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<(
         depth_or_array_layers: 1,
     };
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Phantom reel target"),
+        label: Some("fret.phantom_hud.capture_target"),
         size: extent,
         mip_level_count: 1,
         sample_count: 1,
@@ -63,11 +63,14 @@ fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let view = target.create_view(&Default::default());
+    let view = target.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("fret.phantom_hud.capture_view"),
+        ..Default::default()
+    });
     let stride = (size[0] * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
         * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Phantom reel readback"),
+        label: Some("fret.phantom_hud.capture_readback"),
         size: u64::from(stride) * u64::from(size[1]),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
@@ -78,7 +81,11 @@ fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<(
     let mut snap = |hud: &mut Hud, gpu: &mut Gpu, dt_ms: u64, delay_ms: u32| -> Result<()> {
         hud.advance(surface, Duration::from_millis(dt_ms))?;
         gpu.draw(hud, &view, surface)?;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fret.phantom_hud.capture_copy"),
+            });
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -132,7 +139,9 @@ fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<(
             stroke: KeyStroke::logical(KeyCode::Character("r".into()), CoreModifiers::default()),
             repeat: false,
         })?;
-        return snap(&mut hud, &mut gpu, 2_500, 0);
+        snap(&mut hud, &mut gpu, 2_500, 0)?;
+        report_frame(gpu.frame_stats());
+        return Ok(());
     }
 
     // 1. Live Reverse-Z 3D arena orbit + radial cooldown filling to Ready
@@ -214,7 +223,19 @@ fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<(
         "Captured {index} phantom_hud reel frames to {}",
         dir.display()
     );
+    report_frame(gpu.frame_stats());
     Ok(())
+}
+
+fn report_frame(stats: fret_wgpu::FrameStats) {
+    println!(
+        "Phantom HUD UI frame — {} viewport pixels, {} shaded pixels, {:.2}× overdraw, {} pass pixels, {} estimated peak VRAM bytes",
+        stats.viewport_pixels,
+        stats.estimated_shaded_pixels,
+        stats.estimated_overdraw(),
+        stats.pass_pixel_traffic,
+        stats.peak_vram_estimate_bytes,
+    );
 }
 
 pub fn run() -> Result<()> {
@@ -524,7 +545,10 @@ impl ArenaWindow {
         self.hud.advance(surface, dt)?;
         self.graphics.gpu.draw(
             &mut self.hud,
-            &frame.texture.create_view(&Default::default()),
+            &frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("fret.phantom_hud.surface_view"),
+                ..Default::default()
+            }),
             surface,
         )?;
         self.a11y.update_if_active(

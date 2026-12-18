@@ -59,7 +59,11 @@ fn capture_suite(out_dir: &Path, size: [u32; 2], compact: bool) -> Result<()> {
         app.advance(surface, Duration::from_millis(16))?;
         let path = out_dir.join(name);
         gpu.render_to_png(app, size, 1.0, &path)?;
-        eprintln!("Captured {}", path.display());
+        eprintln!(
+            "Captured {} ({})",
+            path.display(),
+            frame_summary(gpu.frame_stats())
+        );
         Ok(())
     };
 
@@ -209,11 +213,23 @@ pub fn capture_headless_reel(out_dir: &Path) -> Result<()> {
 
     std::fs::write(out_dir.join("delays.txt"), delays)?;
     eprintln!(
-        "Captured {} reel frames to {}",
+        "Captured {} reel frames to {} (last frame: {})",
         frame_idx,
-        out_dir.display()
+        out_dir.display(),
+        frame_summary(gpu.frame_stats()),
     );
     Ok(())
+}
+
+fn frame_summary(stats: fret_wgpu::FrameStats) -> String {
+    format!(
+        "UI: {} viewport pixels, {} shaded pixels, {:.2}× overdraw, {} pass pixels, {} estimated peak VRAM bytes",
+        stats.viewport_pixels,
+        stats.estimated_shaded_pixels,
+        stats.estimated_overdraw(),
+        stats.pass_pixel_traffic,
+        stats.peak_vram_estimate_bytes,
+    )
 }
 
 pub fn run() -> Result<()> {
@@ -603,7 +619,10 @@ impl MenuWindow {
         self.app.advance(surface, dt)?;
         self.graphics.gpu.draw(
             &self.app,
-            &frame.texture.create_view(&Default::default()),
+            &frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("fret.three_kingdoms_menu.surface_view"),
+                ..Default::default()
+            }),
             surface,
         )?;
         self.a11y.update_if_active(

@@ -8,6 +8,7 @@ mod window;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fret_data::LiveOpsOverlay;
 use fret_data::asset::{
     AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri, PackageRoots,
 };
@@ -104,6 +105,7 @@ struct Live {
     hud: Box<Hud>,
     gpu: Gpu,
     worker: reload::Worker,
+    liveops: LiveOpsOverlay,
 }
 
 impl Live {
@@ -115,10 +117,14 @@ impl Live {
         let (sprite, page) = hud::atlas(&mut assets)?;
         let atlas_bytes = hud::read_asset(&mut assets, page.image.as_str())?;
         let (sources, blueprint) = initial_blueprint(&mut assets, &atlas_bytes)?;
-        let shader = gpu.prepare_shader(&mut assets)?;
+        let shader = gpu.prepare_shader_source(Gpu::shader_source(&mut assets)?, false)?;
+        let image = page.image.clone();
         let view = gpu.prepare_page(page, atlas_bytes.clone(), sprite.frame)?;
         let (material, glow) = gpu.install_shader(shader);
-        gpu.install_page(sprite.texture, view)?;
+        let mut liveops = LiveOpsOverlay::default();
+        reload::publish_atlas(&mut liveops, image, &atlas_bytes, || {
+            gpu.install_page(sprite.texture, view)
+        })?;
         let mut hud = Box::new(Hud::new(blueprint, text, material, sprite)?);
         hud.set_material(material, glow);
         let source = reload::Source {
@@ -129,11 +135,46 @@ impl Live {
             limit: gpu.device.limits().max_texture_dimension_2d,
         };
         let worker = reload::Worker::spawn(source, signal, requests, wake)?;
-        Ok(Self { hud, gpu, worker })
+        Ok(Self {
+            hud,
+            gpu,
+            worker,
+            liveops,
+        })
     }
 
     fn reload(&mut self) -> Result<Option<Reload>> {
-        self.worker.publish(&mut self.hud, &mut self.gpu)
+        self.worker
+            .publish(&mut self.hud, &mut self.gpu, &mut self.liveops)
+    }
+
+    fn window_title(&self) -> String {
+        let material = self
+            .gpu
+            .last_known_good_material()
+            .map_or(0, |(generation, _)| generation);
+        let shader_status = if self
+            .gpu
+            .material_receipt()
+            .is_some_and(|receipt| !receipt.admitted())
+        {
+            " (edit rejected)"
+        } else {
+            ""
+        };
+        let atlas_status = if self
+            .liveops
+            .last_receipt()
+            .is_some_and(fret_data::LiveOpsReceipt::rolled_back)
+        {
+            " (edit rolled back)"
+        } else {
+            ""
+        };
+        let atlas = self.liveops.generation();
+        format!(
+            "Fret | Field operations | Material {material}{shader_status} | Atlas {atlas}{atlas_status}"
+        )
     }
 }
 

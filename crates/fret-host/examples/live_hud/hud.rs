@@ -17,7 +17,10 @@ use fret_data::blueprint::SourceSpan;
 use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
 use fret_data::patch::{MountOptions, MountedBlueprint, ReloadDecision};
 use fret_data::{DataStore, UiValue};
-use fret_devtools::{BatchTrace, DevTools, DevToolsAction, FrameTiming, StageTiming, TimingStage};
+use fret_devtools::{
+    BatchTrace, DevTools, DevToolsAction, FrameTiming, RendererStatsSnapshot, StageTiming,
+    TimingStage,
+};
 use fret_host::driver_core::{SurfaceClock, sequential_frame_clock};
 use fret_host::session::{ClipboardError, ClipboardService, NativeKey};
 use fret_host::{HostSessionDriver, devtools_skin};
@@ -555,6 +558,10 @@ impl Hud {
 
     pub fn inspector(&self) -> Option<&DevTools> {
         self.tools.is_open().then_some(&self.tools)
+    }
+
+    pub fn set_renderer_stats(&mut self, stats: RendererStatsSnapshot) {
+        self.tools.set_renderer_stats(stats);
     }
 
     pub fn set_batch_trace(&mut self, trace: impl Iterator<Item = fret_wgpu::BatchBreak>) {

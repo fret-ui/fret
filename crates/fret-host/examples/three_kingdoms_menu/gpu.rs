@@ -54,13 +54,17 @@ impl Gpu {
         format: wgpu::TextureFormat,
         app: &Showcase,
     ) -> Result<Self> {
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("fret.three_kingdoms_menu.device"),
+                ..Default::default()
+            }))?;
         let mut renderer = WgpuUiRenderer::new(&device, adapter)?;
         for sprite in &app.sprites {
             let texture = upload_srgb_sprite(
                 &device,
                 &queue,
-                Some("Three Kingdoms sprite"),
+                Some("fret.three_kingdoms_menu.sprite"),
                 sprite.size,
                 &[&sprite.rgba],
                 TextureSamplerDesc::LINEAR,
@@ -91,7 +95,7 @@ impl Gpu {
         self.queue
             .write_buffer(&self.stage.uniforms, 0, bytemuck::bytes_of(&uniforms));
 
-        let stats = self.renderer.prepare_with_resolver(
+        self.renderer.prepare_with_resolver(
             &mut self.ui,
             &self.queue,
             &app.list,
@@ -99,7 +103,11 @@ impl Gpu {
             surface,
             &app.text,
         )?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fret.three_kingdoms_menu.frame"),
+            });
         self.renderer.prepare_layers(
             &mut self.ui,
             &mut encoder,
@@ -108,7 +116,7 @@ impl Gpu {
         )?;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Three Kingdoms P5R Menu Pass"),
+                label: Some("fret.three_kingdoms_menu.ui_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
@@ -132,7 +140,11 @@ impl Gpu {
             )?;
         }
         self.queue.submit([encoder.finish()]);
-        Ok(stats)
+        Ok(self.frame_stats())
+    }
+
+    pub(super) fn frame_stats(&self) -> FrameStats {
+        self.ui.last_stats()
     }
 
     /// Headless real-GPU offscreen capture to PNG for automated & visual QA on headless hosts.
@@ -145,7 +157,7 @@ impl Gpu {
     ) -> Result<()> {
         let format = self.target.color_format();
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Three Kingdoms headless capture"),
+            label: Some("fret.three_kingdoms_menu.capture_target"),
             size: wgpu::Extent3d {
                 width: size[0],
                 height: size[1],
@@ -158,7 +170,10 @@ impl Gpu {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let view = tex.create_view(&Default::default());
+        let view = tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("fret.three_kingdoms_menu.capture_view"),
+            ..Default::default()
+        });
         let surface = UiSurface::Offscreen {
             width: size[0] as f32 / scale,
             height: size[1] as f32 / scale,
@@ -167,7 +182,11 @@ impl Gpu {
         let _ = self.draw(app, &view, surface)?;
 
         let layout = fret_wgpu::Rgba8Readback::new(size, &self.device.limits())?;
-        let encoder = self.device.create_command_encoder(&Default::default());
+        let encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fret.three_kingdoms_menu.capture_copy"),
+            });
         let pixels = layout.read(&self.device, &self.queue, encoder, &tex)?;
 
         let file = std::fs::File::create(out_path)?;
@@ -188,9 +207,12 @@ struct StagePipeline {
 
 impl StagePipeline {
     fn new(device: &wgpu::Device, target: PassTargetKey) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("stage.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fret.three_kingdoms_menu.stage_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("stage.wgsl").into()),
+        });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Three Kingdoms Stage Shader"),
+            label: Some("fret.three_kingdoms_menu.stage_pipeline"),
             layout: None,
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -211,13 +233,13 @@ impl StagePipeline {
             cache: None,
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Three Kingdoms stage uniforms"),
+            label: Some("fret.three_kingdoms_menu.stage_uniforms"),
             size: size_of::<RawStageUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Three Kingdoms stage binding"),
+            label: Some("fret.three_kingdoms_menu.stage_binding"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,

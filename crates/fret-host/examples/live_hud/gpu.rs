@@ -5,12 +5,16 @@ use std::time::Instant;
 
 use fret_data::asset::AssetBytes;
 use fret_data::atlas::{AtlasPage, AtlasRect};
+use fret_devtools::RendererStatsSnapshot;
 use fret_driver::surface::{DeviceErrorState, DeviceWakeSubscription};
 use fret_host::hot_reload::FsAssetProvider;
-use fret_render::{ColorTransfer, MaterialId, TextureId, UiSurface};
+use fret_render::{
+    ColorTransfer, MaterialAdmissionPolicy, MaterialAdmissionReceipt, MaterialId,
+    MaterialShaderDigest, TextureId, UiSurface,
+};
 use fret_wgpu::renderer::QUAD_SHADER_PRELUDE;
 use fret_wgpu::{
-    ExternalTextureDesc, FrameStats, MaterialDesc, PassTargetKey, TextureSamplerDesc, UiPassState,
+    ExternalTextureDesc, FrameStats, PassTargetKey, TextureSamplerDesc, UiPassState,
     WgpuUiRenderer, upload_srgb_sprite,
 };
 use wgpu::naga;
@@ -18,7 +22,7 @@ use wgpu::naga;
 use super::Result;
 use super::hud::{Hud, SHADER, read_asset};
 
-const MATERIAL_NAME: &str = "@hud/cooldown";
+const MATERIAL_NAMES: [&str; 2] = ["@hud/cooldown", "@hud/cooldown-alt"];
 const GLOW_NAME: &str = "HOT_GLOW";
 const GLOW_SELECT: &str = "select(HOT_GLOW, fret_material_payload_vec4(item, 0u).yzw, fret_material_payload_vec4(item, 1u).x > 0.5)";
 
@@ -28,30 +32,34 @@ pub(super) enum ShaderChange {
     Pipeline,
 }
 
+#[derive(Debug)]
 pub(super) enum PreparedShader {
-    Parameters {
-        material: MaterialId,
-        rgb: [f32; 3],
-    },
-    Pipeline {
-        pipeline: wgpu::RenderPipeline,
-        glow: Option<InstanceGlow>,
-        source: String,
-    },
+    Parameters([f32; 3]),
+    Pipeline(AdmittedShader),
 }
 
 impl PreparedShader {
     pub fn change(&self) -> ShaderChange {
         match self {
-            Self::Parameters { .. } => ShaderChange::Parameters,
-            Self::Pipeline { .. } => ShaderChange::Pipeline,
+            Self::Parameters(_) => ShaderChange::Parameters,
+            Self::Pipeline(_) => ShaderChange::Pipeline,
         }
     }
 }
 
-pub(super) struct InstanceGlow {
+#[derive(Debug)]
+struct InstanceGlow {
     code: String,
     rgb: [f32; 3],
+}
+
+#[derive(Debug)]
+pub(super) struct AdmittedShader {
+    material: MaterialId,
+    slot: usize,
+    glow: Option<InstanceGlow>,
+    source: String,
+    receipt: MaterialAdmissionReceipt,
 }
 
 pub(super) struct DecodedPage {
@@ -77,9 +85,8 @@ pub(super) struct Gpu {
     pass: UiPassState,
     target: PassTargetKey,
     clear: wgpu::Color,
-    material_layout: wgpu::PipelineLayout,
-    reusable_shader: Option<(MaterialId, String)>,
-    shader_source: Option<String>,
+    shader: Option<AdmittedShader>,
+    rejected_shader: Option<MaterialAdmissionReceipt>,
     sprite_source: Option<(NonZeroU32, AtlasPage, AssetBytes, AtlasRect)>,
 }
 
@@ -97,7 +104,11 @@ pub(super) fn adapter(
 
 impl Gpu {
     pub fn new(adapter: &wgpu::Adapter, color_format: wgpu::TextureFormat) -> Result<Self> {
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("fret.live_hud.device"),
+                ..Default::default()
+            }))?;
         let renderer = WgpuUiRenderer::new(&device, adapter)?;
         let mut pass = renderer.create_pass_state();
         let encoding = if color_format.is_srgb() {
@@ -107,11 +118,6 @@ impl Gpu {
         };
         pass.set_target_encoding(encoding);
         pass.set_glyph_display_transfer(ColorTransfer::Srgb);
-        let material_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("HUD material layout"),
-            bind_group_layouts: &[Some(renderer.material_layout())],
-            immediate_size: 0,
-        });
         Ok(Self {
             device,
             queue,
@@ -121,9 +127,8 @@ impl Gpu {
             pass,
             target: PassTargetKey::new(color_format),
             clear: clear_color(encoding),
-            material_layout,
-            reusable_shader: None,
-            shader_source: None,
+            shader: None,
+            rejected_shader: None,
             sprite_source: None,
         })
     }
@@ -140,9 +145,12 @@ impl Gpu {
 
     pub fn rebuild(&self, adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self> {
         let mut gpu = Self::new(adapter, format)?;
-        if let Some(source) = &self.shader_source {
-            let shader = gpu.prepare_shader_source(source.clone())?;
-            gpu.install_shader(shader);
+        if let Some(current) = &self.shader {
+            let candidate = gpu.prepare_shader_source(current.source.clone(), false)?;
+            gpu.install_shader(candidate);
+            if let Some(glow) = &current.glow {
+                gpu.install_shader(PreparedShader::Parameters(glow.rgb));
+            }
         }
         if let Some((id, page, bytes, frame)) = &self.sprite_source {
             let sprite = gpu.prepare_page(page.clone(), bytes.clone(), *frame)?;
@@ -151,116 +159,104 @@ impl Gpu {
         Ok(gpu)
     }
 
-    pub fn prepare_shader(&self, assets: &mut FsAssetProvider) -> Result<PreparedShader> {
-        self.prepare_shader_source(Self::shader_source(assets)?)
-    }
-
     pub fn shader_source(assets: &mut FsAssetProvider) -> Result<String> {
         let bytes = read_asset(assets, SHADER)?;
-        let source = format!(
-            "{QUAD_SHADER_PRELUDE}\n{}",
-            std::str::from_utf8(bytes.as_ref())?
+        Ok(std::str::from_utf8(bytes.as_ref())?.to_owned())
+    }
+
+    pub fn prepare_shader_source(
+        &mut self,
+        source: String,
+        defer_publication: bool,
+    ) -> Result<PreparedShader> {
+        let defaults = MaterialAdmissionPolicy::default();
+        let policy = defaults.tighten(
+            defaults
+                .with_max_source_bytes(16 * 1024)
+                .with_max_extra_bind_groups(0)
+                .with_max_payload_bytes(size_of::<[f32; 5]>())
+                .with_max_statement_complexity(256),
         );
-        Ok(source)
-    }
-
-    pub fn prepare_shader_source(&self, source: String) -> Result<PreparedShader> {
-        let glow = instance_glow(&source);
-        if let (Some(glow), Some((material, code))) = (&glow, &self.reusable_shader)
-            && *code == glow.code
+        let glow = (source.len() <= policy.max_source_bytes())
+            .then(|| instance_glow(&format!("{QUAD_SHADER_PRELUDE}\n{source}")))
+            .flatten();
+        if let Some(glow) = &glow
+            && self
+                .shader
+                .as_ref()
+                .and_then(|shader| shader.glow.as_ref())
+                .is_some_and(|old| old.code == glow.code)
         {
-            return Ok(PreparedShader::Parameters {
-                material: *material,
-                rgb: glow.rgb,
-            });
+            return Ok(PreparedShader::Parameters(glow.rgb));
         }
-        let pipeline = self.compile_shader(&source)?;
-        Ok(PreparedShader::Pipeline {
-            pipeline,
-            glow,
-            source,
-        })
-    }
 
-    fn compile_shader(&self, source: &str) -> Result<wgpu::RenderPipeline> {
-        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(SHADER),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-        let pipeline = self
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(SHADER),
-                layout: Some(&self.material_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.target.color_format(),
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-        let validation = pollster::block_on(validation.pop());
-        let internal = pollster::block_on(internal.pop());
-        let memory = pollster::block_on(memory.pop());
-        if let Some(error) = validation.or(internal).or(memory) {
-            return Err(error.into());
-        }
-        Ok(pipeline)
-    }
-
-    pub fn install_shader(&mut self, shader: PreparedShader) -> (MaterialId, Option<[f32; 3]>) {
-        let (pipeline, glow) = match shader {
-            PreparedShader::Parameters { material, rgb } => {
-                return (material, Some(rgb));
+        // A combined edit admits the candidate in the unused slot until the mount
+        // and atlas publish. Standalone shader edits can update the live slot directly.
+        let slot = self.shader.as_ref().map_or(0, |shader| {
+            if defer_publication {
+                1 - shader.slot
+            } else {
+                shader.slot
             }
-            PreparedShader::Pipeline {
-                pipeline,
+        });
+        match self.renderer.admit_custom_material_wgsl(
+            MATERIAL_NAMES[slot],
+            self.target,
+            &source,
+            &[],
+            &policy,
+        ) {
+            Ok((material, receipt)) => Ok(PreparedShader::Pipeline(AdmittedShader {
+                material,
+                slot,
                 glow,
                 source,
-            } => {
-                self.shader_source = Some(source);
-                (pipeline, glow)
-            }
-        };
-        let material = self.renderer.register_material(
-            MATERIAL_NAME,
-            MaterialDesc::new(self.target, pipeline)
-                .with_shader_clipping(true)
-                .with_batching(true),
-        );
-        match glow {
-            Some(InstanceGlow { code, rgb }) => {
-                self.reusable_shader = Some((material, code));
-                (material, Some(rgb))
-            }
-            None => {
-                self.reusable_shader = None;
-                (material, None)
+                receipt,
+            })),
+            Err(receipt) => {
+                let error = receipt.error().map_or_else(
+                    || "HUD material admission failed".into(),
+                    ToString::to_string,
+                );
+                self.rejected_shader = Some(receipt);
+                Err(error.into())
             }
         }
+    }
+
+    pub fn install_shader(&mut self, candidate: PreparedShader) -> (MaterialId, Option<[f32; 3]>) {
+        match candidate {
+            PreparedShader::Parameters(rgb) => {
+                if let Some(glow) = self.shader.as_mut().and_then(|shader| shader.glow.as_mut()) {
+                    glow.rgb = rgb;
+                }
+            }
+            PreparedShader::Pipeline(shader) => self.shader = Some(shader),
+        }
+        self.rejected_shader = None;
+        self.active_material()
+    }
+
+    pub fn active_material(&self) -> (MaterialId, Option<[f32; 3]>) {
+        self.shader
+            .as_ref()
+            .map_or((MaterialId(0), None), |shader| {
+                (shader.material, shader.glow.as_ref().map(|glow| glow.rgb))
+            })
+    }
+
+    pub fn material_receipt(&self) -> Option<&MaterialAdmissionReceipt> {
+        self.rejected_shader
+            .as_ref()
+            .or_else(|| self.shader.as_ref().map(|shader| &shader.receipt))
+    }
+
+    pub fn last_known_good_material(&self) -> Option<(u64, MaterialShaderDigest)> {
+        let id = self.shader.as_ref()?.material;
+        Some((
+            self.renderer.material_generation(id)?,
+            self.renderer.last_known_good_digest(id, self.target)?,
+        ))
     }
 
     pub fn prepare_page(
@@ -337,7 +333,7 @@ impl Gpu {
         let texture = upload_srgb_sprite(
             &self.device,
             &self.queue,
-            Some("HUD panel atlas region"),
+            Some("fret.live_hud.panel_atlas"),
             [frame.width, frame.height],
             &[&region],
             TextureSamplerDesc::LINEAR,
@@ -376,11 +372,11 @@ impl Gpu {
         now: Instant,
     ) -> Result<FrameStats> {
         hud.extract(surface, now)?;
-        let stats = if hud
+        if hud
             .inspector()
             .is_some_and(fret_devtools::DevTools::wants_batch_trace)
         {
-            let (stats, trace) = self.renderer.prepare_with_trace(
+            let (_, trace) = self.renderer.prepare_with_trace(
                 &mut self.pass,
                 &self.queue,
                 &hud.list,
@@ -389,7 +385,6 @@ impl Gpu {
                 &hud.text,
             )?;
             hud.set_batch_trace(trace);
-            stats
         } else {
             self.renderer.prepare_with_resolver(
                 &mut self.pass,
@@ -398,9 +393,13 @@ impl Gpu {
                 self.target,
                 surface,
                 &hud.text,
-            )?
-        };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+            )?;
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fret.live_hud.frame"),
+            });
         let size = [view.texture().width(), view.texture().height()];
         self.renderer.prepare_layers(
             &mut self.pass,
@@ -410,6 +409,7 @@ impl Gpu {
         )?;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("fret.live_hud.ui_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -427,8 +427,56 @@ impl Gpu {
             )?;
         }
         self.queue.submit([encoder.finish()]);
+        let stats = self.pass.last_stats();
+        if hud.inspector().is_some() {
+            hud.set_renderer_stats(renderer_stats_snapshot(stats));
+        }
         Ok(stats)
     }
+}
+
+fn renderer_stats_snapshot(stats: FrameStats) -> RendererStatsSnapshot {
+    use fret_wgpu::BatchBreakReason;
+
+    RendererStatsSnapshot::default().with(|snapshot| {
+        snapshot.instances = [
+            stats.quad_instances,
+            stats.glyph_instances,
+            stats.sprite_instances,
+            stats.external_textures,
+            stats.custom_materials,
+        ]
+        .into_iter()
+        .map(u64::from)
+        .sum();
+        snapshot.batch_breaks = [
+            BatchBreakReason::PipelineKind,
+            BatchBreakReason::TextureOrAtlasPage,
+            BatchBreakReason::OverlapOrder,
+            BatchBreakReason::TransformChange,
+            BatchBreakReason::Barrier,
+            BatchBreakReason::HardwareScissor,
+        ]
+        .into_iter()
+        .map(|reason| u64::from(stats.batch_breaks.count(reason)))
+        .sum();
+        snapshot.draw_calls = stats.draw_calls;
+        snapshot.viewport_pixels = stats.viewport_pixels;
+        snapshot.estimated_shaded_pixels = stats.estimated_shaded_pixels;
+        snapshot.estimated_overdraw_thousandths = stats.estimated_overdraw_thousandths;
+        snapshot.pass_pixel_traffic = stats.pass_pixel_traffic;
+        snapshot.glyph_atlas_pages = stats.atlas_pages;
+        snapshot.glyph_atlas_bytes = stats.atlas_bytes;
+        snapshot.peak_offscreen_attachment_bytes = stats.peak_offscreen_attachment_bytes;
+        snapshot.layer_attachment_bytes = stats.layer_attachment_bytes;
+        snapshot.backdrop_attachment_bytes = stats.backdrop_attachment_bytes;
+        snapshot.peak_vram_estimate_bytes = stats.peak_vram_estimate_bytes;
+        snapshot.backdrop_copy_bytes = stats.backdrop_copy_bytes;
+        snapshot.deferred_glyph_rasters = stats.deferred_glyph_rasters;
+        snapshot.glyph_evictions = stats.glyph_evictions;
+        snapshot.reclaimed_atlas_tiles = stats.reclaimed_tiles;
+        snapshot.custom_materials = stats.custom_materials;
+    })
 }
 
 fn clear_color(encoding: ColorTransfer) -> wgpu::Color {
