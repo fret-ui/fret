@@ -941,6 +941,7 @@ impl DockContainer {
         scale: f32,
     ) -> Result<SolvedWindow, HostError> {
         let (bounds, bars) = self.pending_slots.layout(size)?;
+        let overlay = self.pending_slots.overlay_placement(size);
         let environment = app.dock_metrics().unwrap_or(self.metrics);
         let factor = f64::from(environment.factor());
         if !factor.is_finite() || !environment.header_height.is_finite() {
@@ -1003,6 +1004,7 @@ impl DockContainer {
             return Ok(SolvedWindow {
                 dock: cache.frame.clone(),
                 bars,
+                overlay,
                 slots: self.pending_slots,
             });
         }
@@ -1069,6 +1071,7 @@ impl DockContainer {
         Ok(SolvedWindow {
             dock: solved,
             bars,
+            overlay,
             slots: self.pending_slots,
         })
     }
@@ -1091,7 +1094,7 @@ impl DockContainer {
     pub(super) fn admit_presentation(
         &mut self,
         surface: &SolvedWindow,
-    ) -> Result<[Option<SurfaceId>; 2], HostError> {
+    ) -> Result<[Option<SurfaceId>; 3], HostError> {
         // Dock gestures use the bounds of the frame the user can interact with.
         let layout = surface.layout();
         // An idle cache hit shares the exact layout already admitted. Re-solving
@@ -1109,9 +1112,10 @@ impl DockContainer {
                 surface.pane_metrics(),
             )?;
         }
-        Ok(self.presented.as_ref().map_or([None; 2], |old| {
-            old.surface.bars.map(|bar| {
-                let id = self.slots.surface(bar?.item)?;
+        Ok(self.presented.as_ref().map_or([None; 3], |old| {
+            let [top, bottom] = old.surface.bars;
+            [top, bottom, old.surface.overlay].map(|pane| {
+                let id = self.slots.surface(pane?.item)?;
                 let visible = surface
                     .slots
                     .item(id)

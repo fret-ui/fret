@@ -164,14 +164,15 @@ impl<A: HostApp> Driver<A> {
                 *released = point;
             }
         }
+        let overlay = position.and_then(|_| dock.overlay_hit(&self.session.surfaces, contact, point));
         let clearance = {
             let frame = dock.presented.as_ref()?;
             let in_bounds = !window.occluded && frame.mapping.contains_logical_point(point);
             if !in_bounds {
                 PointerClearance::Blocked
             } else {
-                position
-                    .and_then(|pos| frame.surface.pane_hit(pos))
+                overlay.map(|hit| (hit.placement, hit.local))
+                    .or_else(|| position.and_then(|pos| frame.surface.pane_hit(pos)))
                     .map(|(pane, local)| {
                         let surface = dock.surface(pane.item);
                         if !dock.is_primary_item(pane.item) || scope.blocks(Some(surface)) {
@@ -188,6 +189,17 @@ impl<A: HostApp> Driver<A> {
             }
         };
 
+        let overlay_route = overlay.map(|hit| {
+            if clearance == PointerClearance::Unobstructed {
+                PointerRoute::Pane {
+                    item: hit.placement.item,
+                    local: hit.local,
+                    raise_floating: None,
+                }
+            } else {
+                PointerRoute::Blocked
+            }
+        });
         let scroll_delta = match phase {
             Mouse::Wheel(delta, _) | Mouse::TrackpadScroll(delta, ..) => Some(delta),
             _ => None,
@@ -228,7 +240,9 @@ impl<A: HostApp> Driver<A> {
                 }
                 Some(ScrollReceiver::Blocked) => PointerRoute::Blocked,
                 None => {
-                    if let Some(pos) = position {
+                    if let Some(route) = overlay_route {
+                        route
+                    } else if let Some(pos) = position {
                         if chrome_blocked || frame.surface.bar_hit(pos).is_some() {
                             match frame.surface.pane_hit(pos) {
                                 Some((placement, local))
@@ -432,6 +446,8 @@ impl<A: HostApp> Driver<A> {
             && !dock.has_active_manipulation()
         {
             PointerRoute::Blocked
+        } else if let Some(route) = overlay_route {
+            route
         } else if let Mouse::Down(button) = phase {
             let pos = position?;
             let modal_blocks_down = if chrome_blocked {
@@ -540,7 +556,7 @@ impl<A: HostApp> Driver<A> {
             && matches!(phase, Mouse::Move(_) | Mouse::Down(_) | Mouse::Up(_))
         {
             let frame = dock.presented.as_ref()?;
-            let hover = match position.and_then(|pos| frame.surface.hit_test(pos)) {
+            let hover = match position.filter(|_| overlay.is_none()).and_then(|pos| frame.surface.hit_test(pos)) {
                 Some(SurfaceHit::TabStrip { tabs_node, hit, .. })
                     if route == PointerRoute::Dock
                         || !chrome_blocked
