@@ -16,6 +16,7 @@ export component CombatFeed(
     label: String = "Combat feed",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::GameCombatFeed {
+    let first = max(0, len(events) - len(feed_slots))
     col &feed(
         key: "hud-combat-feed",
         w: clamp(0dp, 100%, 280dp * $GameViewportTokens.scale),
@@ -27,7 +28,7 @@ export component CombatFeed(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         for index in feed_slots key index {
-            let entry: CombatEvent? = index < len(events) ? events[index] : null
+            let entry: CombatEvent? = first + index < len(events) ? events[first + index] : null
             let ink = match entry?.kind ?? CombatEventKind::System {
                 .Hit => $GameTokens.ink,
                 .Heal => $GameTokens.resource.health,

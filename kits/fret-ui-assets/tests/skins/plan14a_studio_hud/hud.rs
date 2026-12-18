@@ -538,6 +538,120 @@ fn hold_action_mirrors_progress_and_retires_the_binding_when_controlled() {
 }
 
 #[test]
+fn hold_prompt_tracks_discrete_confirmation_independently_of_progress() {
+    let size = (280.0, 150.0);
+    let module = compile_with_cues(
+        &format!("{HUD_IMPORTS}\nextern readonly external: Bool\nextern readonly ready: Bool"),
+        r#"hud::HoldAction(label: "Seal", hold_ms: 200, progress: external ? 0.75 : null, ready: ready) {
+            on press => emit browse()
+        }"#,
+        None,
+    );
+    for external in [false, true] {
+        for ready in [false, true] {
+            for reduced in [false, true] {
+                let mut ui = mount_compiled(
+                    &module,
+                    store([("external", external.into()), ("ready", ready.into())]),
+                    size,
+                );
+                let root = ui.root();
+                let mut env = SurfaceEnvironment::new(
+                    fret_core::layout::ViewportMetrics::new(size.into()),
+                    96.0,
+                    1.0,
+                );
+                env.reduced_motion = Some(reduced);
+                ui.store.set_surface_metrics(&ui.tree, root, env);
+                ui.tree.set_reduced_motion(reduced);
+                let trigger = labelled(&ui, if ready { "Confirm again. Seal" } else { "Seal" });
+                assert!(ui.tree.set_focus_in(root, trigger));
+                let mut a11y = A11y::new(&ui);
+                let mut check = |ui: &FretTester, checked: bool| {
+                    let again = ready || checked;
+                    let case = format!(
+                        "external={external} ready={ready} reduced={reduced} checked={checked}"
+                    );
+                    assert_eq!(
+                        ui.tree.state_attr(trigger, "data-state") == Some("ready"),
+                        checked,
+                        "{case}"
+                    );
+                    let prompts: Vec<_> = ui
+                        .tree
+                        .node_ids()
+                        .filter_map(|id| {
+                            let text = ui.tree.text_content(id)?.as_str();
+                            (matches!(text, "Seal" | "Confirm again")
+                                && ui.tree.is_painted(id)
+                                && ui.tree.style(id)?.opacity > 0.0)
+                                .then_some(text)
+                        })
+                        .collect();
+                    assert_eq!(
+                        prompts,
+                        [if again { "Confirm again" } else { "Seal" }],
+                        "{case}"
+                    );
+                    a11y.update(ui);
+                    assert_eq!(
+                        a11y.node(trigger).label().as_deref(),
+                        Some(if again { "Confirm again. Seal" } else { "Seal" }),
+                        "{case}"
+                    );
+                };
+                let confirm = InputEvent::Confirm {
+                    device: ActiveInputDevice::Gamepad,
+                    seat: SeatId::PRIMARY,
+                };
+                check(&ui, false);
+                for cancel in [true, false] {
+                    ui.dispatch(confirm.clone());
+                    for _ in 0..8 {
+                        ui.pump(Duration::from_millis(32)).unwrap();
+                    }
+                    check(&ui, true);
+                    assert!(triggers(&mut ui).is_empty());
+                    if cancel {
+                        ui.dispatch(InputEvent::Cancel {
+                            device: ActiveInputDevice::Gamepad,
+                            seat: SeatId::PRIMARY,
+                        });
+                        ui.pump(Duration::ZERO).unwrap();
+                        assert!(triggers(&mut ui).is_empty());
+                    } else {
+                        ui.dispatch(confirm.clone());
+                        ui.pump(Duration::from_millis(32)).unwrap();
+                        assert_eq!(
+                            triggers(&mut ui),
+                            [("browse".into(), None, SeatId::PRIMARY)]
+                        );
+                        let caption = ui
+                            .tree
+                            .node_ids()
+                            .find(|&id| {
+                                ui.tree
+                                    .text_content(id)
+                                    .is_some_and(|s| s.as_str() == "Confirmed")
+                            })
+                            .unwrap();
+                        assert_eq!(
+                            ui.tree
+                                .style(ui.tree.parent(caption).unwrap())
+                                .unwrap()
+                                .opacity,
+                            1.0
+                        );
+                        ui.pump_until_settled().unwrap();
+                    }
+                    check(&ui, false);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn reduced_motion_hold_waits_for_a_second_discrete_confirmation() {
     let size = (280.0, 150.0);
     let mut ui = mount(

@@ -22,7 +22,9 @@ use fret_data::{
     patch::{MountDelta, MountOptions},
 };
 use fret_game::{
-    combat::{CombatFeed, DamageNumberEvent, DamageNumberMotion, DamageNumberPool, FeedLane},
+    combat::{
+        CombatFeed, DamageNumberEvent, DamageNumberMotion, DamageNumberPool, FeedLane, KillFeed,
+    },
     compass::CompassTape,
     hud_root::HudRoot,
     mount::{GAME_TAGS, GameHudMount, HudMountError, ResourceBarPaths},
@@ -146,15 +148,19 @@ fn attach(ui: &mut FretTester, key: &str) -> GameHudMount {
 }
 
 fn pooled_text_hud(tag: &str) -> FretTester {
+    pooled_text_hud_with_keys(tag, [0, 1, 2])
+}
+
+fn pooled_text_hud_with_keys(tag: &str, [a, b, c]: [u64; 3]) -> FretTester {
     let source = format!(
         r#"@fret(1)
 export component Main() {{
     {tag} &pool {{
-        text &active("", item_key: 0u64, w: 120px, h: 24px, overflow: .clip, opacity: 0) as part slot
-        frame &faded(item_key: 1u64, w: 120px, h: 24px, opacity: 0.25) as part slot {{
+        text &active("", item_key: {a}u64, w: 120px, h: 24px, overflow: .clip, opacity: 0) as part slot
+        frame &faded(item_key: {b}u64, w: 120px, h: 24px, opacity: 0.25) as part slot {{
             text &faded_text("", w: 120px, h: 24px, overflow: .clip)
         }}
-        text &unused("Placeholder", item_key: 2u64, w: 120px, h: 24px, opacity: 0) as part slot
+        text &unused("Placeholder", item_key: {c}u64, w: 120px, h: 24px, opacity: 0) as part slot
     }}
 }}"#,
     );
@@ -300,6 +306,50 @@ fn combat_feed_detach_clears_active_and_expired_slots() {
     assert_eq!(ui.tree.state_attr(active, "data-state"), None);
     assert_eq!(ui.tree.state_attr(faded, "data-state"), None);
     assert!(!mount.project_combat_feed(&mut ui.tree, &feed, lane, format));
+}
+
+#[test]
+fn kill_feed_projects_the_newest_live_window_in_slot_order() {
+    let lane = FeedLane::Regular;
+    let mut feed = KillFeed::new(7, 0);
+    for (key, label) in ["A", "B", "C", "D", "E", "F"].into_iter().enumerate() {
+        assert!(feed.record(lane, key, label, 1, 10.0));
+    }
+    let format = |entry: &fret_game::combat::FeedEntry<usize, &str>, buf: &mut [u8; 64]| {
+        let bytes = entry.payload.as_bytes();
+        buf[..bytes.len()].copy_from_slice(bytes);
+        bytes.len()
+    };
+    let mut ui = live_recipe("CombatFeed");
+    let mount = recipe_mount(&mut ui, "hud-combat-feed");
+    let root = ui.tree.find_by_key(ui.root(), "hud-combat-feed").unwrap();
+    let mut check = |feed: &KillFeed<usize, &str>, expected: [&str; 6]| {
+        assert!(mount.project_combat_feed(&mut ui.tree, feed, lane, format));
+        assert_eq!(ui.tree.children(root).len(), expected.len());
+        for (&slot, label) in ui.tree.children(root).iter().zip(expected) {
+            assert_eq!(text(&ui, ui.tree.children(slot)[0]), label);
+            assert_eq!(
+                ui.tree.semantic_node(slot).unwrap().label.as_deref(),
+                Some(label)
+            );
+        }
+    };
+    assert!(feed.record(lane, 6, "G", 1, 0.1));
+    check(&feed, ["B", "C", "D", "E", "F", "G"]);
+    feed.tick(0.1);
+    check(&feed, ["A", "B", "C", "D", "E", "F"]);
+    assert!(feed.record(lane, 6, "G", 1, 0.1));
+    assert!(feed.record(lane, 6, "G x2", 1, 2.0));
+    assert!(feed.record(lane, 4, "E x2", 1, 2.0));
+    feed.tick(0.1);
+    check(&feed, ["B", "C", "D", "E x2", "F", "G x2"]);
+    assert_eq!(feed.entries(lane).next_back().unwrap().count, 2);
+
+    let mut sparse = pooled_text_hud_with_keys("game_combat_feed", [9, 2, 5]);
+    let sparse_mount = attach(&mut sparse, "pool");
+    assert!(sparse_mount.project_combat_feed(&mut sparse.tree, &feed, lane, format));
+    let labels = ["faded_text", "unused", "active"].map(|key| text(&sparse, node(&sparse, key)));
+    assert_eq!(labels, ["E x2", "F", "G x2"]);
 }
 
 #[test]
@@ -1176,6 +1226,7 @@ fn live_recipe_with_wrapper(entry: &str, wrapper: &str) -> FretTester {
         "DamageNumberPool" => {
             include_str!("../../../registries/recipes/hud/src/damage_numbers.fret")
         }
+        "CombatFeed" => include_str!("../../../registries/recipes/hud/src/combat_feed.fret"),
         _ => unreachable!(),
     }
     .replace("@fret_ui/game/themes", "./game.fret")
@@ -1247,6 +1298,123 @@ fn resource_recipe_authored_preview_highlights_delta_span_in_ltr_and_rtl() {
             "dir={dir:?} current={current} preview={preview}: rel_x={rel_x}, rel_w={rel_w}, expected=({expected_start}, {expected_width}), full={full:?}, preview={box_rect:?}"
         );
     }
+}
+
+#[test]
+fn authored_feed_also_displays_the_newest_six_events() {
+    let ui = live_recipe_with_wrapper(
+        "CombatFeed",
+        r#"@fret(1)
+import { CombatFeed } from "./recipe.fret"
+export component Main() {
+    CombatFeed(events: [
+        { id: 1u64, text: "A" }, { id: 2u64, text: "B" }, { id: 3u64, text: "C" },
+        { id: 4u64, text: "D" }, { id: 5u64, text: "E" }, { id: 6u64, text: "F" },
+        { id: 7u64, text: "G" },
+    ])
+}"#,
+    );
+    let feed = ui.tree.find_by_key(ui.root(), "hud-combat-feed").unwrap();
+    let events = ui
+        .tree
+        .children(feed)
+        .iter()
+        .map(|&id| text(&ui, ui.tree.children(id)[0]));
+    assert!(events.eq(["B", "C", "D", "E", "F", "G"]));
+}
+
+#[test]
+fn compass_recycles_accesskit_slots_and_restores_authored_visibility() {
+    let mut ui = live_recipe_with_wrapper(
+        "CompassBar",
+        r#"@fret(1)
+import { CompassBar } from "./recipe.fret"
+export component Main() {
+    CompassBar(w: 200dp, marks: [
+        { id: 1u64, glyph: "W", angle: -90deg },
+        { id: 2u64, glyph: "S", angle: 180deg },
+    ])
+}"#,
+    );
+    let root = ui.root();
+    let slots: [_; 8] = std::array::from_fn(|i| {
+        ui.tree
+            .find_by_key(root, &format!("hud-compass-{i}"))
+            .unwrap()
+    });
+    let glyphs = slots.map(|id| ui.tree.children(id)[0]);
+    assert_eq!(text(&ui, glyphs[2]), "◆");
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    let mut layout = TextLayoutCache::new();
+    let graft = GraftTarget {
+        tree_id: accesskit::TreeId::ROOT,
+        scale: 1.0,
+    };
+    let mut consumer = None;
+    let mut check = |ui: &FretTester, active: Option<usize>| {
+        let previous = glyphs.map(|glyph| bridge.published_id(glyph));
+        for update in bridge.update(&ui.tree, root, &mut layout, graft) {
+            match &mut consumer {
+                Some(tree) => {
+                    Tree::update_and_process_changes(tree, update, &mut Changes::default())
+                }
+                None => consumer = Some(Tree::new(update, true)),
+            }
+        }
+        for (index, glyph) in glyphs.iter().enumerate() {
+            let state = consumer.as_ref().unwrap().state();
+            let published = bridge
+                .published_id(*glyph)
+                .and_then(|id| state.node_by_tree_local_id(id, accesskit::TreeId::ROOT));
+            assert_eq!(published.is_some(), active == Some(index), "slot {index}");
+            if active != Some(index)
+                && let Some(id) = previous[index]
+            {
+                assert!(
+                    state
+                        .node_by_tree_local_id(id, accesskit::TreeId::ROOT)
+                        .is_none()
+                );
+            }
+        }
+    };
+    check(&ui, Some(0));
+    let mut mount = recipe_mount(&mut ui, "hud-compass");
+    let tape = CompassTape::new(180.0, 0.0).unwrap();
+    let west = ui.tree.paint_bounds(slots[0]).unwrap();
+    assert!(mount.project_compass(&mut ui.tree, &[tape.project(0.0, -90.0, 0.0)]));
+    assert_eq!(ui.tree.paint_bounds(slots[0]), Some(west));
+    assert!(mount.project_compass(&mut ui.tree, &[tape.project(180.0, -90.0, 0.0)]));
+    let east = ui.tree.paint_bounds(slots[0]).unwrap();
+    assert_eq!(east.x - west.x, 200.0 - west.width);
+    assert!(mount.project_compass(&mut ui.tree, &[]));
+    check(&ui, None);
+    assert!(mount.project_compass(&mut ui.tree, &[None, tape.project(180.0, 180.0, 0.0)]));
+    check(&ui, Some(1));
+    assert!(mount.project_compass(&mut ui.tree, &[None, None]));
+    check(&ui, None);
+    assert!(mount.project_compass(&mut ui.tree, &[None, tape.project(180.0, 180.0, 0.0)]));
+    ui.with_mount(|tree, store, _, mounted| {
+        mount
+            .sync(
+                tree,
+                store,
+                mounted,
+                &MountDelta {
+                    props_changed: slots.to_vec(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    })
+    .unwrap();
+    check(&ui, Some(1));
+    mount.detach(&mut ui.tree);
+    check(&ui, Some(0));
+    assert_eq!(ui.tree.paint_bounds(slots[0]), Some(west));
+    assert_eq!(ui.tree.style(slots[0]).unwrap().opacity, 1.0);
+    assert_eq!(ui.tree.style(slots[1]).unwrap().opacity, 0.0);
 }
 
 #[test]

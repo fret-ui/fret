@@ -1,3 +1,148 @@
+fn save_hud_capture(image: &fret_test::golden::RgbaImage, name: &str) {
+    if let Some(dir) = std::env::var_os("FRET_CAPTURE_P44_HUD_PNG_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        craft_harness::save_capture(image, &std::path::Path::new(&dir).join(name));
+    }
+}
+
+#[test]
+fn hud_vital_damage_edge_contrasts_with_both_fills() {
+    let source = r##"@fret(1)
+import { VitalBar, hud_high_contrast } from "@fret_ui/game"
+
+component Bars(title: String) {
+    col(w: 300dp, gap: 10dp) {
+        text(title, color: #FFFFFF, font_size: 18dp, font_weight: 700)
+        VitalBar(label: "Health", current: 0.36, ghost: 0.64, readout: "36 / 100", w: .fill)
+        VitalBar(label: "Segmented", current: 0.36, ghost: 0.64, segmented: true, readout: "36 / 100", w: .fill)
+        VitalBar(label: "Critical", current: 0.18, ghost: 0.64, readout: "18 / 100", w: .fill)
+        VitalBar(label: "Critical segmented", current: 0.18, ghost: 0.64, segmented: true, readout: "18 / 100", w: .fill)
+    }
+}
+export component Scene() {
+    row(w: 100%, h: 100%, bg: #1C2936, pad: 16dp, gap: 16dp) {
+        Bars(title: "Default")
+        Bars(title: "High contrast") @theme(apply: hud_high_contrast)
+    }
+}
+"##;
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        let ui = SceneBuilder::new(source, [648, 282]).direction(dir).mount();
+        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        if dir == Direction::Ltr {
+            save_hud_capture(&image, "vitalbar-high-contrast.png");
+        }
+        let bars = Finder::Role(SemanticsRole::ProgressIndicator).find(&ui.snapshot());
+        assert_eq!(bars.len(), 8);
+        for bar in bars {
+            let track = ui.tree.children(bar)[1];
+            let segments = ui.tree.children(track);
+            let critical = ui
+                .tree
+                .semantic_node(bar)
+                .unwrap()
+                .label
+                .unwrap()
+                .ends_with(", Critical");
+            let fraction = if critical { 0.18 } else { 0.36 };
+            let position = fraction * segments.len() as f32;
+            let segment = segments[position as usize];
+            let fill = ui.tree.children(segment)[1];
+            let rect = required_bounds(&ui, fill);
+            let width = ui.tree.bounds(fill).unwrap().width;
+            assert!(
+                (rect.width - width * position.fract()).abs() < 0.5,
+                "{rect:?}"
+            );
+            let (edge, sign) = match dir {
+                Direction::Ltr => (rect.x + rect.width, 1.0),
+                Direction::Rtl => (rect.x, -1.0),
+            };
+            let sample = |offset: f32| {
+                pixel_luminance(
+                    image
+                        .pixel(
+                            (edge + sign * offset) as u32,
+                            (rect.y + rect.height / 2.0) as u32,
+                        )
+                        .unwrap(),
+                )
+            };
+            let current = sample(-6.0);
+            let separator = sample(-1.5);
+            let ghost = sample(6.0);
+            assert!(
+                current > ghost && ghost > separator,
+                "{dir:?} {rect:?}: {current} {separator} {ghost}"
+            );
+            for fill in [current, ghost] {
+                let contrast = contrast_ratio(fill, separator);
+                assert!(contrast >= 3.0, "{dir:?} {rect:?}: {contrast}:1");
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_compass_marks_use_available_width_at_both_scales() {
+    for width in [200, 300, 360] {
+        let source = format!(
+            r##"@fret(1)
+import {{ CompassBar }} from "@fret_ui/hud_recipes"
+export component Scene() {{
+    col(w: 100%, h: 100%, bg: #1C2936, pad: 12dp) {{
+        CompassBar(w: {width}dp, bearing: 0deg, marks: [
+            {{ id: 1u64, glyph: "W", angle: -90deg }},
+            {{ id: 2u64, glyph: "N", angle: 0deg }},
+            {{ id: 3u64, glyph: "E", angle: 90deg }},
+            {{ id: 4u64, glyph: "L", angle: -91deg }},
+            {{ id: 5u64, glyph: "R", angle: 91deg }},
+        ])
+    }}
+}}
+"##
+        );
+        for (scale, font_scale) in [(1.0, 1.0), (1.0, 2.0), (2.0, 1.0)] {
+            let size = [
+                (width + 24) as f32 * scale,
+                if font_scale == 2.0 {
+                    140.0
+                } else {
+                    96.0 * scale
+                },
+            ];
+            let mut ui = SceneBuilder::new(&source, size.map(|v| v as u32)).mount();
+            ui.set_environment(
+                fret_data::SurfaceEnvironment::new(ViewportMetrics::new(size), 96., scale)
+                    .with_font_scale(font_scale),
+            );
+            ui.pump(Duration::ZERO).unwrap();
+            let tape = required_bounds(&ui, keyed(&ui, "hud-compass"));
+            assert_eq!(tape.width, width as f32 * scale);
+            for index in 0..8 {
+                let slot = keyed(&ui, &format!("hud-compass-{index}"));
+                let active = index < 3;
+                assert_eq!(ui.tree.style(slot).unwrap().opacity > 0.0, active);
+                assert_eq!(ui.tree.eligibility(slot).is_a11y_projected(), active);
+                if active {
+                    let rect = required_bounds(&ui, slot);
+                    assert_eq!(rect.width, 56.0 * scale);
+                    let expected = tape.x + (tape.width - rect.width) * index as f32 / 2.0;
+                    assert!(
+                        (rect.x - expected).abs() < 0.01,
+                        "{tape:?} {rect:?} expected {expected}"
+                    );
+                    assert!(rect.x >= tape.x && rect.x + rect.width <= tape.x + tape.width);
+                }
+            }
+            if width == 200 && scale == 1.0 && font_scale == 1.0 {
+                let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+                save_hud_capture(&image, "compass-narrow-200dp.png");
+            }
+        }
+    }
+}
+
 #[test]
 fn game_hud_vitals_and_cast_bars_preserve_geometry_in_ltr_and_rtl() {
     let source = r#"@fret(1)

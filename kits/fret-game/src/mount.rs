@@ -200,8 +200,10 @@ impl PaintParts {
         channel: fret_core::AttrChannel,
         next: Option<&Self>,
         occupants: &mut HashMap<OccupantId, SlotOccupant>,
-        projects_semantics: bool,
+        spec: &CustomTagSpec,
     ) {
+        let projects_semantics = spec.tag == COMBAT_FEED.tag || spec.tag == WORLD_MARKERS.tag;
+        let projects_hidden = projects_semantics || spec.tag == COMPASS.tag;
         let mut release_carrier = |part: OccupantId, opacity, hidden: Option<bool>| {
             let retained = match next {
                 Some(Self::Fills(fills, _)) => fills.contains(&part),
@@ -241,7 +243,7 @@ impl PaintParts {
                     release_carrier(
                         slot.carrier,
                         Some(slot.release_opacity),
-                        projects_semantics.then_some(slot.release_hidden),
+                        projects_hidden.then_some(slot.release_hidden),
                     );
                 }
                 for label in slots.iter().filter_map(|slot| slot.label) {
@@ -356,9 +358,10 @@ fn is_descendant_of(tree: &UiTree, mut node: NodeId, ancestor: NodeId) -> bool {
 /// Projection binding for one instance of a tag in [`GAME_TAGS`]. The host owns the controller.
 ///
 /// Parts are fixed-layout paint carriers within the tag's coordinate system. Give each resource
-/// fill the full track width, center compass slots on the tape, and put the threat artwork above
-/// its slot's rotation origin. A slot's `item_key` indexes the caller's markers or pool. The
-/// carrier's transform and (for slots) opacity are driven by this binding. Place decorative
+/// fill the full track width and put the threat artwork above its slot's rotation origin.
+/// A slot's `item_key` indexes the caller's markers or pool. Combat feeds use it to order
+/// the available slots, so gaps in keys never consume entries. This binding drives the
+/// carrier's transform and (for slots) opacity. Place decorative
 /// styling and motion inside the carrier. Set `hit: .none` on passive tags.
 ///
 /// For paint-only damage updates, use a `host_slot` carrier with a host-owned decorative text
@@ -484,7 +487,7 @@ impl GameHudMount {
                     channel,
                     next.as_ref().ok(),
                     &mut self.slot_occupants,
-                    combat_feed || self.spec.tag == WORLD_MARKERS.tag,
+                    self.spec,
                 );
             }
             if let Ok(PaintParts::Slots(slots)) = &mut next {
@@ -517,13 +520,7 @@ impl GameHudMount {
         if self.root.tree == tree.id() {
             let channel = self.projector.channel();
             if let Some(parts) = self.paint_parts.take() {
-                parts.release(
-                    tree,
-                    channel,
-                    None,
-                    &mut self.slot_occupants,
-                    self.spec.tag == COMBAT_FEED.tag || self.spec.tag == WORLD_MARKERS.tag,
-                );
+                parts.release(tree, channel, None, &mut self.slot_occupants, self.spec);
             }
             self.parts.clear(tree, &self.projector);
         }
@@ -601,7 +598,7 @@ impl GameHudMount {
         )
     }
 
-    /// Positions centered marker carriers on the tape without changing their layout boxes.
+    /// Positions marker carriers on the tape without changing their layout boxes.
     pub fn project_compass(
         &self,
         tree: &mut UiTree,
@@ -613,21 +610,29 @@ impl GameHudMount {
         let Some(PaintParts::Slots(slots)) = self.live_parts(tree) else {
             return false;
         };
-        let Some(tape) = tree.local_bounds(self.root.node).map(|rect| rect.width) else {
+        let Some(tape) = tree.bounds(self.root.node) else {
             return false;
         };
         let channel = self.projector.channel();
         for slot in slots {
+            if !slot.carrier.is_live_in(tree) {
+                continue;
+            }
             let node = slot.carrier.node;
-            let Some(marker) = markers.get(slot.index).copied().flatten() else {
+            let marker = markers.get(slot.index).copied().flatten();
+            tree.set_aria_hidden(node, marker.is_none());
+            let Some(marker) = marker else {
                 sync_str_attr(tree, node, channel, "data-edge", None);
                 sync_str_attr(tree, node, channel, "data-elevation", None);
                 paint(tree, slot.carrier, Affine2d::IDENTITY, Some(0.0));
                 continue;
             };
-            let marker_width = tree.local_bounds(node).unwrap_or_default().width;
+            // Cancel both a declarative stack offset and any authored translation.
+            let bounds = tree.bounds(node).unwrap_or_default();
             let tx = tree.transform(node).unwrap_or_default().translate[0];
-            let x = (unit(marker.x) - 0.5) * (tape - marker_width).max(0.0) - tx;
+            let travel = tape.width - bounds.width;
+            let x =
+                tape.x - bounds.x + travel * 0.5 + (unit(marker.x) - 0.5) * travel.max(0.0) - tx;
             let edge = match marker.edge {
                 Some(CompassEdge::Left) => Some("left"),
                 Some(CompassEdge::Right) => Some("right"),
@@ -762,7 +767,7 @@ impl GameHudMount {
         true
     }
 
-    /// Projects a rolling `CombatFeed` lane into pre-pooled fixed-box text rows without relayout.
+    /// Projects the newest entries into fixed-box rows without relayout, oldest visible entry first.
     ///
     /// `format_entry` writes UTF-8 bytes into a caller-supplied 64-byte stack buffer and returns
     /// the byte count. Rows up to 23 bytes store inline in `SmolStr` with zero heap allocations;
@@ -783,17 +788,12 @@ impl GameHudMount {
             return false;
         };
         let channel = self.projector.channel();
-        let mut entries = feed.entries(lane).enumerate().peekable();
+        let mut entries = feed.newest_entries(lane, slots.len());
         for slot in slots {
             if !slot.carrier.is_live_in(tree) {
                 continue;
             }
-            while entries.peek().is_some_and(|(index, _)| *index < slot.index) {
-                entries.next();
-            }
-            let entry = entries
-                .next_if(|(index, _)| *index == slot.index)
-                .map(|(_, entry)| entry);
+            let entry = entries.next();
             let mut label = None;
             if let Some(entry) = entry
                 && let Some(text) = &slot.text

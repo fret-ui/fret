@@ -13,7 +13,7 @@ export theme hud_high_contrast for GameTokens {
     outline = #FFFFFF
     accent = #FFFF90
     focus_fill = #FFFF9029
-    damage_ghost = #FFB6A6
+    damage_ghost = #CB533D
     halo = #000000
     outline_width = 2px
     halo_blur = 0px
