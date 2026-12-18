@@ -50,7 +50,22 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-component AssetTileBody(disabled: Bool, label: String, kind_label: String, glyph: AssetRef<Icon>) {
+skin AssetCaptionSkin(truncate_caption: Bool = false) {
+    overflow_wrap: .anywhere
+    when truncate_caption {
+        overflow_wrap: .normal
+        truncate: true
+        max_lines: 1
+    }
+}
+
+component AssetTileBody(
+    disabled: Bool,
+    label: String,
+    kind_label: String,
+    glyph: AssetRef<Icon>,
+    truncate_caption: Bool = false,
+) {
     row(
         w: 1fr,
         h: clamp(48dp, .fit, 72dp),
@@ -75,7 +90,7 @@ component AssetTileBody(disabled: Bool, label: String, kind_label: String, glyph
         text(
             label,
             w: 1fr,
-            overflow_wrap: .anywhere,
+            skin: AssetCaptionSkin(truncate_caption: truncate_caption),
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             selectable: false,
         ) as export part caption: Skin<Paint, Typography>
@@ -109,6 +124,7 @@ export component AssetTile(
     drag_handle: RowKey? = null,
     drag_preview: String? = null,
     drop_rejected: Bool = false,
+    truncate_caption: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
@@ -136,7 +152,13 @@ export component AssetTile(
         on drag_start => set lifting = true
         on drag_end => set lifting = false
         on drag_cancel => set lifting = false
-        AssetTileBody(disabled: disabled, label: label, kind_label: kind_label, glyph: glyph) {
+        AssetTileBody(
+            disabled: disabled,
+            label: label,
+            kind_label: kind_label,
+            glyph: glyph,
+            truncate_caption: truncate_caption,
+        ) {
             export part preview = preview: Skin<Paint>
             export part caption = caption: Skin<Paint, Typography>
             fill preview {
@@ -152,7 +174,12 @@ component AssetEmptyLabel(label: String) {
     text(label, pad: $StudioTokens.space.md, color: $StudioTokens.text.secondary, selectable: false)
 }
 
-component AssetGridTiles(assets: List<AssetItem>, tile_width: Length, tile_height: Length) {
+component AssetGridTiles(
+    assets: List<AssetItem>,
+    tile_width: Length,
+    tile_height: Length,
+    truncate_caption: Bool = false,
+) {
     if len(assets) == 0 {
         col(w: 1fr, hit: .passthrough) as part empty {
             slot empty
@@ -174,6 +201,7 @@ component AssetGridTiles(assets: List<AssetItem>, tile_width: Length, tile_heigh
                 label: asset.label,
                 kind_label: asset.kind_label,
                 glyph: asset.icon,
+                truncate_caption: truncate_caption,
             )
         }
     }
@@ -186,6 +214,7 @@ component AssetTileGrid<Selection>(
     multiple: Bool,
     initial: Selection,
     inout selection: Selection = initial,
+    truncate_caption: Bool = false,
 ) wraps headless::DataGrid {
     event select(value: Selection)
 
@@ -207,7 +236,7 @@ component AssetTileGrid<Selection>(
         when .focus_visible {
             outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
         }
-        slot
+        slot(truncate_caption: truncate_caption)
     }
 }
 
@@ -259,6 +288,7 @@ component AssetGridViewport<Selection>(
     content_height: Size,
     initial: Selection,
     inout selection: Selection = initial,
+    truncate_caption: Bool = false,
 ) {
     event change(selection: Selection)
     event context_menu()
@@ -293,13 +323,14 @@ component AssetGridViewport<Selection>(
                     label: label,
                     tile_width: tile_width,
                     tile_height: tile_height,
+                    truncate_caption: truncate_caption,
                     multiple: multiple,
                     initial: initial,
                     selection <=>? selection,
                 ) as export part grid = grid: Skin<Layout, Paint> {
                     on select(next) => emit self::change(next)
-                    fill {
-                        slot tiles
+                    fill(truncate_caption: single_line) {
+                        slot tiles(truncate_caption: single_line)
                     }
                 }
             }
@@ -320,6 +351,7 @@ export component AssetGrid(
     inout selected_keys: List<RowKey> = [],
     empty: Bool = false,
     empty_label: String = "No assets",
+    truncate_caption: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey?)
@@ -366,6 +398,7 @@ export component AssetGrid(
                 tile_width: tile_width,
                 tile_height: tile_height,
                 multiple: true,
+                truncate_caption: truncate_caption,
                 virtualized: virtualized,
                 content_height: content_height,
                 selection <=>? selected_keys,
@@ -377,12 +410,13 @@ export component AssetGrid(
                 fill virtual_rows {
                     slot virtual_rows
                 }
-                fill tiles {
+                fill tiles(truncate_caption: single_line) {
                     slot {
                         AssetGridTiles(
                             assets: assets,
                             tile_width: tile_width,
                             tile_height: tile_height,
+                            truncate_caption: single_line,
                         ) {
                             fill empty {
                                 slot empty {
@@ -400,6 +434,7 @@ export component AssetGrid(
                 tile_width: tile_width,
                 tile_height: tile_height,
                 multiple: false,
+                truncate_caption: truncate_caption,
                 virtualized: virtualized,
                 content_height: content_height,
                 selection <=>? selection,
@@ -411,12 +446,13 @@ export component AssetGrid(
                 fill virtual_rows {
                     slot virtual_rows
                 }
-                fill tiles {
+                fill tiles(truncate_caption: single_line) {
                     slot {
                         AssetGridTiles(
                             assets: assets,
                             tile_width: tile_width,
                             tile_height: tile_height,
+                            truncate_caption: single_line,
                         ) {
                             fill empty {
                                 slot empty {
