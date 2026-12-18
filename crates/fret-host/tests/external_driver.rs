@@ -210,22 +210,58 @@ fn ndjson_recovers_and_captures_are_single_use() {
 
 #[test]
 fn headless_with_app_delivers_action_commands() {
-    let (ui, mount) = surface();
-    let app_host = AppHost::new(HostConfig::new("Driver", 100, 100), ui).on_action(|context, _| {
-        let surface = context.surface;
-        context.command(fret_host::HostCommand::Show(surface));
-        context.command(fret_host::HostCommand::CloseTab(surface));
-    });
+    struct MountApp(MountedBlueprint);
+    impl fret_host::HostApp for MountApp {
+        fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+            (id == SurfaceId::ROOT).then_some(&mut self.0).into_iter()
+        }
+    }
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut controls = BaseRuntime::default();
+    let mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(
+                r#"@fret(1)
+action save() = "save"
+export component Test() {
+    col(key: "panel", w: 100px, h: 100px) {
+        button(key: "save", test_id: "save-id", a11y_label: "Save", w: 80px, h: 20px) {
+            on click => emit save()
+        }
+    }
+}
+"#,
+            )
+            .unwrap(),
+            "Test",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let ui = HostedSurface::new(tree, store, controls, root);
+    let (other, _other_mount) = surface();
+    let tab = SurfaceId(2);
+    let app_host = AppHost::new(HostConfig::new("Driver", 100, 100), ui)
+        .with_tab(tab, other, KeepLifecycle::Keep)
+        .on_action(move |context, _| {
+            context.command(fret_host::HostCommand::Show(tab));
+            context.command(fret_host::HostCommand::CloseTab(tab));
+        });
     let mut host = app_host.into_session().unwrap();
+    let mut app = MountApp(mount);
     let mut driver = ExternalDriverExecutor::default();
-    let query = driver.execute_headless(
+    let query = driver.execute_headless_with_app(
         &mut host,
+        &mut app,
         DriverRequest::new(DriverCommand::Query {
             surface: None,
             selector: QUERY.into(),
         }),
     );
-    let mut app = ();
     let response = driver.execute_headless_with_app(
         &mut host,
         &mut app,
@@ -241,10 +277,12 @@ fn headless_with_app_delivers_action_commands() {
         }),
     );
     assert_eq!(response.error, None);
-    let surfaces =
-        driver.execute_headless(&mut host, DriverRequest::new(DriverCommand::ListSurfaces));
-    assert_eq!(surfaces.result.unwrap()["surfaces"], json!([]));
-    drop(mount);
+    let surfaces = driver.execute_headless_with_app(
+        &mut host,
+        &mut app,
+        DriverRequest::new(DriverCommand::ListSurfaces),
+    );
+    assert_eq!(surfaces.result.unwrap()["surfaces"], json!([1]));
 }
 
 #[test]
