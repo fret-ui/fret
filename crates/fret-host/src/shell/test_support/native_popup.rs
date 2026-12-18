@@ -510,7 +510,7 @@ fn unavailable_native_geometry_does_not_mask_a_missing_popup_surface() {
     assert!(host.add_tab(registered, available, KeepLifecycle::Keep));
     let mut driver = super::Driver::new(host, ());
     assert!(matches!(
-        driver.open_unpresented_popup(&NoWindows, request, NativePopupPolicy::Menu),
+        driver.open_unpresented_popup(&NoWindows, None, request, NativePopupPolicy::Menu, true),
         Err(HostError::MissingSurface(surface)) if surface == request.surface
     ));
     let valid = NativePopup {
@@ -518,7 +518,7 @@ fn unavailable_native_geometry_does_not_mask_a_missing_popup_surface() {
         ..request
     };
     assert!(matches!(
-        driver.open_unpresented_popup(&NoWindows, valid, NativePopupPolicy::Menu),
+        driver.open_unpresented_popup(&NoWindows, None, valid, NativePopupPolicy::Menu, true),
         Err(HostError::PopupUnavailable)
     ));
     assert!(driver.session.surfaces.contains_key(&registered));

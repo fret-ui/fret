@@ -613,11 +613,11 @@ fn escape_and_outside_press_dismiss_overlay_menu_and_restore_bar_focus() {
         Some(top.edit_trigger)
     );
 
-    // 3. Tool popups do not light-dismiss on Escape or outside press.
+    // 3. NonActivating popups do not light-dismiss on Escape or outside press.
     let tool_req = AnchoredMenuPopup::new(TOP, top.file_trigger, TOOL_POPUP)
         .with_overlay_surface(OVERLAY)
         .with_overlay_content_root(overlay.file_panel)
-        .with_policy(NativePopupPolicy::Tool)
+        .with_policy(NativePopupPolicy::NonActivating)
         .with_fallback(MenuPopupFallback::WindowOverlay);
     host.open_menu_in_overlay(&tool_req).unwrap();
     layout_surface(&mut host, OVERLAY, WINDOW_SIZE);
