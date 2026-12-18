@@ -7,7 +7,7 @@ use dopesheet::interaction::{
 };
 use fret_core::{
     CursorIcon, InputEvent, KeyCode, Modifiers, NavDirection, OccupantId, PointerButton, PointerId,
-    UiTree,
+    UiTree, behaviors::Interaction,
 };
 use fret_render::Rect;
 
@@ -79,6 +79,7 @@ impl DopesheetInput {
 
     /// Route surface events for a live occupant after the host's hit/clip routing.
     /// Invert ancestor and node transforms into the same layout space as overlay paint.
+    /// Read-only panes allow selection and navigation. Losing edit eligibility cancels a drag.
     pub fn handle_tree_event(
         &mut self,
         session: &mut DopesheetSession,
@@ -242,9 +243,24 @@ fn route(
     event: &InputEvent,
     m: Modifiers,
 ) -> Result<InputOutcome> {
-    if tree.is_some_and(|(tree, id)| !id.is_live_in(tree)) {
-        return blur(s);
-    }
+    let editable = if let Some((tree, id)) = tree {
+        if !id.is_live_in(tree) {
+            return blur(s);
+        }
+        let root = tree.interaction_root(id.node);
+        let editable = tree.can_interact_in(root, id.node, Interaction::Edit);
+        // Curve edits hold a preview lease. Clip edits keep their draft in the view.
+        if !editable
+            && (s.doc().preview().active_lease().is_some()
+                || s.view().clip_feasibility().is_some()
+                || !tree.can_interact_in(root, id.node, Interaction::Activate))
+        {
+            return blur(s);
+        }
+        editable
+    } else {
+        true
+    };
     // A repeated physical down means the previous up was lost. Reject this down
     // after releasing capture, so the presenter never needs two effects in one event.
     if s.capture.is_some() && matches!(event, InputEvent::PointerDown { .. }) {
@@ -255,7 +271,7 @@ fn route(
         | InputEvent::PointerCancel { .. }
         | InputEvent::PointerLeave { .. } => return blur(s),
         InputEvent::KeyDown { ref stroke, repeat } => {
-            return keyboard(s, &stroke.key, keys(m, stroke.modifiers), repeat);
+            return keyboard(s, &stroke.key, keys(m, stroke.modifiers), repeat, editable);
         }
         InputEvent::PointerDown { point, .. }
         | InputEvent::PointerUp { point, .. }
@@ -326,6 +342,35 @@ fn route(
                         selection.clear();
                     }
                     selection.keys.push((track, key));
+                }
+                if !editable {
+                    match hit {
+                        HitTarget::Key { .. }
+                        | HitTarget::SummaryKey { .. }
+                        | HitTarget::ClipBody { .. }
+                        | HitTarget::ClipEdge { .. } => {
+                            // The engine's toggle path resolves stacked hits without starting a drag.
+                            if !modifiers.shift && !modifiers.ctrl && !modifiers.command {
+                                s.view_mut().selection.clear();
+                            }
+                            modifiers.ctrl = true;
+                            let mut effect = s.dispatch(TimelineInput::PointerDown {
+                                button,
+                                pointer_px,
+                                modifiers,
+                            })?;
+                            effect.cursor = CursorHint::Default;
+                            return Ok(effect);
+                        }
+                        HitTarget::TangentHandle { .. } | HitTarget::RetimeCageHandle(_) => {
+                            return Ok(InputOutcome::default());
+                        }
+                        HitTarget::Ruler
+                        | HitTarget::Playhead
+                        | HitTarget::Empty
+                        | HitTarget::TrackRow { .. }
+                        | HitTarget::Marker { .. } => {}
+                    }
                 }
             }
             let effect = s.dispatch(TimelineInput::PointerDown {
@@ -400,6 +445,7 @@ fn keyboard(
     key: &KeyCode,
     modifiers: Keys,
     repeat: bool,
+    editable: bool,
 ) -> Result<InputOutcome> {
     let handled = || {
         Ok(InputOutcome {
@@ -420,6 +466,9 @@ fn keyboard(
         return handled();
     }
     if s.capture.is_some() {
+        return ignore();
+    }
+    if !editable && (modifiers.ctrl || modifiers.command || modifiers.alt) {
         return ignore();
     }
     if modifiers.ctrl || modifiers.command {
@@ -476,7 +525,7 @@ fn keyboard(
         KeyCode::Arrow(NavDirection::Right) => TimelineKey::Right,
         KeyCode::Home => TimelineKey::Home,
         KeyCode::End => TimelineKey::End,
-        KeyCode::Delete | KeyCode::Backspace => TimelineKey::Delete,
+        KeyCode::Delete | KeyCode::Backspace if editable => TimelineKey::Delete,
         KeyCode::Character(k) if k.eq_ignore_ascii_case("f") => {
             // The engine's KeyF tries selected bounds first. Hide the selection for
             // Frame All, restoring its original buffers even on dispatch failure.
@@ -493,7 +542,7 @@ fn keyboard(
             }
             return effect;
         }
-        KeyCode::Character(k) if k.eq_ignore_ascii_case("s") && !repeat => {
+        KeyCode::Character(k) if editable && k.eq_ignore_ascii_case("s") && !repeat => {
             let &[clip] = s.selection().clips.as_slice() else {
                 return ignore();
             };

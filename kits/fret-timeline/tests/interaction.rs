@@ -9,9 +9,9 @@ use fret_render::Rect;
 use fret_timeline::{
     CurveSegment, CurveTangentMode, EventKey, FrameRate, KeyId, ScaleHandle, TimeAxisTransform,
     TimeSnapMode, TimelineCancel, TimelineCommandError, TimelineController, TimelineDirection,
-    TimelineEdit, TimelineError, TimelineKeyInput, TimelineKeyOutcome, TimelineMode, TimelinePane,
-    TimelinePointerOutcome, TimelineSelectId, TimelineSnapshot, TimelineTrack, TimelineTransaction,
-    TrackId, ValueAxisTransform, ValueSnapMode,
+    TimelineEdit, TimelineError, TimelineKeyInput, TimelineKeyOutcome, TimelineKeyValue,
+    TimelineMode, TimelinePane, TimelinePointerOutcome, TimelineSelectId, TimelineSnapshot,
+    TimelineTrack, TimelineTransaction, TrackId, ValueAxisTransform, ValueSnapMode,
 };
 
 #[path = "interaction/precision.rs"]
@@ -1980,6 +1980,95 @@ fn transport_keys_step_across_tracks_and_zoom_at_the_playhead() {
         );
     }
     assert_eq!(doc.attempts, 0);
+}
+
+#[test]
+fn copy_visible_locked_event_replaces_numeric_clipboard_without_authorizing_edits() {
+    let (model, [first, ..]) = snapshot_with_locks(false, true);
+    let mut timeline = TimelineController::new(model);
+    let mut doc = Document {
+        snapshot: snapshot_with_locks(false, true).0,
+        ..Default::default()
+    };
+    let pane = TimelinePane::DopeSheet;
+    let event_id = TimelineSelectId::Key(EVENTS, KeyId::Event(8));
+    let ctrl = Modifiers::PRIMARY;
+    select_keys(
+        &mut timeline,
+        &[TimelineSelectId::Key(NUMERIC, first.into())],
+    );
+    assert_eq!(
+        press(&mut timeline, &mut doc, character("c"), ctrl, pane),
+        Ok(TimelineKeyOutcome::Copied(1))
+    );
+    let numeric = timeline.clipboard().clone();
+    assert_eq!(numeric.keys()[0].track, NUMERIC);
+    select_keys(&mut timeline, &[event_id]);
+    assert_eq!(
+        press(&mut timeline, &mut doc, character("c"), ctrl, pane),
+        Ok(TimelineKeyOutcome::Copied(1))
+    );
+    let [copied] = timeline.clipboard().keys() else {
+        panic!("expected one copied event")
+    };
+    assert_eq!(copied.track, EVENTS);
+    assert_eq!(
+        copied.value,
+        TimelineKeyValue::Event {
+            label: event(8, 1.5).label
+        }
+    );
+    assert!(timeline.set_playhead(5.0));
+    for (key, mods) in [
+        (character("x"), ctrl),
+        (KeyCode::Delete, Modifiers::default()),
+    ] {
+        assert_eq!(
+            press(&mut timeline, &mut doc, key, mods, pane),
+            Ok(TimelineKeyOutcome::Handled)
+        );
+    }
+    assert_eq!(
+        press(&mut timeline, &mut doc, character("v"), ctrl, pane),
+        Err(TimelineCommandError::Invalid(TimelineError::Uneditable))
+    );
+    assert_eq!(doc.attempts, 0);
+
+    doc.snapshot = snapshot().0;
+    assert!(
+        timeline
+            .sync_authoritative_snapshot(1, snapshot().0)
+            .unwrap()
+    );
+    assert!(matches!(
+        press(&mut timeline, &mut doc, character("v"), ctrl, pane),
+        Ok(TimelineKeyOutcome::Committed(_))
+    ));
+    let events = doc.snapshot.track(EVENTS).unwrap().event_keys().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2].time_secs, 5.0);
+    assert_eq!(events[2].label, events[0].label);
+    assert_ne!(events[2].id, 8);
+
+    timeline.set_clipboard(numeric.clone());
+    select_keys(&mut timeline, &[event_id]);
+    for (key, mods) in [
+        (character("c"), ctrl),
+        (KeyCode::Delete, Modifiers::default()),
+    ] {
+        assert_eq!(
+            press(
+                &mut timeline,
+                &mut doc,
+                key,
+                mods,
+                TimelinePane::CurveEditor
+            ),
+            Ok(TimelineKeyOutcome::Handled)
+        );
+    }
+    assert_eq!(timeline.clipboard(), &numeric);
+    assert_eq!(doc.attempts, 1);
 }
 
 #[test]

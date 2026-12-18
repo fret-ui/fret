@@ -1,4 +1,5 @@
 use fret_core::{InputDeviceId, NavDirection};
+use smallvec::SmallVec;
 
 use crate::GraphNode;
 
@@ -20,7 +21,7 @@ pub(super) struct KeyboardOwner {
 pub(super) enum KeyboardEdit {
     Nudge {
         owner: KeyboardOwner,
-        held: u8,
+        held: SmallVec<[NavDirection; 4]>,
         edit: EditSession<MoveBaseline, GraphPoint>,
     },
     Connect {
@@ -47,15 +48,20 @@ impl GraphController {
         validator: &dyn GraphValidator,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
-        if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) {
-            let held = (owner, key.clone());
-            if !pressed {
-                self.held_command_keys.remove(&held);
-                return Ok(false);
+        // Releases must reach their original owner even during another seat's edit.
+        let blocked = match (key, pressed) {
+            (KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape, true) => {
+                !self.blocked_until_release.insert((owner, key.clone()))
             }
-            if !self.held_command_keys.insert(held) {
-                return Ok(false);
-            }
+            (KeyCode::Arrow(_), true) => self.blocked_until_release.contains(&(owner, key.clone())),
+            (
+                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape | KeyCode::Arrow(_),
+                false,
+            ) => self.blocked_until_release.remove(&(owner, key.clone())),
+            _ => false,
+        };
+        if blocked {
+            return Ok(false);
         }
         if self
             .keyboard
@@ -157,7 +163,11 @@ impl GraphController {
     ) -> Result<(), S::Rejection> {
         self.hover = GraphHit::Canvas;
         match gesture {
-            KeyboardEdit::Nudge { edit, .. } => self.cancel_move(edit, sink),
+            KeyboardEdit::Nudge { owner, held, edit } => {
+                self.blocked_until_release
+                    .extend(held.into_iter().map(|dir| (owner, KeyCode::Arrow(dir))));
+                self.cancel_move(edit, sink)
+            }
             KeyboardEdit::Connect { gesture, .. } => Self::cancel_connection(gesture.edit, sink),
         }
     }
@@ -238,11 +248,14 @@ impl GraphController {
         pressed: bool,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
-        let (mask, axis, sign) = match key {
-            KeyCode::Arrow(NavDirection::Left) => (1, 0, -1.0),
-            KeyCode::Arrow(NavDirection::Right) => (2, 0, 1.0),
-            KeyCode::Arrow(NavDirection::Up) => (4, 1, -1.0),
-            KeyCode::Arrow(NavDirection::Down) => (8, 1, 1.0),
+        let KeyCode::Arrow(direction) = *key else {
+            return Ok(false);
+        };
+        let (axis, sign) = match direction {
+            NavDirection::Left => (0, -1.0),
+            NavDirection::Right => (0, 1.0),
+            NavDirection::Up => (1, -1.0),
+            NavDirection::Down => (1, 1.0),
             _ => return Ok(false),
         };
         if pressed && (modifiers.ctrl || modifiers.meta || modifiers.alt) {
@@ -266,21 +279,23 @@ impl GraphController {
                 sink.apply(baseline.sample(id, EditPhase::Begin, [0.0; 2]))?;
                 let mut edit = EditSession::default();
                 edit.begin(id, baseline, [0.0; 2]);
-                (0, edit)
+                (SmallVec::new(), edit)
             }
             _ => return Ok(false),
         };
         if !pressed {
-            let was_held = held & mask != 0;
-            held &= !mask;
-            if held == 0 {
+            let was_held = held.contains(&direction);
+            held.retain(|dir| *dir != direction);
+            if held.is_empty() {
                 self.finish_move(edit, None, sink)?;
             } else {
                 self.keyboard = Some(KeyboardEdit::Nudge { owner, held, edit });
             }
             return Ok(was_held);
         }
-        held |= mask;
+        if !held.contains(&direction) {
+            held.push(direction);
+        }
         if let EditSession::Active {
             tx,
             baseline,
@@ -293,7 +308,7 @@ impl GraphController {
             if delta != *draft && baseline.can_project(&self.snapshot, delta) {
                 let id = *tx;
                 if let Err(error) = sink.apply(baseline.sample(id, EditPhase::Live, delta)) {
-                    let _ = self.cancel_move(edit, sink);
+                    let _ = self.cancel_keyboard(KeyboardEdit::Nudge { owner, held, edit }, sink);
                     return Err(error);
                 }
                 self.project_move(baseline, delta);
@@ -344,6 +359,7 @@ impl GraphController {
     fn source_node(&self, seat: SeatId) -> Option<&crate::GraphNode> {
         let has_ports = |node: &&GraphNode| !node.collapsed && !node.ports.is_empty();
         self.active_node_for_seat(seat)
+            .filter(|node| self.selection.contains(GraphSelectId::Node(node.id)))
             .filter(has_ports)
             .or_else(|| {
                 self.selection

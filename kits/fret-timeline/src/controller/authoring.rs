@@ -119,8 +119,7 @@ impl TimelineController {
                 self.duplicate_in_pane(input.seat, input.pane, sink)?
             }
             KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("c") => {
-                let keys = self.editable_keys(input.pane);
-                let count = self.copy_keys(&keys)?;
+                let count = self.copy_in_pane(input.pane)?;
                 return Ok(if count == 0 {
                     Outcome::Handled
                 } else {
@@ -231,21 +230,18 @@ impl TimelineController {
     }
 
     /// Copies visible selected keys, including keys from locked tracks.
+    /// An empty visible selection leaves the clipboard unchanged.
     pub fn copy_selected_keys(&mut self) -> Result<usize, TimelineError> {
-        let mut keys: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|&id| self.visible_key(id))
-            .collect();
-        keys.sort_unstable_by_key(|key| (key.track, key.index));
-        self.copy_keys(&keys)
+        self.copy_in_pane(TimelinePane::DopeSheet)
     }
 
-    fn copy_keys(&mut self, keys: &[DragKey]) -> Result<usize, TimelineError> {
+    fn copy_in_pane(&mut self, pane: TimelinePane) -> Result<usize, TimelineError> {
+        let mut keys: Vec<_> = self.visible_selected_keys(pane).collect();
         if keys.is_empty() {
             return Ok(0);
         }
-        self.clipboard = self.copy_payload(keys)?;
+        keys.sort_unstable_by_key(|key| (key.track, key.index));
+        self.clipboard = self.copy_payload(&keys)?;
         Ok(keys.len())
     }
 
@@ -554,14 +550,16 @@ impl TimelineController {
         }
     }
 
+    fn visible_selected_keys(&self, pane: TimelinePane) -> impl Iterator<Item = DragKey> {
+        self.selection
+            .iter()
+            .filter_map(|&id| self.visible_key(id))
+            .filter(move |key| pane.includes(&self.snapshot.tracks[key.track]))
+    }
+
     fn navigation_extent(&self, pane: TimelinePane, bounds: Rect) -> Option<TimeRange> {
-        let selected = key_extent(
-            self.selection
-                .iter()
-                .filter_map(|&id| self.visible_key(id))
-                .filter(|key| pane.includes(&self.snapshot.tracks[key.track])),
-        );
-        selected.or_else(|| track_extent(self.pane_tracks(pane, bounds)))
+        key_extent(self.visible_selected_keys(pane))
+            .or_else(|| track_extent(self.pane_tracks(pane, bounds)))
     }
 
     fn frame_keys(&mut self, pane: TimelinePane, bounds: Rect) -> bool {
