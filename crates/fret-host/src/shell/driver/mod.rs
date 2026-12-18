@@ -951,6 +951,9 @@ impl<A: HostApp> Driver<A> {
                     window_attributes(&config),
                     WindowOptions::from(&config),
                 )?;
+                if let Some(window) = live_window(&mut self.session.windows, id) {
+                    window.titlebar = super::TitlebarState::new(id, &config);
+                }
             }
             SetWindowChromeSlots(config) => {
                 self.set_window_chrome_slots(event_loop, config)?;

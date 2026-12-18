@@ -40,6 +40,30 @@ pub(in crate::session) fn window_attributes(config: &HostConfig) -> WindowAttrib
         .with_transparent(config.transparent)
         .with_theme(config.theme)
         .with_surface_size(LogicalSize::new(config.width, config.height));
+    if config.client_titlebar {
+        #[cfg(target_os = "macos")]
+        {
+            attributes = attributes
+                .with_decorations(true)
+                .with_platform_attributes(Box::new(
+                    WindowAttributesMacOS::default()
+                        .with_titlebar_transparent(true)
+                        .with_fullsize_content_view(true)
+                        .with_title_hidden(true),
+                ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            attributes = attributes.with_decorations(false);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesWindows;
+            attributes = attributes.with_platform_attributes(Box::new(
+                WindowAttributesWindows::default().with_undecorated_shadow(true),
+            ));
+        }
+    }
     if let Some([width, height]) = config.min_size {
         attributes = attributes.with_min_surface_size(LogicalSize::new(width, height));
     }
@@ -75,6 +99,8 @@ impl HostSession {
             };
             window
         };
+        let mut window = window;
+        window.titlebar.window = id;
         if !DEFER_WINDOW_REVEAL {
             window.window.set_visible(true);
         }
@@ -117,7 +143,8 @@ impl HostSession {
             .ok_or(HostError::BackendUnavailable)?
             .clone();
         let accesskit = accessibility::attach(event_loop, window.as_ref(), proxy)?;
-        Ok(NativeWindow::new(window, accesskit, options))
+        let titlebar = super::TitlebarState::new(HostWindowId::PRIMARY, &self.config);
+        Ok(NativeWindow::new(window, accesskit, options, titlebar))
     }
 
     #[cfg(feature = "backend-wgpu")]

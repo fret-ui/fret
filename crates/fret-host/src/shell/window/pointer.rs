@@ -1,8 +1,195 @@
-use fret_core::PointerButton;
+#![warn(missing_docs)]
+
+use std::time::{Duration, Instant};
+
+use crate::{ClientTitlebarConfig, HostCommand, HostConfig, HostWindowId, ResizeDirection};
+use fret_core::{CursorIcon, InputDeviceId, PointerButton};
 use winit::dpi::PhysicalPosition;
 use winit::event::{ButtonSource, DeviceId, MouseButton, PointerKind, PointerSource, WindowEvent};
 
 pub(in crate::session) use crate::driver_core::PlatformDevice;
+
+/// Hit-test a half-open logical client rectangle. Overlapping opposing borders
+/// split at the midpoint so small windows retain all four corners.
+pub fn frameless_resize_direction(
+    [x, y]: [f32; 2],
+    [width, height]: [f32; 2],
+    border_width: f32,
+) -> Option<ResizeDirection> {
+    use ResizeDirection::*;
+    if ![x, y, width, height, border_width]
+        .into_iter()
+        .all(f32::is_finite)
+        || border_width <= 0.
+        || !(0.0..width).contains(&x)
+        || !(0.0..height).contains(&y)
+    {
+        return None;
+    }
+    let edge = |p: f32, extent: f32| {
+        let band = border_width.min(extent * 0.5);
+        if p < band {
+            -1
+        } else if p >= extent - band {
+            1
+        } else {
+            0
+        }
+    };
+    Some(match (edge(x, width), edge(y, height)) {
+        (-1, -1) => NorthWest,
+        (1, -1) => NorthEast,
+        (-1, 1) => SouthWest,
+        (1, 1) => SouthEast,
+        (0, -1) => North,
+        (0, 1) => South,
+        (-1, 0) => West,
+        (1, 0) => East,
+        _ => return None,
+    })
+}
+
+/// Cursor shared by the two ends of each native resize axis.
+pub fn resize_direction_cursor(direction: ResizeDirection) -> CursorIcon {
+    use ResizeDirection::*;
+    match direction {
+        NorthWest | SouthEast => CursorIcon::NwseResize,
+        NorthEast | SouthWest => CursorIcon::NeswResize,
+        North | South => CursorIcon::NsResize,
+        West | East => CursorIcon::EwResize,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EmptyPress {
+    device: InputDeviceId,
+    at: Instant,
+    point: [f32; 2],
+    generation: u64,
+    size: [f32; 2],
+}
+
+/// Per-window titlebar input state. Native windows sample the OS before input.
+/// Headless hosts can supply the same state and their own monotonic timestamps.
+#[derive(Clone, Copy, Debug)]
+pub struct TitlebarState {
+    pub(in crate::session) window: HostWindowId,
+    pub(in crate::session) enabled: bool,
+    pub(in crate::session) size: [f32; 2],
+    maximized: bool,
+    fullscreen: bool,
+    resizable: bool,
+    cursor: Option<CursorIcon>,
+    previous: Option<EmptyPress>,
+    claimed: Option<InputDeviceId>,
+}
+
+impl TitlebarState {
+    /// Start a window lifetime with its logical client size and frame policy.
+    pub fn new(window: HostWindowId, config: &HostConfig) -> Self {
+        Self {
+            window,
+            enabled: config.client_titlebar,
+            size: [config.width as f32, config.height as f32],
+            maximized: false,
+            fullscreen: false,
+            resizable: config.resizable,
+            cursor: None,
+            previous: None,
+            claimed: None,
+        }
+    }
+
+    /// Update observed window flags, including changes made outside the host.
+    pub fn set_window_state(&mut self, maximized: bool, fullscreen: bool, resizable: bool) {
+        if (self.maximized, self.fullscreen, self.resizable) != (maximized, fullscreen, resizable) {
+            self.reset();
+            self.maximized = maximized;
+            self.fullscreen = fullscreen;
+            self.resizable = resizable;
+        }
+    }
+
+    /// Forget click history and cursor on focus loss, resize or slot replacement.
+    pub fn reset(&mut self) {
+        self.previous = None;
+        self.cursor = None;
+        self.claimed = None;
+    }
+
+    /// The current resize cursor override, if the last hit was an eligible border.
+    pub fn resize_cursor(&self) -> Option<CursorIcon> {
+        self.cursor
+    }
+
+    pub(in crate::session) fn clear_cursor(&mut self) {
+        self.cursor = None;
+    }
+
+    pub(in crate::session) fn awaiting_second_press(&self) -> bool {
+        self.previous.is_some()
+    }
+
+    pub(in crate::session) fn claim_press(&mut self, device: InputDeviceId) {
+        self.claimed = Some(device);
+    }
+
+    pub(in crate::session) fn take_release(&mut self, device: InputDeviceId) -> bool {
+        self.claimed.take_if(|owner| *owner == device).is_some()
+    }
+
+    pub(in crate::session) fn resize_hit(
+        &mut self,
+        point: [f32; 2],
+        width: f32,
+    ) -> Option<ResizeDirection> {
+        if !self.enabled || !self.resizable || self.fullscreen || self.maximized {
+            return None;
+        }
+        let direction = frameless_resize_direction(point, self.size, width)?;
+        self.cursor = Some(resize_direction_cursor(direction));
+        Some(direction)
+    }
+
+    pub(in crate::session) fn empty_press(
+        &mut self,
+        device: InputDeviceId,
+        point: [f32; 2],
+        at: Instant,
+        (config, generation): (ClientTitlebarConfig, u64),
+    ) -> Option<HostCommand> {
+        let window = self.window;
+        if config.double_click_maximize()
+            && self.previous.take().is_some_and(|last| {
+                last.device == device
+                    && last.generation == generation
+                    && last.size == self.size
+                    && at.checked_duration_since(last.at).is_some_and(|elapsed| {
+                        elapsed
+                            <= Duration::from_millis(config.double_click_max_interval_ms().into())
+                    })
+                    && (point[0] - last.point[0]).hypot(point[1] - last.point[1])
+                        <= config.double_click_max_distance()
+            })
+        {
+            self.maximized = !self.maximized;
+            return Some(HostCommand::SetMaximized {
+                window,
+                maximized: self.maximized,
+            });
+        }
+        self.previous = config.double_click_maximize().then_some(EmptyPress {
+            device,
+            at,
+            point,
+            generation,
+            size: self.size,
+        });
+        config
+            .drag_empty_top_chrome()
+            .then_some(HostCommand::DragWindow { window })
+    }
+}
 
 pub(in crate::session) fn platform_device(device: Option<DeviceId>) -> PlatformDevice {
     device.map(DeviceId::into_raw)

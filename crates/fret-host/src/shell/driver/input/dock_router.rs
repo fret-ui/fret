@@ -30,6 +30,7 @@ mod pointer_dispatch;
 mod scroll;
 mod scroll_dispatch;
 
+pub(super) use pointer::TitlebarRoute;
 pub(super) use pointer::dock_pointer_position;
 use pointer::dock_sample;
 pub(in crate::session) use scroll::DockScroll;

@@ -137,6 +137,14 @@ impl<A: HostApp> Driver<A> {
     ) -> InputResponse {
         self.session.driver.note_input();
         if self.session.modal_blocks_window(id) && !stamp.modal_cleanup(&mut sample.event) {
+            if let Some(window) = live_window(&mut self.session.windows, id) {
+                window.reset_titlebar();
+            }
+            return InputResponse::default().with(|response| response.consumed = true);
+        }
+        if sample.origin != InputOrigin::TouchEmulated
+            && self.route_titlebar(event_loop, id, &sample.event, stamp, now)
+        {
             return InputResponse::default().with(|response| response.consumed = true);
         }
         if id == HostWindowId::PRIMARY
@@ -184,6 +192,76 @@ impl<A: HostApp> Driver<A> {
         } else {
             self.dispatch_to_at(event_loop, id, None, sample, stamp, now)
         }
+    }
+
+    fn route_titlebar(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        event: &InputEvent,
+        stamp: InputStamp,
+        now: Instant,
+    ) -> bool {
+        let Some(window) = self.session.windows.get(&id) else {
+            return false;
+        };
+        let mut state = window.titlebar;
+        if window.popup.is_some()
+            || !(state.enabled
+                || id == HostWindowId::PRIMARY
+                    && self
+                        .session
+                        .dock
+                        .as_ref()
+                        .is_some_and(|dock| dock.titlebar_policy().is_some()))
+        {
+            return false;
+        }
+        if matches!(
+            event,
+            InputEvent::PointerDown { .. } | InputEvent::PointerMove { .. }
+        ) {
+            state.size = window.input_mapping().logical_size();
+            state.set_window_state(
+                window.window.is_maximized(),
+                window.window.fullscreen().is_some(),
+                window.window.is_resizable(),
+            );
+        }
+        let device = stamp.device().unwrap_or_default();
+        let route = self
+            .session
+            .titlebar_route(&mut self.app, &mut state, event, device, now);
+        if let Some(window) = live_window(&mut self.session.windows, id) {
+            window.set_titlebar(state);
+        }
+        match route {
+            Ok(dock_router::TitlebarRoute::Pass) => return false,
+            Ok(dock_router::TitlebarRoute::Claimed(command)) => {
+                // The OS move/resize loop may consume the physical release.
+                // Retire the matching receipt before entering it.
+                if stamp.press().is_some_and(|press| {
+                    self.session
+                        .drag
+                        .native
+                        .primary_press(device)
+                        .is_some_and(|held| held.id == press)
+                }) {
+                    self.session.drag.native.end_press(
+                        device,
+                        PointerId::Mouse,
+                        fret_core::PointerButton::Primary,
+                    );
+                }
+                if let Some(command) = command
+                    && let Err(error) = self.command(event_loop, command)
+                {
+                    self.app.on_error(id, &error.to_string());
+                }
+            }
+            Err(error) => self.app.on_error(id, &error.to_string()),
+        }
+        true
     }
 
     pub(in crate::session) fn rehit_released_mouse(
@@ -241,6 +319,26 @@ impl<A: HostApp> Driver<A> {
             return;
         };
         if let Some(pointer) = window.window.pointer_event(&event) {
+            // Popup dismissal and modal admission may swallow the button before dispatch.
+            if window.titlebar.awaiting_second_press()
+                && matches!(
+                    event,
+                    WindowEvent::PointerButton {
+                        state: winit::event::ElementState::Pressed,
+                        ..
+                    }
+                )
+                && (self.session.has_active_overlay_menu(id)
+                    || self
+                        .session
+                        .windows
+                        .values()
+                        .any(|w| !w.retiring && w.popup.is_some())
+                    || self.session.modal_input_lock().is_some())
+                && let Some(window) = live_window(&mut self.session.windows, id)
+            {
+                window.reset_titlebar();
+            }
             self.route_pointer(event_loop, id, pointer, now);
             return;
         }
@@ -306,6 +404,7 @@ impl<A: HostApp> Driver<A> {
                 self.sync_popups(event_loop, id);
             }
             WindowEvent::SurfaceResized(size) => {
+                window.reset_titlebar();
                 let limit = self.session.max_surface_extent();
                 if let Some(window) = live_window(&mut self.session.windows, id) {
                     window.resize(size, limit);
@@ -319,6 +418,7 @@ impl<A: HostApp> Driver<A> {
                 scale_factor,
                 surface_size_writer,
             } => {
+                window.reset_titlebar();
                 self.session.monitor_work_areas.invalidate();
                 let limit = self.session.max_surface_extent();
                 if let Some(window) = live_window(&mut self.session.windows, id) {

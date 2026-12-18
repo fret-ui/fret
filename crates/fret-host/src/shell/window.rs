@@ -39,6 +39,41 @@ mod pointer_lock;
 mod presenter;
 mod window_seam;
 
+pub use pointer::{TitlebarState, frameless_resize_direction, resize_direction_cursor};
+
+/// Input policy and logical-pixel reservations for integrated top chrome.
+/// Invalid dimensions (negative or non-finite) are normalized to zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClientTitlebarConfig {
+    pub(super) drag_empty_top_chrome: bool,
+    pub(super) double_click_maximize: bool,
+    pub(super) resize_border_width: f32,
+    pub(super) double_click_max_interval_ms: u32,
+    pub(super) double_click_max_distance: f32,
+    pub(super) caption_buttons_width: f32,
+    pub(super) macos_traffic_lights_width: f32,
+}
+
+/// Platform convention used for native titlebar controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitlebarPlatform {
+    /// Leading traffic lights.
+    MacOs,
+    /// Trailing caption buttons.
+    Windows,
+    /// Trailing client-side caption buttons.
+    Linux,
+}
+
+/// Logical padding around caption controls and the top resize strip, plus total bar height.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TitlebarSafeInsets {
+    pub(super) leading: f32,
+    pub(super) trailing: f32,
+    pub(super) top: f32,
+    pub(super) height: f32,
+}
+
 pub(super) use accessibility::{AccessibilityScroll, sample_accessibility_scroll};
 pub use continuous_grab::{ContinuousGrab, ContinuousGrabMode};
 use ime::ImeCache;
@@ -117,6 +152,7 @@ records! {
         pub(super) dock_escape: bool,
         ui_cursor: CursorIcon,
         pub(super) dock_cursor: Option<CursorIcon>,
+        pub(super) titlebar: TitlebarState,
         lock_cursor_visible: bool,
         pub(super) continuous_grab: ContinuousGrab,
         pub(super) touches: TouchPositions,
@@ -130,7 +166,7 @@ records! {
 
 impl NativeWindow {
     accessors! {
-        fn new(window: Arc<dyn Window>, accesskit: Adapter, options: WindowOptions) -> Self = {
+        fn new(window: Arc<dyn Window>, accesskit: Adapter, options: WindowOptions, titlebar: TitlebarState) -> Self = {
             let focused = window.focused();
             let inner_size = window.surface_size();
             let coordinates = window.coordinates(1.0)
@@ -178,6 +214,7 @@ impl NativeWindow {
                 pane_placement: None, dock_mapping: None, dock_escape: false,
                 ui_cursor: CursorIcon::Default,
                 dock_cursor: None,
+                titlebar,
                 lock_cursor_visible: true,
                 continuous_grab: ContinuousGrab::new(),
                 touches: TouchPositions::default(),
@@ -463,6 +500,9 @@ impl NativeWindow {
     }
 
     pub(super) fn set_focused(&mut self, focused: bool) {
+        if !focused {
+            self.reset_titlebar();
+        }
         self.focused = focused;
     }
 
@@ -517,8 +557,23 @@ impl NativeWindow {
         self.sync_cursor(previous);
     }
 
+    pub(super) fn set_titlebar(&mut self, state: TitlebarState) {
+        let previous = self.effective_cursor();
+        self.titlebar = state;
+        self.sync_cursor(previous);
+    }
+
+    pub(super) fn reset_titlebar(&mut self) {
+        let mut state = self.titlebar;
+        state.reset();
+        self.set_titlebar(state);
+    }
+
     fn effective_cursor(&self) -> CursorIcon {
-        self.dock_cursor.unwrap_or(self.ui_cursor)
+        self.titlebar
+            .resize_cursor()
+            .or(self.dock_cursor)
+            .unwrap_or(self.ui_cursor)
     }
 
     fn sync_cursor(&self, previous: CursorIcon) {
