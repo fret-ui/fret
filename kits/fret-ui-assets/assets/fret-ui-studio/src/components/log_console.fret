@@ -240,6 +240,59 @@ component LogFilter(
     }
 }
 
+skin LogHeaderSkin(compact: Bool = false) {
+    w: 1fr
+    h: clamp($StudioDensityTokens.density.section, .fit, 112dp)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    border_bottom_width: 1px
+    border_color: $StudioTokens.border.default
+    when compact {
+        pad_x: $StudioTokens.space.xs
+        gap: $StudioTokens.space.xs
+    }
+}
+
+component LogToolbar(compact: Bool, filters: Bool) {
+    if compact {
+        flow(key: "header", skin: LogHeaderSkin(compact: true), wrap: true, align_y: .center)
+            as export part header: Skin<Paint> {
+            slot heading
+            if filters {
+                flow(
+                    w: clamp(5.5rem, 1fr, 100%),
+                    wrap: true,
+                    align_y: .center,
+                    gap: $StudioTokens.space.xs,
+                    font_size: $StudioTokens.font.size_sm,
+                ) as export part filters: Skin<Paint> {
+                    slot controls
+                }
+            }
+            slot actions
+        }
+    } else {
+        flow(key: "header", skin: LogHeaderSkin, wrap: true, align_y: .center)
+            as export part header: Skin<Paint> {
+            slot heading
+            slot actions
+        }
+        if filters {
+            flow(
+                w: 1fr,
+                wrap: true,
+                align_y: .center,
+                gap: $StudioTokens.space.sm,
+                pad: $StudioTokens.space.sm,
+                bg: $StudioTokens.surface.section,
+            ) as export part filters: Skin<Paint> {
+                slot controls
+            }
+        }
+    }
+}
+
 export component LogConsole(
     info_label: String = "Info",
     warnings_label: String = "Warnings",
@@ -267,6 +320,7 @@ export component LogConsole(
     inout error: Bool = true,
     inout success: Bool = true,
     inout collapse: Bool = false,
+    compact: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event clear()
@@ -275,6 +329,7 @@ export component LogConsole(
     event filters_change()
 
     let header_action_height = max($StudioDensityTokens.density.input, 1.375rem)
+    let action_padding = compact ? $StudioTokens.space.xs : $StudioTokens.space.lg
     let levels: LogLevels = {
         info: !filters || info,
         warning: !filters || warning,
@@ -301,59 +356,31 @@ export component LogConsole(
         ...root,
         a11y_label: label,
     ) as export part console: Skin<Paint> {
-        flow(
-            w: 1fr,
-            h: clamp($StudioDensityTokens.density.section, .fit, 112dp),
-            key: "header",
-            wrap: true,
-            align_y: .center,
-            pad_x: $StudioTokens.space.sm,
-            gap: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
-            border_bottom_width: 1px,
-            border_color: $StudioTokens.border.default,
-        ) as export part header: Skin<Paint> {
-            text(
-                label,
-                key: "title",
-                w: 1fr,
-                color: $StudioTokens.text.primary,
-                font_weight: 600,
-                truncate: true,
-                selectable: false,
-            ) as export part title: Skin<Paint, Typography>
-            if let summary = count {
+        LogToolbar(compact: compact, filters: filters) as export part header = header: Skin<Paint> {
+            export part filters = filters: Skin<Paint>
+            fill heading {
                 text(
-                    summary,
-                    skin: LogTimeSkin,
-                    color: $StudioTokens.text.secondary,
-                    selectable: true,
-                )
-            }
-            if new_count > 0 {
-                StudioAction(label: f"{new_count} new", h: header_action_height) {
-                    on activate => emit self::latest()
+                    label,
+                    key: "title",
+                    w: compact && filters ? clamp(0dp, .fit, 6rem) : 1fr,
+                    color: $StudioTokens.text.primary,
+                    font_weight: 600,
+                    truncate: true,
+                    selectable: false,
+                ) as export part title: Skin<Paint, Typography>
+                if let summary = count {
+                    text(
+                        summary,
+                        skin: LogTimeSkin,
+                        color: $StudioTokens.text.secondary,
+                        selectable: true,
+                    )
                 }
             }
-            if can_clear {
-                StudioAction(label: clear_label, icon: $Icons.trash, h: header_action_height) {
-                    on activate => emit self::clear()
-                }
-            }
-            slot tools
-        }
-        if filters {
-            flow(
-                w: 1fr,
-                wrap: true,
-                align_y: .center,
-                gap: $StudioTokens.space.sm,
-                pad: $StudioTokens.space.sm,
-                bg: $StudioTokens.surface.section,
-            ) as export part filters: Skin<Paint> {
+            fill controls {
                 text_input(
                     key: "search",
-                    w: clamp(96dp, 1fr, 280dp),
+                    w: clamp(compact ? max(96dp, 5.5rem) : 96dp, 1fr, 280dp),
                     skin: StudioInputSkin,
                     value <=>? search using .change,
                     a11y_label: search_label,
@@ -403,6 +430,7 @@ export component LogConsole(
                         icon: $Icons.chevron_down,
                         checked: collapse,
                         w: .fit,
+                        h: compact ? header_action_height : $StudioDensityTokens.density.row,
                     ) {
                         on change(value) => {
                             emit write_intent(collapse, value)
@@ -413,6 +441,28 @@ export component LogConsole(
                         }
                     }
                 }
+            }
+            fill actions {
+                if new_count > 0 {
+                    StudioAction(
+                        label: f"{new_count} new",
+                        h: header_action_height,
+                        pad_x: action_padding,
+                    ) {
+                        on activate => emit self::latest()
+                    }
+                }
+                if can_clear {
+                    StudioAction(
+                        label: clear_label,
+                        icon: $Icons.trash,
+                        h: header_action_height,
+                        pad_x: action_padding,
+                    ) {
+                        on activate => emit self::clear()
+                    }
+                }
+                slot tools
             }
         }
         scroll_view(

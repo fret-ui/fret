@@ -3,6 +3,7 @@ mod inspector;
 mod layout;
 mod overlays;
 gpu_only! { mod pixels; }
+mod studio_panels;
 mod surface_updates;
 mod text_inputs;
 
