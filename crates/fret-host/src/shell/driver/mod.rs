@@ -468,6 +468,29 @@ impl HostSession {
         }
     }
 
+    pub(super) fn modal_blocks_target_readonly(
+        &self,
+        id: HostWindowId,
+        surface: Option<SurfaceId>,
+    ) -> bool {
+        let candidates = || {
+            self.windows
+                .keys()
+                .filter_map(|&window| self.window_modal(window))
+        };
+        let outer = self
+            .modal_lock_window_id
+            .and_then(|window| self.window_modal(window))
+            .or_else(|| candidates().min_by_key(|&(_, opening)| opening));
+        let lock = outer.map(|(outer, _)| {
+            outer.innermost(candidates(), |window| self.authorized_popup_owner(window))
+        });
+        match lock {
+            Some(lock) => lock.blocks_target(self, id, surface),
+            None => self.modal_window_blocked(id, None),
+        }
+    }
+
     fn window_input_is_live(&self, id: HostWindowId) -> bool {
         self.dock
             .as_ref()
@@ -969,6 +992,8 @@ impl<A: HostApp> Driver<A> {
             OpenPopupWithPolicy { popup, policy } => self.open_popup(event_loop, popup, policy)?,
             ClosePopup(surface) => self.close_popup(event_loop, surface),
             ClosePopupOpening(opening) => self.close_popup_opening(event_loop, opening),
+            OpenAnchoredMenu(menu) => self.open_anchored_menu(event_loop, menu)?,
+            CloseAnchoredMenu(surface) => self.close_anchored_menu(event_loop, surface),
             Zoom { window: id, factor } => {
                 if let Some(window) = live_window(&mut host.windows, id)
                     && factor.is_finite()
@@ -1345,6 +1370,16 @@ impl<A: HostApp> Driver<A> {
             host.documents.retain(|stored| *stored != document);
             host.documents.push(document);
         }
+    }
+
+    pub(super) fn focus_dock_surface(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        surface: SurfaceId,
+    ) {
+        let previous = self.session.active_document_context();
+        self.change_dock_focus(event_loop, Some(surface));
+        self.publish_document_change(previous);
     }
 
     fn publish_document_change(&mut self, previous: Option<ActiveDocumentPane>) {
