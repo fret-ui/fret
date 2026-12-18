@@ -66,11 +66,14 @@ impl KindColumn {
     ) -> ResolvedTextStyle<'a> {
         if let Some(leaf) = self.text_leaves.get(id).filter(|leaf| leaf.has_options) {
             style.max_lines = leaf.payload.max_lines.map(NonZeroU32::from);
-            style.text_overflow = if leaf.payload.truncate {
-                TextOverflow::Ellipsis
+            if leaf.payload.truncate {
+                style.text_overflow = TextOverflow::Ellipsis;
+                if leaf.payload.max_lines.is_some_and(|lines| lines.get() == 1) {
+                    style.wrap = false;
+                }
             } else {
-                TextOverflow::Clip
-            };
+                style.text_overflow = TextOverflow::Clip;
+            }
         }
         style
     }
