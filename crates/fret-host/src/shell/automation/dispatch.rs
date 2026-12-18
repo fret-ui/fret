@@ -492,7 +492,7 @@ impl ExternalDriverExecutor {
         static NEXT_CAPTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         use std::sync::atomic::Ordering::Relaxed;
         let capture_id = NEXT_CAPTURE
-            .fetch_update(Relaxed, Relaxed, |id| id.checked_add(1))
+            .try_update(Relaxed, Relaxed, |id| id.checked_add(1))
             .map_err(|_| Error::LimitExceeded)?;
         let snapshot = observe::capture(ui, &mut session.text, scale, capture_id)?;
         let (settled, reasons) = motion(ui);

@@ -7,7 +7,7 @@ use fret_core::{
     behaviors::{KeepLifecycle, Layer, LayerKind, OpenPresentation},
     semantics::SemanticsFlags,
 };
-use fret_data::{DataStore, parse_blueprint};
+use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
 use fret_host::{
     AppHost, HostConfig, HostSession, SurfaceId, automation::*, session::HostedSurface,
 };
@@ -22,11 +22,16 @@ const QUERY: &str = "key:panel >> role:button[Save] >> nth=0";
 const TCP: &str = "socket:tcp://127.0.0.1:0";
 const WAIT: Duration = Duration::from_secs(5);
 
-fn surface() -> HostedSurface {
+fn surface() -> (HostedSurface, MountedBlueprint) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut controls = BaseRuntime::default();
-    let mount=controls.mount(&mut tree,&mut store,parse_blueprint(r#"@fret(1)
+    let mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(
+                r#"@fret(1)
 state count: Int = 0
 export component Test() {
     col(key: "panel", w: 100px, h: 100px) {
@@ -40,12 +45,23 @@ export component Test() {
         frame(key: "overlay", w: 80px, h: 20px)
     }
 }
-"#).unwrap(),"Test",Default::default()).unwrap();
-    HostedSurface::new(tree, store, controls, mount.root())
+"#,
+            )
+            .unwrap(),
+            "Test",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    (HostedSurface::new(tree, store, controls, root), mount)
 }
 
-fn session() -> HostSession {
-    HostSession::new(HostConfig::new("Driver", 100, 100), surface())
+fn session() -> (HostSession, MountedBlueprint) {
+    let (ui, mount) = surface();
+    (
+        HostSession::new(HostConfig::new("Driver", 100, 100), ui),
+        mount,
+    )
 }
 fn config(value: &str) -> ExternalDriverConfig {
     ExternalDriverConfig::parse(Some(value)).unwrap().unwrap()
@@ -57,8 +73,9 @@ fn opt_in_is_strict_and_limits_only_decrease() {
         assert!(ExternalDriverConfig::parse(value).unwrap().is_none());
     }
     if std::env::var_os("FRET_DRIVER").is_none_or(|value| value.is_empty()) {
+        let (ui, _mount) = surface();
         assert!(
-            AppHost::new(HostConfig::default(), surface())
+            AppHost::new(HostConfig::default(), ui)
                 .into_session()
                 .unwrap()
                 .external_driver_config()
@@ -113,7 +130,7 @@ fn invoke(query: &Value) -> Value {
 #[test]
 fn ndjson_recovers_and_captures_are_single_use() {
     let mut driver = ExternalDriverExecutor::default();
-    let mut host = session();
+    let (mut host, mount) = session();
     let mut output = Vec::new();
     let input = format!(
         "{}\n{{bad\n{{\"version\":1,\"command\":\"hello\"}}\n",
@@ -162,10 +179,14 @@ fn ndjson_recovers_and_captures_are_single_use() {
             .unwrap()["settled"]
             .is_boolean()
     );
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let save = ui.tree.find_by_key(ui.root, "save").unwrap();
+    let count = mount.module_local_path(&ui.store, save, "count").unwrap();
+    assert_eq!(ui.store.get(count), Some(&UiValue::I64(1)));
 }
 
 fn socket_roundtrip(runtime: &mut ExternalDriverRuntime, stream: impl std::io::Read + Write) {
-    let mut host = session();
+    let (mut host, _mount) = session();
     let mut client = BufReader::new(stream);
     let token = runtime.report().token().unwrap().to_owned();
     assert_eq!(token.len(), 32);
@@ -250,7 +271,7 @@ fn unix_socket_is_private_and_removed_on_drop() {
 #[test]
 fn virtual_time_and_modal_fence_apply_to_both_mutation_paths() {
     let mut driver = ExternalDriverExecutor::default();
-    let mut host = session();
+    let (mut host, _mount) = session();
     let click = |tree: &Value| json!({"version":1,"command":"dispatch_input","capture_id":tree["capture_id"],"input":{"kind":"click","point":[5,5]}});
     let observe = json!({"version":1,"command":"query","selector":"test_id:save-id"});
     let tree = exchange(&mut driver, &mut host, observe.clone())
@@ -276,7 +297,7 @@ fn virtual_time_and_modal_fence_apply_to_both_mutation_paths() {
         settle["clock_ns"].as_u64().unwrap(),
         25_000_000 + 2_000_000 * settle["steps"].as_u64().unwrap()
     );
-    let mut other = surface();
+    let (mut other, _other_mount) = surface();
     other
         .tree
         .node_mut(other.root)
@@ -312,7 +333,7 @@ fn virtual_time_and_modal_fence_apply_to_both_mutation_paths() {
 
 #[test]
 fn capture_rejects_replacement_and_retired_occupants() {
-    let mut host = session();
+    let (mut host, _mount) = session();
     let mut driver = ExternalDriverExecutor::default();
     let query = json!({"version":1,"command":"query","selector":QUERY});
     let first = exchange(&mut driver, &mut host, query.clone())
@@ -334,7 +355,7 @@ fn capture_rejects_replacement_and_retired_occupants() {
 
 #[test]
 fn projection_omits_private_subtrees_and_redacts_secret_metadata() {
-    let mut host = session();
+    let (mut host, _mount) = session();
     let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
     for (key, flag) in [
         ("private-key", SemanticsFlags::SECRET),
