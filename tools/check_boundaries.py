@@ -3964,18 +3964,6 @@ GPU_DESCRIPTOR_CREATORS = {
 GPU_DESCRIPTORS = frozenset(GPU_DESCRIPTOR_CREATORS.values())
 GPU_LABEL = re.compile(r"fret\.[a-z0-9_]+(?:\.[a-z0-9_]+)+")
 
-# Existing literals in the shared resource implementation outside P39-W2 ownership.
-# The ratchet permits one occurrence per existing descriptor and literal.
-LEGACY_GPU_LABELS = {
-    ("BindGroupLayoutDescriptor", "Fret frame layout"),
-    ("BindGroupDescriptor", "Fret frame binding"),
-    ("BindGroupLayoutDescriptor", "Fret texture layout"),
-    ("BindGroupDescriptor", "Fret texture binding"),
-    ("SamplerDescriptor", "Fret texture sampler"),
-    ("BufferInitDescriptor", "Fret image sampler parameters"),
-    ("BindGroupDescriptor", "Fret image binding"),
-}
-
 
 def gpu_label_expression(expression: list[str]) -> str | None:
     if any(left == "format" and right == "!" for left, right in zip(expression, expression[1:])):
@@ -4071,10 +4059,6 @@ def check_gpu_debug_labels(root: Path) -> list[str]:
 
     errors = []
     groups: dict[str, tuple[list[int], list[int]]] = {}
-    remaining_legacy = {
-        f"{descriptor}: noncanonical GPU label {label!r}"
-        for descriptor, label in LEGACY_GPU_LABELS
-    }
     for path, line, diagnostic in production_rust_violations(sources, gpu_debug_label_rule, test_file):
         relative = path.relative_to(root).as_posix()
         api, _, problem = diagnostic.partition(": ")
@@ -4083,9 +4067,6 @@ def check_gpu_debug_labels(root: Path) -> list[str]:
             (pushes if api == "push_debug_group" else pops).append(line)
             if not problem:
                 continue
-        if relative == "crates/fret-wgpu/src/renderer/resources.rs" and diagnostic in remaining_legacy:
-            remaining_legacy.remove(diagnostic)
-            continue
         errors.append(f"{relative}:{line}: {diagnostic}")
     for relative, (pushes, pops) in groups.items():
         if len(pushes) != len(pops):

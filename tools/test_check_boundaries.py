@@ -233,14 +233,13 @@ fn record() {
         self.assertIn("insert_debug_marker: use a static GPU label", errors[1])
         self.assertIn("unbalanced push_debug_group/pop_debug_group", errors[2])
 
-    def test_existing_prose_exceptions_are_local_and_cannot_grow(self):
+    def test_legacy_prose_labels_are_rejected_everywhere(self):
         source = 'fn make() { let _ = wgpu::BindGroupDescriptor { label: Some("Fret frame binding") }; }'
-        resources = "crates/fret-wgpu/src/renderer/resources.rs"
-        self.write(resources, source)
-        self.assertEqual(check_boundaries.check_gpu_debug_labels(self.root), [])
-        self.write(resources, f"{source}\n{source}")
+        self.write("crates/fret-wgpu/src/renderer/resources.rs", source)
         self.write("crates/fret-wgpu/src/lib.rs", source)
-        self.assertEqual(len(check_boundaries.check_gpu_debug_labels(self.root)), 2)
+        errors = check_boundaries.check_gpu_debug_labels(self.root)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(all("noncanonical GPU label 'Fret frame binding'" in err for err in errors))
 
 
 class SourcePackagingTests(unittest.TestCase):

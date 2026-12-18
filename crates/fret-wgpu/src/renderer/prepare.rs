@@ -26,7 +26,8 @@ use super::{
     instances::{
         QuadInstance, SCROLL_OVERSCAN, ScrollGroup, incremental_upload, split_scroll_pixels,
     },
-    quad_style,
+    layers::PixelRegion,
+    pixel_area, quad_style,
     resources::FrameBuffers,
     snap::screen_snap,
 };
@@ -1610,6 +1611,8 @@ impl Geometry {
         self.layers.clear();
         self.backdrops.clear();
         self.render_slots.clear();
+        self.shaded_pixels = 0;
+        self.shading_extent = pass.pixel_extent;
         let (width, height) = pass.signature.logical_size;
         let scale = pass.signature.scale;
         let mut clip = ClipState::new(Bounds::from_rect(Rect::new(0.0, 0.0, width, height)));
@@ -1791,6 +1794,10 @@ impl Geometry {
                         effects,
                         meta: [clip, contour, 0, group],
                     });
+                    if let Some(pixels) = PixelRegion::crop(visible, scale, pass.pixel_extent) {
+                        self.shaded_pixels =
+                            self.shaded_pixels.saturating_add(pixel_area(pixels.size));
+                    }
                     stats.quad_instances += 1;
                 }
                 _ => return Err(RenderError::UnsupportedDrawCommand),
@@ -1802,6 +1809,7 @@ impl Geometry {
         if groups.len() != offsets.len() {
             return Err(RenderError::InvalidDrawPayload);
         }
+        stats.set_draw_coverage(pass.pixel_extent, self.shaded_pixels);
         Ok(stats)
     }
 }

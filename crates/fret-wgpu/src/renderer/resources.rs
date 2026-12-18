@@ -15,6 +15,8 @@ use fret_render::{
 };
 use wgpu::util::DeviceExt;
 
+use crate::debug_labels;
+
 use super::{
     RenderError, UiPassState,
     clip::GpuClip,
@@ -35,7 +37,7 @@ pub(super) fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     };
     let storage = wgpu::BufferBindingType::Storage { read_only: true };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Fret frame layout"),
+        label: Some(debug_labels::BIND_GROUP_LAYOUT_FRAME),
         entries: &[
             entry(
                 0,
@@ -67,9 +69,13 @@ impl FrameBuffers {
             instances: storage_buffer(
                 device,
                 size_of::<MaterialInstance>() as u64,
-                "Fret instances",
+                debug_labels::BUFFER_FRAME_INSTANCES,
             ),
-            clips: storage_buffer(device, size_of::<GpuClip>() as u64, "Fret clips"),
+            clips: storage_buffer(
+                device,
+                size_of::<GpuClip>() as u64,
+                debug_labels::BUFFER_FRAME_CLIPS,
+            ),
             uploads: UploadCache::default(),
             scroll_groups: Vec::new(),
             window: CapacityWindow::default(),
@@ -103,13 +109,13 @@ impl FrameBuffers {
                 &mut self.instances,
                 instance_bytes,
                 size_of::<MaterialInstance>(),
-                "Fret instances",
+                debug_labels::BUFFER_FRAME_INSTANCES,
             ),
             (
                 &mut self.clips,
                 clip_bytes,
                 size_of::<GpuClip>(),
-                "Fret clips",
+                debug_labels::BUFFER_FRAME_CLIPS,
             ),
         ]
         .into_iter()
@@ -143,7 +149,7 @@ impl FrameBuffers {
         globals: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Fret frame binding"),
+            label: Some(debug_labels::BIND_GROUP_FRAME),
             layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -264,7 +270,7 @@ fn texture_bind_group_layout(
         },
     ];
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Fret texture layout"),
+        label: Some(debug_labels::BIND_GROUP_LAYOUT_TEXTURE),
         entries: &entries[..2 + usize::from(sampling_params)],
     })
 }
@@ -276,7 +282,7 @@ pub(crate) fn texture_binding(
     view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Fret texture binding"),
+        label: Some(debug_labels::BIND_GROUP_TEXTURE),
         layout,
         entries: &sampled_texture_entries(sampler, view),
     })
@@ -362,7 +368,7 @@ impl TextureSamplerDesc {
 
     pub(super) fn create(self, device: &wgpu::Device) -> wgpu::Sampler {
         device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Fret texture sampler"),
+            label: Some(debug_labels::SAMPLER_TEXTURE),
             address_mode_u: self.address_mode_u,
             address_mode_v: self.address_mode_v,
             mag_filter: self.mag_filter,
@@ -395,7 +401,7 @@ impl ImageSampler {
         Self {
             sampler: desc.create(device),
             params: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Fret image sampler parameters"),
+                label: Some(debug_labels::BUFFER_IMAGE_SAMPLER),
                 contents: bytemuck::bytes_of(&params),
                 usage: wgpu::BufferUsages::UNIFORM,
             }),
@@ -410,7 +416,7 @@ impl ImageSampler {
     ) -> wgpu::BindGroup {
         let [texture, sampler] = sampled_texture_entries(&self.sampler, view);
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Fret image binding"),
+            label: Some(debug_labels::BIND_GROUP_IMAGE),
             layout,
             entries: &[
                 texture,
@@ -518,7 +524,13 @@ impl ExternalTextureDesc {
         alpha: AlphaMode,
         sampler: TextureSamplerDesc,
     ) -> Self {
-        Self::described(texture, &Default::default(), transfer, alpha, sampler)
+        Self::described(
+            texture,
+            &debug_labels::view_descriptor(debug_labels::VIEW_EXTERNAL_TEXTURE),
+            transfer,
+            alpha,
+            sampler,
+        )
     }
 
     /// Copies the descriptor for view creation inside the registration's error scopes.

@@ -141,6 +141,8 @@ gpu_labels! {
     BUFFER_IMAGE_SAMPLER = "fret.wgpu.image.sampler_params";
     /// Sampled image and sampler parameter binding.
     BIND_GROUP_IMAGE = "fret.wgpu.image.binding";
+    /// Default sampling view for a caller-owned external texture.
+    VIEW_EXTERNAL_TEXTURE = "fret.wgpu.external.view";
 
     // Built-in draws
     /// Built-in quad shader module.
