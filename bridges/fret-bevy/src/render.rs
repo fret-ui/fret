@@ -1,6 +1,6 @@
 use fret_render::{DrawList, FontResolver, Rect, SurfaceMapping};
 use fret_wgpu::{
-    FrameStats, PassTargetKey, RenderError, UiPassState, UiRenderPass, WgpuUiRenderer,
+    FrameStats, PassTargetKey, RenderError, UiPassState, UiRenderPass, WgpuUiRenderer, debug_labels,
 };
 
 /// Physical camera geometry and display calibration for a screen-space Fret surface.
@@ -193,7 +193,8 @@ impl FretBevyBridge {
         state: &UiPassState,
         pass: &mut UiRenderPass<'_, '_>,
     ) -> Result<(), RenderError> {
-        self.renderer.render_screen(state, pass)
+        self.renderer
+            .render_screen_with_debug_group(state, pass, debug_labels::GROUP_BEVY_UI_PASS)
     }
 }
 

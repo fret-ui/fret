@@ -154,7 +154,7 @@ impl Page {
     ) -> &Backing {
         self.backing.get_or_insert_with(|| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Fret glyph atlas page"),
+                label: Some(crate::debug_labels::TEXTURE_ATLAS_PAGE),
                 size: wgpu::Extent3d {
                     width: self.extent,
                     height: self.extent,
@@ -176,6 +176,7 @@ impl Page {
                 layout,
                 sampler,
                 &texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some(crate::debug_labels::VIEW_ATLAS_PAGE),
                     dimension: Some(if self.kind == PageKind::Distance {
                         wgpu::TextureViewDimension::D2Array
                     } else {

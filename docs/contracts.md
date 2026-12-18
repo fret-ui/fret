@@ -125,6 +125,31 @@ which mount and tooling paths have adopted those APIs.
      unconfirmed attachment requires re-recording. `last_stats` reports encoded
      prepasses, filter counts, copied bytes, and peak offscreen attachment bytes.
      [Measured cache admission](adr/0023-measured-cache-admission.md)
+8. **GPU debug naming and capture hygiene.** Define capture names as
+   `&'static str` constants in `fret_wgpu::debug_labels`. Use
+   `fret.<subsystem>.<role>` or `fret.<subsystem>.<component>.<role>` with
+   nonempty lowercase ASCII segments from `[a-z0-9_]`. The `wgpu`, `host`, and
+   `bevy` namespaces identify the code recording the work. Use the static names
+   throughout encoding to keep `format!` allocations out of GPU capture labels.
+   - Give every production `wgpu` command encoder, render pass, buffer, texture,
+     texture view, sampler, bind group, bind group layout, pipeline layout,
+     render pipeline, and shader module descriptor an explicit label.
+   - Pair `push_debug_group` and `pop_debug_group` with an RAII guard. Nest UI
+     prepasses under the host frame and layer and backdrop scopes under the
+     prepass. End the encoder scope before submission. Mark capture and filter
+     stages and draw-kind transitions with `insert_debug_marker` at batch
+     granularity. `tools/check_boundaries.py` checks production descriptors,
+     dynamic label formatting, and group pairing.
+   - `FrameStats` sums outward-rounded primitive bounds intersected with draw
+     clips in physical pixels during regular geometry collection. World panels
+     use their surface-local raster extent. Overdraw is shaded pixels divided
+     by prepared surface area in thousandths. Prepare reuse retains these
+     geometry counters. After layer preparation, `UiPassState::last_stats`
+     includes active pass and copy regions in the traffic estimate and reports
+     resident layer and backdrop bytes.
+     The VRAM estimate adds public atlas bytes, peak offscreen attachment bytes,
+     and instance upload bytes. Hosts can publish the counters as a
+     `RendererStatsSnapshot` for the DevTools performance view.
 
 [Shared paint ADR](adr/0021-shared-drawlist.md) | [Caller-owned GPU pass ADR](adr/0022-caller-owned-gpu-pass.md)
 

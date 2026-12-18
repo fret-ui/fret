@@ -6,6 +6,7 @@ use fret_render::{
 };
 
 use super::{RenderError, TextureSamplerDesc, WgpuUiRenderer, resources::storage_buffer};
+use crate::debug_labels;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum IndexedPaint {
@@ -20,13 +21,6 @@ impl IndexedPaint {
         match self {
             Self::Gradient => 1,
             Self::BgImage => 2,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Gradient => "Fret indexed gradient",
-            Self::BgImage => "Fret indexed background image",
         }
     }
 
@@ -48,7 +42,6 @@ pub(super) struct PaintLayout {
 impl PaintLayout {
     pub(super) fn new(renderer: &WgpuUiRenderer, kind: IndexedPaint) -> Self {
         let device = &renderer.device;
-        let label = Some(kind.label());
         let sampler = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -75,7 +68,10 @@ impl PaintLayout {
             0
         };
         let binding = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label,
+            label: Some(match kind {
+                IndexedPaint::Gradient => debug_labels::BIND_GROUP_LAYOUT_INDEXED_GRADIENT,
+                IndexedPaint::BgImage => debug_labels::BIND_GROUP_LAYOUT_INDEXED_IMAGE,
+            }),
             entries: &entries[..1 + sampler_count],
         });
         let quad_bindings = [Some(&renderer.frame_layout), Some(&binding)];
@@ -85,7 +81,10 @@ impl PaintLayout {
             Some(&binding),
         ];
         let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label,
+            label: Some(match kind {
+                IndexedPaint::Gradient => debug_labels::PIPELINE_LAYOUT_INDEXED_GRADIENT,
+                IndexedPaint::BgImage => debug_labels::PIPELINE_LAYOUT_INDEXED_IMAGE,
+            }),
             bind_group_layouts: match kind {
                 IndexedPaint::Gradient => &quad_bindings,
                 IndexedPaint::BgImage => &image_bindings,
@@ -113,14 +112,24 @@ impl PaintLayout {
         kind: IndexedPaint,
         capacity: u64,
     ) -> PaintBuffer {
-        let buffer = storage_buffer(device, capacity, kind.label());
+        let buffer = storage_buffer(
+            device,
+            capacity,
+            match kind {
+                IndexedPaint::Gradient => debug_labels::BUFFER_INDEXED_GRADIENT,
+                IndexedPaint::BgImage => debug_labels::BUFFER_INDEXED_IMAGE,
+            },
+        );
         let storage = wgpu::BindGroupEntry {
             binding: 0,
             resource: buffer.as_entire_binding(),
         };
         let create_binding = |entries: &[wgpu::BindGroupEntry<'_>]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(kind.label()),
+                label: Some(match kind {
+                    IndexedPaint::Gradient => debug_labels::BIND_GROUP_INDEXED_GRADIENT,
+                    IndexedPaint::BgImage => debug_labels::BIND_GROUP_INDEXED_IMAGE,
+                }),
                 layout: &self.binding,
                 entries,
             })

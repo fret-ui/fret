@@ -7,6 +7,7 @@ use super::{
     layers::{attachment_extent, attachment_texture, texture_bytes},
     pipeline::pipeline,
 };
+use crate::debug_labels;
 
 /// Alpha convention used by the compositor for an SDR UNORM surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,16 +58,18 @@ impl SdrSurface {
         let blit = renderer.srgb_blit(self.output, self.alpha);
         let view = attachment_texture(
             renderer,
-            "Fret linear SDR composition",
+            debug_labels::TEXTURE_PRESENT_LINEAR,
             self.composition,
             attachment_extent(size),
             Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
         )
-        .create_view(&Default::default());
+        .create_view(&debug_labels::view_descriptor(
+            debug_labels::VIEW_PRESENT_LINEAR,
+        ));
         let binding = renderer
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Fret SDR presentation source"),
+                label: Some(debug_labels::BIND_GROUP_PRESENT_SOURCE),
                 layout: &blit.layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
@@ -95,6 +98,11 @@ pub(super) struct SrgbBlit {
 }
 
 impl UiPassState {
+    /// Uses native host capture labels for the main pass and output view of this state.
+    pub fn use_host_surface_debug_labels(&mut self) {
+        self.host_surface_debug_labels = true;
+    }
+
     /// Returns the actual composition format of an SDR surface pass, for custom pipelines.
     pub fn sdr_surface_format(&self) -> Option<Format> {
         self.sdr_surface.as_ref().map(|surface| surface.composition)
@@ -195,7 +203,21 @@ impl WgpuUiRenderer {
                 view_format = Some(surface.composition);
             }
         }
+        let (view_label, pass_label, present_label) = if state.host_surface_debug_labels {
+            (
+                debug_labels::VIEW_HOST_SURFACE,
+                debug_labels::PASS_HOST_MAIN,
+                debug_labels::PASS_HOST_PRESENT,
+            )
+        } else {
+            (
+                debug_labels::VIEW_WGPU_OUTPUT,
+                debug_labels::PASS_WGPU_MAIN,
+                debug_labels::PASS_WGPU_PRESENT,
+            )
+        };
         let output = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(view_label),
             format: view_format,
             dimension: Some(wgpu::TextureViewDimension::D2),
             base_mip_level: 0,
@@ -206,12 +228,12 @@ impl WgpuUiRenderer {
         });
         {
             let view = linear.map_or(&output, |(target, _)| &target.view);
-            let mut pass = color_pass(encoder, view, clear);
+            let mut pass = color_pass(encoder, view, clear, pass_label);
             self.render_screen_with_slots(state, &mut UiRenderPass::new(&mut pass, size), slots)?;
         }
         if let Some((target, alpha)) = linear {
             let blit = self.srgb_blit(texture.format(), alpha);
-            let mut pass = color_pass(encoder, &output, wgpu::Color::TRANSPARENT);
+            let mut pass = color_pass(encoder, &output, wgpu::Color::TRANSPARENT, present_label);
             pass.set_pipeline(&blit.pipeline);
             pass.set_bind_group(1, &target.binding, &[]);
             pass.draw(0..4, 0..1);
@@ -224,9 +246,8 @@ impl WgpuUiRenderer {
         let index = 2 * usize::from(output == Format::Bgra8Unorm) + usize::from(premultiplied);
         self.shaders.srgb_blits[index].get_or_init(|| {
             let device = &self.device;
-            let label = "Fret SDR presentation blit";
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some(label),
+                label: Some(debug_labels::BIND_GROUP_LAYOUT_PRESENT_SOURCE),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -239,7 +260,7 @@ impl WgpuUiRenderer {
                 }],
             });
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
+                label: Some(debug_labels::PIPELINE_LAYOUT_PRESENT),
                 bind_group_layouts: &[None, Some(&layout)],
                 immediate_size: 0,
             });
@@ -247,7 +268,7 @@ impl WgpuUiRenderer {
                 device,
                 &pipeline_layout,
                 self.shaders.external_shader(),
-                label,
+                debug_labels::PIPELINE_PRESENT,
                 PassTargetKey::new(output),
                 "vs_filter",
                 (
@@ -265,8 +286,10 @@ fn color_pass<'encoder>(
     encoder: &'encoder mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     clear: wgpu::Color,
+    label: &'static str,
 ) -> wgpu::RenderPass<'encoder> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view,
             resolve_target: None,

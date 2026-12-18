@@ -346,7 +346,7 @@ impl Uniforms {
 
 fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Fret dynamic uniform ring"),
+        label: Some(crate::debug_labels::BUFFER_UNIFORM_RING),
         size,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,

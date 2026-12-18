@@ -10,6 +10,7 @@
 
 pub mod atlas;
 mod batch;
+pub mod debug_labels;
 mod readback;
 pub mod renderer;
 mod sprite;

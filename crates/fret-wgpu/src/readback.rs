@@ -144,7 +144,7 @@ impl Rgba8Readback {
 
     fn create_buffer(&self, device: &wgpu::Device) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Fret RGBA8 readback"),
+            label: Some(crate::debug_labels::BUFFER_RGBA8_READBACK),
             size: self.buffer_size(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,

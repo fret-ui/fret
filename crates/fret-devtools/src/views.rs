@@ -1,6 +1,6 @@
 use fret_base::WriteRejection;
 use fret_core::{
-    NodeId, NodeKind, PathId, PseudoState, UiAction, UiTree,
+    NodeId, NodeKind, NodeStyle, PathId, PointerFilter, PseudoState, UiAction, UiTree,
     layout::Length,
     paint::{FullDamageReason, ScrollPaintFallback, SubtreeMissReason},
     semantics::SemanticsFlags,
@@ -12,12 +12,12 @@ use fret_data::{
 };
 use fret_render::{Color, TextureId};
 use smol_str::SmolStr;
-use std::iter::successors;
+use std::{iter::successors, sync::Arc};
 
 use crate::{
-    ActionKind, EventRecord, EventTrace, FastPathAttribution, FrameCounters, InputDiagnostic,
-    Invalidation, LayoutBlame, NodeDependencyTrace, PerfHistory, ReactiveEdgeDiagnostic,
-    ReactivePath, RendererPrepareFallback, Session,
+    ActionKind, DevToolsError, EventRecord, EventTrace, FastPathAttribution, FrameCounters,
+    InputDiagnostic, Invalidation, LayoutBlame, NodeDependencyTrace, PerfHistory,
+    ReactiveEdgeDiagnostic, ReactivePath, RendererPrepareFallback, RendererStatsSnapshot, Session,
     elements::{ElementRow, node_label},
     skin::{count, list, object},
 };
@@ -313,8 +313,83 @@ fn event(record: EventRecord, store: &DataStore) -> UiValue {
     ])
 }
 
-pub(crate) fn perf(history: &PerfHistory, counters: Option<FrameCounters>) -> UiValue {
-    object([
+#[derive(Default)]
+pub(crate) struct RendererHud {
+    node: Option<NodeId>,
+    sample: Option<(RendererStatsSnapshot, SmolStr)>,
+}
+
+pub(crate) fn sync_perf(
+    session: &mut Session,
+    tree: &mut UiTree,
+    store: &mut DataStore,
+) -> Result<(), DevToolsError> {
+    let (core, renderer) = session
+        .observed()
+        .map(|observed| (observed.counters, observed.renderer_stats))
+        .unwrap_or_default();
+    let hud = &mut session.renderer_hud;
+    if hud.sample.as_ref().map(|(stats, _)| *stats) != renderer {
+        hud.sample = renderer.map(|stats| (stats, renderer_summary(stats)));
+    }
+    let model = perf(&session.perf, core, hud.sample.as_ref());
+    let _ = store.set(session.panel.ports.perf, model);
+    session.panel.flush(tree, store)?;
+
+    let parent = session.panel.parts.perf;
+    hud.node = hud.node.filter(|&node| tree.parent(node) == Some(parent));
+    if let Some((_, summary)) = &hud.sample {
+        let color = session.panel.tint(tree, store, crate::skin::GPU_COLOR);
+        if let Some(node) = hud.node {
+            if !matches!(tree.kind(node), Some(NodeKind::Text(text)) if text == summary) {
+                tree.set_text_authoritative(node, summary.clone())?;
+            }
+            if let Some(color) = color {
+                let _ = tree
+                    .node_mut(node)?
+                    .apply_property("text-color", &UiValue::Color(color));
+            }
+        } else {
+            let style = NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.0);
+                style.flex_shrink = 0.0;
+                style.pointer_filter = PointerFilter::IgnoreSelf;
+                if let Some(color) = color {
+                    style.text_color = color;
+                }
+            });
+            hud.node = Some(tree.spawn_child(parent, NodeKind::Text(summary.clone()), style)?);
+        }
+    } else if let Some(node) = hud.node.take() {
+        let _ = tree.remove_subtree(node);
+    }
+    Ok(())
+}
+
+fn renderer_summary(stats: RendererStatsSnapshot) -> SmolStr {
+    let kb = |bytes| bytes as f64 / 1024.0;
+    let overdraw = (u64::from(stats.estimated_overdraw_thousandths) + 5) / 10;
+    format!(
+        "Draw Calls {} / Batch Breaks {}\nEstimated Overdraw {}.{:02}x\nPass Traffic {:.2} MPix\nGlyph Atlas {:.0} KB / {} pages\nOffscreen Layer {:.0} KB / Backdrop {:.0} KB\nVRAM Estimate {:.0} KB",
+        stats.draw_calls,
+        stats.batch_breaks,
+        overdraw / 100,
+        overdraw % 100,
+        stats.pass_pixel_traffic as f64 / 1_000_000.0,
+        kb(stats.glyph_atlas_bytes),
+        stats.glyph_atlas_pages,
+        kb(stats.layer_attachment_bytes),
+        kb(stats.backdrop_attachment_bytes),
+        kb(stats.peak_vram_estimate_bytes),
+    ).into()
+}
+
+fn perf(
+    history: &PerfHistory,
+    counters: Option<FrameCounters>,
+    renderer: Option<&(RendererStatsSnapshot, SmolStr)>,
+) -> UiValue {
+    let mut model = object([
         ("available", history.is_available().into()),
         ("frames", count(history.frames().len())),
         ("fast_paths", fast_paths(history.attribution())),
@@ -353,7 +428,57 @@ pub(crate) fn perf(history: &PerfHistory, counters: Option<FrameCounters>) -> Ui
                 ])
             }),
         ),
-    ])
+    ]);
+    if let Some((stats, summary)) = renderer
+        && let UiValue::Object(fields) = &mut model
+    {
+        Arc::make_mut(fields).insert(
+            "renderer".into(),
+            object([
+                ("summary", summary.clone().into()),
+                ("instances", count(stats.instances)),
+                ("draw_calls", count(stats.draw_calls)),
+                ("batch_breaks", count(stats.batch_breaks)),
+                ("viewport_pixels", count(stats.viewport_pixels)),
+                (
+                    "estimated_shaded_pixels",
+                    count(stats.estimated_shaded_pixels),
+                ),
+                (
+                    "estimated_overdraw_thousandths",
+                    count(stats.estimated_overdraw_thousandths),
+                ),
+                ("pass_pixel_traffic", count(stats.pass_pixel_traffic)),
+                ("glyph_atlas_pages", count(stats.glyph_atlas_pages)),
+                ("glyph_atlas_bytes", count(stats.glyph_atlas_bytes)),
+                (
+                    "peak_offscreen_attachment_bytes",
+                    count(stats.peak_offscreen_attachment_bytes),
+                ),
+                (
+                    "layer_attachment_bytes",
+                    count(stats.layer_attachment_bytes),
+                ),
+                (
+                    "backdrop_attachment_bytes",
+                    count(stats.backdrop_attachment_bytes),
+                ),
+                (
+                    "peak_vram_estimate_bytes",
+                    count(stats.peak_vram_estimate_bytes),
+                ),
+                ("backdrop_copy_bytes", count(stats.backdrop_copy_bytes)),
+                (
+                    "deferred_glyph_rasters",
+                    count(stats.deferred_glyph_rasters),
+                ),
+                ("glyph_evictions", count(stats.glyph_evictions)),
+                ("reclaimed_atlas_tiles", count(stats.reclaimed_atlas_tiles)),
+                ("custom_materials", count(stats.custom_materials)),
+            ]),
+        );
+    }
+    model
 }
 
 fn fast_paths(stats: &FastPathAttribution) -> UiValue {
@@ -449,7 +574,7 @@ mod perf_tests {
                 (TimingStage::Paint, timing(30)),
             ],
         );
-        let model = perf(&history, None);
+        let model = perf(&history, None, None);
         let series: std::collections::BTreeMap<_, _> = model.as_object().unwrap()["series"]
             .as_list()
             .unwrap()
@@ -468,8 +593,9 @@ mod perf_tests {
     #[test]
     fn unsampled_fast_paths_are_distinct_from_measured_zero_hits() {
         let mut history = PerfHistory::new(NonZeroUsize::MIN);
-        let paths =
-            |history: &PerfHistory| perf(history, None).as_object().unwrap()["fast_paths"].clone();
+        let paths = |history: &PerfHistory| {
+            perf(history, None, None).as_object().unwrap()["fast_paths"].clone()
+        };
         let view = paths(&history);
         assert!(
             view.as_object()

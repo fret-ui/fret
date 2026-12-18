@@ -17,6 +17,7 @@ use super::{
     BatchKey, BatchResources, Bounds, IDENTITY, Matrix, PassTargetKey, Pipeline, PreparedPass,
     RenderError, UiPassState, WgpuUiRenderer, mul, ortho_projection,
 };
+use crate::debug_labels::{self, RenderPassDebugGroup};
 
 /// Geometry and effective scissor for a caller draw at a render-slot command.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -119,9 +120,30 @@ struct DrawCommands<'a, 'encoder> {
     stats: &'a mut RecordStats,
     pipeline: Option<&'a wgpu::RenderPipeline>,
     texture: Option<wgpu::BindGroup>,
+    marker: Option<&'static str>,
 }
 
 impl<'a> DrawCommands<'a, '_> {
+    fn mark_batch(&mut self, pipeline: Pipeline) {
+        let label = match pipeline {
+            Pipeline::SimpleQuad | Pipeline::Quad | Pipeline::GradientQuad => {
+                debug_labels::MARKER_DRAW_QUADS
+            }
+            Pipeline::Glyph(_) | Pipeline::PrivateGlyph(_) => debug_labels::MARKER_DRAW_GLYPHS,
+            Pipeline::Sprite(_) | Pipeline::BgImage(_) | Pipeline::External(_) => {
+                debug_labels::MARKER_DRAW_SPRITES
+            }
+            Pipeline::Custom(_) => debug_labels::MARKER_DRAW_MATERIAL,
+            Pipeline::RenderSlot(_) => debug_labels::MARKER_DRAW_SLOT,
+            Pipeline::Layer(_) => debug_labels::MARKER_LAYER_COMPOSITE,
+            Pipeline::Backdrop(_) => debug_labels::MARKER_BACKDROP_COMPOSITE,
+        };
+        if self.marker != Some(label) {
+            self.pass.insert_debug_marker(label);
+            self.marker = Some(label);
+        }
+    }
+
     fn set_pipeline(&mut self, pipeline: &'a wgpu::RenderPipeline) {
         if self.pipeline != Some(pipeline) {
             self.pass.set_pipeline(pipeline);
@@ -439,7 +461,18 @@ impl WgpuUiRenderer {
         state: &UiPassState,
         pass: &mut UiRenderPass<'_, '_>,
     ) -> Result<(), RenderError> {
-        self.record(state, pass, None, None)
+        self.record(state, pass, None, None, None)
+    }
+
+    /// Records a screen overlay inside the caller's static debug group.
+    /// The renderer's main draw group is nested inside this scope.
+    pub fn render_screen_with_debug_group(
+        &self,
+        state: &UiPassState,
+        pass: &mut UiRenderPass<'_, '_>,
+        group: &'static str,
+    ) -> Result<(), RenderError> {
+        self.record(state, pass, None, None, Some(group))
     }
 
     /// Records this state inside the caller's active pass with a caller-provided projection.
@@ -455,7 +488,7 @@ impl WgpuUiRenderer {
         pass: &mut UiRenderPass<'_, '_>,
         projection: Matrix,
     ) -> Result<(), RenderError> {
-        self.record(state, pass, Some(projection), None)
+        self.record(state, pass, Some(projection), None, None)
     }
 
     /// Records a screen overlay or offscreen surface, invoking the callback at each visible slot.
@@ -469,7 +502,7 @@ impl WgpuUiRenderer {
         pass: &mut UiRenderPass<'_, 'encoder>,
         mut callback: impl FnMut(RenderSlotCall, &mut wgpu::RenderPass<'encoder>),
     ) -> Result<(), RenderError> {
-        self.record(state, pass, None, Some(&mut callback))
+        self.record(state, pass, None, Some(&mut callback), None)
     }
 
     /// Like [`Self::render_screen_with_slots`], using an explicit camera or screen projection.
@@ -481,7 +514,7 @@ impl WgpuUiRenderer {
         projection: Matrix,
         mut callback: impl FnMut(RenderSlotCall, &mut wgpu::RenderPass<'encoder>),
     ) -> Result<(), RenderError> {
-        self.record(state, pass, Some(projection), Some(&mut callback))
+        self.record(state, pass, Some(projection), Some(&mut callback), None)
     }
 
     pub(super) fn check_recording_state(&self, state: &UiPassState) -> Result<(), RenderError> {
@@ -510,6 +543,7 @@ impl WgpuUiRenderer {
         pass: &mut UiRenderPass<'_, 'encoder>,
         projection: Option<Matrix>,
         callback: Option<&mut RenderSlotCallback<'_, 'encoder>>,
+        group: Option<&'static str>,
     ) -> Result<(), RenderError> {
         self.check_recording_state(state)?;
         let attachment_size = pass.size;
@@ -555,7 +589,13 @@ impl WgpuUiRenderer {
             pass.stats.scissor_updates += 1;
         }
         let target = RecordTarget::root(state, frame, attachment_size, projection);
-        self.record_batches_with_slots(state, pass, target, 0..state.resources.len(), callback)
+        self.record_batches_with_slots(
+            state,
+            pass,
+            (target, group),
+            0..state.resources.len(),
+            callback,
+        )
     }
 
     pub(super) fn stage_default_views(
@@ -693,18 +733,33 @@ impl WgpuUiRenderer {
         &self,
         state: &UiPassState,
         recording: &mut UiRenderPass<'_, 'encoder>,
-        target: RecordTarget,
+        (target, group): (RecordTarget, Option<&'static str>),
         batches: std::ops::Range<usize>,
         mut callback: Option<&mut RenderSlotCallback<'_, 'encoder>>,
     ) -> Result<(), RenderError> {
         if batches.is_empty() {
             return Ok(());
         }
+        let mut caller_group;
+        let raw = if let Some(label) = group {
+            caller_group = RenderPassDebugGroup::new(recording.pass, label);
+            &mut *caller_group
+        } else {
+            &mut *recording.pass
+        };
+        let mut main_group;
+        let raw = if !target.is_layer && !target.backdrop_prefix {
+            main_group = RenderPassDebugGroup::new(raw, debug_labels::GROUP_WGPU_MAIN_PASS);
+            &mut *main_group
+        } else {
+            raw
+        };
         let mut pass = DrawCommands {
-            pass: recording.pass,
+            pass: raw,
             stats: &mut recording.stats,
             pipeline: None,
             texture: None,
+            marker: None,
         };
         let retained = &mut recording.retained;
         let viewport = recording.viewport;
@@ -738,6 +793,7 @@ impl WgpuUiRenderer {
                 else {
                     continue;
                 };
+                pass.mark_batch(batch.key.pipeline);
                 if active_scissor != scissor {
                     let [x, y, width, height] = scissor;
                     pass.set_scissor_rect(x, y, width, height);
@@ -849,6 +905,7 @@ impl WgpuUiRenderer {
                 active_transform = Some(transform);
             }
             if active_pipeline != Some(pipeline) {
+                pass.mark_batch(pipeline);
                 let pipelines = pipelines.expect("pipelines for a drawable batch");
                 let indexed = match pipeline {
                     Pipeline::GradientQuad => Some(IndexedPaint::Gradient),
