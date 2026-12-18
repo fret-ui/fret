@@ -1271,6 +1271,8 @@ records! {
         Accessibility { window_id: WindowId, event: AccessEvent },
         #[cfg(feature = "backend-wgpu")]
         GpuError { device: Arc<DeviceErrorState>, error: Arc<str>, lost: bool },
+        /// A visible dock group header button was activated.
+        DockHeaderAction { window: HostWindowId, node: DockNodeId, action: HeaderActionId },
         Commands(Vec<HostCommand>),
         GpuDrained(HostWindowId), ResolveClose { plan: ClosePlan, decision: CloseDecision },
     }
@@ -1576,7 +1578,7 @@ pub trait HostApp {
         None
     }
 
-    /// Receives a primary click on a registered dock header action after release.
+    /// Receives a registered dock header activation from a pointer or assistive technology.
     fn on_dock_header_action(&mut self, _group: DockNodeId, _action: HeaderActionId) {}
 
     /// A custom dock palette. Native high-contrast preferences take precedence.

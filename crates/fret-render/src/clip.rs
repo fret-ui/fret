@@ -289,6 +289,15 @@ impl ClipShape {
         })
     }
 
+    /// Clips all host-composited ink, including focus rings, to the rounded inner border.
+    #[must_use]
+    pub const fn host_padding_box(bounds: Rect, corners: Corners, border: BorderWidths) -> Self {
+        Self::Box(ClipBox {
+            host_boundary: true,
+            ..ClipBox::padding_box(bounds, corners, border, [true; 2])
+        })
+    }
+
     /// Inset the snapped outer box by its painted borders. An open axis forms a strip.
     #[must_use]
     pub const fn padding_box(

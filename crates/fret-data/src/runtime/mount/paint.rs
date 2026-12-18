@@ -73,8 +73,13 @@ pub(super) struct IconOverrides {
 impl IconOverrides {
     // A multi-path SVG can mix filled and stroked paths. The renderer's icon-level
     // paint setters only support uniform masks, so resolve authored edits per path.
-    fn paint(self, path: &IconPath) -> (IconStyle, StrokeLineCap, StrokeLineJoin) {
+    fn paint(
+        self,
+        path: &IconPath,
+        has_strokes: bool,
+    ) -> (IconStyle, StrokeLineCap, StrokeLineJoin) {
         let width = match self.stroke_width.filter(|w| w.is_finite() && *w >= 0.) {
+            Some(_) if has_strokes && !matches!(path.style, IconStyle::Stroke { .. }) => 0.,
             Some(width) => width,
             None => match path.style {
                 IconStyle::Stroke { width } => width,
@@ -107,6 +112,10 @@ impl IconOverrides {
         if self == Self::default() {
             return super::resources::same_icon(source, current);
         }
+        let has_strokes = source
+            .paths()
+            .iter()
+            .any(|p| matches!(p.style, IconStyle::Stroke { .. }));
         self.view_box.unwrap_or(source.view_box()) == current.view_box()
             && source.is_mirrored_horizontal() == current.is_mirrored_horizontal()
             && source.paths().len() == current.paths().len()
@@ -116,7 +125,7 @@ impl IconOverrides {
                 .zip(current.paths())
                 .all(|(path, existing)| {
                     path.data == existing.data
-                        && self.paint(path)
+                        && self.paint(path, has_strokes)
                             == (existing.style, existing.line_cap, existing.line_join)
                 })
     }
@@ -126,8 +135,11 @@ impl IconOverrides {
             return source.clone();
         }
         let mut paths = source.paths().to_vec();
+        let has_strokes = paths
+            .iter()
+            .any(|p| matches!(p.style, IconStyle::Stroke { .. }));
         for path in &mut paths {
-            (path.style, path.line_cap, path.line_join) = self.paint(path);
+            (path.style, path.line_cap, path.line_join) = self.paint(path, has_strokes);
         }
         let icon =
             Icon::new_with_mask_identity(paths, self.view_box.unwrap_or(source.view_box()), None);

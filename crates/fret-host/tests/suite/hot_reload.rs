@@ -93,11 +93,16 @@ mod native {
         mut matches_expected: impl FnMut(&AssetStatus) -> bool,
     ) -> AssetStatus {
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut reported = false;
         loop {
             let changes = assets.poll_changes();
+            reported |= changes
+                .changed
+                .iter()
+                .any(|changed| changed.as_str() == uri);
             assert!(changes.errors.is_empty(), "{:?}", changes.errors);
             let status = assets.fetch(uri);
-            if matches_expected(&status) {
+            if matches_expected(&status) && reported {
                 return status;
             }
             wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -281,6 +286,36 @@ export component Status() { text &status("After") }"#,
 
     #[cfg(feature = "hot-reload")]
     #[test]
+    fn duplicate_writes_do_not_advance_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stable.txt");
+        let fence = dir.path().join("fence.txt");
+        fs::write(&path, b"same").unwrap();
+        fs::write(&fence, b"0").unwrap();
+        let (mut assets, wake) = watched(dir.path());
+        let rev = ready_bytes(&mut assets, "stable.txt", b"same");
+        ready_bytes(&mut assets, "fence.txt", b"0");
+        for value in [b"1", b"2"] {
+            // Overwrite without truncation, then use a later change as a watcher barrier.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .write_all(b"same")
+                .unwrap();
+            write_watched(&fence, value);
+            wait_for_status(
+                &mut assets,
+                &wake,
+                "fence.txt",
+                |status| matches!(status, AssetStatus::Ready { bytes, .. } if bytes.as_ref() == value),
+            );
+            assert_eq!(ready_bytes(&mut assets, "stable.txt", b"same"), rev);
+        }
+    }
+
+    #[cfg(feature = "hot-reload")]
+    #[test]
     fn recursive_watcher_recovers_a_missing_transitive_import_and_tracks_atomic_saves() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -334,17 +369,29 @@ export const color: Int = 1"#,
 
         let updated = b"@fret(1)\nexport const color: Int = 3";
         write_watched(&target, updated);
+        let mut snapshots = Vec::<AssetBytes>::new();
         let AssetStatus::Ready {
             rev: updated_rev, ..
-        } = wait_for_status(
-            &mut assets,
-            &wake,
-            colors,
-            |status| matches!(status, AssetStatus::Ready { bytes, rev } if bytes.as_ref() == updated && *rev > missing_rev + 2),
-        )
+        } = wait_for_status(&mut assets, &wake, colors, |status| {
+            let AssetStatus::Ready { bytes, .. } = status else {
+                return false;
+            };
+            if bytes.as_ref() != saved
+                && !snapshots.iter().any(|seen| seen.as_ref() == bytes.as_ref())
+            {
+                assert!(
+                    updated.starts_with(bytes.as_ref()),
+                    "unexpected write snapshot"
+                );
+                snapshots.push(bytes.clone());
+            }
+            bytes.as_ref() == updated
+        })
         else {
             unreachable!()
         };
+        assert!((1..=2).contains(&snapshots.len()));
+        assert_eq!(updated_rev, missing_rev + 2 + snapshots.len() as u64);
         assert_eq!(assets.revision(colors), Some(updated_rev));
 
         remove_watched(&target);

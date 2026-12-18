@@ -3,7 +3,7 @@
 mod icons;
 pub use icons::IconRegistrationError;
 pub(crate) use icons::IconRegistry;
-pub(super) use icons::{IconInputs, IconSample, same_icon};
+pub(super) use icons::{IconInputs, IconSample, same_icon, validate as validate_icon_name};
 
 use std::{
     collections::{BTreeMap, BTreeSet},

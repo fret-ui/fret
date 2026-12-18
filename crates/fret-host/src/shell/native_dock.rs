@@ -30,6 +30,10 @@ pub(super) fn header_button(
     // Keep action identity stable across scrolling, mirroring and priority changes.
     let id = accesskit::NodeId((1 << 62) | (6 << 56) | (hash.finish() & ((1 << 54) - 1)));
     let mut button = accesskit::Node::new(accesskit::Role::Button);
+    button.add_action(accesskit::Action::Click);
+    if let Some(tooltip) = visual.and_then(super::DockHeaderActionVisual::tooltip) {
+        button.set_description(tooltip);
+    }
     let label = visual
         .map(super::DockHeaderActionVisual::label)
         .unwrap_or_default();

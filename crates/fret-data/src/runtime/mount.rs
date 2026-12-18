@@ -119,6 +119,7 @@ pub struct BundleMountOptions<'a> {
     /// Decoded vector icons, keyed by verified `AssetRef<Icon>` digest.
     pub icons: &'a [([u8; 16], fret_render::Icon)],
     /// Static fallbacks for `icon://name` paths when the store has no published icon.
+    /// Duplicate names use the last supplied icon. Store publications take precedence.
     pub named_icons: &'a [(&'a str, fret_render::Icon)],
     /// Host fallback cursor icons, keyed by verified `AssetRef<Cursor>` digest.
     pub cursors: &'a [([u8; 16], fret_core::CursorIcon)],
@@ -1153,6 +1154,9 @@ impl FretBundle {
     }
 
     fn check_app_header(&self, options: BundleMountOptions<'_>) -> Result<(), BundleError> {
+        for (name, _) in options.named_icons {
+            resources::validate_icon_name(name).map_err(|_| mount_error("E410", "invalid named_icons key: expected a nonempty, trimmed name without NUL or icon:// prefix"))?;
+        }
         let header = self.header();
         if header.role != BundleRole::App
             || options

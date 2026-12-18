@@ -2143,6 +2143,18 @@ fn spacing_and_island_layers_follow_engine_paint_and_hit_order() {
         ..LayoutConfig::island()
     };
     assert!(WorkspaceManager::set_layout_config(&mut dock, config.clone()).unwrap());
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.] {
+        let mut invalid = config.clone();
+        invalid.tabs_chrome.left = bad;
+        assert!(WorkspaceManager::set_layout_config(&mut dock, invalid).is_err());
+        let mut invalid = config.clone();
+        invalid.island_inset.bottom = bad;
+        assert!(WorkspaceManager::set_layout_config(&mut dock, invalid).is_err());
+        let mut invalid = config.clone();
+        invalid.guide_hysteresis = bad;
+        assert!(WorkspaceManager::set_layout_config(&mut dock, invalid).is_err());
+        assert_eq!(dock.config(), &config);
+    }
     assert!(!original.matches(&dock));
     assert!(!WorkspaceManager::set_layout_config(&mut dock, config).unwrap());
     let reserved = frame(&dock);

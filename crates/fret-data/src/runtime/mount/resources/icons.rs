@@ -25,7 +25,7 @@ pub enum IconRegistrationError {
     InvalidSvg,
 }
 
-fn validate(name: &str) -> Result<(), IconRegistrationError> {
+pub(in crate::runtime::mount) fn validate(name: &str) -> Result<(), IconRegistrationError> {
     if name.is_empty() || name.trim() != name || name.contains('\0') || name.starts_with("icon://")
     {
         return Err(IconRegistrationError::InvalidName);
@@ -112,7 +112,14 @@ impl DataStore {
 }
 
 type Inbox = Mutex<IconWork>;
-type Readers = FxHashMap<SmolStr, FxHashMap<(u64, NodeId), Weak<Inbox>>>;
+type Bucket = FxHashMap<(u64, NodeId), Weak<Inbox>>;
+
+#[derive(Default)]
+struct Readers {
+    active: FxHashMap<SmolStr, Bucket>,
+    // Recycle a single small bucket without retaining historical names or large fan-outs.
+    spare: Bucket,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -129,7 +136,7 @@ impl IconRegistry {
     pub(crate) fn changed(&self, name: &str) {
         let Some(readers) = &self.readers else { return };
         let readers = lock(readers);
-        if let Some(nodes) = readers.get(name) {
+        if let Some(nodes) = readers.active.get(name) {
             for (&(_, node), inbox) in nodes {
                 if let Some(work) = inbox.upgrade() {
                     lock(&work).pending.insert(node);
@@ -173,10 +180,13 @@ struct IconWork {
 }
 
 fn unsubscribe(readers: &mut Readers, id: u64, node: NodeId, name: &str) {
-    if let Some(nodes) = readers.get_mut(name) {
+    if let Some(nodes) = readers.active.get_mut(name) {
         nodes.remove(&(id, node));
-        if nodes.is_empty() {
-            readers.remove(name);
+        if nodes.is_empty()
+            && let Some(empty) = readers.active.remove(name)
+            && empty.capacity() <= 16
+        {
+            readers.spare = empty;
         }
     }
 }
@@ -347,9 +357,10 @@ impl IconInputs {
         }
         if let Some((sample, occupant)) = next {
             work.removals.get_or_insert_with(|| tree.removal_cursor());
-            readers
+            let Readers { active, spare } = &mut *readers;
+            active
                 .entry(sample.name.clone())
-                .or_default()
+                .or_insert_with(|| std::mem::take(spare))
                 .insert((id, node), Arc::downgrade(&self.work));
             work.bindings.insert(
                 node,

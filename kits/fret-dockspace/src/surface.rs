@@ -229,6 +229,17 @@ impl DockChromeState {
         self
     }
 
+    /// Whether a slot is still registered, independently of the last presented frame.
+    pub fn has_header_action(&self, node: NodeId, id: dockspace_chrome::HeaderActionId) -> bool {
+        self.header_actions.get(&node).is_some_and(|slots| {
+            slots
+                .leading
+                .iter()
+                .chain(&slots.trailing)
+                .any(|slot| slot.id == id)
+        })
+    }
+
     /// Replaces a group's slots in logical order. Pass two empty slices to clear them.
     /// Registrations survive hidden or collapsed groups and changes of reading direction.
     pub fn set_header_actions(

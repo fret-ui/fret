@@ -152,6 +152,7 @@ pub struct TabTextNodes {
     tree: UiTree,
     nodes: HashMap<TabKey, NodeId>,
     titles: HashMap<ItemId, String>,
+    adornments: HashMap<ItemId, f64>,
 }
 
 impl TabTextNodes {
@@ -174,6 +175,16 @@ impl TabTextNodes {
         }
     }
 
+    /// Updates the extra logical width of this member's icon and status cue.
+    /// Returns whether tab geometry needs to be solved again.
+    pub fn set_decoration_width(&mut self, item: ItemId, width: f64) -> bool {
+        if width.is_finite() && width > 0. {
+            self.adornments.insert(item, width) != Some(width)
+        } else {
+            self.adornments.remove(&item).is_some()
+        }
+    }
+
     /// Resolves the display title for a `dockspace` [`TabMemberInfo`].
     pub fn title<'a>(&'a self, member: &'a TabMemberInfo) -> &'a str {
         match member.key {
@@ -186,6 +197,7 @@ impl TabTextNodes {
     pub fn remove(&mut self, text: &mut TextLayoutCache, key: TabKey) {
         if let TabKey::Item(item) = key {
             self.titles.remove(&item);
+            self.adornments.remove(&item);
         }
         if let Some(node) = self.nodes.remove(&key) {
             text.remove((self.tree.id(), node));
@@ -253,6 +265,11 @@ impl<'a> TabLabelMeasurer<'a> {
     pub fn tab_width(&mut self, member: &TabMemberInfo) -> f64 {
         let fallback = member.layout_title.as_deref().unwrap_or("");
         self.key_width(member.key, fallback)
+            + member
+                .item
+                .and_then(|item| self.nodes.adornments.get(&item))
+                .copied()
+                .unwrap_or_default()
     }
 
     /// Returns the max-content title width for an arbitrary `TabKey` and fallback title.

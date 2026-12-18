@@ -1694,7 +1694,7 @@ impl<A: HostApp> Driver<A> {
         self.publish_document_change(previous);
     }
 
-    fn dispatch_dock_chrome(
+    pub(super) fn dispatch_dock_chrome(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         window_focused: bool,
@@ -1708,6 +1708,12 @@ impl<A: HostApp> Driver<A> {
             return;
         };
         match (action, request.action) {
+            (
+                super::docking::DockChromeAction::HeaderAction { group, action },
+                accesskit::Action::Click,
+            ) => {
+                self.activate_dock_header(group, action);
+            }
             (super::docking::DockChromeAction::Splitter { id: splitter }, _) => {
                 if !window_focused {
                     return;
@@ -1814,9 +1820,35 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    fn activate_dock_header(&mut self, node: dockspace::NodeId, action: super::HeaderActionId) {
+        if !self
+            .session
+            .dock
+            .as_ref()
+            .is_some_and(|dock| dock.header_action_visible(node, action))
+        {
+            return;
+        }
+        self.app.on_dock_header_action(node, action);
+        if let Some(proxy) = &self.session.proxy {
+            let _ = proxy.send_event(HostEvent::DockHeaderAction {
+                window: HostWindowId::PRIMARY,
+                node,
+                action,
+            });
+        }
+    }
+
     pub(super) fn handle_host_event(&mut self, event_loop: &dyn ActiveEventLoop, event: HostEvent) {
         self.flush_mouse_motion(event_loop);
         match event {
+            // Activation is synchronous. Refresh app-owned chrome after the notification
+            // without replaying the callback when the event queue drains.
+            HostEvent::DockHeaderAction { window, .. } => {
+                if let Some(window) = self.session.windows.get(&window) {
+                    window.request_redraw();
+                }
+            }
             #[cfg(feature = "external-driver")]
             HostEvent::ExternalDriver => {
                 if let Some(mut runtime) = self.external_driver.take() {
