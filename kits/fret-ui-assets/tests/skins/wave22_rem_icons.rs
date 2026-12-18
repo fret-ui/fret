@@ -49,7 +49,7 @@ fn registered_svg_icons_keep_the_canonical_stroke_width() {
         .iter()
         .filter(|asset| asset.uri.ends_with(".svg"))
         .collect();
-    assert_eq!(icons.len(), 69);
+    assert_eq!(icons.len(), 75);
     for asset in icons {
         let source = crate::package_fixtures::source(&asset.uri);
         let icon = Icon::from_svg_bytes(source.as_bytes())
@@ -247,5 +247,87 @@ export component Fixture() {
             .ink_bounds(cell, [0, 0, 0, 255], 0)
             .unwrap_or_else(|| panic!("{name} rasterized without ink"));
         assert_eq!(ink.intersection(icon_box), Some(ink), "{name} overflowed");
+    }
+}
+
+#[test]
+fn dcc_icons_and_named_brand_render_tinted_at_double_scale() {
+    let glyphs = [
+        ("select", [209, 222, 246]),
+        ("move_tool", [105, 188, 255]),
+        ("rotate_tool", [109, 224, 184]),
+        ("scale_tool", [203, 161, 255]),
+        ("point_light", [255, 211, 107]),
+        ("prefab", [148, 170, 255]),
+        ("brand", [255, 128, 112]),
+    ];
+    let mut source = String::from(
+        r#"@fret(1)
+import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
+export component Fixture() {
+    row(w: 100%, h: 100%, pad: 8px, gap: 16px, bg: #171d29) {
+"#,
+    );
+    for (name, [r, g, b]) in glyphs {
+        let call = if name == "brand" {
+            String::from(r#"NamedIcon(name: "brand/logo""#)
+        } else {
+            format!("Icon(glyph: $Icons.{name}")
+        };
+        writeln!(
+            source,
+            r#"        {call}, size: 16dp, color: #{r:02x}{g:02x}{b:02x}, key: "{name}")"#
+        )
+        .unwrap();
+    }
+    source.push_str("    }\n}\n");
+    let mut ui = mount(source, [336., 48.]);
+    ui.set_screen_overlay(true);
+    ui.set_scale_factor(2.).unwrap();
+    ui.store.publish_icon_svg("brand/logo", br#"<svg viewBox="0 0 24 24"><path d="M3 3H22L18 8H3Z"/><path d="M3 11H16L12 16H8V21H3Z"/></svg>"#).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let capture = CpuGoldenRenderer::default().capture(&ui).unwrap();
+    assert_eq!(capture.image.size(), [672, 96]);
+    if let Some(path) = std::env::var_os("FRET_CAPTURE_P42_ICONS_PNG") {
+        capture.image.save_png(std::path::Path::new(&path)).unwrap();
+    }
+    assert_eq!(ui.draw_list().icons().len(), glyphs.len());
+    for (index, (name, tint)) in glyphs.into_iter().enumerate() {
+        let node = ui.tree.find_by_key(ui.root(), name).unwrap();
+        let bounds = ui.tree.content_bounds(node).unwrap();
+        assert_eq!([bounds.width, bounds.height], [32.; 2], "{name}");
+        let icon = &ui.draw_list().icons()[index];
+        assert_eq!(icon.paths().len(), if name == "brand" { 2 } else { 1 });
+        for path in icon.paths() {
+            validate_svg(&path.data)
+                .unwrap_or_else(|offset| panic!("{name} invalid at byte {offset}"));
+            assert_eq!(
+                path.style,
+                if name == "brand" {
+                    IconStyle::Fill
+                } else {
+                    IconStyle::Stroke { width: 2.25 }
+                }
+            );
+        }
+        let x = index as u32 * 96;
+        let mut tinted = 0;
+        for y in 0..96 {
+            for x in x..x + 96 {
+                let [r, g, b, a] = capture.image.pixel(x, y).unwrap();
+                if a == 255
+                    && [r, g, b]
+                        .into_iter()
+                        .zip(tint)
+                        .all(|(actual, expected)| actual.abs_diff(expected) <= 1)
+                {
+                    tinted += 1;
+                }
+            }
+        }
+        assert!(
+            tinted > 64,
+            "{name} painted only {tinted} fully tinted pixels"
+        );
     }
 }

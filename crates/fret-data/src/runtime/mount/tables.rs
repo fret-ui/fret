@@ -101,6 +101,7 @@ node_tables! {
     scroll_reveals: overlay::ScrollReveal,
     focus_observations: UiValue,
     published_textures: resources::NodeTextures,
+    published_icons: resources::IconSample,
     node_cursors: [u8; 16],
     transition_values: motion::TransitionValues,
     virtual_placements: virtual_window::Placement,
@@ -149,6 +150,7 @@ impl MountNodeTables {
         }
         if !same_image {
             self.published_textures.clear();
+            self.published_icons.clear();
         }
     }
 }

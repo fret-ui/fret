@@ -212,6 +212,7 @@ impl DataStore {
                 revealed = next;
             }
             self.flush_compiled_textures(tree, &mut stats);
+            self.flush_compiled_icons(tree, &mut stats);
             stats
         };
     }

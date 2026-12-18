@@ -2348,6 +2348,10 @@ impl Invalidation {
     pub(super) fn paths_changed(&self, mount: &MountedBundle) -> bool {
         self.binding_paths_changed()
             || mount
+                .icon_inputs
+                .as_ref()
+                .is_some_and(|icons| icons.pending())
+            || mount
                 .texture_inputs
                 .as_ref()
                 .is_some_and(|textures| textures.pending())
@@ -2550,6 +2554,9 @@ impl Invalidation {
         }
         if let Some(textures) = &mount.texture_inputs {
             textures.collect(|index| self.work.nodes.insert(index));
+        }
+        if let Some(icons) = &mount.icon_inputs {
+            icons.collect(tree, |index| self.work.nodes.insert(index));
         }
         let view = Self::view(mount, tree);
         let layout = tree.settled_layout_revision();

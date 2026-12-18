@@ -1,5 +1,10 @@
 //! Connects verified image assets to the host's texture publications.
 
+mod icons;
+pub use icons::IconRegistrationError;
+pub(crate) use icons::IconRegistry;
+pub(super) use icons::{IconInputs, IconSample, same_icon};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},

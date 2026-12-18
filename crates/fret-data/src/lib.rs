@@ -63,6 +63,7 @@ pub use patch::{
     WriterAuthority,
 };
 pub use reflect::{FieldKind, FieldMeta, FieldRejection, UiReflect, UiSchema};
+pub use runtime::mount::resources::IconRegistrationError;
 pub use sandbox::{
     ActionPermission, BlueprintDraft, GpuAdmissionLimits, GpuAdmissionResource, GpuSurfaceBounds,
     MountProfile, SandboxLimit, SandboxLimits, SandboxPolicy, SandboxTags, ValidationIssue,

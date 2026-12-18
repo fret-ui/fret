@@ -606,6 +606,11 @@ impl MountedBundle {
                 .iter()
                 .map(|(&digest, icon)| (digest, icon.clone()))
                 .collect::<Vec<_>>(),
+            named_icons: &self
+                .named_icons
+                .iter()
+                .map(|(name, icon)| (name.as_str(), icon.clone()))
+                .collect::<Vec<_>>(),
             cursors: &self
                 .cursors
                 .iter()
@@ -624,7 +629,8 @@ impl MountedBundle {
             sandbox: self.sandbox.as_ref().map(|sandbox| sandbox.policy.as_ref()),
             namespace: self.sandbox.as_ref().map(|sandbox| &sandbox.namespace),
             capture_properties: self.capture_properties,
-            ..Default::default()
+            parent: None,
+            host_schema_hash: None,
         };
         let window_only = !reconcile.force
             && !reconcile.reset

@@ -118,6 +118,8 @@ pub struct BundleMountOptions<'a> {
     pub textures: &'a [([u8; 16], fret_render::TextureId)],
     /// Decoded vector icons, keyed by verified `AssetRef<Icon>` digest.
     pub icons: &'a [([u8; 16], fret_render::Icon)],
+    /// Static fallbacks for `icon://name` paths when the store has no published icon.
+    pub named_icons: &'a [(&'a str, fret_render::Icon)],
     /// Host fallback cursor icons, keyed by verified `AssetRef<Cursor>` digest.
     pub cursors: &'a [([u8; 16], fret_core::CursorIcon)],
     /// Host material bindings matched against the App's reflected layouts by name.
@@ -195,6 +197,13 @@ impl<'a> BundleMountOptions<'a> {
     #[must_use]
     pub fn with_textures(mut self, textures: &'a [([u8; 16], fret_render::TextureId)]) -> Self {
         self.textures = textures;
+        self
+    }
+
+    /// Supplies mount-local vector fallbacks keyed by logical name.
+    #[must_use]
+    pub fn with_named_icons(mut self, icons: &'a [(&'a str, fret_render::Icon)]) -> Self {
+        self.named_icons = icons;
         self
     }
 
@@ -1099,6 +1108,8 @@ pub struct MountedBundle {
     textures: BTreeMap<[u8; 16], fret_render::TextureId>,
     texture_inputs: Option<Arc<resources::TextureInputs>>,
     icons: BTreeMap<[u8; 16], fret_render::Icon>,
+    named_icons: BTreeMap<SmolStr, fret_render::Icon>,
+    icon_inputs: Option<resources::IconInputs>,
     cursors: BTreeMap<[u8; 16], fret_core::CursorIcon>,
     package: Option<[u8; 16]>,
     mods: Vec<ModLayer>,
@@ -1489,6 +1500,32 @@ impl FretBundle {
         let input_tree = prior
             .and_then(|(_, reconcile)| reconcile.prior_tree)
             .unwrap_or(tree);
+        let BundleMountOptions {
+            parent: _,
+            extern_paths: _,
+            actions: _,
+            tags,
+            parameters,
+            allow_incomplete_parameters,
+            record_fields: _,
+            package,
+            schema_names,
+            inherited_row_themes,
+            host_schema_hash,
+            environment,
+            input_roles,
+            presentation_seat,
+            textures,
+            icons,
+            named_icons,
+            cursors,
+            materials: _,
+            virtual_adapters,
+            profile,
+            sandbox: _,
+            namespace: _,
+            capture_properties,
+        } = options;
         Box::new(MountedBundle {
             prior_indices: None,
             bundle: self.clone(),
@@ -1508,7 +1545,7 @@ impl FretBundle {
             computed_readbacks_dirty: SmallVec::new(),
             computed_faults: FxHashMap::default(),
             token_readbacks: token_readback::Readbacks::default(),
-            capture_properties: options.capture_properties,
+            capture_properties,
             property_scratch: Vec::new(),
             preview_paint: Vec::new(),
             control_changes: controls::ControlChanges::default(),
@@ -1539,15 +1576,14 @@ impl FretBundle {
             loop_reads: BTreeSet::new(),
             loop_revisions: BTreeMap::new(),
             loop_dags: Vec::new(),
-            structure_environment: options.environment,
+            structure_environment: environment,
             structure_direction: tree.root_direction(),
             row_projection: None,
-            virtual_adapters: options.virtual_adapters.cloned().unwrap_or_default(),
+            virtual_adapters: virtual_adapters.cloned().unwrap_or_default(),
             virtual_revisions: virtual_sources
                 .values()
                 .map(|source| {
-                    let revision = options
-                        .virtual_adapters
+                    let revision = virtual_adapters
                         .and_then(|adapters| adapters.get(&source.name))
                         .map(adapter_revision);
                     (source.name.clone(), revision)
@@ -1561,35 +1597,33 @@ impl FretBundle {
             structure_generation: 0,
             entry: EntryInputs {
                 name: SmolStr::new(entry),
-                allow_incomplete_parameters: options.allow_incomplete_parameters,
-                parameters: options
-                    .parameters
+                allow_incomplete_parameters,
+                parameters: parameters
                     .iter()
                     .map(|(name, value)| (SmolStr::new(name), value.clone()))
                     .collect(),
-                schema_names: options.schema_names.iter().map(SmolStr::new).collect(),
-                package_name: options.package.map(SmolStr::new),
+                schema_names: schema_names.iter().map(SmolStr::new).collect(),
+                package_name: package.map(SmolStr::new),
             },
-            inherited_row_themes: SmallVec::from_slice(options.inherited_row_themes),
+            inherited_row_themes: SmallVec::from_slice(inherited_row_themes),
             globals: FxHashMap::default(),
             record_fields,
-            tags: options.tags.to_vec(),
-            profile: options.profile,
+            tags: tags.to_vec(),
+            profile,
             sandbox,
             sandbox_surface: None,
             sandbox_gpu: GpuAdmissionBudget::default(),
             sandbox_retained_gpu: GpuAdmissionBudget::default(),
             sandbox_gpu_lease: None,
-            environment: options.environment,
-            host_environment: options.environment,
+            environment,
+            host_environment: environment,
             host_schema_pin: previous
                 .and_then(|prior| prior.host_schema_pin)
-                .or(options.host_schema_hash),
-            input_roles: options.input_roles.to_vec(),
+                .or(host_schema_hash),
+            input_roles: input_roles.to_vec(),
             role_generations: input_seats.map_or_else(
                 || {
-                    options
-                        .input_roles
+                    input_roles
                         .iter()
                         .map(|(name, seat)| (name.clone(), tree.input_seat_generation(*seat)))
                         .collect()
@@ -1602,30 +1636,32 @@ impl FretBundle {
                         .collect()
                 },
             ),
-            presentation_seat: options.presentation_seat,
+            presentation_seat,
             presentation_seat_generation: input_seats.map_or_else(
-                || tree.input_seat_generation(options.presentation_seat),
+                || tree.input_seat_generation(presentation_seat),
                 |input| input.presentation.1,
             ),
-            seat_generations: std::iter::once(options.presentation_seat)
-                .chain(options.input_roles.iter().map(|(_, seat)| *seat))
+            seat_generations: std::iter::once(presentation_seat)
+                .chain(input_roles.iter().map(|(_, seat)| *seat))
                 .map(|seat| (seat, input_tree.input_seat_generation(seat)))
                 .collect(),
             decorator_sites: Vec::new(),
             decorators: Vec::new(),
             portal_sites: Vec::new(),
             queries: Default::default(),
-            package: options
-                .package
-                .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
-            textures: options.textures.iter().copied().collect(),
+            package: package.map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
+            textures: textures.iter().copied().collect(),
             texture_inputs: None,
-            icons: options
-                .icons
+            icons: icons
                 .iter()
                 .map(|(digest, icon)| (*digest, icon.clone()))
                 .collect(),
-            cursors: options.cursors.iter().copied().collect(),
+            named_icons: named_icons
+                .iter()
+                .map(|(name, icon)| (SmolStr::new(name), icon.clone()))
+                .collect(),
+            icon_inputs: None,
+            cursors: cursors.iter().copied().collect(),
             mods: Vec::new(),
             motion_generation: 0,
             choreography: Vec::new(),
@@ -2838,6 +2874,7 @@ impl MountedBundle {
         self.instances.clear();
         self.bus = HostBus::default();
         self.texture_inputs = None;
+        self.icon_inputs = None;
         self.decorator_sites.clear();
         self.decorators.clear();
         self.presence_changes.clear();

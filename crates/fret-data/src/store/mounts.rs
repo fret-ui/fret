@@ -91,6 +91,7 @@ impl DataStore {
     pub fn remove_tree(&mut self, tree: TreeId) {
         self.trees.remove(&tree);
         self.compiled_texture_inputs.remove(&tree);
+        self.icon_registry.remove_tree(tree);
         self.bundle_choreography.remove_tree(tree);
         self.material_paint_revisions.remove(&tree);
         self.surface_removals.remove(&tree);

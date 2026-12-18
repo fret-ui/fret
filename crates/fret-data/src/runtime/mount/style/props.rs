@@ -1185,7 +1185,7 @@ impl Projection<'_> {
             Path | ViewBox | StrokeWidth | FillRule | StrokeLinecap | StrokeLinejoin => {
                 if node.tag == "icon" {
                     self.media
-                        .project_icon(prop, value, bundle, tree, node.node, self.units);
+                        .project_icon(prop, value, input, tree, node.node, self.units);
                 }
             }
             Fit => self.media.project_fit(value),
