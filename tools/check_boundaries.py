@@ -3963,17 +3963,141 @@ GPU_DESCRIPTOR_CREATORS = {
 }
 GPU_DESCRIPTORS = frozenset(GPU_DESCRIPTOR_CREATORS.values())
 GPU_LABEL = re.compile(r"fret\.[a-z0-9_]+(?:\.[a-z0-9_]+)+")
+GPU_DEBUG_GROUP_GUARD_FILE = "crates/fret-wgpu/src/debug_labels.rs"
+GPU_DEBUG_LABEL_DIRECTORIES = (
+    "crates/fret-wgpu/src",
+    "crates/fret-host/src",
+    "bridges/fret-bevy/src",
+    "crates/fret-host/examples/live_hud",
+    "crates/fret-host/examples/phantom_hud",
+    "crates/fret-host/examples/three_kingdoms_menu",
+)
+
+
+def _is_static_label_path(expression: list[str]) -> bool:
+    if not expression:
+        return False
+    tokens = expression[1:] if expression[0] == "::" else expression
+    if not tokens or len(tokens) % 2 == 0:
+        return False
+    for idx, token in enumerate(tokens):
+        if idx % 2 == 0:
+            if not token.isidentifier() or token in {"None", "true", "false"}:
+                return False
+        elif token != "::":
+            return False
+    return True
+
+
+def _validate_match_label_expression(expression: list[str]) -> str | None:
+    expr_groups = rust_groups(expression)
+    body_start = None
+    index = 1
+    while index < len(expression):
+        if expression[index] == "{" and index in expr_groups:
+            body_start = index
+            break
+        index = expr_groups.get(index, index) + 1
+    if body_start is None or expr_groups.get(body_start) != len(expression) - 1:
+        return "use a static GPU label instead of a dynamic expression"
+    arm_count = 0
+    cursor = body_start + 1
+    body_end = len(expression) - 1
+    while cursor < body_end:
+        arrow = None
+        scan = cursor
+        while scan < body_end:
+            if expression[scan:scan + 2] == ["=", ">"]:
+                arrow = scan
+                break
+            scan = expr_groups.get(scan, scan) + 1
+        if arrow is None:
+            return "use a static GPU label instead of a dynamic expression"
+        arm_start = arrow + 2
+        if arm_start < body_end and expression[arm_start] == "{" and arm_start in expr_groups:
+            arm_end = expr_groups[arm_start]
+            arm_expr = expression[arm_start + 1:arm_end]
+            cursor = arm_end + 1
+            if cursor < body_end and expression[cursor] == ",":
+                cursor += 1
+        else:
+            arm_end = min(rust_decl_end(expression, expr_groups, arm_start, {",", "}"}), body_end)
+            arm_expr = expression[arm_start:arm_end]
+            cursor = arm_end + 1
+        if problem := gpu_label_expression(arm_expr):
+            return problem
+        arm_count += 1
+    if arm_count == 0:
+        return "use a static GPU label instead of a dynamic expression"
+    return None
+
+
+def _validate_if_label_expression(expression: list[str]) -> str | None:
+    expr_groups = rust_groups(expression)
+    cursor = 0
+    saw_else = False
+    while cursor < len(expression):
+        if expression[cursor] == "if":
+            cursor += 1
+            while cursor < len(expression) and expression[cursor] != "{":
+                cursor = expr_groups.get(cursor, cursor) + 1
+            if cursor >= len(expression) or cursor not in expr_groups:
+                return "use a static GPU label instead of a dynamic expression"
+            branch_end = expr_groups[cursor]
+            if problem := gpu_label_expression(expression[cursor + 1:branch_end]):
+                return problem
+            cursor = branch_end + 1
+            if cursor >= len(expression) or expression[cursor] != "else":
+                return "use a static GPU label instead of a dynamic expression"
+            cursor += 1
+            if cursor < len(expression) and expression[cursor] == "if":
+                continue
+            if cursor >= len(expression) or expression[cursor] != "{" or cursor not in expr_groups:
+                return "use a static GPU label instead of a dynamic expression"
+            else_end = expr_groups[cursor]
+            if problem := gpu_label_expression(expression[cursor + 1:else_end]):
+                return problem
+            cursor = else_end + 1
+            saw_else = True
+            break
+        return "use a static GPU label instead of a dynamic expression"
+    if not saw_else or cursor != len(expression):
+        return "use a static GPU label instead of a dynamic expression"
+    return None
 
 
 def gpu_label_expression(expression: list[str]) -> str | None:
+    if not expression:
+        return "use a static GPU label instead of a dynamic expression"
     if any(left == "format" and right == "!" for left, right in zip(expression, expression[1:])):
         return "use a static GPU label instead of format!()"
-    if expression[:1] == ["&"]:
-        expression = expression[1:]
+    borrowed = False
+    while True:
+        if expression[:1] == ["&"]:
+            borrowed = True
+            expression = expression[1:]
+            continue
+        if expression[:1] == ["("] and expression[-1:] == [")"]:
+            expr_groups = rust_groups(expression)
+            if expr_groups.get(0) == len(expression) - 1:
+                expression = expression[1:-1]
+                continue
+        break
+    if not expression:
+        return "use a static GPU label instead of a dynamic expression"
     if len(expression) == 1 and (label := rust_path_literal(expression[0])) is not None:
         if not GPU_LABEL.fullmatch(label):
             return f"noncanonical GPU label {label!r}"
-    return None
+        return None
+    if _is_static_label_path(expression):
+        if borrowed and not expression[-1].isupper():
+            return "use a static GPU label instead of borrowing a local value"
+        return None
+    if expression[0] == "match":
+        return _validate_match_label_expression(expression)
+    if expression[0] == "if":
+        return _validate_if_label_expression(expression)
+    return "use a static GPU label instead of a dynamic expression"
 
 
 def gpu_descriptor_label(tokens: list[str], groups: dict[int, int], index: int, end: int) -> str | None:
@@ -3996,15 +4120,114 @@ def gpu_descriptor_label(tokens: list[str], groups: dict[int, int], index: int, 
                     args = args[:-1]
                 if problem := gpu_label_expression(args):
                     return f"{name}: {problem}"
-            return None
+                return None
+            return f"{name}: label must be Some(<static GPU label>)"
         if tokens[field:stop] == ["label"]:
-            return None
+            return f"{name}: label must be Some(<static GPU label>)"
         field = stop + 1
     return f"{name}: missing explicit GPU label"
 
 
+def _strip_ref_tokens(value: list[str]) -> list[str]:
+    while value:
+        if value[0] == "&":
+            value = value[1:]
+            if value[:1] == ["mut"]:
+                value = value[1:]
+            continue
+        if value[0] == "(" and value[-1] == ")":
+            value_groups = rust_groups(value)
+            if value_groups.get(0) == len(value) - 1:
+                value = value[1:-1]
+                continue
+        break
+    return value
+
+
+def _is_direct_creator_default_arg(tokens: list[str], path_start: int) -> bool:
+    # Walk back to the opening `(` of an enclosing call if directly inside its argument list.
+    depth = 0
+    scan = path_start - 1
+    while scan >= 0:
+        tok = tokens[scan]
+        if tok in {")", "]", "}"}:
+            depth += 1
+        elif tok in {"(", "[", "{"}:
+            if depth == 0:
+                if tok == "(" and scan >= 2 and tokens[scan - 1] in GPU_DESCRIPTOR_CREATORS and tokens[scan - 2] in {".", "::"}:
+                    return True
+                return False
+            depth -= 1
+        elif tok == ";" and depth == 0:
+            return False
+        scan -= 1
+    return False
+
+
+def _local_default_descriptor_binding(
+    tokens: list[str], groups: dict[int, int], call_index: int, var_name: str,
+) -> bool:
+    # Find the innermost enclosing `{` block for the creator call.
+    block_starts: list[int] = []
+    for open_idx, close_idx in groups.items():
+        if tokens[open_idx] == "{" and open_idx < call_index < close_idx:
+            block_starts.append(open_idx)
+    if not block_starts:
+        return False
+    block_starts.sort()
+    is_default = False
+    for open_idx in block_starts:
+        cursor = open_idx + 1
+        while cursor < call_index:
+            tok = tokens[cursor]
+            if tok == "let":
+                pat = cursor + 1
+                if pat < call_index and tokens[pat] == "mut":
+                    pat += 1
+                if pat < call_index and tokens[pat] == var_name:
+                    eq = rust_decl_end(tokens, groups, pat + 1, {"=", ";"})
+                    if eq < call_index and tokens[eq] == "=":
+                        stmt_end = min(rust_decl_end(tokens, groups, eq + 1, {";"}), call_index)
+                        rhs = _strip_ref_tokens(tokens[eq + 1:stmt_end])
+                        is_default = rhs[-5:] == ["Default", "::", "default", "(", ")"]
+                        cursor = stmt_end + 1
+                        continue
+            elif tok == var_name and cursor + 1 < call_index:
+                if tokens[cursor + 1] == "=" and (cursor == 0 or tokens[cursor - 1] not in {".", "::"}):
+                    stmt_end = min(rust_decl_end(tokens, groups, cursor + 2, {";"}), call_index)
+                    rhs = _strip_ref_tokens(tokens[cursor + 2:stmt_end])
+                    is_default = rhs[-5:] == ["Default", "::", "default", "(", ")"]
+                    cursor = stmt_end + 1
+                    continue
+                if tokens[cursor + 1:cursor + 4] == [".", "label", "="]:
+                    stmt_end = min(rust_decl_end(tokens, groups, cursor + 4, {";"}), call_index)
+                    rhs = tokens[cursor + 4:stmt_end]
+                    if rhs[:2] == ["Some", "("] and rhs[-1:] == [")"]:
+                        args = rhs[2:-1]
+                        if args[-1:] == [","]:
+                            args = args[:-1]
+                        if gpu_label_expression(args) is None:
+                            is_default = False
+                    cursor = stmt_end + 1
+                    continue
+            if cursor in groups and groups[cursor] < call_index:
+                cursor = groups[cursor] + 1
+            else:
+                cursor += 1
+    return is_default
+
+
 def gpu_debug_label_rule(tokens: list[str], groups: dict[int, int], index: int) -> str | None:
     name = tokens[index]
+    if name in GPU_DESCRIPTORS and tokens[index + 1:index + 5] == ["::", "default", "(", ")"]:
+        path = index
+        while path >= 2 and tokens[path - 1] == "::":
+            path -= 2
+        if path > 0 and tokens[path - 1] == "..":
+            return None
+        if _is_direct_creator_default_arg(tokens, path):
+            return None
+        return f"{name}: default descriptor requires an explicit static GPU label"
     start = index + 1
     end = groups.get(start)
     if end is None:
@@ -4029,6 +4252,10 @@ def gpu_debug_label_rule(tokens: list[str], groups: dict[int, int], index: int) 
             value[-5:-4] in (["Default"], [GPU_DESCRIPTOR_CREATORS[name]])
         ):
             return f"{name}: default descriptor requires an explicit static GPU label"
+        stripped = _strip_ref_tokens(value)
+        if len(stripped) == 1 and stripped[0].isidentifier():
+            if _local_default_descriptor_binding(tokens, groups, index, stripped[0]):
+                return f"{name}: default descriptor bound to '{stripped[0]}' requires an explicit static GPU label"
     if name in {"push_debug_group", "insert_debug_marker"}:
         args = tokens[argument:end]
         if args[-1:] == [","]:
@@ -4044,11 +4271,11 @@ def gpu_debug_label_rule(tokens: list[str], groups: dict[int, int], index: int) 
 
 
 def check_gpu_debug_labels(root: Path) -> list[str]:
-    """Checks production GPU descriptors, capture markers, and debug group pairing."""
+    """Checks production GPU descriptors, capture markers, and debug group guard hygiene."""
     root = root.resolve()
     sources = {
         path: path.read_text(encoding="utf-8")
-        for directory in ("crates/fret-wgpu/src", "crates/fret-host/src", "bridges/fret-bevy/src")
+        for directory in GPU_DEBUG_LABEL_DIRECTORIES
         for path in (root / directory).rglob("*.rs")
     }
 
@@ -4063,9 +4290,17 @@ def check_gpu_debug_labels(root: Path) -> list[str]:
         relative = path.relative_to(root).as_posix()
         api, _, problem = diagnostic.partition(": ")
         if api in {"push_debug_group", "pop_debug_group"}:
-            pushes, pops = groups.setdefault(relative, ([], []))
-            (pushes if api == "push_debug_group" else pops).append(line)
-            if not problem:
+            if relative == GPU_DEBUG_GROUP_GUARD_FILE:
+                pushes, pops = groups.setdefault(relative, ([], []))
+                (pushes if api == "push_debug_group" else pops).append(line)
+                if not problem:
+                    continue
+            else:
+                if problem:
+                    errors.append(f"{relative}:{line}: {diagnostic}")
+                errors.append(
+                    f"{relative}:{line}: {api}: use EncoderDebugGroup or RenderPassDebugGroup instead of raw {api}"
+                )
                 continue
         errors.append(f"{relative}:{line}: {diagnostic}")
     for relative, (pushes, pops) in groups.items():

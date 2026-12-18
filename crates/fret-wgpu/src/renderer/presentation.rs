@@ -32,6 +32,14 @@ impl SdrSurface {
         self.composition == Format::Rgba16Float
     }
 
+    pub(super) fn blit_pass_pixels(&self, extent: [u32; 2]) -> u64 {
+        if self.needs_blit() {
+            super::pixel_area(extent)
+        } else {
+            0
+        }
+    }
+
     pub(super) fn render_target(
         &self,
         target: PassTargetKey,
@@ -120,6 +128,12 @@ impl UiPassState {
             .as_ref()
             .and_then(|surface| surface.linear.as_ref())
             .map_or(0, |target| texture_bytes(target.view.texture()))
+    }
+
+    pub(super) fn presentation_blit_pixels(&self, extent: [u32; 2]) -> u64 {
+        self.sdr_surface
+            .as_ref()
+            .map_or(0, |surface| surface.blit_pass_pixels(extent))
     }
 }
 

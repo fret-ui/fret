@@ -112,9 +112,9 @@ pub fn upload_srgb_sprite(
             },
         );
     }
-    Ok(ExternalTextureDesc::from_texture_view(
-        &texture,
-        &debug_labels::view_descriptor(debug_labels::VIEW_SPRITE),
+    Ok(ExternalTextureDesc::from_static_texture_view(
+        texture,
+        debug_labels::VIEW_SPRITE,
         ColorTransfer::Linear,
         AlphaMode::Premultiplied,
         sampler,

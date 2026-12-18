@@ -1241,12 +1241,12 @@ impl MaterialAdmissionPolicy {
         self
     }
 
-    /// Returns the budget for the authored shader's static complexity score.
+    /// Returns the budget for the authored shader's static statement and expression complexity score.
     pub const fn max_statement_complexity(&self) -> usize {
         self.max_statement_complexity
     }
 
-    /// Reduces the static complexity budget to at most the given limit.
+    /// Reduces the static statement and expression complexity budget to at most the given limit.
     #[must_use]
     pub fn with_max_statement_complexity(mut self, limit: usize) -> Self {
         self.max_statement_complexity = self.max_statement_complexity.min(limit);
@@ -1405,8 +1405,10 @@ impl MaterialShaderReflection {
         self.sampler_binding_count
     }
 
-    /// Returns the static score. Statement terminators cost one point, conditional
-    /// and switch clauses cost four, and loop declarations cost 32 each.
+    /// Returns the static complexity score for statements, expressions, calls, branches, and loops.
+    /// Statement terminators, calls, and expression operators inside function bodies cost one point
+    /// each; conditional and switch clauses cost four; `for` and `while` loops cost 32; bounded
+    /// `loop` blocks cost 64.
     pub const fn statement_complexity(&self) -> usize {
         self.statement_complexity
     }
@@ -1416,7 +1418,7 @@ impl MaterialShaderReflection {
         self.source_bytes
     }
 
-    /// Returns whether the authored code contains a call to Fret's clip coverage helper.
+    /// Returns whether the fragment entry point calls or reaches Fret's clip coverage helper.
     pub const fn uses_fret_clip_coverage(&self) -> bool {
         self.uses_fret_clip_coverage
     }
@@ -1498,13 +1500,15 @@ pub enum MaterialAdmissionError {
     ReadWriteStorageDisallowed,
     /// The shader uses an atomic type or operation without host permission.
     AtomicsDisallowed,
-    /// The shader exceeds the static statement complexity budget.
+    /// The shader exceeds the static statement and expression complexity budget.
     ComplexityBudgetExceeded {
         /// Observed complexity score.
         score: usize,
         /// Maximum allowed score.
         limit: usize,
     },
+    /// The shader contains a `loop` block without an exiting `break`, `return`, or `discard`.
+    UnboundedLoop,
     /// An access or annotation lies outside the permitted instance payload.
     PayloadOutOfRange {
         /// Exclusive byte end of the access, saturated when unrepresentable.
@@ -1512,7 +1516,7 @@ pub enum MaterialAdmissionError {
         /// Maximum permitted payload byte extent.
         limit: usize,
     },
-    /// The supplied pipeline layout does not cover the reflected shader layout.
+    /// The supplied pipeline or host uniform layout does not match the reflected shader layout.
     LayoutMismatch {
         /// Digest of the shader whose reflected layout must be satisfied.
         expected_digest: [u8; 32],
@@ -1585,6 +1589,9 @@ impl fmt::Display for MaterialAdmissionError {
                     formatter,
                     "material complexity is {score}, limit is {limit}"
                 )
+            }
+            Self::UnboundedLoop => {
+                formatter.write_str("material contains an unbounded loop without break or return")
             }
             Self::PayloadOutOfRange {
                 accessed_bytes,
@@ -1848,6 +1855,12 @@ struct MaterialDeclarationAttributes {
     fragment: bool,
 }
 
+struct ParsedMaterialItem<'a> {
+    tokens: Range<usize>,
+    symbol: Option<&'a str>,
+    is_fragment_entry: bool,
+}
+
 fn reflect_material_source(
     source: &str,
     vertex_entry: &str,
@@ -1858,6 +1871,7 @@ fn reflect_material_source(
     let mut parser = ShaderParser::new(MATERIAL_SOURCE, source)?;
     let mut pending_bindings = BTreeMap::new();
     let mut aliases = BTreeMap::new();
+    let mut parsed_items = Vec::new();
     let mut group_counts = [0; MAX_MATERIAL_GROUP as usize];
     let mut payload_fields = Vec::new();
     let mut payload_attributes = Vec::new();
@@ -1920,10 +1934,14 @@ fn reflect_material_source(
         if leading_directives {
             directive_end = tokens.last().map_or(directive_end, |token| token.end());
         }
+        let mut is_fragment_entry = false;
         if let Some(name) = item.symbol {
             if kind.text == "fn" && tokens.get(2).is_some_and(|token| token.text == "(") {
                 found_vertex |= attrs.vertex && name == vertex_entry;
-                found_fragment |= attrs.fragment && name == fragment_entry;
+                if attrs.fragment && name == fragment_entry {
+                    found_fragment = true;
+                    is_fragment_entry = true;
+                }
             } else if let [_, _, equals, ty, ..] = tokens
                 && kind.text == "alias"
                 && equals.text == "="
@@ -1950,7 +1968,7 @@ fn reflect_material_source(
                 });
             }
             if pending_bindings
-                .insert((group, binding), (name, item.tokens))
+                .insert((group, binding), (name, item.tokens.clone()))
                 .is_some()
             {
                 return Err(MaterialAdmissionError::DuplicateBinding { group, binding });
@@ -1965,7 +1983,30 @@ fn reflect_material_source(
                 });
             }
         }
-        usage.scan(tokens, policy)?;
+        parsed_items.push(ParsedMaterialItem {
+            tokens: item.tokens,
+            symbol: item.symbol,
+            is_fragment_entry,
+        });
+    }
+
+    let type_env = MaterialTypeEnv::collect(&parser.tokens, &parsed_items, &aliases);
+    let mut fn_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut fragment_callees: BTreeSet<&str> = BTreeSet::new();
+    for item in &parsed_items {
+        let tokens = &parser.tokens[item.tokens.clone()];
+        usage.scan(tokens, &type_env, policy)?;
+        if tokens.first().is_some_and(|token| token.text == "fn")
+            && tokens.get(2).is_some_and(|token| token.text == "(")
+            && let Some(body_start) = tokens.iter().position(|token| token.text == "{")
+        {
+            let callees = collect_function_callees(&tokens[body_start + 1..]);
+            if item.is_fragment_entry {
+                fragment_callees.extend(callees);
+            } else if let Some(name) = item.symbol {
+                fn_callees.entry(name).or_default().extend(callees);
+            }
+        }
     }
 
     for (found, stage, expected) in [
@@ -1979,6 +2020,7 @@ fn reflect_material_source(
             });
         }
     }
+    let uses_fret_clip_coverage = reaches_clip_coverage(&fragment_callees, &fn_callees);
     let extra_bind_group_count = pending_bindings
         .last_key_value()
         .map_or(0, |(&(group, _), _)| group);
@@ -2013,7 +2055,7 @@ fn reflect_material_source(
             sampler_binding_count: counts.samplers,
             statement_complexity: usage.complexity,
             source_bytes,
-            uses_fret_clip_coverage: usage.clip_coverage,
+            uses_fret_clip_coverage,
             payload_words_referenced: usage.payload_words,
         },
     })
@@ -2187,10 +2229,536 @@ fn check_payload_extent(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BindingKind<'a> {
+    Instance,
+    InstanceArray,
+    PayloadArray,
+    Struct(&'a str),
+    Other,
+}
+
+struct MaterialTypeEnv<'a, 'b> {
+    aliases: &'b BTreeMap<&'a str, &'a str>,
+    struct_names: BTreeSet<&'a str>,
+    struct_fields: BTreeMap<&'a str, BTreeMap<&'a str, BindingKind<'a>>>,
+    instance_returning_fns: BTreeSet<&'a str>,
+    module_bindings: BTreeMap<&'a str, BindingKind<'a>>,
+}
+
+impl<'a, 'b> MaterialTypeEnv<'a, 'b> {
+    fn collect(
+        all_tokens: &[ShaderToken<'a>],
+        items: &[ParsedMaterialItem<'a>],
+        aliases: &'b BTreeMap<&'a str, &'a str>,
+    ) -> Self {
+        let mut struct_names = BTreeSet::new();
+        for item in items {
+            let tokens = &all_tokens[item.tokens.clone()];
+            if tokens.first().is_some_and(|t| t.text == "struct")
+                && let Some(name) = item.symbol
+            {
+                struct_names.insert(name);
+            }
+        }
+        let mut struct_fields: BTreeMap<&'a str, BTreeMap<&'a str, BindingKind<'a>>> =
+            BTreeMap::new();
+        let mut instance_returning_fns = BTreeSet::from(["fret_material_instance"]);
+        let mut module_bindings = BTreeMap::from([
+            ("fret_instances", BindingKind::InstanceArray),
+            ("fret_material_instances", BindingKind::InstanceArray),
+        ]);
+        for item in items {
+            let tokens = &all_tokens[item.tokens.clone()];
+            let Some(kind) = tokens.first().map(|t| t.text) else {
+                continue;
+            };
+            match kind {
+                "struct" => {
+                    let Some(struct_name) = item.symbol else {
+                        continue;
+                    };
+                    let Some(open) = tokens.iter().position(|t| t.text == "{") else {
+                        continue;
+                    };
+                    let Some(close) = find_matching_delimiter(tokens, open, "{", "}") else {
+                        continue;
+                    };
+                    let fields = struct_fields.entry(struct_name).or_default();
+                    for member in split_top_level_commas(&tokens[open + 1..close]) {
+                        let member = strip_leading_attributes(member);
+                        if let Some(colon) = member.iter().position(|t| t.text == ":")
+                            && colon == 1
+                        {
+                            let field_kind =
+                                classify_type(&member[colon + 1..], aliases, &struct_names);
+                            fields.insert(member[0].text, field_kind);
+                        }
+                    }
+                }
+                "fn" => {
+                    let Some(fn_name) = item.symbol else {
+                        continue;
+                    };
+                    let Some(body_start) = tokens.iter().position(|t| t.text == "{") else {
+                        continue;
+                    };
+                    let header = &tokens[..body_start];
+                    if let Some(arrow) = header
+                        .windows(2)
+                        .position(|pair| pair[0].text == "-" && pair[1].text == ">")
+                    {
+                        let ret_tokens = strip_leading_attributes(&header[arrow + 2..]);
+                        if classify_type(ret_tokens, aliases, &struct_names)
+                            == BindingKind::Instance
+                        {
+                            instance_returning_fns.insert(fn_name);
+                        }
+                    }
+                }
+                "var" | "const" | "override" => {
+                    let Some(name) = item.symbol else {
+                        continue;
+                    };
+                    let mut cur = 1;
+                    if kind == "var"
+                        && tokens.get(cur).is_some_and(|t| t.text == "<")
+                        && let Some(close) = find_matching_delimiter(tokens, cur, "<", ">")
+                    {
+                        cur = close + 1;
+                    }
+                    // Skip the variable identifier.
+                    cur += 1;
+                    if tokens.get(cur).is_some_and(|t| t.text == ":") {
+                        let end = find_type_end(tokens, cur + 1);
+                        let binding = classify_type(&tokens[cur + 1..end], aliases, &struct_names);
+                        module_bindings.insert(name, binding);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self {
+            aliases,
+            struct_names,
+            struct_fields,
+            instance_returning_fns,
+            module_bindings,
+        }
+    }
+
+    fn classify_type(&self, tokens: &[ShaderToken<'a>]) -> BindingKind<'a> {
+        classify_type(tokens, self.aliases, &self.struct_names)
+    }
+}
+
+fn resolve_alias<'a>(mut name: &'a str, aliases: &BTreeMap<&'a str, &'a str>) -> &'a str {
+    for _ in 0..aliases.len() {
+        let Some(&next) = aliases.get(name) else {
+            break;
+        };
+        name = next;
+    }
+    name
+}
+
+fn strip_leading_attributes<'a, 'b>(mut tokens: &'b [ShaderToken<'a>]) -> &'b [ShaderToken<'a>] {
+    while let Some(first) = tokens.first() {
+        if first.text != "@" {
+            break;
+        }
+        let mut next = 2;
+        if tokens.get(next).is_some_and(|t| t.text == "(")
+            && let Some(close) = find_matching_delimiter(tokens, next, "(", ")")
+        {
+            next = close + 1;
+        }
+        if next > tokens.len() {
+            break;
+        }
+        tokens = &tokens[next..];
+    }
+    tokens
+}
+
+fn find_matching_delimiter(
+    tokens: &[ShaderToken<'_>],
+    open_idx: usize,
+    open: &str,
+    close: &str,
+) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (idx, token) in tokens.iter().enumerate().skip(open_idx) {
+        if token.text == open {
+            depth += 1;
+        } else if token.text == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+fn find_matching_delimiter_backward(
+    tokens: &[ShaderToken<'_>],
+    close_idx: usize,
+    open: &str,
+    close: &str,
+) -> Option<usize> {
+    let mut depth = 0_usize;
+    for idx in (0..=close_idx).rev() {
+        let text = tokens[idx].text;
+        if text == close {
+            depth += 1;
+        } else if text == open {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+fn split_top_level_commas<'a, 'b>(tokens: &'b [ShaderToken<'a>]) -> Vec<&'b [ShaderToken<'a>]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut paren = 0_usize;
+    let mut angle = 0_usize;
+    let mut bracket = 0_usize;
+    let mut brace = 0_usize;
+    for (idx, token) in tokens.iter().enumerate() {
+        match token.text {
+            "(" => paren += 1,
+            ")" => paren = paren.saturating_sub(1),
+            "<" => angle += 1,
+            ">" => angle = angle.saturating_sub(1),
+            "[" => bracket += 1,
+            "]" => bracket = bracket.saturating_sub(1),
+            "{" => brace += 1,
+            "}" => brace = brace.saturating_sub(1),
+            "," if paren == 0 && angle == 0 && bracket == 0 && brace == 0 => {
+                if start < idx {
+                    parts.push(&tokens[start..idx]);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < tokens.len() {
+        parts.push(&tokens[start..]);
+    }
+    parts
+}
+
+fn find_type_end(tokens: &[ShaderToken<'_>], start: usize) -> usize {
+    let mut angle = 0_usize;
+    let mut paren = 0_usize;
+    let mut bracket = 0_usize;
+    for (idx, token) in tokens.iter().enumerate().skip(start) {
+        match token.text {
+            "<" => angle += 1,
+            ">" => angle = angle.saturating_sub(1),
+            "(" => paren += 1,
+            ")" if paren == 0 && angle == 0 && bracket == 0 => return idx,
+            ")" => paren = paren.saturating_sub(1),
+            "[" => bracket += 1,
+            "]" => bracket = bracket.saturating_sub(1),
+            "=" | ";" | "," if angle == 0 && paren == 0 && bracket == 0 => return idx,
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+fn find_expr_end(tokens: &[ShaderToken<'_>], start: usize) -> usize {
+    let mut paren = 0_usize;
+    let mut bracket = 0_usize;
+    let mut brace = 0_usize;
+    for (idx, token) in tokens.iter().enumerate().skip(start) {
+        match token.text {
+            "(" => paren += 1,
+            ")" if paren == 0 && bracket == 0 && brace == 0 => return idx,
+            ")" => paren = paren.saturating_sub(1),
+            "[" => bracket += 1,
+            "]" => bracket = bracket.saturating_sub(1),
+            "{" => brace += 1,
+            "}" if paren == 0 && bracket == 0 && brace == 0 => return idx,
+            "}" => brace = brace.saturating_sub(1),
+            ";" if paren == 0 && bracket == 0 && brace == 0 => return idx,
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+fn classify_type<'a>(
+    tokens: &[ShaderToken<'a>],
+    aliases: &BTreeMap<&'a str, &'a str>,
+    struct_names: &BTreeSet<&'a str>,
+) -> BindingKind<'a> {
+    let tokens = strip_leading_attributes(tokens);
+    let Some(head) = tokens.first() else {
+        return BindingKind::Other;
+    };
+    let resolved = resolve_alias(head.text, aliases);
+    if resolved == "FretMaterialInstance" {
+        return BindingKind::Instance;
+    }
+    if resolved == "ptr"
+        && tokens.get(1).is_some_and(|t| t.text == "<")
+        && let Some(close) = find_matching_delimiter(tokens, 1, "<", ">")
+    {
+        let args = split_top_level_commas(&tokens[2..close]);
+        if let Some(pointee) = args.get(1) {
+            return classify_type(pointee, aliases, struct_names);
+        }
+    }
+    if resolved == "array"
+        && tokens.get(1).is_some_and(|t| t.text == "<")
+        && let Some(close) = find_matching_delimiter(tokens, 1, "<", ">")
+    {
+        let args = split_top_level_commas(&tokens[2..close]);
+        if let Some(elem) = args.first()
+            && classify_type(elem, aliases, struct_names) == BindingKind::Instance
+        {
+            return BindingKind::InstanceArray;
+        }
+        return BindingKind::Other;
+    }
+    if struct_names.contains(resolved) {
+        return BindingKind::Struct(resolved);
+    }
+    BindingKind::Other
+}
+
+fn lookup_binding<'a>(
+    scopes: &[BTreeMap<&'a str, BindingKind<'a>>],
+    name: &str,
+) -> BindingKind<'a> {
+    for scope in scopes.iter().rev() {
+        if let Some(&kind) = scope.get(name) {
+            return kind;
+        }
+    }
+    BindingKind::Other
+}
+
+fn classify_expr<'a>(
+    mut expr: &[ShaderToken<'a>],
+    scopes: &[BTreeMap<&'a str, BindingKind<'a>>],
+    env: &MaterialTypeEnv<'a, '_>,
+) -> BindingKind<'a> {
+    loop {
+        if let [open, inside @ .., close] = expr
+            && open.text == "("
+            && close.text == ")"
+            && find_matching_delimiter(expr, 0, "(", ")") == Some(expr.len() - 1)
+        {
+            expr = inside;
+            continue;
+        }
+        if let [prefix, rest @ ..] = expr
+            && matches!(prefix.text, "*" | "&")
+        {
+            expr = rest;
+            continue;
+        }
+        break;
+    }
+    if expr.is_empty() {
+        return BindingKind::Other;
+    }
+    if let [ident] = expr {
+        return lookup_binding(scopes, ident.text);
+    }
+    let last = expr.len() - 1;
+    if expr[last].text == "]"
+        && let Some(open) = find_matching_delimiter_backward(expr, last, "[", "]")
+        && open > 0
+    {
+        return match classify_expr(&expr[..open], scopes, env) {
+            BindingKind::InstanceArray => BindingKind::Instance,
+            _ => BindingKind::Other,
+        };
+    }
+    if expr[last].text == ")"
+        && let Some(open) = find_matching_delimiter_backward(expr, last, "(", ")")
+        && open == 1
+    {
+        let callee = expr[0].text;
+        if env.instance_returning_fns.contains(callee) {
+            return BindingKind::Instance;
+        }
+        let resolved = resolve_alias(callee, env.aliases);
+        if resolved == "FretMaterialInstance" {
+            return BindingKind::Instance;
+        }
+        if env.struct_names.contains(resolved) {
+            return BindingKind::Struct(resolved);
+        }
+        return BindingKind::Other;
+    }
+    if expr.len() >= 3 && expr[last - 1].text == "." {
+        let field = expr[last].text;
+        return match classify_expr(&expr[..last - 1], scopes, env) {
+            BindingKind::Instance if field == "payload" => BindingKind::PayloadArray,
+            BindingKind::Struct(struct_name) => env
+                .struct_fields
+                .get(struct_name)
+                .and_then(|fields| fields.get(field))
+                .copied()
+                .unwrap_or(BindingKind::Other),
+            _ => BindingKind::Other,
+        };
+    }
+    BindingKind::Other
+}
+
+fn is_receiver_ident(text: &str) -> bool {
+    text.starts_with(shader_identifier_start)
+        && !matches!(
+            text,
+            "return"
+                | "let"
+                | "var"
+                | "const"
+                | "if"
+                | "else"
+                | "while"
+                | "for"
+                | "switch"
+                | "case"
+                | "default"
+                | "break"
+                | "continue"
+                | "loop"
+                | "discard"
+        )
+}
+
+fn receiver_before_dot<'a, 'b>(
+    tokens: &'b [ShaderToken<'a>],
+    dot_idx: usize,
+) -> &'b [ShaderToken<'a>] {
+    let mut start = dot_idx;
+    loop {
+        if start == 0 {
+            break;
+        }
+        let prev = tokens[start - 1].text;
+        if matches!(prev, ")" | "]") {
+            let open = if prev == ")" { "(" } else { "[" };
+            let Some(matching) = find_matching_delimiter_backward(tokens, start - 1, open, prev)
+            else {
+                break;
+            };
+            start = matching;
+            if start > 0 && is_receiver_ident(tokens[start - 1].text) {
+                start -= 1;
+                if start > 0 && tokens[start - 1].text == "." {
+                    start -= 1;
+                    continue;
+                }
+            }
+            if start > 0 && matches!(tokens[start - 1].text, ")" | "]") {
+                continue;
+            }
+            break;
+        } else if is_receiver_ident(prev) {
+            start -= 1;
+            if start > 0 && tokens[start - 1].text == "." {
+                start -= 1;
+                continue;
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+    &tokens[start..dot_idx]
+}
+
+fn collect_function_callees<'a>(body_tokens: &[ShaderToken<'a>]) -> BTreeSet<&'a str> {
+    let mut callees = BTreeSet::new();
+    for (index, token) in body_tokens.iter().enumerate() {
+        let prev = index.checked_sub(1).map(|i| body_tokens[i].text);
+        let next = body_tokens.get(index + 1).map(|t| t.text);
+        if next == Some("(")
+            && token.text.starts_with(shader_identifier_start)
+            && !matches!(
+                token.text,
+                "if" | "else" | "while" | "for" | "switch" | "return"
+            )
+            && !matches!(prev, Some("@" | "fn"))
+        {
+            callees.insert(token.text);
+        }
+    }
+    callees
+}
+
+fn reaches_clip_coverage<'a>(
+    fragment_callees: &BTreeSet<&'a str>,
+    fn_callees: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+) -> bool {
+    if fragment_callees.contains("fret_clip_coverage") {
+        return true;
+    }
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<&'a str> = fragment_callees.iter().copied().collect();
+    while let Some(callee) = stack.pop() {
+        if !visited.insert(callee) {
+            continue;
+        }
+        if let Some(nested) = fn_callees.get(callee) {
+            if nested.contains("fret_clip_coverage") {
+                return true;
+            }
+            for &next in nested {
+                if fn_callees.contains_key(next) && !visited.contains(next) {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn check_bounded_loop(loop_tokens: &[ShaderToken<'_>]) -> Result<(), MaterialAdmissionError> {
+    let Some(open) = loop_tokens.iter().position(|token| token.text == "{") else {
+        return Ok(());
+    };
+    let Some(close) = find_matching_delimiter(loop_tokens, open, "{", "}") else {
+        return Ok(());
+    };
+    let mut block_stack: Vec<bool> = Vec::new();
+    let mut pending_break_target = false;
+    for token in &loop_tokens[open + 1..close] {
+        match token.text {
+            "for" | "while" | "loop" | "switch" => pending_break_target = true,
+            "{" => {
+                block_stack.push(pending_break_target);
+                pending_break_target = false;
+            }
+            "}" => {
+                block_stack.pop();
+                pending_break_target = false;
+            }
+            "return" | "discard" => return Ok(()),
+            "break" if !block_stack.iter().any(|&captures| captures) => return Ok(()),
+            _ => {}
+        }
+    }
+    Err(MaterialAdmissionError::UnboundedLoop)
+}
+
 #[derive(Default)]
 struct MaterialShaderUsage {
     complexity: usize,
-    clip_coverage: bool,
     payload_words: u16,
 }
 
@@ -2200,20 +2768,81 @@ struct ShaderDelimiter {
 }
 
 impl MaterialShaderUsage {
-    fn scan(
+    fn scan<'a>(
         &mut self,
-        tokens: &[ShaderToken<'_>],
+        tokens: &[ShaderToken<'a>],
+        env: &MaterialTypeEnv<'a, '_>,
         policy: &MaterialAdmissionPolicy,
     ) -> Result<(), MaterialAdmissionError> {
+        let mut scopes = vec![env.module_bindings.clone()];
+        let body_start = if tokens.first().is_some_and(|t| t.text == "fn")
+            && tokens.get(2).is_some_and(|t| t.text == "(")
+        {
+            let body = tokens.iter().position(|t| t.text == "{");
+            let mut param_scope = BTreeMap::new();
+            if let Some(param_end) = find_matching_delimiter(tokens, 2, "(", ")")
+                && body.is_none_or(|b| param_end < b)
+            {
+                for param in split_top_level_commas(&tokens[3..param_end]) {
+                    let param = strip_leading_attributes(param);
+                    if let Some(colon) = param.iter().position(|t| t.text == ":")
+                        && colon == 1
+                    {
+                        let kind = env.classify_type(&param[colon + 1..]);
+                        param_scope.insert(param[0].text, kind);
+                    }
+                }
+            }
+            scopes.push(param_scope);
+            body
+        } else {
+            None
+        };
+        let min_scopes = scopes.len();
+        let mut pending_binding: Option<(usize, &'a str, BindingKind<'a>)> = None;
         let mut delimiters: Vec<ShaderDelimiter> = Vec::new();
         for (index, token) in tokens.iter().enumerate() {
+            if let Some((commit_at, var_name, binding)) = pending_binding
+                && index >= commit_at
+            {
+                if let Some(scope) = scopes.last_mut() {
+                    scope.insert(var_name, binding);
+                }
+                pending_binding = None;
+            }
+            let prev = index.checked_sub(1).map(|i| tokens[i].text);
             let next = tokens.get(index + 1).map(|token| token.text);
-            self.complexity += match token.text {
-                "for" | "while" | "loop" => 32,
+            let in_body = body_start.is_some_and(|start| index > start);
+            if in_body && token.text == "loop" {
+                check_bounded_loop(&tokens[index..])?;
+            }
+            let is_call = in_body
+                && token.text.starts_with(shader_identifier_start)
+                && next == Some("(")
+                && !matches!(
+                    token.text,
+                    "if" | "else" | "while" | "for" | "switch" | "return"
+                )
+                && !matches!(prev, Some("fn" | "@"));
+            let is_expr_op = in_body
+                && match token.text {
+                    "+" => prev != Some("+"),
+                    "-" => prev != Some("-") && next != Some(">"),
+                    "*" | "/" | "%" | "^" | "!" | "~" => true,
+                    "&" => prev != Some("&"),
+                    "|" => prev != Some("|"),
+                    "=" => prev == Some("="),
+                    _ => false,
+                };
+            let delta = match token.text {
+                "for" | "while" => 32,
+                "loop" => 64,
                 "if" | "else" | "switch" | "case" | "default" | "continuing" => 4,
                 ";" => 1,
+                _ if is_call || is_expr_op => 1,
                 _ => 0,
             };
+            self.complexity = self.complexity.saturating_add(delta);
             if self.complexity > policy.max_statement_complexity {
                 return Err(MaterialAdmissionError::ComplexityBudgetExceeded {
                     score: self.complexity,
@@ -2223,7 +2852,48 @@ impl MaterialShaderUsage {
             if !policy.allow_atomics && is_shader_atomic(token.text) {
                 return Err(MaterialAdmissionError::AtomicsDisallowed);
             }
-            self.clip_coverage |= token.text == "fret_clip_coverage" && next == Some("(");
+            if in_body {
+                match token.text {
+                    "{" => scopes.push(BTreeMap::new()),
+                    "}" if scopes.len() > min_scopes => {
+                        scopes.pop();
+                    }
+                    "let" | "var" | "const" => {
+                        let mut cur = index + 1;
+                        if token.text == "var"
+                            && tokens.get(cur).is_some_and(|t| t.text == "<")
+                            && let Some(close) = find_matching_delimiter(tokens, cur, "<", ">")
+                        {
+                            cur = close + 1;
+                        }
+                        if let Some(name_tok) = tokens.get(cur)
+                            && name_tok.text.starts_with(shader_identifier_start)
+                        {
+                            let var_name = name_tok.text;
+                            cur += 1;
+                            let mut binding = BindingKind::Other;
+                            let mut commit_at = cur;
+                            if tokens.get(cur).is_some_and(|t| t.text == ":") {
+                                let type_end = find_type_end(tokens, cur + 1);
+                                binding = env.classify_type(&tokens[cur + 1..type_end]);
+                                cur = type_end;
+                                commit_at = type_end;
+                            }
+                            if tokens.get(cur).is_some_and(|t| t.text == "=") {
+                                let expr_end = find_expr_end(tokens, cur + 1);
+                                let init_kind =
+                                    classify_expr(&tokens[cur + 1..expr_end], &scopes, env);
+                                if binding == BindingKind::Other {
+                                    binding = init_kind;
+                                }
+                                commit_at = expr_end;
+                            }
+                            pending_binding = Some((commit_at, var_name, binding));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             match token.text {
                 "(" | "[" => delimiters.push(ShaderDelimiter {
                     start: index,
@@ -2238,23 +2908,40 @@ impl MaterialShaderUsage {
                     let Some(delimiter) = delimiters.pop() else {
                         continue;
                     };
-                    let preceding = delimiter
-                        .start
-                        .checked_sub(1)
-                        .map(|previous| tokens[previous].text);
+                    let Some(ident_idx) = delimiter.start.checked_sub(1) else {
+                        continue;
+                    };
+                    let preceding = tokens[ident_idx].text;
                     let slot = match (token.text, preceding, delimiter.last_comma) {
-                        ("]", Some("payload"), _) => &tokens[delimiter.start + 1..index],
-                        (")", Some("fret_material_payload_vec4"), Some(comma)) => {
+                        ("]", "payload", _)
+                            if ident_idx >= 2 && tokens[ident_idx - 1].text == "." =>
+                        {
+                            let receiver = receiver_before_dot(tokens, ident_idx - 1);
+                            if classify_expr(receiver, &scopes, env) != BindingKind::Instance {
+                                continue;
+                            }
+                            &tokens[delimiter.start + 1..index]
+                        }
+                        ("]", ident, _)
+                            if (ident_idx == 0 || tokens[ident_idx - 1].text != ".")
+                                && lookup_binding(&scopes, ident) == BindingKind::PayloadArray =>
+                        {
+                            &tokens[delimiter.start + 1..index]
+                        }
+                        (")", "fret_material_payload_vec4", Some(comma)) => {
                             trim_token_comma(&tokens[comma + 1..index])
                         }
                         _ => continue,
                     };
                     self.record_payload_access(slot, &tokens[index + 1..], policy)?;
                 }
-                "payload" if next != Some("[") && index > 0 && tokens[index - 1].text == "." => {
-                    // Taking the entire array can make every word available through an alias.
-                    check_payload_extent(MAX_PAYLOAD_BYTES, policy)?;
-                    self.payload_words = u16::MAX;
+                "payload" if next != Some("[") && index >= 2 && tokens[index - 1].text == "." => {
+                    let receiver = receiver_before_dot(tokens, index - 1);
+                    if classify_expr(receiver, &scopes, env) == BindingKind::Instance {
+                        // Taking the entire array can make every word available through an alias.
+                        check_payload_extent(MAX_PAYLOAD_BYTES, policy)?;
+                        self.payload_words = u16::MAX;
+                    }
                 }
                 _ => {}
             }
@@ -2886,6 +3573,131 @@ fn tint(material: FretMaterialInstance) -> vec4f {{
                 limit: 64
             })
         );
+    }
+
+    #[test]
+    fn clip_coverage_requires_fragment_entry_reachability() {
+        let unused_helper = r"
+            fn dead_clip(input: FretVertex) -> f32 {
+                return fret_clip_coverage(input, fret_instances[input.instance].clip);
+            }
+            @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+                return fret_quad_vertex(v, i, 0.0);
+            }
+            @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
+                return vec4f(1.0);
+            }
+        ";
+        assert!(!admit(unused_helper).unwrap().uses_fret_clip_coverage());
+
+        let vertex_only = r"
+            @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+                let out = fret_quad_vertex(v, i, 0.0);
+                let cov = fret_clip_coverage(out, 0u);
+                return out;
+            }
+            @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
+                return vec4f(1.0);
+            }
+        ";
+        assert!(!admit(vertex_only).unwrap().uses_fret_clip_coverage());
+
+        let transitive_helper = r"
+            fn inner_clip(input: FretVertex, clip: u32) -> f32 {
+                return fret_clip_coverage(input, clip);
+            }
+            fn outer_clip(input: FretVertex) -> f32 {
+                return inner_clip(input, fret_instances[input.instance].clip);
+            }
+            @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+                return fret_quad_vertex(v, i, 0.0);
+            }
+            @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
+                return vec4f(outer_clip(input));
+            }
+        ";
+        assert!(admit(transitive_helper).unwrap().uses_fret_clip_coverage());
+    }
+
+    #[test]
+    fn payload_inspection_scopes_to_material_instances_and_ignores_local_arrays() {
+        let local_array = format!(
+            r"
+            struct LocalPacket {{
+                payload: array<f32, 8>,
+            }}
+            fn sample_local(pkt: LocalPacket) -> f32 {{
+                var payload: array<f32, 8>;
+                let copy = pkt.payload;
+                return payload[4] + pkt.payload[6] + copy[7];
+            }}
+            {ENTRY_POINTS}"
+        );
+        let reflected = admit(&local_array).unwrap();
+        assert_eq!(reflected.payload_words_referenced(), 0);
+
+        for bad in [
+            "let inst = fret_instances[input.instance]; let x = inst.payload[4];",
+            "let x = fret_instances[input.instance].payload[4];",
+            "let x = fret_material_instances[input.instance].payload[4];",
+            "let x = fret_material_instance(input.instance).payload[4];",
+            "let inst = fret_instances[input.instance]; let alias = inst; let x = alias.payload[4];",
+            "let inst = fret_instances[input.instance]; let p = inst.payload; let x = p[4];",
+        ] {
+            let source = format!(
+                r"
+                @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {{
+                    return fret_quad_vertex(v, i, 0.0);
+                }}
+                @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {{
+                    {bad}
+                    return vec4f(f32(x.x));
+                }}"
+            );
+            assert_eq!(
+                admit(&source),
+                Err(MaterialAdmissionError::PayloadOutOfRange {
+                    accessed_bytes: 80,
+                    limit: 64
+                }),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn complexity_scores_expressions_and_rejects_unbounded_loops() {
+        for bad_loop in [
+            "fn spin() { var x = 0.0; loop { x = x + 1.0; } }",
+            "fn nested_for() { loop { for (var i = 0; i < 4; i++) { break; } } }",
+            "fn nested_switch(v: u32) { loop { switch v { case 0u: { break; } default: {} } } }",
+        ] {
+            assert_eq!(
+                admit(&format!("{bad_loop}\n{ENTRY_POINTS}")),
+                Err(MaterialAdmissionError::UnboundedLoop),
+                "{bad_loop}"
+            );
+        }
+
+        let bounded_loop = format!(
+            "fn bounded() -> f32 {{ var i = 0u; loop {{ i = i + 1u; if i >= 4u {{ break; }} }} return f32(i); }}\n{ENTRY_POINTS}"
+        );
+        let reflected = admit(&bounded_loop).unwrap();
+        assert!(reflected.statement_complexity() >= 64);
+
+        let continuing_loop = format!(
+            "fn bounded_cont() -> f32 {{ var i = 0u; loop {{ continuing {{ i = i + 1u; break if i >= 4u; }} }} return f32(i); }}\n{ENTRY_POINTS}"
+        );
+        assert!(admit(&continuing_loop).is_ok());
+
+        let expr_chain = "x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x";
+        let heavy_single_stmt =
+            format!("fn heavy(x: f32) -> f32 {{ return {expr_chain}; }}\n{ENTRY_POINTS}");
+        let policy = MaterialAdmissionPolicy::default().with_max_statement_complexity(32);
+        assert!(matches!(
+            admit_material_wgsl(&heavy_single_stmt, "vs_main", "fs_main", &policy),
+            Err(MaterialAdmissionError::ComplexityBudgetExceeded { score, limit: 32 }) if score > 32
+        ));
     }
 
     #[test]

@@ -8,8 +8,8 @@ use std::{
 
 use fret_render::{
     ColorTransfer, MaterialAdmissionError, MaterialAdmissionPolicy, MaterialAdmissionReceipt,
-    MaterialId, MaterialShaderDigest, MaterialShaderReflection, TextureId,
-    custom_material_wgsl_source,
+    MaterialId, MaterialShaderDigest, MaterialShaderReflection, ShaderFeatureFlags,
+    ShaderModuleSource, TextureId, admit_material_wesl, custom_material_wgsl_source,
 };
 use rustc_hash::FxHashMap;
 use wgpu::{ErrorFilter, TextureDimension, TextureFormat, TextureUsages};
@@ -292,28 +292,22 @@ impl WgpuUiRenderer {
         policy: &MaterialAdmissionPolicy,
     ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
         let retained = self.previous_material_generation(name, target);
-        match poll_validation(self.admit_custom_material_wgsl_async(
+        poll_material_admission(
             name,
-            target,
-            source,
-            extra_bind_group_layouts,
-            policy,
-        )) {
-            Poll::Ready(result) => result,
-            Poll::Pending => Err(MaterialAdmissionReceipt::rejected(
+            retained,
+            "admit_custom_material_wgsl_async",
+            self.admit_custom_material_wgsl_async(
                 name,
-                retained,
-                None,
-                MaterialAdmissionError::CompilationFailed(
-                    "device validation is asynchronous, use admit_custom_material_wgsl_async"
-                        .into(),
-                ),
-            )),
-        }
+                target,
+                source,
+                extra_bind_group_layouts,
+                policy,
+            ),
+        )
     }
 
     /// Admits authored WGSL and awaits device validation before publishing the pipeline.
-    /// The shader uses vs_main and fs_main, the Fret material ABI, a triangle strip, and
+    /// The shader uses `vs_main` and `fs_main`, the Fret material ABI, a triangle strip, and
     /// premultiplied output. Supply layouts from this renderer's device for groups one
     /// through three in order. Use [Self::set_material_bind_group] to set their bindings.
     pub async fn admit_custom_material_wgsl_async(
@@ -324,10 +318,205 @@ impl WgpuUiRenderer {
         extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
         policy: &MaterialAdmissionPolicy,
     ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        self.admit_custom_material_wgsl_checked_async(
+            name,
+            target,
+            source,
+            extra_bind_group_layouts,
+            policy,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    /// Validates and installs a WGSL quad material synchronously, invoking `check_layout`
+    /// against the reflected shader before GPU compilation or pipeline publication.
+    /// Use [Self::admit_custom_material_wgsl_checked_async] on browser WebGPU.
+    /// A rejected update preserves the pipeline, digest, generation, and prepared draws.
+    pub fn admit_custom_material_wgsl_checked(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
         let retained = self.previous_material_generation(name, target);
-        let (source, reflection) =
-            custom_material_wgsl_source(source, "vs_main", "fs_main", policy)
-                .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
+        poll_material_admission(
+            name,
+            retained,
+            "admit_custom_material_wgsl_checked_async",
+            self.admit_custom_material_wgsl_checked_async(
+                name,
+                target,
+                source,
+                extra_bind_group_layouts,
+                policy,
+                check_layout,
+            ),
+        )
+    }
+
+    /// Admits authored WGSL, invokes `check_layout` against the reflected shader before GPU
+    /// compilation, and awaits device validation before publishing the pipeline.
+    /// A layout or compilation failure preserves the last-known-good pipeline and generation.
+    pub async fn admit_custom_material_wgsl_checked_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        let composed = custom_material_wgsl_source(source, "vs_main", "fs_main", policy)
+            .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
+        self.admit_composed_material_async(
+            (name, target, retained),
+            composed,
+            extra_bind_group_layouts,
+            policy,
+            check_layout,
+        )
+        .await
+    }
+
+    /// Links, validates, and installs a WESL quad material when the device validates synchronously.
+    /// Use [Self::admit_custom_material_wesl_async] on browser WebGPU.
+    /// A rejected update preserves the pipeline, generation, and prepared draws for the target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_custom_material_wesl(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        poll_material_admission(
+            name,
+            retained,
+            "admit_custom_material_wesl_async",
+            self.admit_custom_material_wesl_async(
+                name,
+                target,
+                modules,
+                entry_module,
+                features,
+                extra_bind_group_layouts,
+                policy,
+            ),
+        )
+    }
+
+    /// Links and admits authored WESL modules and awaits device validation before publishing the
+    /// pipeline. Modules import `fret::prelude` without re-declaring group zero bindings.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn admit_custom_material_wesl_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        self.admit_custom_material_wesl_checked_async(
+            name,
+            target,
+            modules,
+            entry_module,
+            features,
+            extra_bind_group_layouts,
+            policy,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    /// Links, validates, and installs a WESL quad material synchronously, invoking `check_layout`
+    /// against the reflected shader before GPU compilation or pipeline publication.
+    /// Use [Self::admit_custom_material_wesl_checked_async] on browser WebGPU.
+    /// A rejected update preserves the pipeline, digest, generation, and prepared draws.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_custom_material_wesl_checked(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        poll_material_admission(
+            name,
+            retained,
+            "admit_custom_material_wesl_checked_async",
+            self.admit_custom_material_wesl_checked_async(
+                name,
+                target,
+                modules,
+                entry_module,
+                features,
+                extra_bind_group_layouts,
+                policy,
+                check_layout,
+            ),
+        )
+    }
+
+    /// Links and admits authored WESL modules, invokes `check_layout` against the reflected shader
+    /// before GPU compilation, and awaits device validation before publishing the pipeline.
+    /// A layout or compilation failure preserves the last-known-good pipeline and generation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn admit_custom_material_wesl_checked_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        let composed = admit_material_wesl(
+            modules,
+            entry_module,
+            features,
+            "vs_main",
+            "fs_main",
+            policy,
+        )
+        .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
+        self.admit_composed_material_async(
+            (name, target, retained),
+            composed,
+            extra_bind_group_layouts,
+            policy,
+            check_layout,
+        )
+        .await
+    }
+
+    async fn admit_composed_material_async(
+        &mut self,
+        (name, target, retained): (&str, PassTargetKey, Option<u64>),
+        (source, reflection): (String, MaterialShaderReflection),
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
         let reject =
             |error| MaterialAdmissionReceipt::rejected(name, retained, Some(&reflection), error);
         let supplied = u32::try_from(extra_bind_group_layouts.len()).unwrap_or(u32::MAX);
@@ -344,6 +533,12 @@ impl WgpuUiRenderer {
                 detail: format!(
                     "shader requires group {required} and {supplied} extra layouts were supplied"
                 ),
+            }));
+        }
+        if let Err(detail) = check_layout(&reflection) {
+            return Err(reject(MaterialAdmissionError::LayoutMismatch {
+                expected_digest: *reflection.digest().as_bytes(),
+                detail,
             }));
         }
         self.validate_target(target).map_err(|error| {
@@ -494,6 +689,7 @@ impl WgpuUiRenderer {
                 revision,
                 pipeline,
                 shader_clipped,
+                enforce_rect_scissor: digest.is_some(),
                 batchable,
                 extra_layouts,
                 extra_groups: Mutex::new(extra_groups),
@@ -594,6 +790,27 @@ pub(super) fn immediate_texture_validation<T>(
 
 fn poll_validation<T>(operation: impl Future<Output = T>) -> Poll<T> {
     std::pin::pin!(operation).poll(&mut Context::from_waker(Waker::noop()))
+}
+
+fn poll_material_admission(
+    name: &str,
+    retained: Option<u64>,
+    async_method: &str,
+    operation: impl Future<
+        Output = Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt>,
+    >,
+) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+    match poll_validation(operation) {
+        Poll::Ready(result) => result,
+        Poll::Pending => Err(MaterialAdmissionReceipt::rejected(
+            name,
+            retained,
+            None,
+            MaterialAdmissionError::CompilationFailed(format!(
+                "device validation is asynchronous, use {async_method}"
+            )),
+        )),
+    }
 }
 
 fn check_texture_properties(

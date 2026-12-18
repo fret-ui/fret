@@ -426,7 +426,14 @@ jobs:
       - name: Run renderer upload, atlas & shader regressions
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
-        run: cargo test --locked -p fret-wgpu --test wave5c_upload_scroll --test wave6_plan15a --test wave6_plan15c_wesl
+        run: |
+          cargo test --locked -p fret-wgpu \
+            --test wave5c_upload_scroll \
+            --test wave6_plan15a \
+            --test wave6_plan15c_wesl \
+            --test plan39_material_admission \
+            --test plan39_gpu_debug_and_stats \
+            --test plan39_world_sdf
 
       - name: Run registry GPU pixel tests and CPU/GPU parity
         env:

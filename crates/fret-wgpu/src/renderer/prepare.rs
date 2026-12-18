@@ -28,7 +28,7 @@ use super::{
     },
     layers::PixelRegion,
     pixel_area, quad_style,
-    resources::FrameBuffers,
+    resources::{FrameBuffers, ScrollCoverageQuad},
     snap::screen_snap,
 };
 
@@ -914,7 +914,20 @@ impl WgpuUiRenderer {
             state.last_stats.reclaimed_tiles = 0;
             (state.last_stats.atlas_pages, state.last_stats.atlas_bytes) = atlas.usage();
             state.last_stats.deferred_glyph_rasters = 0;
+            if !offsets.is_empty() {
+                let shaded = scroll_shaded_pixels(
+                    state.frame_buffers.scroll_static_shaded_pixels,
+                    &state.frame_buffers.scroll_groups,
+                    &state.frame_buffers.scroll_coverage_quads,
+                    offsets,
+                    signature.scale,
+                    pixel_extent,
+                );
+                state.last_stats.set_draw_coverage(pixel_extent, shaded);
+            }
             state.last_stats.reset_prepasses();
+            let blit_pixels = state.presentation_blit_pixels(pixel_extent);
+            state.last_stats.add_pass_pixels(blit_pixels);
             state.frame_buffers.observe_reuse();
             state.observe_retained_capacity(&self.device);
             return Ok((state.last_stats, PaintUploads::default()));
@@ -1043,12 +1056,13 @@ impl WgpuUiRenderer {
             }
         }
         let geometry = &mut state.geometry;
-        let groups = &mut state.frame_buffers.scroll_groups;
-        groups.clear();
+        state.frame_buffers.scroll_groups.clear();
+        state.frame_buffers.scroll_coverage_quads.clear();
+        state.frame_buffers.scroll_static_shaded_pixels = 0;
         let mut stats = match admitted {
             Some(stats) => Ok(stats),
             None if !offsets.is_empty() => {
-                geometry.collect_scroll_quads(list, &pass, groups, offsets)
+                geometry.collect_scroll_quads(list, &pass, &mut state.frame_buffers, offsets)
             }
             None => self.collect(
                 geometry,
@@ -1319,6 +1333,7 @@ impl WgpuUiRenderer {
         stats.instance_upload_bytes += paint_uploads.bytes;
         if let Some(presentation) = &mut state.sdr_surface {
             presentation.prepare(self, pixel_extent);
+            stats.add_pass_pixels(presentation.blit_pass_pixels(pixel_extent));
         }
         state.pipeline_pins = [Some(target), layer_target]
             .map(|key| key.map(|key| Arc::clone(self.pipeline_owners.entry(key).or_default())));
@@ -1587,6 +1602,32 @@ fn upload_scroll_offsets(
     upload_ranges(buffers, upload)
 }
 
+fn scroll_shaded_pixels(
+    static_pixels: u64,
+    groups: &[ScrollGroup],
+    quads: &[ScrollCoverageQuad],
+    offsets: ScrollOffsets<'_>,
+    scale: f32,
+    pixel_extent: [u32; 2],
+) -> u64 {
+    let mut shaded = static_pixels;
+    for quad in quads {
+        let group_index = quad.group as usize;
+        let group = &groups[group_index];
+        let offset = offsets[group_index].1;
+        let world = [group.parent[0] + offset[0], group.parent[1] + offset[1]];
+        let actual = Bounds {
+            min: [quad.local.min[0] + world[0], quad.local.min[1] + world[1]],
+            max: [quad.local.max[0] + world[0], quad.local.max[1] + world[1]],
+        }
+        .intersection(quad.clip);
+        if let Some(pixels) = PixelRegion::crop(actual, scale, pixel_extent) {
+            shaded = shaded.saturating_add(pixel_area(pixels.size));
+        }
+    }
+    shaded
+}
+
 impl Geometry {
     // Regular collection culls and elides clips at one pose. A moving quad needs its
     // entire swept clip intersection for ordering and a stationary GPU clip handle.
@@ -1594,9 +1635,12 @@ impl Geometry {
         &mut self,
         list: &DrawList,
         pass: &PreparedPass,
-        groups: &mut Vec<ScrollGroup>,
+        buffers: &mut FrameBuffers,
         offsets: ScrollOffsets<'_>,
     ) -> Result<FrameStats, RenderError> {
+        let groups = &mut buffers.scroll_groups;
+        let coverage_quads = &mut buffers.scroll_coverage_quads;
+        let static_shaded_pixels = &mut buffers.scroll_static_shaded_pixels;
         self.batcher.begin();
         self.instances.clear();
         self.instances.reserve_scroll_offsets(offsets.len());
@@ -1761,6 +1805,7 @@ impl Geometry {
                     };
                     let pipeline = quad_pipeline(style.effects, gradient);
                     let mut effects = style.effects;
+                    let clip_rect = clip.rect;
                     let (bounds, group, clip) = if moving {
                         let edges = [
                             bounds.x,
@@ -1794,9 +1839,17 @@ impl Geometry {
                         effects,
                         meta: [clip, contour, 0, group],
                     });
-                    if let Some(pixels) = PixelRegion::crop(visible, scale, pass.pixel_extent) {
-                        self.shaded_pixels =
-                            self.shaded_pixels.saturating_add(pixel_area(pixels.size));
+                    if moving {
+                        coverage_quads.push(ScrollCoverageQuad {
+                            group: group - 1,
+                            local,
+                            clip: clip_rect,
+                        });
+                    } else if let Some(pixels) =
+                        PixelRegion::crop(visible, scale, pass.pixel_extent)
+                    {
+                        *static_shaded_pixels =
+                            static_shaded_pixels.saturating_add(pixel_area(pixels.size));
                     }
                     stats.quad_instances += 1;
                 }
@@ -1809,6 +1862,14 @@ impl Geometry {
         if groups.len() != offsets.len() {
             return Err(RenderError::InvalidDrawPayload);
         }
+        self.shaded_pixels = scroll_shaded_pixels(
+            *static_shaded_pixels,
+            groups,
+            coverage_quads,
+            offsets,
+            scale,
+            pass.pixel_extent,
+        );
         stats.set_draw_coverage(pass.pixel_extent, self.shaded_pixels);
         Ok(stats)
     }
