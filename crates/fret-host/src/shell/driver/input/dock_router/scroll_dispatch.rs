@@ -20,7 +20,8 @@ impl<A: HostApp> Driver<A> {
         let dock = host.dock.as_ref().filter(|_| id == HostWindowId::PRIMARY);
         let previous_source = window.trackpad.source(key);
         let current_surface = if let Some(dock) = dock {
-            dock.scroll_pane_hit(&host.surfaces, device, point).map(|(surface, _)| surface)
+            dock.scroll_pane_hit(&host.surfaces, device, point)
+                .map(|(surface, _)| surface)
         } else {
             window.active
         };

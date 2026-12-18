@@ -133,9 +133,16 @@ struct FrameLatency {
 }
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
-fn paint_dock_window<F>(surface: &SolvedWindow, painter: &mut Painter<'_, F>) -> Result<(), HostError>
+fn paint_dock_window<F>(
+    surface: &SolvedWindow,
+    painter: &mut Painter<'_, F>,
+) -> Result<(), HostError>
 where
-    F: FnMut(fret_dockspace::PanePlacement, &mut DrawList, &mut TextLayoutCache) -> Result<(), HostError>,
+    F: FnMut(
+        fret_dockspace::PanePlacement,
+        &mut DrawList,
+        &mut TextLayoutCache,
+    ) -> Result<(), HostError>,
 {
     super::dock_paint::paint_window(surface, painter)?;
     if let Some(overlay) = surface.overlay {

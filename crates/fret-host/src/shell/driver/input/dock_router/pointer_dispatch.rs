@@ -164,14 +164,16 @@ impl<A: HostApp> Driver<A> {
                 *released = point;
             }
         }
-        let overlay = position.and_then(|_| dock.overlay_hit(&self.session.surfaces, contact, point));
+        let overlay =
+            position.and_then(|_| dock.overlay_hit(&self.session.surfaces, contact, point));
         let clearance = {
             let frame = dock.presented.as_ref()?;
             let in_bounds = !window.occluded && frame.mapping.contains_logical_point(point);
             if !in_bounds {
                 PointerClearance::Blocked
             } else {
-                overlay.map(|hit| (hit.placement, hit.local))
+                overlay
+                    .map(|hit| (hit.placement, hit.local))
                     .or_else(|| position.and_then(|pos| frame.surface.pane_hit(pos)))
                     .map(|(pane, local)| {
                         let surface = dock.surface(pane.item);
@@ -556,7 +558,10 @@ impl<A: HostApp> Driver<A> {
             && matches!(phase, Mouse::Move(_) | Mouse::Down(_) | Mouse::Up(_))
         {
             let frame = dock.presented.as_ref()?;
-            let hover = match position.filter(|_| overlay.is_none()).and_then(|pos| frame.surface.hit_test(pos)) {
+            let hover = match position
+                .filter(|_| overlay.is_none())
+                .and_then(|pos| frame.surface.hit_test(pos))
+            {
                 Some(SurfaceHit::TabStrip { tabs_node, hit, .. })
                     if route == PointerRoute::Dock
                         || !chrome_blocked

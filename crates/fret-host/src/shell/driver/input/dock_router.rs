@@ -16,10 +16,10 @@ use fret_dockspace::{
 use winit::event_loop::{ActiveEventLoop, DeviceEvents};
 
 use super::{Driver, InputStamp};
-use crate::session::{HostApp, Surfaces};
 use crate::session::docking::{DockContact, DockContainer};
 use crate::session::input::{NativeScroll, PhysicalPress, ScrollMotion};
 use crate::session::window::live_window;
+use crate::session::{HostApp, Surfaces};
 use crate::{HostWindowId, SurfaceId};
 
 mod keyboard;
@@ -47,16 +47,26 @@ impl DockContainer {
         let placement = frame.surface.overlay?;
         let (ui, _) = surfaces.get(&frame.surface.overlay_surface()?)?;
         let local = placement.captured_point(point);
-        let captured = self.captures.get(&contact).is_some_and(|capture| capture.pane.placement.item == placement.item);
+        let captured = self
+            .captures
+            .get(&contact)
+            .is_some_and(|capture| capture.pane.placement.item == placement.item);
         let scrolling = self.scroll.sequences.get(&contact).is_some_and(|stream| {
             stream.await_until_ns.is_none() && matches!(stream.receiver, ScrollReceiver::Pane(pane) if pane.placement.item == placement.item)
         });
-        (captured || scrolling || frame.mapping.contains_logical_point(point)
-            && overlay::claims_pointer(&ui.tree, ui.root, contact, local))
-            .then_some(PaneCapture { placement, local })
+        (captured
+            || scrolling
+            || frame.mapping.contains_logical_point(point)
+                && overlay::claims_pointer(&ui.tree, ui.root, contact, local))
+        .then_some(PaneCapture { placement, local })
     }
 
-    pub(super) fn scroll_pane_hit(&self, surfaces: &Surfaces, device: InputDeviceId, point: [f32; 2]) -> Option<(SurfaceId, [f32; 2])> {
+    pub(super) fn scroll_pane_hit(
+        &self,
+        surfaces: &Surfaces,
+        device: InputDeviceId,
+        point: [f32; 2],
+    ) -> Option<(SurfaceId, [f32; 2])> {
         self.overlay_hit(surfaces, (device, PointerId::Mouse), point)
             .map(|hit| (self.surface(hit.placement.item), hit.local))
             .or_else(|| self.mouse_pane_hit(point))

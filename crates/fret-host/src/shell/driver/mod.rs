@@ -257,12 +257,15 @@ impl HostSession {
         let (ui, _) = self.surfaces.get(&surface)?;
         let modal = ui.tree.active_modal_for(ui.root, ui.root).or_else(|| {
             let frame = self.dock.as_ref()?.presented.as_ref()?;
-            if frame.surface.overlay_surface() != Some(surface) || !ui.tree.has_interactive_modal(ui.root) {
+            if frame.surface.overlay_surface() != Some(surface)
+                || !ui.tree.has_interactive_modal(ui.root)
+            {
                 return None;
             }
-            ui.tree.surface_layers(ui.root).rev().find_map(|layer| {
-                ui.tree.active_modal_for(ui.root, layer.root)
-            })
+            ui.tree
+                .surface_layers(ui.root)
+                .rev()
+                .find_map(|layer| ui.tree.active_modal_for(ui.root, layer.root))
         })?;
         ui.tree.layer_open_generation(modal.root)
     }

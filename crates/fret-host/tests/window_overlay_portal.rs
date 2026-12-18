@@ -29,23 +29,31 @@ fn solid([red, green, blue]: [u8; 3]) -> Color {
 fn surface(id: SurfaceId) -> HostedSurface {
     let mut tree = UiTree::new();
     tree.set_reduced_motion(true);
-    let root = tree.spawn(NodeKind::Box, NodeStyle::default().with(|style| {
-        style.width = Length::Percent(100.);
-        style.height = Length::Percent(100.);
-        if id == OVERLAY {
-            style.pointer_filter = PointerFilter::IgnoreSelf;
-            style.padding.start = Length::Px(16.);
-            style.padding.top = Length::Px(38.);
-        } else {
-            style.background = solid(if id == TOP { TOP_RGB } else { SCENE_RGB });
-        }
-    }));
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Percent(100.);
+            style.height = Length::Percent(100.);
+            if id == OVERLAY {
+                style.pointer_filter = PointerFilter::IgnoreSelf;
+                style.padding.start = Length::Px(16.);
+                style.padding.top = Length::Px(38.);
+            } else {
+                style.background = solid(if id == TOP { TOP_RGB } else { SCENE_RGB });
+            }
+        }),
+    );
     let target = if id == OVERLAY {
-        tree.spawn_child(root, NodeKind::Box, NodeStyle::default().with(|style| {
-            style.width = Length::Px(120.);
-            style.height = Length::Px(100.);
-            style.background = solid(PANEL_RGB);
-        })).unwrap()
+        tree.spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(120.);
+                style.height = Length::Px(100.);
+                style.background = solid(PANEL_RGB);
+            }),
+        )
+        .unwrap()
     } else {
         root
     };
@@ -62,8 +70,12 @@ fn session() -> HostSession {
     for id in [TOP, OVERLAY] {
         assert!(host.add_tab(id, surface(id), KeepLifecycle::Keep));
     }
-    host.set_dockspace(DockLayout::single(DockNode::pane(ItemId::try_new(SCENE.0).unwrap()))).unwrap();
-    host.set_window_chrome_slots(slots().with_overlay(OVERLAY)).unwrap();
+    host.set_dockspace(DockLayout::single(DockNode::pane(
+        ItemId::try_new(SCENE.0).unwrap(),
+    )))
+    .unwrap();
+    host.set_window_chrome_slots(slots().with_overlay(OVERLAY))
+        .unwrap();
     host
 }
 
@@ -73,11 +85,24 @@ fn validates_overlay_without_reserving_work_area() {
     let config = slots().with_overlay(OVERLAY);
     assert_eq!(config.overlay(), Some(OVERLAY));
     assert_eq!(config.work_rect(SIZE), Rect::new(0., 38., 320., 162.));
-    assert_eq!(config.with_bottom(SurfaceId(4), 12.).work_rect(SIZE), Rect::new(0., 38., 320., 150.));
-    for invalid in [slots().with_overlay(TOP), config.with_bottom(OVERLAY, 12.), slots().with_overlay(SCENE)] {
-        assert!(matches!(host.set_window_chrome_slots(invalid), Err(HostError::Dock)));
+    assert_eq!(
+        config.with_bottom(SurfaceId(4), 12.).work_rect(SIZE),
+        Rect::new(0., 38., 320., 150.)
+    );
+    for invalid in [
+        slots().with_overlay(TOP),
+        config.with_bottom(OVERLAY, 12.),
+        slots().with_overlay(SCENE),
+    ] {
+        assert!(matches!(
+            host.set_window_chrome_slots(invalid),
+            Err(HostError::Dock)
+        ));
     }
-    assert!(matches!(host.set_window_chrome_slots(slots().with_overlay(SurfaceId(99))), Err(HostError::MissingSurface(SurfaceId(99)))));
+    assert!(matches!(
+        host.set_window_chrome_slots(slots().with_overlay(SurfaceId(99))),
+        Err(HostError::MissingSurface(SurfaceId(99)))
+    ));
     host.set_window_chrome_slots(slots()).unwrap();
     assert_eq!(slots().overlay(), None);
 }
@@ -104,7 +129,11 @@ fn dropdown_paints_below_the_header_and_clears_on_removal() {
         let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), 320, 200);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().unwrap().write_image_data(image.rgba()).unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(image.rgba())
+            .unwrap();
     }
     host.set_window_chrome_slots(slots()).unwrap();
     let cleared = host.capture_dock_composite(&mut (), coordinates).unwrap();
@@ -118,13 +147,29 @@ fn transparent_root_yields_to_bar_and_scene_while_capture_and_modal_hold_input()
         let ui = host.surface_mut(id).unwrap();
         ui.tree.layout(LayoutPass::new(ViewportMetrics::new(size)));
     }
-    let claims = |ui: &HostedSurface, point| overlay::claims_pointer(&ui.tree, ui.root, (InputDeviceId::DEFAULT, PointerId::Mouse), point);
+    let claims = |ui: &HostedSurface, point| {
+        overlay::claims_pointer(
+            &ui.tree,
+            ui.root,
+            (InputDeviceId::DEFAULT, PointerId::Mouse),
+            point,
+        )
+    };
     let send = |ui: &mut HostedSurface, phase: PointerPhase, point| {
-        ui.tree.dispatch_surface_pointer(ui.root, phase.at(PointerId::Mouse, point), Default::default()).consumed
+        ui.tree
+            .dispatch_surface_pointer(
+                ui.root,
+                phase.at(PointerId::Mouse, point),
+                Default::default(),
+            )
+            .consumed
     };
     let down = PointerPhase::Down(PointerButton::Primary);
     let up = PointerPhase::Up(PointerButton::Primary);
-    for (id, point, local) in [(TOP, [4., 10.], [4., 10.]), (SCENE, [200., 100.], [200., 62.])] {
+    for (id, point, local) in [
+        (TOP, [4., 10.], [4., 10.]),
+        (SCENE, [200., 100.], [200., 62.]),
+    ] {
         assert!(!claims(host.surface_mut(OVERLAY).unwrap(), point));
         let ui = host.surface_mut(id).unwrap();
         assert!(send(ui, down, local));
@@ -138,12 +183,20 @@ fn transparent_root_yields_to_bar_and_scene_while_capture_and_modal_hold_input()
     assert!(send(ui, up, panel));
     assert!(!claims(ui, [4., 10.]));
 
-    let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default().with(|style| {
-        style.width = Length::Px(80.);
-        style.height = Length::Px(60.);
-    }));
+    let modal = ui.tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(80.);
+            style.height = Length::Px(60.);
+        }),
+    );
     ui.tree.set_click_action(modal, Some(ActionId(2)));
-    ui.tree.open_presentation(OpenPresentation::surface(ui.root, Layer::new(modal, LayerKind::Modal))).unwrap();
+    ui.tree
+        .open_presentation(OpenPresentation::surface(
+            ui.root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
     ui.tree.layout(LayoutPass::new(ViewportMetrics::new(SIZE)));
     for point in [[4., 10.], [200., 100.]] {
         assert!(claims(ui, point));
