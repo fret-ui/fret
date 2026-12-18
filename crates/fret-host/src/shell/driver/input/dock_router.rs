@@ -37,22 +37,28 @@ pub(in crate::session::driver) use scroll::DockScrollStream;
 pub(super) use scroll::ScrollReceiver;
 
 impl DockContainer {
-    pub(super) fn overlay_hit(
+    pub(in crate::session::driver) fn overlay_hit_allowed(
         &self,
         surfaces: &Surfaces,
         contact: DockContact,
         point: [f32; 2],
+        overlay_allowed: impl FnOnce(SurfaceId) -> bool,
     ) -> Option<PaneCapture> {
         let frame = self.presented.as_ref()?;
         let placement = frame.surface.overlay?;
-        let (ui, _) = surfaces.get(&frame.surface.overlay_surface()?)?;
+        let overlay_surface = frame.surface.overlay_surface()?;
+        if !overlay_allowed(overlay_surface) {
+            return None;
+        }
+        let (ui, _) = surfaces.get(&overlay_surface)?;
         let local = placement.captured_point(point);
         let captured = self
             .captures
             .get(&contact)
             .is_some_and(|capture| capture.pane.placement.item == placement.item);
         let scrolling = self.scroll.sequences.get(&contact).is_some_and(|stream| {
-            stream.await_until_ns.is_none() && matches!(stream.receiver, ScrollReceiver::Pane(pane) if pane.placement.item == placement.item)
+            stream.await_until_ns.is_none()
+                && matches!(stream.receiver, ScrollReceiver::Pane(pane) if pane.placement.item == placement.item)
         });
         (captured
             || scrolling
@@ -61,15 +67,45 @@ impl DockContainer {
         .then_some(PaneCapture { placement, local })
     }
 
+    pub(in crate::session::driver) fn primary_surface_hit(
+        &self,
+        surfaces: &Surfaces,
+        contact: DockContact,
+        point: [f32; 2],
+        overlay_allowed: impl FnOnce(SurfaceId) -> bool,
+    ) -> Option<(SurfaceId, [f32; 2])> {
+        self.overlay_hit_allowed(surfaces, contact, point, overlay_allowed)
+            .map(|hit| (self.surface(hit.placement.item), hit.local))
+            .or_else(|| self.mouse_pane_hit(point))
+    }
+
+    #[cfg(target_os = "windows")]
     pub(super) fn scroll_pane_hit(
         &self,
         surfaces: &Surfaces,
         device: InputDeviceId,
         point: [f32; 2],
     ) -> Option<(SurfaceId, [f32; 2])> {
-        self.overlay_hit(surfaces, (device, PointerId::Mouse), point)
-            .map(|hit| (self.surface(hit.placement.item), hit.local))
-            .or_else(|| self.mouse_pane_hit(point))
+        let overlay_excluded = self.presented.as_ref().is_some_and(|frame| {
+            let overlay = frame.surface.overlay_surface();
+            let overlay_has_modal = overlay.is_some_and(|surface| {
+                surfaces
+                    .get(&surface)
+                    .is_some_and(|(ui, _)| ui.tree.has_interactive_modal(ui.root))
+            });
+            !overlay_has_modal
+                && frame.surface.all_panes().any(|pane| {
+                    let surface = self.surface(pane.item);
+                    Some(surface) != overlay
+                        && self.is_primary_item(pane.item)
+                        && surfaces
+                            .get(&surface)
+                            .is_some_and(|(ui, _)| ui.tree.has_interactive_modal(ui.root))
+                })
+        });
+        self.primary_surface_hit(surfaces, (device, PointerId::Mouse), point, |_| {
+            !overlay_excluded
+        })
     }
 }
 
@@ -310,13 +346,16 @@ impl<A: HostApp> Driver<A> {
             return InputResponse::default();
         };
         let stamp = scroll.map_or(stamp, |scroll| InputStamp::Scroll(scroll.routed(&event)));
-        self.dispatch_surface_with_stamp(
+        let response = self.dispatch_surface_with_stamp(
             event_loop,
             HostWindowId::PRIMARY,
             surface,
             event.with_origin(sample.origin),
             stamp,
-        )
+        );
+        let _ = self.reconcile_overlay_menus(event_loop);
+        self.settle_overlay_modal_focus(event_loop);
+        response
     }
 
     pub(super) fn finish_dock_touch(
@@ -741,4 +780,104 @@ fn native_splitter_keyboard_owns_only_its_pressed_keys() {
     );
     assert!(ui.tree.active_ime_editors().next().is_some());
     assert!(!key(&mut driver, KeyCode::Function(6), false));
+}
+
+#[test]
+fn modal_pane_under_overlay_bypasses_non_modal_overlay_for_pointer_and_scroll() {
+    use crate::session::{HostSession, HostedSurface, SurfaceCoordinates, WindowChromeSlots};
+    use dockspace::{DockLayout, DockNode};
+    use fret_core::layout::{LayoutPass, Length, ViewportMetrics};
+    use fret_core::{NodeKind, NodeStyle, PointerFilter, UiTree, behaviors::KeepLifecycle};
+
+    const DOC: SurfaceId = SurfaceId::ROOT;
+    const OVERLAY: SurfaceId = SurfaceId(2);
+
+    let make_doc = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+                s.height = Length::Percent(100.);
+            }),
+        );
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let make_overlay = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+                s.height = Length::Percent(100.);
+                s.pointer_filter = PointerFilter::IgnoreSelf;
+            }),
+        );
+        let _panel = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(120.);
+                    s.height = Length::Px(120.);
+                }),
+            )
+            .unwrap();
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+
+    let mut host = HostSession::new_with_fonts(
+        Default::default(),
+        make_doc(),
+        crate::FontPolicy::BundledOnly,
+    );
+    assert!(host.add_tab(OVERLAY, make_overlay(), KeepLifecycle::Keep));
+    host.set_dockspace(DockLayout::single(DockNode::pane(
+        ItemId::try_new(DOC.0).unwrap(),
+    )))
+    .unwrap();
+    host.set_window_chrome_slots(WindowChromeSlots::default().with_overlay(OVERLAY))
+        .unwrap();
+
+    let mapping = SurfaceCoordinates::new([320, 200], 1., 1.).mapping();
+    let dock = host.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+        .unwrap();
+    dock.present_for_test(frame, mapping).unwrap();
+    for id in [DOC, OVERLAY] {
+        let ui = host.surface_mut(id).unwrap();
+        ui.tree
+            .layout(LayoutPass::new(ViewportMetrics::new([320., 200.])));
+    }
+
+    let contact = (InputDeviceId::DEFAULT, PointerId::Mouse);
+    let over_panel = [40., 60.];
+    let over_transparent = [240., 140.];
+    let dock = host.dock.as_ref().unwrap();
+
+    // Without a modal excluding the overlay, hits over the opaque panel go to OVERLAY
+    // and hits over the transparent overlay root pass through to DOC.
+    assert_eq!(
+        dock.primary_surface_hit(&host.surfaces, contact, over_panel, |_| true)
+            .map(|(surface, _)| surface),
+        Some(OVERLAY)
+    );
+    assert_eq!(
+        dock.primary_surface_hit(&host.surfaces, contact, over_transparent, |_| true)
+            .map(|(surface, _)| surface),
+        Some(DOC)
+    );
+
+    // When a dock pane modal excludes the overlay, hits over the opaque overlay panel
+    // skip OVERLAY completely and reach DOC underneath.
+    assert!(
+        dock.overlay_hit_allowed(&host.surfaces, contact, over_panel, |_| false)
+            .is_none()
+    );
+    assert_eq!(
+        dock.primary_surface_hit(&host.surfaces, contact, over_panel, |_| false)
+            .map(|(surface, _)| surface),
+        Some(DOC)
+    );
 }

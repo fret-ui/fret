@@ -73,6 +73,13 @@ impl<A: HostApp> Driver<A> {
         cursor: PhysicalPosition<f64>,
         press: PhysicalPress,
     ) -> Option<(SurfaceId, [f32; 2])> {
+        let overlay_excluded = self.session.modal_input_lock().is_some_and(|lock| {
+            self.session
+                .overlay_surface()
+                .is_some_and(|overlay_surface| {
+                    lock.blocks_target(&self.session, id, Some(overlay_surface))
+                })
+        });
         let host = &self.session;
         let window = host.windows.get(&id).filter(|window| !window.retiring)?;
         let mapping = window.input_mapping();
@@ -80,7 +87,9 @@ impl<A: HostApp> Driver<A> {
         let (surface, local) = if id == HostWindowId::PRIMARY
             && let Some(dock) = &host.dock
         {
-            dock.mouse_pane_hit(point)?
+            dock.primary_surface_hit(&host.surfaces, (press.device, press.pointer), point, |_| {
+                !overlay_excluded
+            })?
         } else {
             (window.active?, point)
         };

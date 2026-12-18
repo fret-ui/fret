@@ -211,3 +211,25 @@ fn transparent_root_yields_to_bar_and_scene_while_capture_and_modal_hold_input()
     assert!(ui.tree.close_layer(modal));
     assert!(!claims(ui, [200., 100.]));
 }
+
+#[test]
+fn staged_overlay_slot_stays_uncommitted_until_presented_and_rejects_popup_reuse() {
+    use fret_host::{AnchoredMenuPopup, MenuPopupFallback};
+
+    let mut host = session();
+    for (id, size) in [(TOP, [320., 38.]), (SCENE, [320., 162.]), (OVERLAY, SIZE)] {
+        let ui = host.surface_mut(id).unwrap();
+        ui.tree.layout(LayoutPass::new(ViewportMetrics::new(size)));
+    }
+    let anchor = host.surface(TOP).unwrap().root;
+
+    // Staging OVERLAY via set_window_chrome_slots keeps it uncommitted until presentation,
+    // while reserving it against popup reuse in the same batch.
+    assert_eq!(host.overlay_surface(), None);
+    let reuse_overlay_as_popup = AnchoredMenuPopup::new(TOP, anchor, OVERLAY)
+        .with_fallback(MenuPopupFallback::WindowOverlay);
+    assert!(matches!(
+        host.open_menu_in_overlay(&reuse_overlay_as_popup),
+        Err(HostError::PopupAlreadyOpen(OVERLAY))
+    ));
+}

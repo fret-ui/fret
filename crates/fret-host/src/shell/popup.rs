@@ -60,6 +60,10 @@ enum PopupOpeningKind {
         owner: HostWindowId,
         opening: OpeningId,
     },
+    WindowOverlay {
+        overlay_surface: SurfaceId,
+        opening: OpeningId,
+    },
 }
 
 /// Activation and dismissal behavior of native popups and their in-tree fallbacks.
@@ -87,8 +91,19 @@ struct PopupOutsidePress {
     popup: Option<HostWindowId>,
 }
 
+#[derive(Clone, Copy)]
+struct OverlayOutsidePress {
+    device: InputDeviceId,
+    button: PointerButton,
+    pressed_in: HostWindowId,
+    menu: Option<SurfaceId>,
+}
+
 #[derive(Default)]
-pub(super) struct PopupOutsidePresses(Vec<PopupOutsidePress>);
+pub(super) struct PopupOutsidePresses {
+    native: Vec<PopupOutsidePress>,
+    overlay: Vec<OverlayOutsidePress>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum OutsidePressRoute {
@@ -97,20 +112,47 @@ enum OutsidePressRoute {
     Dismiss(HostWindowId),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OverlayOutsidePressRoute {
+    Pass,
+    Consume,
+    Dismiss(SurfaceId),
+}
+
 impl PopupOutsidePresses {
     pub(super) fn cancel_window(&mut self, window: HostWindowId) {
-        for press in &mut self.0 {
+        for press in &mut self.native {
             if press.pressed_in == window || press.popup == Some(window) {
                 // Keep ownership of the release after losing dismissal authority.
                 press.popup = None;
             }
         }
+        for press in &mut self.overlay {
+            if press.pressed_in == window {
+                press.menu = None;
+            }
+        }
+    }
+
+    pub(super) fn cancel_overlay_menu(&mut self, popup_surface: SurfaceId) {
+        for press in &mut self.overlay {
+            if press.menu == Some(popup_surface) {
+                // Keep ownership of the release after losing dismissal authority.
+                press.menu = None;
+            }
+        }
     }
 
     fn tracks_release(&self, device: InputDeviceId, button: PointerButton) -> bool {
-        self.0
+        self.native
             .iter()
             .any(|press| press.device == device && press.button == button && press.popup.is_some())
+    }
+
+    fn tracks_overlay_release(&self, device: InputDeviceId, button: PointerButton) -> bool {
+        self.overlay
+            .iter()
+            .any(|press| press.device == device && press.button == button)
     }
 
     fn route(
@@ -126,12 +168,12 @@ impl PopupOutsidePresses {
         };
         let previous = (!matches!(pointer, PointerId::Touch(_)))
             .then(|| {
-                self.0
+                self.native
                     .iter()
                     .position(|press| press.device == device && press.button == button)
             })
             .flatten()
-            .map(|index| self.0.swap_remove(index));
+            .map(|index| self.native.swap_remove(index));
         match phase {
             PointerPhase::Down(_) => {
                 let Some((popup, policy)) = outside else {
@@ -140,7 +182,7 @@ impl PopupOutsidePresses {
                 if policy.dismisses_on_down(pointer) {
                     return OutsidePressRoute::Dismiss(popup);
                 }
-                self.0.push(PopupOutsidePress {
+                self.native.push(PopupOutsidePress {
                     device,
                     button,
                     pressed_in: hit,
@@ -156,6 +198,53 @@ impl PopupOutsidePresses {
                     _ => OutsidePressRoute::Consume,
                 },
                 None => OutsidePressRoute::Pass,
+            },
+        }
+    }
+
+    pub(super) fn route_overlay(
+        &mut self,
+        hit: HostWindowId,
+        (device, pointer): (InputDeviceId, PointerId),
+        phase: PointerPhase,
+        outside: Option<(SurfaceId, OutsidePressPolicy)>,
+    ) -> OverlayOutsidePressRoute {
+        let button = match phase {
+            PointerPhase::Down(button) | PointerPhase::Up(button) => button,
+            _ => return OverlayOutsidePressRoute::Pass,
+        };
+        let previous = (!matches!(pointer, PointerId::Touch(_)))
+            .then(|| {
+                self.overlay
+                    .iter()
+                    .position(|press| press.device == device && press.button == button)
+            })
+            .flatten()
+            .map(|index| self.overlay.swap_remove(index));
+        match phase {
+            PointerPhase::Down(_) => {
+                let Some((menu, policy)) = outside else {
+                    return OverlayOutsidePressRoute::Pass;
+                };
+                if policy.dismisses_on_down(pointer) {
+                    return OverlayOutsidePressRoute::Dismiss(menu);
+                }
+                self.overlay.push(OverlayOutsidePress {
+                    device,
+                    button,
+                    pressed_in: hit,
+                    menu: Some(menu),
+                });
+                OverlayOutsidePressRoute::Consume
+            }
+            _ => match previous {
+                Some(press) => match outside {
+                    Some((menu, _)) if hit == press.pressed_in && press.menu == Some(menu) => {
+                        OverlayOutsidePressRoute::Dismiss(menu)
+                    }
+                    _ => OverlayOutsidePressRoute::Consume,
+                },
+                None => OverlayOutsidePressRoute::Pass,
             },
         }
     }
@@ -914,6 +1003,22 @@ impl super::HostSession {
                     },
                 })
             })
+            .or_else(|| {
+                self.overlay_menus.iter().find_map(|entry| {
+                    (entry.popup_surface == surface
+                        && self
+                            .surfaces
+                            .get(&entry.overlay_surface)
+                            .is_some_and(|(ui, _)| entry.is_live(ui)))
+                    .then_some(PopupOpening {
+                        surface,
+                        kind: PopupOpeningKind::WindowOverlay {
+                            overlay_surface: entry.overlay_surface,
+                            opening: entry.opening,
+                        },
+                    })
+                })
+            })
     }
 }
 
@@ -981,8 +1086,7 @@ impl<A: HostApp> Driver<A> {
             return Err(HostError::PopupUnavailable);
         }
         let host = &self.session;
-        if host.surface_is_closing(request.surface)
-            || host.window_for_surface(request.surface).is_some()
+        if host.surface_is_reserved_for_presentation(request.surface)
             || host.windows.iter().any(|(&id, window)| {
                 window
                     .popup
@@ -1165,10 +1269,55 @@ impl<A: HostApp> Driver<A> {
                     if allow_in_tree_fallback {
                         self.open_in_tree_popup(request, policy)?;
                     } else if let Some(anchored) = anchored_fallback {
-                        let _ = self.session.open_menu_in_overlay(&anchored)?;
-                        if let Some(window) = self.session.windows.get(&request.owner) {
-                            window.request_redraw();
+                        match anchored.fallback() {
+                            super::MenuPopupFallback::NativeOnly => {
+                                self.session.bump_menu_popup_epoch();
+                                return Err(HostError::PopupUnavailable);
+                            }
+                            super::MenuPopupFallback::WindowOverlay => {
+                                if let Err(err) =
+                                    self.open_overlay_menu_in_driver(event_loop, &anchored)
+                                {
+                                    self.session.bump_menu_popup_epoch();
+                                    return Err(err);
+                                }
+                            }
+                            super::MenuPopupFallback::Auto => {
+                                match self.open_overlay_menu_in_driver(event_loop, &anchored) {
+                                    Ok(_) => {}
+                                    Err(HostError::PopupUnavailable) => {
+                                        if let Some(fallback_root) = anchored.fallback_root()
+                                            && self
+                                                .session
+                                                .windows
+                                                .get(&anchored.owner())
+                                                .is_some_and(|window| {
+                                                    window.active == Some(anchored.anchor_surface())
+                                                })
+                                        {
+                                            let mut native = anchored.to_native_popup();
+                                            native.fallback_root = fallback_root;
+                                            if let Err(err) =
+                                                self.open_in_tree_popup(native, anchored.policy())
+                                            {
+                                                self.session.bump_menu_popup_epoch();
+                                                return Err(err);
+                                            }
+                                        } else {
+                                            self.session.bump_menu_popup_epoch();
+                                            return Err(HostError::PopupUnavailable);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        self.session.bump_menu_popup_epoch();
+                                        return Err(err);
+                                    }
+                                }
+                            }
                         }
+                    } else {
+                        self.session.bump_menu_popup_epoch();
+                        return Err(HostError::PopupUnavailable);
                     }
                 }
                 Ok(())
@@ -1280,7 +1429,7 @@ impl<A: HostApp> Driver<A> {
         Ok(())
     }
 
-    fn deliver_popup_opening(&mut self, surface: SurfaceId) {
+    pub(super) fn deliver_popup_opening(&mut self, surface: SurfaceId) {
         if let Some(opening) = self.session.popup_opening(surface) {
             self.app.on_popup_opened(surface, opening);
         }
@@ -1333,6 +1482,17 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             PopupOpeningKind::InTree { .. } => self.close_in_tree_opening(popup, false),
+            PopupOpeningKind::WindowOverlay {
+                overlay_surface,
+                opening,
+            } => {
+                let _ = self.close_overlay_menu_opening_in_driver(
+                    event_loop,
+                    overlay_surface,
+                    opening,
+                    true,
+                );
+            }
         }
     }
 
@@ -1362,23 +1522,37 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn capture_popup_blurs(&mut self, id: HostWindowId, focused: bool) {
-        if !focused && let Some(window) = self.session.windows.get(&id) {
-            for popup in window
-                .in_tree_popups
-                .0
+        if !focused {
+            if let Some(window) = self.session.windows.get(&id) {
+                for popup in window
+                    .in_tree_popups
+                    .0
+                    .iter()
+                    .rev()
+                    .filter(|popup| popup.policy == NativePopupPolicy::Menu)
+                {
+                    let opening = PopupOpening {
+                        surface: popup.surface,
+                        kind: PopupOpeningKind::InTree {
+                            owner: id,
+                            opening: popup.opening,
+                        },
+                    };
+                    if !self.popup_blurs.contains(&opening) {
+                        self.popup_blurs.push(opening);
+                    }
+                }
+            }
+            for entry in self
+                .session
+                .overlay_menus
                 .iter()
                 .rev()
-                .filter(|popup| popup.policy == NativePopupPolicy::Menu)
+                .filter(|entry| entry.owner == id && entry.policy == NativePopupPolicy::Menu)
             {
-                let opening = PopupOpening {
-                    surface: popup.surface,
-                    kind: PopupOpeningKind::InTree {
-                        owner: id,
-                        opening: popup.opening,
-                    },
-                };
-                if !self.popup_blurs.contains(&opening) {
-                    self.popup_blurs.push(opening);
+                let blur = (entry.popup_surface, entry.opening);
+                if !self.overlay_menu_blurs.contains(&blur) {
+                    self.overlay_menu_blurs.push(blur);
                 }
             }
         }
@@ -1591,10 +1765,84 @@ impl<A: HostApp> Driver<A> {
             .popup_outside_presses
             .route(hit, contact, phase, outside)
         {
-            OutsidePressRoute::Pass => false,
-            OutsidePressRoute::Consume => true,
+            OutsidePressRoute::Pass => {}
+            OutsidePressRoute::Consume => return true,
             OutsidePressRoute::Dismiss(popup) => {
                 self.retire_popup(event_loop, popup, true);
+                return true;
+            }
+        }
+        let button = match phase {
+            PointerPhase::Down(button) | PointerPhase::Up(button) => Some(button),
+            _ => None,
+        };
+        if hit == HostWindowId::PRIMARY
+            && contact.1 == PointerId::Mouse
+            && (self.session.has_active_overlay_menu(hit)
+                || button.is_some_and(|button| {
+                    self.popup_outside_presses
+                        .tracks_overlay_release(contact.0, button)
+                }))
+        {
+            let window_point = self.session.windows.get(&hit).and_then(|window| {
+                let pos = self
+                    .session
+                    .drag
+                    .native
+                    .cursor(hit, contact.0)
+                    .position
+                    .or(window.cursor)?;
+                let mapping = window.input_mapping();
+                let logical = mapping.logical_point([pos.x as f32, pos.y as f32]);
+                mapping.contains_logical_point(logical).then_some(logical)
+            });
+            return self.route_overlay_menu_outside_press_with_point(
+                event_loop,
+                hit,
+                contact,
+                phase,
+                window_point,
+            );
+        }
+        false
+    }
+
+    pub(super) fn route_overlay_menu_outside_press_with_point(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        hit: HostWindowId,
+        contact: (InputDeviceId, PointerId),
+        phase: PointerPhase,
+        window_point: Option<[f32; 2]>,
+    ) -> bool {
+        let button = match phase {
+            PointerPhase::Down(button) | PointerPhase::Up(button) => button,
+            _ => return false,
+        };
+        if hit != HostWindowId::PRIMARY
+            || (!self.session.has_active_overlay_menu(hit)
+                && !self
+                    .popup_outside_presses
+                    .tracks_overlay_release(contact.0, button))
+        {
+            return false;
+        }
+        let outside = window_point
+            .and_then(|point| self.session.overlay_menu_outside_press_target(hit, point));
+        match self
+            .popup_outside_presses
+            .route_overlay(hit, contact, phase, outside)
+        {
+            OverlayOutsidePressRoute::Pass => false,
+            OverlayOutsidePressRoute::Consume => true,
+            OverlayOutsidePressRoute::Dismiss(popup_surface) => {
+                self.dismiss_overlay_menu_from_driver(event_loop, popup_surface, true);
+                if contact.1 == PointerId::Mouse
+                    && let Some(point) = window_point
+                {
+                    self.overlay_hover_dirty = false;
+                    self.rehit_released_mouse(event_loop, hit, contact.0, point);
+                }
                 true
             }
         }
@@ -1603,6 +1851,8 @@ impl<A: HostApp> Driver<A> {
     pub(super) fn dismiss_inactive_popups(&mut self, event_loop: &dyn ActiveEventLoop) {
         #[cfg(target_os = "windows")]
         self.sync_native_popup_focus(event_loop);
+        let overlay_blurs = std::mem::take(&mut self.overlay_menu_blurs);
+        let _ = self.reconcile_overlay_menus(event_loop);
         let mut blurs = std::mem::take(&mut self.popup_blurs);
         for &popup in &blurs {
             self.close_in_tree_opening(popup, true);
@@ -1647,6 +1897,7 @@ impl<A: HostApp> Driver<A> {
         for id in dismiss {
             self.retire_popup(event_loop, id, false);
         }
+        self.dismiss_inactive_overlay_menus(event_loop, &overlay_blurs);
     }
 
     #[cfg(target_os = "windows")]
@@ -1670,6 +1921,9 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn sync_popups(&mut self, event_loop: &dyn ActiveEventLoop, owner: HostWindowId) {
+        if owner == HostWindowId::PRIMARY {
+            let _ = self.reconcile_overlay_menus(event_loop);
+        }
         if let Some(window) = self.session.windows.get_mut(&owner) {
             sync_in_tree_popups(window, &mut self.session.surfaces);
         }
@@ -2335,5 +2589,84 @@ mod presence_tests {
         assert!(popups.sync_owner(Some(&mut ui), false));
         assert_eq!(ui.tree.layer_surface(fallback_root), None);
         assert!(popups.0.is_empty());
+    }
+
+    #[test]
+    fn overlay_outside_press_consumes_mouse_down_dismisses_on_up_and_touch_down_immediately() {
+        use fret_core::behaviors::OutsidePressPolicy;
+        use fret_core::input::{InputDeviceId, PointerPhase};
+        use fret_core::{PointerButton, PointerId};
+
+        const FILE_MENU: SurfaceId = SurfaceId(10);
+        let primary = HostWindowId::PRIMARY;
+        let mouse = (InputDeviceId::DEFAULT, PointerId::Mouse);
+        let touch = (InputDeviceId::DEFAULT, PointerId::Touch(7));
+        let mut presses = PopupOutsidePresses::default();
+
+        // Mouse down outside overlay menu consumes the press (does not pass through to document).
+        assert_eq!(
+            presses.route_overlay(
+                primary,
+                mouse,
+                PointerPhase::Down(PointerButton::Primary),
+                Some((FILE_MENU, OutsidePressPolicy::Intentional)),
+            ),
+            OverlayOutsidePressRoute::Consume
+        );
+        assert!(presses.tracks_overlay_release(mouse.0, PointerButton::Primary));
+
+        // Mouse up outside overlay menu dismisses the overlay menu cleanly.
+        assert_eq!(
+            presses.route_overlay(
+                primary,
+                mouse,
+                PointerPhase::Up(PointerButton::Primary),
+                Some((FILE_MENU, OutsidePressPolicy::Intentional)),
+            ),
+            OverlayOutsidePressRoute::Dismiss(FILE_MENU)
+        );
+        assert!(!presses.tracks_overlay_release(mouse.0, PointerButton::Primary));
+
+        // Mouse down outside followed by drag inside + up consumes without dismissing.
+        assert_eq!(
+            presses.route_overlay(
+                primary,
+                mouse,
+                PointerPhase::Down(PointerButton::Primary),
+                Some((FILE_MENU, OutsidePressPolicy::Intentional)),
+            ),
+            OverlayOutsidePressRoute::Consume
+        );
+        assert_eq!(
+            presses.route_overlay(
+                primary,
+                mouse,
+                PointerPhase::Up(PointerButton::Primary),
+                None,
+            ),
+            OverlayOutsidePressRoute::Consume
+        );
+
+        // Touch down outside overlay menu dismisses immediately on down.
+        assert_eq!(
+            presses.route_overlay(
+                primary,
+                touch,
+                PointerPhase::Down(PointerButton::Primary),
+                Some((FILE_MENU, OutsidePressPolicy::Intentional)),
+            ),
+            OverlayOutsidePressRoute::Dismiss(FILE_MENU)
+        );
+
+        // Press inside (no outside target) passes straight through.
+        assert_eq!(
+            presses.route_overlay(
+                primary,
+                mouse,
+                PointerPhase::Down(PointerButton::Primary),
+                None,
+            ),
+            OverlayOutsidePressRoute::Pass
+        );
     }
 }

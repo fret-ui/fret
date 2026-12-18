@@ -45,6 +45,7 @@ impl FileDropHit {
         Some((ui.as_ref(), self.point))
     }
 
+    #[cfg(test)]
     fn at(
         dock: Option<&DockContainer>,
         active: Option<SurfaceId>,
@@ -56,6 +57,45 @@ impl FileDropHit {
             Some(dock) => {
                 let frame = dock.presented.as_ref()?;
                 let (surface, point) = dock.mouse_pane_hit(frame.mapping.hit_point(physical)?)?;
+                let pane = dock.placement(surface)?;
+                Some(Self {
+                    surface,
+                    point,
+                    window_mapping: None,
+                    pane: Some((dock.pane_presentation(pane)?, pane)),
+                })
+            }
+            None => Some(Self {
+                surface: active?,
+                point: mapping.hit_point(physical)?,
+                window_mapping: Some(mapping),
+                pane: None,
+            }),
+        }
+    }
+
+    fn at_with_surfaces(
+        dock: Option<&DockContainer>,
+        surfaces: &crate::session::Surfaces,
+        allow_overlay: bool,
+        active: Option<SurfaceId>,
+        mapping: SurfaceMapping,
+        cursor: PhysicalPosition<f64>,
+    ) -> Option<Self> {
+        let physical = [cursor.x as f32, cursor.y as f32];
+        match dock {
+            Some(dock) => {
+                let frame = dock.presented.as_ref()?;
+                let logical = frame.mapping.hit_point(physical)?;
+                let (surface, point) = dock.primary_surface_hit(
+                    surfaces,
+                    (
+                        fret_core::input::InputDeviceId::DEFAULT,
+                        fret_core::PointerId::Mouse,
+                    ),
+                    logical,
+                    |_| allow_overlay,
+                )?;
                 let pane = dock.placement(surface)?;
                 Some(Self {
                     surface,
@@ -325,6 +365,13 @@ impl<A: HostApp> Driver<A> {
         cursor: PhysicalPosition<f64>,
         expected: Option<FileDropHit>,
     ) -> Option<FileDropHit> {
+        let overlay_excluded = self.session.modal_input_lock().is_some_and(|lock| {
+            self.session
+                .overlay_surface()
+                .is_some_and(|overlay_surface| {
+                    lock.blocks_target(&self.session, id, Some(overlay_surface))
+                })
+        });
         let window = self
             .session
             .windows
@@ -335,7 +382,14 @@ impl<A: HostApp> Driver<A> {
             .dock
             .as_deref()
             .filter(|_| id == HostWindowId::PRIMARY);
-        let hit = FileDropHit::at(dock, window.active, window.input_mapping(), cursor)?;
+        let hit = FileDropHit::at_with_surfaces(
+            dock,
+            &self.session.surfaces,
+            !overlay_excluded,
+            window.active,
+            window.input_mapping(),
+            cursor,
+        )?;
         if expected.is_some_and(|expected| expected != hit)
             || self.session.modal_blocks_target(id, Some(hit.surface))
         {
@@ -412,5 +466,120 @@ impl<A: HostApp> Driver<A> {
             .into(),
             InputStamp::FileDrop(&target),
         );
+    }
+}
+
+#[cfg(test)]
+mod overlay_file_drop_tests {
+    use super::*;
+    use crate::session::{HostConfig, HostSession, WindowChromeSlots};
+    use dockspace::{DockLayout, DockNode};
+    use fret_core::behaviors::KeepLifecycle;
+    use fret_core::layout::{LayoutPass, Length, ViewportMetrics};
+    use fret_core::{NodeKind, NodeStyle, PointerFilter};
+
+    #[test]
+    fn file_drop_prefers_unobstructed_overlay_and_skips_when_modal_excluded() {
+        const DOC: SurfaceId = SurfaceId::ROOT;
+        const OVERLAY: SurfaceId = SurfaceId(2);
+
+        let make_doc = || {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Percent(100.);
+                }),
+            );
+            HostedSurface::new(tree, Default::default(), Default::default(), root)
+        };
+        let make_overlay = || {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Percent(100.);
+                    s.pointer_filter = PointerFilter::IgnoreSelf;
+                }),
+            );
+            let _panel = tree
+                .spawn_child(
+                    root,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.width = Length::Px(120.);
+                        s.height = Length::Px(120.);
+                    }),
+                )
+                .unwrap();
+            HostedSurface::new(tree, Default::default(), Default::default(), root)
+        };
+
+        let mut host = HostSession::new_with_fonts(
+            HostConfig::default(),
+            make_doc(),
+            crate::FontPolicy::BundledOnly,
+        );
+        assert!(host.add_tab(OVERLAY, make_overlay(), KeepLifecycle::Keep));
+        host.set_dockspace(DockLayout::single(DockNode::pane(
+            ItemId::try_new(DOC.0).unwrap(),
+        )))
+        .unwrap();
+        host.set_window_chrome_slots(WindowChromeSlots::default().with_overlay(OVERLAY))
+            .unwrap();
+
+        let mapping = SurfaceCoordinates::new([320, 200], 1., 1.).mapping();
+        let dock = host.dock.as_mut().unwrap();
+        let frame = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
+        for id in [DOC, OVERLAY] {
+            let ui = host.surface_mut(id).unwrap();
+            ui.tree
+                .layout(LayoutPass::new(ViewportMetrics::new([320., 200.])));
+        }
+
+        let over_panel = PhysicalPosition::new(40.0, 60.0);
+        let over_transparent = PhysicalPosition::new(240.0, 140.0);
+        let dock = host.dock.as_deref();
+
+        // Opaque overlay widget receives external file drops before mouse_pane_hit.
+        let hit_overlay = FileDropHit::at_with_surfaces(
+            dock,
+            &host.surfaces,
+            true,
+            Some(DOC),
+            mapping,
+            over_panel,
+        )
+        .unwrap();
+        assert_eq!(hit_overlay.surface, OVERLAY);
+
+        // Transparent overlay root yields to the underlying dock pane.
+        let hit_doc = FileDropHit::at_with_surfaces(
+            dock,
+            &host.surfaces,
+            true,
+            Some(DOC),
+            mapping,
+            over_transparent,
+        )
+        .unwrap();
+        assert_eq!(hit_doc.surface, DOC);
+
+        // When a modal lock excludes the overlay, file drops bypass OVERLAY and reach DOC.
+        let hit_modal_doc = FileDropHit::at_with_surfaces(
+            dock,
+            &host.surfaces,
+            false,
+            Some(DOC),
+            mapping,
+            over_panel,
+        )
+        .unwrap();
+        assert_eq!(hit_modal_doc.surface, DOC);
     }
 }

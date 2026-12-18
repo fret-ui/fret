@@ -52,6 +52,8 @@ pub(super) struct Driver<A> {
     pub(super) popup_work_area_check: Option<Instant>,
     pub(super) popup_outside_presses: super::popup::PopupOutsidePresses,
     pub(super) popup_blurs: Vec<super::PopupOpening>,
+    pub(super) overlay_menu_blurs: Vec<(SurfaceId, fret_core::behaviors::OpeningId)>,
+    pub(super) overlay_hover_dirty: bool,
     pub(super) window_ids: Vec<HostWindowId>,
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
@@ -118,6 +120,8 @@ impl<A> Driver<A> {
             popup_work_area_check: None,
             popup_outside_presses: Default::default(),
             popup_blurs: Vec::new(),
+            overlay_menu_blurs: Vec::new(),
+            overlay_hover_dirty: false,
             window_ids: Vec::new(),
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
@@ -949,7 +953,7 @@ impl<A: HostApp> Driver<A> {
                 )?;
             }
             SetWindowChromeSlots(config) => {
-                self.session.set_window_chrome_slots(config)?;
+                self.set_window_chrome_slots(event_loop, config)?;
             }
             FloatPane(surface) => {
                 host.check_pane_transfer(surface)?;
@@ -1100,7 +1104,7 @@ impl<A: HostApp> Driver<A> {
         if host.exiting || host.exit_pending.is_some() {
             return Err(HostError::SessionClosing);
         }
-        if host.surface_is_closing(surface) || host.window_for_surface(surface).is_some() {
+        if host.surface_is_reserved_for_presentation(surface) {
             return Err(HostError::SurfaceAlreadyPresented(surface));
         }
         let registered = host.surfaces.contains_key(&surface);

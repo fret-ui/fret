@@ -247,6 +247,14 @@ impl HostSession {
                                 app,
                                 profile_sink(&mut self.profiler),
                             )?;
+                            self.capture_mismatched_layouts.insert(
+                                id,
+                                (
+                                    ui.tree.id(),
+                                    ui.tree.settled_layout_revision(),
+                                    [pane.layout_bounds.width, pane.layout_bounds.height],
+                                ),
+                            );
                             list.set_font_scope(ui.list.font_scope());
                             compose_pane(list, &ui.list, pane, |slot| slot)
                         })
@@ -2015,6 +2023,11 @@ impl<A: HostApp> Driver<A> {
     ) -> Result<(), HostError> {
         let id = HostWindowId::PRIMARY;
         let previous_document = self.session.active_document_context();
+        let previous_overlay = self.session.dock.as_ref().and_then(|dock| {
+            let frame = dock.presented.as_ref()?;
+            Some((frame.surface.overlay_surface()?, frame.surface.overlay?))
+        });
+        let previous_overlay_claimed = self.stationary_primary_mouse_hits_overlay();
         let host = &mut self.session;
         let Some(window) = live_window(&mut host.windows, id) else {
             return Ok(());
@@ -2052,8 +2065,11 @@ impl<A: HostApp> Driver<A> {
             }
         }
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
+        let next_overlay = solved.overlay_surface().zip(solved.overlay);
         dock.commit_presentation(solved, mapping);
         let closing: Vec<_> = dock.closing.iter().copied().collect();
+        #[cfg(feature = "backend-cpu")]
+        self.session.capture_mismatched_layouts.clear();
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return Ok(());
         };
@@ -2107,13 +2123,108 @@ impl<A: HostApp> Driver<A> {
             #[cfg(feature = "backend-wgpu")]
             window.clear_compositor_layers(id, &mut self.app);
         }
+        let next_overlay_claimed = self.stationary_primary_mouse_hits_overlay();
+        if previous_overlay != next_overlay
+            || previous_overlay_claimed != next_overlay_claimed
+            || std::mem::take(&mut self.overlay_hover_dirty)
+        {
+            self.rehit_stationary_primary_mouse(event_loop);
+        }
         Ok(())
+    }
+
+    fn stationary_primary_mouse_points(&self) -> Vec<(fret_core::input::InputDeviceId, [f32; 2])> {
+        let id = HostWindowId::PRIMARY;
+        let Some(window) = self.session.windows.get(&id).filter(|window| {
+            !window.retiring
+                && !window.occluded
+                && !window.cursor_outside
+                && !self.session.pointer_lock.held_in(id)
+        }) else {
+            return Vec::new();
+        };
+        let Some(fallback_cursor) = window.cursor else {
+            return Vec::new();
+        };
+        if !self.session.drag.is_empty() {
+            return Vec::new();
+        }
+        let Some(dock) = self.session.dock.as_ref() else {
+            return Vec::new();
+        };
+        if dock.has_active_manipulation() || !dock.captures.is_empty() {
+            return Vec::new();
+        }
+        let mut devices: Vec<_> = dock
+            .hovered
+            .keys()
+            .filter_map(|&(device, pointer)| {
+                (pointer == fret_core::PointerId::Mouse).then_some(device)
+            })
+            .collect();
+        if devices.is_empty() {
+            devices.push(fret_core::input::InputDeviceId::DEFAULT);
+        }
+        let mapping = window.input_mapping();
+        let open_surfaces = dock.open_surfaces();
+        devices
+            .into_iter()
+            .filter_map(|device| {
+                let captured_in_surface = open_surfaces.iter().any(|surface| {
+                    self.session.surfaces.get(surface).is_some_and(|(ui, _)| {
+                        ui.tree
+                            .pointer_capture_for_device(device, fret_core::PointerId::Mouse)
+                            .is_some()
+                    })
+                });
+                if captured_in_surface {
+                    return None;
+                }
+                let observed = self.session.drag.native.cursor(id, device);
+                let cursor = if !observed.outside {
+                    observed.position.unwrap_or(fallback_cursor)
+                } else {
+                    return None;
+                };
+                let point = mapping.logical_point([cursor.x as f32, cursor.y as f32]);
+                mapping
+                    .contains_logical_point(point)
+                    .then_some((device, point))
+            })
+            .collect()
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn stationary_primary_mouse_hits_overlay(&self) -> bool {
+        let Some(dock) = self.session.dock.as_ref() else {
+            return false;
+        };
+        let modal_pane = self.session.dock_modal_pane();
+        let overlay_allowed = |overlay| modal_pane.is_none_or(|pane| pane == overlay);
+        self.stationary_primary_mouse_points()
+            .into_iter()
+            .any(|(device, point)| {
+                dock.overlay_hit_allowed(
+                    &self.session.surfaces,
+                    (device, fret_core::PointerId::Mouse),
+                    point,
+                    overlay_allowed,
+                )
+                .is_some()
+            })
+    }
+
+    pub(super) fn rehit_stationary_primary_mouse(&mut self, event_loop: &dyn ActiveEventLoop) {
+        for (device, point) in self.stationary_primary_mouse_points() {
+            self.rehit_released_mouse(event_loop, HostWindowId::PRIMARY, device, point);
+        }
     }
 
     #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn commit_dock_focus(&mut self, event_loop: &dyn ActiveEventLoop) -> Result<(), HostError> {
         let id = HostWindowId::PRIMARY;
         let modal_pane = self.session.dock_modal_pane();
+        let has_active_overlay_menu = self.session.has_active_overlay_menu(id);
         let host = &mut self.session;
         let Some(window) = live_window(&mut host.windows, id) else {
             return Ok(());
@@ -2122,23 +2233,83 @@ impl<A: HostApp> Driver<A> {
         let previous = window.active;
         let requested_pane = dock.presented_focus_request();
         dock.pending_focus = None;
+        let overlay = dock
+            .presented
+            .as_ref()
+            .and_then(|frame| frame.surface.overlay_surface());
         let available = |surface| dock.placement(surface).is_some();
-        let active = if modal_pane.is_some() {
-            modal_pane
-        } else {
-            requested_pane
-                .or(previous.filter(|&surface| available(surface)))
+        let first_pane = |exclude: Option<SurfaceId>| {
+            dock.presented
+                .as_ref()?
+                .surface
+                .all_panes()
+                .map(|pane| dock.surface(pane.item))
+                .find(|&surface| Some(surface) != exclude && available(surface))
+        };
+        let active = resolve_dock_focus_target(
+            modal_pane,
+            requested_pane,
+            previous,
+            overlay,
+            has_active_overlay_menu,
+            &mut host.overlay_modal_return_surface,
+            available,
+            first_pane,
+        );
+        self.change_dock_focus(event_loop, active);
+        Ok(())
+    }
+
+    pub(super) fn settle_overlay_modal_focus(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if self.session.overlay_modal_return_surface.is_none() {
+            return;
+        }
+        let id = HostWindowId::PRIMARY;
+        let Some(overlay) = self.session.overlay_surface() else {
+            self.session.overlay_modal_return_surface = None;
+            return;
+        };
+        if self.session.dock_modal_pane() == Some(overlay)
+            || self.session.has_active_overlay_menu(id)
+        {
+            return;
+        }
+        let active = self
+            .session
+            .windows
+            .get(&id)
+            .and_then(|window| window.active);
+        if active != Some(overlay) {
+            self.session.overlay_modal_return_surface = None;
+            return;
+        }
+        if self
+            .session
+            .dock
+            .as_ref()
+            .is_some_and(|dock| dock.pending_focus.is_some())
+        {
+            return;
+        }
+        let Some(return_surface) = self.session.overlay_modal_return_surface.take() else {
+            return;
+        };
+        let target = self.session.dock.as_ref().and_then(|dock| {
+            let available = |surface| dock.placement(surface).is_some();
+            Some(return_surface)
+                .filter(|&surface| surface != overlay && available(surface))
                 .or_else(|| {
                     dock.presented
                         .as_ref()?
                         .surface
                         .all_panes()
-                        .next()
                         .map(|pane| dock.surface(pane.item))
+                        .find(|&surface| surface != overlay && available(surface))
                 })
-        };
-        self.change_dock_focus(event_loop, active);
-        Ok(())
+        });
+        if let Some(target) = target {
+            self.focus_dock_surface(event_loop, target);
+        }
     }
 
     pub(super) fn change_dock_focus(
@@ -2147,6 +2318,8 @@ impl<A: HostApp> Driver<A> {
         target: Option<SurfaceId>,
     ) {
         let id = HostWindowId::PRIMARY;
+        let overlay = self.session.overlay_surface();
+        let overlay_modal = overlay.is_some() && self.session.dock_modal_pane() == overlay;
         let host = &mut self.session;
         let placement = target.and_then(|surface| host.dock.as_ref()?.placement(surface));
         let Some(window) = live_window(&mut host.windows, id) else {
@@ -2165,6 +2338,13 @@ impl<A: HostApp> Driver<A> {
             Instant::now(),
         );
         window.pane_placement = placement;
+        update_overlay_modal_return_surface(
+            &mut host.overlay_modal_return_surface,
+            overlay,
+            overlay_modal,
+            previous,
+            target,
+        );
         if let Some(previous) = previous {
             if let Some(target) = target {
                 window.trackpad.pane_switched(previous, target);
@@ -2505,6 +2685,10 @@ impl<A: HostApp> Driver<A> {
         // Use native focus here even if the app intercepted the focus event.
         if std::mem::take(&mut self.check_popup_lifetimes) {
             self.dismiss_inactive_popups(event_loop);
+        }
+        self.settle_overlay_modal_focus(event_loop);
+        if std::mem::take(&mut self.overlay_hover_dirty) {
+            self.rehit_stationary_primary_mouse(event_loop);
         }
         let file_drop_deadline = self.prune_file_drops(now);
         let hovering_files = self.dispatch_file_batch(event_loop);
@@ -3240,5 +3424,174 @@ mod tests {
         assert_eq!(ui.next_deadline(start), Some(due));
         assert_eq!(control_timer_redraw([&ui], start), (false, Some(due)));
         assert_eq!(control_timer_redraw([&ui], due), (true, None));
+    }
+
+    #[test]
+    fn overlay_modal_restores_previous_document_b_instead_of_empty_overlay_or_document_a() {
+        const DOC_A: SurfaceId = SurfaceId::ROOT;
+        const DOC_B: SurfaceId = SurfaceId(2);
+        const OVERLAY: SurfaceId = SurfaceId(3);
+
+        let all_panes = [DOC_A, DOC_B, OVERLAY];
+        let mut return_surface = None;
+
+        // 1. User focuses Document B, then an overlay modal claims dock focus.
+        update_overlay_modal_return_surface(
+            &mut return_surface,
+            Some(OVERLAY),
+            true,
+            Some(DOC_B),
+            Some(OVERLAY),
+        );
+        assert_eq!(return_surface, Some(DOC_B));
+
+        // 2. Subsequent redraw while the overlay modal is still open preserves Document B.
+        update_overlay_modal_return_surface(
+            &mut return_surface,
+            Some(OVERLAY),
+            true,
+            Some(OVERLAY),
+            Some(OVERLAY),
+        );
+        assert_eq!(return_surface, Some(DOC_B));
+        let during_modal = resolve_dock_focus_target(
+            Some(OVERLAY),
+            None,
+            Some(OVERLAY),
+            Some(OVERLAY),
+            false,
+            &mut return_surface,
+            |s| all_panes.contains(&s),
+            |exclude| all_panes.into_iter().find(|&s| Some(s) != exclude),
+        );
+        assert_eq!(during_modal, Some(OVERLAY));
+        assert_eq!(return_surface, Some(DOC_B));
+
+        // 3. Closing the overlay modal restores Document B (not empty overlay or Document A).
+        let after_close = resolve_dock_focus_target(
+            None,
+            None,
+            Some(OVERLAY),
+            Some(OVERLAY),
+            false,
+            &mut return_surface,
+            |s| all_panes.contains(&s),
+            |exclude| all_panes.into_iter().find(|&s| Some(s) != exclude),
+        );
+        assert_eq!(after_close, Some(DOC_B));
+        assert_eq!(return_surface, None);
+
+        // 4. If Document B closed while the overlay modal was open, fall back to Document A.
+        return_surface = Some(DOC_B);
+        let remaining = [DOC_A, OVERLAY];
+        let fallback = resolve_dock_focus_target(
+            None,
+            None,
+            Some(OVERLAY),
+            Some(OVERLAY),
+            false,
+            &mut return_surface,
+            |s| remaining.contains(&s),
+            |exclude| remaining.into_iter().find(|&s| Some(s) != exclude),
+        );
+        assert_eq!(fallback, Some(DOC_A));
+        assert_eq!(return_surface, None);
+
+        // 5. Explicit pending focus overrides and clears return_surface.
+        return_surface = Some(DOC_B);
+        let explicit = resolve_dock_focus_target(
+            None,
+            Some(DOC_A),
+            Some(OVERLAY),
+            Some(OVERLAY),
+            false,
+            &mut return_surface,
+            |s| all_panes.contains(&s),
+            |exclude| all_panes.into_iter().find(|&s| Some(s) != exclude),
+        );
+        assert_eq!(explicit, Some(DOC_A));
+        assert_eq!(return_surface, None);
+
+        // 6. Active overlay menu holds focus on the overlay without consuming return_surface.
+        return_surface = Some(DOC_B);
+        let while_menu = resolve_dock_focus_target(
+            None,
+            None,
+            Some(OVERLAY),
+            Some(OVERLAY),
+            true,
+            &mut return_surface,
+            |s| all_panes.contains(&s),
+            |exclude| all_panes.into_iter().find(|&s| Some(s) != exclude),
+        );
+        assert_eq!(while_menu, Some(OVERLAY));
+        assert_eq!(return_surface, Some(DOC_B));
+
+        // 7. Non-modal focus on the overlay with no saved return surface stays on overlay.
+        return_surface = None;
+        let non_modal = resolve_dock_focus_target(
+            None,
+            None,
+            Some(OVERLAY),
+            Some(OVERLAY),
+            false,
+            &mut return_surface,
+            |s| all_panes.contains(&s),
+            |exclude| all_panes.into_iter().find(|&s| Some(s) != exclude),
+        );
+        assert_eq!(non_modal, Some(OVERLAY));
+    }
+}
+
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[allow(clippy::too_many_arguments)]
+fn resolve_dock_focus_target(
+    modal_pane: Option<SurfaceId>,
+    requested_pane: Option<SurfaceId>,
+    previous: Option<SurfaceId>,
+    overlay: Option<SurfaceId>,
+    has_active_overlay_menu: bool,
+    overlay_modal_return_surface: &mut Option<SurfaceId>,
+    available: impl Fn(SurfaceId) -> bool,
+    first_pane: impl Fn(Option<SurfaceId>) -> Option<SurfaceId>,
+) -> Option<SurfaceId> {
+    if modal_pane.is_some() {
+        modal_pane
+    } else if requested_pane.is_some() {
+        *overlay_modal_return_surface = None;
+        requested_pane
+    } else if let Some(return_surface) =
+        ((overlay.is_some() && previous == overlay && !has_active_overlay_menu)
+            || previous.is_some_and(|surface| !available(surface)))
+        .then(|| overlay_modal_return_surface.take())
+        .flatten()
+    {
+        Some(return_surface)
+            .filter(|&surface| Some(surface) != overlay && available(surface))
+            .or_else(|| first_pane(overlay))
+            .or_else(|| previous.filter(|&surface| available(surface)))
+    } else {
+        if previous != overlay {
+            *overlay_modal_return_surface = None;
+        }
+        previous
+            .filter(|&surface| available(surface))
+            .or_else(|| first_pane(None))
+    }
+}
+
+fn update_overlay_modal_return_surface(
+    overlay_modal_return_surface: &mut Option<SurfaceId>,
+    overlay: Option<SurfaceId>,
+    overlay_modal: bool,
+    previous: Option<SurfaceId>,
+    target: Option<SurfaceId>,
+) {
+    if overlay_modal && target == overlay {
+        if let Some(prev) = previous.filter(|&surface| Some(surface) != overlay) {
+            *overlay_modal_return_surface = Some(prev);
+        }
+    } else if target.is_some() && target != overlay {
+        *overlay_modal_return_surface = None;
     }
 }

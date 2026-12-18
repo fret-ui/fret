@@ -1089,6 +1089,15 @@ impl<A: HostApp> Driver<A> {
                 return consumed;
             }
             let response = self.dispatch(event_loop, id, event.clone());
+            let overlay_menu_dismissed =
+                id == HostWindowId::PRIMARY && self.reconcile_overlay_menus(event_loop);
+            if id == HostWindowId::PRIMARY {
+                self.settle_overlay_modal_focus(event_loop);
+            }
+            if escape_pressed && overlay_menu_dismissed {
+                self.popup_escape = true;
+                return consumed;
+            }
             if escape_pressed
                 && !response.consumed
                 && !response.ime_owned
