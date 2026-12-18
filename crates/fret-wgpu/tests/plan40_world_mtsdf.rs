@@ -344,6 +344,36 @@ fn world_mtsdf_preserves_sharp_latin_and_cjk_corners_at_six_times_zoom() {
                 "{name} at tilt {tilt}: MTSDF {mtsdf_error}, SDF {sdf_error}"
             );
         }
+        // Guard against MSDF overlapping-stroke blisters and bilinear interior hairlines
+        // (>= 1.5 atlas texels = 9 screen pixels deep inside solid ink or empty space at 6x zoom).
+        let [w, h] = [SIZE[0] as usize, SIZE[1] as usize];
+        let mut interior_holes = 0usize;
+        let mut exterior_specks = 0usize;
+        for y in 9..(h - 9) {
+            for x in 9..(w - 9) {
+                let mut min_ref = u8::MAX;
+                let mut max_ref = 0u8;
+                for dy in -9_isize..=9 {
+                    for dx in -9_isize..=9 {
+                        let a = reference
+                            [(y as isize + dy) as usize * w + (x as isize + dx) as usize][3];
+                        min_ref = min_ref.min(a);
+                        max_ref = max_ref.max(a);
+                    }
+                }
+                let actual = mtsdf[y * w + x][3];
+                if min_ref >= 250 && actual < 200 {
+                    interior_holes += 1;
+                } else if max_ref <= 5 && actual > 55 {
+                    exterior_specks += 1;
+                }
+            }
+        }
+        assert_eq!(
+            (interior_holes, exterior_specks),
+            (0, 0),
+            "tilt {tilt}: MTSDF interior holes={interior_holes}, exterior specks={exterior_specks}"
+        );
     }
     let error = pollster::block_on(validation.pop());
     assert!(error.is_none(), "{error:?}");
