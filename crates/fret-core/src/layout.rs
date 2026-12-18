@@ -2890,6 +2890,8 @@ impl UiTree {
             || scope.all_roots && layout.surfaces.iter().any(|(_, surface)| differs(surface))
             || layout.has_pending(&scope, &self.layers)
             || self.needs_placement_layout(&scope)
+            || self
+                .has_pending_shared_arrivals(|id| scope.includes(&layout.nodes, &self.layers, id))
     }
 
     fn needs_placement_layout(&self, scope: &LayoutScope) -> bool {
@@ -3410,13 +3412,22 @@ fn layout_surface(
         if !tree.layout.has_pending(scope, &tree.layers)
             && !tree.layout.has_placement_work(scope, true)
         {
-            tree.reconcile_active_pointer_hover();
-            return;
+            tree.settle_shared_element_arrivals(|tree, id| {
+                scope.includes(&tree.layout.nodes, &tree.layers, id)
+            });
+            if !tree.layout.has_placement_work(scope, true) {
+                tree.reconcile_active_pointer_hover();
+                return;
+            }
         }
     }
     let layout = &mut tree.layout;
     let steady = same_view && !layout.has_pending(scope, &tree.layers);
     if steady {
+        tree.settle_shared_element_arrivals(|tree, id| {
+            !tree.layers.is_positioned(tree.layout.root_of(id))
+                && scope.includes(&tree.layout.nodes, &tree.layers, id)
+        });
         let (solved, bounds_changed) = layout_placements(
             tree,
             scope,
@@ -3434,6 +3445,9 @@ fn layout_surface(
         if solved {
             tree.track_observation(|stats| stats.layout_passes += 1);
         }
+        tree.settle_shared_element_arrivals(|tree, id| {
+            scope.includes(&tree.layout.nodes, &tree.layers, id)
+        });
         tree.reconcile_active_pointer_hover();
         return;
     }
@@ -3542,6 +3556,10 @@ fn layout_surface(
     if bounds_changed {
         tree.invalidate_affines();
     }
+    tree.settle_shared_element_arrivals(|tree, id| {
+        !tree.layers.is_positioned(tree.layout.root_of(id))
+            && scope.includes(&tree.layout.nodes, &tree.layers, id)
+    });
     let (placement_solves, placement_bounds) = layout_placements(
         tree,
         scope,
@@ -3559,6 +3577,9 @@ fn layout_surface(
         tree.dirty_visuals = true;
         tree.invalidate_affines();
     }
+    tree.settle_shared_element_arrivals(|tree, id| {
+        scope.includes(&tree.layout.nodes, &tree.layers, id)
+    });
     if bounds_changed || viewport_changed {
         tree.layout.surface_mut(scope).dirty_visuals = true;
     }
@@ -4014,7 +4035,7 @@ fn publish_layout(
         let bounds = layout_rect(entry.measured);
         let scroll_changed =
             previous_scroll.is_some_and(|old| old != ScrollGeometry::from(entry.measured));
-        let geometry_changed = tree.write_local_bounds(id, bounds);
+        let geometry_changed = tree.write_local_bounds_in_layout(id, bounds);
         if !geometry_changed {
             // Paint also uses the published padding, border, gutter, direction and reveal box.
             tree.mark_subtree_paint(id);

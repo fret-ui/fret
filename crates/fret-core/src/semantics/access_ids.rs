@@ -149,6 +149,7 @@ impl UiTree {
         self.retire_motion_occupant(new_occupant);
         self.retire_sprite_atlas(new_occupant);
         self.retire_flip_occupant(node);
+        self.retire_shared_element_occupant(node, old_epoch);
         self.set_control_width_fraction(node, None);
         self.set_paint_transform(node, None);
         self.clear_reveal_start_extents(node);

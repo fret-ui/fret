@@ -1,13 +1,16 @@
 use allocation_counter::measure;
 use fret_core::{
-    ActionId, EventKind, FlipMode, NodeId, NodeKind, NodeStyle, SharedElementKey, UiAction, UiTree,
-    WakeDemand,
+    ActionId, EventKind, FlipMode, NodeId, NodeKind, NodeStyle, SharedElementKey, Transform2d,
+    UiAction, UiTree, WakeDemand,
     behaviors::{Curve, TransitionSpec},
-    layout::{Display, LayoutPass, Length, Position, RootSizing, ViewportMetrics},
+    layout::{Display, LayoutPass, Length, Overflow, Position, RootSizing, ViewportMetrics},
+    semantics::{SemanticsFlags, SemanticsNode},
+    tree::PanelPresence,
 };
 use fret_render::{Rect, UiSurface};
 
 const TAB_PILL: SharedElementKey = SharedElementKey::from_str_hash("tabs.indicator");
+const PARENT_CARD: SharedElementKey = SharedElementKey::from_str_hash("card.container");
 const LINEAR: TransitionSpec = TransitionSpec {
     duration: 1.0,
     curve: Curve::Linear,
@@ -449,4 +452,587 @@ fn warmed_shared_flight_ticks_and_layout_reuse_allocate_nothing() {
     });
     assert_eq!(stats.count_total, 0, "{stats:?}");
     assert_eq!(tree.flip_state(arrived), None);
+}
+
+fn scroll_box_at(tree: &mut UiTree, parent: NodeId, rect: Rect, content: [f32; 2]) -> NodeId {
+    let scroller = tree
+        .spawn_child(
+            parent,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                position(style, rect);
+                style.overflow_x = Overflow::Scroll;
+                style.overflow_y = Overflow::Scroll;
+            }),
+        )
+        .unwrap();
+    let _spacer = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(content[0]);
+                style.height = Length::Px(content[1]);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    scroller
+}
+
+#[test]
+fn cross_scroll_container_handoff_uses_presented_surface_bounds() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let scroller = scroll_box_at(
+        &mut tree,
+        root,
+        Rect::new(20.0, 30.0, 120.0, 100.0),
+        [300.0, 300.0],
+    );
+    let source = box_at(&mut tree, scroller, Rect::new(35.0, 90.0, 28.0, 16.0));
+    tree.set_shared_element_key(source, Some(TAB_PILL));
+    tree.layout(pass());
+    assert!(tree.set_scroll_offset(scroller, [15.0, 60.0]));
+    assert_eq!(tree.scroll_offset_f64(scroller), [15.0, 60.0]);
+    let from = tree.paint_bounds(source).unwrap();
+    assert_rect(from, Rect::new(40.0, 60.0, 28.0, 16.0));
+    assert!(tree.remove_subtree(source));
+
+    let sibling = box_at(&mut tree, root, Rect::new(200.0, 80.0, 140.0, 120.0));
+    let incoming = box_at(&mut tree, sibling, Rect::new(12.0, 18.0, 60.0, 28.0));
+    tree.set_shared_element_transition(incoming, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_rect(tree.paint_bounds(incoming).unwrap(), from);
+    assert!(tree.tick_animations(0.5));
+    let target = Rect::new(212.0, 98.0, 60.0, 28.0);
+    assert_rect(
+        tree.paint_bounds(incoming).unwrap(),
+        Rect::new(126.0, 79.0, 44.0, 22.0),
+    );
+    assert!(tree.tick_animations(0.5));
+    assert_eq!(tree.flip_state(incoming), None);
+    assert_rect(tree.paint_bounds(incoming).unwrap(), target);
+
+    // Reverse: unscrolled source into a scrolled target container.
+    assert!(tree.remove_subtree(incoming));
+    let returned = box_at(&mut tree, scroller, Rect::new(55.0, 100.0, 36.0, 20.0));
+    tree.set_shared_element_transition(returned, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_rect(tree.paint_bounds(returned).unwrap(), target);
+    assert!(tree.tick_animations(1.0));
+    assert_eq!(tree.flip_state(returned), None);
+    assert_rect(
+        tree.paint_bounds(returned).unwrap(),
+        Rect::new(20.0 + 55.0 - 15.0, 30.0 + 100.0 - 60.0, 36.0, 20.0),
+    );
+}
+
+#[test]
+fn scaled_affine_parent_handoff_preserves_paint_bounds_and_velocity() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let source_parent = box_at(&mut tree, root, Rect::new(20.0, 30.0, 100.0, 100.0));
+    tree.node_mut(source_parent)
+        .unwrap()
+        .set_transform(Transform2d {
+            scale: [2.0, 3.0],
+            origin: [0.0, 0.0],
+            translate: [5.0, -10.0],
+            ..Default::default()
+        })
+        .unwrap();
+    let source = box_at(&mut tree, source_parent, Rect::new(5.0, 5.0, 20.0, 10.0));
+    tree.set_shared_element_transition(source, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    place(&mut tree, source, Rect::new(45.0, 25.0, 40.0, 20.0));
+    tree.layout(pass());
+    assert!(tree.tick_animations(0.25));
+    let departing_paint = tree.paint_bounds(source).unwrap();
+    let departing_local = tree.flip_state(source).unwrap();
+    let surface_velocity = [
+        departing_local.velocity[0] * 2.0,
+        departing_local.velocity[1] * 3.0,
+        departing_local.velocity[2] * 2.0,
+        departing_local.velocity[3] * 3.0,
+    ];
+    assert_rect(departing_paint, Rect::new(55.0, 50.0, 50.0, 37.5));
+    assert!(tree.remove_subtree(source));
+
+    let target_parent = box_at(&mut tree, root, Rect::new(180.0, 70.0, 120.0, 100.0));
+    tree.node_mut(target_parent)
+        .unwrap()
+        .set_transform(Transform2d {
+            scale: [0.5, 2.0],
+            origin: [0.0, 0.0],
+            ..Default::default()
+        })
+        .unwrap();
+    let target = box_at(&mut tree, target_parent, Rect::new(20.0, 15.0, 60.0, 20.0));
+    let spring = TransitionSpec {
+        curve: Curve::Spring {
+            response: 0.85,
+            damping: 0.85,
+        },
+        ..LINEAR
+    };
+    tree.set_shared_element_transition(target, TAB_PILL, spring, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_rect(tree.paint_bounds(target).unwrap(), departing_paint);
+    let resumed = tree.flip_state(target).unwrap();
+    for (actual, expected) in resumed.velocity.into_iter().zip([
+        surface_velocity[0] / 0.5,
+        surface_velocity[1] / 2.0,
+        surface_velocity[2] / 0.5,
+        surface_velocity[3] / 2.0,
+    ]) {
+        assert!((actual - expected).abs() < 0.01, "{actual} vs {expected}");
+    }
+    let dt = 1.0 / 4096.0;
+    assert!(tree.tick_animations(dt));
+    let advanced = tree.paint_bounds(target).unwrap();
+    for ((before, after), velocity) in rect_values(departing_paint)
+        .into_iter()
+        .zip(rect_values(advanced))
+        .zip(surface_velocity)
+    {
+        let sampled_velocity = (after - before) / dt;
+        assert!(
+            (sampled_velocity - velocity).abs() < 8.0,
+            "{sampled_velocity} vs {velocity}"
+        );
+    }
+    let _ = tree.tick_animations(64.0);
+    assert_eq!(tree.flip_state(target), None);
+    assert_rect(
+        tree.paint_bounds(target).unwrap(),
+        Rect::new(190.0, 100.0, 30.0, 40.0),
+    );
+
+    // A rotated target ancestor degrades cleanly: consumes the departure without jumping.
+    assert!(tree.remove_subtree(target));
+    let rotated_parent = box_at(&mut tree, root, Rect::new(100.0, 100.0, 100.0, 100.0));
+    tree.node_mut(rotated_parent)
+        .unwrap()
+        .set_transform(Transform2d {
+            rotation: std::f32::consts::FRAC_PI_4,
+            ..Default::default()
+        })
+        .unwrap();
+    let rotated_target = box_at(&mut tree, rotated_parent, Rect::new(10.0, 10.0, 40.0, 20.0));
+    tree.set_shared_element_transition(rotated_target, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_eq!(tree.flip_state(rotated_target), None);
+
+    let bystander = box_at(&mut tree, root, Rect::new(10.0, 10.0, 30.0, 20.0));
+    tree.set_shared_element_transition(bystander, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_eq!(tree.flip_state(bystander), None);
+}
+
+#[test]
+fn nested_parent_and_child_flip_simultaneously_without_jump() {
+    for parent_mode in [FlipMode::Redraw, FlipMode::Scale] {
+        let mut tree = UiTree::new();
+        let root = surface(&mut tree);
+        let old_parent = box_at(&mut tree, root, Rect::new(20.0, 30.0, 100.0, 80.0));
+        let old_child = box_at(&mut tree, old_parent, Rect::new(10.0, 12.0, 24.0, 14.0));
+        tree.set_shared_element_key(old_parent, Some(PARENT_CARD));
+        tree.set_shared_element_key(old_child, Some(TAB_PILL));
+        tree.layout(pass());
+        let parent_from = tree.paint_bounds(old_parent).unwrap();
+        let child_from = tree.paint_bounds(old_child).unwrap();
+        assert!(tree.remove_subtree(old_parent));
+
+        let new_parent = box_at(&mut tree, root, Rect::new(160.0, 90.0, 200.0, 160.0));
+        let new_child = box_at(&mut tree, new_parent, Rect::new(40.0, 30.0, 60.0, 28.0));
+        tree.set_shared_element_transition(new_parent, PARENT_CARD, LINEAR, parent_mode);
+        tree.set_shared_element_transition(new_child, TAB_PILL, LINEAR, FlipMode::Redraw);
+        tree.layout(pass());
+
+        assert_rect(tree.paint_bounds(new_parent).unwrap(), parent_from);
+        assert_rect(tree.paint_bounds(new_child).unwrap(), child_from);
+
+        assert!(tree.tick_animations(1.0));
+        assert_eq!(tree.flip_state(new_parent), None);
+        assert_eq!(tree.flip_state(new_child), None);
+        assert_rect(
+            tree.paint_bounds(new_parent).unwrap(),
+            Rect::new(160.0, 90.0, 200.0, 160.0),
+        );
+        assert_rect(
+            tree.paint_bounds(new_child).unwrap(),
+            Rect::new(200.0, 120.0, 60.0, 28.0),
+        );
+        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    }
+}
+
+#[test]
+fn clean_layout_rebind_triggers_shared_flight_in_both_call_orders_and_reduced_motion() {
+    for order in 0..3 {
+        let mut tree = UiTree::new();
+        let root = surface(&mut tree);
+        let from = Rect::new(10.0, 20.0, 30.0, 14.0);
+        let target = Rect::new(180.0, 90.0, 70.0, 26.0);
+        let a = box_at(&mut tree, root, from);
+        let b = box_at(&mut tree, root, target);
+        tree.set_shared_element_key(a, Some(TAB_PILL));
+        tree.layout(pass());
+
+        tree.set_shared_element_key(a, None);
+        match order {
+            0 => {
+                tree.set_shared_element_key(b, Some(TAB_PILL));
+                tree.set_layout_transition(b, Some(LINEAR));
+            }
+            1 => {
+                tree.set_layout_transition(b, Some(LINEAR));
+                tree.set_shared_element_key(b, Some(TAB_PILL));
+            }
+            _ => tree.set_shared_element_transition(b, TAB_PILL, LINEAR, FlipMode::Redraw),
+        }
+        assert!(tree.needs_layout(&pass()));
+        tree.layout(pass());
+        assert!(tree.flip_state(b).is_some(), "order {order}");
+        assert_rect(tree.paint_bounds(b).unwrap(), from);
+        assert!(tree.tick_animations(1.0));
+        assert_eq!(tree.flip_state(b), None);
+        assert_rect(tree.paint_bounds(b).unwrap(), target);
+    }
+
+    // Clean rebind under reduced motion snaps immediately and consumes the departure.
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let a = box_at(&mut tree, root, Rect::new(10.0, 20.0, 30.0, 14.0));
+    let b = box_at(&mut tree, root, Rect::new(180.0, 90.0, 70.0, 26.0));
+    let c = box_at(&mut tree, root, Rect::new(260.0, 120.0, 50.0, 20.0));
+    tree.set_shared_element_key(a, Some(TAB_PILL));
+    tree.layout(pass());
+    tree.set_reduced_motion(true);
+    tree.set_shared_element_key(a, None);
+    tree.set_shared_element_transition(b, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_eq!(tree.flip_state(b), None);
+    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+
+    tree.set_reduced_motion(false);
+    tree.set_shared_element_transition(c, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_eq!(tree.flip_state(c), None);
+}
+
+#[test]
+fn retire_occupant_clears_shared_key_and_same_slot_hidden_departure_only() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let row = box_at(&mut tree, root, Rect::new(20.0, 30.0, 80.0, 24.0));
+    let other_from = Rect::new(210.0, 110.0, 60.0, 20.0);
+    let other = box_at(&mut tree, root, other_from);
+    tree.set_shared_element_transition(row, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+
+    // Hide the row (same-slot hidden departure), then recycle it with retire_occupant.
+    set_display(&mut tree, row, Display::None);
+    tree.layout(pass());
+    assert!(tree.retire_occupant(row).is_some());
+    assert_eq!(tree.shared_element_key(row), None);
+
+    set_display(&mut tree, row, Display::Flex);
+    place(&mut tree, row, Rect::new(100.0, 50.0, 90.0, 30.0));
+    tree.set_shared_element_key(row, Some(TAB_PILL));
+    tree.layout(pass());
+    assert_eq!(tree.flip_state(row), None);
+
+    // Genuine cross-NodeId departure from an unmounted node survives another slot's retire_occupant.
+    tree.set_shared_element_key(row, None);
+    tree.clear_shared_element_departures();
+    tree.set_shared_element_key(other, Some(TAB_PILL));
+    assert!(tree.remove_subtree(other));
+    assert!(tree.retire_occupant(row).is_some());
+    tree.set_shared_element_key(row, Some(TAB_PILL));
+    tree.layout(pass());
+    assert!(tree.flip_state(row).is_some());
+    assert_rect(tree.paint_bounds(row).unwrap(), other_from);
+}
+
+#[test]
+fn semantics_hidden_and_parked_panels_capture_departures_and_defer_hidden_targets() {
+    let mut hidden_semantics = SemanticsNode::default();
+    hidden_semantics.flags = SemanticsFlags::HIDDEN;
+
+    // 1. SemanticsFlags::HIDDEN captures on hide and resumes on clean unhide.
+    {
+        let mut tree = UiTree::new();
+        let root = surface(&mut tree);
+        let branch = box_at(&mut tree, root, Rect::new(40.0, 20.0, 200.0, 140.0));
+        let node = box_at(&mut tree, branch, Rect::new(10.0, 10.0, 30.0, 14.0));
+        tree.set_shared_element_transition(node, TAB_PILL, LINEAR, FlipMode::Redraw);
+        tree.layout(pass());
+        place(&mut tree, node, Rect::new(90.0, 50.0, 70.0, 30.0));
+        tree.layout(pass());
+        assert!(tree.tick_animations(0.25));
+        let departing = tree.flip_state(node).unwrap();
+        let departing_paint = tree.paint_bounds(node).unwrap();
+
+        tree.node_mut(branch)
+            .unwrap()
+            .set_semantics(Some(hidden_semantics.clone()))
+            .unwrap();
+        assert_eq!(tree.flip_state(node), None);
+        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        tree.layout(pass());
+        assert_eq!(tree.flip_state(node), None);
+
+        tree.node_mut(branch).unwrap().set_semantics(None).unwrap();
+        tree.layout(pass());
+        assert_eq!(tree.flip_state(node), Some(departing));
+        assert_rect(tree.paint_bounds(node).unwrap(), departing_paint);
+    }
+
+    // 2. PanelPresence::Park { reserve_layout: true } captures on park and resumes on clean unpark.
+    {
+        let mut tree = UiTree::new();
+        let root = surface(&mut tree);
+        let panel = box_at(&mut tree, root, Rect::new(40.0, 20.0, 200.0, 140.0));
+        let node = box_at(&mut tree, panel, Rect::new(10.0, 10.0, 30.0, 14.0));
+        tree.set_shared_element_transition(node, TAB_PILL, LINEAR, FlipMode::Redraw);
+        tree.layout(pass());
+        place(&mut tree, node, Rect::new(90.0, 50.0, 70.0, 30.0));
+        tree.layout(pass());
+        assert!(tree.tick_animations(0.25));
+        let departing = tree.flip_state(node).unwrap();
+        let departing_paint = tree.paint_bounds(node).unwrap();
+        let owner = tree.occupant_id(panel).unwrap();
+
+        assert!(
+            tree.set_panel_presence(
+                owner,
+                PanelPresence::Park {
+                    reserve_layout: true,
+                },
+            )
+            .is_none()
+        );
+        assert_eq!(tree.flip_state(node), None);
+        tree.layout(pass());
+        assert_eq!(tree.flip_state(node), None);
+
+        assert!(
+            tree.set_panel_presence(owner, PanelPresence::InFlowReveal)
+                .is_none()
+        );
+        tree.layout(pass());
+        assert_eq!(tree.flip_state(node), Some(departing));
+        assert_rect(tree.paint_bounds(node).unwrap(), departing_paint);
+    }
+
+    // 3. Hidden target does not consume departure prematurely; pure aria-hidden stays eligible.
+    {
+        let mut tree = UiTree::new();
+        let root = surface(&mut tree);
+        let from = Rect::new(15.0, 25.0, 32.0, 16.0);
+        let source = box_at(&mut tree, root, from);
+        tree.set_shared_element_key(source, Some(TAB_PILL));
+        tree.layout(pass());
+        assert!(tree.set_aria_hidden(source, true));
+        assert!(tree.remove_subtree(source));
+
+        let hidden_parent = box_at(&mut tree, root, Rect::new(80.0, 80.0, 100.0, 80.0));
+        tree.node_mut(hidden_parent)
+            .unwrap()
+            .set_semantics(Some(hidden_semantics))
+            .unwrap();
+        let hidden_target = box_at(&mut tree, hidden_parent, Rect::new(5.0, 5.0, 40.0, 20.0));
+        tree.set_shared_element_transition(hidden_target, TAB_PILL, LINEAR, FlipMode::Redraw);
+        tree.layout(pass());
+        assert_eq!(tree.flip_state(hidden_target), None);
+
+        let aria_only_target = box_at(&mut tree, root, Rect::new(200.0, 120.0, 60.0, 24.0));
+        assert!(tree.set_aria_hidden(aria_only_target, true));
+        tree.set_shared_element_transition(aria_only_target, TAB_PILL, LINEAR, FlipMode::Redraw);
+        tree.layout(pass());
+        assert!(tree.flip_state(aria_only_target).is_some());
+        assert_rect(tree.paint_bounds(aria_only_target).unwrap(), from);
+    }
+}
+
+#[test]
+fn retained_exit_snapshot_publishes_once_on_entry_revokes_on_cancel_and_skips_final_removal() {
+    let mut tree = UiTree::new();
+    assert!(tree.reserve_exit_snapshots(4));
+    let root = surface(&mut tree);
+
+    // 1. Overlapping mount during retained exit receives the hero flight immediately;
+    // final retirement does not re-publish stale frozen geometry.
+    let from = Rect::new(20.0, 30.0, 40.0, 18.0);
+    let outgoing = box_at(&mut tree, root, from);
+    tree.set_shared_element_key(outgoing, Some(TAB_PILL));
+    tree.layout(pass());
+    let exit = tree.begin_exit_snapshot(outgoing, 1).unwrap();
+
+    let incoming = box_at(&mut tree, root, Rect::new(180.0, 110.0, 80.0, 32.0));
+    tree.set_shared_element_transition(incoming, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert!(tree.kind(outgoing).is_some());
+    assert!(tree.flip_state(incoming).is_some());
+    assert_rect(tree.paint_bounds(incoming).unwrap(), from);
+    assert!(tree.tick_animations(1.0));
+    assert_eq!(tree.flip_state(incoming), None);
+
+    assert!(tree.set_exit_snapshot_remaining_tracks(exit, 0));
+    tree.begin_frame();
+    assert!(tree.kind(outgoing).is_none());
+
+    let late = box_at(&mut tree, root, Rect::new(240.0, 140.0, 50.0, 20.0));
+    tree.set_shared_element_transition(late, TAB_PILL, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_eq!(tree.flip_state(late), None);
+
+    // 2. Cancelling a retained exit revokes its still-unconsumed departure.
+    let kept = box_at(&mut tree, root, Rect::new(30.0, 50.0, 44.0, 20.0));
+    tree.set_shared_element_key(kept, Some(PARENT_CARD));
+    tree.layout(pass());
+    let cancelled = tree.begin_exit_snapshot(kept, 1).unwrap();
+    assert!(tree.cancel_exit_snapshot(cancelled));
+
+    let after_cancel = box_at(&mut tree, root, Rect::new(140.0, 80.0, 70.0, 28.0));
+    tree.set_shared_element_transition(after_cancel, PARENT_CARD, LINEAR, FlipMode::Redraw);
+    tree.layout(pass());
+    assert_eq!(tree.flip_state(after_cancel), None);
+}
+
+#[test]
+fn reparenting_mid_flight_rebases_on_same_surface_and_retires_across_surfaces() {
+    let mut tree = UiTree::new();
+    let surface_a = surface(&mut tree);
+    let surface_b = surface(&mut tree);
+    let parent_a = box_at(&mut tree, surface_a, Rect::new(20.0, 30.0, 120.0, 100.0));
+    tree.node_mut(parent_a)
+        .unwrap()
+        .set_transform(Transform2d {
+            scale: [2.0, 1.0],
+            origin: [0.0, 0.0],
+            ..Default::default()
+        })
+        .unwrap();
+    let parent_b = box_at(&mut tree, surface_a, Rect::new(220.0, 90.0, 140.0, 120.0));
+    let node = box_at(&mut tree, parent_a, Rect::new(5.0, 10.0, 20.0, 16.0));
+    tree.set_layout_transition(node, Some(LINEAR));
+    tree.layout(pass().for_root(surface_a, RootSizing::Surface));
+    tree.layout(pass().for_root(surface_b, RootSizing::Surface));
+
+    place(&mut tree, node, Rect::new(45.0, 30.0, 40.0, 24.0));
+    tree.layout(pass().for_root(surface_a, RootSizing::Surface));
+    assert!(tree.tick_animations(0.25));
+    let before_paint = tree.paint_bounds(node).unwrap();
+    let before_local = tree.flip_state(node).unwrap();
+    let before_surface_vel = [
+        before_local.velocity[0] * 2.0,
+        before_local.velocity[1],
+        before_local.velocity[2] * 2.0,
+        before_local.velocity[3],
+    ];
+    assert_rect(before_paint, Rect::new(50.0, 45.0, 50.0, 18.0));
+
+    // Same-surface reparent rebases pose and velocity into parent_b's coordinates.
+    tree.append_child(parent_b, node).unwrap();
+    assert_rect(tree.paint_bounds(node).unwrap(), before_paint);
+    let rebased = tree.flip_state(node).unwrap();
+    for (actual, expected) in rebased.velocity.into_iter().zip(before_surface_vel) {
+        assert!((actual - expected).abs() < 0.01, "{actual} vs {expected}");
+    }
+
+    tree.layout(pass().for_root(surface_a, RootSizing::Surface));
+    assert_rect(tree.paint_bounds(node).unwrap(), before_paint);
+    let dt = 1.0 / 4096.0;
+    assert!(tree.tick_animations(dt));
+    let advanced = tree.paint_bounds(node).unwrap();
+    for ((before, after), velocity) in rect_values(before_paint)
+        .into_iter()
+        .zip(rect_values(advanced))
+        .zip(before_surface_vel)
+    {
+        let sampled_velocity = (after - before) / dt;
+        assert!(
+            (sampled_velocity - velocity).abs() < 8.0,
+            "{sampled_velocity} vs {velocity}"
+        );
+    }
+
+    // Cross-surface reparent retires the active FLIP cleanly.
+    tree.append_child(surface_b, node).unwrap();
+    assert_eq!(tree.flip_state(node), None);
+    assert_eq!(
+        tree.surface_wake_demand(surface_a, 0).demand,
+        WakeDemand::Parked
+    );
+    assert_eq!(
+        tree.surface_wake_demand(surface_b, 0).demand,
+        WakeDemand::Parked
+    );
+}
+
+#[test]
+fn batch_remove_children_handles_many_shared_elements_deterministically() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let container = box_at(&mut tree, root, Rect::new(0.0, 0.0, 400.0, 300.0));
+    let count = 300_usize;
+    let mut expected = Vec::with_capacity(count);
+    let mut nodes = Vec::with_capacity(count);
+    for index in 0..count {
+        let rect = Rect::new(
+            (index % 20) as f32 * 15.0 + 4.0,
+            (index / 20) as f32 * 14.0 + 4.0,
+            12.0,
+            10.0,
+        );
+        let child = box_at(&mut tree, container, rect);
+        tree.set_shared_element_transition(
+            child,
+            SharedElementKey::new(index as u64),
+            LINEAR,
+            FlipMode::Redraw,
+        );
+        expected.push(rect);
+        nodes.push(child);
+    }
+    tree.layout(pass());
+    for (index, &child) in nodes.iter().take(64).enumerate() {
+        let moved = expected[index].translated([8.0, 6.0]);
+        place(&mut tree, child, moved);
+    }
+    tree.layout(pass());
+    assert!(tree.tick_animations(0.25));
+    for (index, &child) in nodes.iter().take(64).enumerate() {
+        expected[index] = tree.paint_bounds(child).unwrap();
+    }
+
+    assert_eq!(tree.remove_children(container).unwrap(), count);
+    assert!(!tree.has_active_animations());
+    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+
+    let arrivals: Vec<_> = (0..count)
+        .map(|index| {
+            let target = box_at(&mut tree, container, Rect::new(260.0, 220.0, 40.0, 20.0));
+            tree.set_shared_element_transition(
+                target,
+                SharedElementKey::new(index as u64),
+                LINEAR,
+                FlipMode::Redraw,
+            );
+            target
+        })
+        .collect();
+    tree.layout(pass());
+
+    let mut matched = 0;
+    for (index, arrival) in arrivals.into_iter().enumerate() {
+        if tree.flip_state(arrival).is_some() {
+            matched += 1;
+            assert_rect(tree.paint_bounds(arrival).unwrap(), expected[index]);
+        }
+    }
+    assert_eq!(matched, 256);
 }

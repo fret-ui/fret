@@ -67,6 +67,23 @@ impl TransformSpace {
         }
     }
 
+    pub(crate) fn axis_aligned_affine(self) -> Option<Affine2d> {
+        let affine = self.snap_affine()?;
+        let [a, b, c, d, e, f] = affine.to_cols_array();
+        if ![a, b, c, d, e, f].into_iter().all(f32::is_finite) {
+            return None;
+        }
+        let det = a * d - b * c;
+        let scale = a.abs().max(d.abs()).max(1.0);
+        (det.is_finite()
+            && det.abs() >= 1e-6
+            && a.abs() >= 1e-5
+            && d.abs() >= 1e-5
+            && b.abs() <= 1e-5 * scale
+            && c.abs() <= 1e-5 * scale)
+            .then_some(affine)
+    }
+
     pub(crate) fn homography(self) -> Homography2d {
         match self {
             Self::Affine(affine) => Homography2d::from_affine(affine),
@@ -1009,6 +1026,15 @@ impl UiTree {
     }
 
     pub(crate) fn write_local_bounds(&mut self, id: NodeId, local: Rect) -> bool {
+        let changed = self.write_local_bounds_in_layout(id, local);
+        if changed {
+            self.invalidate_affines();
+        }
+        self.settle_shared_element_arrival_for(id);
+        changed
+    }
+
+    pub(crate) fn write_local_bounds_in_layout(&mut self, id: NodeId, local: Rect) -> bool {
         let Some(old) = self.local_bounds(id) else {
             return false;
         };
@@ -1024,16 +1050,11 @@ impl UiTree {
         if changed {
             self.mark_subtree_paint(id);
         }
-        let shared = self.layout_shared_element_arrival(id, old, local);
+        self.note_shared_element_layout(id, old, local);
         if !changed {
             return false;
         }
-        if !shared {
-            self.layout_transition_changed(id, old, local);
-        }
-        if (old.x, old.y) != (local.x, local.y) {
-            self.rebase_shared_element_arrivals(id);
-        }
+        self.layout_transition_changed(id, old, local);
         if (old.width, old.height) == (local.width, local.height) {
             self.mark_semantic_geometry(id);
         } else {
@@ -1201,6 +1222,17 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn portal_base_space(&self, root: NodeId) -> TransformSpace {
+        self.portal_space(root).map_or_else(
+            || {
+                self.portal_parent(root)
+                    .and_then(|panel| self.world_space(panel))
+                    .unwrap_or(TransformSpace::IDENTITY)
+            },
+            |(world, _)| world,
+        )
+    }
+
     pub(crate) fn projected_surface_box(
         &self,
         id: NodeId,
@@ -1208,14 +1240,7 @@ impl UiTree {
         grid: Option<PixelGrid>,
     ) -> Option<(ProjectedBox, ProjectionSpace)> {
         let root = self.routed_root(id);
-        let base = self.portal_space(root).map_or_else(
-            || {
-                self.portal_parent(root)
-                    .and_then(|panel| self.world_space(panel))
-                    .unwrap_or(TransformSpace::IDENTITY)
-            },
-            |(world, _)| world,
-        );
+        let base = self.portal_base_space(root);
         let mut result = None;
         self.visit_projected_ancestry(
             id,

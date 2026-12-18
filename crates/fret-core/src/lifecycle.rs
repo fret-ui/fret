@@ -74,10 +74,8 @@ impl UiTree {
                         self.capture_removed_shared_elements(&[root]);
                         self.retire_unmounted_captures(root);
                     }
-                    Transition::NodeHidden(_)
-                        if self.styles.flags[root].display() == crate::layout::Display::None =>
-                    {
-                        self.hide_shared_elements_in(root);
+                    Transition::NodeHidden(_) if !self.eligibility(root).is_painted() => {
+                        self.sync_shared_element_visibility_in(root);
                     }
                     _ => {}
                 }
@@ -135,6 +133,7 @@ impl UiTree {
                 return self.blur_window(root, source, false);
             }
             Transition::ModalOpened { root } | Transition::LayerOpened(root) => {
+                self.sync_shared_element_visibility_in(root);
                 self.invalidate_command_scope(root);
                 self.cancel_presses_in(root);
                 if !self.is_available(root) {
@@ -164,6 +163,7 @@ impl UiTree {
                 editing,
                 preserve_motion,
             } => {
+                self.sync_shared_element_visibility_in(root);
                 if !preserve_motion {
                     self.close_layer_animation(root, surface);
                 }

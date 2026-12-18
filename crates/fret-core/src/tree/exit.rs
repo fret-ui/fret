@@ -111,6 +111,8 @@ impl UiTree {
         if changed {
             if in_flow {
                 self.on_lifecycle_transition(crate::lifecycle::Transition::NodeHidden(id));
+            } else if presence != PanelPresence::ExitPaint {
+                self.sync_shared_element_visibility_in(id);
             }
             self.style_changed(id, super::PAINT_A11Y | super::DirtyFlags::HIT, true, true);
         }
@@ -263,6 +265,7 @@ impl UiTree {
     }
 
     pub(crate) fn freeze_exit_presentation(&mut self, root: NodeId) {
+        self.capture_exiting_shared_elements(root);
         let bounds = self.last_exit_bounds(root);
         self.freeze_paint_for_exit(root);
         // Capture the portal projection before withdrawing the opener's eligibility.
@@ -319,6 +322,7 @@ impl UiTree {
 
     pub(crate) fn thaw_exit_presentation(&mut self, root: NodeId) {
         self.retire_explicit_exit_ticket(root);
+        self.revoke_exiting_shared_elements(root);
         if self.exit_snapshots.roots.remove(root).is_none() {
             return;
         }

@@ -1406,6 +1406,8 @@ impl UiTree {
     ) {
         self.clear_document_selections_in(child);
         let state_parent = self.state_parent(child);
+        let old_surface = self.layout_surface_root(child);
+        let reparenting_flip = self.capture_reparenting_flip(child);
         let bounds = self.bounds(child).unwrap_or_default();
         let inherited_direction_changed = self.styles.layout[child].direction
             == LayoutDirection::Inherit
@@ -1421,7 +1423,13 @@ impl UiTree {
         self.spatial
             .write(child, self.relative_bounds(child, bounds));
         self.invalidate_affines();
+        self.finish_reparenting_flip(child, old_surface, reparenting_flip);
         self.state_parent_changed(child, state_parent);
+        if self.layout_surface_root(child) == old_surface {
+            self.sync_shared_element_visibility_in(child);
+        } else {
+            self.refresh_shared_element_painted_in(child);
+        }
         self.children_changed(old.into_iter().chain(parent));
         self.refresh_theme_subtree_if_used(child);
         self.mark_dirty(child, Dirty::ALL);
@@ -1977,6 +1985,9 @@ impl UiTree {
         let changed = self.style_changed(id, flags, old.order != new.order, old.hit != new.hit);
         if (old.order.0 == Display::None) != (new.order.0 == Display::None) {
             self.refresh_motion_visibility(id);
+            if new.order.0 != Display::None {
+                self.sync_shared_element_visibility_in(id);
+            }
         }
         if old.order.0 != Display::None && new.order.0 == Display::None {
             self.on_lifecycle_transition(Transition::NodeHidden(id));
@@ -2278,6 +2289,11 @@ impl UiTree {
                 self.invalidate_pointer_geometry();
             }
             self.observe_invalidation(id, flags, cause);
+            if cause == InvalidationCause::Semantics
+                && (flags.contains(DirtyFlags::HIT) || self.styles.flags[id].aria_hidden())
+            {
+                self.sync_shared_element_visibility_in(id);
+            }
         }
     }
 
