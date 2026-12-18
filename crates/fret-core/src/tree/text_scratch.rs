@@ -68,9 +68,6 @@ impl KindColumn {
             style.max_lines = leaf.payload.max_lines.map(NonZeroU32::from);
             if leaf.payload.truncate {
                 style.text_overflow = TextOverflow::Ellipsis;
-                if leaf.payload.max_lines.is_some_and(|lines| lines.get() == 1) {
-                    style.wrap = false;
-                }
             } else {
                 style.text_overflow = TextOverflow::Clip;
             }

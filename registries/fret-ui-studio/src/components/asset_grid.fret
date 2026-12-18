@@ -306,7 +306,7 @@ component AssetGridViewport<Selection>(
                 export part grid = grid: Skin<Layout, Paint>
                 on change(next) => emit self::change(next)
                 fill {
-                    slot virtual_rows
+                    slot virtual_rows(truncate_caption: truncate_caption)
                 }
             }
         } else {
@@ -406,8 +406,8 @@ export component AssetGrid(
                 export part grid = grid: Skin<Layout, Paint>
                 on change(keys) => emit self::select_multiple(keys)
                 on context_menu => emit self::context_menu()
-                fill virtual_rows {
-                    slot virtual_rows
+                fill virtual_rows(truncate_caption: single_line) {
+                    slot virtual_rows(truncate_caption: single_line)
                 }
                 fill tiles(truncate_caption: single_line) {
                     slot {
@@ -442,8 +442,8 @@ export component AssetGrid(
                 export part grid = grid: Skin<Layout, Paint>
                 on change(key) => emit self::select(key)
                 on context_menu => emit self::context_menu()
-                fill virtual_rows {
-                    slot virtual_rows
+                fill virtual_rows(truncate_caption: single_line) {
+                    slot virtual_rows(truncate_caption: single_line)
                 }
                 fill tiles(truncate_caption: single_line) {
                     slot {

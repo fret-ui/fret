@@ -93,6 +93,20 @@ const DEFAULT_LAYOUT_BUDGET: usize = 8 * 1024 * 1024;
 const MAX_PLACEHOLDER_BUDGET: usize = 256 * 1024;
 const MEASURE_SCRATCH_BUDGET: usize = 32 * 1024;
 const ELLIPSIS: &str = "…";
+
+fn is_single_line_ellipsis(style: ResolvedTextStyle<'_>) -> bool {
+    style.text_overflow.is_ellipsis() && style.max_lines.is_some_and(|lines| lines.get() == 1)
+}
+
+fn display_shaping_style(
+    mut style: ResolvedTextStyle<'_>,
+    preserve_full: bool,
+) -> ResolvedTextStyle<'_> {
+    if !preserve_full && is_single_line_ellipsis(style) {
+        style.wrap = false;
+    }
+    style
+}
 fn cap_height_ratio(font: &FontRef<'_>, coords: LocationRef<'_>) -> Option<f32> {
     let height = font.metrics(Size::new(1.0), coords).cap_height?;
     (height.is_finite() && height > 0.0).then_some(height)
@@ -1444,7 +1458,13 @@ impl TextShaper {
     }
 
     fn measure(&mut self, entry: &mut CachedTextLayout, available: AvailableSpace) -> MeasuredText {
-        if let Some(line) = entry.numeric {
+        let single_line_ellipsis = !entry.presentation.single_line
+            && !entry.style().wraps()
+            && is_single_line_ellipsis(entry.style());
+        if let Some(mut line) = entry.numeric {
+            if available == AvailableSpace::MinContent && single_line_ellipsis {
+                line.measured.size.0 = 0.0;
+            }
             return line.measured;
         }
         let scale = entry.layout.scale();
@@ -1472,6 +1492,12 @@ impl TextShaper {
         let min_content = available == AvailableSpace::MinContent;
         let index = usize::from(!min_content);
         if let Some(size) = entry.intrinsic_sizes[index] {
+            return size;
+        }
+        if min_content && single_line_ellipsis {
+            let (layout, trim) = self.probe(entry, None);
+            let size = MeasuredText::new(layout, 0.0, line_count(layout, limit), trim, editor_line);
+            entry.intrinsic_sizes[index] = Some(size);
             return size;
         }
         let widths = entry
@@ -1916,6 +1942,7 @@ impl TextLayoutCache {
             self.bind_tree(tree, scale);
         }
         let (bounds, style) = tree.text_layout_inputs(id);
+        let style = display_shaping_style(style, tree.text_edit(id).is_some());
         let entry = self.entries.begin(key);
         self.shaper.prepare(
             key,
@@ -2294,7 +2321,7 @@ impl TextLayoutCache {
             &self, key: (TreeId, NodeId), text: &str, style: ResolvedTextStyle<'_>, max_width: Option<f32>, scale: f32,
         ) -> Option<&[PositionedGlyph]> = {
             let entry = self.entries.get(key)?;
-            let (style, scale) = style.normalized(scale);
+            let (style, scale) = display_shaping_style(style, false).normalized(scale);
             let available = max_width.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
             let width = entry.width_key(max_width, entry.scale());
             (entry.glyph_key == Some((width, false)) && entry.rich.is_none()
@@ -2324,9 +2351,10 @@ impl TextLayoutCache {
             if y - margin >= clip.y + clip.height { return false; }
             // Above the clip, multiline text may extend below its allocated box.
             let raw_presentation = tree.display_presentation(id);
+            let edit = tree.text_edit(id);
+            let style = display_shaping_style(style, edit.is_some());
             let (style, scale) = raw_presentation.shaping_style(style).normalized(scale);
             let presentation = raw_presentation.shaping_key();
-            let edit = tree.text_edit(id);
             let align = tree.text_alignment(id, edit, tree.authored_semantics(id));
             let private_fingerprint = presentation
                 .revealed
@@ -2377,7 +2405,7 @@ impl TextLayoutCache {
             style,
             (available_width, scale),
             TextPresentation::default(),
-            false,
+            (false, false),
         )
         .size
     }
@@ -2397,6 +2425,7 @@ impl TextLayoutCache {
             .trees
             .get(&key.0)
             .and_then(|input| input.isolates.get(&key.1));
+        let style = display_shaping_style(style, false);
         let input = MeasureInput::new(content, style, scale, self.font_db_rev())
             .filter(|_| isolates.is_none());
         let Some(input) = input else {
@@ -2479,8 +2508,9 @@ impl TextLayoutCache {
         style: ResolvedTextStyle<'_>,
         (available_width, scale): (AvailableSpace, f32),
         presentation: TextPresentation,
-        placeholder: bool,
+        (placeholder, preserve_full): (bool, bool),
     ) -> MeasuredText {
+        let style = display_shaping_style(style, preserve_full);
         let entries = if placeholder {
             &mut self.placeholders
         } else {
@@ -2539,12 +2569,18 @@ impl TextLayoutCache {
                     revealed: false,
                     ..presentation
                 },
-                true,
+                (true, has_editor),
             );
             return (baseline.size, baseline.first_line);
         }
-        let draft =
-            self.measure_presented(key, content, style, (width, scale), presentation, false);
+        let draft = self.measure_presented(
+            key,
+            content,
+            style,
+            (width, scale),
+            presentation,
+            (false, has_editor),
+        );
         let Some(hint) = placeholder else {
             return (draft.size, draft.first_line);
         };
@@ -2557,7 +2593,7 @@ impl TextLayoutCache {
                 mask: None,
                 ..presentation
             },
-            true,
+            (true, has_editor),
         );
         (
             (hint.size.0.max(draft.size.0), hint.size.1.max(draft.size.1)),
@@ -2574,6 +2610,10 @@ impl TextLayoutCache {
         presentation: TextPresentation,
         (purpose, track_reveal): (ShapePurpose, bool),
     ) -> &CachedTextLayout {
+        let style = display_shaping_style(
+            style,
+            purpose == ShapePurpose::Edit || presentation.editable,
+        );
         let placeholder = purpose == ShapePurpose::Placeholder;
         if (purpose != ShapePurpose::Display
             || presentation != TextPresentation::default()
@@ -4395,5 +4435,180 @@ mod tests {
         );
         assert_eq!(first.total(), first_after_reinstall);
         assert_eq!(second.total(), second_after_measure);
+    }
+
+    #[test]
+    fn single_line_ellipsis_reports_zero_min_content_and_truncates_definite_width() {
+        use std::num::{NonZeroU16, NonZeroU32};
+
+        use crate::{
+            layout::{FlexDirection, LayoutPass, ViewportMetrics},
+            runtime::TextLeafPayload,
+            text::OverflowWrap,
+        };
+
+        let sample = "项目资源预览项目资源预览";
+        let mut cache = TextLayoutCache::new();
+        assert_eq!(cache.register_font_bytes(font_test_data::AHEM), 1);
+
+        let mut tree = UiTree::new();
+        let id = tree.spawn(NodeKind::Text(sample.into()), NodeStyle::default());
+        let style = TextStyle::default().with(|style| {
+            style.text_overflow = TextOverflow::Ellipsis;
+            style.max_lines = NonZeroU32::new(1);
+            style.overflow_wrap = OverflowWrap::Anywhere;
+        });
+        let resolved = style.resolved(16.0);
+        let key = (tree.id(), id);
+
+        let min = cache.measure_intrinsic(key, sample, resolved, AvailableSpace::MinContent, 1.0);
+        let max = cache.measure_intrinsic(key, sample, resolved, AvailableSpace::MaxContent, 1.0);
+        let definite =
+            cache.measure_intrinsic(key, sample, resolved, AvailableSpace::Definite(80.0), 1.0);
+        assert_eq!(min.0, 0.0);
+        assert!(min.1 > 0.0);
+        assert_eq!(min.1, max.1);
+        assert!(max.0 > 80.0);
+        assert!(definite.0 > 0.0 && definite.0 <= 80.0);
+        assert_eq!(definite.1, max.1);
+
+        let row = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(80.0);
+                style.flex_direction = FlexDirection::Row;
+            }),
+        );
+        let leaf = tree
+            .spawn_child(row, NodeKind::Text(sample.into()), NodeStyle::default())
+            .unwrap();
+        tree.set_text_style(
+            leaf,
+            Some(TextStyle::default().with(|s| s.overflow_wrap = OverflowWrap::Anywhere)),
+        )
+        .unwrap();
+        assert!(tree.set_node_text_leaf_options(
+            leaf,
+            TextLeafPayload {
+                truncate: true,
+                max_lines: NonZeroU16::new(1),
+                ..TextLeafPayload::default()
+            },
+        ));
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([80.0, 100.0]))
+                .for_root(row, Default::default())
+                .with_text(&mut cache, 1.0),
+        );
+        let bounds = tree.bounds(leaf).unwrap();
+        assert!(bounds.width > 0.0 && bounds.width <= 80.0, "{bounds:?}");
+        assert_eq!(bounds.height, max.1);
+    }
+
+    #[test]
+    fn single_line_truncate_preserves_multiline_editor_wrap_and_avoids_display_hyphen_wrap() {
+        use std::num::NonZeroU16;
+
+        use crate::{
+            layout::{LayoutPass, ViewportMetrics},
+            runtime::TextLeafPayload,
+            text::{OverflowWrap, TextEditConfig},
+        };
+
+        let mut cache = TextLayoutCache::new();
+        assert_eq!(cache.register_font_bytes(font_test_data::AHEM), 1);
+
+        let mut tree = UiTree::new();
+        let leaf_options = || TextLeafPayload {
+            truncate: true,
+            max_lines: NonZeroU16::new(1),
+            ..TextLeafPayload::default()
+        };
+
+        let editor = tree.spawn(
+            NodeKind::Text("AA AA AA".into()),
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(40.0);
+                style.height = Length::Px(80.0);
+                style.text_color = fret_render::Color::WHITE;
+            }),
+        );
+        tree.set_text_input(
+            editor,
+            Some(TextEditConfig::default().with(|config| config.multiline = true)),
+        );
+        assert!(tree.set_node_text_leaf_options(editor, leaf_options()));
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([40.0, 80.0]))
+                .for_root(editor, Default::default())
+                .with_text(&mut cache, 1.0),
+        );
+        cache.refresh_editor(&mut tree, editor, editor).unwrap();
+        let editor_lines = tree
+            .text_edit(editor)
+            .unwrap()
+            .geometry(|geometry, _| geometry.layout.len())
+            .unwrap();
+        assert_eq!(editor_lines, 3);
+        let mut editor_draw = DrawList::new();
+        extract_draw_list(
+            &tree,
+            editor,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut editor_draw,
+        );
+        assert!(editor_draw.glyphs().len() >= 6);
+        assert!(
+            editor_draw
+                .glyphs()
+                .iter()
+                .any(|glyph| glyph.y > editor_draw.glyphs()[0].y)
+        );
+
+        let sample = "vault-lighting.scene.ron";
+        let display = tree.spawn(
+            NodeKind::Text(sample.into()),
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(112.0);
+                style.text_color = fret_render::Color::WHITE;
+            }),
+        );
+        tree.set_text_style(
+            display,
+            Some(TextStyle::default().with(|style| {
+                style.font_size = Length::Px(8.0);
+                style.overflow_wrap = OverflowWrap::Anywhere;
+            })),
+        )
+        .unwrap();
+        assert!(tree.set_node_text_leaf_options(display, leaf_options()));
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([112.0, 80.0]))
+                .for_root(display, Default::default())
+                .with_text(&mut cache, 1.0),
+        );
+        let mut display_draw = DrawList::new();
+        extract_draw_list(
+            &tree,
+            display,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut display_draw,
+        );
+        let glyphs = display_draw.glyphs();
+        assert!(
+            glyphs.len() > "vault-".len() + 1,
+            "premature wrap: {}",
+            glyphs.len()
+        );
+        assert!(glyphs.len() < sample.len());
+        assert!(glyphs.iter().all(|glyph| glyph.y == glyphs[0].y));
+        let plain = TextStyle::default();
+        let marker =
+            cache.shape_glyph_runs((tree.id(), display), "…", plain.resolved(8.0), None, 1.0)[0];
+        assert_eq!(glyphs.last().unwrap().key, marker.key);
     }
 }
