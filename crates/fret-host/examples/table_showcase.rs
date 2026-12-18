@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Interactive GPU showcase of `fret-table` (backed by `gridloom-core 0.2.0`).
 //!
 //! Demonstrates multi-level column groups, pinned left/right columns, hierarchical

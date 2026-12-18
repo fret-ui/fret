@@ -29,7 +29,7 @@ use fret_data::{
 };
 use fret_grid::DATA_GRID_TAG;
 use fret_host::{
-    HostWindowId, SurfaceId,
+    AppHost, HostWindowId, SurfaceId,
     session::{
         ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, HostEnvironment,
         HostSession, HostedSurface, RedrawPolicy,
@@ -2492,32 +2492,33 @@ pub(super) fn run() -> Result<()> {
     }
 }
 
-fn run_native() -> Result<()> {
+fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
     let (mut app, mut surfaces) = build_all()?;
     let catalog = StoryCatalog::discover()?;
     let stories = mount_story_catalog(&mut app, &mut surfaces, &catalog)?;
     let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog)?;
     let [(_, app_ui), (studio_id, studio_ui), (dual_id, dual_ui)] = surfaces;
-    let mut host = HostSession::new(
+    let mut host = AppHost::new(
         HostConfig::new(
             "Fret Official Component Gallery (App + Studio + Dual)",
             WINDOW_SIZE[0],
             WINDOW_SIZE[1],
         ),
         app_ui,
-    );
-    *host.text_cache_mut() = showcase_fonts(false);
-    if !host.add_tab(studio_id, studio_ui, KeepLifecycle::Keep)
-        || !host.add_tab(dual_id, dual_ui, KeepLifecycle::Keep)
-        || !host.add_tab(catalog_id, catalog_ui, KeepLifecycle::Keep)
-    {
-        return Err("could not register gallery views".into());
-    }
+    )
+    .with_text_cache(Box::new(showcase_fonts(headless)))
+    .with_tab(studio_id, studio_ui, KeepLifecycle::Keep)
+    .with_tab(dual_id, dual_ui, KeepLifecycle::Keep)
+    .with_tab(catalog_id, catalog_ui, KeepLifecycle::Keep);
     for (id, story) in stories {
-        if !host.add_tab(id, story, KeepLifecycle::Keep) {
-            return Err(format!("could not register story surface {id:?}").into());
-        }
+        host = host.with_tab(id, story, KeepLifecycle::Keep);
     }
+    let story_count = catalog.iter().count();
+    Ok((host, app, story_count))
+}
+
+fn run_native() -> Result<()> {
+    let (host, app, _) = build_app_host(false)?;
     host.run(*app)?;
     Ok(())
 }
@@ -2557,6 +2558,25 @@ mod tests {
             .pop()
             .ok_or_else(|| format!("missing story {story_id}"))?;
         Ok((gallery, id, ui))
+    }
+
+    #[test]
+    fn app_host_bootstrap_registers_gallery_surfaces() -> Result<()> {
+        let (mut host, _app, story_count) = build_app_host(true)?;
+        for id in [APP_SURFACE, STUDIO_SURFACE, DUAL_SURFACE, CATALOG_SURFACE] {
+            assert!(
+                host.surface_mut(id).is_some(),
+                "missing gallery surface {id:?}"
+            );
+        }
+        for index in 0..story_count {
+            let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
+            assert!(
+                host.surface_mut(id).is_some(),
+                "missing story surface {id:?}"
+            );
+        }
+        Ok(())
     }
 
     fn press_key(
