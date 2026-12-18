@@ -528,6 +528,72 @@ export component Main() {
 }
 
 #[test]
+fn within_hides_private_metadata_and_omits_hidden_children() {
+    use fret_core::semantics::SemanticsFlags;
+
+    let mut ui = tester();
+    for (key, flag) in [
+        ("save", SemanticsFlags::SECRET),
+        ("later", SemanticsFlags::AGENT_HIDDEN),
+    ] {
+        let node = ui.tree.find_by_key(ui.root(), key).unwrap();
+        let mut semantics = ui
+            .tree
+            .authored_semantics(node)
+            .cloned()
+            .unwrap_or_default();
+        semantics.flags.insert(flag);
+        ui.tree
+            .node_mut(node)
+            .unwrap()
+            .set_semantics(Some(semantics))
+            .unwrap();
+    }
+    let scope: Selector = "key:panel".parse().unwrap();
+    let secret = ui
+        .locate("role:button")
+        .unwrap()
+        .within(scope.clone())
+        .resolve()
+        .unwrap();
+    assert!(secret.flags.contains(SemanticsFlags::SECRET));
+    assert!(secret.label.is_none() && secret.key.is_none() && secret.test_id.is_none());
+    assert!(
+        ui.by_role(Role::Button, "Save")
+            .within(scope)
+            .find_all()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn within_refreshes_tokens_after_a_single_use_action() {
+    let mut ui = tester();
+    let resolve = |ui: &mut FretTester| {
+        ui.locate("key:save")
+            .unwrap()
+            .within("key:panel".parse().unwrap())
+            .resolve()
+            .unwrap()
+            .element_token
+    };
+    let first = resolve(&mut ui);
+    ui.perform(first, SemanticAction::Invoke).unwrap();
+    assert!(matches!(
+        ui.perform(first, SemanticAction::Invoke),
+        Err(TestError::StaleCapture)
+    ));
+    let next = resolve(&mut ui);
+    assert_ne!(first, next);
+    assert!(matches!(
+        ui.perform(first, SemanticAction::Invoke),
+        Err(TestError::StaleCapture)
+    ));
+    ui.perform(next, SemanticAction::Invoke).unwrap();
+}
+
+#[test]
 fn junit_formatter_escapes_attribute_values_and_is_opt_in() {
     use fret_test::{JUnitCase, write_junit_if_requested};
 

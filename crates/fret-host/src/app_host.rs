@@ -141,6 +141,8 @@ enum DockSetup {
 /// # }
 /// ```
 pub struct AppHost {
+    #[cfg(feature = "external-driver")]
+    external_driver: Option<crate::automation::ExternalDriverConfig>,
     config: HostConfig,
     primary: Box<HostedSurface>,
     #[cfg(feature = "backend-wgpu")]
@@ -174,6 +176,8 @@ impl fmt::Debug for AppHost {
 impl AppHost {
     pub fn new(config: HostConfig, primary: impl Into<Box<HostedSurface>>) -> Self {
         Self {
+            #[cfg(feature = "external-driver")]
+            external_driver: None,
             config,
             primary: primary.into(),
             #[cfg(feature = "backend-wgpu")]
@@ -307,8 +311,16 @@ impl AppHost {
         self.into_session()?.run(app)
     }
 
+    #[cfg(feature = "external-driver")]
+    pub fn with_external_driver(mut self, config: crate::automation::ExternalDriverConfig) -> Self {
+        self.external_driver = Some(config);
+        self
+    }
+
     pub fn into_session(self) -> Result<HostSession, HostError> {
         let Self {
+            #[cfg(feature = "external-driver")]
+            external_driver,
             config,
             primary,
             dock,
@@ -332,6 +344,8 @@ impl AppHost {
             #[cfg(feature = "backend-wgpu")]
             gpu,
         )?;
+        #[cfg(feature = "external-driver")]
+        shell.configure_external_driver(external_driver)?;
         for (id, ui, lifecycle) in tabs {
             if !shell.add_tab(id, ui, lifecycle) {
                 return Err(HostError::Dock);
