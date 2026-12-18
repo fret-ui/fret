@@ -363,10 +363,9 @@ impl BaseRuntime {
                 self.menus.popup_dismissed(attempt);
             }
             if accepted && !committed && live {
-                layers.guarded_revision = Some(revision);
                 control.value_state.source = pending.payload.previous_source;
                 control.value_state.reason = pending.payload.previous_reason;
-                self.delta.retract_close(id, revision);
+                layers.guarded_revision = Some(revision);
             }
             if !committed && let Some(release) = layers.release.take() {
                 layers.recover_swipe(tree, Some(release));
@@ -388,7 +387,12 @@ impl BaseRuntime {
         if layers.guarded_revision != Some(revision) {
             layers.guarded_revision = None;
         } else {
-            control.value_state.accepted = UiValue::Bool(true);
+            self.delta.retract_close(
+                id,
+                revision,
+                &mut control.value_state.accepted,
+                &mut layers.guarded_revision,
+            );
             requested = true;
         }
         let live = tree.layer_surface(content) == Some(surface) && layer_live(tree, content);

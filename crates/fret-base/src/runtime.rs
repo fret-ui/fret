@@ -543,7 +543,7 @@ pub struct BaseRuntime {
     active_edits: FxHashSet<ControlId>,
     form_validation: FxHashMap<ControlId, form::FormValidation>,
     numbers: drag_number::NumberRuntime,
-    button_space: choices::SpacePressTable,
+    space_presses: choices::SpacePressTable,
     timed: timers::TimedControls,
     timed_work: Vec<ControlId>,
     spring_loads: FxHashMap<NodeId, ControlId>,
@@ -1448,6 +1448,14 @@ impl BaseRuntime {
             {
                 affected.push(owner.control);
                 if self.sync_part_key(tree, store, mount, node, owner) {
+                    if owner.part == registry::TRIGGER
+                        && matches!(
+                            self.controls[owner.control].behavior,
+                            Behavior::Disclosure(_)
+                        )
+                    {
+                        tree.cancel_control_space_press(node);
+                    }
                     parts_dirty.insert(owner.control);
                 }
             }
@@ -1697,6 +1705,7 @@ impl BaseRuntime {
                 tabs.prepare_headers(tree);
             }
             match control.behavior {
+                Behavior::Disclosure(_) if module_changed => self.retire_space_presses(tree, id),
                 Behavior::Menus(ref mut menu) => {
                     let focus = control
                         .parts
@@ -1926,6 +1935,9 @@ impl BaseRuntime {
         } else if let Behavior::Choices(choices) = &mut control.behavior {
             choices.keys.remove(&node);
         } else if let Behavior::Disclosure(disclosure) = &mut control.behavior {
+            if owner.part == registry::TRIGGER {
+                tree.cancel_control_space_press(node);
+            }
             disclosure.keys.remove(&node);
         } else if let Behavior::SlotTransfer(transfer) = &mut control.behavior {
             transfer.keys.remove(&node);
@@ -1979,7 +1991,7 @@ impl BaseRuntime {
                 true
             }
             Behavior::Choices(_) => {
-                self.retire_button_space(tree, id);
+                self.retire_space_presses(tree, id);
                 spec.metadata.reset.is_some()
             }
             Behavior::Form(_) => {
@@ -2006,6 +2018,7 @@ impl BaseRuntime {
                 false
             }
             Behavior::Disclosure(_) => {
+                self.retire_space_presses(tree, id);
                 if reset {
                     self.advance_disclosure(tree, id, Duration::MAX);
                 }

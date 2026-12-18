@@ -750,15 +750,15 @@ impl BaseRuntime {
 
     pub(super) fn guard_menu_readback(&mut self, id: ControlId) {
         let control = &mut self.controls[id];
-        if control.accepted != UiValue::Bool(false) {
-            return;
-        }
         let revision = control.revision;
         if let Behavior::Menus(menu) = &mut control.behavior {
-            menu.guarded_revision = Some(revision);
+            self.delta.retract_close(
+                id,
+                revision,
+                &mut control.value_state.accepted,
+                &mut menu.guarded_revision,
+            );
         }
-        control.value_state.accepted = UiValue::Bool(true);
-        self.delta.retract_close(id, revision);
     }
 
     fn unlink_menu_child(&mut self, parent: Option<ControlId>, id: ControlId) {
@@ -1001,14 +1001,6 @@ impl BaseRuntime {
         {
             return None;
         }
-        if !control.can_write(store)
-            || intent.open && !self.menu_trigger_enabled(tree, id, intent.target)
-        {
-            if let Some(close) = intent.completion.take() {
-                self.abort_menu_close(tree, close);
-            }
-            return None;
-        }
         let reason = intent.completion.as_ref().map_or_else(
             || {
                 if self.menu_trigger(id) == Some(intent.target) {
@@ -1019,6 +1011,15 @@ impl BaseRuntime {
             },
             |close| close.reason,
         );
+        let Some(proposal) = control
+            .propose_open(store, None, intent.open, reason)
+            .filter(|_| !intent.open || self.menu_trigger_enabled(tree, id, intent.target))
+        else {
+            if let Some(close) = intent.completion.take() {
+                self.abort_menu_close(tree, close);
+            }
+            return None;
+        };
         let submitted = self.commit_atomic_edit_with(
             tree,
             store,
@@ -1029,7 +1030,7 @@ impl BaseRuntime {
                 seat: intent.seat,
                 source: intent.source,
             },
-            EditProposal::absolute(UiValue::Bool(intent.open), EditPhase::Commit, reason),
+            proposal,
             |runtime, tree, key, _| {
                 let owner = owner.map(|owner| {
                     let group = &mut runtime.controls[owner];
