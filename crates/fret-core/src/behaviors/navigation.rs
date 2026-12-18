@@ -263,6 +263,7 @@ pub struct NavigationEntry<R> {
     id: NavigationEntryId,
     route: R,
     guard: LeaveGuard,
+    guard_revision: u64,
     restorable: NavigationRestorableState,
 }
 
@@ -274,7 +275,23 @@ impl<R> NavigationEntry<R> {
             id: NavigationEntryId(next_identity()),
             route,
             guard: LeaveGuard::clean(),
+            guard_revision: 0,
             restorable,
+        }
+    }
+
+    fn set_dirty(&mut self, dirty: bool) {
+        let prev = self.guard.clone();
+        self.guard.set_dirty(dirty);
+        if self.guard != prev {
+            self.guard_revision = self.guard_revision.wrapping_add(1);
+        }
+    }
+
+    fn set_guard(&mut self, guard: LeaveGuard) {
+        if self.guard != guard {
+            self.guard = guard;
+            self.guard_revision = self.guard_revision.wrapping_add(1);
         }
     }
 
@@ -366,6 +383,7 @@ pub struct PendingNavigation<R> {
     from_entry: NavigationEntryId,
     intent: NavigationIntent<R>,
     blocked_entries: Vec<NavigationEntryId>,
+    blocked_revisions: Vec<(NavigationEntryId, u64)>,
     reason: Option<String>,
     plan: NavigationPlan,
 }
@@ -585,13 +603,13 @@ impl<R> NavigationStack<R> {
         let Some(entry) = self.entry_mut(id) else {
             return false;
         };
-        entry.0.guard.set_dirty(dirty);
+        entry.0.set_dirty(dirty);
         true
     }
 
     /// Sets the active entry's dirty flag and clears its reason when marking it clean.
     pub fn set_current_dirty(&mut self, dirty: bool) {
-        self.entries[self.cursor].guard.set_dirty(dirty);
+        self.entries[self.cursor].set_dirty(dirty);
     }
 
     /// Sets an entry's leave guard. Returns whether the entry was found.
@@ -599,13 +617,13 @@ impl<R> NavigationStack<R> {
         let Some(entry) = self.entry_mut(id) else {
             return false;
         };
-        entry.0.guard = guard;
+        entry.0.set_guard(guard);
         true
     }
 
     /// Sets the active entry's leave guard.
     pub fn set_current_leave_guard(&mut self, guard: LeaveGuard) {
-        self.entries[self.cursor].guard = guard;
+        self.entries[self.cursor].set_guard(guard);
     }
 
     /// Requests navigation, deferring any change that requires confirmation.
@@ -627,11 +645,38 @@ impl<R> NavigationStack<R> {
 
     /// Confirms and applies the exact deferred intent. Surviving entries retain their dirty state.
     /// A mismatched token leaves the pending request and history intact.
+    ///
+    /// If any newly dirtied entry or modified leave guard would now be exited or discarded by
+    /// this intent, the old token is invalidated and a fresh confirmation request is issued
+    /// instead of silently dropping unconfirmed edits.
     pub fn confirm_pending(&mut self, token: NavigationGuardToken) -> NavigationOutcome<R> {
-        match self.take_pending(token) {
-            Ok(pending) => self.commit(pending.intent, pending.plan),
-            Err(error) => NavigationOutcome::Rejected(error),
+        let pending = match self.take_pending(token) {
+            Ok(pending) => pending,
+            Err(error) => return NavigationOutcome::Rejected(error),
+        };
+        let (blocked_entries, blocked_revisions, reason) =
+            self.collect_blocked(&pending.intent, &pending.plan);
+        let all_confirmed = blocked_revisions
+            .iter()
+            .all(|live| pending.blocked_revisions.contains(live));
+        if !all_confirmed {
+            let new_token = NavigationGuardToken(next_identity());
+            let from = pending.from_entry;
+            self.pending = Some(PendingNavigation {
+                token: new_token,
+                from_entry: from,
+                intent: pending.intent,
+                blocked_entries,
+                blocked_revisions,
+                reason,
+                plan: pending.plan,
+            });
+            return NavigationOutcome::AwaitingConfirmation {
+                token: new_token,
+                from,
+            };
         }
+        self.commit(pending.intent, pending.plan)
     }
 
     /// Cancels the matching request while preserving history and every entry's dirty state.
@@ -649,6 +694,43 @@ impl<R> NavigationStack<R> {
             .ok_or(NavigationError::InvalidToken(token))
     }
 
+    fn collect_blocked(
+        &self,
+        intent: &NavigationIntent<R>,
+        plan: &NavigationPlan,
+    ) -> (
+        Vec<NavigationEntryId>,
+        Vec<(NavigationEntryId, u64)>,
+        Option<String>,
+    ) {
+        let guard_active = self.guard_on_push || !matches!(intent, NavigationIntent::Push(_));
+        let active = self.current();
+        let active_retained = plan.retained.contains(&self.cursor);
+        let mut blocked = self.entries[..plan.retained.start]
+            .iter()
+            .chain((guard_active && active_retained).then_some(active))
+            .chain(&self.entries[plan.retained.end..])
+            .filter(|entry| entry.is_dirty());
+        let blocked_entries: Vec<_> = blocked.clone().map(NavigationEntry::id).collect();
+        let blocked_revisions: Vec<_> = blocked
+            .clone()
+            .map(|entry| (entry.id, entry.guard_revision))
+            .collect();
+        let reason = if blocked_entries.is_empty() {
+            None
+        } else {
+            let active_reason = if guard_active || !active_retained {
+                active.guard.reason()
+            } else {
+                None
+            };
+            active_reason
+                .or_else(|| blocked.find_map(|entry| entry.guard.reason()))
+                .map(str::to_owned)
+        };
+        (blocked_entries, blocked_revisions, reason)
+    }
+
     fn execute(&mut self, intent: NavigationIntent<R>, guarded: bool) -> NavigationOutcome<R> {
         let plan = match self.plan(&intent) {
             Ok(Some(plan)) => plan,
@@ -656,31 +738,16 @@ impl<R> NavigationStack<R> {
             Err(error) => return NavigationOutcome::Rejected(error),
         };
         if guarded {
-            let guard_active = self.guard_on_push || !matches!(intent, NavigationIntent::Push(_));
-            let active = self.current();
-            let active_retained = plan.retained.contains(&self.cursor);
-            let mut blocked = self.entries[..plan.retained.start]
-                .iter()
-                .chain((guard_active && active_retained).then_some(active))
-                .chain(&self.entries[plan.retained.end..])
-                .filter(|entry| entry.is_dirty());
-            let blocked_entries: Vec<_> = blocked.clone().map(NavigationEntry::id).collect();
+            let (blocked_entries, blocked_revisions, reason) = self.collect_blocked(&intent, &plan);
             if !blocked_entries.is_empty() {
-                let active_reason = if guard_active || !active_retained {
-                    active.guard.reason()
-                } else {
-                    None
-                };
-                let reason = active_reason
-                    .or_else(|| blocked.find_map(|entry| entry.guard.reason()))
-                    .map(str::to_owned);
                 let token = NavigationGuardToken(next_identity());
-                let from = active.id;
+                let from = self.current().id;
                 self.pending = Some(PendingNavigation {
                     token,
                     from_entry: from,
                     intent,
                     blocked_entries,
+                    blocked_revisions,
                     reason,
                     plan,
                 });

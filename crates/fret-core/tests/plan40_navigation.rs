@@ -592,3 +592,72 @@ fn a_deferred_route_payload_can_be_moved_without_clone_or_equality() {
     assert_committed(outcome, initial, stack.current().id());
     assert_eq!(stack.current().route().0, "deferred");
 }
+
+#[test]
+fn confirming_reissues_a_fresh_prompt_when_guards_change_while_pending() {
+    use NavigationIntent::{GoBack, Pop, Push, Replace, Reset};
+
+    // 1. Another retained entry becomes dirty while Reset confirmation is open.
+    let mut stack = NavigationStack::new("a");
+    let a = stack.current().id();
+    let b = navigate(&mut stack, Push("b"));
+    stack.set_dirty(b, true);
+    let token = awaiting(stack.navigate(Reset(vec!["c"])), b);
+    assert_eq!(stack.pending().unwrap().blocked_entries(), &[b]);
+
+    assert!(stack.set_dirty(a, true));
+    let refreshed = awaiting(stack.confirm_pending(token), b);
+    assert_ne!(refreshed, token);
+    assert_eq!(routes(&stack), ["a", "b"]);
+    assert_eq!(stack.pending().unwrap().blocked_entries(), &[a, b]);
+    assert_eq!(
+        stack.confirm_pending(token),
+        NavigationOutcome::Rejected(NavigationError::InvalidToken(token))
+    );
+    let committed = stack.confirm_pending(refreshed);
+    assert_committed(committed, b, stack.current().id());
+    assert_eq!(routes(&stack), ["c"]);
+
+    // 2. Cleaning and re-dirtying an already-blocked entry invalidates the prior token.
+    let c = stack.current().id();
+    stack.set_leave_guard(c, LeaveGuard::dirty("first draft"));
+    let t1 = awaiting(stack.navigate(Replace("d")), c);
+    assert!(stack.set_dirty(c, false));
+    assert!(stack.set_leave_guard(c, LeaveGuard::dirty("first draft")));
+    let t2 = awaiting(stack.confirm_pending(t1), c);
+    assert_ne!(t2, t1);
+    assert_eq!(stack.pending().unwrap().reason(), Some("first draft"));
+
+    // 3. Updating a guard reason also re-prompts with the latest reason.
+    assert!(stack.set_leave_guard(c, LeaveGuard::dirty("second draft")));
+    let t3 = awaiting(stack.confirm_pending(t2), c);
+    assert_ne!(t3, t2);
+    assert_eq!(stack.pending().unwrap().reason(), Some("second draft"));
+    let committed = stack.confirm_pending(t3);
+    assert_committed(committed, c, stack.current().id());
+    assert_eq!(routes(&stack), ["d"]);
+
+    // 4. Forward history becoming dirty while Pop/Replace is pending re-prompts with it.
+    let d = stack.current().id();
+    let e = navigate(&mut stack, Push("e"));
+    let f = navigate(&mut stack, Push("f"));
+    navigate(&mut stack, GoBack);
+    stack.set_dirty(e, true);
+    let pop_token = awaiting(stack.navigate(Pop), e);
+    assert_eq!(stack.pending().unwrap().blocked_entries(), &[e]);
+    assert!(stack.set_dirty(f, true));
+    let pop_refreshed = awaiting(stack.confirm_pending(pop_token), e);
+    assert_ne!(pop_refreshed, pop_token);
+    assert_eq!(stack.pending().unwrap().blocked_entries(), &[e, f]);
+    let committed = stack.confirm_pending(pop_refreshed);
+    assert_committed(committed, e, d);
+    assert_eq!(routes(&stack), ["d"]);
+
+    // 5. Saving/cleaning the dirty entry while pending lets the original token commit cleanly.
+    stack.set_dirty(d, true);
+    let save_token = awaiting(stack.navigate(Replace("saved")), d);
+    stack.set_dirty(d, false);
+    let committed = stack.confirm_pending(save_token);
+    assert_committed(committed, d, stack.current().id());
+    assert_eq!(routes(&stack), ["saved"]);
+}
