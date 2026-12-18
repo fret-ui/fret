@@ -372,12 +372,287 @@ fn adopted_window_close_preserves_its_approval_across_exit_decisions() {
     }
 }
 
+fn restored_popout() -> DockLayout {
+    DockLayout::new([DOCUMENT, INACTIVE].map(|surface| {
+        DockSurface::new(
+            DockSurfaceId::try_new(surface.0).unwrap(),
+            DockRoot::new(
+                RootId::try_new(surface.0).unwrap(),
+                DockNode::pane(ItemId::try_new(surface.0).unwrap()),
+            ),
+        )
+    }))
+    .unwrap()
+}
+
+#[test]
+fn exit_adopts_only_whole_popout_tokens_and_rolls_back_on_veto() {
+    use crate::session::docking::native_dock::DockWindowBinding;
+    use CloseDecision::{Allow, Cancel, Defer};
+    use dockspace::CloseScope;
+    #[derive(Default)]
+    struct Prompts(Vec<HostWindowId>);
+    impl HostApp for Prompts {
+        fn on_close(&mut self, plan: &ClosePlan, reason: CloseReason) -> CloseDecision {
+            assert_eq!(reason, CloseReason::SessionExit);
+            self.0.push(plan.window());
+            Defer
+        }
+    }
+    let window = HostWindowId(2);
+    let popout = DockSurfaceId::try_new(INACTIVE.0).unwrap();
+    let whole = CloseScope::Surface(popout);
+    let tab = CloseScope::Item(ItemId::try_new(INACTIVE.0).unwrap());
+    for (scope, vote, exit) in [
+        (whole, Cancel, Allow),
+        (whole, Allow, Allow),
+        (whole, Allow, Cancel),
+        (whole, Defer, Cancel),
+        (tab, Defer, Cancel),
+    ] {
+        let mut session = HostSession::new_with_fonts(
+            HostConfig::default(),
+            surface(),
+            crate::FontPolicy::BundledOnly,
+        );
+        assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Keep));
+        session.set_dockspace(restored_popout()).unwrap();
+        let identity = session.surface(INACTIVE).unwrap().paint_identity(INACTIVE);
+        let dock = session.dock.as_mut().unwrap();
+        let mut binding = DockWindowBinding::staging(popout, identity);
+        assert!(binding.admit(identity));
+        dock.native.windows.insert(window, binding);
+        dock.request_close_scope(scope).unwrap();
+        let upstream = dock.pending_closes.pop().unwrap();
+        let token = upstream.pending_items[0].token;
+        let original = session.plan_close(window, vec![INACTIVE]);
+        session.deferred_pane_close.insert(
+            original.generation,
+            PaneClose {
+                plan: original.clone(),
+                upstream,
+                decision: Defer,
+            },
+        );
+        let mut driver = Driver::new(session, Prompts::default());
+        let mut pending = [
+            driver.request_exit_close(PRIMARY),
+            driver.request_exit_close(window),
+        ];
+        if scope == tab {
+            assert_ne!(pending[1].plan, original);
+            assert_eq!(driver.app.0, [PRIMARY, window]);
+        } else {
+            assert_eq!(pending[1].plan, original);
+            assert_eq!(driver.app.0, [PRIMARY]);
+        }
+        pending[0].resolve(exit);
+        pending[1].resolve(vote);
+        let decision = ExitClose::session_decision(&pending);
+        driver.session.exit_pending = Some(Vec::from(pending));
+        if (vote, exit) == (Allow, Allow) {
+            assert_eq!(decision, Allow);
+            // No native windows exist in this fixture. Commit the validated
+            // vote directly and verify upstream and host retirement together.
+            driver.finish_exit_vote(&NoWindows, decision);
+            assert!(driver.session.exiting && driver.session.surfaces.is_empty());
+            assert!(
+                !driver
+                    .session
+                    .dock
+                    .as_ref()
+                    .unwrap()
+                    .dock
+                    .has_pending_closes()
+            );
+            continue;
+        }
+        assert_eq!(decision, Cancel);
+        driver.resolve_exit(&NoWindows);
+        assert!(!driver.session.exiting && driver.session.exit_pending.is_none());
+        let dock = driver.session.dock.as_ref().unwrap();
+        assert_eq!(dock.dock.is_close_token_valid(token), scope == tab);
+        assert!(
+            dock.dock
+                .item_location(ItemId::try_new(INACTIVE.0).unwrap())
+                .is_some()
+        );
+        assert!(driver.session.deferred_close.is_empty());
+    }
+}
+
 #[cfg(feature = "backend-cpu")]
 impl Driver<()> {
+    fn native_popout_exit(events: &dyn ActiveEventLoop, proxy: &crate::session::HostEventProxy) {
+        use CloseDecision::{Allow, Cancel, Defer};
+        for (restore, vote, exit) in [
+            (false, Cancel, Allow),
+            (true, Allow, Allow),
+            (true, Allow, Cancel),
+            (false, Defer, Cancel),
+        ] {
+            let mut session = Driver::<CloseApp>::native_test_session(surface());
+            session.config.client_titlebar = true;
+            session.config.decorations = false;
+            assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Keep));
+            let layout = if restore {
+                restored_popout()
+            } else {
+                DockLayout::single(DockNode::tabs(
+                    [INACTIVE, DOCUMENT].map(|id| ItemId::try_new(id.0).unwrap()),
+                ))
+            };
+            session.set_dockspace(layout).unwrap();
+            let mut driver =
+                Driver::open_native_test_window(session, CloseApp::default(), events, proxy);
+            driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+            if !restore {
+                driver
+                    .command(events, HostCommand::TearOutPane(INACTIVE))
+                    .unwrap();
+            }
+            let window = driver.session.window_for_surface(INACTIVE).unwrap();
+            assert_ne!(window, PRIMARY);
+            driver.native_test_event(events, window, WindowEvent::RedrawRequested);
+            driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+            let popout = &driver.session.windows[&window];
+            assert!(popout.window.is_decorated() && !popout.titlebar.enabled);
+            assert!(driver.session.windows[&PRIMARY].titlebar.enabled);
+            driver.request_close(events, window);
+            let original = driver.app.plans[0].clone();
+            assert_eq!(original.window(), window);
+            driver.request_exit(events);
+            assert_eq!(driver.app.plans.len(), 2);
+            let primary = driver.app.plans[1].clone();
+            assert_eq!(primary.window(), PRIMARY);
+            if exit == Allow {
+                driver.close(events, primary.clone(), Allow);
+                assert!(!driver.session.exiting);
+            }
+            if vote != Defer {
+                driver.close(events, original.clone(), vote);
+            }
+            if exit == Cancel {
+                driver.close(events, primary, Cancel);
+            }
+            assert!(driver.session.exit_pending.is_none());
+            assert!(driver.session.deferred_pane_close.is_empty());
+            assert!(
+                !driver
+                    .session
+                    .dock
+                    .as_ref()
+                    .unwrap()
+                    .dock
+                    .has_pending_closes()
+            );
+            assert_eq!(driver.session.exiting, vote == Allow && exit == Allow);
+            if driver.session.exiting {
+                assert!(driver.session.surfaces.is_empty());
+            } else {
+                driver.close(events, original, Allow);
+                assert_eq!(driver.session.window_for_surface(INACTIVE), Some(window));
+                assert!(!driver.session.windows[&window].retiring);
+                assert!(driver.app.destroyed.is_empty());
+            }
+        }
+    }
+
+    fn native_titlebar_history(
+        events: &dyn ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        use fret_core::{
+            PointerButton, PointerId,
+            behaviors::{Layer, LayerKind, OpenPresentation},
+            input::PointerPhase,
+        };
+        let mut session = Driver::<CloseApp>::native_test_session(surface());
+        session.config.client_titlebar = true;
+        assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Keep));
+        session
+            .set_dockspace(DockLayout::single(DockNode::pane(
+                ItemId::try_new(DOCUMENT.0).unwrap(),
+            )))
+            .unwrap();
+        session
+            .set_window_chrome_slots(
+                crate::WindowChromeSlots::default()
+                    .with_top(INACTIVE, 40.)
+                    .with_client_titlebar(Default::default()),
+            )
+            .unwrap();
+        let mut driver =
+            Driver::open_native_test_window(session, CloseApp::default(), events, proxy);
+        driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+        let start = std::time::Instant::now();
+        let click = |driver: &mut Driver<CloseApp>, ms| {
+            let mut state = driver.session.windows[&PRIMARY].titlebar;
+            let down = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, [60., 20.]);
+            let (_, command) = driver
+                .session
+                .dispatch_titlebar_input(
+                    &mut driver.app,
+                    &mut state,
+                    &down,
+                    start + std::time::Duration::from_millis(ms),
+                )
+                .unwrap();
+            driver
+                .session
+                .windows
+                .get_mut(&PRIMARY)
+                .unwrap()
+                .set_titlebar(state);
+            command
+        };
+        assert!(matches!(
+            click(&mut driver, 0),
+            Some(HostCommand::DragWindow { .. })
+        ));
+        driver.native_test_event(
+            events,
+            PRIMARY,
+            WindowEvent::Moved(winit::dpi::PhysicalPosition::new(140, 80)),
+        );
+        assert!(matches!(
+            click(&mut driver, 100),
+            Some(HostCommand::DragWindow { .. })
+        ));
+        let ui = driver.session.surface_mut(DOCUMENT).unwrap();
+        let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+        ui.tree
+            .open_presentation(OpenPresentation::surface(
+                ui.root,
+                Layer::new(modal, LayerKind::Modal),
+            ))
+            .unwrap();
+        assert!(driver.session.modal_input_lock().is_some());
+        assert!(
+            driver
+                .session
+                .surface_mut(DOCUMENT)
+                .unwrap()
+                .tree
+                .close_layer(modal)
+        );
+        assert!(driver.session.modal_input_lock().is_none());
+        assert!(matches!(
+            click(&mut driver, 200),
+            Some(HostCommand::DragWindow { .. })
+        ));
+        assert!(matches!(
+            click(&mut driver, 300),
+            Some(HostCommand::SetMaximized { .. })
+        ));
+    }
+
     pub(in crate::session) fn native_h2_exit_and_retirement(
         events: &dyn ActiveEventLoop,
         proxy: &crate::session::HostEventProxy,
     ) {
+        Self::native_popout_exit(events, proxy);
+        Self::native_titlebar_history(events, proxy);
         use CloseDecision::{Allow, Cancel};
         let start =
             |session| Driver::open_native_test_window(session, CloseApp::default(), events, proxy);

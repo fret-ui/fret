@@ -15,8 +15,8 @@ use winit::{
 use super::super::docking::{
     DOCK_SURFACE,
     native_dock::{
-        DockWindowBinding, apply_bounds, client_bounds, desktop_cursor, monitors, move_preview,
-        outer_bounds, placement_desktop_bounds, placement_logical_bounds,
+        DockWindowBinding, NativeDock, apply_bounds, client_bounds, desktop_cursor, monitors,
+        move_preview, outer_bounds, placement_desktop_bounds, placement_logical_bounds,
         platform_coordinate_space, restore_bounds,
     },
 };
@@ -26,6 +26,15 @@ use super::super::window::{
 use super::super::{HostApp, HostCommand, HostError, HostSession};
 use super::Driver;
 use crate::{HostWindowId, SurfaceId};
+
+fn popout_config(primary: &crate::HostConfig) -> crate::HostConfig {
+    let mut config = primary.clone();
+    // Only the primary presents the authored caption controls.
+    config.client_titlebar = false;
+    config.decorations = true;
+    config.position = None;
+    config
+}
 
 impl<A: HostApp> Driver<A> {
     pub(super) fn restore_dock_windows(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -109,13 +118,12 @@ impl<A: HostApp> Driver<A> {
             fit_to_monitors(bounds, work_areas.iter().map(|monitor| monitor.work_area))
         });
         let fallback_bounds = placement.and_then(placement_logical_bounds);
-        let mut config = host.config.clone();
+        let mut config = popout_config(&host.config);
         config.title = title
             .or_else(|| self.app.pane_title(surface))
             .filter(|title| !title.contains('\0'))
             .unwrap_or(&host.config.title)
             .into();
-        config.position = None;
         let mut attributes = window_attributes(&config).with_active(false);
         if let Some(bounds) = positioned.or(fallback_bounds) {
             attributes = apply_bounds(attributes, bounds, positioned.is_some());
@@ -625,14 +633,36 @@ impl HostSession {
         let outer = outer_bounds(window.window.as_ref())?;
         let client = client_bounds(window.window.as_ref())?;
         let viewport = dock_viewport(
-            outer,
-            client,
+            DOCK_SURFACE,
+            (outer, client),
             presentation.mapping,
             presentation.surface.layout().bounds,
             window.window.desktop_scale(),
             window.window.scale_factor(),
             window.has_focus(),
         )?;
+        let viewports = dock.native.drag_viewports(viewport, |id, binding| {
+            let window = self.windows.get(&id)?;
+            let native = window.window.as_ref();
+            if window.retiring
+                || window.active != Some(binding.pane.0)
+                || native.is_minimized() == Some(true)
+            {
+                return None;
+            }
+            // A PopOut hosts one pane with no primary top or bottom slots.
+            let mapping = window.input_mapping();
+            let [width, height] = mapping.logical_size().map(f64::from);
+            dock_viewport(
+                binding.surface,
+                (outer_bounds(native)?, client_bounds(native)?),
+                mapping,
+                LogicalRect::new(0., 0., width, height).ok()?,
+                native.desktop_scale(),
+                native.scale_factor(),
+                window.has_focus(),
+            )
+        });
         let hit = native_drop_target(self, id);
         let hovered = hit
             .filter(|(hit, _)| *hit == id && viewport.contains_desktop_point(cursor))
@@ -645,15 +675,34 @@ impl HostSession {
             over_own_chrome: hovered.is_none()
                 && (hit.is_some() || (outer.contains(cursor) && !client.contains(cursor))),
             monitors: monitors(self, window.window.as_ref()).to_vec(),
-            viewports: vec![viewport],
+            viewports,
         })
+    }
+}
+
+impl NativeDock {
+    fn drag_viewports(
+        &self,
+        primary: ViewportSnapshot,
+        mut sample: impl FnMut(HostWindowId, DockWindowBinding) -> Option<ViewportSnapshot>,
+    ) -> Vec<ViewportSnapshot> {
+        let mut viewports = Vec::with_capacity(1 + self.windows.len());
+        viewports.push(primary);
+        for (&id, &binding) in &self.windows {
+            if self.route_is_live(id)
+                && let Some(snapshot) = sample(id, binding)
+            {
+                viewports.push(snapshot);
+            }
+        }
+        viewports
     }
 }
 
 // Window DPI, desktop units (points on AppKit), and canvas zoom are independent.
 fn dock_viewport(
-    outer: PhysicalRect,
-    client: PhysicalRect,
+    surface: DockSurfaceId,
+    (outer, client): (PhysicalRect, PhysicalRect),
     mapping: fret_render::SurfaceMapping,
     work: LogicalRect,
     backing_per_unit: f64,
@@ -666,7 +715,7 @@ fn dock_viewport(
     let [width, height] = mapping.logical_size().map(f64::from);
     if content.x == 0. && content.y == 0. {
         return ViewportSnapshot::with_chrome_insets(
-            DOCK_SURFACE,
+            surface,
             outer,
             client,
             LogicalSize::new(width, height).ok()?,
@@ -690,15 +739,8 @@ fn dock_viewport(
         work.height() * units.get(),
     )
     .ok()?;
-    let mut viewport = ViewportSnapshot::from_element_bounds(
-        DOCK_SURFACE,
-        outer,
-        element,
-        work,
-        units,
-        scale,
-        focused,
-    );
+    let mut viewport =
+        ViewportSnapshot::from_element_bounds(surface, outer, element, work, units, scale, focused);
     viewport.window_client_bounds = Some(client);
     Some(viewport)
 }
@@ -715,7 +757,8 @@ fn viewport_maps_inset_work_area_in_desktop_units() {
             [0.; 4],
         );
         let work = LogicalRect::new(0., 20., f64::from(mapping.logical_size()[0]), 100.).unwrap();
-        let viewport = dock_viewport(client, client, mapping, work, 2., 2., true).unwrap();
+        let viewport =
+            dock_viewport(DOCK_SURFACE, (client, client), mapping, work, 2., 2., true).unwrap();
         assert_eq!(viewport.window_client_bounds, Some(client));
         assert_eq!(viewport.logical_bounds, work);
         let local = dockspace::LogicalPoint::new(10., 25.).unwrap();
@@ -727,4 +770,103 @@ fn viewport_maps_inset_work_area_in_desktop_units() {
             !viewport.contains_desktop_point(dockspace::PhysicalPoint::new(-400., 69.).unwrap())
         );
     }
+}
+
+#[test]
+fn popout_keeps_a_native_frame_when_primary_owns_its_caption() {
+    let primary = crate::HostConfig {
+        client_titlebar: true,
+        decorations: false,
+        ..Default::default()
+    };
+    let config = popout_config(&primary);
+    assert!(window_attributes(&config).decorations);
+    let frame = |config: &crate::HostConfig| {
+        WindowOptions::from(config).titlebar([800, 600].into(), 2., config.resizable)
+    };
+    assert!(!frame(&config).enabled);
+    assert!(frame(&primary).enabled);
+    assert_eq!(frame(&config).size, [400., 300.]);
+}
+
+#[test]
+fn adjacent_live_popout_contributes_its_own_tear_off_threshold() {
+    use crate::session::SurfaceCoordinates;
+    use dockspace::{
+        DefaultMetrics, DockLayout, DockNode, DockPolicy, Dockspace, DragSource, DragTarget,
+        DragUpdate, ItemId, LayoutDirection, LogicalPoint, PhysicalPoint,
+    };
+    let items = [
+        ItemId::const_new::<1>(),
+        ItemId::const_new::<2>(),
+        ItemId::const_new::<3>(),
+    ];
+    let mut dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::tabs(items)),
+        DockPolicy::default(),
+    )
+    .unwrap();
+    dock.config_mut().tear_off_threshold = 20.;
+    let source = |item| DragSource::Tab {
+        tabs: dock.item_location(item).unwrap().node,
+        key: item.into(),
+    };
+    let pop = source(items[2]);
+    let drag = source(items[1]);
+    let secondary = dock.pop_out(pop, None, None).unwrap();
+    dock.drain_effects();
+    let snapshot = |surface, x, dpi| {
+        let bounds = PhysicalRect::new(x, 0., 800., 600.).unwrap();
+        let mapping = SurfaceCoordinates::new([800, 600], dpi, 1.).mapping();
+        let work = LogicalRect::new(0., 0., 800. / dpi, 600. / dpi).unwrap();
+        dock_viewport(
+            surface,
+            (bounds, bounds),
+            mapping,
+            work,
+            1.,
+            dpi,
+            surface == DOCK_SURFACE,
+        )
+        .unwrap()
+    };
+    let mut tree = fret_core::UiTree::new();
+    let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    let ui = crate::session::HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let pane = ui.paint_identity(SurfaceId(3));
+    let mut native = NativeDock::default();
+    let mut binding = DockWindowBinding::staging(secondary, pane);
+    native.windows.insert(HostWindowId(3), binding);
+    assert!(binding.admit(pane));
+    native.windows.insert(HostWindowId(2), binding);
+    let viewports = native.drag_viewports(snapshot(DOCK_SURFACE, 0., 1.), |id, binding| {
+        assert_eq!(id, HostWindowId(2));
+        Some(snapshot(binding.surface, 800., 2.))
+    });
+    assert_eq!(viewports.len(), 2);
+    assert_eq!(viewports[1].surface, secondary);
+    assert_eq!(viewports[1].desktop_unit_scale.get(), 2.);
+    dock.begin_drag(drag, LogicalPoint::ZERO, None).unwrap();
+    let mut step = |x| {
+        let desktop = DesktopDragInput {
+            cursor: PhysicalPoint::new(x, 200.).unwrap(),
+            hovered_surface: None,
+            hovered_local_pos: None,
+            over_foreign_window: false,
+            over_own_chrome: false,
+            monitors: vec![],
+            viewports: viewports.clone(),
+        };
+        dock.update_drag(
+            &DragUpdate::desktop(desktop, LayoutDirection::Ltr, std::time::Duration::ZERO),
+            &DefaultMetrics,
+        )
+        .unwrap()
+        .target
+    };
+    assert_eq!(step(1639.), None);
+    assert!(matches!(
+        step(1640.),
+        Some(DragTarget::NativeTearOff { .. })
+    ));
 }

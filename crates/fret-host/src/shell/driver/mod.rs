@@ -350,6 +350,10 @@ impl HostSession {
             .map(|(outer, _)| outer.innermost(candidates(), |id| self.authorized_popup_owner(id)));
         self.modal_lock_window_id = outer.map(|(lock, _)| lock.window);
         if self.modal_shortcut_lock != lock {
+            // A keyboard or host command can change ownership between mouse samples.
+            for window in self.windows.values_mut() {
+                window.reset_titlebar();
+            }
             self.modal_shortcut_lock = lock;
             self.cancel_blocked_window_chords(lock);
         }
@@ -1498,6 +1502,24 @@ impl<A: HostApp> Driver<A> {
     }
 
     fn request_exit_close(&mut self, window: HostWindowId) -> ExitClose {
+        // Keep the upstream request pending until the entire exit vote settles.
+        // An item close can cover the same pane but is not a window approval.
+        if let Some(binding) = self
+            .session
+            .dock
+            .as_ref()
+            .and_then(|dock| dock.native.binding(window))
+            && let Some(pending) = self.session.deferred_pane_close.values().find(|pending| {
+                pending.plan.window == window
+                    && pending.upstream.scope == dockspace::CloseScope::Surface(binding.surface)
+            })
+        {
+            return ExitClose {
+                plan: pending.plan.clone(),
+                reason: CloseReason::Window,
+                decision: pending.decision,
+            };
+        }
         if let Some(plan) = self.session.deferred_close.remove(&window) {
             ExitClose {
                 plan,
@@ -1521,6 +1543,7 @@ impl<A: HostApp> Driver<A> {
         }
         self.cancel_dock_pointer(event_loop, HostWindowId::PRIMARY);
         self.run_dock_effects(event_loop, Vec::new());
+        self.prune_stale_pane_closes();
         let mut windows: Vec<_> = self
             .session
             .windows
@@ -1536,6 +1559,23 @@ impl<A: HostApp> Driver<A> {
         self.resolve_exit(event_loop);
     }
 
+    fn exit_plan_is_live(&self, plan: &ClosePlan) -> bool {
+        if !self.session.owns_close_plan(plan) {
+            return false;
+        }
+        let Some(adopted) = self.session.deferred_pane_close.get(&plan.generation) else {
+            return true;
+        };
+        let Some(dock) = &self.session.dock else {
+            return false;
+        };
+        adopted
+            .upstream
+            .pending_items
+            .iter()
+            .all(|entry| dock.dock.is_close_token_valid(entry.token))
+    }
+
     fn resolve_exit(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(pending) = self.session.exit_pending.as_ref() else {
             return;
@@ -1544,12 +1584,21 @@ impl<A: HostApp> Driver<A> {
         if decision == CloseDecision::Allow
             && !pending
                 .iter()
-                .all(|close| self.session.owns_close_plan(&close.plan))
+                .all(|close| self.exit_plan_is_live(&close.plan))
         {
             decision = CloseDecision::Cancel;
         }
+        self.finish_exit_vote(event_loop, decision);
+    }
+
+    fn finish_exit_vote(&mut self, event_loop: &dyn ActiveEventLoop, decision: CloseDecision) {
+        if decision == CloseDecision::Defer {
+            return;
+        }
+        let Some(pending) = self.session.exit_pending.take() else {
+            return;
+        };
         if decision == CloseDecision::Cancel {
-            let pending = self.session.exit_pending.take().unwrap_or_default();
             let mut approvals: Vec<_> = self
                 .session
                 .deferred_pane_close
@@ -1564,6 +1613,14 @@ impl<A: HostApp> Driver<A> {
                 .into_iter()
                 .filter_map(ExitClose::resume_window_close)
             {
+                // An adopted surface vote is atomic with exit. Even an early Allow
+                // must leave the PopOut intact if another window vetoes the batch.
+                if let Some(adopted) = self.session.deferred_pane_close.remove(&plan.generation) {
+                    if let Some(dock) = &mut self.session.dock {
+                        dock.resolve_close_plan(adopted.upstream.request_id, CloseDecision::Cancel);
+                    }
+                    continue;
+                }
                 match decision {
                     CloseDecision::Defer => {
                         if self.session.owns_close_plan(&plan) {
@@ -1582,7 +1639,17 @@ impl<A: HostApp> Driver<A> {
             for generation in approvals {
                 self.settle_pane_close(event_loop, generation);
             }
-        } else if decision == CloseDecision::Allow {
+        } else {
+            // Commit adopted tokens only after every window and token was validated.
+            if let Some(dock) = &mut self.session.dock {
+                for close in pending {
+                    if let Some(adopted) =
+                        self.session.deferred_pane_close.get(&close.plan.generation)
+                    {
+                        dock.resolve_close_plan(adopted.upstream.request_id, CloseDecision::Allow);
+                    }
+                }
+            }
             self.force_shutdown(event_loop);
         }
     }

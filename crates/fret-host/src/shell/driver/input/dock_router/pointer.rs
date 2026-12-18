@@ -119,18 +119,40 @@ impl HostSession {
         }
         let native = self.windows.get(&window);
         let frame = dock.and_then(|dock| dock.presented.as_ref());
-        if let Some(frame) = frame {
-            state.size = frame.mapping.logical_size();
-        }
+        // Only the content hit uses canvas coordinates. The OS border is measured
+        // in client pixels divided by monitor DPI, independent of zoom and bars.
+        let client_point = if let Some(native) = native {
+            let dpi = native.coordinates.dpi() as f32;
+            state.size = native.client_size();
+            self.drag
+                .native
+                .cursor(window, device)
+                .position
+                .map_or_else(
+                    || native.input_mapping().physical_point(point),
+                    |p| [p.x as f32, p.y as f32],
+                )
+                .map(|v| v / dpi)
+        } else if let Some(frame) = frame {
+            let mapping = frame.mapping;
+            let (w, h) = mapping.render_surface().logical_size();
+            state.size = [w, h].map(|v| v * mapping.scale() / mapping.dpi());
+            mapping.physical_point(point).map(|v| v / mapping.dpi())
+        } else {
+            point
+        };
         let border = policy
             .map(|p| p.0)
             .unwrap_or_default()
             .resize_border_width();
-        let resize = state.resize_hit(point, border);
-        let top = frame
-            .and_then(|f| f.surface.bars[0])
-            .filter(|pane| down && policy.is_some() && pane.clip.contains(point[0], point[1]));
-        if resize.is_none() && top.is_none() {
+        let resize = state.resize_hit(client_point, border);
+        let gesture = policy.filter(|(config, _)| {
+            down && (config.drag_empty_top_chrome() || config.double_click_maximize())
+                && frame
+                    .and_then(|f| f.surface.bars[0])
+                    .is_some_and(|pane| pane.clip.contains(point[0], point[1]))
+        });
+        if resize.is_none() && gesture.is_none() {
             return Ok(Pass);
         }
         if self.pointer_lock.held_in(window)
@@ -174,59 +196,79 @@ impl HostSession {
             state.clear_cursor();
             return Ok(Pass);
         }
-        if let Some(direction) = resize {
-            if let Some((surface, local)) = dock.and_then(|dock| dock.mouse_pane_hit(point))
-                && let Some(ui) = self.surface(surface)
-                && app.pointer_clearance(surface, ui, local) == PointerClearance::Blocked
+        // Use the same presented hit for hover and press. A dock handle or tab
+        // owns its entire hit area, including the part flush with a window edge.
+        let hit = if let (Some(dock), Some(frame)) = (dock, frame) {
+            let pos = LogicalPoint::new(point[0].into(), point[1].into()).ok();
+            match pos.and_then(|pos| frame.surface.hit_test(pos)) {
+                Some(fret_dockspace::SurfaceHit::Pane {
+                    placement, local, ..
+                }) => Some((
+                    dock.surface(placement.item),
+                    local,
+                    Some((placement, frame.mapping)),
+                )),
+                Some(_) => return Ok(Pass),
+                None => None,
+            }
+        } else {
+            native
+                .filter(|w| w.input_mapping().contains_logical_point(point))
+                .and_then(|w| w.active)
+                .map(|surface| (surface, point, None))
+        };
+        if let Some((surface, local, pane)) = hit {
+            let phase = if down {
+                PointerPhase::Down(PointerButton::Primary)
+            } else {
+                PointerPhase::Move([0.; 2])
+            };
+            let event = phase.at(PointerId::Mouse, local);
+            let (ui, _) = self
+                .surfaces
+                .get_mut(&surface)
+                .ok_or(HostError::MissingSurface(surface))?;
+            // Pending edits and inspector picks must run through normal admission.
+            #[cfg(feature = "devtools")]
+            if ui.inspector.is_open() {
+                return Ok(Pass);
+            }
+            if ui.store.has_pending_publication(&ui.tree) || !ui.delivered_edits.is_empty() {
+                return Ok(Pass);
+            }
+            let input = match (pane, native) {
+                (Some((pane, mapping)), Some(w)) => w.pane_input(pane, ui, 0., mapping),
+                (Some((pane, mapping)), None) => pane_frame_input(pane, ui, 0., mapping),
+                (None, Some(w)) => w.frame_input(ui, 0.),
+                (None, None) => return Ok(Pass),
+            };
+            ui.prepare_input_layout(surface, &event, input, &mut self.text, app)?;
+            if blocks_titlebar(ui)
+                || interactive_hit(ui, local)
+                || ui.tree.ime_owns_input(ui.root, &event)
             {
-                state.clear_cursor();
+                return Ok(Pass);
+            }
+            if app.pointer_clearance(surface, ui, local) == PointerClearance::Blocked
+                || down
+                    && (app.intercept_input_for_device(surface, ui, device, &event)
+                        || blocks_titlebar(ui)
+                        || interactive_hit(ui, local))
+            {
                 return Ok(if down { Claimed(None) } else { Pass });
             }
+        }
+        if let Some(direction) = resize {
+            state.show_resize_cursor(direction);
             return Ok(if down {
                 Claimed(Some(HostCommand::DragResizeWindow { window, direction }))
             } else {
                 Pass
             });
         }
-        let (Some(dock), Some(frame), Some(top), Some(policy)) = (dock, frame, top, policy) else {
+        let Some(policy) = gesture else {
             return Ok(Pass);
         };
-        if !policy.0.drag_empty_top_chrome() && !policy.0.double_click_maximize() {
-            return Ok(Pass);
-        }
-        let surface = dock.surface(top.item);
-        let local = top.captured_point(point);
-        let event = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, local);
-        let (ui, _) = self
-            .surfaces
-            .get_mut(&surface)
-            .ok_or(HostError::MissingSurface(surface))?;
-        // Pending edits and inspector picks must run through normal admission.
-        #[cfg(feature = "devtools")]
-        if ui.inspector.is_open() {
-            return Ok(Pass);
-        }
-        if ui.store.has_pending_publication(&ui.tree) || !ui.delivered_edits.is_empty() {
-            return Ok(Pass);
-        }
-        let input = native.map_or_else(
-            || pane_frame_input(top, ui, 0., frame.mapping),
-            |w| w.pane_input(top, ui, 0., frame.mapping),
-        );
-        ui.prepare_input_layout(surface, &event, input, &mut self.text, app)?;
-        if blocks_titlebar(ui)
-            || interactive_hit(ui, local)
-            || ui.tree.ime_owns_input(ui.root, &event)
-        {
-            return Ok(Pass);
-        }
-        if app.pointer_clearance(surface, ui, local) != PointerClearance::Unobstructed
-            || app.intercept_input_for_device(surface, ui, device, &event)
-            || blocks_titlebar(ui)
-            || interactive_hit(ui, local)
-        {
-            return Ok(Claimed(None));
-        }
         candidate.size = state.size;
         candidate.clear_cursor();
         let command = candidate.empty_press(device, point, now, policy);
@@ -236,6 +278,9 @@ impl HostSession {
 
     /// Dispatch a headless mouse sample to window borders or the presented top bar.
     /// Keep one state per window and inject a monotonic instant for each sample.
+    /// Pass unrestricted canvas coordinates from SurfaceMapping::logical_point,
+    /// including positions in the letterbox bars. Reset the state on native moves
+    /// and modal transitions that occur between input samples.
     /// Returns the surface response and any native command for the caller to apply.
     /// Other panes and overlays remain the caller's responsibility.
     pub fn dispatch_titlebar_input(
@@ -245,6 +290,15 @@ impl HostSession {
         event: &InputEvent,
         now: Instant,
     ) -> Result<(InputResponse, Option<HostCommand>), HostError> {
+        // Headless callers can deliver a keyboard dismissal without any mouse
+        // samples during the modal lifetime. Native modal transitions also reset
+        // all affected windows in modal_input_lock.
+        if state.awaiting_second_press()
+            && state.window == HostWindowId::PRIMARY
+            && self.dock_modal_pane().is_some()
+        {
+            state.reset();
+        }
         let device = InputDeviceId::DEFAULT;
         if matches!(
             event,

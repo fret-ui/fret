@@ -87,7 +87,6 @@ pub(super) use pointer::{
     ContactPhase, MouseSample, PlatformDevice, PlatformPointer, TouchSample, platform_device,
 };
 pub(super) use pointer_lock::PointerLock;
-pub(super) use presenter::WindowOptions;
 #[cfg(feature = "backend-wgpu")]
 pub(super) use presenter::{SurfaceSchedule, WindowGpu, configuration_error_was_reported};
 use window_seam::CaretClock;
@@ -102,6 +101,52 @@ pub(super) use window_seam::surface_origin;
 pub(super) use window_seam::wait_until;
 
 pub(super) const PLATFORM_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+// Preserve frame policy through presentation backend fallback.
+#[derive(Clone, Copy)]
+pub(super) struct WindowOptions {
+    presentation: presenter::WindowOptions,
+    client_titlebar: bool,
+}
+
+impl From<&super::HostConfig> for WindowOptions {
+    fn from(config: &super::HostConfig) -> Self {
+        Self {
+            presentation: config.into(),
+            client_titlebar: config.client_titlebar,
+        }
+    }
+}
+
+impl WindowOptions {
+    pub(super) fn titlebar(
+        self,
+        size: PhysicalSize<u32>,
+        dpi: f64,
+        resizable: bool,
+    ) -> TitlebarState {
+        TitlebarState::from_frame(
+            HostWindowId::PRIMARY,
+            self.client_titlebar,
+            resizable,
+            size.to_logical::<f32>(dpi).into(),
+        )
+    }
+}
+
+impl std::ops::Deref for WindowOptions {
+    type Target = presenter::WindowOptions;
+
+    fn deref(&self) -> &Self::Target {
+        &self.presentation
+    }
+}
+
+impl std::ops::DerefMut for WindowOptions {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.presentation
+    }
+}
 
 records! {
     pub(super) struct NativeWindow {
@@ -166,11 +211,12 @@ records! {
 
 impl NativeWindow {
     accessors! {
-        fn new(window: Arc<dyn Window>, accesskit: Adapter, options: WindowOptions, titlebar: TitlebarState) -> Self = {
+        fn new(window: Arc<dyn Window>, accesskit: Adapter, options: WindowOptions) -> Self = {
             let focused = window.focused();
             let inner_size = window.surface_size();
             let coordinates = window.coordinates(1.0)
                 .with_policy(options.scale_policy, options.scale_snap);
+            let titlebar = options.titlebar(inner_size, coordinates.dpi(), window.is_resizable());
             let mut environment = HostEnvironment::native(window.as_ref(), None, None);
             environment.theme = options.theme.or(environment.theme);
             #[cfg(feature = "backend-wgpu")]
@@ -408,6 +454,13 @@ impl NativeWindow {
         });
     }
 
+    // The renderer may clamp its attachment independently of the OS client area.
+    pub(super) fn client_size(&self) -> [f32; 2] {
+        self.inner_size
+            .to_logical::<f32>(self.coordinates.dpi())
+            .into()
+    }
+
     pub(super) fn point(&self, cursor: PhysicalPosition<f64>) -> Option<[f32; 2]> {
         self.input_mapping()
             .hit_point([cursor.x as f32, cursor.y as f32])
@@ -560,6 +613,12 @@ impl NativeWindow {
     pub(super) fn set_titlebar(&mut self, state: TitlebarState) {
         let previous = self.effective_cursor();
         self.titlebar = state;
+        self.sync_cursor(previous);
+    }
+
+    pub(super) fn sync_titlebar_geometry(&mut self, event: &winit::event::WindowEvent) {
+        let previous = self.effective_cursor();
+        self.titlebar.observe_geometry(event);
         self.sync_cursor(previous);
     }
 

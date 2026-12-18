@@ -89,7 +89,8 @@ fn reservations_mirror_and_clamp_to_visible_bar_height() {
         ] {
             let insets = TitlebarSafeInsets::resolve(platform, direction, 4., cfg);
             assert_eq!([insets.leading(), insets.trailing()], expected);
-            assert_eq!([insets.top(), insets.height()], [4., 4.]);
+            assert_eq!(insets.height(), 4.);
+            assert_eq!(insets.top(), if platform == MacOs { 0. } else { 4. });
         }
     }
     let mut f = Fixture::new(cfg);
@@ -165,7 +166,7 @@ impl Fixture {
     fn with_top(cfg: ClientTitlebarConfig, top: HostedSurface) -> Self {
         let mut config = HostConfig::new("Editor", 400, 200);
         config.client_titlebar = true;
-        let state = TitlebarState::new(WINDOW, &config);
+        let state = TitlebarState::new(WINDOW, &config).with_platform(TitlebarPlatform::Windows);
         let mut host = HostSession::new(config, plain());
         host.text_cache_mut()
             .register_font_bytes(ttf_noto_sans::REGULAR);
@@ -228,7 +229,7 @@ impl Fixture {
 }
 
 #[test]
-fn all_borders_override_cursor_and_consume_press_before_surfaces() {
+fn empty_borders_share_cursor_and_press_ownership() {
     let mut f = Fixture::new(Default::default());
     for (point, direction, cursor) in EDGES {
         assert!(f.send(PointerPhase::Move([0.; 2]), point, 0).1.is_none());
@@ -378,7 +379,7 @@ fn secondary_windows_have_independent_frames_and_no_primary_bar() {
     f.state = TitlebarState::new(secondary, &config);
     assert!(f.click([299., 80.], 1).is_none());
     config.client_titlebar = true;
-    f.state = TitlebarState::new(secondary, &config);
+    f.state = TitlebarState::new(secondary, &config).with_platform(TitlebarPlatform::Linux);
     assert!(f.click(EMPTY, 10).is_none());
     assert!(
         matches!(f.click([299.,80.], 20), Some(HostCommand::DragResizeWindow { window, direction: ResizeDirection::East }) if window == secondary)
@@ -410,20 +411,17 @@ fn border_respects_host_clearance_and_never_leaks_a_release_to_caption_controls(
         .unwrap();
     assert!(response.consumed && command.is_none());
     assert_eq!(f.state.resize_cursor(), None);
-    assert!(matches!(
-        f.click(point, 100),
-        Some(HostCommand::DragResizeWindow {
-            direction: ResizeDirection::North,
-            ..
-        })
-    ));
-    assert!(
+    f.send(PointerPhase::Move([0.; 2]), point, 90);
+    assert_eq!(f.state.resize_cursor(), None);
+    assert!(f.click(point, 100).is_none());
+    assert_eq!(
         f.host
-            .surface(TOP)
+            .surface_mut(TOP)
             .unwrap()
             .tree
-            .pending_actions()
-            .is_empty()
+            .drain_actions()
+            .count(),
+        1
     );
     assert!(f.click(EMPTY, 150).is_none());
     assert_eq!(f.host.surface(TOP).unwrap().tree.pending_actions().len(), 1);
@@ -553,6 +551,45 @@ fn application_interception_claims_an_otherwise_empty_press() {
 }
 
 #[test]
+fn keyboard_modal_dismissal_breaks_the_empty_click_sequence() {
+    use fret_core::{KeyCode, KeyStroke};
+    let mut f = Fixture::new(Default::default());
+    f.drag(EMPTY, 0);
+    let ui = f.host.surface_mut(SurfaceId::ROOT).unwrap();
+    let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+    ui.tree
+        .open_presentation(OpenPresentation::surface(
+            ui.root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
+    let escape = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
+        repeat: false,
+    };
+    f.host
+        .dispatch_titlebar_input(
+            &mut (),
+            &mut f.state,
+            &escape,
+            f.start + Duration::from_millis(50),
+        )
+        .unwrap();
+    assert!(
+        f.host
+            .surface_mut(SurfaceId::ROOT)
+            .unwrap()
+            .tree
+            .close_layer(modal)
+    );
+    f.drag(EMPTY, 100);
+    assert!(matches!(
+        f.click(EMPTY, 200),
+        Some(HostCommand::SetMaximized { .. })
+    ));
+}
+
+#[test]
 fn modal_popup_and_overlay_prevent_resize_and_drag() {
     for kind in [LayerKind::Modal, LayerKind::Popover, LayerKind::Menu] {
         let mut f = Fixture::new(Default::default());
@@ -621,8 +658,10 @@ export component Main() {
         Default::default(),
         HostedSurface::new(tree, store, controls, root),
     );
-    for ms in [0, 100] {
-        assert!(f.click([35., 20.], ms).is_none());
+    for (ms, y) in [(0, 2.), (100, 20.)] {
+        f.send(PointerPhase::Move([0.; 2]), [35., y], ms);
+        assert_eq!(f.state.resize_cursor(), None);
+        assert!(f.click([35., y], ms).is_none());
         assert_eq!(
             f.host
                 .surface_mut(TOP)
@@ -633,12 +672,95 @@ export component Main() {
             1
         );
     }
-    for ms in [200, 300] {
-        assert!(f.click([110., 20.], ms).is_none());
+    for (ms, y) in [(200, 2.), (300, 20.)] {
+        f.send(PointerPhase::Move([0.; 2]), [110., y], ms);
+        assert_eq!(f.state.resize_cursor(), None);
+        assert!(f.click([110., y], ms).is_none());
         assert_eq!(f.host.surface(TOP).unwrap().tree.focused(), Some(editor));
     }
-    assert!(f.click([200., 20.], 400).is_none());
+    f.send(PointerPhase::Move([0.; 2]), [200., 2.], 395);
+    assert_eq!(f.state.resize_cursor(), None);
+    assert!(f.click([200., 2.], 400).is_none());
     assert!(f.host.surface(TOP).unwrap().tree.layers().contains(panel));
     assert!(f.click([200., 20.], 500).is_none());
     assert!(!f.host.surface(TOP).unwrap().tree.layers().contains(panel));
+}
+
+#[test]
+fn integrated_appkit_frame_leaves_native_edges_alone() {
+    let mut f = Fixture::new(Default::default());
+    f.state = f.state.with_platform(TitlebarPlatform::MacOs);
+    for (point, _, _) in EDGES {
+        f.send(PointerPhase::Move([0.; 2]), point, 0);
+        assert_eq!(f.state.resize_cursor(), None);
+        assert!(!matches!(
+            f.click(point, 10),
+            Some(HostCommand::DragResizeWindow { .. })
+        ));
+    }
+    f.drag(EMPTY, 100);
+}
+
+#[test]
+fn only_resizable_windowed_double_clicks_toggle_maximization() {
+    for (fullscreen, resizable) in [(true, true), (false, false)] {
+        let mut f = Fixture::new(Default::default());
+        f.state.set_window_state(false, fullscreen, resizable);
+        f.drag(EMPTY, 0);
+        f.drag(EMPTY, 100);
+        f.state.set_window_state(true, false, true);
+        f.drag(EMPTY, 200);
+        assert!(matches!(
+            f.click(EMPTY, 300),
+            Some(HostCommand::SetMaximized {
+                maximized: false,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn resize_uses_client_dpi_outside_the_canvas_and_ignores_inner_edges() {
+    use ResizeDirection::*;
+    use fret_core::{UiScalePolicy, UiScaleSnap};
+    for (size, dpi, zoom, edge, direction) in [
+        ([1600, 900], 1., 1., [4., 450.], West),
+        ([1200, 1200], 1., 1., [600., 1196.], South),
+        ([1600, 900], 2., 0.5, [1590., 450.], East),
+        ([1200, 1200], 2., 1., [600., 10.], North),
+    ] {
+        let mut f = Fixture::new(Default::default());
+        let coordinates = SurfaceCoordinates::new(size, dpi, zoom).with_policy(
+            UiScalePolicy::ContainAspect {
+                reference: [800., 600.],
+            },
+            UiScaleSnap::Continuous,
+        );
+        f.host.present_dock_layout(&(), coordinates).unwrap();
+        let mapping = coordinates.mapping();
+        assert!(mapping.hit_point(edge).is_none());
+        let point = mapping.logical_point(edge);
+        f.send(PointerPhase::Move([0.; 2]), point, 0);
+        assert_eq!(
+            f.state.resize_cursor(),
+            Some(resize_direction_cursor(direction))
+        );
+        assert!(
+            matches!(f.click(point, 10), Some(HostCommand::DragResizeWindow {direction: actual, ..}) if actual == direction)
+        );
+        let inner = match direction {
+            West => [1., 300.],
+            East => [799., 300.],
+            North => [400., 1.],
+            South => [400., 599.],
+            _ => unreachable!(),
+        };
+        f.send(PointerPhase::Move([0.; 2]), inner, 20);
+        assert_eq!(f.state.resize_cursor(), None);
+        assert!(!matches!(
+            f.click(inner, 30),
+            Some(HostCommand::DragResizeWindow { .. })
+        ));
+    }
 }

@@ -221,7 +221,6 @@ impl<A: HostApp> Driver<A> {
             event,
             InputEvent::PointerDown { .. } | InputEvent::PointerMove { .. }
         ) {
-            state.size = window.input_mapping().logical_size();
             state.set_window_state(
                 window.window.is_maximized(),
                 window.window.fullscreen().is_some(),
@@ -339,7 +338,54 @@ impl<A: HostApp> Driver<A> {
             {
                 window.reset_titlebar();
             }
+            // Keep the raw client sample across normal device, popup and modal
+            // admission. A press in a letterbox bar gets a native receipt but
+            // no content event, so only the frame may consume that receipt.
+            use crate::session::window::{MouseSample, PlatformPointer};
+            let client_press = match &pointer {
+                PlatformPointer::Mouse(
+                    raw,
+                    MouseSample::Button {
+                        position,
+                        button: fret_core::PointerButton::Primary,
+                        pressed: true,
+                    },
+                ) if self
+                    .session
+                    .windows
+                    .get(&id)
+                    .is_some_and(|w| w.titlebar.enabled) =>
+                {
+                    let native = &mut self.session.drag.native;
+                    let device = native.device(*raw);
+                    Some((
+                        device,
+                        native.primary_press(device).map(|press| press.id),
+                        *position,
+                    ))
+                }
+                _ => None,
+            };
             self.route_pointer(event_loop, id, pointer, now);
+            if let Some((device, previous, position)) = client_press
+                && let Some(press) = self.session.drag.native.primary_press(device)
+                && press.window == id
+                && Some(press.id) != previous
+                && press.position.is_none()
+                && let Some(window) = self.session.windows.get(&id)
+            {
+                let point = window
+                    .input_mapping()
+                    .logical_point([position.x as f32, position.y as f32]);
+                let down = Mouse::Down(press.id.button).at(PointerId::Mouse, point);
+                self.route_titlebar(
+                    event_loop,
+                    id,
+                    &down,
+                    InputStamp::for_press(Some(press.id)),
+                    now,
+                );
+            }
             return;
         }
         self.flush_mouse_motion(event_loop);
@@ -356,6 +402,7 @@ impl<A: HostApp> Driver<A> {
             return;
         };
         window.sync_accessibility_geometry(&event);
+        window.sync_titlebar_geometry(&event);
         if matches!(
             &event,
             WindowEvent::SurfaceResized(_) | WindowEvent::Occluded(_)
@@ -404,7 +451,6 @@ impl<A: HostApp> Driver<A> {
                 self.sync_popups(event_loop, id);
             }
             WindowEvent::SurfaceResized(size) => {
-                window.reset_titlebar();
                 let limit = self.session.max_surface_extent();
                 if let Some(window) = live_window(&mut self.session.windows, id) {
                     window.resize(size, limit);
@@ -418,7 +464,6 @@ impl<A: HostApp> Driver<A> {
                 scale_factor,
                 surface_size_writer,
             } => {
-                window.reset_titlebar();
                 self.session.monitor_work_areas.invalidate();
                 let limit = self.session.max_surface_extent();
                 if let Some(window) = live_window(&mut self.session.windows, id) {
