@@ -1,7 +1,8 @@
 //! A typed edit decision over the current port. The runtime owns the receipt,
 //! so rebinding from a host sample also retires any draft it settled or rejected.
 
-use crate::{BaseDelta, ControlId, ControlState, PortDelta, ValuePort};
+use crate::{BaseDelta, ControlId, ControlState, EditProposal, PortDelta, ValuePort};
+use fret_core::{ChangeReason, EditPhase};
 use fret_data::{DataStore, UiValue, WriterAuthority};
 
 #[derive(Debug, PartialEq)]
@@ -44,6 +45,23 @@ impl<T: Copy + PartialEq> ControlledChannel<T> {
 }
 
 impl ControlState {
+    pub(crate) fn propose_open(
+        &self,
+        store: &DataStore,
+        baseline: Option<bool>,
+        open: bool,
+        reason: ChangeReason,
+    ) -> Option<EditProposal> {
+        if baseline == Some(open) || !self.can_write(store) {
+            return None;
+        }
+        Some(EditProposal::absolute(
+            UiValue::Bool(open),
+            EditPhase::Commit,
+            reason,
+        ))
+    }
+
     pub(crate) fn can_write(&self, store: &DataStore) -> bool {
         self.edit_channel(store, self.accepted_value(), None)
             .writable()
@@ -121,7 +139,18 @@ impl BaseDelta {
         Some(raw)
     }
 
-    pub(crate) fn retract_close(&mut self, id: ControlId, revision: u64) {
+    pub(crate) fn retract_close(
+        &mut self,
+        id: ControlId,
+        revision: u64,
+        accepted: &mut UiValue,
+        guarded_revision: &mut Option<u64>,
+    ) {
+        if *accepted != UiValue::Bool(false) {
+            return;
+        }
+        *guarded_revision = Some(revision);
+        *accepted = UiValue::Bool(true);
         self.ports.retain(|change| {
             !matches!(change, PortDelta::ValueChanged {
                 control, current: UiValue::Bool(false), revision: changed_revision, ..
@@ -132,7 +161,46 @@ impl BaseDelta {
 
 #[cfg(test)]
 mod tests {
-    use super::{ControlledChannel as Channel, WriterAuthority::*};
+    use super::{
+        BaseDelta, ChangeReason, ControlId, ControlledChannel as Channel, PortDelta, UiValue,
+        WriterAuthority::*,
+    };
+
+    #[test]
+    fn retract_close_only_removes_the_stale_control_revision() {
+        let mut controls = slotmap::SlotMap::<ControlId, ()>::with_key();
+        let target = controls.insert(());
+        let other = controls.insert(());
+        let change = |control, revision, open: bool| PortDelta::ValueChanged {
+            control,
+            port: "open",
+            previous: UiValue::Bool(!open),
+            current: UiValue::Bool(open),
+            revision,
+            source: fret_core::ChangeSource::Programmatic,
+            reason: ChangeReason::External,
+        };
+        let mut delta = BaseDelta::default();
+        delta.ports.extend([
+            change(target, 1, false),
+            change(other, 2, false),
+            change(target, 2, true),
+            change(target, 2, false),
+        ]);
+        let mut accepted = UiValue::Bool(false);
+        let mut guard = None;
+        delta.retract_close(target, 2, &mut accepted, &mut guard);
+        assert_eq!(accepted, UiValue::Bool(true));
+        assert_eq!(guard, Some(2));
+        assert_eq!(
+            delta.ports,
+            [
+                change(target, 1, false),
+                change(other, 2, false),
+                change(target, 2, true)
+            ]
+        );
+    }
 
     #[test]
     fn self_backed_edits_and_mode_switch() {

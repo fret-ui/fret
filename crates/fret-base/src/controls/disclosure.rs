@@ -20,9 +20,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{BaseRuntime, RoutedInput, tabs::navigate_headers, within};
 use crate::{
-    ControlEvent, ControlId, ControlInput, ControlKind, ControlPartSpec, ControlPortSpec,
-    ControlProjector, ControlSpec, ControlState, EditKey, EditOrigin, EditProposal, PartBinding,
-    PartCardinality as Count, PartId, PortDelta, PortKind, RowKey,
+    ControlId, ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlSpec,
+    ControlState, EditKey, EditOrigin, EditProposal, PartBinding, PartCardinality as Count, PartId,
+    PortDelta, PortKind, RowKey,
     controls::Behavior,
     projector::{Projection, activation},
     registry::{CONTENT, TRIGGER, project, schema_parts, value_ports},
@@ -564,11 +564,7 @@ impl Disclosure {
         key.is_some_and(|key| self.selection.contains(key))
     }
 
-    fn proposal(&self, control: &ControlState, trigger: NodeId) -> Option<UiValue> {
-        let value = control.controlled_value().accepted;
-        if !self.accordion {
-            return Some(UiValue::Bool(!self.open(value, None)));
-        }
+    fn accordion_value(&self, value: &UiValue, trigger: NodeId) -> Option<UiValue> {
         let key = self.keys.get(&trigger)?;
         let open = self.selection.contains(key);
         if self.duplicates.contains(&trigger) || self.locked(open) {
@@ -635,9 +631,9 @@ impl Disclosure {
                     node,
                     FocusMode::All,
                     if self.accordion {
-                        super::roving_keys(self.orientation)
+                        ControlKeys::SPACE | super::roving_keys(self.orientation)
                     } else {
-                        ControlKeys::empty()
+                        ControlKeys::SPACE
                     },
                 );
                 projection
@@ -895,7 +891,24 @@ impl BaseRuntime {
         let Behavior::Disclosure(disclosure) = &control.behavior else {
             return None;
         };
-        let value = disclosure.proposal(control, target)?;
+        let accepted = control.accepted_value();
+        let reason = ChangeReason::TriggerToggle;
+        let proposal = if disclosure.accordion {
+            EditProposal::absolute(
+                disclosure.accordion_value(accepted, target)?,
+                EditPhase::Commit,
+                reason,
+            )
+        } else {
+            let open = disclosure.open(accepted, None);
+            control.propose_open(store, Some(open), !open, reason)?
+        };
+        let origin = EditOrigin {
+            target,
+            surface,
+            seat,
+            source,
+        };
         if disclosure.atomic_change
             && let Some(occupant) = tree.occupant_id(control.root)
             && let authority @ (WriterAuthority::HostPath(path)
@@ -905,29 +918,13 @@ impl BaseRuntime {
             return self.submit_queued_commit(
                 tree,
                 id,
-                EditOrigin {
-                    target,
-                    surface,
-                    seat,
-                    source,
-                },
-                EditProposal::absolute(value, EditPhase::Commit, ChangeReason::TriggerToggle),
+                origin,
+                proposal,
                 authority,
                 store.vector_projection(path),
             );
         }
-        self.handle_with_reason(
-            tree,
-            store,
-            surface,
-            ControlInput {
-                target,
-                seat,
-                source,
-                event: ControlEvent::Commit(value),
-            },
-            fret_core::ChangeReason::TriggerToggle,
-        )
+        self.commit_atomic_edit(tree, store, id, origin, proposal)
     }
 
     pub(super) fn route_disclosure(&mut self, input: &mut RoutedInput<'_>) -> bool {

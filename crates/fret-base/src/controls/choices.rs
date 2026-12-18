@@ -391,8 +391,16 @@ struct SpacePress {
     control: ControlId,
     lease: KeyPressLease,
     generation: u32,
-    action: Option<(NodeId, fret_data::patch::EventRoute)>,
-    binding_version: u64,
+    binding: SpaceBinding,
+}
+
+#[derive(Debug)]
+enum SpaceBinding {
+    Button {
+        action: Option<(NodeId, fret_data::patch::EventRoute)>,
+        version: u64,
+    },
+    Disclosure,
 }
 
 impl SpacePress {
@@ -406,15 +414,19 @@ impl SpacePress {
     }
 
     fn live(&self, tree: &UiTree, control: &ControlState) -> bool {
-        let Behavior::Choices(choices) = &control.behavior else {
-            return false;
-        };
         let target = self.lease.owner().node;
-        !choices.loading
+        let bound = match (&self.binding, &control.behavior) {
+            (SpaceBinding::Button { action, version }, Behavior::Choices(choices)) => {
+                !choices.loading
+                    && *version == choices.press_binding.version
+                    && button_trigger(control) == target
+                    && press_target(control, target) == *action
+            }
+            (SpaceBinding::Disclosure, Behavior::Disclosure(_)) => control.writable(),
+            _ => false,
+        };
+        bound
             && self.generation == control.generation
-            && self.binding_version == choices.press_binding.version
-            && button_trigger(control) == target
-            && press_target(control, target) == self.action
             && self.lease.is_live(tree)
             && tree.input_route_policy_for_seat(self.lease.surface(), self.lease.seat(), target)
                 != InputRoutePolicy::EngineOnly
@@ -1529,7 +1541,7 @@ impl BaseRuntime {
                 let _ = tree.release_pointer_capture_for_device(device, capture.id, capture.target);
             }
         }
-        self.button_space.0.retain(|press| {
+        self.space_presses.0.retain(|press| {
             let keep = press.control != id || press.held(tree, control);
             if !keep {
                 press.cancel(tree);
@@ -1641,7 +1653,7 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn sync_choice_credentials(&mut self, tree: &mut UiTree) {
-        self.button_space.0.retain(|press| {
+        self.space_presses.0.retain(|press| {
             let keep = self
                 .controls
                 .get(press.control)
@@ -1671,8 +1683,8 @@ impl BaseRuntime {
         }
     }
 
-    pub(super) fn retire_button_space(&mut self, tree: &mut UiTree, id: ControlId) {
-        self.button_space.0.retain(|press| {
+    pub(super) fn retire_space_presses(&mut self, tree: &mut UiTree, id: ControlId) {
+        self.space_presses.0.retain(|press| {
             if press.control == id {
                 press.cancel(tree);
                 return false;
@@ -1722,7 +1734,7 @@ impl BaseRuntime {
             return;
         }
         if tree.cancel_control_space_on_key_up_for_seat(surface, seat.seat, stroke) {
-            self.button_space
+            self.space_presses
                 .0
                 .retain(|press| !press.is_for(surface, seat.seat));
         }
@@ -1737,7 +1749,7 @@ impl BaseRuntime {
     /// Retires keyboard state when a host moves keyboard focus away while pointer input remains live.
     pub fn retire_keyboard_interactions(&mut self, tree: &mut UiTree, surface: NodeId) {
         tree.retire_surface_keyboard_input(surface);
-        self.button_space
+        self.space_presses
             .0
             .retain(|press| press.lease.surface() != surface);
         self.retire_keyboard_captures(surface);
@@ -1795,7 +1807,7 @@ impl BaseRuntime {
         if input.composing {
             return consumed_cancel;
         }
-        let button_key = self.route_choice_space(input);
+        let space = self.route_control_space(input);
         let tree = &mut *input.tree;
         let discrete_hold = if matches!(event, InputEvent::Confirm { .. }) {
             tree.input_activation()
@@ -1809,7 +1821,7 @@ impl BaseRuntime {
         let started = self.start_hold(input, source);
         let navigated = self.navigate_choices(input, source);
         let switched = self.finish_switch_drag(input);
-        button_key || discrete_hold || started || navigated || switched || consumed_cancel
+        space || discrete_hold || started || navigated || switched || consumed_cancel
     }
 
     pub(super) fn cleanup_choices(&mut self, input: &mut RoutedInput<'_>) -> bool {
@@ -1822,7 +1834,7 @@ impl BaseRuntime {
         let escape = matches!(event, InputEvent::Cancel { .. })
             || matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut());
         let mut consumed_cancel = false;
-        self.button_space.0.retain(|press| {
+        self.space_presses.0.retain(|press| {
             if press.lease.surface() != surface {
                 return true;
             }
@@ -1831,6 +1843,15 @@ impl BaseRuntime {
                 return false;
             };
             let same_seat = press.lease.seat() == seat;
+            let pointer_takeover = same_seat
+                && matches!(press.binding, SpaceBinding::Disclosure)
+                && matches!(
+                    event,
+                    InputEvent::PointerDown {
+                        button: PointerButton::Primary,
+                        ..
+                    }
+                );
             let explicit = escape
                 && same_seat
                 && input
@@ -1841,6 +1862,7 @@ impl BaseRuntime {
                 && matches!(event, InputEvent::KeyUp { .. })
                 && tree.input_control_key() == Some(press.lease.owner().node);
             if explicit
+                || pointer_takeover
                 || same_seat && input.composing
                 || !(press.held(tree, control) || releasing && press.live(tree, control))
             {
@@ -1901,7 +1923,7 @@ impl BaseRuntime {
         consumed_cancel
     }
 
-    fn route_choice_space(&mut self, input: &mut RoutedInput<'_>) -> bool {
+    fn route_control_space(&mut self, input: &mut RoutedInput<'_>) -> bool {
         let tree = &mut *input.tree;
         let surface = input.surface;
         let seat = input.seat;
@@ -1923,75 +1945,91 @@ impl BaseRuntime {
         };
         let control = &self.controls[id];
         let button = match &control.behavior {
-            Behavior::Choices(choices) if choices.kind == ControlKind::Button => true,
-            Behavior::Choices(choices)
-                if !matches!(choices.kind, ControlKind::HoldButton | ControlKind::Toolbar) =>
-            {
-                false
+            Behavior::Choices(choices) if choices.kind == ControlKind::Button => {
+                if button_trigger(control) != target
+                    || tree
+                        .control_semantics(target)
+                        .is_some_and(|node| node.role == Role::Link)
+                {
+                    return false;
+                }
+                if choices.loading {
+                    return true;
+                }
+                Some(choices)
             }
-            Behavior::Toggle(_) => false,
+            Behavior::Disclosure(_)
+                if self
+                    .part_owner(target)
+                    .is_some_and(|owner| owner.part == TRIGGER) =>
+            {
+                None
+            }
+            Behavior::Choices(choices)
+                if matches!(choices.kind, ControlKind::HoldButton | ControlKind::Toolbar) =>
+            {
+                return false;
+            }
+            Behavior::Choices(_) | Behavior::Toggle(_) => None,
             _ => return false,
         };
-        if button
-            && (button_trigger(control) != target
-                || tree
-                    .control_semantics(target)
-                    .is_some_and(|node| node.role == Role::Link))
-        {
-            return false;
-        }
-        if !button {
-            if down {
-                if !repeat && control.writable() {
-                    tree.begin_control_space_press_for_seat(surface, seat, target, stroke);
-                }
-            } else if control.writable() {
-                let source = ChangeSource::Keyboard;
-                keyboard_click(tree, surface, seat, target);
-                self.handle_with_reason(
-                    tree,
-                    input.store,
-                    surface,
-                    ControlInput {
-                        target,
-                        source,
-                        seat,
-                        event: ControlEvent::Activate,
-                    },
-                    fret_core::ChangeReason::TriggerToggle,
-                );
-            }
+        if repeat || button.is_none() && !control.writable() {
             return true;
         }
-        let Behavior::Choices(choices) = &control.behavior else {
-            return false;
-        };
+        let track_binding = button.is_some() || matches!(control.behavior, Behavior::Disclosure(_));
         if down {
-            if !repeat
-                && !choices.loading
+            if tree.begin_control_space_press_for_seat(surface, seat, target, stroke)
+                && track_binding
                 && let Some(lease) = KeyPressLease::new(tree, surface, seat, target)
-                && tree.begin_control_space_press_for_seat(surface, seat, target, stroke)
             {
-                self.button_space
+                let binding = match button {
+                    Some(choices) => SpaceBinding::Button {
+                        action: press_target(control, target),
+                        version: choices.press_binding.version,
+                    },
+                    None => SpaceBinding::Disclosure,
+                };
+                self.space_presses
                     .0
                     .retain(|press| !press.is_for(surface, seat));
-                self.button_space.0.push(SpacePress {
+                self.space_presses.0.push(SpacePress {
                     control: id,
                     lease,
                     generation: control.generation,
-                    action: press_target(control, target),
-                    binding_version: choices.press_binding.version,
+                    binding,
                 });
             }
             return true;
         }
-        if let Some(index) = self.button_space.0.iter().position(|press| {
-            press.control == id && press.lease.owner().node == target && press.is_for(surface, seat)
-        }) && self.button_space.0.remove(index).live(tree, control)
-        {
-            let source = ChangeSource::Keyboard;
-            keyboard_click(tree, surface, seat, target);
+        if track_binding {
+            let Some(index) = self.space_presses.0.iter().position(|press| {
+                press.control == id
+                    && press.lease.owner().node == target
+                    && press.is_for(surface, seat)
+            }) else {
+                return true;
+            };
+            if !self.space_presses.0.remove(index).live(tree, control) {
+                return true;
+            }
+        }
+        let source = ChangeSource::Keyboard;
+        keyboard_click(tree, surface, seat, target);
+        if button.is_some() {
             emit_press(tree, control, id, target, surface, seat, source);
+        } else {
+            self.handle_with_reason(
+                tree,
+                input.store,
+                surface,
+                ControlInput {
+                    target,
+                    source,
+                    seat,
+                    event: ControlEvent::Activate,
+                },
+                ChangeReason::TriggerToggle,
+            );
         }
         true
     }

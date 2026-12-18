@@ -86,6 +86,41 @@ pub struct PortValueState {
     readbacks: SmallVec<[(UiValue, u64); 1]>,
 }
 
+#[derive(Debug)]
+enum ReceiptDecision {
+    Accept(UiValue, u64),
+    Reject(WriteIssue, SettlementOutcome),
+}
+
+fn decide_receipt<T>(
+    owner: &mut T,
+    outcome: WriteOutcome,
+    accepts: impl Fn(&T, &UiValue) -> bool,
+    state: impl Fn(&T) -> &PortValueState,
+    publish_external: impl FnOnce(&mut T, UiValue, u64),
+) -> Option<ReceiptDecision> {
+    match outcome {
+        WriteOutcome::Accepted {
+            canonical,
+            revision,
+        } if accepts(owner, &canonical) => Some(ReceiptDecision::Accept(canonical, revision)),
+        WriteOutcome::Rejected(rejection) => Some(ReceiptDecision::Reject(
+            WriteIssue::Rejected(rejection),
+            SettlementOutcome::Rejected,
+        )),
+        WriteOutcome::Conflict { current, revision } if accepts(owner, &current) => {
+            if let Some((value, revision)) = state(owner).conflict_update(current, revision) {
+                publish_external(owner, value, revision);
+            }
+            Some(ReceiptDecision::Reject(
+                state(owner).conflict_issue(),
+                SettlementOutcome::Superseded,
+            ))
+        }
+        _ => None,
+    }
+}
+
 impl PortValueState {
     pub(super) fn new(id: ControlId) -> Self {
         Self {
@@ -1169,29 +1204,25 @@ impl ControlledPort {
         if !self.owns_tree(tree) || !self.transaction().pending(tree, key) {
             return false;
         }
-        match outcome {
-            WriteOutcome::Accepted {
-                canonical,
-                revision,
-            } if self.accepts_value(&canonical) => {
-                self.accept(tree, key, canonical, revision, true)
+        match decide_receipt(
+            self,
+            outcome,
+            Self::accepts_value,
+            |port| &port.state,
+            |port, value, revision| {
+                port.state.publish(
+                    value,
+                    revision,
+                    ChangeSource::Programmatic,
+                    ChangeReason::External,
+                );
+            },
+        ) {
+            Some(ReceiptDecision::Accept(value, revision)) => {
+                self.accept(tree, key, value, revision, true)
             }
-            WriteOutcome::Rejected(rejection) => self
-                .transaction()
-                .reject(key, WriteIssue::Rejected(rejection)),
-            WriteOutcome::Conflict { current, revision } if self.accepts_value(&current) => {
-                if let Some((current, revision)) = self.state.conflict_update(current, revision) {
-                    self.state.publish(
-                        current,
-                        revision,
-                        ChangeSource::Programmatic,
-                        ChangeReason::External,
-                    );
-                }
-                let issue = self.state.conflict_issue();
-                self.transaction().reject(key, issue);
-            }
-            _ => return false,
+            Some(ReceiptDecision::Reject(issue, _)) => self.transaction().reject(key, issue),
+            None => return false,
         }
         true
     }
@@ -2308,45 +2339,33 @@ impl BaseRuntime {
         {
             return false;
         }
-        let outcome = match outcome {
-            WriteOutcome::Accepted {
-                canonical,
-                revision,
-            } if self.controls[key.control].accepts_value(&canonical) => {
-                self.accept(tree, store, key, canonical, revision, true);
-                None
+        match decide_receipt(
+            self,
+            outcome,
+            |runtime, value| runtime.controls[key.control].accepts_value(value),
+            |runtime| &runtime.controls[key.control].value_state,
+            |runtime, value, revision| {
+                runtime.publish_value_with_reason(
+                    key.control,
+                    value,
+                    revision,
+                    ChangeSource::Programmatic,
+                    ChangeReason::External,
+                );
+            },
+        ) {
+            Some(ReceiptDecision::Accept(value, revision)) => {
+                self.accept(tree, store, key, value, revision, true)
             }
-            WriteOutcome::Rejected(rejection) => {
-                self.reject(tree, key, WriteIssue::Rejected(rejection));
-                Some(SettlementOutcome::Rejected)
-            }
-            WriteOutcome::Conflict { current, revision }
-                if self.controls[key.control].accepts_value(&current) =>
-            {
-                if let Some((current, revision)) = self.controls[key.control]
-                    .value_state
-                    .conflict_update(current, revision)
-                {
-                    self.publish_value_with_reason(
-                        key.control,
-                        current,
-                        revision,
-                        ChangeSource::Programmatic,
-                        ChangeReason::External,
-                    );
-                }
-                let issue = self.controls[key.control].value_state.conflict_issue();
+            Some(ReceiptDecision::Reject(issue, outcome)) => {
                 self.reject(tree, key, issue);
-                Some(SettlementOutcome::Superseded)
+                self.mark_field_submit_receipt(key, outcome);
+                self.settle_range_focus(tree, key, outcome);
+                self.settle_tab_activation(tree, store, key, outcome);
+                self.settle_choice_activation(tree, store, key, outcome);
+                self.resume_pin_edit(tree, store, key);
             }
-            _ => return false,
-        };
-        if let Some(outcome) = outcome {
-            self.mark_field_submit_receipt(key, outcome);
-            self.settle_range_focus(tree, key, outcome);
-            self.settle_tab_activation(tree, store, key, outcome);
-            self.settle_choice_activation(tree, store, key, outcome);
-            self.resume_pin_edit(tree, store, key);
+            None => return false,
         }
         self.project(tree, key.control);
         self.resume_popup_contexts(tree, store);

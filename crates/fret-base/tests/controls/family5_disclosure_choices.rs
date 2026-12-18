@@ -7,7 +7,7 @@ use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, EditPhase, InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId,
     PointerButton, PointerId, PseudoState, SeatId, UiAction, UiTree,
-    input::PointerCapture,
+    input::{InputDeviceId, PointerCapture},
     layout::{AxisSizing, LayoutPass, Length, ViewportMetrics},
     text::TextLayoutCache,
 };
@@ -1068,6 +1068,218 @@ export component Main() {
     }
 }
 
+const DISCLOSURES: &str = r#"@fret(1)
+extern disabled: Bool
+extern first: String
+extern open: Bool
+extern active: String
+extern alive: Bool
+export component Main() {
+    col(w: 300px) {
+        if alive {
+            collapsible(key: "details", reveal_duration: 0) {
+                row(key: "toggle", disabled: disabled, w: 120px, h: 24px) as part trigger
+                row(key: "body", h: 24px) as part content
+            }
+            accordion(key: "sections", reveal_duration: 0) {
+                row(key: "section", item_key: first, disabled: disabled, w: 120px, h: 24px) as part trigger
+                row(key: "panel", item_key: first, h: 24px) as part content
+                row(key: "other", item_key: "b", w: 120px, h: 24px) as part trigger
+                row(key: "other_panel", item_key: "b", h: 24px) as part content
+            }
+        }
+    }
+}
+"#;
+
+fn arm_disclosure(ui: &mut Ui, trigger: &str) -> NodeId {
+    ui.focus(trigger);
+    let node = ui.node(trigger);
+    ui.key(KeyCode::Space, false);
+    assert!(
+        ui.tree
+            .control_space_pressed_for_seat(SeatId::PRIMARY, node)
+    );
+    assert!(ui.tree.pseudo_state(node).contains(PseudoState::ACTIVE));
+    assert!(!ui.tree.pseudo_state(node).contains(PseudoState::OPEN));
+    node
+}
+
+#[test]
+fn disclosure_space_commits_once_on_release_and_enter_on_press() {
+    for (trigger, root, closed, open) in [
+        (
+            "toggle",
+            "details",
+            UiValue::Bool(false),
+            UiValue::Bool(true),
+        ),
+        ("section", "sections", UiValue::Null, UiValue::from("a")),
+    ] {
+        let mut ui = Ui::new(DISCLOSURES);
+        let node = arm_disclosure(&mut ui, trigger);
+        assert_eq!(ui.value(root), &closed);
+        let repeat = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Space, Modifiers::default()),
+            repeat: true,
+        };
+        assert!(
+            ui.runtime
+                .dispatch(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    ui.mount.root(),
+                    repeat.clone(),
+                    Default::default()
+                )
+                .consumed
+        );
+        assert_eq!(ui.value(root), &closed);
+        ui.key(KeyCode::Space, true);
+        assert_eq!(ui.value(root), &open);
+        assert!(!ui.tree.pseudo_state(node).contains(PseudoState::ACTIVE));
+        ui.key(KeyCode::Space, true);
+        ui.dispatch(repeat);
+        ui.key(KeyCode::Space, true);
+        assert_eq!(ui.value(root), &open);
+        ui.key(KeyCode::Enter, false);
+        assert_eq!(ui.value(root), &closed);
+        ui.key(KeyCode::Enter, true);
+        assert_eq!(ui.value(root), &closed);
+    }
+}
+
+#[test]
+fn disclosure_space_cannot_resume_after_interruption() {
+    for trigger in ["toggle", "section"] {
+        let mut ui = Ui::new(DISCLOSURES);
+        let release = |ui: &mut Ui| {
+            ui.focus(trigger);
+            ui.key(KeyCode::Space, true);
+            assert_eq!(ui.value("details"), &UiValue::Bool(false));
+            assert_eq!(ui.value("sections"), &UiValue::Null);
+        };
+        arm_disclosure(&mut ui, trigger);
+        if trigger == "section" {
+            ui.key(KeyCode::End, false);
+            assert_eq!(ui.tree.focused(), Some(ui.node("other")));
+        } else {
+            ui.focus("other");
+        }
+        release(&mut ui);
+
+        arm_disclosure(&mut ui, trigger);
+        ui.set("disabled", true.into());
+        ui.set("disabled", false.into());
+        release(&mut ui);
+
+        arm_disclosure(&mut ui, trigger);
+        ui.key(KeyCode::Escape, false);
+        release(&mut ui);
+
+        arm_disclosure(&mut ui, trigger);
+        ui.dispatch(InputEvent::WindowFocus(false));
+        ui.dispatch(InputEvent::WindowFocus(true));
+        release(&mut ui);
+
+        arm_disclosure(&mut ui, trigger);
+        ui.pointer(trigger, PointerButton::Primary, false);
+        ui.dispatch(InputEvent::PointerCancel {
+            id: PointerId::Mouse,
+        });
+        release(&mut ui);
+
+        arm_disclosure(&mut ui, trigger);
+        ui.set("alive", false.into());
+        ui.set("alive", true.into());
+        release(&mut ui);
+    }
+}
+
+#[test]
+fn disclosure_space_does_not_follow_rebound_keys_or_ports() {
+    let mut ui = Ui::new(DISCLOSURES);
+    let node = arm_disclosure(&mut ui, "section");
+    ui.set("first", "replacement".into());
+    assert_eq!(ui.node("section"), node);
+    ui.key(KeyCode::Space, true);
+    assert_eq!(ui.value("sections"), &UiValue::Null);
+
+    for (trigger, control, binding) in [
+        ("toggle", "collapsible", "open <=> open"),
+        ("section", "accordion", "value <=> active"),
+    ] {
+        let mut ui = Ui::new(DISCLOSURES);
+        let node = arm_disclosure(&mut ui, trigger);
+        let source = DISCLOSURES.replace(&format!("{control}("), &format!("{control}({binding}, "));
+        ui.runtime
+            .reload(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.mount,
+                parse_blueprint(&source).unwrap(),
+            )
+            .unwrap();
+        ui.layout();
+        assert_eq!(ui.node(trigger), node);
+        ui.focus(trigger);
+        ui.key(KeyCode::Space, true);
+        assert!(ui.payloads().is_empty());
+    }
+}
+
+#[test]
+fn disclosure_space_leases_are_independent_on_the_same_trigger() {
+    let seat = SeatId(2);
+    let keyboard = InputDeviceId(42);
+    for trigger in ["toggle", "section"] {
+        let mut ui = Ui::new(DISCLOSURES);
+        ui.tree.set_pointer_device_seat(keyboard, seat);
+        let node = arm_disclosure(&mut ui, trigger);
+        assert!(ui.tree.set_focus_for_seat(ui.mount.root(), seat, node));
+        let stroke = KeyStroke::logical(KeyCode::Space, Modifiers::default());
+        let other = |ui: &mut Ui, event: InputEvent| {
+            let response = ui.runtime.dispatch_for_pointer(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.mount.root(),
+                event,
+                Default::default(),
+                (Some(keyboard), None),
+            );
+            assert_eq!(response.seat, seat);
+        };
+        other(
+            &mut ui,
+            InputEvent::KeyUp {
+                stroke: stroke.clone(),
+            },
+        );
+        assert!(!ui.tree.pseudo_state(node).contains(PseudoState::OPEN));
+        other(
+            &mut ui,
+            InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            },
+        );
+        assert!(ui.tree.control_space_pressed_for_seat(seat, node));
+        other(&mut ui, InputEvent::KeyUp { stroke });
+        assert!(ui.tree.pseudo_state(node).contains(PseudoState::OPEN));
+        assert!(
+            ui.tree
+                .control_space_pressed_for_seat(SeatId::PRIMARY, node)
+        );
+        assert!(!ui.tree.control_space_pressed_for_seat(seat, node));
+        ui.key(KeyCode::Space, true);
+        assert!(
+            !ui.tree
+                .pseudo_state(node)
+                .intersects(PseudoState::OPEN | PseudoState::ACTIVE)
+        );
+    }
+}
+
 #[test]
 fn disclosure_normalizes_mode_and_keeps_its_only_trigger_focusable() {
     let mut ui = Ui::new(CHOICES);
@@ -1081,6 +1293,7 @@ fn disclosure_normalizes_mode_and_keeps_its_only_trigger_focusable() {
     let target = format!("{selected}_fold");
     ui.focus(&target);
     ui.key(KeyCode::Space, false);
+    ui.key(KeyCode::Space, true);
     assert_eq!(ui.value("fold").as_str(), Some(selected.as_str()));
     assert!(
         ui.tree

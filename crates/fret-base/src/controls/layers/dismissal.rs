@@ -1,7 +1,5 @@
-use fret_core::EditPhase;
-
 use crate::{
-    DismissAttempt, EditKey, EditProposal,
+    DismissAttempt, EditKey,
     overlay::{DismissalInvalidation, PendingDismiss},
     pending_intent::PendingIntent,
 };
@@ -360,9 +358,12 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &control.behavior else {
             return None;
         };
-        let open = control
-            .edit_channel(store, layers.requested_open, None)
-            .propose(request.open)?;
+        let proposal = control.propose_open(
+            store,
+            Some(layers.requested_open),
+            request.open,
+            request.reason,
+        )?;
         if tree.semantic_flags(control.root).contains(Flags::READ_ONLY)
             || !request.allow_unavailable
                 && tree
@@ -388,7 +389,7 @@ impl BaseRuntime {
                 seat: request.seat,
                 source: request.source,
             },
-            EditProposal::absolute(UiValue::Bool(open), EditPhase::Commit, request.reason),
+            proposal,
             |runtime, tree, key, _| {
                 let Behavior::Layers(layers) = &mut runtime.controls[request.id].behavior else {
                     return;
