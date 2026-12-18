@@ -1,6 +1,3 @@
-#![forbid(unsafe_code)]
-#![cfg(not(target_arch = "wasm32"))]
-
 use fret_host::session::DockChromeTheme;
 use fret_render::Color;
 use winit::window::Theme;

@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 mod anchoring;
 mod boundaries;
 mod commands;

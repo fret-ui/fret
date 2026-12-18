@@ -1,13 +1,8 @@
-#![cfg(all(
-    target_arch = "wasm32",
-    any(feature = "backend-cpu", feature = "backend-wgpu")
-))]
-
 use fret_host::{BrowserPresenter, HostBackend};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-// Called by support/web_backend.cjs through the generated Node bindings.
+// Called by ../support/web_backend.cjs through the generated Node bindings.
 #[wasm_bindgen]
 pub async fn start_browser_presenter(
     canvas: HtmlCanvasElement,

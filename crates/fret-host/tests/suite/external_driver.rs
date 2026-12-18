@@ -1,6 +1,3 @@
-#![cfg(all(feature = "external-driver", not(target_arch = "wasm32")))]
-#![forbid(unsafe_code)]
-
 use fret_base::BaseRuntime;
 use fret_core::{
     NodeKind, UiTree,

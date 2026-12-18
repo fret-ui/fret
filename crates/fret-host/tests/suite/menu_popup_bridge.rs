@@ -1,6 +1,3 @@
-#![forbid(unsafe_code)]
-#![cfg(not(target_arch = "wasm32"))]
-
 use dockspace::{DockLayout, DockNode, ItemId};
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_base::{BaseRuntime, ControlEvent, ControlInput};

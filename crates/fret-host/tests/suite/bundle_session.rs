@@ -1,5 +1,3 @@
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::time::{Duration, Instant};
 
 use fret_base::{BaseRuntime, CONTROL_TAGS};
@@ -18,7 +16,7 @@ use fret_host::{
     session::HostedSurface,
 };
 
-#[path = "../src/shell/test_support/bundle_fixture.rs"]
+#[path = "../../src/shell/test_support/bundle_fixture.rs"]
 mod bundle_fixture;
 
 const SOURCE: &str = r#"@fret(1)

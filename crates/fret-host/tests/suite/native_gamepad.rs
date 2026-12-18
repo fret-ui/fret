@@ -1,5 +1,3 @@
-#![cfg(not(target_arch = "wasm32"))]
-
 use fret_core::{
     GamepadAxis, InputEvent, KeyCode, NavDirection, NodeKind, NodeStyle, SeatId, UiTree,
     behaviors::ControllerGlyphFamily,

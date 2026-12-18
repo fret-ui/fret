@@ -7,6 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -1300,13 +1301,8 @@ impl HostApp for GalleryApp {
     }
 }
 
-fn build_all() -> Result<(Box<GalleryApp>, GallerySurfaces)> {
-    let (mounts, surfaces) = build_showcases()?;
-    Ok((gallery_app(mounts, &surfaces)?, surfaces))
-}
-
-fn build_showcases() -> Result<(BTreeMap<SurfaceId, MountedBlueprint>, GallerySurfaces)> {
-    let app_blueprint = package::compile(
+fn compile_app_showcase() -> Result<UiBlueprint> {
+    package::compile(
         "app_showcase.fret",
         &[
             ("app_showcase.fret", APP_SHOWCASE),
@@ -1314,8 +1310,11 @@ fn build_showcases() -> Result<(BTreeMap<SurfaceId, MountedBlueprint>, GallerySu
         ],
         &[("app", "fret-ui-app")],
         &custom_tags(),
-    )?;
-    let blueprint = package::compile(
+    )
+}
+
+fn compile_studio_showcase() -> Result<UiBlueprint> {
+    package::compile(
         "showcase.fret",
         &[
             ("showcase.fret", SHOWCASE),
@@ -1324,7 +1323,13 @@ fn build_showcases() -> Result<(BTreeMap<SurfaceId, MountedBlueprint>, GallerySu
         ],
         REGISTRIES,
         &custom_tags(),
-    )?;
+    )
+}
+
+fn build_showcases(
+    app_blueprint: UiBlueprint,
+    blueprint: UiBlueprint,
+) -> Result<(Box<GalleryApp>, GallerySurfaces)> {
     let tags = custom_tags();
     let mut mounts = BTreeMap::new();
     let mut surfaces = Vec::with_capacity(3);
@@ -1335,10 +1340,8 @@ fn build_showcases() -> Result<(BTreeMap<SurfaceId, MountedBlueprint>, GallerySu
     ] {
         surfaces.push(mount_showcase(id, blueprint, &tags, &mut mounts)?);
     }
-    Ok((
-        mounts,
-        surfaces.try_into().expect("three showcase surfaces"),
-    ))
+    let surfaces = surfaces.try_into().expect("three showcase surfaces");
+    Ok((gallery_app(mounts, &surfaces)?, surfaces))
 }
 
 fn gallery_app(
@@ -1720,8 +1723,11 @@ export component CatalogShowcase() {{
     )
 }
 
-fn mount_catalog_index(app: &mut GalleryApp, catalog: &StoryCatalog) -> Result<GallerySurface> {
-    let blueprint = compile_catalog_index(catalog)?;
+fn mount_catalog_index(
+    app: &mut GalleryApp,
+    catalog: &StoryCatalog,
+    blueprint: UiBlueprint,
+) -> Result<GallerySurface> {
     let mut store = DataStore::new();
     seed_showcase_chrome(&mut store);
     let mut ui = new_gallery_surface(store);
@@ -1756,7 +1762,8 @@ struct HeadlessGallery {
 
 impl HeadlessGallery {
     fn new() -> Result<(Self, GallerySurfaces)> {
-        let (app, surfaces) = build_all()?;
+        // Keep the headless stack gate on the full cold compile and mount path.
+        let (app, surfaces) = build_showcases(compile_app_showcase()?, compile_studio_showcase()?)?;
         let gallery = Self {
             app,
             text_cache: headless_fonts(),
@@ -2186,7 +2193,8 @@ fn verify_headless(
     gallery.app.rtl = false;
     let catalog = StoryCatalog::discover()?;
     let stories = mount_story_catalog(&mut gallery.app, surfaces, &catalog)?;
-    let (catalog_id, mut catalog_ui) = mount_catalog_index(&mut gallery.app, &catalog)?;
+    let (catalog_id, mut catalog_ui) =
+        mount_catalog_index(&mut gallery.app, &catalog, compile_catalog_index(&catalog)?)?;
     step_headless(gallery, catalog_id, &mut catalog_ui, screen)?;
     if let Some(directory) = &dump_dir {
         render_png(
@@ -2494,11 +2502,119 @@ pub(super) fn run() -> Result<()> {
     }
 }
 
+#[derive(Clone)]
+struct CatalogBlueprints {
+    index: UiBlueprint,
+    stories: Vec<UiBlueprint>,
+}
+
+fn compile_catalog(catalog: &StoryCatalog) -> Result<CatalogBlueprints> {
+    // Tests share only immutable default inputs. Discovery still runs for each caller,
+    // and the small-stack test calls compile_story directly for every story.
+    #[cfg(test)]
+    if std::env::var_os("FRET_REGISTRIES_DIR").is_none() {
+        use std::sync::OnceLock;
+        static DEFAULT: OnceLock<(StoryCatalog, std::result::Result<CatalogBlueprints, String>)> =
+            OnceLock::new();
+        let (original, compiled) = DEFAULT.get_or_init(|| {
+            (
+                catalog.clone(),
+                compile_catalog_parallel(catalog).map_err(|error| error.to_string()),
+            )
+        });
+        if original == catalog {
+            return compiled.clone().map_err(Into::into);
+        }
+    }
+    compile_catalog_parallel(catalog)
+}
+
+fn compile_catalog_parallel(catalog: &StoryCatalog) -> Result<CatalogBlueprints> {
+    enum Job<'a> {
+        Index,
+        Story(&'a stories::Story),
+    }
+    let jobs: Vec<_> = std::iter::once(Job::Index)
+        .chain(catalog.iter().map(Job::Story))
+        .collect();
+    let workers = thread::available_parallelism()
+        .map_or(4, usize::from)
+        .min(8);
+    thread::scope(|scope| {
+        let mut pending = Vec::new();
+        for chunk in jobs.chunks(jobs.len().div_ceil(workers)) {
+            pending.push(
+                thread::Builder::new()
+                    .stack_size(1024 * 1024)
+                    .spawn_scoped(scope, move || {
+                        chunk
+                            .iter()
+                            .map(|job| match job {
+                                Job::Index => compile_catalog_index(catalog)
+                                    .map_err(|error| format!("catalog index: {error}")),
+                                Job::Story(story) => compile_story(story).map_err(|error| {
+                                    format!(
+                                        "story `{}` ({}) shell failed to compile: {error}",
+                                        story.header.id,
+                                        story.uri.as_str()
+                                    )
+                                }),
+                            })
+                            .collect::<Vec<_>>()
+                    })?,
+            );
+        }
+        // Join chunks in discovery order and report every failure, even within a chunk.
+        let mut blueprints = Vec::with_capacity(jobs.len());
+        let mut errors = Vec::new();
+        for worker in pending {
+            for result in worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            {
+                match result {
+                    Ok(blueprint) => blueprints.push(blueprint),
+                    Err(error) => errors.push(error),
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("\n").into());
+        }
+        Ok(CatalogBlueprints {
+            index: blueprints.remove(0),
+            stories: blueprints,
+        })
+    })
+}
+
 fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
-    let (mut app, mut surfaces) = build_all()?;
+    let (app_blueprint, studio_blueprint) = thread::scope(|scope| -> Result<_> {
+        let studio = thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn_scoped(scope, || {
+                compile_studio_showcase().map_err(|error| error.to_string())
+            })?;
+        let app = compile_app_showcase()?;
+        Ok((
+            app,
+            studio
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
+        ))
+    })?;
     let catalog = StoryCatalog::discover()?;
-    let stories = mount_story_catalog(&mut app, &mut surfaces, &catalog)?;
-    let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog)?;
+    let blueprints = compile_catalog(&catalog)?;
+    let (mut app, mut surfaces) = build_showcases(app_blueprint, studio_blueprint)?;
+    let mut shells = blueprints.stories.into_iter();
+    let stories = mount_stories(
+        &mut app,
+        &mut surfaces,
+        &catalog,
+        catalog.iter().enumerate(),
+        |id, story| mount_story_blueprint(id, story, shells.next().expect("compiled story")),
+    )?;
+    let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog, blueprints.index)?;
     let [(_, app_ui), (studio_id, studio_ui), (dual_id, dual_ui)] = surfaces;
     let mut host = AppHost::new(
         HostConfig::new(
@@ -5038,16 +5154,8 @@ mod tests {
             catalog.iter().next().is_some(),
             "expected at least one discovered gallery story"
         );
-        compile_catalog_index(&catalog)?;
-        for story in catalog.iter() {
-            compile_story(story).map_err(|error| {
-                format!(
-                    "story `{}` ({}) shell failed to compile: {error}",
-                    story.header.id,
-                    story.uri.as_str()
-                )
-            })?;
-        }
+        let blueprints = compile_catalog(&catalog)?;
+        assert_eq!(blueprints.stories.len(), catalog.iter().count());
         Ok(())
     }
 }

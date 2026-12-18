@@ -1,6 +1,3 @@
-#![cfg(not(target_arch = "wasm32"))]
-#![forbid(unsafe_code)]
-
 #[cfg(feature = "hot-reload")]
 mod fs_staging {
     use std::{cell::RefCell, collections::BTreeMap, fs, io::Cursor, io::ErrorKind};
@@ -342,7 +339,7 @@ mod renderer_telemetry {
         let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
 
         const NAME: &str = "@hud/cooldown";
-        const SOURCE: &str = include_str!("../../../examples/hud_glow.wgsl");
+        const SOURCE: &str = include_str!("../../../../examples/hud_glow.wgsl");
         let key = PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
         let defaults = MaterialAdmissionPolicy::default();
         let policy = defaults.tighten(

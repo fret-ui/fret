@@ -1,6 +1,3 @@
-#![forbid(unsafe_code)]
-#![cfg(not(target_arch = "wasm32"))]
-
 use dockspace::{DockLayout, DockNode, ItemId};
 use fret_core::{
     ActionId, InputDeviceId, NodeKind, NodeStyle, PointerButton, PointerFilter, PointerId, UiTree,
@@ -11,7 +8,7 @@ use fret_core::{
 use fret_host::{HostError, HostSession, SurfaceId, WindowChromeSlots, session::HostedSurface};
 use fret_render::{Color, Rect};
 
-#[path = "../src/shell/driver/input/dock_router/overlay.rs"]
+#[path = "../../src/shell/driver/input/dock_router/overlay.rs"]
 mod overlay;
 
 const SCENE: SurfaceId = SurfaceId::ROOT;

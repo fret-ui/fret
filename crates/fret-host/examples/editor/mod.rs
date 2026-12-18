@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod assets;
 mod commands;
 mod console;
@@ -23,7 +25,7 @@ use std::{
     cell::Cell,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::{Arc, OnceLock, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -2604,6 +2606,7 @@ fn compile_editor(source: &str) -> Result<UiBlueprint> {
     )
 }
 
+#[derive(Clone)]
 struct EditorSources {
     workbench: UiBlueprint,
     outliner: Arc<CompiledModule>,
@@ -2611,40 +2614,98 @@ struct EditorSources {
     preview: UiBlueprint,
 }
 
+fn compile_outliner() -> Result<Arc<CompiledModule>> {
+    Ok(compile_module(
+        "outliner.fret",
+        &[("outliner.fret", include_str!("outliner.fret"))],
+        CONTROL_TAGS,
+    )?
+    .compile(CONTROL_TAGS)?)
+}
+
+fn compile_workbench_inspector() -> Result<UiBlueprint> {
+    compile_module(
+        "workbench_inspector.fret",
+        &[
+            (
+                "workbench_inspector.fret",
+                include_str!("workbench_inspector.fret"),
+            ),
+            ("inspector_color.fret", include_str!("inspector_color.fret")),
+        ],
+        &inspector::skin_tags(),
+    )
+}
+
+fn compile_preview_inspector() -> Result<UiBlueprint> {
+    compile_module(
+        "preview_inspector.fret",
+        &[(
+            "preview_inspector.fret",
+            include_str!("preview_inspector.fret"),
+        )],
+        &inspector::skin_tags(),
+    )
+}
+
+fn compile_editor_sources(source: &str) -> Result<EditorSources> {
+    // Box<dyn Error> is local to its worker. Preserve the original bundle error order.
+    fn join<T>(worker: thread::ScopedJoinHandle<'_, std::result::Result<T, String>>) -> Result<T> {
+        worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .map_err(Into::into)
+    }
+
+    thread::scope(|scope| {
+        let outliner = scope.spawn(|| compile_outliner().map_err(|error| error.to_string()));
+        let inspector =
+            scope.spawn(|| compile_workbench_inspector().map_err(|error| error.to_string()));
+        let preview =
+            scope.spawn(|| compile_preview_inspector().map_err(|error| error.to_string()));
+        Ok(EditorSources {
+            workbench: compile_editor(source)?,
+            outliner: join(outliner)?,
+            inspector: join(inspector)?,
+            preview: join(preview)?,
+        })
+    })
+}
+
 fn load_editor_sources() -> Result<EditorSources> {
-    let dir = std::env::var_os("FRET_EXAMPLES_DIR")
+    let examples = std::env::var_os("FRET_EXAMPLES_DIR");
+    let dir = examples
+        .as_ref()
         .map_or_else(|| package::repository().join("examples"), PathBuf::from);
     let path = dir.join("editor.fret");
     let source = std::fs::read_to_string(&path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    Ok(EditorSources {
-        workbench: compile_editor(&source)?,
-        outliner: compile_module(
-            "outliner.fret",
-            &[("outliner.fret", include_str!("outliner.fret"))],
-            CONTROL_TAGS,
-        )?
-        .compile(CONTROL_TAGS)?,
-        inspector: compile_module(
-            "workbench_inspector.fret",
-            &[
-                (
-                    "workbench_inspector.fret",
-                    include_str!("workbench_inspector.fret"),
-                ),
-                ("inspector_color.fret", include_str!("inspector_color.fret")),
-            ],
-            &inspector::skin_tags(),
-        )?,
-        preview: compile_module(
-            "preview_inspector.fret",
-            &[(
-                "preview_inspector.fret",
-                include_str!("preview_inspector.fret"),
-            )],
-            &inspector::skin_tags(),
-        )?,
-    })
+    // The stack gate exercises every cold compile on its own 1 MiB caller stack.
+    if std::env::var_os("FRET_WORKBENCH_STACK_CHILD").is_some() {
+        return Ok(EditorSources {
+            workbench: compile_editor(&source)?,
+            outliner: compile_outliner()?,
+            inspector: compile_workbench_inspector()?,
+            preview: compile_preview_inspector()?,
+        });
+    }
+    if examples.is_some() || std::env::var_os("FRET_REGISTRIES_DIR").is_some() {
+        return compile_editor_sources(&source);
+    }
+
+    // Only the default registry snapshot is immutable. Recheck the on-disk entry on every load.
+    static DEFAULT: OnceLock<(String, std::result::Result<EditorSources, String>)> =
+        OnceLock::new();
+    let (original, compiled) = DEFAULT.get_or_init(|| {
+        (
+            source.clone(),
+            compile_editor_sources(&source).map_err(|error| error.to_string()),
+        )
+    });
+    if original != &source {
+        return compile_editor_sources(&source);
+    }
+    compiled.clone().map_err(Into::into)
 }
 
 fn editor_fonts(interactive: bool) -> TextLayoutCache {
