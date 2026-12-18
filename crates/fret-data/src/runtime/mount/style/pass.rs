@@ -2105,11 +2105,19 @@ impl<'a> Projection<'a> {
                     known,
                 },
             };
-            if let Some(previous) = properties
-                .iter_mut()
-                .find(|property| property.key == sample.key)
+            if let Some(index) = properties
+                .iter()
+                .position(|property| property.key == sample.key)
             {
-                *previous = sample;
+                properties[index] = sample;
+                // These two names write one semantic flag. Keep their relative order
+                // when a later style layer overrides an earlier declaration.
+                if matches!(
+                    binding.key,
+                    PropKey::Builtin(BuiltinProp::A11y | BuiltinProp::AriaHidden)
+                ) {
+                    properties[index..].rotate_left(1);
+                }
             } else {
                 properties.push(sample);
             }

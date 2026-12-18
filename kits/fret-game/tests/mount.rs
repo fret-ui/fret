@@ -13,6 +13,7 @@ use fret_core::{
     layout::{AxisSizing, Edges, Length, Position, ViewportMetrics},
     observe::{CoreFrameStats, UiObserver},
     paint::PaintCache,
+    semantics::SemanticsFlags,
     text::TextLayoutCache,
 };
 use fret_data::{
@@ -1321,6 +1322,76 @@ export component Main() {
         .iter()
         .map(|&id| text(&ui, ui.tree.children(id)[0]));
     assert!(events.eq(["B", "C", "D", "E", "F", "G"]));
+}
+
+#[test]
+fn compass_rebind_restores_newly_visible_slot() {
+    check_compass_rebind(true, false);
+}
+
+#[test]
+fn compass_rebind_restores_newly_hidden_slot() {
+    check_compass_rebind(false, true);
+}
+
+fn check_compass_rebind(before: bool, after: bool) {
+    let source = r#"@fret(1)
+extern hidden: Bool
+export component Main() {
+    game_compass_tape &tape(w: 240px, h: 12px) {
+        frame &marker(item_key: 0u64, w: 8px, h: 12px, aria_hidden: hidden) as part slot
+        frame &chrome(item_key: 1u64, w: 8px, h: 12px, a11y: .decorative) as part slot
+        frame &visible(item_key: 2u64, a11y: .decorative, aria_hidden: false) as part slot
+        frame &auto_slot(item_key: 3u64, aria_hidden: true, a11y: .auto) as part slot
+    }
+}"#;
+    let mut store = DataStore::new();
+    let path = store.path("hidden");
+    assert!(store.set(path, before.into()));
+    let mut ui = FretTester::mount_with_options(
+        fret_data::blueprint::parse_blueprint_with_tags(source, GAME_TAGS).unwrap(),
+        "Main",
+        SIZE,
+        GAME_TAGS,
+        store,
+        MountOptions {
+            track_changes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    ui.take_delta().unwrap();
+    let marker = node(&ui, "marker");
+    let chrome = node(&ui, "chrome");
+    let visible = [node(&ui, "visible"), node(&ui, "auto_slot")];
+    let occupant = ui.tree.occupant_id(marker).unwrap();
+    let hidden = |ui: &FretTester, id| ui.tree.semantic_flags(id).contains(SemanticsFlags::HIDDEN);
+    assert_eq!(hidden(&ui, marker), before);
+    assert!(hidden(&ui, chrome));
+    assert!(visible.iter().all(|&id| !hidden(&ui, id)));
+    let mut mount = attach(&mut ui, "tape");
+    assert!(ui.store.set(path, after.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.occupant_id(marker), Some(occupant));
+    assert_eq!(hidden(&ui, marker), after);
+
+    // Rebind with the controller's projection obscuring both authored flags.
+    let sample = CompassTape::new(180.0, 0.0).unwrap().project(0.0, 0.0, 0.0);
+    let markers = [if after { sample } else { None }, sample];
+    assert!(mount.project_compass(&mut ui.tree, &markers));
+    ui.sync_mount(|tree, store, mounted, delta| {
+        assert!(delta.props_changed.contains(&marker));
+        mount.sync(tree, store, mounted, &delta).unwrap();
+    })
+    .unwrap();
+    assert!(mount.project_compass(&mut ui.tree, &markers));
+    assert_eq!(hidden(&ui, marker), !after);
+    assert!(!hidden(&ui, chrome));
+    mount.detach(&mut ui.tree);
+    assert_eq!(hidden(&ui, marker), after);
+    assert!(hidden(&ui, chrome));
+    assert!(visible.iter().all(|&id| !hidden(&ui, id)));
 }
 
 #[test]

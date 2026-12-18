@@ -97,7 +97,6 @@ enum PaintParts {
 struct SlotOccupant {
     carrier: bool,
     label: bool,
-    retained_hidden: Option<bool>,
     retained_carrier: bool,
     text: bool,
     retained_text: Option<SmolStr>,
@@ -146,9 +145,7 @@ impl PaintParts {
             // Use the active authored property even when a retained carrier is
             // being rebound with the controller's last projection still applied.
             let release_opacity = authored_opacity(mounted, store, node);
-            let release_hidden = tree
-                .semantic_flags(node)
-                .contains(fret_core::semantics::SemanticsFlags::HIDDEN);
+            let release_hidden = authored_aria_hidden(mounted, store, node);
             let marker_part = |part| {
                 tree.children(node).iter().copied().find(|&child| {
                     spec.tag == WORLD_MARKERS.tag && mounted.part(child) == Some(part)
@@ -212,7 +209,6 @@ impl PaintParts {
                     .filter(|binding| binding.carrier)
                     .is_some_and(|binding| {
                         binding.retained_carrier = true;
-                        binding.retained_hidden = hidden;
                         true
                     }),
                 None => false,
@@ -278,6 +274,15 @@ impl PaintParts {
             }
         }
     }
+}
+
+fn authored_aria_hidden(mounted: &MountedBlueprint, store: &DataStore, node: NodeId) -> bool {
+    mounted.authored_decorative(store, node).unwrap_or_else(|| {
+        matches!(
+            mounted.active_prop(store, node, "aria_hidden"),
+            Some(UiValue::Bool(true))
+        )
+    })
 }
 
 fn authored_opacity(mounted: &MountedBlueprint, store: &DataStore, node: NodeId) -> f32 {
@@ -502,9 +507,6 @@ impl GameHudMount {
                         text.written.store(true, Ordering::Relaxed);
                     }
                     let binding = &self.slot_occupants[&slot.carrier];
-                    if let Some(hidden) = binding.retained_hidden {
-                        slot.release_hidden = hidden;
-                    }
                     if combat_feed && !binding.retained_carrier {
                         project_feed_slot(tree, channel, slot.carrier, false, None);
                     }

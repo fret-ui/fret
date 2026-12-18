@@ -461,6 +461,16 @@ impl MountedBundle {
         published.public(store, public, &[])
     }
 
+    pub(crate) fn a11y_wins_hidden(&self, id: NodeId) -> bool {
+        self.tables.properties.get(&id).is_some_and(|samples| {
+            samples
+                .iter()
+                .rev()
+                .find(|sample| matches!(sample.key.as_str(), "a11y" | "aria-hidden"))
+                .is_some_and(|sample| sample.key == "a11y")
+        })
+    }
+
     fn active_sample(&self, id: NodeId, name: &str) -> Option<&PublishedValue> {
         let tag = self.tag(id)?;
         self.tables

@@ -211,7 +211,7 @@ component MenuRadio(
                 h: 8dp,
                 radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 anchor: .center,
-                bg: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection,
+                bg: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection_mark,
                 a11y: .decorative,
             )
         }

@@ -43,7 +43,7 @@ skin RatingSkin(invalid: Bool = false) {
 
 skin RatingItemSkin {
     color: $AppTokens.status.warning_ink
-    when .selected { color: $AppTokens.accent.selection }
+    when .selected { color: $AppTokens.accent.selection_mark }
     when .readonly { color: $AppTokens.text.primary }
     when .disabled { color: $AppTokens.text.disabled }
 }
