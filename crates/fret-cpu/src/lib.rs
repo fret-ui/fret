@@ -21,8 +21,8 @@ mod texture;
 use std::fmt;
 
 use fret_render::{
-    Affine2d, Color, ColorTransfer, DamageRegion, DrawCmd, DrawList, FontResolver, GlyphRunSource,
-    Homography2d, MaterialId, Rect, SnapMode, TextureId, UiSurface,
+    Affine2d, BlendMode, Color, ColorTransfer, DamageRegion, DrawCmd, DrawList, FontResolver,
+    GlyphRunSource, MaterialId, Rect, SnapMode, TextureId, UiSurface,
     glyph::{DEFAULT_GLYPH_DISPLAY_TRANSFER, GammaParams},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -35,6 +35,7 @@ use raster::{Band, Frame, Scratch};
 use scene::{Scene, Setup, backdrop_halo};
 
 const MAX_WORLD_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
+const MAX_WORLD_INTERMEDIATE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Channel order of a straight-alpha, sRGB software target.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -135,6 +136,8 @@ pub enum CpuRenderError {
     InvalidTexture,
     /// Draw scopes are unbalanced or frame-local references are invalid.
     InvalidDrawList,
+    /// Intermediate canvas or scratch memory exceeded the budget or could not be allocated.
+    AllocationLimit,
 }
 
 impl fmt::Display for CpuRenderError {
@@ -143,6 +146,9 @@ impl fmt::Display for CpuRenderError {
             Self::InvalidTarget => "invalid CPU target dimensions, scale, stride, or buffer length",
             Self::InvalidTexture => "invalid CPU texture dimensions or byte length",
             Self::InvalidDrawList => "unbalanced draw scopes or invalid draw-list references",
+            Self::AllocationLimit => {
+                "CPU renderer intermediate memory budget or allocation limit exceeded"
+            }
         })
     }
 }
@@ -298,6 +304,17 @@ impl CpuUiRenderer {
         damage: DamageRegion,
         fonts: &dyn FontResolver,
     ) -> Result<CpuFrameStats, CpuRenderError> {
+        self.render_with_budget(list, target, damage, fonts, None)
+    }
+
+    fn render_with_budget(
+        &mut self,
+        list: &DrawList,
+        target: CpuTarget<'_>,
+        damage: DamageRegion,
+        fonts: &dyn FontResolver,
+        intermediate_budget: Option<u64>,
+    ) -> Result<CpuFrameStats, CpuRenderError> {
         let extent = validate_target(&target)?;
         let scale = target.scale_factor;
         let mut dirty = [PixelRect::default(); DamageRegion::MAX_RECTS];
@@ -342,7 +359,12 @@ impl CpuUiRenderer {
             },
             (&mut self.glyphs, &mut self.private_glyphs),
         );
-        let result = stats.map(|mut stats| {
+        let result = stats.and_then(|mut stats| {
+            if let Some(budget) = intermediate_budget
+                && raster::peak_canvas_bytes(&self.scene, dirty, halo, extent) > budget
+            {
+                return Err(CpuRenderError::AllocationLimit);
+            }
             let frame = Frame {
                 list,
                 scene: &self.scene,
@@ -370,11 +392,11 @@ impl CpuUiRenderer {
                 band,
                 dirty,
                 self.threads,
-            );
+            )?;
             #[cfg(target_arch = "wasm32")]
-            let touched = frame.render_band(&mut self.scratch, band, dirty);
+            let touched = frame.render_band(&mut self.scratch, band, dirty)?;
             stats.pixels_touched = touched;
-            stats
+            Ok(stats)
         });
         // Release frame pins even after a malformed command aborts preparation.
         self.scene.masks.clear();
@@ -384,13 +406,15 @@ impl CpuUiRenderer {
     /// Renders a world-space panel into a fresh CPU viewport using the supplied camera matrix.
     /// The logical panel is rasterized with coverage masks at its requested raster scale, then
     /// projected and composited over the renderer's clear color. Output pixels are replaced across
-    /// the entire viewport. The target has no scene depth buffer. A degenerate or nonfinite
-    /// projection produces the clear color.
+    /// the entire viewport. The target has no scene depth buffer, and backdrop blur commands are
+    /// skipped to match `WorldSpace3D` GPU rendering. A degenerate or nonfinite projection
+    /// produces the clear color.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid surface, target, or draw list. The panel raster is limited
-    /// to 16,777,216 pixels. The target's scale factor must be positive and finite, and viewport
+    /// Returns an error for an invalid surface, target, draw list, or when intermediate panel and
+    /// layer canvas storage exceeds the 256 MiB budget. The panel raster is also limited to
+    /// 16,777,216 pixels. The target's scale factor must be positive and finite, and viewport
     /// mapping uses the target's physical dimensions.
     pub fn render_world(
         &mut self,
@@ -465,11 +489,17 @@ impl CpuUiRenderer {
         scale_factor: f32,
         fonts: &dyn FontResolver,
     ) -> Result<CpuFrameStats, CpuRenderError> {
-        let len = width as usize * height as usize * 4;
-        world
-            .pixels
-            .try_reserve(len.saturating_sub(world.pixels.len()))
-            .map_err(|_| CpuRenderError::InvalidTarget)?;
+        check_world_preflight_budget(list, [width, height], scale_factor)?;
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(CpuRenderError::AllocationLimit)?;
+        if len > world.pixels.capacity() {
+            world
+                .pixels
+                .try_reserve_exact(len.saturating_sub(world.pixels.len()))
+                .map_err(|_| CpuRenderError::AllocationLimit)?;
+        }
         world.pixels.resize(len, 0);
         world.list.clear();
         world.list.set_font_scope(list.font_scope());
@@ -481,6 +511,16 @@ impl CpuUiRenderer {
                 |id| id,
             )
             .map_err(|_| CpuRenderError::InvalidDrawList)?;
+        // Match `fret-wgpu`'s `WorldSpace3D` contract by skipping backdrop blur commands.
+        for cmd in world.list.commands_mut() {
+            if let DrawCmd::BackdropBlur {
+                radius, opacity, ..
+            } = cmd
+            {
+                *radius = 0.0;
+                *opacity = 0.0;
+            }
+        }
         if self.private_glyphs.is_none()
             && list.commands().iter().any(|cmd| {
                 matches!(
@@ -499,7 +539,8 @@ impl CpuUiRenderer {
             cache.world_space = true;
         }
         let clear = std::mem::replace(&mut self.clear, Color::TRANSPARENT);
-        let result = self.render(
+        let canvas_budget = MAX_WORLD_INTERMEDIATE_BYTES.saturating_sub(len as u64);
+        let result = self.render_with_budget(
             &world.list,
             CpuTarget {
                 pixels: &mut world.pixels,
@@ -511,6 +552,7 @@ impl CpuUiRenderer {
             },
             DamageRegion::FULL,
             fonts,
+            Some(canvas_budget),
         );
         self.clear = clear;
         self.glyphs.world_space = false;
@@ -522,6 +564,72 @@ impl CpuUiRenderer {
     }
 }
 
+fn check_world_preflight_budget(
+    list: &DrawList,
+    [width, height]: [u32; 2],
+    scale_factor: f32,
+) -> Result<(), CpuRenderError> {
+    let panel_pixels = u64::from(width) * u64::from(height);
+    let rgba8_bytes = panel_pixels.saturating_mul(4);
+    let pixel_bytes = size_of::<pixel::Pixel>() as u64;
+    let root_bytes = panel_pixels.saturating_mul(pixel_bytes);
+    let mut peak_canvas_total = root_bytes;
+    if rgba8_bytes.saturating_add(peak_canvas_total) > MAX_WORLD_INTERMEDIATE_BYTES {
+        return Err(CpuRenderError::AllocationLimit);
+    }
+    let extent = PixelRect::new(width as usize, height as usize);
+    let mut transform_depth = 0usize;
+    let mut stack: Vec<u64> = Vec::new();
+    let mut depth_peak: Vec<u64> = vec![root_bytes];
+    for command in list.commands() {
+        match *command {
+            DrawCmd::PushTransform(_) => transform_depth += 1,
+            DrawCmd::PopTransform => {
+                transform_depth = transform_depth.saturating_sub(1);
+            }
+            DrawCmd::PushLayer {
+                opacity,
+                blend_mode,
+                bounds,
+                ..
+            } => {
+                let parent_pixels = stack.last().copied().unwrap_or(panel_pixels);
+                let visible = pixel::unit(opacity) > 0.0 || blend_mode == BlendMode::DstIn;
+                let layer_pixels = if !visible {
+                    0
+                } else if (!stack.is_empty() && blend_mode == BlendMode::DstIn)
+                    || transform_depth > 0
+                {
+                    parent_pixels
+                } else {
+                    let covered = PixelRect::cover(bounds, extent, scale_factor, 0.0);
+                    (covered.area() as u64).min(parent_pixels)
+                };
+                let depth = stack.len() + 1;
+                let layer_bytes = layer_pixels.saturating_mul(pixel_bytes);
+                if depth_peak.len() <= depth {
+                    depth_peak.resize(depth + 1, 0);
+                }
+                if layer_bytes > depth_peak[depth] {
+                    peak_canvas_total =
+                        peak_canvas_total.saturating_add(layer_bytes - depth_peak[depth]);
+                    depth_peak[depth] = layer_bytes;
+                    if rgba8_bytes.saturating_add(peak_canvas_total) > MAX_WORLD_INTERMEDIATE_BYTES
+                    {
+                        return Err(CpuRenderError::AllocationLimit);
+                    }
+                }
+                stack.push(layer_pixels);
+            }
+            DrawCmd::PopLayer => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct WorldRaster {
     list: DrawList,
@@ -529,56 +637,103 @@ struct WorldRaster {
 }
 
 struct WorldPlane {
-    clip: [[f32; 4]; 4],
-    forward: Homography2d,
-    inverse: Homography2d,
+    clip: [[f64; 4]; 4],
+    inverse: [[f64; 3]; 3],
 }
 
 impl WorldPlane {
     fn new(clip: [[f32; 4]; 4], bounds: Rect) -> Option<Self> {
-        // Choose homogeneous units relative to the panel so uniform camera rescaling keeps
-        // the near-plane tolerance stable.
-        let reference_w = f64::from(clip[3][3])
-            .abs()
-            .max((f64::from(clip[0][3]) * f64::from(bounds.width)).abs())
-            .max((f64::from(clip[1][3]) * f64::from(bounds.height)).abs());
-        if reference_w == 0.0 {
+        if !clip.iter().flatten().all(|value| value.is_finite()) {
             return None;
         }
-        let clip = clip.map(|column| column.map(|value| (f64::from(value) / reference_w) as f32));
-        let forward = Homography2d::from_mat4_z0(clip);
-        forward.bounds(bounds)?;
+        // Normalize homogeneous units relative to the panel so uniform camera rescaling
+        // produces identical clip-space coordinates.
+        let clip = clip.map(|column| column.map(f64::from));
+        let reference_w = clip[3][3]
+            .abs()
+            .max((clip[0][3] * f64::from(bounds.width)).abs())
+            .max((clip[1][3] * f64::from(bounds.height)).abs());
+        if !reference_w.is_finite() || reference_w == 0.0 {
+            return None;
+        }
+        let clip = clip.map(|column| column.map(|value| value / reference_w));
+        if !clip.iter().flatten().all(|value| value.is_finite()) {
+            return None;
+        }
+        let forward = [
+            [clip[0][0], clip[0][1], clip[0][3]],
+            [clip[1][0], clip[1][1], clip[1][3]],
+            [clip[3][0], clip[3][1], clip[3][3]],
+        ];
         let plane = Self {
             clip,
-            forward,
-            inverse: forward.inverse()?,
+            inverse: invert_3x3(forward)?,
         };
         let [width, height] = [bounds.width, bounds.height];
         let corners = [[0.0, 0.0], [width, 0.0], [0.0, height], [width, height]]
-            .map(|point| plane.depth_distances(point));
-        if (0..2).any(|boundary| corners.iter().all(|point| point[boundary] < 0.0)) {
+            .map(|[x, y]| plane.clip_zw(f64::from(x), f64::from(y)));
+        // Reject panels wholly outside WebGPU clip space (`w > 0 && 0 <= z <= w`).
+        if corners.iter().all(|&(_, w)| !w.is_finite() || w <= 0.0)
+            || corners.iter().all(|&(z, _)| !z.is_finite() || z < 0.0)
+            || corners
+                .iter()
+                .all(|&(z, w)| !(w - z).is_finite() || w - z < 0.0)
+        {
             return None;
         }
         Some(plane)
     }
 
-    fn unproject(&self, point: [f32; 2]) -> Option<[f32; 2]> {
-        let local = self.forward.unproject_with_inverse(self.inverse, point)?;
-        self.depth_distances(local)
-            .into_iter()
-            .all(|distance| distance >= 0.0)
-            .then_some(local)
+    fn unproject(&self, [ndc_x, ndc_y]: [f32; 2]) -> Option<[f32; 2]> {
+        let [nx, ny] = [f64::from(ndc_x), f64::from(ndc_y)];
+        let [c0, c1, c2] = self.inverse;
+        let hx = c0[0] * nx + c1[0] * ny + c2[0];
+        let hy = c0[1] * nx + c1[1] * ny + c2[1];
+        let hw = c0[2] * nx + c1[2] * ny + c2[2];
+        if !hw.is_finite() || hw == 0.0 {
+            return None;
+        }
+        let local_x = hx / hw;
+        let local_y = hy / hw;
+        if !local_x.is_finite() || !local_y.is_finite() {
+            return None;
+        }
+        let (clip_z, clip_w) = self.clip_zw(local_x, local_y);
+        if !clip_z.is_finite()
+            || !clip_w.is_finite()
+            || clip_w <= 0.0
+            || clip_z < 0.0
+            || clip_z > clip_w
+        {
+            return None;
+        }
+        let local = [local_x as f32, local_y as f32];
+        local.into_iter().all(f32::is_finite).then_some(local)
     }
 
-    fn depth_distances(&self, [x, y]: [f32; 2]) -> [f64; 2] {
-        let evaluate = |row: usize| {
-            f64::from(self.clip[0][row]) * f64::from(x)
-                + f64::from(self.clip[1][row]) * f64::from(y)
-                + f64::from(self.clip[3][row])
-        };
-        let depth = evaluate(2);
-        [depth, evaluate(3) - depth]
+    fn clip_zw(&self, x: f64, y: f64) -> (f64, f64) {
+        let evaluate =
+            |row: usize| self.clip[0][row] * x + self.clip[1][row] * y + self.clip[3][row];
+        (evaluate(2), evaluate(3))
     }
+}
+
+fn invert_3x3(matrix: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let [x, y, t] = matrix;
+    let cross = |[ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]| {
+        [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+    };
+    let rows = [cross(y, t), cross(t, x), cross(x, y)];
+    let det: f64 = x.into_iter().zip(rows[0]).map(|(a, b)| a * b).sum();
+    if !det.is_finite() || det == 0.0 {
+        return None;
+    }
+    let columns = std::array::from_fn(|col| rows.map(|row| row[col] / det));
+    columns
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite())
+        .then_some(columns)
 }
 
 struct WorldImage<'a> {
@@ -662,10 +817,10 @@ fn native_bands(
     band: Band<'_>,
     dirty: &[PixelRect],
     requested: usize,
-) -> usize {
+) -> Result<usize, CpuRenderError> {
     use std::sync::{
         Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     const PIXELS_PER_BAND: usize = 65_536;
@@ -690,6 +845,9 @@ fn native_bands(
         return frame.render_band(scratch, band, dirty);
     }
     if workers.len() < count - 1 {
+        workers
+            .try_reserve_exact((count - 1) - workers.len())
+            .map_err(|_| CpuRenderError::AllocationLimit)?;
         workers.resize_with(count - 1, Scratch::default);
     }
     let Band {
@@ -706,8 +864,12 @@ fn native_bands(
             .chain(std::iter::once(scratch)),
     ));
     let touched = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
     let render_bands = || {
         loop {
+            if failed.load(Ordering::Relaxed) {
+                break;
+            }
             let (scratch, band) = {
                 let mut jobs = jobs.lock().unwrap_or_else(PoisonError::into_inner);
                 let (y, remaining, workers) = &mut *jobs;
@@ -729,7 +891,15 @@ fn native_bands(
                     },
                 )
             };
-            touched.fetch_add(frame.render_band(scratch, band, dirty), Ordering::Relaxed);
+            match frame.render_band(scratch, band, dirty) {
+                Ok(count) => {
+                    touched.fetch_add(count, Ordering::Relaxed);
+                }
+                Err(_) => {
+                    failed.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
         }
     };
     std::thread::scope(|scope| {
@@ -744,7 +914,11 @@ fn native_bands(
         }
         render_bands();
     });
-    touched.into_inner()
+    if failed.into_inner() {
+        Err(CpuRenderError::AllocationLimit)
+    } else {
+        Ok(touched.into_inner())
+    }
 }
 
 #[cfg(test)]

@@ -1146,7 +1146,13 @@ impl Journal {
         if let Some(attributions) = attributions {
             attributions.rollback(self.attributions);
         }
+        let live_localizer_generation = state.environment.localizer_generation;
+        let localizer_replaced = live_localizer_generation != self.environment.localizer_generation;
         state.environment = self.environment;
+        if localizer_replaced {
+            state.environment.localizer_generation = live_localizer_generation;
+            state.environment.locale_revision = None;
+        }
         self.touched
     }
 
@@ -1278,5 +1284,130 @@ mod tests {
         store.sync_localizer();
         store.sync_tree_language(&mut tree);
         assert_eq!(tree.root_direction(), Direction::Ltr);
+    }
+
+    #[test]
+    fn rejected_publication_preserves_monotonic_localizer_generation_and_invalidates_revision() {
+        struct SameRevisionLocalizer;
+        impl Localizer for SameRevisionLocalizer {
+            fn revision(&self) -> u64 {
+                0
+            }
+            fn locale(&self) -> &str {
+                "en"
+            }
+            fn direction(&self) -> Direction {
+                Direction::Ltr
+            }
+            fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+                false
+            }
+        }
+
+        let mut store = DataStore::new();
+        let mut tree = UiTree::new();
+        store.set_localizer(Some(Box::new(SameRevisionLocalizer)));
+        store.sync_localizer();
+        let before_generation = store.localizer_generation();
+        let before_locale_rev = store.get(PathId::LOCALE_REV).cloned();
+
+        let mut publication = store.begin_publication().unwrap();
+        publication
+            .prepare_mount(MountToken::default(), |store| {
+                store.set_localizer(Some(Box::new(SameRevisionLocalizer)));
+                store.sync_localizer();
+                Ok(())
+            })
+            .unwrap();
+        publication.reject_publication(&mut tree);
+        drop(publication);
+
+        assert!(store.localizer_generation() > before_generation);
+        assert_eq!(store.state.environment.locale_revision, None);
+        store.sync_localizer();
+        assert_eq!(store.state.environment.locale_revision, Some(Some(0)));
+        assert_ne!(store.get(PathId::LOCALE_REV), before_locale_rev.as_ref());
+    }
+
+    #[cfg(feature = "source")]
+    #[test]
+    fn rejected_publication_same_locale_localizer_still_refreshes_mounted_bundle() {
+        use crate::{
+            i18n::InputPrompt,
+            runtime::{BundleMountOptions, FretBundle},
+        };
+        use fret_compiler::{CompileOptions, MemoryPackageFs};
+
+        struct PromptLocalizer(&'static str);
+        impl Localizer for PromptLocalizer {
+            fn revision(&self) -> u64 {
+                0
+            }
+            fn locale(&self) -> &str {
+                "en"
+            }
+            fn direction(&self) -> Direction {
+                Direction::Ltr
+            }
+            fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+                false
+            }
+            fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
+                (action == "accept").then(|| InputPrompt {
+                    width: 18.0,
+                    height: 12.0,
+                    alt: self.0.into(),
+                })
+            }
+        }
+
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname = 'prompts'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[i18n]\ncanonical = 'locales/en.ftl'\n",
+        );
+        files.insert_text(
+            "locales/en.ftl",
+            "prompt = Press <span data-l10n-name=\"accept\"/>\n",
+        );
+        files.insert_text(
+            "main.fret",
+            r#"@fret(1)
+action accept()
+export component Main() {
+    rich_text &label(t("prompt", inline: { accept: input_prompt(accept) }))
+}
+"#,
+        );
+        let bundle =
+            FretBundle::compile_package(&files, "", None, &CompileOptions::default()).unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        store.set_localizer(Some(Box::new(PromptLocalizer("A"))));
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+            .unwrap();
+        let node = mount.named_node("label").unwrap();
+        assert_eq!(
+            tree.semantic_node(node).unwrap().label.as_deref(),
+            Some("Press A")
+        );
+
+        let mut publication = store.begin_publication().unwrap();
+        publication
+            .prepare_mount(MountToken::default(), |store| {
+                store.set_localizer(Some(Box::new(PromptLocalizer("B"))));
+                store.sync_localizer();
+                Ok(())
+            })
+            .unwrap();
+        publication.reject_publication(&mut tree);
+        drop(publication);
+
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            tree.semantic_node(node).unwrap().label.as_deref(),
+            Some("Press B")
+        );
     }
 }

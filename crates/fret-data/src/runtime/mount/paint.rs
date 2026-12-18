@@ -118,7 +118,9 @@ impl InlineIcon {
             }
             if let Some(NodeKind::Icon(existing)) = tree.kind(id)
                 && (existing == &icon
-                    || (existing.view_box() == icon.view_box() && existing.paths() == icon.paths()))
+                    || (existing.view_box() == icon.view_box()
+                        && existing.is_mirrored_horizontal() == icon.is_mirrored_horizontal()
+                        && existing.paths() == icon.paths()))
             {
                 return Ok(());
             }
@@ -253,9 +255,13 @@ pub(super) fn set_text(
                 .map_err(tree_error)?;
         }
         let reference = match text {
-            vm::Text::Ref(text) => text,
-            vm::Text::Borrowed(text) => tree.push_scratch_str(text).ok_or(super::QUOTA)?,
-            vm::Text::Shared(text) => tree.push_scratch_str(text).ok_or(super::QUOTA)?,
+            vm::Text::Ref(text) | vm::Text::InlineRef { text, .. } => text,
+            vm::Text::Borrowed(text) | vm::Text::InlineBorrowed { text, .. } => {
+                tree.push_scratch_str(text).ok_or(super::QUOTA)?
+            }
+            vm::Text::Shared(text) | vm::Text::InlineShared { text, .. } => {
+                tree.push_scratch_str(text).ok_or(super::QUOTA)?
+            }
         };
         tree.set_node_text_from_str_ref(node, bundle.text_bytes(), reference);
         return Ok(());
@@ -285,7 +291,8 @@ pub(super) fn set_text(
     let mut text = String::new();
     let mut alternate = has_inline.then(String::new);
     let mut styles = Vec::new();
-    let mut inline_boxes = Vec::new();
+    let mut inline_boxes: Vec<fret_core::text::InlineBox> = Vec::new();
+    let mut next_fallback_slot = 0u64;
     let mut last_prompt_end = None;
     for span in spans() {
         let Some(span) = span else {
@@ -301,7 +308,32 @@ pub(super) fn set_text(
             );
         }
         if let Some(size) = span.inline_size {
-            let Some(token) = RichToken::new(inline_boxes.len() as u64, size, next.into()) else {
+            let slot_id = if let Some(base) = span.text.inline_slot() {
+                let mut candidate = base;
+                let mut duplicate = 1u64;
+                while inline_boxes.iter().any(|existing| existing.id == candidate) {
+                    let mut bytes = [0u8; 16];
+                    bytes[..8].copy_from_slice(&base.to_le_bytes());
+                    bytes[8..].copy_from_slice(&duplicate.to_le_bytes());
+                    candidate = fret_loader::blake3_64(&bytes) | (1u64 << 63);
+                    duplicate = duplicate.saturating_add(1);
+                }
+                candidate
+            } else {
+                while inline_boxes
+                    .iter()
+                    .any(|existing| existing.id == next_fallback_slot)
+                    || spans()
+                        .flatten()
+                        .any(|candidate| candidate.text.inline_slot() == Some(next_fallback_slot))
+                {
+                    next_fallback_slot = next_fallback_slot.saturating_add(1);
+                }
+                let assigned = next_fallback_slot;
+                next_fallback_slot = next_fallback_slot.saturating_add(1);
+                assigned
+            };
+            let Some(token) = RichToken::new(slot_id, size, next.into()) else {
                 return Ok(());
             };
             if let Some(end) = last_prompt_end {
@@ -341,11 +373,14 @@ pub(super) fn set_text(
         Some(NodeKind::RichText(current)) => Some(current.as_ref()),
         _ => None,
     };
-    // Keep host placement for stable slots when a prompt's accessible label changes.
-    if let Some(current) = current.filter(|current| current.text == rich.text) {
-        for (old, new) in current.inline_boxes.iter().zip(&mut rich.inline_boxes) {
-            if (old.id, old.index, old.width, old.height)
-                == (new.id, new.index, new.width, new.height)
+    // Keep host placement for stable slots across label and locale updates
+    // while each slot retains its identity and logical dimensions.
+    if let Some(current) = current {
+        for new in &mut rich.inline_boxes {
+            if let Some(old) = current
+                .inline_boxes
+                .iter()
+                .find(|old| old.id == new.id && old.width == new.width && old.height == new.height)
             {
                 new.baseline = old.baseline;
                 new.vertical_align = old.vertical_align;

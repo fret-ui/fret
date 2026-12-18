@@ -1,5 +1,5 @@
 use fret_render::{
-    Affine2d, ClipBox, ClipShape, Corners, DrawCmd, DrawList, GlyphKey, PositionedGlyph, QuadPaint,
+    ClipBox, ClipShape, Corners, DrawCmd, DrawList, GlyphKey, PositionedGlyph, QuadPaint,
     SpriteRadialFill, TexturePaint,
 };
 use parley::layout::PositionedLayoutItem;
@@ -134,18 +134,11 @@ pub(super) fn paint_inline_prompts(
                 }
             }
             RichTokenVisual::Icon { icon, tint, mirror } => {
-                let reflected = directional(*mirror);
-                if reflected {
-                    let reflection = Affine2d::from_cols(
-                        [-1.0, 0.0],
-                        [0.0, 1.0],
-                        [2.0 * bounds.x + bounds.width, 0.0],
-                    );
-                    out.push_transform(reflection.matrix());
-                }
-                out.push_icon(icon, bounds, tint.modulate_alpha(opacity));
-                if reflected {
-                    out.push(DrawCmd::PopTransform);
+                let color = tint.modulate_alpha(opacity);
+                if directional(*mirror) {
+                    out.push_icon(&icon.mirrored_horizontal(), bounds, color);
+                } else {
+                    out.push_icon(icon, bounds, color);
                 }
             }
             RichTokenVisual::Keycap { caption, fill, ink } => {

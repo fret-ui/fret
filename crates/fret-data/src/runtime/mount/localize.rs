@@ -407,4 +407,185 @@ export component Main() {
             Some("Press Enter to open")
         );
     }
+
+    #[test]
+    fn reordered_translation_preserves_named_inline_slot_identity_and_placement() {
+        use fret_core::{
+            layout::{LayoutPass, ViewportMetrics},
+            paint::{PaintCache, extract_draw_list},
+            text::{MirrorPolicy, TextLayoutCache},
+        };
+        use fret_render::{DrawCmd, DrawList, TextureId, UvRect};
+
+        struct PairPrompts {
+            locale: &'static str,
+            accept: RichInlineBinding,
+            cancel: RichInlineBinding,
+        }
+
+        impl Localizer for PairPrompts {
+            fn revision(&self) -> u64 {
+                0
+            }
+            fn locale(&self) -> &str {
+                self.locale
+            }
+            fn direction(&self) -> Direction {
+                Direction::Ltr
+            }
+            fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+                false
+            }
+            fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
+                match action {
+                    "accept" => Some(InputPrompt::from_inline_binding(&self.accept)),
+                    "cancel" => Some(InputPrompt::from_inline_binding(&self.cancel)),
+                    _ => None,
+                }
+            }
+        }
+
+        let sprite_binding = |texture: u32, alt: &str, baseline: f32, align: VerticalAlign| {
+            RichInlineBinding::new(
+                [18.0, 12.0],
+                alt,
+                RichTokenVisual::Sprite {
+                    texture: TextureId(texture),
+                    uv: UvRect::FULL,
+                    tint: Color::WHITE,
+                    mirror: MirrorPolicy::None,
+                    hold: None,
+                },
+            )
+            .unwrap()
+            .with_baseline(baseline)
+            .unwrap()
+            .with_vertical_align(align)
+        };
+
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname = 'prompts'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[i18n]\ncanonical = 'locales/en.ftl'\nlocales = ['ja']\n",
+        );
+        files.insert_text(
+            "locales/en.ftl",
+            "prompt = Press <span data-l10n-name=\"accept\"/> or <span data-l10n-name=\"cancel\"/>\n",
+        );
+        files.insert_text(
+            "locales/ja.ftl",
+            "prompt = <span data-l10n-name=\"cancel\"/> か <span data-l10n-name=\"accept\"/> を押す\n",
+        );
+        files.insert_text(
+            "main.fret",
+            r#"@fret(1)
+action accept()
+action cancel()
+export component Main() {
+    rich_text &label(t("prompt", inline: { accept: input_prompt(accept), cancel: input_prompt(cancel) }))
+}
+"#,
+        );
+        let bundle =
+            FretBundle::compile_package(&files, "", None, &CompileOptions::default()).unwrap();
+        let accept = sprite_binding(1, "Confirm", 6.0, VerticalAlign::TOP);
+        let cancel = sprite_binding(2, "Back", 9.5, VerticalAlign::MIDDLE);
+
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        store.set_localizer(Some(Box::new(PairPrompts {
+            locale: "en",
+            accept: accept.clone(),
+            cancel: cancel.clone(),
+        })));
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+            .unwrap();
+        let node = mount.named_node("label").unwrap();
+        let Some(NodeKind::RichText(english)) = tree.kind(node) else {
+            panic!("rich prompt")
+        };
+        assert_eq!(english.inline_boxes.len(), 2);
+        let accept_slot = english.inline_boxes[0].id;
+        let cancel_slot = english.inline_boxes[1].id;
+        assert_eq!((accept_slot, cancel_slot), (0, 1));
+        assert!(
+            tree.bind_rich_inline_slot(node, accept_slot, &accept)
+                .unwrap()
+        );
+        assert!(
+            tree.bind_rich_inline_slot(node, cancel_slot, &cancel)
+                .unwrap()
+        );
+        assert_eq!(
+            tree.semantic_node(node).unwrap().label.as_deref(),
+            Some("Press Confirm or Back")
+        );
+
+        let mut text = TextLayoutCache::new();
+        let mut paint_cache = PaintCache::new();
+        let mut sprite_x = |tree: &mut UiTree, texture: TextureId| {
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([320.0, 64.0])).with_text(&mut text, 1.0),
+            );
+            let mut draw = DrawList::new();
+            extract_draw_list(tree, node, &mut text, &mut paint_cache, 1.0, &mut draw);
+            draw.commands()
+                .iter()
+                .find_map(|cmd| match *cmd {
+                    DrawCmd::Sprite {
+                        texture: id,
+                        bounds,
+                        ..
+                    } if id == texture => Some(bounds.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(sprite_x(&mut tree, TextureId(1)) < sprite_x(&mut tree, TextureId(2)));
+
+        store.set_localizer(Some(Box::new(PairPrompts {
+            locale: "ja",
+            accept: accept.clone(),
+            cancel: cancel.clone(),
+        })));
+        mount.flush(&mut tree, &mut store).unwrap();
+
+        let Some(NodeKind::RichText(japanese)) = tree.kind(node) else {
+            panic!("rich prompt")
+        };
+        assert_eq!(japanese.inline_boxes.len(), 2);
+        assert_eq!(japanese.inline_boxes[0].id, cancel_slot);
+        assert_eq!(japanese.inline_boxes[0].baseline, Some(9.5));
+        assert_eq!(
+            japanese.inline_boxes[0].vertical_align,
+            VerticalAlign::MIDDLE
+        );
+        assert_eq!(japanese.inline_boxes[1].id, accept_slot);
+        assert_eq!(japanese.inline_boxes[1].baseline, Some(6.0));
+        assert_eq!(japanese.inline_boxes[1].vertical_align, VerticalAlign::TOP);
+        assert_eq!(
+            tree.semantic_node(node).unwrap().label.as_deref(),
+            Some("Back か Confirm を押す")
+        );
+        let paints = tree
+            .text_style(node)
+            .and_then(|style| style.inline_token_paints.as_deref())
+            .unwrap();
+        assert_eq!(
+            paints
+                .iter()
+                .find(|paint| paint.slot == accept_slot)
+                .map(|paint| &paint.visual),
+            Some(accept.visual())
+        );
+        assert_eq!(
+            paints
+                .iter()
+                .find(|paint| paint.slot == cancel_slot)
+                .map(|paint| &paint.visual),
+            Some(cancel.visual())
+        );
+        assert!(sprite_x(&mut tree, TextureId(2)) < sprite_x(&mut tree, TextureId(1)));
+    }
 }

@@ -273,6 +273,7 @@ fn visual_hot_swap_preserves_inline_geometry_and_layout_cache() {
 fn rtl_reorders_inline_slots_and_mirrors_the_directional_visuals() {
     let catalog = catalog();
     let parts = [Inline("map"), Text(" + "), Inline("next")];
+    let mut icon_ids = Vec::new();
     for (direction, rtl) in [(TextDirection::Ltr, false), (TextDirection::Rtl, true)] {
         let (rich, alt, paints) = catalog.assemble(parts).unwrap();
         let (mut tree, id, mut text) = label(direction);
@@ -301,28 +302,29 @@ fn rtl_reorders_inline_slots_and_mirrors_the_directional_visuals() {
             })
             .unwrap();
         assert_eq!([uv.u0, uv.u1], if rtl { [1.0, 0.25] } else { [0.25, 1.0] });
-        let (index, bounds, tint) = draw
+        let (icon_index, tint) = draw
             .commands()
             .iter()
-            .enumerate()
-            .find_map(|(index, cmd)| match *cmd {
+            .find_map(|cmd| match *cmd {
                 DrawCmd::GlyphRun {
-                    source: GlyphRunSource::Icon { bounds, .. },
+                    source: GlyphRunSource::Icon { index, .. },
                     color,
                     ..
-                } => Some((index, bounds, color)),
+                } => Some((index, color)),
                 _ => None,
             })
             .unwrap();
         assert_eq!(tint.a, 0.625);
-        if rtl {
-            let DrawCmd::PushTransform(transform) = draw.commands()[index - 1] else {
-                panic!("icon reflection")
-            };
-            let transform = draw.transform(transform).unwrap();
-            assert_eq!(transform[0][0], -1.0);
-            assert_eq!(transform[3][0], 2.0 * bounds.x + bounds.width);
-            assert!(matches!(draw.commands()[index + 1], DrawCmd::PopTransform));
-        }
+        let drawn_icon = &draw.icons()[icon_index as usize];
+        assert_eq!(drawn_icon.is_mirrored_horizontal(), rtl);
+        icon_ids.push(drawn_icon.id());
+        assert!(
+            !draw
+                .commands()
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::PushTransform(_))),
+            "directional icon mirroring must not flip transform winding"
+        );
     }
+    assert_ne!(icon_ids[0], icon_ids[1]);
 }
