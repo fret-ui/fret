@@ -36,6 +36,8 @@ use fret_host::{
     },
 };
 #[cfg(test)]
+use fret_host::session::HostSession;
+#[cfg(test)]
 use fret_render::Color;
 use fret_render::UiSurface;
 use fret_table::DATA_TABLE_TAG;
