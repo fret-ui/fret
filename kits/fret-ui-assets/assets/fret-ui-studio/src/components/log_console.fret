@@ -249,8 +249,7 @@ skin LogHeaderSkin(compact: Bool = false) {
     border_bottom_width: 1px
     border_color: $StudioTokens.border.default
     when compact {
-        pad_x: $StudioTokens.space.xs
-        gap: $StudioTokens.space.xs
+        pad_y: $StudioTokens.space.xs
     }
 }
 

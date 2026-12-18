@@ -933,7 +933,7 @@ fn dropped_chrome_candidate_keeps_modal_fence_until_visibility_commit() {
         .unwrap();
     assert_eq!(
         dock.admit_presentation(&frame).unwrap(),
-        [None, Some(SIBLING)]
+        [None, Some(SIBLING), None]
     );
     dock.commit_presentation(frame, mapping);
     assert!(host.dock_modal_pane().is_none());
