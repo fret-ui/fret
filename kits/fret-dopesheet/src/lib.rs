@@ -5,3 +5,9 @@
 #![warn(missing_docs)]
 
 pub use dopesheet;
+
+mod paint;
+mod style;
+
+pub use paint::{DopesheetClipPainter, DopesheetOverlay, DopesheetRenderer};
+pub use style::DopesheetStyle;
