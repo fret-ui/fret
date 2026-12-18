@@ -65,7 +65,7 @@ use winit::{
 };
 
 #[derive(Clone, Copy, Default)]
-pub(super) enum InputStamp<'a> {
+pub(in crate::session) enum InputStamp<'a> {
     #[default]
     Unstamped,
     Pointer(InputDeviceId, Option<PhysicalPress>),

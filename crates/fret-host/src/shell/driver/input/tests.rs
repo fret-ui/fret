@@ -167,6 +167,53 @@ fn empty_preedit_fence_cannot_end_a_replacement_editor_composition() {
     assert_eq!(ui.tree.marked_range_utf16(replacement), Some(marked));
 }
 
+#[test]
+fn injected_surface_dispatch_clock_uses_controlled_virtual_deltas() {
+    use std::time::Duration;
+
+    use fret_core::{ActionId, KeyBinding, KeyChord, KeyCode, KeyStroke, NodeKind, NodeStyle};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let prefix = KeyStroke::logical(KeyCode::Function(2), Default::default());
+    let suffix = KeyStroke::logical(KeyCode::Function(3), Default::default());
+    let mut single = KeyBinding::new(KeyChord::single(prefix.clone()), ActionId(1));
+    single.args = Some("timeout".into());
+    tree.keymap_mut().bind(single);
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::new([prefix.clone().into(), suffix.clone().into()]).unwrap(),
+        ActionId(2),
+    ));
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let start = ui.clock.instant_at(Duration::from_secs(10)).unwrap();
+    assert!(!ui.advance_shortcut_clock(start));
+    assert!(
+        dispatch_stamped_input(
+            &mut ui,
+            &InputEvent::KeyDown {
+                stroke: prefix,
+                repeat: false,
+            },
+            InputOrigin::Real,
+            InputStamp::Unstamped,
+            |_| None,
+        )
+        .consumed
+    );
+    assert_eq!(ui.shortcut_deadline(), Some(start + Duration::from_secs(1)));
+    assert!(!ui.advance_shortcut_clock(start + Duration::from_millis(999)));
+    assert!(ui.advance_shortcut_clock(start + Duration::from_secs(2)));
+    assert_eq!(ui.shortcut_deadline(), None);
+    assert!(matches!(
+        ui.tree.pending_actions(),
+        [fret_core::UiAction::Trigger {
+            action: ActionId(1),
+            payload: Some(payload),
+            ..
+        }] if payload.as_str() == Some("timeout")
+    ));
+}
+
 #[cfg(feature = "backend-cpu")]
 impl Driver<()> {
     pub(in crate::session) fn native_input_cleanup_fence(

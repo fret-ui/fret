@@ -2,11 +2,10 @@
 
 use std::time::Instant;
 
-use fret_core::input::{InputDeviceId, ScrollPhase, ScrollSessionState};
+use fret_core::input::InputDeviceId;
 use fret_core::{
     FrameStage, InputEvent, InputOrigin, InputResponse, InputSample, PointerId, UiTree,
 };
-use fret_data::frame::SurfaceFrameInput;
 use winit::event::{Ime, Modifiers as NativeModifiers};
 use winit::event_loop::{ActiveEventLoop, DeviceEvents};
 
@@ -14,17 +13,23 @@ use super::{
     Driver, InputStamp,
     modal_fence::{InputFence, degrade_for_cleanup},
 };
-use crate::session::docking::{DockContact, DockContainer};
+use crate::session::docking::DockContact;
 use crate::session::driver::{ActionEvent, drain_actions};
 use crate::session::input::{
     PhysicalPress, cancel_intercepted_key_chord, cancel_intercepted_key_release,
-    dispatch_surface_input, intercept_skips_input, native_ime_consumes_terminating_key,
-    native_ime_process_key, prepare_native_input,
+    intercept_skips_input, native_ime_consumes_terminating_key, native_ime_process_key,
+    prepare_native_input,
 };
 use crate::session::key::input_modifiers;
-use crate::session::window::{NativeWindow, PointerCaptureFallback, live_window};
+use crate::session::window::{PointerCaptureFallback, live_window};
 use crate::session::{HostApp, HostSession, HostedSurface, NativeKey};
 use crate::{HostWindowId, SurfaceId};
+
+mod admission;
+mod execution;
+mod reconciliation;
+
+use admission::dispatch_frame_input;
 
 pub(in crate::session::driver) fn dispatch_stamped_input(
     ui: &mut HostedSurface,
@@ -37,7 +42,7 @@ pub(in crate::session::driver) fn dispatch_stamped_input(
         InputStamp::Transfer(press) => {
             crate::session::driver::drag::dispatch_transfer(ui, press, event)
         }
-        _ => dispatch_surface_input(
+        _ => execution::dispatch_surface_input(
             ui,
             event,
             origin,
@@ -76,23 +81,6 @@ pub(in crate::session::driver) fn failed_lock_acquisition(
     applied: bool,
 ) -> bool {
     request == Some(true) && !applied
-}
-
-fn dispatch_frame_input(
-    window: &NativeWindow,
-    dock: Option<&DockContainer>,
-    surface: SurfaceId,
-    ui: &HostedSurface,
-) -> Option<SurfaceFrameInput> {
-    if let Some(dock) = dock {
-        dock.placement(surface)
-            .or(window
-                .pane_placement
-                .filter(|_| window.active == Some(surface)))
-            .map(|pane| window.pane_input(pane, ui, 0.0, window.input_mapping()))
-    } else {
-        Some(window.frame_input(ui, 0.0))
-    }
 }
 
 impl<A: HostApp> Driver<A> {
@@ -297,13 +285,25 @@ impl<A: HostApp> Driver<A> {
         sample: InputSample,
         stamp: InputStamp,
     ) -> InputResponse {
+        self.dispatch_surface_input_at(event_loop, id, surface, sample, stamp, Instant::now())
+    }
+
+    pub(in crate::session) fn dispatch_surface_input_at(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        sample: InputSample,
+        stamp: InputStamp,
+        now: Instant,
+    ) -> InputResponse {
         let ended = match sample.event {
             InputEvent::PointerUp { id, .. } | InputEvent::PointerCancel { id } => Some(id),
             _ => None,
         };
-        let response = self.dispatch_to(event_loop, id, Some(surface), sample, stamp);
+        let response = self.dispatch_to_at(event_loop, id, Some(surface), sample, stamp, now);
         if let Some(pointer) = ended {
-            self.finish_dock_touch(event_loop, id, surface, pointer);
+            self.finish_dock_touch_at(event_loop, id, surface, pointer, now);
         }
         response
     }
@@ -355,19 +355,26 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
         target: Option<SurfaceId>,
+        sample: InputSample,
+        stamp: InputStamp,
+    ) -> InputResponse {
+        self.dispatch_to_at(event_loop, id, target, sample, stamp, Instant::now())
+    }
+
+    pub(in crate::session) fn dispatch_to_at(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        target: Option<SurfaceId>,
         InputSample { mut event, origin }: InputSample,
         stamp: InputStamp,
+        now: Instant,
     ) -> InputResponse {
         let blocked = self.session.modal_blocks_target(id, target);
         if blocked && !stamp.modal_cleanup(&mut event) {
             return InputResponse::default().with(|response| response.consumed = true);
         }
-        let now = Instant::now();
-        let Some((surface, native_window)) = self
-            .session
-            .windows
-            .get(&id)
-            .and_then(|window| Some((target.or(window.active)?, window.window.id())))
+        let Some((surface, native_window)) = admission::target_window(&self.session, id, target)
         else {
             return InputResponse::default();
         };
@@ -395,12 +402,13 @@ impl<A: HostApp> Driver<A> {
             })
         };
         if blocked && matches!(event, InputEvent::KeyUp { .. }) {
-            return self.cleanup_input(
+            return self.cleanup_input_at(
                 id,
                 (target, surface),
                 InputSample { event, origin },
                 stamp,
                 fence.as_ref(),
+                now,
             );
         }
         self.advance_window_shortcut_clock(event_loop, id, now);
@@ -414,12 +422,13 @@ impl<A: HostApp> Driver<A> {
             .is_some_and(|(ui, _)| ui.store.has_pending_publication(&ui.tree))
         {
             if !target_is_current(&self.session, &event) {
-                return self.cleanup_input(
+                return self.cleanup_input_at(
                     id,
                     (target, surface),
                     InputSample { event, origin },
                     stamp,
                     fence.as_ref(),
+                    now,
                 );
             }
             let host = &mut self.session;
@@ -435,23 +444,25 @@ impl<A: HostApp> Driver<A> {
             let prior =
                 self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
             if prior.suppressed || !target_is_current(&self.session, &event) {
-                return self.cleanup_input(
+                return self.cleanup_input_at(
                     id,
                     (target, surface),
                     InputSample { event, origin },
                     stamp,
                     fence.as_ref(),
+                    now,
                 );
             }
         }
         if self.session.modal_blocks_target(id, Some(surface)) {
             if matches!(event, InputEvent::KeyUp { .. }) {
-                return self.cleanup_input(
+                return self.cleanup_input_at(
                     id,
                     (target, surface),
                     InputSample { event, origin },
                     stamp,
                     fence.as_ref(),
+                    now,
                 );
             }
             if !stamp.modal_cleanup(&mut event) {
@@ -465,12 +476,13 @@ impl<A: HostApp> Driver<A> {
         {
             let response = self.preempt_live_edits(event_loop, id, surface);
             if response.suppressed {
-                return self.cleanup_input(
+                return self.cleanup_input_at(
                     id,
                     (target, surface),
                     InputSample { event, origin },
                     stamp,
                     fence.as_ref(),
+                    now,
                 );
             }
             if interrupt == crate::driver_core::EditInterrupt::Escape {
@@ -541,12 +553,13 @@ impl<A: HostApp> Driver<A> {
             Ok(None) => {
                 let mut cleanup = sample;
                 if degrade_for_cleanup(&mut cleanup.event, stamp) {
-                    return self.cleanup_input(
+                    return self.cleanup_input_at(
                         id,
                         (target, surface),
                         cleanup,
                         stamp,
                         fence.as_ref(),
+                        now,
                     );
                 }
                 if ui.tree.has_dirty_visuals() {
@@ -558,7 +571,14 @@ impl<A: HostApp> Driver<A> {
             }
             Err(error) => {
                 self.app.on_error(id, &error.to_string());
-                return self.cleanup_input(id, (target, surface), sample, stamp, fence.as_ref());
+                return self.cleanup_input_at(
+                    id,
+                    (target, surface),
+                    sample,
+                    stamp,
+                    fence.as_ref(),
+                    now,
+                );
             }
         };
         let InputSample { mut event, origin } = sample;
@@ -620,33 +640,17 @@ impl<A: HostApp> Driver<A> {
                 .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
             return response;
         }
-        if window.a11y.is_active()
-            || id == HostWindowId::PRIMARY
-                && host.dock.as_ref().is_some_and(|dock| dock.a11y.active)
-        {
-            if let Some(mut scroll) = stamp.scroll(&event) {
-                if matches!(
-                    ui.tree.scroll_session_state(ui.root, scroll.sample.source),
-                    Some(ScrollSessionState::RetiredTail)
-                ) && !matches!(scroll.sample.phase, ScrollPhase::Ended)
-                {
-                    scroll.state = Some(ScrollSessionState::RetiredTail);
-                }
-                if response.consumed
-                    || matches!(
-                        scroll.sample.phase,
-                        ScrollPhase::Ended | ScrollPhase::Cancelled
-                    )
-                {
-                    ui.accessibility_scroll.observe(scroll, now);
-                }
-            } else if origin == InputOrigin::Real
-                && let InputEvent::PointerDown { id: pointer, .. }
-                | InputEvent::PointerMove { id: pointer, .. } = event
-            {
-                ui.observe_accessibility_pointer(stamp.device().unwrap_or_default(), pointer);
-            }
-        }
+        reconciliation::reconcile_accessibility(
+            ui,
+            &event,
+            origin,
+            stamp,
+            &response,
+            now,
+            window.a11y.is_active()
+                || id == HostWindowId::PRIMARY
+                    && host.dock.as_ref().is_some_and(|dock| dock.a11y.active),
+        );
         response.consumed |= intercepted;
         if let Some(editor) = response.primary_paste
             && let Ok(text) = host
