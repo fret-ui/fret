@@ -280,14 +280,57 @@ pub(super) fn set_text(
             .into_iter()
             .chain(value.spans().take(if single.is_some() { 0 } else { count }))
     };
+    #[inline(never)]
+    fn matches_existing(
+        tree: &UiTree,
+        bundle: &FretBundle,
+        current: &RichText,
+        value: vm::ValueRef<'_>,
+        single: Option<vm::RichSpan<'_>>,
+        count: usize,
+        units: PixelUnits,
+    ) -> bool {
+        let spans = single
+            .map(Some)
+            .into_iter()
+            .chain(value.spans().take(if single.is_some() { 0 } else { count }));
+        matches_rich(tree, bundle, current, spans, units)
+    }
+    #[inline(never)]
+    fn has_any_inline(
+        value: vm::ValueRef<'_>,
+        single: Option<vm::RichSpan<'_>>,
+        count: usize,
+    ) -> bool {
+        single
+            .map(Some)
+            .into_iter()
+            .chain(value.spans().take(if single.is_some() { 0 } else { count }))
+            .flatten()
+            .any(|span| span.inline_size.is_some())
+    }
+    #[inline(never)]
+    fn has_inline_slot(
+        value: vm::ValueRef<'_>,
+        single: Option<vm::RichSpan<'_>>,
+        count: usize,
+        slot: u64,
+    ) -> bool {
+        single
+            .map(Some)
+            .into_iter()
+            .chain(value.spans().take(if single.is_some() { 0 } else { count }))
+            .flatten()
+            .any(|candidate| candidate.text.inline_slot() == Some(slot))
+    }
     if let Some(NodeKind::RichText(current)) = tree.kind(node)
         && current.inline_boxes.is_empty()
         && current.spans.len() == count
-        && matches_rich(tree, bundle, current, spans(), units)
+        && matches_existing(tree, bundle, current, value, single, count, units)
     {
         return Ok(());
     }
-    let has_inline = spans().flatten().any(|span| span.inline_size.is_some());
+    let has_inline = has_any_inline(value, single, count);
     let mut text = String::new();
     let mut alternate = has_inline.then(String::new);
     let mut styles = Vec::new();
@@ -323,9 +366,7 @@ pub(super) fn set_text(
                 while inline_boxes
                     .iter()
                     .any(|existing| existing.id == next_fallback_slot)
-                    || spans()
-                        .flatten()
-                        .any(|candidate| candidate.text.inline_slot() == Some(next_fallback_slot))
+                    || has_inline_slot(value, single, count, next_fallback_slot)
                 {
                     next_fallback_slot = next_fallback_slot.saturating_add(1);
                 }

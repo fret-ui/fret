@@ -620,11 +620,34 @@ pub(super) enum Rich<'a> {
 }
 
 enum SpanTask<'a> {
-    Rich(ValSlot<'a>, Option<u64>),
-    Registers([Option<Register>; 2], Option<u64>),
-    List(Register, usize, usize, Option<u64>),
-    Stored(&'a [UiValue], Option<u64>),
-    Pieces(usize, usize, Option<u64>),
+    Fault(VmFault),
+    RichChained {
+        previous: Option<Register>,
+        next: [Option<Register>; 2],
+    },
+    RichLocalized {
+        start: u16,
+        end: u16,
+    },
+    RichList(Register),
+    RichStored(&'a [UiValue]),
+    RichPrompt(u16),
+    RichReg(Register),
+    RichField {
+        record: Register,
+        ordinal: u16,
+    },
+    Registers([Option<Register>; 2]),
+    List {
+        reg: Register,
+        index: u32,
+        len: u32,
+    },
+    Stored(&'a [UiValue]),
+    Pieces {
+        index: u16,
+        end: u16,
+    },
 }
 
 fn inline_slot_id(parent: Option<u64>, ordinal: u16, occurrence: u16) -> u64 {
@@ -650,6 +673,8 @@ pub(super) struct Spans<'r, 'a> {
 #[derive(Default)]
 pub(super) struct SpanStack<'a> {
     pending: SmallVec<[SpanTask<'a>; MAX_DAG_LEN]>,
+    inline_ids: SmallVec<[(u16, u64); 4]>,
+    prompts: SmallVec<[(u16, Text<'a>, [f32; 2]); 2]>,
     #[cfg(test)]
     visits: usize,
 }
@@ -657,12 +682,26 @@ pub(super) struct SpanStack<'a> {
 impl<'a> SpanStack<'a> {
     pub(super) fn begin(&mut self, slot: ValSlot<'a>) -> VmResult<usize> {
         let base = self.pending.len();
-        self.push(SpanTask::Rich(slot, None))?;
+        self.push_rich_slot(slot)?;
         Ok(base)
     }
 
     pub(super) fn finish(&mut self, base: usize) {
         self.pending.truncate(base);
+        while self
+            .inline_ids
+            .last()
+            .is_some_and(|&(depth, _)| usize::from(depth) >= base)
+        {
+            self.inline_ids.pop();
+        }
+        while self
+            .prompts
+            .last()
+            .is_some_and(|&(depth, _, _)| usize::from(depth) >= base)
+        {
+            self.prompts.pop();
+        }
     }
 
     fn push(&mut self, task: SpanTask<'a>) -> VmResult<()> {
@@ -673,6 +712,75 @@ impl<'a> SpanStack<'a> {
         Ok(())
     }
 
+    fn push_rich_slot(&mut self, slot: ValSlot<'a>) -> VmResult<()> {
+        let task = match slot.get() {
+            Ok(Payload::Rich(Rich::Chained { previous, next, .. })) => {
+                SpanTask::RichChained { previous, next }
+            }
+            Ok(Payload::Rich(Rich::Localized { start, end, .. })) => {
+                SpanTask::RichLocalized { start, end }
+            }
+            Ok(Payload::Rich(Rich::List(reg))) => SpanTask::RichList(reg),
+            Ok(Payload::Rich(Rich::Stored(spans))) => SpanTask::RichStored(spans),
+            Ok(Payload::Rich(Rich::Prompt { alt, size })) => {
+                if self.pending.len() >= MAX_DAG_LEN {
+                    return Err(VmFault::Bounds);
+                }
+                let depth = u16::try_from(self.pending.len()).map_err(|_| VmFault::Bounds)?;
+                let prompt_index =
+                    u16::try_from(self.prompts.len()).map_err(|_| VmFault::Bounds)?;
+                self.prompts.push((depth, alt, size));
+                SpanTask::RichPrompt(prompt_index)
+            }
+            Ok(_) => SpanTask::Fault(VmFault::Type),
+            Err(fault) => SpanTask::Fault(fault),
+        };
+        self.push(task)
+    }
+
+    fn expand_rich(
+        &mut self,
+        read: Read<'_, 'a>,
+        slot: ValSlot<'a>,
+        inline_id: Option<u64>,
+    ) -> VmResult<Option<Span<'a>>> {
+        match slot.get()? {
+            Payload::Rich(Rich::Chained { previous, next, .. }) => {
+                self.push(SpanTask::Registers(next))?;
+                if let Some(previous) = previous {
+                    let _ = read.reg(previous)?;
+                    self.push(SpanTask::RichReg(previous))?;
+                }
+                Ok(None)
+            }
+            Payload::Rich(Rich::Localized { start, end, .. }) => {
+                self.push(SpanTask::Pieces { index: start, end })?;
+                Ok(None)
+            }
+            Payload::Rich(Rich::List(reg)) => {
+                let len = u32::try_from(read.collection_len(read.reg(reg)?)?)
+                    .map_err(|_| VmFault::Bounds)?;
+                self.push(SpanTask::List { reg, index: 0, len })?;
+                Ok(None)
+            }
+            Payload::Rich(Rich::Stored(spans)) => {
+                self.push(SpanTask::Stored(spans))?;
+                Ok(None)
+            }
+            Payload::Rich(Rich::Prompt { alt, size }) => {
+                let text = match inline_id {
+                    Some(id) => alt.with_inline_slot(id),
+                    None => alt,
+                };
+                Ok(Some(Span {
+                    inline_size: Some(size),
+                    ..Span::plain(text)
+                }))
+            }
+            _ => Err(VmFault::Type),
+        }
+    }
+
     pub(super) fn next_span(
         &mut self,
         read: Read<'_, 'a>,
@@ -680,68 +788,92 @@ impl<'a> SpanStack<'a> {
         public: bool,
     ) -> VmResult<Option<Span<'a>>> {
         while self.pending.len() > base {
+            while self
+                .inline_ids
+                .last()
+                .is_some_and(|&(depth, _)| self.pending.len() <= usize::from(depth))
+            {
+                self.inline_ids.pop();
+            }
+            let inline_id = self.inline_ids.last().map(|&(_, id)| id);
             let task = self.pending.pop().ok_or(VmFault::Bounds)?;
             #[cfg(test)]
             {
                 self.visits += 1;
             }
-            let (elem, inline_id) = match task {
-                SpanTask::Rich(slot, inline_id) => match slot.get()? {
-                    Payload::Rich(Rich::Chained { previous, next, .. }) => {
-                        self.push(SpanTask::Registers(next, inline_id))?;
-                        if let Some(previous) = previous {
-                            self.push(SpanTask::Rich(read.reg(previous)?, inline_id))?;
-                        }
-                        continue;
+            let elem = match task {
+                SpanTask::Fault(fault) => return Err(fault),
+                SpanTask::RichChained { previous, next } => {
+                    self.push(SpanTask::Registers(next))?;
+                    if let Some(previous) = previous {
+                        let _ = read.reg(previous)?;
+                        self.push(SpanTask::RichReg(previous))?;
                     }
-                    Payload::Rich(Rich::Localized { start, end, .. }) => {
-                        self.push(SpanTask::Pieces(
-                            usize::from(start),
-                            usize::from(end),
-                            inline_id,
-                        ))?;
-                        continue;
+                    continue;
+                }
+                SpanTask::RichLocalized { start, end } => {
+                    self.push(SpanTask::Pieces { index: start, end })?;
+                    continue;
+                }
+                SpanTask::RichList(reg) => {
+                    let len = u32::try_from(read.collection_len(read.reg(reg)?)?)
+                        .map_err(|_| VmFault::Bounds)?;
+                    self.push(SpanTask::List { reg, index: 0, len })?;
+                    continue;
+                }
+                SpanTask::RichStored(spans) => {
+                    self.push(SpanTask::Stored(spans))?;
+                    continue;
+                }
+                SpanTask::RichPrompt(prompt_index) => {
+                    let (_, alt, size) = *self
+                        .prompts
+                        .get(usize::from(prompt_index))
+                        .ok_or(VmFault::Bounds)?;
+                    if self.prompts.len() == usize::from(prompt_index) + 1 {
+                        self.prompts.pop();
                     }
-                    Payload::Rich(Rich::List(reg)) => {
-                        self.push(SpanTask::List(
-                            reg,
-                            0,
-                            read.collection_len(read.reg(reg)?)?,
-                            inline_id,
-                        ))?;
-                        continue;
+                    let text = match inline_id {
+                        Some(id) => alt.with_inline_slot(id),
+                        None => alt,
+                    };
+                    return Ok(Some(Span {
+                        inline_size: Some(size),
+                        ..Span::plain(text)
+                    }));
+                }
+                SpanTask::RichReg(reg) => {
+                    if let Some(span) = self.expand_rich(read, read.reg(reg)?, inline_id)? {
+                        return Ok(Some(span));
                     }
-                    Payload::Rich(Rich::Stored(spans)) => {
-                        self.push(SpanTask::Stored(spans, inline_id))?;
-                        continue;
+                    continue;
+                }
+                SpanTask::RichField { record, ordinal } => {
+                    let slot = read.field(read.reg(record)?, usize::from(ordinal))?;
+                    if let Some(span) = self.expand_rich(read, slot, inline_id)? {
+                        return Ok(Some(span));
                     }
-                    Payload::Rich(Rich::Prompt { alt, size }) => {
-                        let text = match inline_id {
-                            Some(id) => alt.with_inline_slot(id),
-                            None => alt,
-                        };
-                        return Ok(Some(Span {
-                            inline_size: Some(size),
-                            ..Span::plain(text)
-                        }));
-                    }
-                    _ => return Err(VmFault::Type),
-                },
-                SpanTask::Registers([Some(first), second], inline_id) => {
+                    continue;
+                }
+                SpanTask::Registers([Some(first), second]) => {
                     if second.is_some() {
-                        self.push(SpanTask::Registers([second, None], inline_id))?;
+                        self.push(SpanTask::Registers([second, None]))?;
                     }
-                    (read.reg(first)?, inline_id)
+                    read.reg(first)?
                 }
-                SpanTask::List(reg, index, len, inline_id) if index < len => {
-                    self.push(SpanTask::List(reg, index + 1, len, inline_id))?;
-                    (read.field(read.reg(reg)?, index)?, inline_id)
+                SpanTask::List { reg, index, len } if index < len => {
+                    self.push(SpanTask::List {
+                        reg,
+                        index: index + 1,
+                        len,
+                    })?;
+                    read.field(read.reg(reg)?, index as usize)?
                 }
-                SpanTask::Stored(values, inline_id) => {
+                SpanTask::Stored(values) => {
                     let Some((value, rest)) = values.split_first() else {
                         continue;
                     };
-                    self.push(SpanTask::Stored(rest, inline_id))?;
+                    self.push(SpanTask::Stored(rest))?;
                     let mut span = super::stored::decode_span(value)?;
                     if span.inline_size.is_some()
                         && span.text.inline_slot().is_none()
@@ -751,9 +883,12 @@ impl<'a> SpanStack<'a> {
                     }
                     return Ok(Some(span));
                 }
-                SpanTask::Pieces(index, end, parent_id) if index < end => {
-                    self.push(SpanTask::Pieces(index + 1, end, parent_id))?;
-                    match *read.pieces.get(index).ok_or(VmFault::Bounds)? {
+                SpanTask::Pieces { index, end } if index < end => {
+                    self.push(SpanTask::Pieces {
+                        index: index + 1,
+                        end,
+                    })?;
+                    match *read.pieces.get(usize::from(index)).ok_or(VmFault::Bounds)? {
                         Piece::Text(text) => return Ok(Some(Span::plain(Text::Ref(text)))),
                         Piece::Inline { len: 0, .. } => continue,
                         Piece::Inline {
@@ -762,16 +897,26 @@ impl<'a> SpanStack<'a> {
                             occurrence,
                             ..
                         } => {
-                            let slot_id = inline_slot_id(parent_id, ordinal, occurrence);
+                            let slot_id = inline_slot_id(inline_id, ordinal, occurrence);
                             let slot = read.field(read.reg(record)?, usize::from(ordinal))?;
                             if slot.ty.taint != TAINT_PUBLIC || is_nullable(slot.ty.id) {
                                 return Err(VmFault::Type);
                             }
                             if slot.ty.id == TY_RICH_TEXT_ID {
-                                self.push(SpanTask::Rich(slot, Some(slot_id)))?;
+                                let depth = u16::try_from(self.pending.len())
+                                    .map_err(|_| VmFault::Bounds)?;
+                                self.push(SpanTask::RichField { record, ordinal })?;
+                                self.inline_ids.push((depth, slot_id));
                                 continue;
                             }
-                            (slot, Some(slot_id))
+                            if public && slot.ty.taint != TAINT_PUBLIC {
+                                return Err(VmFault::Type);
+                            }
+                            let mut span = checked_span(slot)?;
+                            if span.inline_size.is_some() && span.text.inline_slot().is_none() {
+                                span.text = span.text.with_inline_slot(slot_id);
+                            }
+                            return Ok(Some(span));
                         }
                     }
                 }
@@ -945,13 +1090,11 @@ impl<'r, 'a> Read<'r, 'a> {
     }
 
     pub(super) fn spans(self, slot: ValSlot<'a>) -> Spans<'r, 'a> {
+        let mut stack = SpanStack::default();
+        let _ = stack.begin(slot);
         Spans {
             read: self,
-            stack: SpanStack {
-                pending: smallvec::smallvec![SpanTask::Rich(slot, None)],
-                #[cfg(test)]
-                visits: 0,
-            },
+            stack,
             public: slot.ty.taint == TAINT_PUBLIC,
         }
     }
@@ -1122,4 +1265,9 @@ fn chained_spans_are_visited_in_order_without_allocation() {
         });
         assert_eq!(allocations.count_total, 0);
     }
+    assert!(
+        core::mem::size_of::<SpanTask<'_>>() <= 24,
+        "SpanTask grew to {} bytes and threatens the 1 MiB unoptimized stack budget",
+        core::mem::size_of::<SpanTask<'_>>()
+    );
 }

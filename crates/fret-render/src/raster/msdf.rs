@@ -1619,8 +1619,7 @@ mod tests {
     use skrifa::{FontRef, MetadataProvider, outline::OutlinePen};
 
     const SPREAD: u32 = 6;
-    const FONT: &[u8] =
-        include_bytes!("../../../../registries/fret-ui-app/fonts/InterVariable.ttf");
+    const FONT: &[u8] = font_test_data::TINOS_SUBSET;
 
     fn contour(path: &mut OutlinePath, points: &[(f32, f32)]) {
         let (&(x, y), rest) = points.split_first().unwrap();
@@ -1872,7 +1871,7 @@ mod tests {
         let mut coverage = RasterImage::new();
         let mut mtsdf = RasterImage::new();
         for skew_degrees in [None, Some(12.0)] {
-            for ch in ['T', 'E', 'H', 'O'] {
+            for ch in ['A', 'B', 'a', 'b'] {
                 let mut glyph = rasterizer
                     .scale(
                         FontScope::new(0, 0),
@@ -1921,7 +1920,7 @@ mod tests {
     fn ineligible_and_over_budget_outlines_leave_the_raster_available_for_fallback() {
         let mut rasterizer = GlyphRasterizer::default();
         let mut image = RasterImage::new();
-        let plain = variant('T');
+        let plain = variant('A');
         for (font, glyph, extent, has_coverage) in [
             (
                 source(),
