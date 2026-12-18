@@ -21,7 +21,7 @@ use fret_data::{
     patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint},
 };
 use fret_host::{
-    HostWindowId, SurfaceId,
+    AppHost, HostWindowId, SurfaceId,
     session::{
         ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, HostEnvironment,
         HostSession, HostedSurface, RedrawPolicy,
@@ -2203,15 +2203,15 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
 
 fn run_native() -> Result<()> {
     let (app, ui) = build_showcase()?;
-    let mut host = HostSession::new(
+    let host = AppHost::new(
         HostConfig::new(
             "Fret DataTable Workbench (gridloom-core 0.2)",
             WINDOW_SIZE[0],
             WINDOW_SIZE[1],
         ),
         ui,
-    );
-    *host.text_cache_mut() = showcase_fonts(false);
+    )
+    .with_text_cache(Box::new(showcase_fonts(false)));
     host.run(app)?;
     Ok(())
 }
@@ -2256,6 +2256,20 @@ mod tests {
             .column_facets("status")
             .ok_or("missing status column facets")?;
         assert!(!facets.unique_counts.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn app_host_bootstrap_registers_primary_surface() -> Result<()> {
+        let (app, ui) = build_showcase()?;
+        let mut config = HostConfig::default();
+        config.backend = fret_host::HostBackend::Cpu;
+        let mut host = AppHost::new(config, ui)
+            .with_text_cache(Box::new(showcase_fonts(true)))
+            .into_session()?;
+        assert!(host.surface_mut(SurfaceId::ROOT).is_some());
+        assert!(host.surface_mut(SurfaceId(2)).is_none());
+        drop(app);
         Ok(())
     }
 }

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Interactive showcase of Fret's official App and Studio `.fret` component registries,
 //! plus Dual-Registry same-window coexistence with live Dark/Light/High-Contrast and LTR/RTL switching.
 //!
