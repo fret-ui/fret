@@ -376,6 +376,7 @@ pub(super) fn surface_input_with_origin(
     dispatch_surface_input(ui, event, origin, None, (None, None), clipboard)
 }
 
+#[cfg(test)]
 pub(super) fn dispatch_surface_input(
     ui: &mut HostedSurface,
     event: &InputEvent,
@@ -384,7 +385,27 @@ pub(super) fn dispatch_surface_input(
     pointer: (Option<InputDeviceId>, Option<PhysicalPress>),
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
-    ui.sample_control_clock(Instant::now());
+    dispatch_surface_input_at(
+        ui,
+        event,
+        origin,
+        scroll,
+        pointer,
+        Instant::now(),
+        clipboard,
+    )
+}
+
+pub(super) fn dispatch_surface_input_at(
+    ui: &mut HostedSurface,
+    event: &InputEvent,
+    origin: InputOrigin,
+    scroll: Option<NativeScroll>,
+    pointer: (Option<InputDeviceId>, Option<PhysicalPress>),
+    now: Instant,
+    clipboard: impl FnOnce(Option<&str>) -> Option<String>,
+) -> InputResponse {
+    ui.sample_control_clock(now);
     #[cfg(feature = "devtools")]
     let inspector = (origin != InputOrigin::TouchEmulated)
         .then(|| ui.capture_inspector_input(event))

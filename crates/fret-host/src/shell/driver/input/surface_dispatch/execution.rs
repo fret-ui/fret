@@ -1,7 +1,9 @@
+use std::time::Instant;
+
 use fret_core::{InputEvent, InputOrigin, InputResponse};
 
 use crate::session::HostedSurface;
-use crate::session::input::dispatch_surface_input as core_dispatch_surface_input;
+use crate::session::input::dispatch_surface_input_at;
 
 pub(super) fn dispatch_surface_input(
     ui: &mut HostedSurface,
@@ -12,7 +14,8 @@ pub(super) fn dispatch_surface_input(
         Option<fret_core::input::InputDeviceId>,
         Option<crate::session::input::PhysicalPress>,
     ),
+    now: Instant,
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
-    core_dispatch_surface_input(ui, event, origin, scroll, pointer, clipboard)
+    dispatch_surface_input_at(ui, event, origin, scroll, pointer, now, clipboard)
 }
