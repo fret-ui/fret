@@ -3529,7 +3529,38 @@ def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
                 errors.append(f"{key}:{line}: {name} needs a private field or #[non_exhaustive] and Default")
 
 
-def check_workspace(cargo: CargoQueries, manifest: str, allowed: dict[str, set[str]], errors: list[str]) -> None:
+class SourceFiles:
+    """Share reads within one report, keeping unfiltered Rust trees distinct from pruned walks."""
+
+    def __init__(self) -> None:
+        self._text: dict[Path, str] = {}
+        self._rust_trees: dict[Path, dict[Path, str]] = {}
+        self._roots: dict[str, tuple[Path, ...]] = {}
+
+    def read(self, path: Path, *, errors: str = "strict") -> str:
+        if path not in self._text:
+            if errors != "strict":
+                return path.read_text(encoding="utf-8", errors=errors)
+            self._text[path] = path.read_text(encoding="utf-8")
+        return self._text[path]
+
+    def rust_sources(self, directory: Path) -> dict[Path, str]:
+        if directory not in self._rust_trees:
+            self._rust_trees[directory] = {path: self.read(path) for path in directory.rglob("*.rs")}
+        return self._rust_trees[directory]
+
+    def walk(self, roots: tuple[str, ...]) -> Iterator[Path]:
+        for root in roots:
+            if root not in self._roots:
+                self._roots[root] = tuple(walk_source_roots((root,)))
+            yield from self._roots[root]
+
+
+def check_workspace(
+    cargo: CargoQueries, manifest: str, allowed: dict[str, set[str]], errors: list[str],
+    files: SourceFiles | None = None,
+) -> None:
+    files = files or SourceFiles()
     root_path = ROOT / manifest
     root = read_manifest(root_path)
     workspace = root["workspace"]
@@ -3631,10 +3662,7 @@ def check_workspace(cargo: CargoQueries, manifest: str, allowed: dict[str, set[s
             errors.append(f"{name}: runtime crates cannot expose proc-macros")
 
         if name in RUNTIME_SOURCE_CRATES:
-            check_runtime_sources({
-                source: source.read_text(encoding="utf-8")
-                for source in (path.parent / "src").rglob("*.rs")
-            }, errors)
+            check_runtime_sources(files.rust_sources(path.parent / "src"), errors)
 
         status = "OK" if len(errors) == error_count else "FAILED"
         print(f"  {name:16s}  [{status}]")
@@ -4270,13 +4298,14 @@ def gpu_debug_label_rule(tokens: list[str], groups: dict[int, int], index: int) 
     return None
 
 
-def check_gpu_debug_labels(root: Path) -> list[str]:
+def check_gpu_debug_labels(root: Path, files: SourceFiles | None = None) -> list[str]:
     """Checks production GPU descriptors, capture markers, and debug group guard hygiene."""
     root = root.resolve()
+    files = files or SourceFiles()
     sources = {
-        path: path.read_text(encoding="utf-8")
+        path: text
         for directory in GPU_DEBUG_LABEL_DIRECTORIES
-        for path in (root / directory).rglob("*.rs")
+        for path, text in files.rust_sources(root / directory).items()
     }
 
     def test_file(path: Path) -> bool:
@@ -4351,6 +4380,8 @@ def path_attributes(tokens: list[str], groups: dict[int, int], start: int, end: 
 def package_path_inputs(
     path: Path, source: str, crate: Path, *, attributes_only: bool = False, target_root: bool = False,
 ) -> Iterator[tuple[int, Path, str | None]]:
+    if "path" not in source and (attributes_only or "include" not in source):
+        return
     lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
     groups = rust_groups(tokens)
@@ -4433,10 +4464,11 @@ def cargo_source_targets(root: Path, manifest: dict) -> set[Path]:
     return targets
 
 
-def check_module_path_boundaries(errors: list[str]) -> None:
-    files = sorted(walk_source_roots(MODULE_PATH_ROOTS))
+def check_module_path_boundaries(errors: list[str], files: SourceFiles | None = None) -> None:
+    files = files or SourceFiles()
+    paths = sorted(files.walk(MODULE_PATH_ROOTS))
     packages = {}
-    for path in files:
+    for path in paths:
         if path.name == "Cargo.toml" and "package" in (manifest := read_manifest(path)):
             packages[path.parent] = cargo_source_targets(path.parent, manifest)
 
@@ -4444,18 +4476,16 @@ def check_module_path_boundaries(errors: list[str]) -> None:
         return next((parent for parent in (path, *path.parents) if parent in packages), None)
 
     pending = [(path, path in packages.get(owner(path), ()))
-               for path in files if path.suffix == ".rs"]
+               for path in paths if path.suffix == ".rs"]
     visited = set()
     for source, target_root in pending:
         key = (source.resolve(), target_root)
         if key in visited:
             continue
         visited.add(key)
-        if "path" not in (text := source.read_text(encoding="utf-8")):
-            continue
         crate = owner(source)
         for line, base, literal in package_path_inputs(
-            source, text, crate or ROOT, attributes_only=True, target_root=target_root,
+            source, files.read(source), crate or ROOT, attributes_only=True, target_root=target_root,
         ):
             location = f"{source.relative_to(ROOT).as_posix()}:{line}"
             if literal is None:
@@ -4522,7 +4552,8 @@ def package_path_matches(relative: Path, patterns: list[str], *, directory: bool
     return matched
 
 
-def check_src_packaging(errors: list[str]) -> None:
+def check_src_packaging(errors: list[str], files: SourceFiles | None = None) -> None:
+    files = files or SourceFiles()
     for family in ("crates", "kits", "ffi", "bridges"):
         for manifest in sorted((ROOT / family).glob("*/Cargo.toml")):
             package = read_manifest(manifest).get("package", {})
@@ -4531,8 +4562,8 @@ def check_src_packaging(errors: list[str]) -> None:
             crate = manifest.parent.resolve()
             exclusions = package.get("exclude", [])
             includes = package.get("include", [])
-            for source in sorted((crate / "src").rglob("*.rs")):
-                for line, base, relative in package_path_inputs(source, source.read_text(encoding="utf-8"), crate):
+            for source, text in sorted(files.rust_sources(crate / "src").items()):
+                for line, base, relative in package_path_inputs(source, text, crate):
                     location = f"{source.relative_to(ROOT).as_posix()}:{line}"
                     if relative is None:
                         errors.append(f"{location}: cannot resolve packaging input statically")
@@ -4779,12 +4810,13 @@ def walk_source_roots(roots: tuple[str, ...]) -> Iterator[Path]:
                 yield Path(dirpath) / filename
 
 
-def check_taffy_workspace(errors: list[str]) -> None:
+def check_taffy_workspace(errors: list[str], files: SourceFiles | None = None) -> None:
+    files = files or SourceFiles()
     core_manifest = ROOT / "crates" / "fret-core" / "Cargo.toml"
     sources, other_manifests = {}, {}
-    for path in walk_source_roots(TAFFY_SCAN_ROOTS):
+    for path in files.walk(TAFFY_SCAN_ROOTS):
         if path.suffix == ".rs":
-            sources[path] = path.read_text(encoding="utf-8")
+            sources[path] = files.read(path)
         elif path.name == "Cargo.toml" and path != core_manifest:
             other_manifests[path.relative_to(ROOT).as_posix()] = read_manifest(path)
     check_taffy_encapsulation(
@@ -4813,14 +4845,15 @@ RUST_STRING_START = re.compile(r'(?:[bc]?r#*|[bc])?"')
 SCRIPT_STRING = re.compile(r"""`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
 
 
-def collect_legacy_sources() -> dict[Path, str]:
+def collect_legacy_sources(files: SourceFiles | None = None) -> dict[Path, str]:
+    files = files or SourceFiles()
     excluded = {
         (ROOT / "tools" / "check_boundaries.py").resolve(),
         (ROOT / "tools" / "test_check_boundaries.py").resolve(),
     }
     return {
-        path: path.read_text(encoding="utf-8", errors="ignore")
-        for path in walk_source_roots(LEGACY_SOURCE_ROOTS)
+        path: files.read(path, errors="ignore")
+        for path in files.walk(LEGACY_SOURCE_ROOTS)
         if path.suffix in LEGACY_SCAN_SUFFIXES and path.resolve() not in excluded
     }
 
@@ -4953,8 +4986,35 @@ def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> N
                     errors.append(f"{report_path}:{line}: {name} redefines a DAG mode; use fret_loader::expr_dag")
 
 
+def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
+    errors.extend(check_gpu_debug_labels(ROOT, files))
+    check_host_sources(files.rust_sources(ROOT / "crates/fret-host/src"), errors)
+    base_sources = files.rust_sources(ROOT / "crates/fret-base/src")
+    check_base_seat_hygiene(base_sources, errors)
+    controls = base_sources.copy()
+    for directory in (ROOT / "kits").glob("*/src"):
+        controls.update(files.rust_sources(directory))
+    check_implicit_primary(controls, errors)
+    check_src_packaging(errors, files)
+    check_module_path_boundaries(errors, files)
+    check_base_floating(base_sources, errors)
+
+
+SHADER_EXTENSIONS = (".wgsl", ".wesl")
+
+
+def collect_shader_paths() -> set[str]:
+    wgpu_root = ROOT / "crates" / "fret-wgpu"
+    return {
+        path.relative_to(wgpu_root).as_posix()
+        for extension in SHADER_EXTENSIONS
+        for path in wgpu_root.rglob(f"*{extension}")
+    }
+
+
 def main() -> int:
     cargo = CargoQueries()
+    files = SourceFiles()
     errors: list[str] = []
     print("Fret Layering & Boundary Report:")
     for manifest, allowed in (
@@ -4979,30 +5039,17 @@ def main() -> int:
         ),
     ):
         try:
-            check_workspace(cargo, manifest, allowed, errors)
+            check_workspace(cargo, manifest, allowed, errors, files)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             errors.append(f"{manifest}: could not check workspace dependencies: {error}")
 
     check_compiler_leakage(cargo, errors)
     check_cpu_host(cargo, errors)
-    errors.extend(check_gpu_debug_labels(ROOT))
-    host = ROOT / "crates" / "fret-host" / "src"
-    check_host_sources({path: path.read_text(encoding="utf-8") for path in host.rglob("*.rs")}, errors)
-    base = ROOT / "crates" / "fret-base" / "src"
-    base_sources = {path: path.read_text(encoding="utf-8") for path in base.rglob("*.rs")}
-    check_base_seat_hygiene(base_sources, errors)
-    check_implicit_primary({
-        **base_sources,
-        **{path: path.read_text(encoding="utf-8")
-           for src in (ROOT / "kits").glob("*/src") for path in src.rglob("*.rs")},
-    }, errors)
-    check_src_packaging(errors)
-    check_module_path_boundaries(errors)
-    check_base_floating(base_sources, errors)
-    check_taffy_workspace(errors)
+    check_rust_sources(files, errors)
+    check_taffy_workspace(errors, files)
     check_official_library_facades(errors)
     check_official_library_externs(errors)
-    legacy_sources = collect_legacy_sources()
+    legacy_sources = collect_legacy_sources(files)
     check_hardened_seams(legacy_sources, errors)
     check_public_structs(legacy_sources, errors)
     check_public_dependency_types(legacy_sources, errors)
@@ -5011,18 +5058,12 @@ def main() -> int:
     check_compiled_abi_sources(legacy_sources, errors)
 
     # Enforce explicit allowlisted built-in WGSL manifest in fret-wgpu (ADR-0002 / ADR-0022)
-    wgpu_root = ROOT / "crates" / "fret-wgpu"
-    extensions = (".wgsl", ".wesl")
-    actual_wgsl = {
-        path.relative_to(wgpu_root).as_posix()
-        for extension in extensions
-        for path in wgpu_root.rglob(f"*{extension}")
-    }
+    actual_wgsl = collect_shader_paths()
     unregistered_wgsl = sorted(actual_wgsl - BUILTIN_WGSL_MANIFEST)
     missing_wgsl = sorted(BUILTIN_WGSL_MANIFEST - actual_wgsl)
     wgsl_status = "OK" if not unregistered_wgsl and not missing_wgsl else "FAILED"
     print(f"  {'WGSL manifest':16s}  {len(actual_wgsl):2d} files [{wgsl_status}]")
-    for extension in extensions:
+    for extension in SHADER_EXTENSIONS:
         unregistered = [path for path in unregistered_wgsl if path.endswith(extension)]
         missing = [path for path in missing_wgsl if path.endswith(extension)]
         if unregistered:

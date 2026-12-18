@@ -629,6 +629,26 @@ class SatelliteBoundaryTests(unittest.TestCase):
         path.write_text(source, encoding="utf-8")
         return path
 
+    def test_report_reuses_rust_sources_without_pruning_package_inputs(self):
+        source = self.write("crates/sample/src/lib.rs", "mod sample;")
+        generated = self.write("crates/sample/src/target/generated.rs", "generated")
+        files = check_boundaries.SourceFiles()
+        with (
+            patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read,
+            patch.object(Path, "rglob", autospec=True, side_effect=Path.rglob) as glob,
+            patch.object(check_boundaries, "walk_source_roots", wraps=check_boundaries.walk_source_roots) as walk,
+        ):
+            self.assertEqual(files.rust_sources(source.parent), {source: "mod sample;", generated: "generated"})
+            self.assertEqual(files.rust_sources(source.parent)[source], "mod sample;")
+            self.assertEqual(list(files.walk(("crates",))), [source])
+            self.assertEqual(list(files.walk(("crates",))), [source])
+            self.assertEqual(files.read(source, errors="ignore"), "mod sample;")
+            self.assertEqual(read.call_count, 2)
+            glob.assert_called_once_with(source.parent, "*.rs")
+            walk.assert_called_once_with(("crates",))
+        source.write_text("mod changed;", encoding="utf-8")
+        self.assertEqual(check_boundaries.SourceFiles().rust_sources(source.parent)[source], "mod changed;")
+
     def test_legacy_artifact_discovery_covers_satellites_and_skips_generated_files(self):
         paths = (
             "registries/package/main.fret", "examples/demo/main.rs", "site/demos/demo.mjs",
@@ -941,6 +961,15 @@ class BoundaryReportTests(unittest.TestCase):
         "fuzz/Cargo.toml": {"fret-fuzz": set()},
     }
 
+    @classmethod
+    def setUpClass(cls):
+        cls.shader_paths = check_boundaries.collect_shader_paths()
+        cls.facade_manifests = {
+            relative: check_boundaries.read_manifest(check_boundaries.ROOT / relative)
+            for source, mirror, _ in check_boundaries.OFFICIAL_LIBRARY_FACADES
+            for relative in (source, mirror)
+        }
+
     def report(
         self, dependencies=None, resolved=None, manifests=None, package_paths=None, trees=None,
         *, offline="false", cargo_errors=None,
@@ -952,7 +981,6 @@ class BoundaryReportTests(unittest.TestCase):
         trees = trees or {}
         cargo_errors = cargo_errors or {}
         commands = []
-        read_manifest_on_disk = check_boundaries.read_manifest
 
         def package(name, manifest):
             if name == "fret":
@@ -1025,7 +1053,7 @@ class BoundaryReportTests(unittest.TestCase):
             if relative in manifests:
                 return manifests[relative]
             if path.name == "fret.toml":
-                return read_manifest_on_disk(path)
+                return self.facade_manifests[relative]
             if relative == "Cargo.toml":
                 return {
                     "workspace": default_root_workspace,
@@ -1046,6 +1074,10 @@ class BoundaryReportTests(unittest.TestCase):
             patch.object(check_boundaries.subprocess, "check_output", side_effect=check_output),
             patch.object(check_boundaries.subprocess, "run", side_effect=run),
             patch.object(check_boundaries, "read_manifest", side_effect=read_manifest),
+            patch.object(check_boundaries.SourceFiles, "rust_sources", return_value={}),
+            patch.object(check_boundaries, "check_rust_sources"),
+            patch.object(check_boundaries, "check_official_library_externs"),
+            patch.object(check_boundaries, "collect_shader_paths", return_value=self.shader_paths),
             patch.object(check_boundaries, "walk_source_roots", return_value=()),
             patch.object(check_boundaries, "collect_legacy_sources", return_value=seam_sources),
             redirect_stdout(stdout), redirect_stderr(stderr),
