@@ -140,7 +140,7 @@ export component HudProgress(
     }
 }
 
-export component HudFill(fraction: Number, ink: Color, h: Size = .fill) {
+export component HudFill(fraction: Number, ink: Color, h: Size = .fill, edge: Bool = false) {
     frame &fill_ink(
         w: .fill,
         h: h,
@@ -151,5 +151,17 @@ export component HudFill(fraction: Number, ink: Color, h: Size = .fill) {
         transform: { scale_x: clamp(0.0, fraction, 1.0), pivot: (0.0, 0.5) },
     ) as export part ink: Skin<Paint> {
         when .rtl { transform: { pivot: (1.0, 0.5) } }
+        if edge {
+            // Counter-scale the end tick so it stays 3dp wide as the fill shrinks.
+            frame(
+                w: 3dp,
+                h: .fill,
+                anchor: .top_end,
+                bg: $GameTokens.curtain,
+                transform: { scale_x: 1.0 / clamp(0.01, fraction, 1.0), pivot: (1.0, 0.5) },
+            ) {
+                when .rtl { transform: { pivot: (0.0, 0.5) } }
+            }
+        }
     }
 }

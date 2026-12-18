@@ -11,7 +11,7 @@ export tokens GameTokens as hud {
     outline: Color = #9DB3C5
     accent: Color = #ADE8D9
     focus_fill: Color = #ADE8D91C
-    damage_ghost: Color = #F9846B
+    damage_ghost: Color = #E5664C
     halo: Color = #02050DEC
     outline_width: Length = 1px
     radius: Length = 8dp

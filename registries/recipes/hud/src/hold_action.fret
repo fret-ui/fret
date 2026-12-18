@@ -66,9 +66,10 @@ export component HoldAction(
                     font_weight: 600,
                     selectable: false,
                 ) @visual_from(&trigger, .checked) {
-                    when .checked { opacity: 0.0 }
+                    when .checked && !ready { opacity: 0.0 }
                 }
-                if progress == null && !ready {
+                // Base prefixes the trigger label from this part only while checked.
+                if !ready {
                     text(
                         "Confirm again",
                         opacity: 0.0,
@@ -81,12 +82,15 @@ export component HoldAction(
                         as export part hold_ready: Skin<Paint, Typography> {
                         when .checked { opacity: 1.0 }
                     }
+                }
+                stack(w: .fill, h: .fill) @visual_from(&trigger, .checked) {
+                    when .checked { opacity: 0.0 }
                     row(
                         w: .fill,
                         h: .fill,
                         align_x: .center,
                         align_y: .center,
-                        bg: $GameTokens.panel,
+                        bg: $GameTokens.band,
                         opacity: 0.0,
                         font_weight: 600,
                     )

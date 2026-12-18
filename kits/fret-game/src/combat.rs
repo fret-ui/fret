@@ -386,6 +386,16 @@ impl<K, T> CombatFeed<K, T> {
         self.lanes[lane as usize].entries.iter()
     }
 
+    /// Keep insertion order within the visible tail, including in-place refreshes.
+    pub(crate) fn newest_entries(
+        &self,
+        lane: FeedLane,
+        slots: usize,
+    ) -> impl Iterator<Item = &FeedEntry<K, T>> {
+        let entries = &self.lanes[lane as usize].entries;
+        entries.range(entries.len().saturating_sub(slots)..)
+    }
+
     pub fn tick(&mut self, dt: f32) {
         let dt = seconds(dt);
         if dt == 0.0 {
