@@ -3,7 +3,11 @@
 //! The overlay owns live revisions. The host owns payload discovery, decoding,
 //! and publication to consumers such as renderers and localization providers.
 
-use std::fmt;
+use std::{
+    collections::hash_map::Entry,
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
@@ -13,6 +17,12 @@ use crate::{
     asset::{AssetBytes, AssetUri},
     schema::sha256::digest_bytes,
 };
+
+static NEXT_OVERLAY_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_overlay_id() -> u64 {
+    NEXT_OVERLAY_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// The consumer of a staged LiveOps resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -499,6 +509,27 @@ pub enum LiveOpsError {
         /// Host-supplied failure detail.
         detail: SmolStr,
     },
+    /// The prepared transaction belongs to a different overlay instance.
+    #[error("LiveOps transaction belongs to a different overlay instance")]
+    OverlayMismatch,
+    /// An existing URI cannot change its committed resource class.
+    #[error("LiveOps entry {uri} is already published as {existing:?}, not {requested:?}")]
+    ResourceClassMismatch {
+        /// The asset URI with a conflicting resource class.
+        uri: AssetUri,
+        /// The currently published resource class for the URI.
+        existing: LiveOpsResourceClass,
+        /// The conflicting resource class requested by the patch.
+        requested: LiveOpsResourceClass,
+    },
+    /// The overlay is quarantined after a rollback failure until the host resynchronizes state.
+    #[error(
+        "LiveOps overlay at generation {generation} requires host recovery after rollback failure"
+    )]
+    RecoveryRequired {
+        /// The last committed overlay generation before quarantine.
+        generation: u64,
+    },
 }
 
 /// A manifest entry bound to its verified payload.
@@ -528,9 +559,10 @@ impl LiveOpsStagedEntry {
     }
 }
 
-/// A verified transaction pinned to the overlay generation at preparation.
+/// A verified transaction pinned to the overlay instance and generation at preparation.
 #[derive(Debug)]
 pub struct PreparedLiveOpsTransaction {
+    overlay_id: u64,
     source_generation: u64,
     target_generation: u64,
     manifest_digest: LiveOpsAssetDigest,
@@ -579,7 +611,7 @@ impl LiveOpsReceipt {
         &self.applied_uris
     }
 
-    /// Reports whether a failed apply caused the overlay to discard the patch.
+    /// Reports whether a rejected or failed commit discarded the patch without publishing it.
     pub const fn rolled_back(&self) -> bool {
         self.rolled_back
     }
@@ -595,20 +627,34 @@ impl LiveOpsReceipt {
     }
 }
 
+struct LiveOpsEntry {
+    class: LiveOpsResourceClass,
+    bytes: AssetBytes,
+}
+
 /// Live payload overrides and their active generation.
-#[derive(Default)]
 pub struct LiveOpsOverlay {
+    overlay_id: u64,
     generation: u64,
-    entries: FxHashMap<AssetUri, AssetBytes>,
+    entries: FxHashMap<AssetUri, LiveOpsEntry>,
     last_receipt: Option<LiveOpsReceipt>,
+    needs_recovery: bool,
+}
+
+impl Default for LiveOpsOverlay {
+    fn default() -> Self {
+        Self::new(0)
+    }
 }
 
 impl fmt::Debug for LiveOpsOverlay {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("LiveOpsOverlay")
+            .field("overlay_id", &self.overlay_id)
             .field("generation", &self.generation)
             .field("entry_count", &self.entries.len())
+            .field("needs_recovery", &self.needs_recovery)
             .field("last_receipt", &self.last_receipt)
             .finish()
     }
@@ -618,8 +664,11 @@ impl LiveOpsOverlay {
     /// Creates an empty overlay over a host-supplied base generation.
     pub fn new(generation: u64) -> Self {
         Self {
+            overlay_id: next_overlay_id(),
             generation,
-            ..Self::default()
+            entries: FxHashMap::default(),
+            last_receipt: None,
+            needs_recovery: false,
         }
     }
 
@@ -630,7 +679,49 @@ impl LiveOpsOverlay {
 
     /// Looks up the currently published override for the URI.
     pub fn get(&self, uri: &AssetUri) -> Option<&AssetBytes> {
-        self.entries.get(uri)
+        self.entries.get(uri).map(|entry| &entry.bytes)
+    }
+
+    /// Returns the committed resource class for the URI, if published in this overlay.
+    pub fn entry_class(&self, uri: &AssetUri) -> Option<LiveOpsResourceClass> {
+        self.entries.get(uri).map(|entry| entry.class)
+    }
+
+    /// Reports whether a previous rollback failure quarantined the overlay pending host recovery.
+    pub const fn needs_recovery(&self) -> bool {
+        self.needs_recovery
+    }
+
+    /// Replaces the overlay with a host-verified snapshot and clears any recovery quarantine.
+    ///
+    /// The resynced generation must not regress below the overlay's current generation, and each
+    /// URI in the snapshot must appear at most once.
+    pub fn acknowledge_recovery(
+        &mut self,
+        resynced_generation: u64,
+        resynced_entries: impl IntoIterator<Item = (AssetUri, LiveOpsResourceClass, AssetBytes)>,
+    ) -> Result<(), LiveOpsError> {
+        if resynced_generation < self.generation {
+            return Err(LiveOpsError::GenerationNotAdvancing {
+                current: self.generation,
+                target: resynced_generation,
+            });
+        }
+        let mut entries = FxHashMap::default();
+        for (uri, class, bytes) in resynced_entries {
+            match entries.entry(uri) {
+                Entry::Occupied(occupied) => {
+                    return Err(LiveOpsError::DuplicateEntry(occupied.key().clone()));
+                }
+                Entry::Vacant(vacant) => {
+                    vacant.insert(LiveOpsEntry { class, bytes });
+                }
+            }
+        }
+        self.generation = resynced_generation;
+        self.entries = entries;
+        self.needs_recovery = false;
+        Ok(())
     }
 
     /// Returns the latest commit attempt's receipt.
@@ -638,16 +729,38 @@ impl LiveOpsOverlay {
         self.last_receipt.as_ref()
     }
 
-    /// Checks the generation, declared budget, and all payload lengths and digests.
-    /// The manifest constructor ensures that entries are nonempty and unique.
+    fn validate_entry_class(&self, entry: &LiveOpsPatchEntry) -> Result<(), LiveOpsError> {
+        if let Some(existing) = self.entries.get(&entry.uri)
+            && existing.class != entry.class
+        {
+            return Err(LiveOpsError::ResourceClassMismatch {
+                uri: entry.uri.clone(),
+                existing: existing.class,
+                requested: entry.class,
+            });
+        }
+        Ok(())
+    }
+
+    /// Checks recovery state, generation, declared budget, resource class stability, and all
+    /// payload lengths and digests. The manifest constructor ensures that entries are nonempty
+    /// and unique.
     pub fn prepare(
         &self,
         manifest: LiveOpsPatchManifest,
         payloads: impl Fn(&AssetUri) -> Option<AssetBytes>,
         budget: &LiveOpsBudget,
     ) -> Result<PreparedLiveOpsTransaction, LiveOpsError> {
+        if self.needs_recovery {
+            return Err(LiveOpsError::RecoveryRequired {
+                generation: self.generation,
+            });
+        }
         manifest.validate_generation(self.generation)?;
         manifest.validate_budget(budget)?;
+        for entry in &manifest.entries {
+            self.validate_entry_class(entry)?;
+        }
         let manifest_digest = manifest.manifest_digest();
         let mut entries = Vec::with_capacity(manifest.entries.len());
         for entry in manifest.entries {
@@ -672,6 +785,7 @@ impl LiveOpsOverlay {
             entries.push(LiveOpsStagedEntry { entry, bytes });
         }
         Ok(PreparedLiveOpsTransaction {
+            overlay_id: self.overlay_id,
             source_generation: self.generation,
             target_generation: manifest.target_generation,
             manifest_digest,
@@ -685,11 +799,13 @@ impl LiveOpsOverlay {
     }
 
     /// Applies entries in URI order, then publishes their bytes and generation together.
-    /// Preparation pins the base generation even when the manifest omits its fence.
+    /// Preparation pins the overlay instance and base generation even when the manifest omits its
+    /// fence, and refuses updates that mutate an existing URI's resource class.
     /// An apply hook returning an error must leave its own entry unchanged. On
     /// failure the revert hook is called for each successful apply in reverse order.
     /// It receives the applied class and previous override, with None signaling removal.
-    /// Revert failures are recorded while remaining reverts are still attempted.
+    /// Revert failures are recorded while remaining reverts are still attempted, and quarantine
+    /// the overlay until [`Self::acknowledge_recovery`] resynchronizes it.
     pub fn commit_with(
         &mut self,
         prepared: PreparedLiveOpsTransaction,
@@ -701,6 +817,7 @@ impl LiveOpsOverlay {
         ) -> Result<(), SmolStr>,
     ) -> LiveOpsReceipt {
         let PreparedLiveOpsTransaction {
+            overlay_id,
             source_generation,
             target_generation,
             manifest_digest,
@@ -716,9 +833,28 @@ impl LiveOpsOverlay {
             failure: None,
             rollback_failures: Vec::new(),
         };
+        if self.needs_recovery {
+            receipt.rolled_back = true;
+            receipt.failure = Some(LiveOpsError::RecoveryRequired {
+                generation: self.generation,
+            });
+            return self.record(receipt);
+        }
+        if overlay_id != self.overlay_id {
+            receipt.rolled_back = true;
+            receipt.failure = Some(LiveOpsError::OverlayMismatch);
+            return self.record(receipt);
+        }
         if let Err(error) = check_base_generation(Some(source_generation), self.generation) {
             receipt.failure = Some(error);
             return self.record(receipt);
+        }
+        for staged in &entries {
+            if let Err(error) = self.validate_entry_class(&staged.entry) {
+                receipt.rolled_back = true;
+                receipt.failure = Some(error);
+                return self.record(receipt);
+            }
         }
         receipt.applied_uris.reserve(entries.len());
         for (index, staged) in entries.iter().enumerate() {
@@ -732,16 +868,21 @@ impl LiveOpsOverlay {
                 });
                 for staged in entries[..index].iter().rev() {
                     let applied = &staged.entry;
-                    if let Err(detail) = revert(&applied.uri, applied.class, self.get(&applied.uri))
-                    {
+                    let prior = self.entries.get(&applied.uri);
+                    let revert_class = prior.map_or(applied.class, |entry| entry.class);
+                    let revert_bytes = prior.map(|entry| &entry.bytes);
+                    if let Err(detail) = revert(&applied.uri, revert_class, revert_bytes) {
                         receipt
                             .rollback_failures
                             .push(LiveOpsError::RollbackFailed {
                                 uri: applied.uri.clone(),
-                                class: applied.class,
+                                class: revert_class,
                                 detail,
                             });
                     }
+                }
+                if !receipt.rollback_failures.is_empty() {
+                    self.needs_recovery = true;
                 }
                 return self.record(receipt);
             }
@@ -751,7 +892,13 @@ impl LiveOpsOverlay {
         let mut classes = 0;
         for LiveOpsStagedEntry { entry, bytes } in entries {
             classes |= entry.class.mask();
-            self.entries.insert(entry.uri, bytes);
+            self.entries.insert(
+                entry.uri,
+                LiveOpsEntry {
+                    class: entry.class,
+                    bytes,
+                },
+            );
         }
         self.generation = target_generation;
         receipt.committed_generation = target_generation;

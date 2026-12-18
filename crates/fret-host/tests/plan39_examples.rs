@@ -3,12 +3,14 @@
 
 #[cfg(feature = "hot-reload")]
 mod fs_staging {
-    use std::{fs, io::ErrorKind};
+    use std::{cell::RefCell, collections::BTreeMap, fs, io::Cursor, io::ErrorKind};
 
     use fret_data::{
         LiveOpsBudget, LiveOpsError, LiveOpsOverlay, LiveOpsPatchEntry, LiveOpsPatchManifest,
-        LiveOpsResourceClass::{Texture, Theme},
+        LiveOpsReloadPlan,
+        LiveOpsResourceClass::{Font, Texture, Theme},
         asset::AssetUri,
+        runtime::MountedBundle,
     };
     use fret_host::hot_reload::{FsAssetError, FsAssetProvider, UnmappedPackagePolicy};
 
@@ -156,6 +158,161 @@ mod fs_staging {
         assert!(
             matches!(assets.stage_liveops_payloads(&manifest, &LiveOpsBudget::default()),
             Err(FsAssetError::LiveOpsPayload { uri: actual, source }) if actual == uri && source.kind() == ErrorKind::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn fs_staging_multi_class_transaction_rolls_back_atomically_on_invalid_png() {
+        fn encode_rgba_png(rgba: [u8; 4]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&rgba)
+                .unwrap();
+            bytes
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let font_v1 = b"font-v1".as_slice();
+        let texture_v1 = encode_rgba_png([12, 34, 56, 255]);
+        let theme_v1 = b"theme-v1".as_slice();
+        fs::write(root.join("a_hud.ttf"), font_v1).unwrap();
+        fs::write(root.join("b_panel.png"), &texture_v1).unwrap();
+        fs::write(root.join("c_theme.fret"), theme_v1).unwrap();
+
+        let assets = FsAssetProvider::new(root).unwrap();
+        let font_uri = AssetUri::new("a_hud.ttf").unwrap();
+        let texture_uri = AssetUri::new("b_panel.png").unwrap();
+        let theme_uri = AssetUri::new("c_theme.fret").unwrap();
+        let budget = LiveOpsBudget::default();
+        let mut live = LiveOpsOverlay::default();
+
+        let initial_manifest = LiveOpsPatchManifest::new(
+            1,
+            [
+                LiveOpsPatchEntry::from_payload(font_uri.clone(), Font, font_v1),
+                LiveOpsPatchEntry::from_payload(texture_uri.clone(), Texture, &texture_v1),
+                LiveOpsPatchEntry::from_payload(theme_uri.clone(), Theme, theme_v1),
+            ],
+        )
+        .unwrap()
+        .with_expected_base_generation(0);
+        let staged = assets
+            .stage_liveops_payloads(&initial_manifest, &budget)
+            .unwrap();
+        let prepared = live
+            .prepare(initial_manifest, |uri| staged.get(uri).cloned(), &budget)
+            .unwrap();
+        let committed = live.commit(prepared);
+        let plan = MountedBundle::liveops_reload_plan(&committed);
+        assert_eq!(committed.failure(), None);
+        assert_eq!(live.generation(), 1);
+        assert!(plan.refresh_textures());
+        assert!(plan.invalidate_font_metrics());
+        assert!(plan.reload_theme());
+        assert!(!plan.refresh_translations());
+
+        // Stage a valid Font + invalid Texture PNG + valid Theme in a single batch.
+        let font_v2 = b"font-v2".as_slice();
+        let bad_png = b"not a valid PNG".as_slice();
+        let theme_v2 = b"theme-v2".as_slice();
+        fs::write(root.join("a_hud.ttf"), font_v2).unwrap();
+        fs::write(root.join("b_panel.png"), bad_png).unwrap();
+        fs::write(root.join("c_theme.fret"), theme_v2).unwrap();
+
+        let bad_manifest = LiveOpsPatchManifest::new(
+            2,
+            [
+                LiveOpsPatchEntry::from_payload(font_uri.clone(), Font, font_v2),
+                LiveOpsPatchEntry::from_payload(texture_uri.clone(), Texture, bad_png),
+                LiveOpsPatchEntry::from_payload(theme_uri.clone(), Theme, theme_v2),
+            ],
+        )
+        .unwrap()
+        .with_expected_base_generation(1);
+        let staged = assets
+            .stage_liveops_payloads(&bad_manifest, &budget)
+            .unwrap();
+        let prepared = live
+            .prepare(bad_manifest, |uri| staged.get(uri).cloned(), &budget)
+            .unwrap();
+
+        let host = RefCell::new(BTreeMap::from([
+            (font_uri.clone(), font_v1.to_vec()),
+            (texture_uri.clone(), texture_v1.clone()),
+            (theme_uri.clone(), theme_v1.to_vec()),
+        ]));
+        let mut reverted = Vec::new();
+        let receipt = live.commit_with(
+            prepared,
+            |staged| {
+                if staged.entry().class() == Texture {
+                    png::Decoder::new(Cursor::new(staged.bytes().as_ref()))
+                        .read_info()
+                        .map_err(|error| error.to_string())?;
+                }
+                host.borrow_mut().insert(
+                    staged.entry().uri().clone(),
+                    staged.bytes().as_ref().to_vec(),
+                );
+                Ok(())
+            },
+            |uri, class, prior| {
+                reverted.push((uri.clone(), class));
+                if let Some(prior) = prior {
+                    host.borrow_mut()
+                        .insert(uri.clone(), prior.as_ref().to_vec());
+                } else {
+                    host.borrow_mut().remove(uri);
+                }
+                Ok(())
+            },
+        );
+        assert!(receipt.rolled_back());
+        assert_eq!(receipt.source_generation(), 1);
+        assert_eq!(receipt.committed_generation(), 1);
+        assert_eq!(receipt.applied_uris(), [font_uri.clone()]);
+        assert_eq!(reverted, [(font_uri.clone(), Font)]);
+        assert!(receipt.rollback_failures().is_empty());
+        assert!(!live.needs_recovery());
+        assert!(matches!(
+            receipt.failure(),
+            Some(LiveOpsError::ApplyFailed {
+                uri,
+                class: Texture,
+                ..
+            }) if uri == &texture_uri
+        ));
+        assert_eq!(
+            MountedBundle::liveops_reload_plan(&receipt),
+            LiveOpsReloadPlan::default()
+        );
+        assert_eq!(live.generation(), 1);
+        assert_eq!(live.get(&font_uri).unwrap().as_ref(), font_v1);
+        assert_eq!(
+            live.get(&texture_uri).unwrap().as_ref(),
+            texture_v1.as_slice()
+        );
+        assert_eq!(live.get(&theme_uri).unwrap().as_ref(), theme_v1);
+        assert_eq!(live.entry_class(&font_uri), Some(Font));
+        assert_eq!(live.entry_class(&texture_uri), Some(Texture));
+        assert_eq!(live.entry_class(&theme_uri), Some(Theme));
+        assert_eq!(
+            host.borrow().get(&font_uri).map(Vec::as_slice),
+            Some(font_v1)
+        );
+        assert_eq!(
+            host.borrow().get(&texture_uri).map(Vec::as_slice),
+            Some(texture_v1.as_slice())
+        );
+        assert_eq!(
+            host.borrow().get(&theme_uri).map(Vec::as_slice),
+            Some(theme_v1)
         );
     }
 }

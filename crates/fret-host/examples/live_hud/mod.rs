@@ -8,14 +8,14 @@ mod window;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fret_data::LiveOpsOverlay;
 use fret_data::asset::{
     AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri, PackageRoots,
 };
+use fret_data::{LiveOpsOverlay, LiveOpsResourceClass, runtime::MountedBundle};
 use fret_host::hot_reload::FsAssetProvider;
 
 use gpu::{Gpu, ShaderChange};
-use hud::{FONT_FILES, Hud, RESOURCE_DIR, SHADER};
+use hud::{FONT_FILES, Hud, RESOURCE_DIR, SHADER, THEME};
 use sources::{BlueprintSources, HudBlueprint};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -76,9 +76,16 @@ fn examples_dir() -> PathBuf {
 #[derive(Default)]
 struct Changes {
     blueprint: bool,
+    theme: bool,
     shader: bool,
     atlas: bool,
     fonts: bool,
+}
+
+impl Changes {
+    const fn any(&self) -> bool {
+        self.blueprint || self.theme || self.shader || self.atlas || self.fonts
+    }
 }
 
 #[derive(Debug)]
@@ -113,17 +120,60 @@ impl Live {
         let (signal, requests) = reload::Signal::new();
         let notifier = signal.clone();
         let mut assets = FsAssetProvider::with_atomic_save_wakeup(root, move || notifier.notify())?;
-        let text = hud::fonts(&mut assets)?;
+        let font_files = hud::read_fonts(&mut assets)?;
+        let text = hud::build_fonts(&font_files)?;
         let (sprite, page) = hud::atlas(&mut assets)?;
         let atlas_bytes = hud::read_asset(&mut assets, page.image.as_str())?;
+        let theme_bytes = hud::read_asset(&mut assets, THEME)?;
         let (sources, blueprint) = initial_blueprint(&mut assets, &atlas_bytes)?;
         let shader = gpu.prepare_shader_source(Gpu::shader_source(&mut assets)?, false)?;
         let image = page.image.clone();
-        let view = gpu.prepare_page(page, atlas_bytes.clone(), sprite.frame)?;
+        let view = Some(gpu.prepare_page(page, atlas_bytes.clone(), sprite.frame)?);
         let (material, glow) = gpu.install_shader(shader);
         let mut liveops = LiveOpsOverlay::default();
-        reload::publish_atlas(&mut liveops, image, &atlas_bytes, || {
-            gpu.install_page(sprite.texture, view)
+        let mut initial_entries = Vec::with_capacity(2 + font_files.len());
+        initial_entries.push(reload::LiveOpsEntryPayload {
+            uri: image,
+            class: LiveOpsResourceClass::Texture,
+            bytes: atlas_bytes.clone(),
+        });
+        initial_entries.push(reload::LiveOpsEntryPayload {
+            uri: AssetUri::new(THEME)?,
+            class: LiveOpsResourceClass::Theme,
+            bytes: theme_bytes,
+        });
+        for (uri, bytes) in font_files {
+            initial_entries.push(reload::LiveOpsEntryPayload {
+                uri,
+                class: LiveOpsResourceClass::Font,
+                bytes,
+            });
+        }
+        gpu.with_page_transaction(|page_tx| {
+            let mut ctx = (page_tx, view);
+            let receipt = reload::publish_liveops_batch(
+                &mut liveops,
+                initial_entries,
+                &mut ctx,
+                |(page_tx, view), staged| {
+                    if staged.entry().class() == LiveOpsResourceClass::Texture {
+                        let page = view.take().ok_or("HUD atlas was staged twice")?;
+                        page_tx.stage_prepared(sprite.texture, page)?;
+                    }
+                    Ok(())
+                },
+                |(page_tx, _), _uri, class, _prior| {
+                    if class == LiveOpsResourceClass::Texture {
+                        page_tx.rollback();
+                    }
+                    Ok(())
+                },
+            )?;
+            let plan = MountedBundle::liveops_reload_plan(&receipt);
+            if plan.refresh_textures() {
+                ctx.0.commit()?;
+            }
+            Ok(())
         })?;
         let mut hud = Box::new(Hud::new(blueprint, text, material, sprite)?);
         hud.set_material(material, glow);
@@ -133,6 +183,7 @@ impl Live {
             atlas_bytes,
             pending: Changes::default(),
             awaiting_pending: false,
+            retry_pending: false,
             limit: gpu.device.limits().max_texture_dimension_2d,
         };
         let worker = reload::Worker::spawn(source, signal, requests, wake)?;
@@ -154,27 +205,23 @@ impl Live {
             .gpu
             .last_known_good_material()
             .map_or(0, |(generation, _)| generation);
-        let shader_status = if self
-            .gpu
-            .material_receipt()
-            .is_some_and(|receipt| !receipt.admitted())
-        {
+        let shader_status = if self.gpu.last_material_rejected().is_some() {
             " (edit rejected)"
         } else {
             ""
         };
-        let atlas_status = if self
+        let liveops_status = if self
             .liveops
             .last_receipt()
-            .is_some_and(fret_data::LiveOpsReceipt::rolled_back)
+            .is_some_and(|receipt| receipt.rolled_back() || receipt.failure().is_some())
         {
             " (edit rolled back)"
         } else {
             ""
         };
-        let atlas = self.liveops.generation();
+        let liveops = self.liveops.generation();
         format!(
-            "Fret | Field operations | Material {material}{shader_status} | Atlas {atlas}{atlas_status}"
+            "Fret | Field operations | Material {material}{shader_status} | LiveOps {liveops}{liveops_status}"
         )
     }
 }

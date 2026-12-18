@@ -528,3 +528,247 @@ fn mounted_bundle_maps_committed_classes_to_resource_refreshes() {
         assert_eq!(plan.reload_theme(), class == Theme);
     }
 }
+
+#[test]
+fn prepared_transaction_rejects_cross_overlay_commit_at_same_generation() {
+    let budget = LiveOpsBudget::default();
+    let item = entry("hud/atlas.png", Texture, b"rgba");
+    for (overlay_a, mut overlay_b, target) in [
+        (LiveOpsOverlay::new(5), LiveOpsOverlay::new(5), 6),
+        (LiveOpsOverlay::default(), LiveOpsOverlay::default(), 1),
+    ] {
+        let base = overlay_b.generation();
+        let manifest = LiveOpsPatchManifest::new(target, [item.clone()])
+            .unwrap()
+            .with_expected_base_generation(base);
+        let prepared = overlay_a
+            .prepare(manifest, |_| Some(AssetBytes::Static(b"rgba")), &budget)
+            .unwrap();
+        let receipt = overlay_b.commit_with(
+            prepared,
+            |_| panic!("foreign overlay transaction must never apply"),
+            |_, _, _| panic!("foreign overlay transaction must never revert"),
+        );
+        assert!(receipt.rolled_back());
+        assert_eq!(receipt.failure(), Some(&LiveOpsError::OverlayMismatch));
+        assert_eq!(receipt.source_generation(), base);
+        assert_eq!(receipt.committed_generation(), base);
+        assert!(receipt.applied_uris().is_empty());
+        assert!(receipt.changed_classes().is_empty());
+        assert_eq!(overlay_b.generation(), base);
+        assert!(overlay_b.get(item.uri()).is_none());
+        assert!(overlay_b.entry_class(item.uri()).is_none());
+        assert_eq!(overlay_b.last_receipt(), Some(&receipt));
+    }
+}
+
+#[test]
+fn live_overlay_tracks_entry_class_and_rejects_class_mutation() {
+    let budget = LiveOpsBudget::default();
+    let mut live = LiveOpsOverlay::default();
+    let uri = AssetUri::new("hud/panel.png").unwrap();
+    let initial = LiveOpsPatchManifest::new(1, [entry(uri.as_str(), Texture, b"rgba")]).unwrap();
+    let prepared = live
+        .prepare(initial, |_| Some(AssetBytes::Static(b"rgba")), &budget)
+        .unwrap();
+    let committed = live.commit(prepared);
+    assert_eq!(committed.failure(), None);
+    assert_eq!(live.entry_class(&uri), Some(Texture));
+    assert_eq!(live.get(&uri).unwrap().as_ref(), b"rgba");
+
+    let conflicting = LiveOpsPatchManifest::new(2, [entry(uri.as_str(), Theme, b"theme")]).unwrap();
+    assert_eq!(
+        live.prepare(
+            conflicting,
+            |_| panic!("class mismatch must precede payload reads"),
+            &budget,
+        )
+        .unwrap_err(),
+        LiveOpsError::ResourceClassMismatch {
+            uri: uri.clone(),
+            existing: Texture,
+            requested: Theme,
+        }
+    );
+    assert_eq!(live.generation(), 1);
+    assert_eq!(live.entry_class(&uri), Some(Texture));
+    assert_eq!(live.get(&uri).unwrap().as_ref(), b"rgba");
+    assert_eq!(live.last_receipt(), Some(&committed));
+
+    // Also verify commit_with re-checks class immutability if host recovery changed an entry class
+    // at the same generation.
+    let resynced_uri = AssetUri::new("hud/shared.asset").unwrap();
+    let prepared_as_theme = live
+        .prepare(
+            LiveOpsPatchManifest::new(2, [entry(resynced_uri.as_str(), Theme, b"theme")]).unwrap(),
+            |_| Some(AssetBytes::Static(b"theme")),
+            &budget,
+        )
+        .unwrap();
+    live.acknowledge_recovery(
+        1,
+        [
+            (uri.clone(), Texture, AssetBytes::Static(b"rgba")),
+            (resynced_uri.clone(), Texture, AssetBytes::Static(b"tex")),
+        ],
+    )
+    .unwrap();
+    let receipt = live.commit_with(
+        prepared_as_theme,
+        |_| panic!("class-mismatched commit must never apply"),
+        |_, _, _| panic!("class-mismatched commit must never revert"),
+    );
+    assert!(receipt.rolled_back());
+    assert_eq!(
+        receipt.failure(),
+        Some(&LiveOpsError::ResourceClassMismatch {
+            uri: resynced_uri.clone(),
+            existing: Texture,
+            requested: Theme,
+        })
+    );
+    assert_eq!(live.generation(), 1);
+    assert_eq!(live.entry_class(&resynced_uri), Some(Texture));
+    assert_eq!(live.get(&resynced_uri).unwrap().as_ref(), b"tex");
+}
+
+#[test]
+fn rollback_failure_quarantines_overlay_until_host_acknowledges_recovery() {
+    let budget = LiveOpsBudget::default();
+    let mut live = LiveOpsOverlay::default();
+    let first = entry("a.texture", Texture, b"old");
+    let second = entry("b.font", Font, b"new-font");
+    let third = entry("c.theme", Theme, b"new-theme");
+    let initial = live
+        .prepare(
+            LiveOpsPatchManifest::new(1, [first.clone()]).unwrap(),
+            |_| Some(AssetBytes::Static(b"old")),
+            &budget,
+        )
+        .unwrap();
+    live.commit(initial);
+    assert!(!live.needs_recovery());
+
+    let pre_prepared = live
+        .prepare(
+            LiveOpsPatchManifest::new(2, [entry("d.theme", Theme, b"later")]).unwrap(),
+            |_| Some(AssetBytes::Static(b"later")),
+            &budget,
+        )
+        .unwrap();
+    let failing = live
+        .prepare(
+            LiveOpsPatchManifest::new(
+                2,
+                [
+                    entry("a.texture", Texture, b"new-tex"),
+                    second.clone(),
+                    third.clone(),
+                ],
+            )
+            .unwrap(),
+            |uri| {
+                if uri == first.uri() {
+                    Some(AssetBytes::Static(b"new-tex"))
+                } else if uri == second.uri() {
+                    Some(AssetBytes::Static(b"new-font"))
+                } else {
+                    Some(AssetBytes::Static(b"new-theme"))
+                }
+            },
+            &budget,
+        )
+        .unwrap();
+    let receipt = live.commit_with(
+        failing,
+        |staged| {
+            if staged.entry().uri() == third.uri() {
+                Err("theme rejected".into())
+            } else {
+                Ok(())
+            }
+        },
+        |uri, _, _| {
+            if uri == second.uri() {
+                Err("font revert failed".into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(receipt.rolled_back());
+    assert_eq!(receipt.rollback_failures().len(), 1);
+    assert!(live.needs_recovery());
+    assert_eq!(live.generation(), 1);
+
+    assert_eq!(
+        live.prepare(
+            LiveOpsPatchManifest::new(2, [entry("e.theme", Theme, b"blocked")]).unwrap(),
+            |_| panic!("quarantined overlay must refuse prepare before reads"),
+            &budget,
+        )
+        .unwrap_err(),
+        LiveOpsError::RecoveryRequired { generation: 1 }
+    );
+    let blocked_commit = live.commit_with(
+        pre_prepared,
+        |_| panic!("quarantined overlay must never apply"),
+        |_, _, _| panic!("quarantined overlay must never revert"),
+    );
+    assert!(blocked_commit.rolled_back());
+    assert_eq!(
+        blocked_commit.failure(),
+        Some(&LiveOpsError::RecoveryRequired { generation: 1 })
+    );
+    assert!(blocked_commit.applied_uris().is_empty());
+    assert!(live.needs_recovery());
+
+    assert_eq!(
+        live.acknowledge_recovery(0, []),
+        Err(LiveOpsError::GenerationNotAdvancing {
+            current: 1,
+            target: 0,
+        })
+    );
+    assert!(live.needs_recovery());
+    assert_eq!(
+        live.acknowledge_recovery(
+            2,
+            [
+                (first.uri().clone(), Texture, AssetBytes::Static(b"one")),
+                (first.uri().clone(), Texture, AssetBytes::Static(b"two")),
+            ],
+        ),
+        Err(LiveOpsError::DuplicateEntry(first.uri().clone()))
+    );
+    assert!(live.needs_recovery());
+
+    live.acknowledge_recovery(
+        2,
+        [
+            (first.uri().clone(), Texture, AssetBytes::Static(b"clean")),
+            (second.uri().clone(), Font, AssetBytes::Static(b"resynced")),
+        ],
+    )
+    .unwrap();
+    assert!(!live.needs_recovery());
+    assert_eq!(live.generation(), 2);
+    assert_eq!(live.get(first.uri()).unwrap().as_ref(), b"clean");
+    assert_eq!(live.entry_class(first.uri()), Some(Texture));
+    assert_eq!(live.get(second.uri()).unwrap().as_ref(), b"resynced");
+    assert_eq!(live.entry_class(second.uri()), Some(Font));
+
+    let resumed = live
+        .prepare(
+            LiveOpsPatchManifest::new(3, [entry("a.texture", Texture, b"v3")]).unwrap(),
+            |_| Some(AssetBytes::Static(b"v3")),
+            &budget,
+        )
+        .unwrap();
+    let resumed_receipt = live.commit(resumed);
+    assert_eq!(resumed_receipt.failure(), None);
+    assert!(!resumed_receipt.rolled_back());
+    assert_eq!(resumed_receipt.committed_generation(), 3);
+    assert_eq!(live.generation(), 3);
+    assert_eq!(live.get(first.uri()).unwrap().as_ref(), b"v3");
+}

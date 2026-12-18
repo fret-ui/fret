@@ -1608,25 +1608,56 @@ pub(super) fn atlas(assets: &mut impl AssetProvider) -> Result<(PanelSprite, Atl
     Ok((panel, page.clone()))
 }
 
-pub(super) fn fonts(assets: &mut impl AssetProvider) -> Result<TextLayoutCache> {
-    let mut text = TextLayoutCache::new();
-    let fonts = text.font_collection_mut();
-    let mut families = Vec::new();
+pub(super) fn read_fonts(assets: &mut impl AssetProvider) -> Result<Vec<(AssetUri, AssetBytes)>> {
+    let mut files = Vec::new();
     for uri in FONT_FILES {
         let bytes = match assets.fetch(uri) {
             AssetStatus::NotFound => continue,
             status => ready(uri, status)?,
         };
-        let registered = fonts.register_fonts(Blob::new(Arc::new(bytes)), None);
+        files.push((AssetUri::new(uri)?, bytes));
+    }
+    Ok(files)
+}
+
+pub(super) fn validate_fonts(
+    font_files: &[(AssetUri, AssetBytes)],
+) -> (
+    std::collections::BTreeMap<AssetUri, String>,
+    Option<TextLayoutCache>,
+) {
+    let mut text = TextLayoutCache::new();
+    let fonts = text.font_collection_mut();
+    let mut families = Vec::new();
+    let mut errors = std::collections::BTreeMap::new();
+    for (uri, bytes) in font_files {
+        let registered = fonts.register_fonts(Blob::new(Arc::new(bytes.clone())), None);
         if registered.is_empty() {
-            return Err(format!("{uri} has no readable font faces").into());
+            errors.insert(uri.clone(), format!("{uri} has no readable font faces"));
+        } else {
+            families.extend(registered.into_iter().map(|(id, _)| id));
         }
-        families.extend(registered.into_iter().map(|(id, _)| id));
+    }
+    if !errors.is_empty() {
+        return (errors, None);
     }
     let fallback = fonts.register_fonts(Blob::new(Arc::new(ttf_noto_sans::REGULAR)), None);
     families.extend(fallback.into_iter().map(|(id, _)| id));
     fonts.set_generic_families(GenericFamily::SansSerif, families.into_iter());
-    Ok(text)
+    (errors, Some(text))
+}
+
+pub(super) fn build_fonts(font_files: &[(AssetUri, AssetBytes)]) -> Result<TextLayoutCache> {
+    let (errors, cache) = validate_fonts(font_files);
+    if let Some((_, error)) = errors.into_iter().next() {
+        return Err(error.into());
+    }
+    cache.ok_or_else(|| "failed to initialize HUD fonts".into())
+}
+
+pub(super) fn fonts(assets: &mut impl AssetProvider) -> Result<TextLayoutCache> {
+    let files = read_fonts(assets)?;
+    build_fonts(&files)
 }
 
 pub(super) fn read_asset(assets: &mut impl AssetProvider, uri: &str) -> Result<AssetBytes> {

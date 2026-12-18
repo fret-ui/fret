@@ -14,8 +14,8 @@ use fret_render::{
 };
 use fret_wgpu::renderer::QUAD_SHADER_PRELUDE;
 use fret_wgpu::{
-    ExternalTextureDesc, FrameStats, PassTargetKey, TextureSamplerDesc, UiPassState,
-    WgpuUiRenderer, upload_srgb_sprite,
+    ExternalTextureDesc, FrameStats, PassTargetKey, TextureSamplerDesc, TextureTransaction,
+    UiPassState, WgpuUiRenderer, upload_srgb_sprite,
 };
 use wgpu::naga;
 
@@ -76,6 +76,46 @@ pub(super) struct PreparedPage {
     frame: AtlasRect,
 }
 
+pub(super) struct PageTransaction<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    transaction: Option<TextureTransaction<'a>>,
+    sprite_source: &'a mut Option<(NonZeroU32, AtlasPage, AssetBytes, AtlasRect)>,
+    staged: Option<(NonZeroU32, AtlasPage, AssetBytes, AtlasRect)>,
+}
+
+impl PageTransaction<'_> {
+    pub fn stage(&mut self, id: NonZeroU32, decoded: DecodedPage) -> Result<()> {
+        let page = Gpu::upload_page_on(self.device, self.queue, decoded)?;
+        self.stage_prepared(id, page)
+    }
+
+    pub fn stage_prepared(&mut self, id: NonZeroU32, page: PreparedPage) -> Result<()> {
+        let transaction = self
+            .transaction
+            .as_mut()
+            .ok_or("HUD texture transaction already finalized")?;
+        transaction.stage(TextureId(id.get()), Some(page.texture))?;
+        self.staged = Some((id, page.page, page.bytes, page.frame));
+        Ok(())
+    }
+
+    pub fn rollback(&mut self) {
+        self.staged = None;
+        self.transaction.take();
+    }
+
+    pub fn commit(&mut self) -> Result<()> {
+        if let Some(transaction) = self.transaction.take() {
+            transaction.commit()?;
+        }
+        if let Some(source) = self.staged.take() {
+            *self.sprite_source = Some(source);
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -86,7 +126,10 @@ pub(super) struct Gpu {
     target: PassTargetKey,
     clear: wgpu::Color,
     shader: Option<AdmittedShader>,
+    logical_material_generation: u64,
+    active_material_digest: Option<MaterialShaderDigest>,
     rejected_shader: Option<MaterialAdmissionReceipt>,
+    last_material_rejected: Option<(u64, String)>,
     sprite_source: Option<(NonZeroU32, AtlasPage, AssetBytes, AtlasRect)>,
 }
 
@@ -128,7 +171,10 @@ impl Gpu {
             target: PassTargetKey::new(color_format),
             clear: clear_color(encoding),
             shader: None,
+            logical_material_generation: 0,
+            active_material_digest: None,
             rejected_shader: None,
+            last_material_rejected: None,
             sprite_source: None,
         })
     }
@@ -151,6 +197,8 @@ impl Gpu {
             if let Some(glow) = &current.glow {
                 gpu.install_shader(PreparedShader::Parameters(glow.rgb));
             }
+            gpu.logical_material_generation = self.logical_material_generation;
+            gpu.active_material_digest = self.active_material_digest;
         }
         if let Some((id, page, bytes, frame)) = &self.sprite_source {
             let sprite = gpu.prepare_page(page.clone(), bytes.clone(), *frame)?;
@@ -218,7 +266,19 @@ impl Gpu {
                     || "HUD material admission failed".into(),
                     ToString::to_string,
                 );
-                self.rejected_shader = Some(receipt);
+                let retained_generation = (self.logical_material_generation > 0)
+                    .then_some(self.logical_material_generation);
+                let normalized = receipt.error().cloned().map_or(receipt, |reason| {
+                    MaterialAdmissionReceipt::rejected(
+                        MATERIAL_NAMES[0],
+                        retained_generation,
+                        None,
+                        reason,
+                    )
+                });
+                self.last_material_rejected =
+                    Some((self.logical_material_generation, error.clone()));
+                self.rejected_shader = Some(normalized);
                 Err(error.into())
             }
         }
@@ -231,9 +291,14 @@ impl Gpu {
                     glow.rgb = rgb;
                 }
             }
-            PreparedShader::Pipeline(shader) => self.shader = Some(shader),
+            PreparedShader::Pipeline(shader) => {
+                self.logical_material_generation += 1;
+                self.active_material_digest = Some(shader.receipt.digest());
+                self.shader = Some(shader);
+            }
         }
         self.rejected_shader = None;
+        self.last_material_rejected = None;
         self.active_material()
     }
 
@@ -251,11 +316,16 @@ impl Gpu {
             .or_else(|| self.shader.as_ref().map(|shader| &shader.receipt))
     }
 
+    pub fn last_material_rejected(&self) -> Option<(u64, &str)> {
+        self.last_material_rejected
+            .as_ref()
+            .map(|(generation, error)| (*generation, error.as_str()))
+    }
+
     pub fn last_known_good_material(&self) -> Option<(u64, MaterialShaderDigest)> {
-        let id = self.shader.as_ref()?.material;
         Some((
-            self.renderer.material_generation(id)?,
-            self.renderer.last_known_good_digest(id, self.target)?,
+            self.logical_material_generation,
+            self.active_material_digest?,
         ))
     }
 
@@ -324,6 +394,14 @@ impl Gpu {
     }
 
     pub fn upload_page(&self, decoded: DecodedPage) -> Result<PreparedPage> {
+        Self::upload_page_on(&self.device, &self.queue, decoded)
+    }
+
+    fn upload_page_on(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        decoded: DecodedPage,
+    ) -> Result<PreparedPage> {
         let DecodedPage {
             region,
             page,
@@ -331,8 +409,8 @@ impl Gpu {
             frame,
         } = decoded;
         let texture = upload_srgb_sprite(
-            &self.device,
-            &self.queue,
+            device,
+            queue,
             Some("fret.live_hud.panel_atlas"),
             [frame.width, frame.height],
             &[&region],
@@ -344,6 +422,20 @@ impl Gpu {
             bytes,
             frame,
         })
+    }
+
+    pub fn with_page_transaction<T>(
+        &mut self,
+        run: impl FnOnce(&mut PageTransaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut page_tx = PageTransaction {
+            device: &self.device,
+            queue: &self.queue,
+            transaction: Some(self.renderer.texture_transaction()),
+            sprite_source: &mut self.sprite_source,
+            staged: None,
+        };
+        run(&mut page_tx)
     }
 
     pub fn install_page(&mut self, id: NonZeroU32, page: PreparedPage) -> Result<()> {
@@ -498,6 +590,73 @@ fn software_srgb_clear_matches_the_hardware_srgb_display_bytes() {
     );
     let clear = clear_color(ColorTransfer::Linear);
     assert_eq!([clear.r, clear.g, clear.b], [0.004, 0.009, 0.017]);
+}
+
+#[cfg(test)]
+#[test]
+fn logical_material_generation_stays_monotonic_across_slots_and_rejections() -> Result<()> {
+    let mut options = wgpu::InstanceDescriptor::new_without_display_handle();
+    options.backends = wgpu::Backends::NOOP;
+    options.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+    let instance = wgpu::Instance::new(options);
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+    let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb)?;
+    assert_eq!(gpu.last_known_good_material(), None);
+    assert_eq!(gpu.last_material_rejected(), None);
+
+    let source = std::fs::read_to_string(super::examples_dir().join(SHADER))?;
+    let body_v2 = source.replace("glow_rgb, charged", "glow_rgb.bgr, charged");
+    let body_v3 = source.replace("glow_rgb, charged", "glow_rgb.gbr, charged");
+    let body_v4 = source.replace("glow_rgb, charged", "glow_rgb.rbg, charged");
+
+    // Initial admission activates slot 0 -> logical generation 1.
+    let initial = gpu.prepare_shader_source(source, false)?;
+    gpu.install_shader(initial);
+    let (gen1, digest1) = gpu.last_known_good_material().ok_or("missing gen 1")?;
+    assert_eq!(gen1, 1);
+
+    // Standalone body edit updates slot 0 -> logical generation 2.
+    let standalone = gpu.prepare_shader_source(body_v2, false)?;
+    gpu.install_shader(standalone);
+    let (gen2, digest2) = gpu.last_known_good_material().ok_or("missing gen 2")?;
+    assert_eq!(gen2, 2);
+    assert_ne!(digest2, digest1);
+
+    // Combined edit activates standby slot 1 -> logical generation must advance to 3
+    // rather than regressing to slot 1's renderer generation (1).
+    let combined = gpu.prepare_shader_source(body_v3, true)?;
+    gpu.install_shader(combined);
+    let (gen3, digest3) = gpu.last_known_good_material().ok_or("missing gen 3")?;
+    assert_eq!(gen3, 3);
+    assert_ne!(digest3, digest2);
+
+    // Rejecting a combined edit on standby slot 0 (whose renderer generation is 2) must
+    // preserve active logical generation 3 and report 3 as the retained generation.
+    assert!(
+        gpu.prepare_shader_source("fn invalid_shader(".into(), true)
+            .is_err()
+    );
+    assert_eq!(gpu.last_known_good_material(), Some((3, digest3)));
+    assert!(matches!(gpu.last_material_rejected(), Some((3, _))));
+    assert_eq!(
+        gpu.material_receipt()
+            .and_then(MaterialAdmissionReceipt::retained_previous_generation),
+        Some(3)
+    );
+
+    // Preparing a valid combined edit without installing it must not advance logical generation.
+    let _aborted = gpu.prepare_shader_source(body_v4.clone(), true)?;
+    assert_eq!(gpu.last_known_good_material(), Some((3, digest3)));
+
+    // Installing the combined edit on slot 0 advances monotonically to 4 and clears rejection.
+    let recovered = gpu.prepare_shader_source(body_v4, true)?;
+    gpu.install_shader(recovered);
+    let (gen4, digest4) = gpu.last_known_good_material().ok_or("missing gen 4")?;
+    assert_eq!(gen4, 4);
+    assert_ne!(digest4, digest3);
+    assert_eq!(gpu.last_material_rejected(), None);
+    Ok(())
 }
 
 fn instance_glow(source: &str) -> Option<InstanceGlow> {

@@ -15,8 +15,9 @@ use fret_core::{
     UiAction,
 };
 use fret_data::{
-    LiveOpsError, LiveOpsResourceClass, UiValue,
-    asset::{AssetBytes, MemoryAssetProvider},
+    LiveOpsError, LiveOpsReloadPlan, LiveOpsResourceClass, UiValue,
+    asset::{AssetBytes, AssetUri, MemoryAssetProvider},
+    runtime::MountedBundle,
 };
 use fret_devtools::{DevTools, DevToolsView};
 use fret_host::hot_reload::FsAssetProvider;
@@ -570,14 +571,26 @@ fn run_offscreen(repository: &Path) -> Result<()> {
     if edited_theme == theme {
         return Err("headless acceptance needs the original amber accent".into());
     }
+    let theme_base = live.liveops.generation();
     let previous = output.pixels(&live.gpu)?;
     apply(&mut live, &theme_file, edited_theme.as_bytes(), None)?;
     let theme_pixels = output.pixels(&live.gpu)?;
+    let theme_receipt = live
+        .liveops
+        .last_receipt()
+        .ok_or("missing theme LiveOps receipt")?;
     if theme_pixels == previous
         || live.hud.tree.style(note).map(|style| style.border_color)
             != Some(Color::from_srgb8(255, 174, 112, 255))
+        || theme_receipt.source_generation() != theme_base
+        || theme_receipt.committed_generation() != theme_base + 1
+        || theme_receipt.changed_classes() != [LiveOpsResourceClass::Theme]
+        || !MountedBundle::liveops_reload_plan(theme_receipt).reload_theme()
     {
-        return Err("theme import reload did not update the focused note and frame".into());
+        return Err(
+            "theme import reload did not update the focused note, LiveOps receipt, and frame"
+                .into(),
+        );
     }
 
     let atlas_file = root.join(ATLAS);
@@ -644,8 +657,71 @@ fn run_offscreen(repository: &Path) -> Result<()> {
     if output.pixels(&live.gpu)? != after_atlas {
         return Err("invalid atlas PNG changed the committed frame".into());
     }
+
+    // Cross-class atomic rollback: pair a valid Theme and valid Font with the invalid Texture PNG.
+    let theme_uri = AssetUri::new(THEME)?;
+    let font_uri = AssetUri::new(FONT_FILES[0])?;
+    let font_path = root.join(FONT_FILES[0]);
+    let staged_theme = edited_theme.replace("#ffae70", "#ffb870");
+    if staged_theme == edited_theme {
+        return Err("headless acceptance needs the edited amber accent".into());
+    }
+    let (_, rejected) = edit(&mut live, &wake, &theme_file, staged_theme.as_bytes())?;
+    reject(rejected, "valid theme paired with invalid atlas PNG")?;
+    let (_, rejected) = edit(&mut live, &wake, &font_path, ttf_noto_sans::REGULAR)?;
+    reject(rejected, "valid font + theme paired with invalid atlas PNG")?;
+    let receipt = live
+        .liveops
+        .last_receipt()
+        .ok_or("missing cross-class rollback receipt")?;
+    if !receipt.rolled_back()
+        || receipt.committed_generation() != base + 1
+        || receipt.committed_generation() != receipt.source_generation()
+        || receipt.applied_uris() != std::slice::from_ref(&font_uri)
+        || !matches!(receipt.failure(), Some(LiveOpsError::ApplyFailed { uri, class: LiveOpsResourceClass::Texture, .. }) if uri == &atlas_page.image)
+        || MountedBundle::liveops_reload_plan(receipt) != LiveOpsReloadPlan::default()
+        || live.liveops.get(&font_uri).is_some()
+        || live.liveops.get(&theme_uri).map(AsRef::as_ref) != Some(edited_theme.as_bytes())
+        || live.liveops.get(&atlas_page.image).map(AsRef::as_ref) != Some(png_bytes.as_slice())
+        || live.hud.tree.style(note).map(|style| style.border_color)
+            != Some(Color::from_srgb8(255, 174, 112, 255))
+    {
+        return Err(
+            format!("cross-class LiveOps rollback leaked partial updates: {receipt:?}").into(),
+        );
+    }
+    output.draw(&mut live, now)?;
+    if output.pixels(&live.gpu)? != after_atlas {
+        return Err("cross-class LiveOps rollback changed the committed frame".into());
+    }
+
+    // Restoring the valid PNG commits Texture, Font, and Theme together in one generation.
     let (_, restored) = edit(&mut live, &wake, &atlas_path, &png_bytes)?;
     restored?;
+    let receipt = live
+        .liveops
+        .last_receipt()
+        .ok_or("missing multi-class commit receipt")?;
+    let plan = MountedBundle::liveops_reload_plan(receipt);
+    if receipt.rolled_back()
+        || receipt.source_generation() != base + 1
+        || receipt.committed_generation() != base + 2
+        || receipt.changed_classes()
+            != [
+                LiveOpsResourceClass::Texture,
+                LiveOpsResourceClass::Font,
+                LiveOpsResourceClass::Theme,
+            ]
+        || !plan.refresh_textures()
+        || !plan.invalidate_font_metrics()
+        || !plan.reload_theme()
+        || live.liveops.get(&font_uri).map(AsRef::as_ref) != Some(ttf_noto_sans::REGULAR)
+        || live.liveops.get(&theme_uri).map(AsRef::as_ref) != Some(staged_theme.as_bytes())
+        || live.hud.tree.style(note).map(|style| style.border_color)
+            != Some(Color::from_srgb8(255, 184, 112, 255))
+    {
+        return Err(format!("multi-class LiveOps commit was incomplete: {receipt:?}").into());
+    }
 
     if live.hud.tree.focused() != Some(note)
         || live.hud.node("note") != Some(note)
@@ -705,13 +781,33 @@ fn run_offscreen(repository: &Path) -> Result<()> {
     println!(
         "DevTools offscreen picking, box overlays, frame counters, live preview, and Store editing passed."
     );
+    let pre_rebuild_material = live
+        .gpu
+        .last_known_good_material()
+        .ok_or("missing HUD material before GPU recovery")?;
     let (_, rejected) = edit(&mut live, &wake, &shader_file, b"fn invalid_shader(")?;
     reject(rejected, "invalid WGSL before GPU recovery")?;
+    if live.gpu.last_known_good_material() != Some(pre_rebuild_material)
+        || live
+            .gpu
+            .last_material_rejected()
+            .map(|(generation, _)| generation)
+            != Some(pre_rebuild_material.0)
+    {
+        return Err(
+            "invalid WGSL before GPU recovery lost the monotonic material generation".into(),
+        );
+    }
     output.draw(&mut live, now)?;
     let before = output.pixels(&live.gpu)?;
     let replacement_instance = wgpu::Instance::default();
     let replacement_adapter = super::gpu::adapter(&replacement_instance, None)?;
     live.gpu = live.gpu.rebuild(&replacement_adapter, FORMAT)?;
+    if live.gpu.last_known_good_material() != Some(pre_rebuild_material)
+        || live.gpu.last_material_rejected().is_some()
+    {
+        return Err("GPU recovery did not preserve the monotonic material generation".into());
+    }
     let (material, glow) = live.gpu.active_material();
     live.hud.set_material(material, glow);
     let restored = Offscreen::new(&live.gpu.device);
@@ -880,6 +976,10 @@ fn verify_shader_body(
     output: &Offscreen,
     now: Instant,
 ) -> Result<()> {
+    let before_material = live
+        .gpu
+        .last_known_good_material()
+        .ok_or("missing HUD material before shader body edit")?;
     let source = fs::read_to_string(path)?;
     let old = "glow_rgb, charged";
     let edited = source.replace(old, "glow_rgb.bgr, charged");
@@ -893,6 +993,17 @@ fn verify_shader_body(
     let submitted = start.elapsed();
     if reload.shader != Some(ShaderChange::Pipeline) {
         return Err("shader body edit did not install a pipeline".into());
+    }
+    let after_material = live
+        .gpu
+        .last_known_good_material()
+        .ok_or("missing HUD material after shader body edit")?;
+    if after_material.0 != before_material.0 + 1 || after_material.1 == before_material.1 {
+        return Err(format!(
+            "shader body edit did not advance logical material generation monotonically: \
+             {before_material:?} -> {after_material:?}"
+        )
+        .into());
     }
     verify_glow(&live.hud, &output.pixels(&live.gpu)?, [0.20, 0.90, 0.54])?;
     println!(
