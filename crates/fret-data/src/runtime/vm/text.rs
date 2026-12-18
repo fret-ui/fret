@@ -71,6 +71,9 @@ pub(in crate::runtime) enum Text<'a> {
     Borrowed(&'a str),
     Shared(&'a Arc<str>),
     Ref(StrRef),
+    InlineBorrowed { text: &'a str, slot: u64 },
+    InlineShared { text: &'a Arc<str>, slot: u64 },
+    InlineRef { text: StrRef, slot: u64 },
 }
 
 impl fmt::Debug for Text<'_> {
@@ -82,9 +85,9 @@ impl fmt::Debug for Text<'_> {
 impl<'a> Text<'a> {
     pub(super) fn len(self) -> usize {
         match self {
-            Self::Borrowed(text) => text.len(),
-            Self::Shared(text) => text.len(),
-            Self::Ref(text) => text.len as usize,
+            Self::Borrowed(text) | Self::InlineBorrowed { text, .. } => text.len(),
+            Self::Shared(text) | Self::InlineShared { text, .. } => text.len(),
+            Self::Ref(text) | Self::InlineRef { text, .. } => text.len as usize,
         }
     }
 
@@ -97,9 +100,33 @@ impl<'a> Text<'a> {
         'a: 't,
     {
         match self {
-            Self::Borrowed(text) => Some(text),
-            Self::Shared(text) => Some(text),
-            Self::Ref(reference) => text.resolve_str(rom, reference),
+            Self::Borrowed(text) | Self::InlineBorrowed { text, .. } => Some(text),
+            Self::Shared(text) | Self::InlineShared { text, .. } => Some(text),
+            Self::Ref(reference)
+            | Self::InlineRef {
+                text: reference, ..
+            } => text.resolve_str(rom, reference),
+        }
+    }
+
+    pub(in crate::runtime) fn inline_slot(self) -> Option<u64> {
+        match self {
+            Self::InlineBorrowed { slot, .. }
+            | Self::InlineShared { slot, .. }
+            | Self::InlineRef { slot, .. } => Some(slot),
+            Self::Borrowed(_) | Self::Shared(_) | Self::Ref(_) => None,
+        }
+    }
+
+    pub(super) fn with_inline_slot(self, slot: u64) -> Self {
+        match self {
+            Self::Borrowed(text) | Self::InlineBorrowed { text, .. } => {
+                Self::InlineBorrowed { text, slot }
+            }
+            Self::Shared(text) | Self::InlineShared { text, .. } => {
+                Self::InlineShared { text, slot }
+            }
+            Self::Ref(text) | Self::InlineRef { text, .. } => Self::InlineRef { text, slot },
         }
     }
 }
@@ -127,6 +154,7 @@ pub(super) enum Piece {
     Inline {
         record: Register,
         ordinal: u16,
+        occurrence: u16,
         len: usize,
     },
 }
@@ -196,9 +224,9 @@ impl<'a, 'tree> TextScratch<'a, 'tree> {
     pub(in crate::runtime) fn push_text(&mut self, text: Text<'_>) -> fmt::Result {
         self.spend(text.len())?;
         let result = match text {
-            Text::Borrowed(text) => self.tree.push_str(text),
-            Text::Shared(text) => self.tree.push_str(text),
-            Text::Ref(text) if !text.is_scratch() => {
+            Text::Borrowed(text) | Text::InlineBorrowed { text, .. } => self.tree.push_str(text),
+            Text::Shared(text) | Text::InlineShared { text, .. } => self.tree.push_str(text),
+            Text::Ref(text) | Text::InlineRef { text, .. } if !text.is_scratch() => {
                 let start = text.byte_offset();
                 start
                     .checked_add(text.len as usize)
@@ -206,7 +234,7 @@ impl<'a, 'tree> TextScratch<'a, 'tree> {
                     .and_then(|bytes| core::str::from_utf8(bytes).ok())
                     .and_then(|text| self.tree.push_str(text))
             }
-            Text::Ref(text) => self.copy_scratch(text),
+            Text::Ref(text) | Text::InlineRef { text, .. } => self.copy_scratch(text),
         };
         self.append(result)
     }
@@ -228,9 +256,24 @@ impl<'a, 'tree> TextScratch<'a, 'tree> {
             return Err(fmt::Error);
         };
         self.flush_text()?;
+        let Some(prefix) = self.pieces.get(..self.used) else {
+            self.failed = true;
+            return Err(fmt::Error);
+        };
+        let occurrence = prefix
+            .iter()
+            .filter(
+                |piece| matches!(piece, Piece::Inline { ordinal: seen, .. } if *seen == ordinal),
+            )
+            .count();
+        let Ok(occurrence) = u16::try_from(occurrence) else {
+            self.failed = true;
+            return Err(fmt::Error);
+        };
         self.push_piece(Piece::Inline {
             record,
             ordinal,
+            occurrence,
             len: 0,
         })
     }
@@ -508,6 +551,7 @@ pub(super) fn localize<'a>(
                         record,
                         ordinal,
                         len,
+                        ..
                     } => {
                         let inline = x.read.field(x.read.reg(*record)?, usize::from(*ordinal))?;
                         *len = match inline.get()? {
@@ -576,11 +620,24 @@ pub(super) enum Rich<'a> {
 }
 
 enum SpanTask<'a> {
-    Rich(ValSlot<'a>),
-    Registers([Option<Register>; 2]),
-    List(Register, usize, usize),
-    Stored(&'a [UiValue]),
-    Pieces(usize, usize),
+    Rich(ValSlot<'a>, Option<u64>),
+    Registers([Option<Register>; 2], Option<u64>),
+    List(Register, usize, usize, Option<u64>),
+    Stored(&'a [UiValue], Option<u64>),
+    Pieces(usize, usize, Option<u64>),
+}
+
+fn inline_slot_id(parent: Option<u64>, ordinal: u16, occurrence: u16) -> u64 {
+    match parent {
+        None => (u64::from(occurrence) << 32) | u64::from(ordinal),
+        Some(parent) => {
+            let mut bytes = [0u8; 12];
+            bytes[..8].copy_from_slice(&parent.to_le_bytes());
+            bytes[8..10].copy_from_slice(&ordinal.to_le_bytes());
+            bytes[10..12].copy_from_slice(&occurrence.to_le_bytes());
+            fret_loader::blake3_64(&bytes) | (1u64 << 63)
+        }
+    }
 }
 
 pub(super) struct Spans<'r, 'a> {
@@ -600,7 +657,7 @@ pub(super) struct SpanStack<'a> {
 impl<'a> SpanStack<'a> {
     pub(super) fn begin(&mut self, slot: ValSlot<'a>) -> VmResult<usize> {
         let base = self.pending.len();
-        self.push(SpanTask::Rich(slot))?;
+        self.push(SpanTask::Rich(slot, None))?;
         Ok(base)
     }
 
@@ -628,69 +685,93 @@ impl<'a> SpanStack<'a> {
             {
                 self.visits += 1;
             }
-            let elem = match task {
-                SpanTask::Rich(slot) => match slot.get()? {
+            let (elem, inline_id) = match task {
+                SpanTask::Rich(slot, inline_id) => match slot.get()? {
                     Payload::Rich(Rich::Chained { previous, next, .. }) => {
-                        self.push(SpanTask::Registers(next))?;
+                        self.push(SpanTask::Registers(next, inline_id))?;
                         if let Some(previous) = previous {
-                            self.push(SpanTask::Rich(read.reg(previous)?))?;
+                            self.push(SpanTask::Rich(read.reg(previous)?, inline_id))?;
                         }
                         continue;
                     }
                     Payload::Rich(Rich::Localized { start, end, .. }) => {
-                        self.push(SpanTask::Pieces(usize::from(start), usize::from(end)))?;
+                        self.push(SpanTask::Pieces(
+                            usize::from(start),
+                            usize::from(end),
+                            inline_id,
+                        ))?;
                         continue;
                     }
                     Payload::Rich(Rich::List(reg)) => {
-                        self.push(SpanTask::List(reg, 0, read.collection_len(read.reg(reg)?)?))?;
+                        self.push(SpanTask::List(
+                            reg,
+                            0,
+                            read.collection_len(read.reg(reg)?)?,
+                            inline_id,
+                        ))?;
                         continue;
                     }
                     Payload::Rich(Rich::Stored(spans)) => {
-                        self.push(SpanTask::Stored(spans))?;
+                        self.push(SpanTask::Stored(spans, inline_id))?;
                         continue;
                     }
                     Payload::Rich(Rich::Prompt { alt, size }) => {
+                        let text = match inline_id {
+                            Some(id) => alt.with_inline_slot(id),
+                            None => alt,
+                        };
                         return Ok(Some(Span {
                             inline_size: Some(size),
-                            ..Span::plain(alt)
+                            ..Span::plain(text)
                         }));
                     }
                     _ => return Err(VmFault::Type),
                 },
-                SpanTask::Registers([Some(first), second]) => {
+                SpanTask::Registers([Some(first), second], inline_id) => {
                     if second.is_some() {
-                        self.push(SpanTask::Registers([second, None]))?;
+                        self.push(SpanTask::Registers([second, None], inline_id))?;
                     }
-                    read.reg(first)?
+                    (read.reg(first)?, inline_id)
                 }
-                SpanTask::List(reg, index, len) if index < len => {
-                    self.push(SpanTask::List(reg, index + 1, len))?;
-                    read.field(read.reg(reg)?, index)?
+                SpanTask::List(reg, index, len, inline_id) if index < len => {
+                    self.push(SpanTask::List(reg, index + 1, len, inline_id))?;
+                    (read.field(read.reg(reg)?, index)?, inline_id)
                 }
-                SpanTask::Stored(values) => {
+                SpanTask::Stored(values, inline_id) => {
                     let Some((value, rest)) = values.split_first() else {
                         continue;
                     };
-                    self.push(SpanTask::Stored(rest))?;
-                    return super::stored::decode_span(value).map(Some);
+                    self.push(SpanTask::Stored(rest, inline_id))?;
+                    let mut span = super::stored::decode_span(value)?;
+                    if span.inline_size.is_some()
+                        && span.text.inline_slot().is_none()
+                        && let Some(id) = inline_id
+                    {
+                        span.text = span.text.with_inline_slot(id);
+                    }
+                    return Ok(Some(span));
                 }
-                SpanTask::Pieces(index, end) if index < end => {
-                    self.push(SpanTask::Pieces(index + 1, end))?;
+                SpanTask::Pieces(index, end, parent_id) if index < end => {
+                    self.push(SpanTask::Pieces(index + 1, end, parent_id))?;
                     match *read.pieces.get(index).ok_or(VmFault::Bounds)? {
                         Piece::Text(text) => return Ok(Some(Span::plain(Text::Ref(text)))),
                         Piece::Inline { len: 0, .. } => continue,
                         Piece::Inline {
-                            record, ordinal, ..
+                            record,
+                            ordinal,
+                            occurrence,
+                            ..
                         } => {
+                            let slot_id = inline_slot_id(parent_id, ordinal, occurrence);
                             let slot = read.field(read.reg(record)?, usize::from(ordinal))?;
                             if slot.ty.taint != TAINT_PUBLIC || is_nullable(slot.ty.id) {
                                 return Err(VmFault::Type);
                             }
                             if slot.ty.id == TY_RICH_TEXT_ID {
-                                self.push(SpanTask::Rich(slot))?;
+                                self.push(SpanTask::Rich(slot, Some(slot_id)))?;
                                 continue;
                             }
-                            slot
+                            (slot, Some(slot_id))
                         }
                     }
                 }
@@ -699,7 +780,14 @@ impl<'a> SpanStack<'a> {
             if public && elem.ty.taint != TAINT_PUBLIC {
                 return Err(VmFault::Type);
             }
-            return checked_span(elem).map(Some);
+            let mut span = checked_span(elem)?;
+            if span.inline_size.is_some()
+                && span.text.inline_slot().is_none()
+                && let Some(id) = inline_id
+            {
+                span.text = span.text.with_inline_slot(id);
+            }
+            return Ok(Some(span));
         }
         Ok(None)
     }
@@ -860,7 +948,7 @@ impl<'r, 'a> Read<'r, 'a> {
         Spans {
             read: self,
             stack: SpanStack {
-                pending: smallvec::smallvec![SpanTask::Rich(slot)],
+                pending: smallvec::smallvec![SpanTask::Rich(slot, None)],
                 #[cfg(test)]
                 visits: 0,
             },

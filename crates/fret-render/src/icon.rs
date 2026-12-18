@@ -9,6 +9,7 @@ use std::{
 use crate::{PixelSnap, Rect, TextureFit, draw_list::next_id};
 
 static NEXT_ICON: AtomicU64 = AtomicU64::new(0);
+const MIRRORED_X_ID_BIT: u64 = 1 << 63;
 
 /// Process-unique identity of an immutable icon mask. Clones share an identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -126,6 +127,7 @@ struct IconData {
 pub struct Icon {
     data: Arc<IconData>,
     paint: PathPaint,
+    mirrored_x: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -205,7 +207,26 @@ impl Icon {
         Self {
             data: Self::mask_data(paths, view_box, previous),
             paint,
+            mirrored_x: false,
         }
+    }
+
+    /// Returns a copy of this icon mirrored horizontally across its view box.
+    ///
+    /// Mirroring toggles the horizontal reflection state and produces a stable
+    /// cache identity without flipping polygon winding on GPU targets.
+    #[must_use]
+    pub fn mirrored_horizontal(&self) -> Self {
+        Self {
+            data: Arc::clone(&self.data),
+            paint: self.paint,
+            mirrored_x: !self.mirrored_x,
+        }
+    }
+
+    /// Reports whether this icon is mirrored horizontally across its view box.
+    pub fn is_mirrored_horizontal(&self) -> bool {
+        self.mirrored_x
     }
 
     /// Uses the supplied SVG view box. Invalid rectangles leave the view box unchanged.
@@ -336,7 +357,7 @@ impl Icon {
 
     /// Shares the existing mask identity when a rebuilt icon paints the same geometry.
     pub fn reuse_mask(&mut self, previous: &Self) {
-        if self.id() != previous.id()
+        if self.data.id != previous.data.id
             && self.view_box() == previous.view_box()
             && self.paths() == previous.paths()
         {
@@ -374,7 +395,10 @@ impl Icon {
         let fingerprint = hash.finish();
         let id = previous
             .filter(|identity| identity.fingerprint == fingerprint)
-            .map_or_else(|| IconId(next_id(&NEXT_ICON)), |identity| identity.id);
+            .map_or_else(
+                || IconId(next_id(&NEXT_ICON) & !MIRRORED_X_ID_BIT),
+                |identity| IconId(identity.id.0 & !MIRRORED_X_ID_BIT),
+            );
         Arc::new(IconData {
             id,
             view_box,
@@ -452,7 +476,11 @@ impl Icon {
 
     /// Returns the cache identity of the current mask geometry.
     pub fn id(&self) -> IconId {
-        self.data.id
+        if self.mirrored_x {
+            IconId(self.data.id.0 ^ MIRRORED_X_ID_BIT)
+        } else {
+            self.data.id
+        }
     }
 
     /// Borrows the paths in their authored order.
@@ -476,7 +504,14 @@ impl Icon {
     }
 
     pub(crate) fn fingerprint(&self) -> u64 {
-        self.data.fingerprint
+        if self.mirrored_x {
+            let mut hash = DefaultHasher::new();
+            self.data.fingerprint.hash(&mut hash);
+            true.hash(&mut hash);
+            hash.finish()
+        } else {
+            self.data.fingerprint
+        }
     }
 }
 
@@ -760,5 +795,29 @@ mod tests {
         );
         let oversized = vec![b' '; 256 * 1024 + 1];
         assert!(Icon::from_svg_bytes(&oversized).is_none());
+    }
+
+    #[test]
+    fn mirrored_horizontal_toggles_identity_and_fingerprint_deterministically() {
+        let icon = Icon::new([IconPath::new("M2 2H10V22H2Z", IconStyle::Fill)]);
+        assert!(!icon.is_mirrored_horizontal());
+        let mirrored = icon.mirrored_horizontal();
+        assert!(mirrored.is_mirrored_horizontal());
+        assert_ne!(mirrored.id(), icon.id());
+        assert_ne!(mirrored.fingerprint(), icon.fingerprint());
+        assert_ne!(mirrored, icon);
+        assert_eq!(mirrored, icon.mirrored_horizontal());
+        assert_eq!(mirrored.id(), icon.mirrored_horizontal().id());
+
+        let restored = mirrored.mirrored_horizontal();
+        assert!(!restored.is_mirrored_horizontal());
+        assert_eq!(restored, icon);
+        assert_eq!(restored.id(), icon.id());
+        assert_eq!(restored.fingerprint(), icon.fingerprint());
+
+        let mut edited = mirrored.clone();
+        assert!(edited.set_view_box(Rect::new(0.0, 0.0, 32.0, 32.0)));
+        assert!(edited.is_mirrored_horizontal());
+        assert_ne!(edited.id(), mirrored.id());
     }
 }

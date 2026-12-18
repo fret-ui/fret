@@ -12,7 +12,9 @@ use crate::pixel::{
 use crate::quad::{Quad, clip_coverage};
 use crate::scene::{Draw, Layer, Op, Scene, blur_radius};
 use crate::texture::Sprite;
-use crate::{BackdropPolicy, CpuMaterialHook, CpuMaterialSample, CpuPixelFormat, CpuTexture};
+use crate::{
+    BackdropPolicy, CpuMaterialHook, CpuMaterialSample, CpuPixelFormat, CpuRenderError, CpuTexture,
+};
 
 pub(crate) struct Frame<'a> {
     pub list: &'a DrawList,
@@ -41,11 +43,91 @@ struct Canvas {
     seeded: bool,
 }
 
+fn reserve_vec<T>(buf: &mut Vec<T>, len: usize) -> Result<(), CpuRenderError> {
+    if len > buf.capacity() {
+        buf.try_reserve_exact(len.saturating_sub(buf.len()))
+            .map_err(|_| CpuRenderError::AllocationLimit)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn peak_canvas_bytes(
+    scene: &Scene,
+    damage: &[PixelRect],
+    halo: usize,
+    extent: PixelRect,
+) -> u64 {
+    let pixel_bytes = size_of::<Pixel>() as u64;
+    let coverage_bytes = size_of::<f32>() as u64;
+    let mut depth_peak: Vec<(u64, u64)> = Vec::new();
+    let mut rects: Vec<PixelRect> = Vec::new();
+    for &region in damage {
+        let replay = region.expand(halo, extent);
+        if replay.is_empty() {
+            continue;
+        }
+        rects.clear();
+        rects.push(replay);
+        let root_pixels = (replay.area() as u64).saturating_mul(pixel_bytes);
+        if depth_peak.is_empty() {
+            depth_peak.push((root_pixels, 0));
+        } else {
+            depth_peak[0].0 = depth_peak[0].0.max(root_pixels);
+        }
+        let mut cursor = 0;
+        while let Some(op) = scene.ops.get(cursor) {
+            match *op {
+                Op::Draw(_) => {}
+                Op::Begin(id) => {
+                    let layer = &scene.layers[id];
+                    let current_depth = rects.len() - 1;
+                    let parent = rects[current_depth];
+                    let rect = if current_depth > 0 && layer.mode == BlendMode::DstIn {
+                        parent
+                    } else {
+                        layer.bounds.intersection(parent)
+                    };
+                    if !layer.visible || rect.is_empty() {
+                        cursor = layer.end;
+                        continue;
+                    }
+                    let next_depth = current_depth + 1;
+                    let px = (rect.area() as u64).saturating_mul(pixel_bytes);
+                    let cov = if layer.seeded {
+                        (rect.area() as u64).saturating_mul(coverage_bytes)
+                    } else {
+                        0
+                    };
+                    if depth_peak.len() <= next_depth {
+                        depth_peak.resize(next_depth + 1, (0, 0));
+                    }
+                    depth_peak[next_depth].0 = depth_peak[next_depth].0.max(px);
+                    depth_peak[next_depth].1 = depth_peak[next_depth].1.max(cov);
+                    rects.push(rect);
+                }
+                Op::End(_) => {
+                    rects.pop();
+                }
+            }
+            cursor += 1;
+        }
+    }
+    depth_peak.into_iter().fold(0u64, |total, (px, cov)| {
+        total.saturating_add(px).saturating_add(cov)
+    })
+}
+
 impl Canvas {
-    fn reset(&mut self, rect: PixelRect, clear: Pixel, seed: Option<&Canvas>) {
+    fn reset(
+        &mut self,
+        rect: PixelRect,
+        clear: Pixel,
+        seed: Option<&Canvas>,
+    ) -> Result<(), CpuRenderError> {
         self.rect = rect;
         self.seeded = seed.is_some();
         let area = rect.area();
+        reserve_vec(&mut self.pixels, area)?;
         self.pixels.resize(area, clear);
         self.coverage.clear();
         if let Some(seed) = seed {
@@ -55,10 +137,12 @@ impl Canvas {
                 self.pixels[dst..dst + rect.width()]
                     .copy_from_slice(&seed.pixels[src..src + rect.width()]);
             }
+            reserve_vec(&mut self.coverage, area)?;
             self.coverage.resize(area, 0.0);
         } else {
             self.pixels.fill(clear);
         }
+        Ok(())
     }
 
     fn paint(&mut self, index: usize, source: Pixel) {
@@ -84,7 +168,7 @@ impl Frame<'_> {
         scratch: &mut Scratch,
         band: Band<'_>,
         damage: &[PixelRect],
-    ) -> usize {
+    ) -> Result<usize, CpuRenderError> {
         let clip = PixelRect {
             y0: band.y0,
             y1: band.y1,
@@ -97,7 +181,7 @@ impl Frame<'_> {
                 continue;
             }
             let replay = dirty.expand(self.halo, self.extent);
-            self.replay(scratch, replay);
+            self.replay(scratch, replay)?;
             let canvas = &scratch.canvases[0];
             for y in dirty.y0..dirty.y1 {
                 let start = (y - band.y0) * band.stride;
@@ -115,15 +199,18 @@ impl Frame<'_> {
                 }
             }
         }
-        count
+        Ok(count)
     }
 
-    fn replay(&self, scratch: &mut Scratch, bounds: PixelRect) {
+    fn replay(&self, scratch: &mut Scratch, bounds: PixelRect) -> Result<(), CpuRenderError> {
         let Scratch { canvases, blur } = scratch;
         if canvases.is_empty() {
+            canvases
+                .try_reserve_exact(1)
+                .map_err(|_| CpuRenderError::AllocationLimit)?;
             canvases.push(Canvas::default());
         }
-        canvases[0].reset(bounds, self.clear, None);
+        canvases[0].reset(bounds, self.clear, None)?;
         let mut depth = 0;
         let mut cursor = 0;
         while let Some(op) = self.scene.ops.get(cursor) {
@@ -143,10 +230,13 @@ impl Frame<'_> {
                     }
                     depth += 1;
                     if canvases.len() <= depth {
+                        canvases
+                            .try_reserve(1)
+                            .map_err(|_| CpuRenderError::AllocationLimit)?;
                         canvases.push(Canvas::default());
                     }
                     let (stack, top) = canvases.split_at_mut(depth);
-                    top[0].reset(rect, [0.0; 4], layer.seeded.then(|| &stack[depth - 1]));
+                    top[0].reset(rect, [0.0; 4], layer.seeded.then(|| &stack[depth - 1]))?;
                 }
                 Op::End(id) => {
                     let (stack, top) = canvases.split_at_mut(depth);
@@ -162,6 +252,7 @@ impl Frame<'_> {
             }
             cursor += 1;
         }
+        Ok(())
     }
 
     fn resolve_layer(

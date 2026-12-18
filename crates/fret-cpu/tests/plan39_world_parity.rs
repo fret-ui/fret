@@ -9,11 +9,12 @@ use fret_core::{
     },
 };
 use fret_cpu::{
-    CpuFrameStats, CpuPixelFormat, CpuRenderError, CpuTarget, CpuTexture, CpuUiRenderer,
+    BackdropPolicy, CpuFrameStats, CpuPixelFormat, CpuRenderError, CpuTarget, CpuTexture,
+    CpuUiRenderer,
 };
 use fret_render::{
-    Affine2d, Color, DrawCmd, DrawList, FontResolver, FontSource, GlyphKey, Homography2d,
-    PositionedGlyph, Rect, TextureId, UiSurface, UvRect, font_resolver,
+    Affine2d, BlendMode, Color, Corners, DrawCmd, DrawList, FontResolver, FontSource, GlyphKey,
+    Homography2d, PositionedGlyph, Rect, TextureId, UiSurface, UvRect, font_resolver,
 };
 use skrifa::{FontRef, MetadataProvider};
 
@@ -336,5 +337,148 @@ fn world_inline_sprite_and_hold_follow_rtl_geometry_through_projection() {
         assert_eq!(sample(0.15, 0.8), if rtl { blue } else { red });
         assert_eq!(sample(0.85, 0.8), if rtl { red } else { blue });
         assert_eq!(sample(0.8, 0.2), [0, 255, 0, 255]);
+    }
+}
+
+#[test]
+fn world_nested_layers_respect_intermediate_byte_budget() {
+    let mut renderer = CpuUiRenderer::new();
+    let fonts = font_resolver(|_| Some(font(FONT)));
+    let large_surface = UiSurface::WorldSpace3D {
+        width: 2048.0,
+        height: 2048.0,
+        pixels_per_unit: PPU,
+        raster_scale: 1.0,
+        model_matrix: Affine2d::IDENTITY.matrix(),
+    };
+    let projection = camera(1.0);
+    let full = Rect::new(0.0, 0.0, 2048.0, 2048.0);
+    for declared in [full, Rect::new(0.0, 0.0, 1.0, 1.0)] {
+        let mut list = DrawList::new();
+        for _ in 0..6 {
+            list.push(DrawCmd::PushLayer {
+                opacity: 0.9,
+                blend_mode: BlendMode::SrcOver,
+                bounds: declared,
+                color_matrix: None,
+            });
+        }
+        list.push_quad(
+            full,
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        for _ in 0..6 {
+            list.push(DrawCmd::PopLayer);
+        }
+        assert_eq!(
+            render(&mut renderer, &list, large_surface, projection, &fonts),
+            Err(CpuRenderError::AllocationLimit)
+        );
+    }
+    let (pixels, stats) = render(
+        &mut renderer,
+        &text_list(1.0, false),
+        surface(1.0, 0.0),
+        projection,
+        &fonts,
+    )
+    .unwrap();
+    assert_eq!(stats.commands_drawn, 1);
+    assert!(pixels.iter().any(|pixel| pixel[3] > 0));
+}
+
+#[test]
+fn world_near_camera_small_positive_w_remains_visible() {
+    let mut renderer = CpuUiRenderer::new();
+    let fonts = font_resolver(|_| Some(font(FONT)));
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0.0, 0.0, PANEL[0], PANEL[1]),
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    let w_near = 2.0e-5_f32;
+    let w_far = 1.0_f32;
+    let c = (w_far - w_near) / 3.0;
+    let d = (w_far + w_near) * 0.5;
+    let x_near = -0.5 * w_near;
+    let x_far = 0.5 * w_far;
+    let a = (x_far - x_near) / 3.0;
+    let b = (x_far + x_near) * 0.5;
+    let projection: Matrix = [
+        [a, 0.0, 0.5 * c, c],
+        [0.0, 0.5 * w_near, 0.0, 0.0],
+        [0.0, 0.0, 0.25, 0.0],
+        [b, 0.0, 0.5 * d, d],
+    ];
+    let world = surface(1.0, 0.0);
+    let (pixels, stats) = render(&mut renderer, &list, world, projection, &fonts).unwrap();
+    assert_eq!(stats.commands_drawn, 1);
+    let width = SIZE[0] as usize;
+    // Pixel (168, 160) lies inside the panel with normalized clip w ~= 2.7e-5 (0 < w < 1e-4).
+    assert_eq!(pixels[160 * width + 168], [255, 255, 255, 255]);
+    assert_eq!(pixels[160 * width + 100], [0, 0, 0, 0]);
+
+    let behind = projection.map(|column| column.map(|value| -value));
+    let (behind_pixels, behind_stats) =
+        render(&mut renderer, &list, world, behind, &fonts).unwrap();
+    assert_eq!(behind_stats.commands_drawn, 0);
+    assert!(behind_pixels.iter().all(|&pixel| pixel == [0; 4]));
+}
+
+#[test]
+fn world_skips_backdrop_blur_to_match_gpu_world_contract() {
+    let fonts = font_resolver(|_| Some(font(FONT)));
+    let build = |with_blur: bool| {
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0.0, 0.0, PANEL[0] * 0.5, PANEL[1]),
+            Color::from_linear(1.0, 0.0, 0.0, 1.0),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.push_quad(
+            Rect::new(PANEL[0] * 0.5, 0.0, PANEL[0] * 0.5, PANEL[1]),
+            Color::from_linear(0.0, 0.0, 1.0, 1.0),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        if with_blur {
+            list.push(DrawCmd::BackdropBlur {
+                bounds: Rect::new(0.0, 0.0, PANEL[0], PANEL[1]),
+                corners: Corners::default(),
+                radius: 8.0,
+                opacity: 1.0,
+                saturation: 1.0,
+            });
+        }
+        list
+    };
+    let reference_list = build(false);
+    let blur_list = build(true);
+    let world = surface(1.0, 0.2);
+    let projection = camera(1.0);
+    for policy in [
+        BackdropPolicy::Blur,
+        BackdropPolicy::TintedFallback {
+            tint: Color::from_linear(0.0, 1.0, 0.0, 0.75),
+        },
+    ] {
+        let mut renderer = CpuUiRenderer::new();
+        renderer.set_backdrop_policy(policy);
+        let (expected, expected_stats) =
+            render(&mut renderer, &reference_list, world, projection, &fonts).unwrap();
+        let (actual, actual_stats) =
+            render(&mut renderer, &blur_list, world, projection, &fonts).unwrap();
+        assert_eq!(actual_stats.commands_drawn, expected_stats.commands_drawn);
+        assert_eq!(actual_stats.commands_drawn, 2);
+        assert_eq!(actual, expected);
     }
 }

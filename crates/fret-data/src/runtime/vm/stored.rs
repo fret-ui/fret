@@ -108,7 +108,7 @@ struct Encoder<'r, 'a, T> {
 
 impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
     fn text(&self, text: Text<'a>) -> VmResult<UiValue> {
-        if let Text::Shared(text) = text {
+        if let Text::Shared(text) | Text::InlineShared { text, .. } = text {
             return Ok(UiValue::Str(text.clone()));
         }
         text.resolve(self.tree, self.read.scope.bundle.text_bytes())
@@ -148,7 +148,17 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         let [a, b] = span.style;
         let (a, b) = (style(a)?, style(b)?);
         let size = span.inline_size.map_or(UiValue::Null, UiValue::Vec2);
-        Ok(list([self.text(span.text)?, a, b, size]))
+        if let Some(slot) = span.inline_size.and_then(|_| span.text.inline_slot()) {
+            Ok(list([
+                self.text(span.text)?,
+                a,
+                b,
+                size,
+                UiValue::U64(slot),
+            ]))
+        } else {
+            Ok(list([self.text(span.text)?, a, b, size]))
+        }
     }
 
     // Keep the inline span stack out of recursive value frames.
@@ -418,16 +428,22 @@ pub(super) fn decode_gradient(value: &UiValue, scope: Scope<'_>) -> VmResult<Gra
 }
 
 pub(super) fn decode_span(value: &UiValue) -> VmResult<Span<'_>> {
-    let [UiValue::Str(text), a, b, size] = values(value)? else {
-        return Err(VmFault::Type);
+    let (text, a, b, size, inline_slot) = match values(value)? {
+        [UiValue::Str(text), a, b, size] => (text, a, b, size, None),
+        [UiValue::Str(text), a, b, size, UiValue::U64(slot)] => (text, a, b, size, Some(*slot)),
+        _ => return Err(VmFault::Type),
     };
     let inline_size = match size {
-        UiValue::Null => None,
+        UiValue::Null if inline_slot.is_none() => None,
         UiValue::Vec2(size) if RichToken::valid_metadata(*size, text) => Some(*size),
         _ => return Err(VmFault::Type),
     };
+    let text = match inline_slot {
+        Some(slot) => Text::InlineBorrowed { text, slot },
+        None => Text::Borrowed(text),
+    };
     Ok(Span {
-        text: Text::Borrowed(text),
+        text,
         style: [SpanStyle::Stored(a), SpanStyle::Stored(b)],
         inline_size,
     })
@@ -462,11 +478,30 @@ fn stored_inline_prompt_revalidates_geometry_and_alt() {
         ])
     };
     let valid = prompt("Map", [18.0, 12.0]);
-    assert_eq!(decode_span(&valid).unwrap().inline_size, Some([18.0, 12.0]));
+    let decoded = decode_span(&valid).unwrap();
+    assert_eq!(decoded.inline_size, Some([18.0, 12.0]));
+    assert_eq!(decoded.text.inline_slot(), None);
+    let slotted = list([
+        UiValue::Str("Cancel".into()),
+        UiValue::Null,
+        UiValue::Null,
+        UiValue::Vec2([18.0, 12.0]),
+        UiValue::U64(1),
+    ]);
+    let decoded_slotted = decode_span(&slotted).unwrap();
+    assert_eq!(decoded_slotted.inline_size, Some([18.0, 12.0]));
+    assert_eq!(decoded_slotted.text.inline_slot(), Some(1));
     for invalid in [
         prompt("\u{2060}", [18.0, 12.0]),
         prompt("\u{fffc}", [18.0, 12.0]),
         prompt("Map", [18.0, f32::INFINITY]),
+        list([
+            UiValue::Str("Text".into()),
+            UiValue::Null,
+            UiValue::Null,
+            UiValue::Null,
+            UiValue::U64(0),
+        ]),
     ] {
         assert!(matches!(decode_span(&invalid), Err(VmFault::Type)));
     }

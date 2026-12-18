@@ -1,3 +1,10 @@
+//! World-space single-channel SDF text, coverage/bitmap fallback, back-face-culled
+//! directional inline icons, backdrop-blur skip parity, and CPU/GPU parity tests.
+//!
+//! `fret-wgpu` stores single-channel signed distance fields (`.r`) in its glyph atlas
+//! rather than 3-channel MSDF. Optional PNG captures (`FRET_P39_W3_PNG_DIR`) use
+//! `world_sdf_*.png` filenames.
+
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
@@ -14,9 +21,9 @@ use fret_core::{
 };
 use fret_cpu::{CpuPixelFormat, CpuTarget, CpuTexture, CpuUiRenderer};
 use fret_render::{
-    Affine2d, Color, DrawCmd, DrawList, FontResolver, FontSource, GlyphKey, GlyphRunSource,
-    Homography2d, Icon, IconPath, IconStyle, PositionedGlyph, Rect, TextureId, UiSurface, UvRect,
-    font_resolver, test_support::linear_to_rgba8,
+    Affine2d, Color, Corners, DrawCmd, DrawList, FontResolver, FontSource, GlyphKey,
+    GlyphRunSource, Homography2d, Icon, IconPath, IconStyle, PositionedGlyph, Rect, TextureId,
+    UiSurface, UvRect, font_resolver, test_support::linear_to_rgba8,
 };
 use fret_wgpu::{
     AlphaMode, ColorTransfer, ExternalTextureDesc, PassTargetKey, TextureSamplerDesc, UiPassState,
@@ -94,6 +101,16 @@ fn render_gpu(
     state: &UiPassState,
     projection: Option<Matrix>,
 ) -> Vec<[u8; 4]> {
+    render_gpu_target(gpu, renderer, state, TARGET, projection)
+}
+
+fn render_gpu_target(
+    gpu: &GpuContext,
+    renderer: &WgpuUiRenderer,
+    state: &UiPassState,
+    target: PassTargetKey,
+    projection: Option<Matrix>,
+) -> Vec<[u8; 4]> {
     let (_, device, queue) = gpu;
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("fret.test.plan39_world_readback"),
@@ -101,7 +118,7 @@ fn render_gpu(
     let readback = record_offscreen(
         device,
         &mut encoder,
-        OffscreenTarget::new(SIZE, TARGET),
+        OffscreenTarget::new(SIZE, target),
         |pass| {
             let mut pass = UiRenderPass::new(pass, SIZE);
             match projection {
@@ -236,7 +253,7 @@ fn world_distance_field_quality_matches_software_coverage() {
         if matches!(name, "nominal" | "half_raster") {
             assert_eq!(
                 stats.atlas_rasterizations, 0,
-                "same 48 ppem distance field for {name}"
+                "same 48 ppem single-channel SDF tile for {name}"
             );
         }
         let pixels = render_gpu(&gpu, &renderer, &state, Some(projection));
@@ -285,8 +302,8 @@ fn world_distance_field_quality_matches_software_coverage() {
             );
             previous_weight = weight;
         }
-        capture(&format!("world_msdf_{name}.png"), &pixels, true);
-        capture(&format!("world_msdf_{name}_cpu.png"), &reference, false);
+        capture(&format!("world_sdf_{name}.png"), &pixels, true);
+        capture(&format!("world_sdf_{name}_cpu.png"), &reference, false);
     }
 }
 
@@ -359,7 +376,7 @@ fn world_outlines_and_bitmap_fallback_cross_the_coverage_boundary() {
                 .any(|&[r, g, b, a]| a > 200 && r.max(g).max(b) - r.min(g).min(b) > 40)
         );
     }
-    capture("world_msdf_bitmap_fallback.png", &pixels, true);
+    capture("world_sdf_bitmap_fallback.png", &pixels, true);
 }
 
 #[test]
@@ -407,7 +424,7 @@ fn world_outline_falls_back_to_coverage_when_distance_padding_cannot_fit() {
             .all(|(a, b)| a.abs_diff(b) <= 5)
     );
     assert!(weight.min(cpu_weight) * 3 > weight.max(cpu_weight) * 2);
-    capture("world_msdf_coverage_fallback.png", &pixels, true);
+    capture("world_sdf_coverage_fallback.png", &pixels, true);
 }
 
 #[test]
@@ -594,4 +611,205 @@ fn world_rich_inline_rtl_matches_cpu_sprite_icon_and_hold_pixels() {
     }
     capture("rich_inline_ltr_rtl.png", &gpu_pixels, true);
     capture("rich_inline_ltr_rtl_cpu.png", &cpu_pixels, false);
+}
+
+#[test]
+fn world_rtl_directional_inline_icon_survives_backface_culling_with_cpu_parity() {
+    let gpu = headless_gpu();
+    let (adapter, device, queue) = &gpu;
+    let mut renderer = WgpuUiRenderer::new(device, adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let culled_target = TARGET.with_cull_mode(Some(wgpu::Face::Back));
+
+    let mut catalog = RichInlineCatalog::default();
+    catalog.register(
+        "arrow",
+        RichInlineBinding::new(
+            [24.0; 2],
+            "Next",
+            RichTokenVisual::Icon {
+                icon: Icon::new([IconPath::new("M2 2H10V22H2Z", IconStyle::Fill)]),
+                tint: Color::from_linear(1.0, 1.0, 0.0, 1.0),
+                mirror: MirrorPolicy::Directional,
+            },
+        )
+        .unwrap(),
+    );
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.node_mut(root)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, 0.0, PANEL[0], PANEL[1]))
+        .unwrap();
+    let mut text = TextLayoutCache::new();
+    assert!(text.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
+    for (direction, y) in [(TextDirection::Ltr, 2.0), (TextDirection::Rtl, 34.0)] {
+        let node = tree.spawn(NodeKind::Text(Default::default()), NodeStyle::default());
+        tree.append_child(root, node).unwrap();
+        tree.node_mut(node)
+            .unwrap()
+            .set_bounds(Rect::new(8.0, y, 80.0, 28.0))
+            .unwrap();
+        tree.node_mut(node)
+            .unwrap()
+            .set_text_style(Some(TextStyle::default().with(|style| {
+                style.alignment = Alignment::Center;
+                style.direction = direction;
+                style.font_size = Length::Px(16.0);
+            })))
+            .unwrap();
+        let (rich, alt, paints) = catalog.assemble([RichInlinePart::Inline("arrow")]).unwrap();
+        tree.set_rich_inline_text(node, rich, alt, paints).unwrap();
+    }
+    let mut list = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut text,
+        &mut PaintCache::new(),
+        1.0,
+        &mut list,
+    );
+    assert!(
+        !list
+            .commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::PushTransform(_))),
+        "directional RTL icon mirroring must preserve front-face winding"
+    );
+
+    let surface = surface(1.0, 0.0);
+    let projection = camera(1.0);
+    renderer
+        .prepare_with_resolver(&mut state, queue, &list, culled_target, surface, &text)
+        .unwrap();
+    let gpu_pixels = render_gpu_target(&gpu, &renderer, &state, culled_target, Some(projection));
+    let cpu_pixels = render_cpu(&mut cpu, &list, surface, projection, &text);
+    let clip = Homography2d::from_mat4_z0(surface.world_clip_matrix(projection).unwrap());
+    let sample = |pixels: &[[u8; 4]], bounds: Rect, [x, y]: [f32; 2]| {
+        let [nx, ny] = clip
+            .point([bounds.x + x * bounds.width, bounds.y + y * bounds.height])
+            .unwrap();
+        let x = ((nx + 1.0) * SIZE[0] as f32 * 0.5) as usize;
+        let y = ((1.0 - ny) * SIZE[1] as f32 * 0.5) as usize;
+        pixels[y * SIZE[0] as usize + x]
+    };
+    let icons = list
+        .commands()
+        .iter()
+        .filter_map(|cmd| match *cmd {
+            DrawCmd::GlyphRun {
+                source: GlyphRunSource::Icon { bounds, .. },
+                ..
+            } => Some(bounds),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(icons.len(), 2);
+    for (index, bounds) in icons.into_iter().enumerate() {
+        let rtl = index == 1;
+        for (unit, expected) in [
+            ([if rtl { 0.75 } else { 0.25 }, 0.5], [255, 255, 0, 255]),
+            ([if rtl { 0.25 } else { 0.75 }, 0.5], [0, 0, 0, 0]),
+        ] {
+            let actual = sample(&gpu_pixels, bounds, unit);
+            let reference = sample(&cpu_pixels, bounds, unit);
+            assert!(
+                actual
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 2),
+                "culled GPU rtl={rtl} {actual:?}, expected {expected:?}"
+            );
+            assert!(
+                reference
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 2),
+                "CPU rtl={rtl} {reference:?}, expected {expected:?}"
+            );
+        }
+    }
+    capture("world_sdf_rtl_icon_culled.png", &gpu_pixels, true);
+}
+
+#[test]
+fn world_backdrop_blur_is_skipped_with_cpu_gpu_parity() {
+    let gpu = headless_gpu();
+    let (adapter, device, queue) = &gpu;
+    let mut renderer = WgpuUiRenderer::new(device, adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let fonts = font_resolver(|_| None);
+
+    let build = |with_blur: bool| {
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0.0, 0.0, PANEL[0] * 0.5, PANEL[1]),
+            Color::from_linear(1.0, 0.0, 0.0, 1.0),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.push_quad(
+            Rect::new(PANEL[0] * 0.5, 0.0, PANEL[0] * 0.5, PANEL[1]),
+            Color::from_linear(0.0, 0.0, 1.0, 1.0),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        if with_blur {
+            list.push(DrawCmd::BackdropBlur {
+                bounds: Rect::new(0.0, 0.0, PANEL[0], PANEL[1]),
+                corners: Corners::default(),
+                radius: 8.0,
+                opacity: 1.0,
+                saturation: 1.0,
+            });
+        }
+        list
+    };
+    let reference_list = build(false);
+    let blur_list = build(true);
+    let surface = surface(1.0, 0.0);
+    let projection = camera(1.0);
+
+    renderer
+        .prepare_with_resolver(&mut state, queue, &reference_list, TARGET, surface, &fonts)
+        .unwrap();
+    let gpu_reference = render_gpu(&gpu, &renderer, &state, Some(projection));
+    renderer
+        .prepare_with_resolver(&mut state, queue, &blur_list, TARGET, surface, &fonts)
+        .unwrap();
+    let gpu_blur = render_gpu(&gpu, &renderer, &state, Some(projection));
+
+    let cpu_reference = render_cpu(&mut cpu, &reference_list, surface, projection, &fonts);
+    let cpu_blur = render_cpu(&mut cpu, &blur_list, surface, projection, &fonts);
+
+    assert_eq!(gpu_blur, gpu_reference);
+    assert_eq!(cpu_blur, cpu_reference);
+
+    let clip = Homography2d::from_mat4_z0(surface.world_clip_matrix(projection).unwrap());
+    let sample = |pixels: &[[u8; 4]], [px, py]: [f32; 2]| {
+        let [nx, ny] = clip.point([px, py]).unwrap();
+        let x = ((nx + 1.0) * SIZE[0] as f32 * 0.5) as usize;
+        let y = ((1.0 - ny) * SIZE[1] as f32 * 0.5) as usize;
+        pixels[y * SIZE[0] as usize + x]
+    };
+    for (point, expected) in [
+        ([PANEL[0] * 0.5 - 2.0, PANEL[1] * 0.5], [255, 0, 0, 255]),
+        ([PANEL[0] * 0.5 + 2.0, PANEL[1] * 0.5], [0, 0, 255, 255]),
+    ] {
+        for (backend, image) in [("GPU", &gpu_blur), ("CPU", &cpu_blur)] {
+            let actual = sample(image, point);
+            assert!(
+                actual
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 2),
+                "{backend} at {point:?}: {actual:?}, expected {expected:?}"
+            );
+        }
+    }
 }

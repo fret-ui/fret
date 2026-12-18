@@ -145,8 +145,14 @@ impl IconRasterizer {
             if svg::parse(&path.data, &mut self.commands).is_none() || self.commands.is_empty() {
                 continue;
             }
-            for command in &mut self.commands {
-                *command = command.transform(&origin);
+            if icon.is_mirrored_horizontal() {
+                for command in &mut self.commands {
+                    *command = mirror_command_x(*command, view_box);
+                }
+            } else {
+                for command in &mut self.commands {
+                    *command = command.transform(&origin);
+                }
             }
             let limit = limit.map(|limit| limit - path.stroke_outset());
             if !self
@@ -184,6 +190,18 @@ impl IconRasterizer {
             painted = true;
         }
         painted && image.data.iter().any(|&alpha| alpha != 0)
+    }
+}
+
+fn mirror_command_x(command: Command, view_box: Rect) -> Command {
+    let right = view_box.x + view_box.width;
+    let point = |p: Point| Point::new(right - p.x, p.y - view_box.y);
+    match command {
+        Command::MoveTo(p) => Command::MoveTo(point(p)),
+        Command::LineTo(p) => Command::LineTo(point(p)),
+        Command::QuadTo(a, b) => Command::QuadTo(point(a), point(b)),
+        Command::CurveTo(a, b, c) => Command::CurveTo(point(a), point(b), point(c)),
+        Command::Close => Command::Close,
     }
 }
 
@@ -237,5 +255,37 @@ mod tests {
             0
         );
         assert!(render(cusp, StrokeLineCap::Butt, StrokeLineJoin::Miter, [8, -5]) > 0);
+    }
+
+    #[test]
+    fn mirrored_horizontal_reflects_filled_and_stroked_masks_across_view_box() {
+        let view_box = Rect::new(8.0, 16.0, 24.0, 12.0);
+        let mut raster = IconRasterizer::default();
+        let mut normal_img = RasterImage::default();
+        let mut mirrored_img = RasterImage::default();
+        for path in [
+            IconPath::new("M10 18H18V26H10Z", IconStyle::Fill),
+            IconPath::new("M10 18H16V24", IconStyle::Stroke { width: 2.0 }),
+        ] {
+            let icon = Icon::new([path]).with_view_box(view_box);
+            let mirrored = icon.mirrored_horizontal();
+            let size = IconRasterSize::new(&icon, view_box, [1.0; 2], 128).unwrap();
+            assert!(raster.render(&icon, size, &mut normal_img));
+            assert!(raster.render(&mirrored, size, &mut mirrored_img));
+            assert_eq!(normal_img.placement, mirrored_img.placement);
+            let width = normal_img.placement.width as usize;
+            let height = normal_img.placement.height as usize;
+            assert_ne!(normal_img.data, mirrored_img.data);
+            for y in 0..height {
+                for x in 0..width {
+                    let lhs = normal_img.data[y * width + x];
+                    let rhs = mirrored_img.data[y * width + (width - 1 - x)];
+                    assert!(
+                        lhs.abs_diff(rhs) <= 1,
+                        "mismatch at ({x}, {y}): normal={lhs}, mirrored={rhs}"
+                    );
+                }
+            }
+        }
     }
 }
