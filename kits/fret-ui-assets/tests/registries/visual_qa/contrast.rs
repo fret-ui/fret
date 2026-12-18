@@ -547,15 +547,30 @@ row(gap: 24px) {
 
 cpu_only! {
     use fret_core::{CommandDescriptor, CursorIcon};
-    use fret_test::golden::CpuGoldenRenderer;
+    use fret_test::golden::{CpuGoldenRenderer, RgbaImage, contrast_ratio};
     use super::SCALE;
     use crate::cpu_preview;
     include!("contrast_cpu.rs");
 
+    // Sample the stroke interior, excluding antialiased edge pixels.
+    fn mark_contrast(image: &RgbaImage, bounds: fret_render::Rect, expected_bg: Color, context: &str) -> f32 {
+        let x = (bounds.x * SCALE) as u32;
+        let y = (bounds.y * SCALE) as u32;
+        let bg = image.pixel(x - 2, y).unwrap();
+        let [r, g, b, a] = bg;
+        assert_eq!(Color::from_srgb8(r, g, b, a), expected_bg, "{context}");
+        let mut ratio = 1.0_f32;
+        for py in y..y + (bounds.height * SCALE) as u32 {
+            for px in x..x + (bounds.width * SCALE) as u32 {
+                ratio = ratio.max(contrast_ratio(image.pixel(px, py).unwrap(), bg));
+            }
+        }
+        ratio
+    }
+
     #[test]
     fn app_selection_checkmark_contrast() {
         use fret_core::PointerButton;
-        use fret_test::golden::{RgbaImage, contrast_ratio};
 
         let mut cpu = CpuGoldenRenderer::default();
         let capture_dir = std::env::var_os("FRET_CAPTURE_P44_APP_PNG_DIR");
@@ -579,6 +594,11 @@ cpu_only! {
                     r#"Menu(open <=> opened, items: [
                         {id: 1u64, label: "Menu checkbox", checked: true}, {id: 2u64, label: "Other"}
                     ])"#),
+                ("Menu", SemanticsRole::MenuItemRadio, ["$surface.overlay", "$surface.hover"],
+                    r#"Menu(open <=> opened, items: [
+                        {id: 1u64, label: "Menu radio", kind: .Radio, group: "view", checked: true},
+                        {id: 2u64, label: "Other"}
+                    ])"#),
             ] {
                 let mut store = DataStore::new();
                 let open = store.path("opened");
@@ -589,46 +609,56 @@ cpu_only! {
                     "app", theme, &[component], "extern opened: Bool?\nextern chosen: RowKey?", body, store,
                 );
                 settle(&mut ui);
-                let row = if role == SemanticsRole::MenuItemCheckBox {
+                let radio = role == SemanticsRole::MenuItemRadio;
+                let row = if radio || role == SemanticsRole::MenuItemCheckBox {
                     only(&ui, Finder::Role(role))
                 } else {
                     only(&ui, Finder::Role(role).and(Finder::Label(component)))
                 };
-                let mark = if role == SemanticsRole::Option {
+                let indicator = if role == SemanticsRole::Option {
                     ui.tree.find_by_key(row, "choice_checkmark").unwrap()
                 } else {
                     part_in(&ui, row, "indicator")
                 };
+                let mark = if radio { ui.tree.children(indicator)[0] } else { indicator };
                 let other_role = if role == SemanticsRole::Option { role } else { SemanticsRole::MenuItem };
                 let other = only(&ui, Finder::Label("Other").and(Finder::Role(other_role)));
                 let hover = PointerPhase::Move([0.0; 2]);
+                let channel = ui.tree.intern_state_attr_channel("contrast");
                 for (state, target, phase, expected) in [
                     ("selected", other, hover, backgrounds[0]),
-                    ("active", row, hover, backgrounds[1]),
+                    ("active", other, hover, backgrounds[0]),
+                    ("hovered", row, hover, backgrounds[1]),
                     ("pressed", row, PointerPhase::Down(PointerButton::Primary), "$surface.pressed"),
                 ] {
-                    let point = center(visual(&ui, target));
-                    ui.dispatch(phase.at(PointerId::Mouse, point));
+                    if state == "active" {
+                        if !radio { continue; }
+                        // The DSL reads .active from data-active and .pressed from ACTIVE.
+                        ui.tree.set_state_attr(row, channel, "data-active", Some("true"));
+                    } else {
+                        if radio { ui.tree.clear_state_attr_channel(row, channel); }
+                        let point = center(visual(&ui, target));
+                        ui.dispatch(phase.at(PointerId::Mouse, point));
+                    }
                     settle(&mut ui);
                     let context = format!("{theme}/{component}/{role:?}/{state}");
                     let bounds = visual(&ui, mark);
                     let image = cpu.capture(&ui).unwrap().image;
-                    let x = (bounds.x * SCALE) as u32;
-                    let y = (bounds.y * SCALE) as u32;
-                    let bg = image.pixel(x - 2, y).unwrap();
-                    let [r, g, b, a] = bg;
-                    assert_eq!(Color::from_srgb8(r, g, b, a), palette(expected), "{context}");
-                    assert_eq!(ui.tree.node_foreground(mark), ink, "{context}");
-                    // Measure the stroke interior, excluding antialiased edge pixels.
-                    let mut ratio = 1.0_f32;
-                    for py in y..y + (bounds.height * SCALE) as u32 {
-                        for px in x..x + (bounds.width * SCALE) as u32 {
-                            ratio = ratio.max(contrast_ratio(image.pixel(px, py).unwrap(), bg));
-                        }
+                    if radio {
+                        let flags = ui.tree.pseudo_state(row);
+                        assert!(flags.contains(PseudoState::CHECKED), "{context}");
+                        assert_eq!(ui.tree.state_attr(row, "data-active") == Some("true"), state == "active", "{context}");
+                        assert_eq!(flags.contains(PseudoState::HOVERED), target == row, "{context}");
+                        assert_eq!(flags.contains(PseudoState::ACTIVE), state == "pressed", "{context}");
+                        assert_eq!(ui.tree.style(mark).unwrap().background, ink, "{context}");
+                    } else {
+                        assert_eq!(ui.tree.node_foreground(mark), ink, "{context}");
                     }
+                    let ratio = mark_contrast(&image, bounds, palette(expected), &context);
                     assert!(ratio >= minimum, "{context}: {ratio:.3}:1");
-                    if theme == "dark" && capture_dir.is_some() {
+                    if capture_dir.is_some() {
                         eprintln!("{context}: {ratio:.3}:1");
+                        if theme != "dark" { continue; }
                         let rect = visual(&ui, row);
                         let stride = image.size()[0] as usize * 4;
                         let top = (rect.y * SCALE) as usize;
@@ -643,6 +673,31 @@ cpu_only! {
             let height = strips.len() as u32 / (4 * width);
             RgbaImage::from_rgba8([width, height], strips).unwrap()
                 .save_png(&std::path::Path::new(&dir).join("dark-choice-checkmarks.png")).unwrap();
+        }
+    }
+
+    #[test]
+    fn app_selected_rating_star_contrast() {
+        let mut cpu = CpuGoldenRenderer::default();
+        for theme in ["light", "dark", "high-contrast"] {
+            let palette = registry_palette("app", theme);
+            let mut ui = mount("app", theme, &["Rating"], "Rating(count: 1.0)", DataStore::new());
+            settle(&mut ui);
+            let item = part_in(&ui, ui.root(), "item");
+            let point = center(visual(&ui, item));
+            ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point));
+            settle(&mut ui);
+            assert!(ui.tree.pseudo_state(item).contains(PseudoState::CHECKED | PseudoState::SELECTED));
+            let star = crate::craft_harness::required_text(&ui, "★");
+            assert_eq!(ui.tree.node_foreground(star), palette("$accent.selection_mark"), "{theme}");
+            let image = cpu.capture(&ui).unwrap().image;
+            let bounds = visual(&ui, item);
+            let ratio = mark_contrast(&image, bounds, palette("$surface.base"), theme);
+            if let Some(dir) = std::env::var_os("FRET_CAPTURE_P44_APP_PNG_DIR") {
+                eprintln!("{theme}/Rating/selected: {ratio:.3}:1");
+                image.save_png(&std::path::Path::new(&dir).join(format!("{theme}-rating.png"))).unwrap();
+            }
+            assert!(ratio >= 3.0, "{theme}/Rating: {ratio:.3}:1");
         }
     }
 }

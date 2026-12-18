@@ -270,6 +270,18 @@ impl MountedBlueprint {
         self.mounted_bundle.as_ref()?.authored_row_key(store, node)
     }
 
+    /// Returns the authored decorative mode when `a11y` wins the hidden semantics slot.
+    /// A later `aria_hidden` declaration takes precedence, including an explicit false.
+    pub fn authored_decorative(&self, store: &DataStore, node: NodeId) -> Option<bool> {
+        if !self.mounted_bundle.as_ref()?.a11y_wins_hidden(node) {
+            return None;
+        }
+        let UiValue::U64(mode) = self.active_prop(store, node, "a11y")? else {
+            return None;
+        };
+        Some(mode == fret_loader::blake3_64(b"decorative"))
+    }
+
     /// Captures v1 style diagnostics for a selected node of this mount.
     pub fn inspect_style(
         &mut self,

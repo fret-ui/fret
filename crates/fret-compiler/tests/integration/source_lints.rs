@@ -6,6 +6,10 @@ fn check(source: &str, lints: &str) -> CompileOutput {
 
 fn check_package(source: &str, lints: &str, role: &str, rtl_locale: bool) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "ui/src/keys.fret",
+        "@fret(1)\nexport type EntityKey = RowKey\n",
+    );
     let i18n = if rtl_locale {
         "[i18n]\ncanonical = 'locales/en-US.ftl'\nlocales = ['en-US', 'az-Arab']\n"
     } else {
@@ -236,6 +240,67 @@ export component App(owner: RowKey, label: String, row_key: String) {
         }
         for identity in [owner] key f"{identity}:{label}" { text(label) }
         for identity in [row_key] key f"row:{identity}" { Editor() }
+    }
+}
+"#,
+        "duplicate_or_shadowed_key",
+        0,
+    );
+}
+
+#[test]
+fn formatted_row_keys_follow_local_and_imported_aliases() {
+    for (types, element, binder, key) in [
+        (
+            "type ItemId = RowKey\nstruct Item { id: ItemId }",
+            "Item",
+            "item",
+            "item.id",
+        ),
+        (
+            r#"import { EntityKey } from "./keys.fret""#,
+            "EntityKey",
+            "id",
+            "id",
+        ),
+        (
+            r#"import { EntityKey } from "./keys.fret"
+struct Row { id: EntityKey }
+type Entry = Row"#,
+            "Entry",
+            "row",
+            "row.id",
+        ),
+        (
+            r#"import { EntityKey as RowKey } from "./keys.fret""#,
+            "RowKey",
+            "id",
+            "id",
+        ),
+    ] {
+        expect_warnings(
+            &format!(
+                r#"{types}
+export component App(rows: List<{element}>) {{
+    col {{ for {binder} in rows key f"{{{key}}}" {{ text_input() }} }}
+}}"#
+            ),
+            "duplicate_or_shadowed_key",
+            1,
+        );
+    }
+}
+
+#[test]
+fn formatted_keys_ignore_shadowed_row_key_and_string_aliases() {
+    expect_warnings(
+        r#"
+struct RowKey { label: String }
+type Label = String
+export component App(rows: List<RowKey>, labels: List<Label>) {
+    col {
+        for row in rows key f"{row.label}" { text_input() }
+        for label in labels key f"{label}" { text_input() }
     }
 }
 "#,
