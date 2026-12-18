@@ -70,6 +70,217 @@ impl DockPaneCapture {
     }
 }
 
+pub(super) fn sanitize_color(color: Color) -> Color {
+    let channel = |value: f32| if value.is_finite() { value } else { 0.0 };
+    let alpha = if color.a.is_finite() {
+        color.a.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Color::from_linear(channel(color.r), channel(color.g), channel(color.b), alpha)
+}
+
+fn relative_luminance(color: Color) -> f32 {
+    0.2126 * color.r.max(0.0) + 0.7152 * color.g.max(0.0) + 0.0722 * color.b.max(0.0)
+}
+
+fn contrast_ratio(a: Color, b: Color) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn linear_to_srgb_unit(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn srgb_to_linear_unit(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= 0.040_45 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn lerp_linear_rgb(a: Color, b: Color, t: f32, alpha: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color::from_linear(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        alpha,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SrgbSnapMode {
+    Round,
+    Lighter,
+    Darker,
+}
+
+fn snap_sdr_srgb8(color: Color, mode: SrgbSnapMode) -> Color {
+    if !(0.0..=1.0).contains(&color.r)
+        || !(0.0..=1.0).contains(&color.g)
+        || !(0.0..=1.0).contains(&color.b)
+    {
+        return color;
+    }
+    let snap = |channel: f32| -> u8 {
+        let scaled = linear_to_srgb_unit(channel) * 255.0;
+        let snapped = match mode {
+            SrgbSnapMode::Round => scaled.round(),
+            SrgbSnapMode::Lighter => scaled.ceil(),
+            SrgbSnapMode::Darker => scaled.floor(),
+        };
+        snapped.clamp(0.0, 255.0) as u8
+    };
+    let srgb = Color::from_srgb8(snap(color.r), snap(color.g), snap(color.b), 255);
+    Color::from_linear(srgb.r, srgb.g, srgb.b, color.a)
+}
+
+fn derive_inactive_tab_ink(
+    active_ink: Color,
+    chrome: Color,
+    hover: Color,
+    pressed: Color,
+) -> Color {
+    let l_ink = relative_luminance(active_ink);
+    let l_chrome = relative_luminance(chrome);
+    if (l_ink - l_chrome).abs() < 1e-6 {
+        return active_ink;
+    }
+
+    let chrome_contrast = contrast_ratio(active_ink, chrome);
+    let high_contrast = chrome_contrast >= 14.0;
+    let min_contrast = if high_contrast { 7.0 } else { 4.5 };
+    if chrome_contrast < min_contrast {
+        return active_ink;
+    }
+    // Headroom keeps 8-bit sRGB quantization safely above the WCAG threshold.
+    let target_contrast = min_contrast + 0.15;
+
+    let desired_t = if l_ink <= 1.0 && l_chrome <= 1.0 {
+        let desired_srgb_blend = if high_contrast { 0.16 } else { 0.25 };
+        let s_ink = linear_to_srgb_unit(l_ink);
+        let s_chrome = linear_to_srgb_unit(l_chrome);
+        let desired_l = srgb_to_linear_unit(s_ink + (s_chrome - s_ink) * desired_srgb_blend);
+        ((desired_l - l_ink) / (l_chrome - l_ink)).clamp(0.0, 1.0)
+    } else if high_contrast {
+        0.25
+    } else {
+        0.32
+    };
+
+    let backgrounds = [chrome, hover, pressed];
+    let mut max_t = 1.0_f32;
+    let mut constrained = [false; 3];
+    for (index, bg) in backgrounds.into_iter().enumerate() {
+        let l_bg = relative_luminance(bg);
+        let bg_contrast = contrast_ratio(active_ink, bg);
+        if bg_contrast < min_contrast {
+            continue;
+        }
+        let req = target_contrast.min(bg_contrast);
+        let bound_t = if l_ink > l_chrome {
+            if l_bg >= l_ink {
+                continue;
+            }
+            let min_l = req * (l_bg + 0.05) - 0.05;
+            (l_ink - min_l) / (l_ink - l_chrome)
+        } else {
+            if l_bg <= l_ink {
+                continue;
+            }
+            let max_l = (l_bg + 0.05) / req - 0.05;
+            (max_l - l_ink) / (l_chrome - l_ink)
+        };
+        constrained[index] = true;
+        max_t = max_t.min(bound_t.max(0.0));
+    }
+
+    let t = desired_t.min(max_t);
+    if t <= 0.0 {
+        return active_ink;
+    }
+    let blended = lerp_linear_rgb(active_ink, chrome, t, active_ink.a);
+    let rounded = snap_sdr_srgb8(blended, SrgbSnapMode::Round);
+    let meets_all = |candidate: Color| {
+        backgrounds
+            .into_iter()
+            .zip(constrained)
+            .all(|(bg, active)| !active || contrast_ratio(candidate, bg) >= min_contrast)
+    };
+    if meets_all(rounded) {
+        rounded
+    } else {
+        let safer = snap_sdr_srgb8(
+            blended,
+            if l_ink > l_chrome {
+                SrgbSnapMode::Lighter
+            } else {
+                SrgbSnapMode::Darker
+            },
+        );
+        if meets_all(safer) { safer } else { blended }
+    }
+}
+
+fn derive_splitter(chrome: Color, active_ink: Color) -> Color {
+    // Contrast(L, 1.0) == Contrast(L, 0.0) at sqrt(1.05 * 0.05) - 0.05 ~= 0.17913.
+    const CONTRAST_MIDPOINT: f32 = 0.179_13;
+    const MIN_CONTRAST: f32 = 3.0;
+
+    let l_chrome = relative_luminance(chrome);
+    let high_contrast = contrast_ratio(active_ink, chrome) >= 14.0;
+    let target_contrast = if high_contrast { 4.5 } else { 3.25 };
+    let lighter = l_chrome < CONTRAST_MIDPOINT;
+    let (target, t) = if lighter {
+        let want_l = target_contrast * (l_chrome + 0.05) - 0.05;
+        let denom = 1.0 - l_chrome;
+        let t = if denom <= 1e-6 {
+            1.0
+        } else {
+            ((want_l - l_chrome) / denom).clamp(0.0, 1.0)
+        };
+        (Color::WHITE, t)
+    } else {
+        let want_l = (l_chrome + 0.05) / target_contrast - 0.05;
+        let t = if l_chrome <= 1e-6 {
+            1.0
+        } else {
+            ((l_chrome - want_l) / l_chrome).clamp(0.0, 1.0)
+        };
+        (Color::BLACK, t)
+    };
+
+    let blended = lerp_linear_rgb(chrome, target, t, chrome.a);
+    let rounded = snap_sdr_srgb8(blended, SrgbSnapMode::Round);
+    if contrast_ratio(rounded, chrome) >= MIN_CONTRAST {
+        rounded
+    } else {
+        let safer = snap_sdr_srgb8(
+            blended,
+            if lighter {
+                SrgbSnapMode::Lighter
+            } else {
+                SrgbSnapMode::Darker
+            },
+        );
+        if contrast_ratio(safer, chrome) >= MIN_CONTRAST {
+            safer
+        } else {
+            blended
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DockChromeTheme {
@@ -79,10 +290,14 @@ pub struct DockChromeTheme {
     pub chrome: Color,
     pub selected: Color,
     pub ink: Color,
-    pub active_tab_ink: Color,
-    pub inactive_tab_ink: Color,
-    pub splitter: Color,
-    pub active_tab_indicator: Color,
+    /// Optional override for active tab text and close-icon ink. Inherits `ink` when `None`.
+    pub active_tab_ink: Option<Color>,
+    /// Optional override for inactive tab text and close-icon ink. Derived from `ink` and tab backgrounds when `None`.
+    pub inactive_tab_ink: Option<Color>,
+    /// Optional override for unfocused dock splitters. Derived from `chrome` with at least 3:1 contrast when `None`.
+    pub splitter: Option<Color>,
+    /// Optional override for the active tab top indicator bar. Inherits `focus` when `None`.
+    pub active_tab_indicator: Option<Color>,
     pub active_tab_indicator_height: f32,
     pub preview: Color,
     pub preview_border: Color,
@@ -105,6 +320,41 @@ impl DockChromeTheme {
         }
     }
 
+    /// Returns the effective active tab ink, falling back to `ink` when unset.
+    #[must_use]
+    pub fn resolved_active_tab_ink(&self) -> Color {
+        sanitize_color(self.active_tab_ink.unwrap_or(self.ink))
+    }
+
+    /// Returns the effective inactive tab ink, deriving a WCAG-contrasting muted ink when unset.
+    #[must_use]
+    pub fn resolved_inactive_tab_ink(&self) -> Color {
+        if let Some(color) = self.inactive_tab_ink {
+            return sanitize_color(color);
+        }
+        derive_inactive_tab_ink(
+            self.resolved_active_tab_ink(),
+            sanitize_color(self.chrome),
+            sanitize_color(self.hover),
+            sanitize_color(self.pressed),
+        )
+    }
+
+    /// Returns the effective unfocused splitter color, deriving a 3:1+ divider against `chrome` when unset.
+    #[must_use]
+    pub fn resolved_splitter(&self) -> Color {
+        if let Some(color) = self.splitter {
+            return sanitize_color(color);
+        }
+        derive_splitter(sanitize_color(self.chrome), self.resolved_active_tab_ink())
+    }
+
+    /// Returns the effective active tab indicator color, falling back to `focus` when unset.
+    #[must_use]
+    pub fn resolved_active_tab_indicator(&self) -> Color {
+        sanitize_color(self.active_tab_indicator.unwrap_or(self.focus))
+    }
+
     pub fn dark() -> Self {
         Self {
             hover: Color::from_srgb8(68, 80, 98, 255),
@@ -113,10 +363,10 @@ impl DockChromeTheme {
             chrome: Color::from_linear(0.035, 0.043, 0.053, 1.0),
             selected: Color::from_linear(0.069, 0.091, 0.116, 1.0),
             ink: Color::from_linear(0.88, 0.91, 0.94, 1.0),
-            active_tab_ink: Color::from_srgb8(244, 247, 251, 255),
-            inactive_tab_ink: Color::from_srgb8(170, 180, 194, 255),
-            splitter: Color::from_srgb8(86, 98, 114, 255),
-            active_tab_indicator: Color::from_srgb8(96, 165, 250, 255),
+            active_tab_ink: None,
+            inactive_tab_ink: None,
+            splitter: None,
+            active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_linear(0.065, 0.28, 0.66, 0.35),
             preview_border: Color::from_srgb8(96, 165, 250, 220),
@@ -138,10 +388,10 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(223, 223, 227, 255),
             selected: Color::from_srgb8(244, 244, 246, 255),
             ink: Color::from_srgb8(27, 27, 30, 255),
-            active_tab_ink: Color::from_srgb8(20, 22, 26, 255),
-            inactive_tab_ink: Color::from_srgb8(88, 94, 106, 255),
-            splitter: Color::from_srgb8(184, 188, 198, 255),
-            active_tab_indicator: Color::from_srgb8(37, 99, 209, 255),
+            active_tab_ink: None,
+            inactive_tab_ink: None,
+            splitter: None,
+            active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_srgb8(37, 99, 209, 64),
             preview_border: Color::from_srgb8(37, 99, 209, 220),
@@ -158,15 +408,15 @@ impl DockChromeTheme {
     fn high_contrast_dark() -> Self {
         Self {
             hover: Color::from_srgb8(60, 60, 60, 255),
-            pressed: Color::from_srgb8(0, 95, 180, 255),
+            pressed: Color::from_srgb8(0, 62, 138, 255),
             focus: Color::from_srgb8(255, 255, 255, 255),
             chrome: Color::from_srgb8(0, 0, 0, 255),
             selected: Color::from_srgb8(24, 24, 30, 255),
             ink: Color::from_srgb8(255, 255, 255, 255),
-            active_tab_ink: Color::from_srgb8(255, 255, 255, 255),
-            inactive_tab_ink: Color::from_srgb8(216, 216, 224, 255),
-            splitter: Color::from_srgb8(176, 176, 184, 255),
-            active_tab_indicator: Color::from_srgb8(56, 189, 248, 255),
+            active_tab_ink: None,
+            inactive_tab_ink: None,
+            splitter: None,
+            active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_srgb8(56, 189, 248, 96),
             preview_border: Color::from_srgb8(255, 255, 255, 255),
@@ -188,10 +438,10 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(255, 255, 255, 255),
             selected: Color::from_srgb8(232, 236, 242, 255),
             ink: Color::from_srgb8(0, 0, 0, 255),
-            active_tab_ink: Color::from_srgb8(0, 0, 0, 255),
-            inactive_tab_ink: Color::from_srgb8(54, 54, 62, 255),
-            splitter: Color::from_srgb8(64, 64, 72, 255),
-            active_tab_indicator: Color::from_srgb8(0, 59, 153, 255),
+            active_tab_ink: None,
+            inactive_tab_ink: None,
+            splitter: None,
+            active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_srgb8(0, 59, 153, 72),
             preview_border: Color::from_srgb8(0, 0, 0, 255),
