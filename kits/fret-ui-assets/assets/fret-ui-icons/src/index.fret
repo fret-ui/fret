@@ -110,13 +110,8 @@ export component NamedIcon(
     mirror_rtl: Bool = false,
     ...root: Props<Layout, Paint, Typography, Hit, A11y>,
 ) {
-    icon(
-        path: f"icon://{name}",
-        w: size,
-        h: size,
-        mirror_rtl: mirror_rtl,
-        ...root,
-    ) as export part root: Skin<Paint> {
+    icon(path: f"icon://{name}", w: size, h: size, mirror_rtl: mirror_rtl, ...root)
+        as export part root: Skin<Paint> {
         when color != null { color: color ?? $Icons.default_color }
     }
 }

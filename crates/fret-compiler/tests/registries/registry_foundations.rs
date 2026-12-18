@@ -12,7 +12,7 @@ use crate::registry_support::{compile_clean, repo_root, take_record};
 const APP_PACKAGE: &str = "registries/fret-ui-app";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 const ICON_DIR: &str = "assets/icons";
-const ICON_COUNT: usize = 69;
+const ICON_COUNT: usize = 75;
 const APP_FONTS: [(&str, &str); 2] = [
     ("Inter Variable", "fonts/InterVariable.ttf"),
     ("JetBrains Mono", "fonts/JetBrainsMonoVariable.ttf"),
@@ -258,7 +258,7 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        336,
+        342,
         "expected all 7 foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
@@ -467,7 +467,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
     assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
-    assert_eq!(base_slots, 351);
+    assert_eq!(base_slots, 357);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());
 }
