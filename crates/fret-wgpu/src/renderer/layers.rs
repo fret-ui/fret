@@ -630,8 +630,10 @@ impl WgpuUiRenderer {
                 .as_ref()
                 .is_some_and(|layers| layers.ready && layers.confirmed == candidate);
         if reused {
+            let blit_pixels = state.presentation_blit_pixels(attachment_size);
             state.last_stats.reset_prepasses();
-            state.last_stats.pass_pixel_traffic = pixel_area(attachment_size);
+            state.last_stats.pass_pixel_traffic =
+                pixel_area(attachment_size).saturating_add(blit_pixels);
             let resident = state.offscreen_attachment_bytes();
             state.last_stats.finish_attachment_stats(resident, 0);
         } else {
@@ -840,11 +842,13 @@ impl WgpuUiRenderer {
         {
             return Err(RenderError::SandboxProjection);
         }
+        let blit_pixels = state.presentation_blit_pixels(attachment_size);
         if state.last_stats.viewport_pixels == 0 {
             state.last_stats.set_draw_coverage(frame.pixel_extent, 0);
         }
         state.last_stats.reset_prepasses();
-        state.last_stats.pass_pixel_traffic = pixel_area(attachment_size);
+        state.last_stats.pass_pixel_traffic =
+            pixel_area(attachment_size).saturating_add(blit_pixels);
         if state.layers.is_none() && state.backdrop.is_none() {
             let presentation = state.presentation_attachment_bytes();
             state

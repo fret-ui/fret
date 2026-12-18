@@ -366,11 +366,13 @@ pub struct FrameStats {
     pub viewport_pixels: u64,
     /// Sum of the outward-rounded, clipped pixel bounds of emitted primitives.
     /// World panels use surface-local raster pixels before camera projection.
-    /// The scroll-offset preparation path leaves this estimate at zero.
+    /// Scroll-aware prepares evaluate moving quads at their active scroll offsets without
+    /// overscan padding and refresh this estimate on offset-only reuse frames.
     pub estimated_shaded_pixels: u64,
     /// Shaded pixels divided by viewport pixels, in thousandths of one viewport.
     pub estimated_overdraw_thousandths: u32,
-    /// Main target area plus active regions of encoded prepasses and backdrop copies.
+    /// Main target area plus active regions of encoded prepasses, backdrop copies,
+    /// and any intermediate SDR presentation blit pass.
     pub pass_pixel_traffic: u64,
     /// Public text and vector icon rasterizations, including attempts producing no ink.
     pub atlas_rasterizations: u32,
@@ -473,6 +475,7 @@ struct Material {
     revision: u64,
     pipeline: wgpu::RenderPipeline,
     shader_clipped: bool,
+    enforce_rect_scissor: bool,
     batchable: bool,
     extra_layouts: [Option<wgpu::BindGroupLayout>; 3],
     extra_groups: Mutex<[Option<wgpu::BindGroup>; 3]>,
@@ -714,6 +717,7 @@ impl UiPassState {
             && let Some(frame) = &self.prepared
         {
             stats.set_draw_coverage(frame.pixel_extent, 0);
+            stats.add_pass_pixels(self.presentation_blit_pixels(frame.pixel_extent));
         }
         stats
     }

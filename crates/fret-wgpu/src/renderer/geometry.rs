@@ -650,7 +650,20 @@ impl WgpuUiRenderer {
                         continue;
                     }
                     let scissor = if registered.shader_clipped {
-                        None
+                        if registered.enforce_rect_scissor
+                            && geometry.world_bounds.is_none()
+                            && clip.shaped_chain == 0
+                            && clip.chain != 0
+                        {
+                            let Some(scissor) =
+                                material_scissor(clip.rect, scale, pass.pixel_extent)
+                            else {
+                                continue;
+                            };
+                            Some(scissor)
+                        } else {
+                            None
+                        }
                     } else {
                         if clip.shaped_chain != 0 {
                             return Err(RenderError::ShapedMaterialRequiresShaderClip(material));

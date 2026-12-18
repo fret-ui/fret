@@ -18,7 +18,7 @@ use wgpu::util::DeviceExt;
 use crate::debug_labels;
 
 use super::{
-    RenderError, UiPassState,
+    Bounds, RenderError, UiPassState,
     clip::GpuClip,
     instances::{MaterialInstance, ScrollGroup, UploadCache},
     uniforms::{Globals, binding_size},
@@ -51,16 +51,25 @@ pub(super) fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ScrollCoverageQuad {
+    pub group: u32,
+    pub local: Bounds,
+    pub clip: Bounds,
+}
+
 #[derive(Debug)]
 pub(super) struct FrameBuffers {
     pub instances: wgpu::Buffer,
     pub clips: wgpu::Buffer,
     pub uploads: UploadCache,
     pub scroll_groups: Vec<ScrollGroup>,
+    pub scroll_static_shaded_pixels: u64,
+    pub scroll_coverage_quads: Vec<ScrollCoverageQuad>,
     window: CapacityWindow<2>,
     usage: [usize; 2],
     trim_peak: Option<[usize; 2]>,
-    retained: CapacityWindow<13>,
+    retained: CapacityWindow<14>,
 }
 
 impl FrameBuffers {
@@ -78,6 +87,8 @@ impl FrameBuffers {
             ),
             uploads: UploadCache::default(),
             scroll_groups: Vec::new(),
+            scroll_static_shaded_pixels: 0,
+            scroll_coverage_quads: Vec::new(),
             window: CapacityWindow::default(),
             usage: [0; 2],
             trim_peak: None,
@@ -200,6 +211,7 @@ impl UiPassState {
             self.revisions.textures,
             self.revisions.materials,
             self.frame_buffers.scroll_groups,
+            self.frame_buffers.scroll_coverage_quads,
         );
         self.frame_buffers.uploads.observe();
         self.uniforms
@@ -458,7 +470,7 @@ enum TextureSource {
     View(wgpu::TextureView),
     Descriptor {
         texture: wgpu::Texture,
-        view: wgpu::wgt::TextureViewDescriptor<Option<String>>,
+        view: wgpu::wgt::TextureViewDescriptor<Option<Cow<'static, str>>>,
     },
 }
 
@@ -524,13 +536,24 @@ impl ExternalTextureDesc {
         alpha: AlphaMode,
         sampler: TextureSamplerDesc,
     ) -> Self {
-        Self::described(
+        Self::from_static_texture_view(
             texture,
-            &debug_labels::view_descriptor(debug_labels::VIEW_EXTERNAL_TEXTURE),
+            debug_labels::VIEW_EXTERNAL_TEXTURE,
             transfer,
             alpha,
             sampler,
         )
+    }
+
+    pub(crate) fn from_static_texture_view(
+        texture: wgpu::Texture,
+        label: &'static str,
+        transfer: ColorTransfer,
+        alpha: AlphaMode,
+        sampler: TextureSamplerDesc,
+    ) -> Self {
+        let view = debug_labels::view_descriptor(label).map_label(|label| label.map(Cow::Borrowed));
+        Self::described_owned(texture, view, transfer, alpha, sampler)
     }
 
     /// Copies the descriptor for view creation inside the registration's error scopes.
@@ -542,12 +565,18 @@ impl ExternalTextureDesc {
         alpha: AlphaMode,
         sampler: TextureSamplerDesc,
     ) -> Self {
-        Self::described(texture.clone(), view, transfer, alpha, sampler)
+        Self::described_owned(
+            texture.clone(),
+            view.map_label(|label| label.map(|label| Cow::Owned(label.to_owned()))),
+            transfer,
+            alpha,
+            sampler,
+        )
     }
 
-    fn described(
+    fn described_owned(
         texture: wgpu::Texture,
-        view: &wgpu::TextureViewDescriptor<'_>,
+        view: wgpu::wgt::TextureViewDescriptor<Option<Cow<'static, str>>>,
         transfer: ColorTransfer,
         alpha: AlphaMode,
         sampler: TextureSamplerDesc,
@@ -556,10 +585,7 @@ impl ExternalTextureDesc {
             .format
             .or_else(|| texture.format().aspect_specific_format(view.aspect));
         Self {
-            source: TextureSource::Descriptor {
-                texture,
-                view: view.map_label(|label| label.map(str::to_owned)),
-            },
+            source: TextureSource::Descriptor { texture, view },
             view_format,
             #[cfg(feature = "vello")]
             producer_revision: None,

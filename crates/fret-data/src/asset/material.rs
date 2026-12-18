@@ -67,6 +67,20 @@ pub enum MaterialLayoutReflectionError {
         /// Canonical digest recomputed from the supplied descriptors.
         actual: MaterialLayoutDigest,
     },
+    /// A `@payload` annotation does not match any declared uniform field's name, offset, and size.
+    #[error(
+        "payload annotation `{name}` (offset {offset_bytes}, size {size_bytes}) does not match declared layout"
+    )]
+    PayloadFieldMismatch {
+        /// Annotated payload field name.
+        name: String,
+        /// Annotated starting byte offset.
+        offset_bytes: u32,
+        /// Annotated field size in bytes.
+        size_bytes: u32,
+        /// Matching declared field's `(offset_bytes, size_bytes)`, if a field with `name` exists.
+        declared: Option<(u32, u32)>,
+    },
     /// A referenced four-byte word is outside all declared uniform ranges.
     #[error(
         "payload word at byte {offset_bytes} is undeclared (layout extent {declared_extent_bytes} bytes)"
@@ -82,8 +96,9 @@ pub enum MaterialLayoutReflectionError {
     Registration(#[from] MaterialRegistryError),
 }
 
-/// Verifies the descriptor digest and checks that each reflected payload word belongs
-/// to a declared uniform. Padding between fields and beyond the layout is excluded.
+/// Verifies the descriptor digest, checks every `@payload` field annotation against the declared
+/// uniform name, byte offset, and byte size, and confirms each reflected payload word belongs to a
+/// declared uniform. Padding between fields and beyond the layout is excluded.
 pub fn validate_shader_reflection_against_layout(
     descriptors: &[UniformDescriptor],
     expected_digest: MaterialLayoutDigest,
@@ -104,6 +119,34 @@ pub fn validate_shader_reflection_against_layout(
         declared_extent_bytes = declared_extent_bytes.max(range.end);
         for offset in range.step_by(4) {
             declared_words |= 1 << (offset / 4);
+        }
+    }
+    for field in reflection.payload_fields() {
+        let matched = descriptors
+            .iter()
+            .find(|descriptor| descriptor.name == field.name());
+        match matched {
+            Some(descriptor) => {
+                let range = UniformField::from_descriptor(descriptor).byte_range();
+                let expected_offset = descriptor.offset;
+                let expected_size = range.len() as u32;
+                if field.offset_bytes() != expected_offset || field.size_bytes() != expected_size {
+                    return Err(MaterialLayoutReflectionError::PayloadFieldMismatch {
+                        name: field.name().to_owned(),
+                        offset_bytes: field.offset_bytes(),
+                        size_bytes: field.size_bytes(),
+                        declared: Some((expected_offset, expected_size)),
+                    });
+                }
+            }
+            None => {
+                return Err(MaterialLayoutReflectionError::PayloadFieldMismatch {
+                    name: field.name().to_owned(),
+                    offset_bytes: field.offset_bytes(),
+                    size_bytes: field.size_bytes(),
+                    declared: None,
+                });
+            }
         }
     }
     let undeclared = reflection.payload_words_referenced() & !declared_words;
@@ -408,6 +451,91 @@ mod tests {
             Err(MaterialLayoutReflectionError::DigestMismatch {
                 expected: stale,
                 actual: digest
+            })
+        );
+    }
+
+    fn reflect_annotated(annotations: &str, expression: &str) -> MaterialShaderReflection {
+        let source = format!(
+            r"
+            @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {{
+                return fret_quad_vertex(v, i, 0.0);
+            }}
+            {annotations}
+            @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {{
+                let item = fret_instances[input.instance];
+                return vec4f({expression});
+            }}"
+        );
+        admit_material_wgsl(
+            &source,
+            "vs_main",
+            "fs_main",
+            &MaterialAdmissionPolicy::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn payload_annotations_must_match_declared_field_names_offsets_and_sizes() {
+        let layout = [
+            field("gain", UniformType::Float, 0),
+            field("tint", UniformType::Vec4, 16),
+            field("offset", UniformType::Vec3, 32),
+        ];
+        let digest = MaterialLayoutDigest::from_uniforms(&layout).unwrap();
+
+        let exact = reflect_annotated(
+            "@payload(gain, 0, 4)\n@payload(tint, 16, 16)",
+            "fret_material_payload_vec4(item, 1u) * fret_material_payload_vec4(item, 0u).x",
+        );
+        assert_eq!(
+            validate_shader_reflection_against_layout(&layout, digest.clone(), &exact),
+            Ok(())
+        );
+
+        // Stale moved field occupying another field's valid byte range.
+        let moved = reflect_annotated(
+            "@payload(gain, 16, 4)",
+            "fret_material_payload_vec4(item, 1u).x",
+        );
+        assert_eq!(
+            validate_shader_reflection_against_layout(&layout, digest.clone(), &moved),
+            Err(MaterialLayoutReflectionError::PayloadFieldMismatch {
+                name: "gain".into(),
+                offset_bytes: 16,
+                size_bytes: 4,
+                declared: Some((0, 4)),
+            })
+        );
+
+        // Renamed / undeclared field name occupying valid bytes.
+        let renamed = reflect_annotated(
+            "@payload(stale_gain, 0, 4)",
+            "fret_material_payload_vec4(item, 0u).x",
+        );
+        assert_eq!(
+            validate_shader_reflection_against_layout(&layout, digest.clone(), &renamed),
+            Err(MaterialLayoutReflectionError::PayloadFieldMismatch {
+                name: "stale_gain".into(),
+                offset_bytes: 0,
+                size_bytes: 4,
+                declared: None,
+            })
+        );
+
+        // Resized field occupying a subset of its declared byte range.
+        let resized = reflect_annotated(
+            "@payload(tint, 16, 8)",
+            "fret_material_payload_vec4(item, 1u).x",
+        );
+        assert_eq!(
+            validate_shader_reflection_against_layout(&layout, digest, &resized),
+            Err(MaterialLayoutReflectionError::PayloadFieldMismatch {
+                name: "tint".into(),
+                offset_bytes: 16,
+                size_bytes: 8,
+                declared: Some((16, 16)),
             })
         );
     }
