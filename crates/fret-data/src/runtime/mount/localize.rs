@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use fret_core::text::{RichInlineBinding, RichToken};
 use fret_loader::{SafeBytes, SectionKind};
 
 use super::{
@@ -9,6 +10,21 @@ use super::{
     rom::{ReadRecord, Reader},
     vm::{LocaleRequest, Localized, TextScratch, ValueRef},
 };
+
+impl crate::i18n::InputPrompt {
+    /// Uses a catalog binding's logical dimensions and accessible label for an input prompt.
+    /// Apply its baseline, alignment, and visual to the mounted inline slot with
+    /// [`fret_core::UiTree::bind_rich_inline_slot`].
+    pub fn from_inline_binding(binding: &RichInlineBinding) -> Self {
+        let token = binding.token(0);
+        let [width, height] = token.size();
+        Self {
+            width,
+            height,
+            alt: token.alt().into(),
+        }
+    }
+}
 
 pub(super) fn format(
     bundle: &FretBundle,
@@ -35,8 +51,10 @@ pub(super) fn format(
             .localizer()?
             .input_prompt(writer.resolve(action)?, family, engaged)?;
         let size = [prompt.width, prompt.height];
-        let token = fret_core::text::RichToken::new(0, size, prompt.alt)?;
-        writer.write_str(token.alt()).ok()?;
+        if !RichToken::valid_metadata(size, &prompt.alt) {
+            return None;
+        }
+        writer.write_str(&prompt.alt).ok()?;
         return Some(Localized::Prompt(size));
     }
     let group = group(bundle, request.key, locale)?;
@@ -256,5 +274,137 @@ fn cardinal(locale: &str, number: f64) -> &'static str {
         "ja" | "ko" | "zh" => "other",
         _ if n == 1.0 => "one",
         _ => "other",
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+mod tests {
+    use std::sync::Arc;
+
+    use fret_compiler::{CompileOptions, MemoryPackageFs};
+    use fret_core::{
+        DirtyFlags, NodeKind, UiTree,
+        layout::Direction,
+        text::{RichTokenVisual, VerticalAlign},
+    };
+    use fret_render::Color;
+
+    use crate::{
+        i18n::{InputPrompt, L10nRequest, Localizer},
+        runtime::BundleMountOptions,
+    };
+
+    use super::*;
+
+    struct Prompts(RichInlineBinding);
+
+    impl Localizer for Prompts {
+        fn revision(&self) -> u64 {
+            0
+        }
+        fn locale(&self) -> &str {
+            "en"
+        }
+        fn direction(&self) -> Direction {
+            Direction::Ltr
+        }
+        fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+            false
+        }
+        fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
+            (action == "accept").then(|| InputPrompt::from_inline_binding(&self.0))
+        }
+    }
+
+    fn binding(width: f32, alt: &str) -> RichInlineBinding {
+        RichInlineBinding::new(
+            [width, 12.0],
+            alt,
+            RichTokenVisual::Keycap {
+                caption: alt.into(),
+                fill: Color::BLACK,
+                ink: Color::WHITE,
+            },
+        )
+        .unwrap()
+        .with_baseline(7.0)
+        .unwrap()
+        .with_vertical_align(VerticalAlign::MIDDLE)
+    }
+
+    #[test]
+    fn localized_prompt_reuses_bound_placement_until_dimensions_change() {
+        let mut files = MemoryPackageFs::new();
+        files.insert_text("fret.toml", "[package]\nname = 'prompts'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[i18n]\ncanonical = 'locales/en.ftl'\n");
+        files.insert_text(
+            "locales/en.ftl",
+            "prompt = Press <span data-l10n-name=\"accept\"/> to open\n",
+        );
+        files.insert_text(
+            "main.fret",
+            r#"@fret(1)
+action accept()
+export component Main() {
+    rich_text &label(t("prompt", inline: { accept: input_prompt(accept) }))
+}
+"#,
+        );
+        let bundle =
+            FretBundle::compile_package(&files, "", None, &CompileOptions::default()).unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let first = binding(18.0, "A");
+        store.set_localizer(Some(Box::new(Prompts(first.clone()))));
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+            .unwrap();
+        let node = mount.named_node("label").unwrap();
+        assert!(tree.bind_rich_inline_slot(node, 0, &first).unwrap());
+        let Some(NodeKind::RichText(initial)) = tree.kind(node) else {
+            panic!("rich prompt")
+        };
+        let initial = Arc::clone(initial);
+        assert_eq!(initial.inline_boxes[0].baseline, Some(7.0));
+        assert_eq!(
+            initial.inline_boxes[0].vertical_align,
+            VerticalAlign::MIDDLE
+        );
+        assert_eq!(
+            tree.semantic_node(node).unwrap().label.as_deref(),
+            Some("Press A to open")
+        );
+
+        tree.clear_dirty();
+        let second = binding(18.0, "Cross");
+        store.set_localizer(Some(Box::new(Prompts(second.clone()))));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(
+            matches!(tree.kind(node), Some(NodeKind::RichText(current)) if Arc::ptr_eq(current, &initial))
+        );
+        assert!(!tree.dirty_flags(node).contains(DirtyFlags::LAYOUT));
+        assert_eq!(
+            tree.semantic_node(node).unwrap().label.as_deref(),
+            Some("Press Cross to open")
+        );
+        tree.clear_dirty();
+        assert!(tree.bind_rich_inline_slot(node, 0, &second).unwrap());
+        assert_eq!(tree.dirty_flags(node), DirtyFlags::PAINT);
+
+        tree.clear_dirty();
+        let third = binding(24.0, "Enter");
+        store.set_localizer(Some(Box::new(Prompts(third.clone()))));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(tree.dirty_flags(node).contains(DirtyFlags::LAYOUT));
+        assert!(tree.bind_rich_inline_slot(node, 0, &third).unwrap());
+        let Some(NodeKind::RichText(resized)) = tree.kind(node) else {
+            panic!("rich prompt")
+        };
+        assert!(!initial.same_shape(resized));
+        assert_eq!(resized.inline_boxes[0].width, 24.0);
+        assert_eq!(resized.inline_boxes[0].baseline, Some(7.0));
+        assert_eq!(
+            tree.semantic_node(node).unwrap().label.as_deref(),
+            Some("Press Enter to open")
+        );
     }
 }

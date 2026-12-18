@@ -1,5 +1,5 @@
 use fret_render::{
-    ClipBox, ClipShape, Corners, DrawCmd, DrawList, GlyphKey, PositionedGlyph, QuadPaint,
+    Affine2d, ClipBox, ClipShape, Corners, DrawCmd, DrawList, GlyphKey, PositionedGlyph, QuadPaint,
     SpriteRadialFill, TexturePaint,
 };
 use parley::layout::PositionedLayoutItem;
@@ -94,6 +94,7 @@ pub(super) fn paint_inline_prompts(
             continue;
         };
         let bounds = local.translated(origin);
+        let directional = |mirror| mirror == MirrorPolicy::Directional && entry.layout.is_rtl();
         match &paint.visual {
             RichTokenVisual::Sprite {
                 texture,
@@ -103,7 +104,7 @@ pub(super) fn paint_inline_prompts(
                 hold,
             } => {
                 let mut uv = *uv;
-                if *mirror == MirrorPolicy::Directional && entry.layout.is_rtl() {
+                if directional(*mirror) {
                     std::mem::swap(&mut uv.u0, &mut uv.u1);
                 }
                 out.push_sprite(
@@ -130,6 +131,21 @@ pub(super) fn paint_inline_prompts(
                             ..Default::default()
                         },
                     );
+                }
+            }
+            RichTokenVisual::Icon { icon, tint, mirror } => {
+                let reflected = directional(*mirror);
+                if reflected {
+                    let reflection = Affine2d::from_cols(
+                        [-1.0, 0.0],
+                        [0.0, 1.0],
+                        [2.0 * bounds.x + bounds.width, 0.0],
+                    );
+                    out.push_transform(reflection.matrix());
+                }
+                out.push_icon(icon, bounds, tint.modulate_alpha(opacity));
+                if reflected {
+                    out.push(DrawCmd::PopTransform);
                 }
             }
             RichTokenVisual::Keycap { caption, fill, ink } => {

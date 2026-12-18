@@ -252,6 +252,52 @@ impl UiSurface {
         }
     }
 
+    /// Maps top-left logical panel coordinates into homogeneous WebGPU clip space.
+    /// The column-major camera matrix is projection times view. Raster scale is independent of
+    /// this mapping. Returns no matrix for a non-world surface or a nonfinite result.
+    #[must_use]
+    pub fn world_clip_matrix(self, view_projection: [[f32; 4]; 4]) -> Option<[[f32; 4]; 4]> {
+        let Self::WorldSpace3D {
+            width,
+            height,
+            pixels_per_unit,
+            model_matrix,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if ![width, height, pixels_per_unit]
+            .into_iter()
+            .all(|value| value.is_finite() && value > 0.0)
+        {
+            return None;
+        }
+        let camera = view_projection.map(|column| column.map(f64::from));
+        let [x, y, z, origin] = model_matrix.map(|column| {
+            std::array::from_fn::<_, 4, _>(|row| {
+                (0..4)
+                    .map(|axis| camera[axis][row] * f64::from(column[axis]))
+                    .sum::<f64>()
+            })
+        });
+        let unit = f64::from(pixels_per_unit).recip();
+        let matrix = [
+            x.map(|value| (value * unit) as f32),
+            y.map(|value| (-value * unit) as f32),
+            z.map(|value| (value * unit) as f32),
+            std::array::from_fn(|row| {
+                let centered = y[row] * f64::from(height) - x[row] * f64::from(width);
+                (origin[row] + centered * (unit * 0.5)) as f32
+            }),
+        ];
+        matrix
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite())
+            .then_some(matrix)
+    }
+
     /// Chooses a world-space raster scale from the projected physical pixels per logical pixel.
     /// Estimate density along both projected panel axes and use the larger ratio. The policy rounds
     /// to the nearest half-step in `1.0..=4.0` and uses `1.0` for an indeterminate (`NaN`) density.

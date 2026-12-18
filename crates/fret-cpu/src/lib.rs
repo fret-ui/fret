@@ -21,7 +21,8 @@ mod texture;
 use std::fmt;
 
 use fret_render::{
-    Color, ColorTransfer, DamageRegion, DrawList, FontResolver, MaterialId, Rect, TextureId,
+    Affine2d, Color, ColorTransfer, DamageRegion, DrawCmd, DrawList, FontResolver, GlyphRunSource,
+    Homography2d, MaterialId, Rect, SnapMode, TextureId, UiSurface,
     glyph::{DEFAULT_GLYPH_DISPLAY_TRANSFER, GammaParams},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -32,6 +33,8 @@ pub use texture::{CpuSampler, CpuTexture, CpuTextureAddress, CpuTextureFilter};
 use geometry::PixelRect;
 use raster::{Band, Frame, Scratch};
 use scene::{Scene, Setup, backdrop_halo};
+
+const MAX_WORLD_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// Channel order of a straight-alpha, sRGB software target.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -126,7 +129,7 @@ pub struct CpuFrameStats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CpuRenderError {
-    /// The target dimensions, scale, stride, or pixel buffer are invalid.
+    /// The surface or target dimensions, scale, stride, or pixel buffer are invalid.
     InvalidTarget,
     /// The texture dimensions or byte length are invalid.
     InvalidTexture,
@@ -162,6 +165,7 @@ pub struct CpuUiRenderer {
     clear: Color,
     glyph_presentation: (GammaParams, ColorTransfer),
     material: Option<Box<dyn CpuMaterialHook>>,
+    world: Option<Box<WorldRaster>>,
 }
 
 impl fmt::Debug for CpuUiRenderer {
@@ -195,6 +199,7 @@ impl Default for CpuUiRenderer {
                 DEFAULT_GLYPH_DISPLAY_TRANSFER,
             ),
             material: None,
+            world: None,
         }
     }
 }
@@ -374,6 +379,261 @@ impl CpuUiRenderer {
         // Release frame pins even after a malformed command aborts preparation.
         self.scene.masks.clear();
         result
+    }
+
+    /// Renders a world-space panel into a fresh CPU viewport using the supplied camera matrix.
+    /// The logical panel is rasterized with coverage masks at its requested raster scale, then
+    /// projected and composited over the renderer's clear color. Output pixels are replaced across
+    /// the entire viewport. The target has no scene depth buffer. A degenerate or nonfinite
+    /// projection produces the clear color.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid surface, target, or draw list. The panel raster is limited
+    /// to 16,777,216 pixels. The target's scale factor must be positive and finite, and viewport
+    /// mapping uses the target's physical dimensions.
+    pub fn render_world(
+        &mut self,
+        list: &DrawList,
+        mut target: CpuTarget<'_>,
+        surface: UiSurface,
+        view_projection: [[f32; 4]; 4],
+        fonts: &dyn FontResolver,
+    ) -> Result<CpuFrameStats, CpuRenderError> {
+        let extent = validate_target(&target)?;
+        let UiSurface::WorldSpace3D {
+            width,
+            height,
+            pixels_per_unit,
+            raster_scale,
+            ..
+        } = surface
+        else {
+            return Err(CpuRenderError::InvalidTarget);
+        };
+        if ![width, height, pixels_per_unit, raster_scale]
+            .into_iter()
+            .all(|value| value.is_finite() && value > 0.0)
+            || !raster_scale.recip().is_finite()
+        {
+            return Err(CpuRenderError::InvalidTarget);
+        }
+        let size =
+            [width, height].map(|value| (f64::from(value) * f64::from(raster_scale)).ceil() as u32);
+        if u64::from(size[0]) * u64::from(size[1]) > MAX_WORLD_RASTER_PIXELS {
+            return Err(CpuRenderError::InvalidTarget);
+        }
+        if extent.is_empty() {
+            return Ok(CpuFrameStats::default());
+        }
+        let clear = pixel::premultiply(self.clear);
+        let bounds = Rect::new(0.0, 0.0, width, height);
+        let Some(plane) = surface
+            .world_clip_matrix(view_projection)
+            .and_then(|clip| WorldPlane::new(clip, bounds))
+        else {
+            composite_world(&mut target, extent, clear, None);
+            return Ok(CpuFrameStats {
+                pixels_touched: extent.area(),
+                ..Default::default()
+            });
+        };
+        let mut world = self.world.take().unwrap_or_default();
+        let result = self
+            .draw_world_raster(list, &mut world, size, raster_scale, fonts)
+            .map(|mut stats| {
+                let image = WorldImage {
+                    pixels: &world.pixels,
+                    size,
+                    bounds,
+                    plane,
+                    scale: raster_scale,
+                };
+                composite_world(&mut target, extent, clear, Some(&image));
+                stats.pixels_touched = extent.area();
+                stats
+            });
+        self.world = Some(world);
+        result
+    }
+
+    fn draw_world_raster(
+        &mut self,
+        list: &DrawList,
+        world: &mut WorldRaster,
+        [width, height]: [u32; 2],
+        scale_factor: f32,
+        fonts: &dyn FontResolver,
+    ) -> Result<CpuFrameStats, CpuRenderError> {
+        let len = width as usize * height as usize * 4;
+        world
+            .pixels
+            .try_reserve(len.saturating_sub(world.pixels.len()))
+            .map_err(|_| CpuRenderError::InvalidTarget)?;
+        world.pixels.resize(len, 0);
+        world.list.clear();
+        world.list.set_font_scope(list.font_scope());
+        world
+            .list
+            .append_remapped(
+                list,
+                Some((Affine2d::IDENTITY.matrix(), SnapMode::Preserve)),
+                |id| id,
+            )
+            .map_err(|_| CpuRenderError::InvalidDrawList)?;
+        if self.private_glyphs.is_none()
+            && list.commands().iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    DrawCmd::GlyphRun {
+                        source: GlyphRunSource::PrivateText { .. },
+                        ..
+                    }
+                )
+            })
+        {
+            self.private_glyphs = Some(Box::new(CpuGlyphCache::new(256 * 1024)));
+        }
+        self.glyphs.world_space = true;
+        if let Some(cache) = &mut self.private_glyphs {
+            cache.world_space = true;
+        }
+        let clear = std::mem::replace(&mut self.clear, Color::TRANSPARENT);
+        let result = self.render(
+            &world.list,
+            CpuTarget {
+                pixels: &mut world.pixels,
+                width,
+                height,
+                stride: width as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor,
+            },
+            DamageRegion::FULL,
+            fonts,
+        );
+        self.clear = clear;
+        self.glyphs.world_space = false;
+        if let Some(cache) = &mut self.private_glyphs {
+            cache.world_space = false;
+        }
+        world.list.clear();
+        result
+    }
+}
+
+#[derive(Default)]
+struct WorldRaster {
+    list: DrawList,
+    pixels: Vec<u8>,
+}
+
+struct WorldPlane {
+    clip: [[f32; 4]; 4],
+    forward: Homography2d,
+    inverse: Homography2d,
+}
+
+impl WorldPlane {
+    fn new(clip: [[f32; 4]; 4], bounds: Rect) -> Option<Self> {
+        // Choose homogeneous units relative to the panel so uniform camera rescaling keeps
+        // the near-plane tolerance stable.
+        let reference_w = f64::from(clip[3][3])
+            .abs()
+            .max((f64::from(clip[0][3]) * f64::from(bounds.width)).abs())
+            .max((f64::from(clip[1][3]) * f64::from(bounds.height)).abs());
+        if reference_w == 0.0 {
+            return None;
+        }
+        let clip = clip.map(|column| column.map(|value| (f64::from(value) / reference_w) as f32));
+        let forward = Homography2d::from_mat4_z0(clip);
+        forward.bounds(bounds)?;
+        let plane = Self {
+            clip,
+            forward,
+            inverse: forward.inverse()?,
+        };
+        let [width, height] = [bounds.width, bounds.height];
+        let corners = [[0.0, 0.0], [width, 0.0], [0.0, height], [width, height]]
+            .map(|point| plane.depth_distances(point));
+        if (0..2).any(|boundary| corners.iter().all(|point| point[boundary] < 0.0)) {
+            return None;
+        }
+        Some(plane)
+    }
+
+    fn unproject(&self, point: [f32; 2]) -> Option<[f32; 2]> {
+        let local = self.forward.unproject_with_inverse(self.inverse, point)?;
+        self.depth_distances(local)
+            .into_iter()
+            .all(|distance| distance >= 0.0)
+            .then_some(local)
+    }
+
+    fn depth_distances(&self, [x, y]: [f32; 2]) -> [f64; 2] {
+        let evaluate = |row: usize| {
+            f64::from(self.clip[0][row]) * f64::from(x)
+                + f64::from(self.clip[1][row]) * f64::from(y)
+                + f64::from(self.clip[3][row])
+        };
+        let depth = evaluate(2);
+        [depth, evaluate(3) - depth]
+    }
+}
+
+struct WorldImage<'a> {
+    pixels: &'a [u8],
+    size: [u32; 2],
+    bounds: Rect,
+    plane: WorldPlane,
+    scale: f32,
+}
+
+impl WorldImage<'_> {
+    fn sample(&self, point: [f32; 2]) -> Option<pixel::Pixel> {
+        let [x, y] = self.plane.unproject(point)?;
+        if !geometry::contains(self.bounds, [x, y]) {
+            return None;
+        }
+        let [x, y] = [x, y].map(|value| value * self.scale - 0.5);
+        let texel = |x: i32, y: i32| {
+            let x = x.clamp(0, self.size[0] as i32 - 1) as usize;
+            let y = y.clamp(0, self.size[1] as i32 - 1) as usize;
+            let offset = 4 * (y * self.size[0] as usize + x);
+            let unit = |channel| f32::from(self.pixels[offset + channel]) / 255.0;
+            let alpha = unit(3);
+            let linear = |channel| pixel::srgb_to_linear(unit(channel)) * alpha;
+            [linear(0), linear(1), linear(2), alpha]
+        };
+        let (left, top) = (x.floor() as i32, y.floor() as i32);
+        let (dx, dy) = (x - left as f32, y - top as f32);
+        let row = |y| pixel::lerp(texel(left, y), texel(left + 1, y), dx);
+        Some(pixel::lerp(row(top), row(top + 1), dy))
+    }
+}
+
+fn composite_world(
+    target: &mut CpuTarget<'_>,
+    extent: PixelRect,
+    clear: pixel::Pixel,
+    image: Option<&WorldImage<'_>>,
+) {
+    let [dx, dy] = [target.width, target.height].map(|size| 2.0 / size as f32);
+    for y in 0..extent.height() {
+        let start = y * target.stride;
+        let row = &mut target.pixels[start..start + extent.width() * 4];
+        let ndc_y = 1.0 - (y as f32 + 0.5) * dy;
+        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            let ndc_x = (x as f32 + 0.5) * dx - 1.0;
+            let color = image
+                .and_then(|image| image.sample([ndc_x, ndc_y]))
+                .map_or(clear, |src| pixel::src_over(src, clear));
+            let mut rgba = pixel::rgba8(pixel::dither_srgb(color, x, y));
+            if target.format == CpuPixelFormat::Bgra8Srgb {
+                rgba.swap(0, 2);
+            }
+            pixel.copy_from_slice(&rgba);
+        }
     }
 }
 
