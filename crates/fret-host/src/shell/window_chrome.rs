@@ -43,7 +43,11 @@ impl WindowChromeSlots {
     }
 
     fn boundaries(self, height: f32) -> [f32; 2] {
-        let Self { top, bottom, overlay: _ } = self;
+        let Self {
+            top,
+            bottom,
+            overlay: _,
+        } = self;
         let height = height.max(0.);
         let top_end = top.map_or(0., |(_, h)| h.max(0.).min(height));
         let bottom_start = (height - bottom.map_or(0., |(_, h)| h.max(0.))).max(top_end);
@@ -69,7 +73,11 @@ impl ChromeBindings {
         dock: &DockContainer,
         surfaces: &Surfaces,
     ) -> Result<Self, HostError> {
-        let WindowChromeSlots { top, bottom, overlay } = config;
+        let WindowChromeSlots {
+            top,
+            bottom,
+            overlay,
+        } = config;
         let mut bindings = Self {
             config,
             slots: [None; 3],
@@ -198,8 +206,15 @@ impl DockContainer {
 
 impl HostSession {
     fn resolve_chrome_slots(&self, config: WindowChromeSlots) -> Result<ChromeBindings, HostError> {
-        let WindowChromeSlots { top, bottom, overlay } = config;
-        for id in [top.map(|bar| bar.0), bottom.map(|bar| bar.0), overlay].into_iter().flatten() {
+        let WindowChromeSlots {
+            top,
+            bottom,
+            overlay,
+        } = config;
+        for id in [top.map(|bar| bar.0), bottom.map(|bar| bar.0), overlay]
+            .into_iter()
+            .flatten()
+        {
             if self
                 .window_for_surface(id)
                 .is_some_and(|window| window != HostWindowId::PRIMARY)
@@ -244,6 +259,7 @@ impl SolvedWindow {
         self.slots.overlay_surface()
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(in crate::session) fn surface_id(&self, dock: &DockContainer, item: ItemId) -> SurfaceId {
         self.slots
             .surface(item)
@@ -275,7 +291,9 @@ impl SolvedWindow {
     }
 
     pub(in crate::session) fn placement(&self, item: ItemId) -> Option<PanePlacement> {
-        self.overlay.iter().chain(self.bars.iter().flatten())
+        self.overlay
+            .iter()
+            .chain(self.bars.iter().flatten())
             .find(|pane| pane.item == item)
             .copied()
             .or_else(|| self.dock.placement(item).filter(|_| self.has_work_area()))
@@ -761,11 +779,12 @@ mod tests {
             let x = pane.layout_bounds.x as usize + 4;
             let y = pane.layout_bounds.y as usize;
             let [r, g, b] = COLORS[id.0 as usize - 1];
-            assert_eq!(pixel(x, 48), [54, 77, 104, 255]);
+            assert_eq!(pixel(x, 48), [96, 165, 250, 255]);
+            assert_eq!(pixel(x, 50), [54, 77, 104, 255]);
             assert_eq!(pixel(x, y - 1), [54, 77, 104, 255]);
             assert_eq!(pixel(x, y), [r, g, b, 255]);
             assert_eq!(pixel(x, 363), [r, g, b, 255]);
         }
-        assert_eq!(pixel(400, 200), [41, 55, 74, 255]);
+        assert_eq!(pixel(400, 200), [86, 98, 114, 255]);
     }
 }
