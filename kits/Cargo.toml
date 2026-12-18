@@ -83,6 +83,7 @@ ttf-noto-sans = "0.1"
 wgpu = "30.0.2"
 
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -93,39 +94,55 @@ debug = 0
 opt-level = 3
 
 # Keep the compiler/loader pipeline fast (pure-Rust BLAKE3, CST lowering, typechecking, .fretb verification)
-# and align core crate opt-levels with root Cargo.toml so shared CARGO_TARGET_DIR builds reuse artifacts.
+# and align cross-workspace fret-* opt-levels and debuginfo with root Cargo.toml so shared CARGO_TARGET_DIR builds reuse artifacts.
 [profile.dev.package.fret-syntax]
-opt-level = 1
+opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-loader]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-compiler]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-cpu]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-canvas]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-a11y]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-inspector]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-devtools]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-wgpu]
+opt-level = 1
+debug = "line-tables-only"

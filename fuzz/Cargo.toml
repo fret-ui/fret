@@ -12,8 +12,9 @@ cargo-fuzz = true
 members = ["."]
 resolver = "2"
 
-# Keep dependency optimization aligned with the root workspace.
+# Keep dependency optimization and debuginfo aligned with the root workspace.
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -24,40 +25,88 @@ debug = 0
 opt-level = 3
 
 [profile.dev.package.fret-syntax]
-opt-level = 1
+opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-loader]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-compiler]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-cpu]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-canvas]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-a11y]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-inspector]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-devtools]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-datetime]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-dockspace]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-game]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-graph]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-grid]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-table]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-test]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-timeline]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-tooling]
+opt-level = 1
+debug = "line-tables-only"
 
 [profile.test]
 # Corpus replays run full layout, text shaping, and accessibility checks at each committed frame.

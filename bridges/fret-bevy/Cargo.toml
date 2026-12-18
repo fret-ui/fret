@@ -35,8 +35,9 @@ missing_docs = "warn"
 [lints.clippy]
 all = "warn"
 
-# Keep dependency optimization aligned with the root workspace.
+# Keep dependency optimization and debuginfo aligned with the root workspace.
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -47,19 +48,29 @@ debug = 0
 opt-level = 3
 
 [profile.dev.package.fret-syntax]
-opt-level = 1
+opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-loader]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-compiler]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-wgpu]
+opt-level = 1
+debug = "line-tables-only"

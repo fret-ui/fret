@@ -26,8 +26,9 @@ tempfile = "=3.27.0"
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 
-# Keep dependency optimization aligned with the root workspace.
+# Keep dependency optimization and debuginfo aligned with the root workspace.
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -38,28 +39,53 @@ debug = 0
 opt-level = 3
 
 [profile.dev.package.fret-syntax]
-opt-level = 1
+opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-loader]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-compiler]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-cpu]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-a11y]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-dockspace]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-driver]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-host]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-wgpu]
+opt-level = 1
+debug = "line-tables-only"

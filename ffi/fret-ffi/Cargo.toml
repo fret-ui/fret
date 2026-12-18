@@ -35,8 +35,9 @@ fret-compiler = { path = "../../crates/fret-compiler" }
 fret-data = { path = "../../crates/fret-data", default-features = false, features = ["source"] }
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 
-# Keep dependency optimization aligned with the root workspace.
+# Keep dependency optimization and debuginfo aligned with the root workspace.
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -47,25 +48,37 @@ debug = 0
 opt-level = 3
 
 [profile.dev.package.fret-syntax]
-opt-level = 1
+opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-loader]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-compiler]
 opt-level = 2
+debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.fret-cpu]
+opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package.fret-a11y]
 opt-level = 1
+debug = "line-tables-only"
