@@ -119,3 +119,146 @@ export component Main() {
         Some(fret_core::text::FontWeight::new(700.0))
     );
 }
+
+#[test]
+fn reordered_translation_paints_each_named_inline_sprite_in_its_translated_order() {
+    use fret_core::{
+        layout::{LayoutPass, ViewportMetrics},
+        paint::{PaintCache, extract_draw_list},
+        text::{MirrorPolicy, RichInlineBinding, RichTokenVisual, TextLayoutCache, VerticalAlign},
+    };
+    use fret_render::{Color, DrawCmd, DrawList, TextureId, UvRect};
+
+    struct PairPrompts {
+        locale: &'static str,
+        accept: RichInlineBinding,
+        cancel: RichInlineBinding,
+    }
+
+    impl Localizer for PairPrompts {
+        fn revision(&self) -> u64 {
+            0
+        }
+        fn locale(&self) -> &str {
+            self.locale
+        }
+        fn direction(&self) -> Direction {
+            Direction::Ltr
+        }
+        fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+            false
+        }
+        fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
+            match action {
+                "accept" => Some(InputPrompt::from_inline_binding(&self.accept)),
+                "cancel" => Some(InputPrompt::from_inline_binding(&self.cancel)),
+                _ => None,
+            }
+        }
+    }
+
+    let sprite_binding = |texture: u32, alt: &str, baseline: f32, align: VerticalAlign| {
+        RichInlineBinding::new(
+            [18.0, 12.0],
+            alt,
+            RichTokenVisual::Sprite {
+                texture: TextureId(texture),
+                uv: UvRect::FULL,
+                tint: Color::WHITE,
+                mirror: MirrorPolicy::None,
+                hold: None,
+            },
+        )
+        .unwrap()
+        .with_baseline(baseline)
+        .unwrap()
+        .with_vertical_align(align)
+    };
+
+    let mut files = MemoryPackageFs::new();
+    files.insert_text(
+        "fret.toml",
+        "[package]\nname = 'prompts'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[i18n]\ncanonical = 'locales/en.ftl'\nlocales = ['ja']\n",
+    );
+    files.insert_text(
+        "locales/en.ftl",
+        "prompt = Press <span data-l10n-name=\"accept\"/> or <span data-l10n-name=\"cancel\"/>\n",
+    );
+    files.insert_text(
+        "locales/ja.ftl",
+        "prompt = <span data-l10n-name=\"cancel\"/> / <span data-l10n-name=\"accept\"/>\n",
+    );
+    files.insert_text(
+        "main.fret",
+        r#"@fret(1)
+action accept()
+action cancel()
+export component Main() {
+    rich_text &label(t("prompt", inline: { accept: input_prompt(accept), cancel: input_prompt(cancel) }))
+}
+"#,
+    );
+    let bundle = FretBundle::compile_package(&files, "", None, &CompileOptions::default()).unwrap();
+    let accept = sprite_binding(1, "Confirm", 6.0, VerticalAlign::TOP);
+    let cancel = sprite_binding(2, "Back", 9.5, VerticalAlign::MIDDLE);
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    store.set_localizer(Some(Box::new(PairPrompts {
+        locale: "en",
+        accept: accept.clone(),
+        cancel: cancel.clone(),
+    })));
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let node = mount.named_node("label").unwrap();
+    let Some(NodeKind::RichText(english)) = tree.kind(node) else {
+        panic!("rich prompt")
+    };
+    let accept_slot = english.inline_boxes[0].id;
+    let cancel_slot = english.inline_boxes[1].id;
+    assert!(
+        tree.bind_rich_inline_slot(node, accept_slot, &accept)
+            .unwrap()
+    );
+    assert!(
+        tree.bind_rich_inline_slot(node, cancel_slot, &cancel)
+            .unwrap()
+    );
+
+    let mut text = TextLayoutCache::new();
+    assert_eq!(
+        text.register_font_bytes(include_bytes!(
+            "../../../../registries/fret-ui-app/fonts/InterVariable.ttf"
+        )),
+        1
+    );
+    let root = mount.root();
+    let mut paint_cache = PaintCache::new();
+    let mut sprite_x = |tree: &mut UiTree, texture: TextureId| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([320.0, 64.0])).with_text(&mut text, 1.0));
+        let mut draw = DrawList::new();
+        extract_draw_list(tree, root, &mut text, &mut paint_cache, 1.0, &mut draw);
+        draw.commands()
+            .iter()
+            .find_map(|cmd| match *cmd {
+                DrawCmd::Sprite {
+                    texture: id,
+                    bounds,
+                    ..
+                } if id == texture => Some(bounds.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(sprite_x(&mut tree, TextureId(1)) < sprite_x(&mut tree, TextureId(2)));
+
+    store.set_localizer(Some(Box::new(PairPrompts {
+        locale: "ja",
+        accept,
+        cancel,
+    })));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(sprite_x(&mut tree, TextureId(2)) < sprite_x(&mut tree, TextureId(1)));
+}
