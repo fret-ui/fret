@@ -1269,44 +1269,96 @@ TreeOutliner(selection <=> chosen, items: [
 
 #[test]
 fn studio_rename_rebases_at_the_same_callsite_when_the_owner_changes() {
-    let mut store = DataStore::new();
-    let id = store.path("owner");
-    let name = store.path("name");
-    assert!(store.set(id, UiValue::U64(10)));
-    assert!(store.set(name, "Cube".into()));
-    let mut ui = mount(
-        "studio",
-        "dark",
-        r#"import "@fret_ui/studio"
-extern readonly owner: RowKey
+    use crate::{fixtures::mount_registry_blueprint, package_fixtures};
+
+    // The v1 bundle fixes each extern to one scalar type (RowKey lowers to u64).
+    // Specialize the registry row's signature in memory and reload the same call
+    // site to cross the type boundary without changing its rename body.
+    fn fixture(string_key: bool) -> fret_data::UiBlueprint {
+        const URI: &str = "@fret_ui/studio/src/components/outliner_row.fret";
+        let module = package_fixtures::source(URI);
+        let start = module.find("export component OutlinerRow(").unwrap();
+        let row = module[start..].split_once("\n}").unwrap().0;
+        let mut probe = row.replacen("OutlinerRow(", "RenameProbe(", 1);
+        let (ty, input) = if string_key {
+            probe = probe
+                .replace("RowKey = 0u64", "String")
+                .replace("RowKey", "String");
+            ("String", "text_id")
+        } else {
+            ("RowKey", "numeric_id")
+        };
+        let source = format!(
+            r#"@fret(1)
+import {{ RenameProbe }} from "@fret_ui/studio"
+extern readonly numeric_id: RowKey
+extern readonly text_id: String
 extern readonly name: String
-action rename(String)"#,
-        r#"
-OutlinerRow(row_key: owner, label: name, editing: true) {
-    on rename(id, label) => emit rename(f"{id}:{label}")
-}
-"#,
-        store,
-    );
+struct Rename {{ target: {ty}, value: String }}
+action rename(Rename)
+export component Fixture() {{
+    col(w: 360px, h: 420px) {{
+        RenameProbe(row_key: {input}, label: name, editing: true) {{
+            on rename(id, label) => emit rename({{target: id, value: label}})
+        }}
+    }}
+}}
+"#
+        );
+        package_fixtures::fixture_with_files(&source, &[(URI, &format!("{module}\n{probe}\n}}\n"))])
+    }
+
+    let mut store = DataStore::new();
+    let numeric = store.path("numeric_id");
+    let text = store.path("text_id");
+    let name = store.path("name");
+    assert!(store.set(numeric, UiValue::U64(10)));
+    assert!(store.set(text, "10".into()));
+    assert!(store.set(name, "Cube".into()));
+    let mut ui =
+        mount_registry_blueprint("studio", "Fixture", fixture(false), (360.0, 420.0), store);
     ui.pump_until_settled().unwrap();
-    let editor = only(&ui, Finder::Role(SemanticsRole::TextInput));
-    ui.click(&Finder::Id(editor), true).unwrap();
-    ui.dispatch(InputEvent::TextCommit("stale".into()));
-    ui.pump_until_settled().unwrap();
-    assert!(ui.tree.text_edit(editor).unwrap().draft().contains("stale"));
-    assert!(ui.store.set(id, UiValue::U64(20)));
-    for label in ["Sphere", "Corrected"] {
-        assert!(ui.store.set(name, label.into()));
+    let mut path = numeric;
+    for (owner, label) in [
+        (UiValue::U64(20), "Sphere"),
+        (UiValue::U64(20), "Corrected"),
+        (UiValue::U64(10), "Cube"),
+        ("10".into(), "Cube"),
+        ("a:b".into(), "c"),
+        ("a".into(), "b:c"),
+    ] {
+        let editor = only(&ui, Finder::Role(SemanticsRole::TextInput));
+        ui.click(&Finder::Id(editor), true).unwrap();
+        assert!(ui.dispatch(InputEvent::TextCommit("stale".into())).consumed);
+        ui.pump_until_settled().unwrap();
+        assert!(ui.tree.text_edit(editor).unwrap().draft().contains("stale"));
+        if path == numeric && owner.as_str().is_some() {
+            ui.reload(fixture(true)).unwrap();
+            path = text;
+        } else {
+            let changed_owner = ui.store.set(path, owner.clone());
+            let changed_label = ui.store.set(name, label.into());
+            assert!(changed_owner || changed_label);
+        }
+        assert_eq!(ui.store.get(path), Some(&owner));
         ui.pump_until_settled().unwrap();
         let next = only(&ui, Finder::Role(SemanticsRole::TextInput));
-        ui.click(&Finder::Id(next), true).unwrap();
+        assert_eq!(ui.tree.focused(), Some(next));
+        assert_eq!(ui.tree.text_edit(next).unwrap().draft(), label);
         key(&mut ui, KeyCode::Enter);
         let actions = ui.take_output().actions;
-        let expected = format!("20:{label}");
-        assert!(
-            matches!(actions.as_slice(), [UiAction::Trigger {payload: Some(s), ..}] if s.as_str()==Some(expected.as_str())),
-            "{actions:?}"
-        );
+        let [
+            UiAction::Trigger {
+                payload: Some(rename),
+                ..
+            },
+        ] = actions.as_slice()
+        else {
+            panic!("{actions:?}");
+        };
+        let rename = rename.as_object().unwrap();
+        assert_eq!(rename["target"], owner);
+        assert_eq!(rename["value"].as_str(), Some(label));
     }
 }
 

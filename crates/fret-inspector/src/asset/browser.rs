@@ -615,7 +615,7 @@ impl Browser {
         tree: &mut UiTree,
         surface: NodeId,
         event: &InputEvent,
-        target: Option<NodeId>,
+        response: &InputResponse,
         captured: bool,
     ) -> bool {
         if let Some(mut drag) = self.drag {
@@ -656,7 +656,9 @@ impl Browser {
             || !self
                 .viewport_bounds(tree)
                 .is_some_and(|bounds| bounds.contains(point[0], point[1]))
-            || !target.is_some_and(|node| self.is_blank(tree, node))
+            || !response
+                .target
+                .is_some_and(|node| self.is_blank(tree, node))
             || !tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
                 id,
                 target: self.root,
@@ -667,7 +669,7 @@ impl Browser {
         {
             return false;
         }
-        let seat = tree.seat_for_input(event, fret_core::InputDeviceId::DEFAULT);
+        let seat = response.seat;
         let _ = tree.set_focus_for_seat(surface, seat, self.root);
         self.drag = Some(Marquee {
             pointer: id,
@@ -698,7 +700,7 @@ impl Browser {
     }
 
     fn finish_marquee(&mut self, tree: &UiTree, surface: NodeId, drag: Marquee) {
-        if !tree.can_interact_in(surface, self.root, Interaction::Pointer)
+        if !tree.can_interact_for_seat(surface, drag.seat, self.root, Interaction::Pointer)
             || !drag.point.into_iter().all(f32::is_finite)
         {
             return;
@@ -731,7 +733,7 @@ impl Browser {
             .min(self.count());
         for &id in &self.visible.keys[start..end] {
             if let Some(node) = self.row(tree, id)
-                && (!tree.can_interact_in(surface, node, Interaction::Pointer)
+                && (!tree.can_interact_for_seat(surface, drag.seat, node, Interaction::Pointer)
                     || tree.visual_bounds(node).is_some_and(|row| {
                         row.x + row.width <= bounds.x || row.x >= bounds.x + bounds.width
                     }))
