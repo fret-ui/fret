@@ -24,7 +24,7 @@ use fret_host::{
     AppHost, HostWindowId, SurfaceId,
     session::{
         ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, HostEnvironment,
-        HostSession, HostedSurface, RedrawPolicy,
+        HostedSurface, RedrawPolicy,
     },
 };
 use fret_render::{Color, UiSurface};

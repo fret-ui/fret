@@ -2562,17 +2562,18 @@ mod tests {
 
     #[test]
     fn app_host_bootstrap_registers_gallery_surfaces() -> Result<()> {
-        let (mut host, _app, story_count) = build_app_host(true)?;
+        let (host, _app, story_count) = build_app_host(true)?;
+        let mut session = host.into_session()?;
         for id in [APP_SURFACE, STUDIO_SURFACE, DUAL_SURFACE, CATALOG_SURFACE] {
             assert!(
-                host.surface_mut(id).is_some(),
+                session.surface_mut(id).is_some(),
                 "missing gallery surface {id:?}"
             );
         }
         for index in 0..story_count {
             let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
             assert!(
-                host.surface_mut(id).is_some(),
+                session.surface_mut(id).is_some(),
                 "missing story surface {id:?}"
             );
         }
