@@ -16,6 +16,7 @@ use winit::event_loop::ActiveEventLoop;
 use super::docking::native_dock::client_bounds;
 use super::driver::Driver;
 use super::popup::{NativePopup, NativePopupPolicy, PopupOpening, popup_opener};
+use super::window::PlatformWindowSeam;
 use super::{HostApp, HostCommand, HostError, HostSession, HostedSurface};
 use crate::{HostWindowId, SurfaceId};
 

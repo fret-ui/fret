@@ -737,7 +737,10 @@ impl super::HostSession {
         )
     }
 
-    fn popup_ancestors(&self, window: HostWindowId) -> impl Iterator<Item = HostWindowId> + '_ {
+    pub(super) fn popup_ancestors(
+        &self,
+        window: HostWindowId,
+    ) -> impl Iterator<Item = HostWindowId> + '_ {
         successors(Some(window), |&window| {
             self.authorized_popup_owner(window)
                 .and_then(|(owner, _)| (owner < window).then_some(owner))

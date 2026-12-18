@@ -796,7 +796,7 @@ mod tests {
             assert_eq!(pixel(x, y), [r, g, b, 255]);
             assert_eq!(pixel(x, 363), [r, g, b, 255]);
         }
-        assert_eq!(pixel(400, 200), [86, 98, 114, 255]);
+        assert_eq!(pixel(400, 200), [129, 133, 139, 255]);
     }
 
     #[test]

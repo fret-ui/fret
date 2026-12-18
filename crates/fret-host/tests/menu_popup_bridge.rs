@@ -1258,7 +1258,7 @@ export component Main() {
     let mut bridge = MenuPopupBridge::new(TOP).with_fallback(MenuPopupFallback::WindowOverlay);
     bridge.register_menu_with_overlay_root("file", FILE_POPUP, overlay.file_panel);
 
-    // 1. Activating file-trigger sets `file_open = true` and opens the in-bar layer.
+    // 1. Activating file-trigger emits one `SetPath(file_open, true)` intent; settling it opens the bar layer.
     {
         let bar_ui = host.surface_mut(TOP).unwrap();
         let edit = bar_ui.controls.handle(
@@ -1272,7 +1272,36 @@ export component Main() {
                 event: ControlEvent::Activate,
             },
         );
-        assert!(edit.is_some());
+        let edit = edit.expect("activating file-trigger should return an EditKey");
+        let actions: Vec<_> = bar_ui
+            .store
+            .publish_frame(&mut bar_ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                fret_core::UiAction::SetPath {
+                    path,
+                    phase: fret_core::EditPhase::Commit,
+                    mode: fret_core::EditMode::Absolute(UiValue::Bool(true)),
+                    ..
+                } if *path == file_open
+            )),
+            "expected SetPath(file_open, true), got {actions:?}"
+        );
+        assert!(bar_ui.store.set(file_open, UiValue::Bool(true)));
+        let open_rev = bar_ui.store.revision(file_open).unwrap();
+        assert!(bar_ui.controls.acknowledge_write(
+            &mut bar_ui.tree,
+            &mut bar_ui.store,
+            edit,
+            fret_base::WriteOutcome::Accepted {
+                canonical: UiValue::Bool(true),
+                revision: open_rev,
+            },
+        ));
         bar_ui
             .controls
             .flush(&mut bar_ui.tree, &mut bar_ui.store, &mut mount)
@@ -1282,7 +1311,7 @@ export component Main() {
     }
     let rev_after_open = host.surface(TOP).unwrap().store.value_revision();
 
-    // 2. Promoting to WindowOverlay closes ONLY the clipped in-bar layer WITHOUT writing `false`.
+    // 2. Promoting to WindowOverlay closes ONLY the clipped in-bar layer WITHOUT emitting `SetPath(false)`.
     let promoted = bridge.sync_from_menu_bar(&mut host).unwrap();
     assert_eq!(promoted.len(), 1);
     let HostCommand::OpenAnchoredMenu(file_req) = &promoted[0] else {
@@ -1293,8 +1322,18 @@ export component Main() {
         assert!(!bar_ui.tree.layers().contains(file_panel));
         assert_eq!(bar_ui.store.get(file_open), Some(&UiValue::Bool(true)));
         assert_eq!(bar_ui.store.value_revision(), rev_after_open);
+        let handoff_actions: Vec<_> = bar_ui
+            .store
+            .publish_frame(&mut bar_ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(
+            handoff_actions.is_empty(),
+            "handoff must not emit a spurious close write: {handoff_actions:?}"
+        );
 
-        // Flushing controls while handed off does not re-open the clipped bar layer or write `false`.
+        // Flushing controls while handed off does not re-open the clipped bar layer or emit `false`.
         bar_ui
             .controls
             .flush(&mut bar_ui.tree, &mut bar_ui.store, &mut mount)
@@ -1302,11 +1341,19 @@ export component Main() {
         assert!(!bar_ui.tree.layers().contains(file_panel));
         assert_eq!(bar_ui.store.get(file_open), Some(&UiValue::Bool(true)));
         assert_eq!(bar_ui.store.value_revision(), rev_after_open);
+        assert!(
+            bar_ui
+                .store
+                .publish_frame(&mut bar_ui.tree, [])
+                .unwrap()
+                .actions
+                .is_empty()
+        );
     }
 
     host.open_menu_in_overlay(file_req).unwrap();
 
-    // 3. Genuinely dismissing the overlay menu commits `file_open = false` once on sync.
+    // 3. Genuinely dismissing the overlay menu emits `SetPath(file_open, false)` once on sync.
     assert!(host.dismiss_overlay_menu_on_escape(FILE_POPUP));
     let closed = bridge.sync_from_menu_bar(&mut host).unwrap();
     assert_eq!(closed.len(), 1);
@@ -1317,6 +1364,31 @@ export component Main() {
     assert!(!bridge.is_open());
     {
         let bar_ui = host.surface_mut(TOP).unwrap();
+        let dismiss_actions: Vec<_> = bar_ui
+            .store
+            .publish_frame(&mut bar_ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        let closes = dismiss_actions
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action,
+                    fret_core::UiAction::SetPath {
+                        path,
+                        phase: fret_core::EditPhase::Commit,
+                        mode: fret_core::EditMode::Absolute(UiValue::Bool(false)),
+                        ..
+                    } if *path == file_open
+                )
+            })
+            .count();
+        assert_eq!(
+            closes, 1,
+            "expected exactly one close write on genuine dismissal, got {dismiss_actions:?}"
+        );
+        assert!(bar_ui.store.set(file_open, UiValue::Bool(false)));
         bar_ui
             .controls
             .flush(&mut bar_ui.tree, &mut bar_ui.store, &mut mount)

@@ -186,7 +186,7 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
-    pub(super) fn rehit_released_mouse(
+    pub(in crate::session) fn rehit_released_mouse(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,

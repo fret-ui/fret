@@ -3009,6 +3009,59 @@ fn present_clear(
     Ok(true)
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[allow(clippy::too_many_arguments)]
+fn resolve_dock_focus_target(
+    modal_pane: Option<SurfaceId>,
+    requested_pane: Option<SurfaceId>,
+    previous: Option<SurfaceId>,
+    overlay: Option<SurfaceId>,
+    has_active_overlay_menu: bool,
+    overlay_modal_return_surface: &mut Option<SurfaceId>,
+    available: impl Fn(SurfaceId) -> bool,
+    first_pane: impl Fn(Option<SurfaceId>) -> Option<SurfaceId>,
+) -> Option<SurfaceId> {
+    if modal_pane.is_some() {
+        modal_pane
+    } else if requested_pane.is_some() {
+        *overlay_modal_return_surface = None;
+        requested_pane
+    } else if let Some(return_surface) =
+        ((overlay.is_some() && previous == overlay && !has_active_overlay_menu)
+            || previous.is_some_and(|surface| !available(surface)))
+        .then(|| overlay_modal_return_surface.take())
+        .flatten()
+    {
+        Some(return_surface)
+            .filter(|&surface| Some(surface) != overlay && available(surface))
+            .or_else(|| first_pane(overlay))
+            .or_else(|| previous.filter(|&surface| available(surface)))
+    } else {
+        if previous != overlay {
+            *overlay_modal_return_surface = None;
+        }
+        previous
+            .filter(|&surface| available(surface))
+            .or_else(|| first_pane(None))
+    }
+}
+
+fn update_overlay_modal_return_surface(
+    overlay_modal_return_surface: &mut Option<SurfaceId>,
+    overlay: Option<SurfaceId>,
+    overlay_modal: bool,
+    previous: Option<SurfaceId>,
+    target: Option<SurfaceId>,
+) {
+    if overlay_modal && target == overlay {
+        if let Some(prev) = previous.filter(|&surface| Some(surface) != overlay) {
+            *overlay_modal_return_surface = Some(prev);
+        }
+    } else if target.is_some() && target != overlay {
+        *overlay_modal_return_surface = None;
+    }
+}
+
 #[cfg(all(test, feature = "backend-wgpu"))]
 #[path = "test_support/native_gpu_submission.rs"]
 mod native_gpu_submission;
@@ -3540,58 +3593,5 @@ mod tests {
             |exclude| all_panes.into_iter().find(|&s| Some(s) != exclude),
         );
         assert_eq!(non_modal, Some(OVERLAY));
-    }
-}
-
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-#[allow(clippy::too_many_arguments)]
-fn resolve_dock_focus_target(
-    modal_pane: Option<SurfaceId>,
-    requested_pane: Option<SurfaceId>,
-    previous: Option<SurfaceId>,
-    overlay: Option<SurfaceId>,
-    has_active_overlay_menu: bool,
-    overlay_modal_return_surface: &mut Option<SurfaceId>,
-    available: impl Fn(SurfaceId) -> bool,
-    first_pane: impl Fn(Option<SurfaceId>) -> Option<SurfaceId>,
-) -> Option<SurfaceId> {
-    if modal_pane.is_some() {
-        modal_pane
-    } else if requested_pane.is_some() {
-        *overlay_modal_return_surface = None;
-        requested_pane
-    } else if let Some(return_surface) =
-        ((overlay.is_some() && previous == overlay && !has_active_overlay_menu)
-            || previous.is_some_and(|surface| !available(surface)))
-        .then(|| overlay_modal_return_surface.take())
-        .flatten()
-    {
-        Some(return_surface)
-            .filter(|&surface| Some(surface) != overlay && available(surface))
-            .or_else(|| first_pane(overlay))
-            .or_else(|| previous.filter(|&surface| available(surface)))
-    } else {
-        if previous != overlay {
-            *overlay_modal_return_surface = None;
-        }
-        previous
-            .filter(|&surface| available(surface))
-            .or_else(|| first_pane(None))
-    }
-}
-
-fn update_overlay_modal_return_surface(
-    overlay_modal_return_surface: &mut Option<SurfaceId>,
-    overlay: Option<SurfaceId>,
-    overlay_modal: bool,
-    previous: Option<SurfaceId>,
-    target: Option<SurfaceId>,
-) {
-    if overlay_modal && target == overlay {
-        if let Some(prev) = previous.filter(|&surface| Some(surface) != overlay) {
-            *overlay_modal_return_surface = Some(prev);
-        }
-    } else if target.is_some() && target != overlay {
-        *overlay_modal_return_surface = None;
     }
 }
