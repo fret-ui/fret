@@ -1,6 +1,11 @@
 //! Mount fixtures and drive audited surface frames with injected time and assets.
 
-use std::{cell::Cell, collections::BTreeSet, path::Path, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::BTreeSet,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use accesskit_consumer::{NodeRef, Tree};
 use fret_a11y::{
@@ -180,10 +185,17 @@ impl<'a> MemoryFixtureAssets<'a> {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) struct FixtureCache {
+    initial: Option<Arc<CompiledModule>>,
+    reload: Arc<OnceLock<UiBlueprint>>,
+}
+
 /// A mounted cell with independent time, action history, and AccessKit state.
 #[derive(Debug)]
 pub struct MatrixSession<'a> {
     ui: FretTester,
+    reload: Arc<OnceLock<UiBlueprint>>,
     fixture: SkinFixture<'a>,
     modality: Modality,
     perturbation: Perturbation,
@@ -203,7 +215,13 @@ impl<'a> MatrixSession<'a> {
         perturbation: Perturbation,
         oracles: StepOracles,
     ) -> Result<Self, StepError> {
-        Self::mount_cell(fixture, modality, perturbation, oracles, &mut None)
+        Self::mount_cell(
+            fixture,
+            modality,
+            perturbation,
+            oracles,
+            &mut FixtureCache::default(),
+        )
     }
 
     pub(super) fn mount_cell(
@@ -211,7 +229,7 @@ impl<'a> MatrixSession<'a> {
         modality: Modality,
         perturbation: Perturbation,
         oracles: StepOracles,
-        compiled: &mut Option<Arc<CompiledModule>>,
+        cache: &mut FixtureCache,
     ) -> Result<Self, StepError> {
         if oracles.frame_step.is_zero() || oracles.frame_budget == 0 {
             return Err(TestError::Clock.into());
@@ -223,7 +241,7 @@ impl<'a> MatrixSession<'a> {
                 "multi-seat input requires two distinct seats",
             ));
         }
-        let module = match compiled {
+        let module = match cache.initial.as_ref() {
             Some(module) => Arc::clone(module),
             None => {
                 let custom_tags;
@@ -235,7 +253,7 @@ impl<'a> MatrixSession<'a> {
                 };
                 let blueprint = fixture.assets.load_revision(fixture.entry, &[], tags)?;
                 let module = blueprint.compile(tags).map_err(TestError::from)?;
-                Arc::clone(compiled.insert(module))
+                Arc::clone(cache.initial.insert(module))
             }
         };
         let mut store = (fixture.store)();
@@ -257,6 +275,7 @@ impl<'a> MatrixSession<'a> {
         }
         let mut session = Self {
             ui,
+            reload: Arc::clone(&cache.reload),
             fixture,
             modality,
             perturbation,
@@ -563,6 +582,7 @@ impl<'a> MatrixSession<'a> {
             }
             Perturbation::MidGestureHotReload => {
                 let fixture = self.fixture;
+                let reload = Arc::clone(&self.reload);
                 self.step_and_audit("reload fixture", |ui| {
                     require(!fixture.reload.is_empty(), || {
                         "fixture needs a reload source revision".into()
@@ -572,10 +592,19 @@ impl<'a> MatrixSession<'a> {
                         .ok_or(TestError::Unmounted)?
                         .module()
                         .custom_tags();
-                    let next = fixture
-                        .assets
-                        .load_revision(fixture.entry, fixture.reload, tags)?;
-                    ui.reload(next)?;
+                    // Keep Base admission and controller reconciliation live on every reload.
+                    let next = match reload.get() {
+                        Some(next) => next,
+                        None => {
+                            let next = fixture.assets.load_revision(
+                                fixture.entry,
+                                fixture.reload,
+                                tags,
+                            )?;
+                            reload.get_or_init(|| next)
+                        }
+                    };
+                    ui.reload(next.clone())?;
                     Ok(())
                 })?;
             }

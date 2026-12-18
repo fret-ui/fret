@@ -1,6 +1,9 @@
 //! Check each translation at the same semantic endpoint as its English fallback.
-use super::{AccessFrame, mount};
+use std::{fmt::Write as _, sync::Arc};
+
+use super::AccessFrame;
 use fret_a11y::accesskit::Role;
+use fret_data::DataStore;
 use fret_test::FretTester;
 
 #[derive(Clone, Copy)]
@@ -268,22 +271,54 @@ fn localized_labels_matrix_preserves_english_and_publishes_host_overrides() {
             &[part("search", TextInput)],
         ),
     ];
-    for &(component, props, english, translated, targets) in CASES {
-        for (args, names) in [("", english), (props, translated)] {
-            let body = component.replace("PROPS", args);
-            let mut ui = mount(
-                r#"import "@fret_ui/app" as app
+    let mut source = String::from(
+        r#"@fret(1)
+import "@fret_ui/app" as app
 import "@fret_ui/studio" as studio
-state store_view: RowKey? = 3u64
-state opened: Bool = true
-state projected: studio::ColorPickerView = {open:true,linear:#336699}
-state timeline_mode: String = "Split"
-state page: Int = 1
-state tags: List<RowKey> = [1u64]"#,
-                &body,
-                &[],
-            );
+import { StudioTokens } from "@fret_ui/studio/themes"
+import { studio_high_contrast } from "@fret_ui/studio/themes"
+"#,
+    );
+    for (index, &(component, props, ..)) in CASES.iter().enumerate() {
+        for (suffix, args) in [("En", ""), ("Tr", props)] {
+            let body = component.replace("PROPS", args);
+            writeln!(
+                source,
+                r#"
+export component Case{index:02}{suffix}() {{
+    state store_view: RowKey? = 3u64
+    state opened: Bool = true
+    state projected: studio::ColorPickerView = {{open:true,linear:#336699}}
+    state timeline_mode: String = "Split"
+    state page: Int = 1
+    state tags: List<RowKey> = [1u64]
+    col(w: 100vw, h: 100vh, pad: 12px, gap: 10px)
+        @theme(apply: $env.prefers_high_contrast ? studio_high_contrast : StudioTokens) {{
+        {body}
+    }}
+}}"#,
+            )
+            .unwrap();
+        }
+    }
+    let tags = fret_tooling::standard_tags();
+    let module = crate::package_fixtures::fixture(&source)
+        .compile(&tags)
+        .unwrap();
+    for (index, &(component, props, english, translated, targets)) in CASES.iter().enumerate() {
+        for (suffix, args, names) in [("En", "", english), ("Tr", props, translated)] {
+            let entry = format!("Case{index:02}{suffix}");
+            let mut ui = FretTester::mount_compiled(
+                Arc::clone(&module),
+                &entry,
+                super::SIZE,
+                DataStore::new(),
+                Default::default(),
+            )
+            .unwrap();
+            super::tick(&mut ui);
             let native = AccessFrame::read(&ui);
+            let body = component.replace("PROPS", args);
             assert_eq!(names.split('|').count(), targets.len(), "{body}");
             for (name, target) in names.split('|').zip(targets) {
                 assert_label(&ui, &native, *target, name);

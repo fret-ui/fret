@@ -394,7 +394,7 @@ fn app_contracts_run_on_both_skins() {
         perturbations: PREFERENCES,
         ..Default::default()
     });
-    let fixtures = app_fixtures();
+    let mut fixtures = app_fixtures().map(SkinFixture::prepare);
     for (case, contract) in [
         (
             "Dialog",
@@ -404,7 +404,7 @@ fn app_contracts_run_on_both_skins() {
         ("Toggle", app::run_toggle_contract),
     ] {
         let passed = runner
-            .run(case, &fixtures, |session| {
+            .run_prepared(case, &mut fixtures, |session| {
                 check_environment(session);
                 with_revision_check(session, contract)
             })
@@ -818,7 +818,7 @@ const VENDOR_APP_EXTRA_LOCATORS: &[(&str, Locator<'_>)] = &[
 
 #[test]
 fn app_menu_tabs_and_carousel_contracts_run_on_both_skins() {
-    let fixtures = [
+    let mut fixtures = [
         SkinFixture::new(
             SkinVariant::Official,
             SURFACE,
@@ -837,7 +837,7 @@ fn app_menu_tabs_and_carousel_contracts_run_on_both_skins() {
         )
         .with_custom_tags(VENDOR_TAGS),
     ]
-    .map(|fixture| fixture.with_reload(RELOAD));
+    .map(|fixture| fixture.with_reload(RELOAD).prepare());
     let runner = MatrixRunner::new(MatrixConfig {
         perturbations: PREFERENCES,
         ..Default::default()
@@ -851,7 +851,7 @@ fn app_menu_tabs_and_carousel_contracts_run_on_both_skins() {
         ("Carousel", app::run_carousel_contract),
     ] {
         let passed = runner
-            .run(case, &fixtures, |session| {
+            .run_prepared(case, &mut fixtures, |session| {
                 check_environment(session);
                 with_revision_check(session, contract)
             })
@@ -1266,6 +1266,7 @@ fn game_hud_contracts_run_on_both_skins() {
         .map(|fixture| fixture.with_reload(RELOAD))
     };
 
+    let mut fixtures = hud_fixtures("MainTransfer").map(SkinFixture::prepare);
     let game_modalities = &[
         Modality::Mouse,
         Modality::Keyboard,
@@ -1288,9 +1289,11 @@ fn game_hud_contracts_run_on_both_skins() {
             game::run_input_capture_contract,
         ),
     ] {
-        let fixtures = hud_fixtures(template);
+        for skin in &mut fixtures {
+            skin.set_template(template);
+        }
         let passed = game_runner
-            .run(case, &fixtures, |session| {
+            .run_prepared(case, &mut fixtures, |session| {
                 with_revision_check(session, contract)
             })
             .unwrap_or_else(|failure| panic!("{failure}"));
@@ -1304,13 +1307,15 @@ fn game_hud_contracts_run_on_both_skins() {
         perturbations: PREFERENCES,
         ..Default::default()
     });
-    let tw_fixtures = hud_fixtures("MainTypewriter");
+    for skin in &mut fixtures {
+        skin.set_template("MainTypewriter");
+    }
     let passed = tw_runner
-        .run("Typewriter", &tw_fixtures, |session| {
+        .run_prepared("Typewriter", &mut fixtures, |session| {
             with_revision_check(session, game::run_typewriter_contract)
         })
         .unwrap_or_else(|failure| panic!("{failure}"));
-    assert_eq!(passed, tw_fixtures.len() * 3 * PREFERENCES.len());
+    assert_eq!(passed, fixtures.len() * 3 * PREFERENCES.len());
 }
 
 const STANDARD_INPUTS: &[Modality] = &[

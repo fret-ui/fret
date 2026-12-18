@@ -980,6 +980,15 @@ PropertyRow(label: "Scale", can_keyframe: true) @theme(apply: touch) {
 
 #[test]
 fn studio_menu_toggles_select_once_per_activation() {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        r#"@fret(1)
+import { studio_dark } from "@fret_ui/studio/themes"
+import "@fret_ui/studio"
+action select_menu(RowKey)
+"#,
+    );
+    let mut cases = Vec::new();
     for kind in [".Checkbox", ".Radio"] {
         for checked in ["null", "false", "true"] {
             let sibling = if kind == ".Radio" && checked == "null" {
@@ -987,47 +996,59 @@ fn studio_menu_toggles_select_once_per_activation() {
             } else {
                 ""
             };
-            let body = format!(
-                r#"
-MenuBar(menus: [{{id: 1u64, label: "View", items: [
-    {{id: 2u64, label: "Grid", kind: {kind}, group: "mode", checked: {checked}}},
-    {sibling}
-]}}]) {{ on select(id) => emit select_menu(id) }}
-"#
-            );
-            for code in [None, Some(KeyCode::Enter), Some(KeyCode::Space)] {
-                let mut ui = mount(
-                    "studio",
-                    "dark",
-                    r#"import "@fret_ui/studio"
-action select_menu(RowKey)"#,
-                    &body,
-                    DataStore::new(),
-                );
-                ui.pump_until_settled().unwrap();
-                ui.click(
-                    &Finder::Label("View").and(Finder::Role(SemanticsRole::MenuItem)),
-                    true,
-                )
-                .unwrap();
-                ui.pump_until_settled().unwrap();
-                if let Some(code) = code.clone() {
-                    key(&mut ui, code);
+            let entry = format!("Case{}", cases.len());
+            writeln!(
+                source,
+                r#"export component {entry}() {{
+    col(w: 360px, h: 420px, align_x: .start, pad: 8px, gap: 8px) @theme(apply: studio_dark) {{
+        MenuBar(menus: [{{id: 1u64, label: "View", items: [
+            {{id: 2u64, label: "Grid", kind: {kind}, group: "mode", checked: {checked}}},
+            {sibling}
+        ]}}]) {{ on select(id) => emit select_menu(id) }}
+    }}
+}}"#
+            )
+            .unwrap();
+            cases.push((entry, kind, checked));
+        }
+    }
+    let module = crate::package_fixtures::compile(&source, &crate::fixtures::tags());
+    for (entry, kind, checked) in cases {
+        for code in [None, Some(KeyCode::Enter), Some(KeyCode::Space)] {
+            let mut ui = FretTester::mount_compiled(
+                std::sync::Arc::clone(&module),
+                &entry,
+                (360.0, 420.0),
+                DataStore::new(),
+                fret_data::patch::MountOptions {
+                    track_changes: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            ui.pump_until_settled().unwrap();
+            ui.click(
+                &Finder::Label("View").and(Finder::Role(SemanticsRole::MenuItem)),
+                true,
+            )
+            .unwrap();
+            ui.pump_until_settled().unwrap();
+            if let Some(code) = code.clone() {
+                key(&mut ui, code);
+            } else {
+                let role = if kind == ".Radio" {
+                    SemanticsRole::MenuItemRadio
                 } else {
-                    let role = if kind == ".Radio" {
-                        SemanticsRole::MenuItemRadio
-                    } else {
-                        SemanticsRole::MenuItemCheckBox
-                    };
-                    ui.click(&Finder::Role(role).and(Finder::Label("Grid")), true)
-                        .unwrap();
-                }
-                let actions = ui.take_output().actions;
-                assert!(
-                    matches!(actions.as_slice(), [UiAction::Trigger {action, payload: Some(UiValue::U64(2)), ..}] if ui.store.action_interner().resolve(*action) == Some("select_menu")),
-                    "{kind} {checked} {code:?}: {actions:?}"
-                );
+                    SemanticsRole::MenuItemCheckBox
+                };
+                ui.click(&Finder::Role(role).and(Finder::Label("Grid")), true)
+                    .unwrap();
             }
+            let actions = ui.take_output().actions;
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger {action, payload: Some(UiValue::U64(2)), ..}] if ui.store.action_interner().resolve(*action) == Some("select_menu")),
+                "{kind} {checked} {code:?}: {actions:?}"
+            );
         }
     }
 }
