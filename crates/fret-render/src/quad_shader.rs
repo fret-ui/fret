@@ -533,6 +533,15 @@ impl<'a> ShaderComposer<'a> {
         entry: &str,
         features: ShaderFeatureFlags<'_>,
     ) -> Result<String, ShaderComposeError> {
+        self.compose_source(entry, features, true)
+    }
+
+    fn compose_source(
+        &self,
+        entry: &str,
+        features: ShaderFeatureFlags<'_>,
+        emit_preludes: bool,
+    ) -> Result<String, ShaderComposeError> {
         let mut sources = BTreeMap::from([
             (PRELUDE_MODULE, QUAD_SHADER_PRELUDE),
             (FRAME_MODULE, FRAME_SHADER_PRELUDE),
@@ -550,7 +559,14 @@ impl<'a> ShaderComposer<'a> {
             ..ShaderLinker::default()
         };
         let entry = linker.load(entry)?;
-        linker.emit(entry)
+        if !emit_preludes && linker.modules.contains_key(FRAME_MODULE) {
+            return Err(ShaderComposeError::Syntax {
+                module: FRAME_MODULE.into(),
+                offset: 0,
+                expected: "fret::prelude for custom materials",
+            });
+        }
+        linker.emit(entry, emit_preludes)
     }
 }
 
@@ -605,7 +621,7 @@ impl<'a> ShaderLinker<'a, '_> {
         Ok(path)
     }
 
-    fn emit(mut self, entry: &str) -> Result<String, ShaderComposeError> {
+    fn emit(mut self, entry: &str, emit_preludes: bool) -> Result<String, ShaderComposeError> {
         let mut output = String::new();
         let mut body = String::new();
         let mut seen_directives = BTreeSet::new();
@@ -627,6 +643,9 @@ impl<'a> ShaderLinker<'a, '_> {
                         first: first.into(),
                         second: path.into(),
                     });
+                }
+                if !emit_preludes && is_prelude(path) {
+                    continue;
                 }
                 let tokens = &module.tokens[item.tokens.clone()];
                 let source =
@@ -717,42 +736,54 @@ impl<'a> ShaderParser<'a> {
         let mut tokens = Vec::new();
         let mut rest = source;
         while !rest.is_empty() {
-            rest = rest.trim_start();
+            rest = rest.trim_start_matches(shader_whitespace);
             let offset = source.len() - rest.len();
             let Some(first) = rest.chars().next() else {
                 break;
             };
             if rest.starts_with("//") {
-                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+                rest = rest.find(shader_line_break).map_or("", |end| &rest[end..]);
                 continue;
             }
             if let Some(tail) = rest.strip_prefix("/*") {
                 let mut depth = 1_usize;
                 rest = tail;
                 while depth > 0 {
-                    let opener = rest.find("/*");
-                    let closer = rest.find("*/");
-                    match (opener, closer) {
-                        (Some(open), Some(close)) if open < close => {
-                            rest = &rest[open + 2..];
-                            depth += 1;
-                        }
-                        (_, Some(close)) => {
-                            rest = &rest[close + 2..];
-                            depth -= 1;
-                        }
-                        _ => {
-                            return Err(ShaderComposeError::Syntax {
-                                module: path.into(),
-                                offset,
-                                expected: "closing block comment",
-                            });
-                        }
+                    let Some(index) = rest.find(['/', '*']) else {
+                        return Err(ShaderComposeError::Syntax {
+                            module: path.into(),
+                            offset,
+                            expected: "closing block comment",
+                        });
+                    };
+                    rest = &rest[index..];
+                    if let Some(tail) = rest.strip_prefix("/*") {
+                        depth += 1;
+                        rest = tail;
+                    } else if let Some(tail) = rest.strip_prefix("*/") {
+                        depth -= 1;
+                        rest = tail;
+                    } else {
+                        rest = &rest[1..];
                     }
                 }
                 continue;
             }
-            let len = if rest.starts_with("::") {
+            let len = if matches!(first, '"' | '\'') {
+                let mut escaped = false;
+                rest.char_indices()
+                    .skip(1)
+                    .find_map(|(index, ch)| {
+                        let closes = ch == first && !escaped;
+                        escaped = ch == '\\' && !escaped;
+                        closes.then_some(index + ch.len_utf8())
+                    })
+                    .ok_or_else(|| ShaderComposeError::Syntax {
+                        module: path.into(),
+                        offset,
+                        expected: "closing quote",
+                    })?
+            } else if rest.starts_with("::") {
                 2
             } else if shader_identifier_start(first) || first.is_ascii_digit() {
                 rest.find(|ch: char| !shader_identifier_start(ch) && !ch.is_ascii_digit())
@@ -872,11 +903,24 @@ impl<'a> ShaderParser<'a> {
     fn item(&mut self) -> Result<ShaderItem<'a>, ShaderComposeError> {
         let start = self.cursor;
         while self.take("@") {
-            self.identifier()?;
-            if self.take("(") {
-                self.close_group("(", ")")?;
-            }
+            self.attribute()?;
         }
+        self.declaration(start)
+    }
+
+    fn attribute(&mut self) -> Result<(&'a str, Range<usize>), ShaderComposeError> {
+        let name = self.identifier()?;
+        let args = if self.take("(") {
+            let start = self.cursor;
+            self.close_group("(", ")")?;
+            start..self.cursor - 1
+        } else {
+            self.cursor..self.cursor
+        };
+        Ok((name, args))
+    }
+
+    fn declaration(&mut self, start: usize) -> Result<ShaderItem<'a>, ShaderComposeError> {
         let kind = self.identifier()?;
         let directive = matches!(kind, "enable" | "requires" | "diagnostic");
         let symbol = match kind {
@@ -968,12 +1012,1907 @@ impl<'a> ShaderParser<'a> {
 }
 
 fn shader_identifier_start(ch: char) -> bool {
-    ch == '_' || ch.is_ascii_alphabetic() || !ch.is_ascii() && !ch.is_whitespace()
+    ch == '_' || ch.is_ascii_alphabetic() || !ch.is_ascii() && !shader_whitespace(ch)
+}
+
+fn shader_line_break(ch: char) -> bool {
+    matches!(ch, '\n'..='\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
+fn shader_whitespace(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\u{200e}' | '\u{200f}') || shader_line_break(ch)
+}
+
+const MAX_MATERIAL_GROUP: u32 = 3;
+const PAYLOAD_WORD_BYTES: usize = 4;
+const PAYLOAD_SLOT_BYTES: usize = 4 * PAYLOAD_WORD_BYTES;
+const MAX_PAYLOAD_BYTES: usize = 4 * PAYLOAD_SLOT_BYTES;
+
+/// SHA-256 fingerprint of authored WGSL, the selected entry points, and its layout span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MaterialShaderDigest([u8; 32]);
+
+impl MaterialShaderDigest {
+    /// Returns the 32 digest bytes.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Returns the digest as lowercase hexadecimal.
+    pub fn to_hex(&self) -> String {
+        self.to_string()
+    }
+
+    fn from_source(source: &str, vertex: &str, fragment: &str, extra_groups: u32) -> Self {
+        let mut bytes = b"fret.material.shader.v1\0".to_vec();
+        bytes.extend_from_slice(&extra_groups.to_be_bytes());
+        let source = source.replace("\r\n", "\n");
+        for field in [vertex, fragment, &source] {
+            bytes.extend_from_slice(&(field.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(field.as_bytes());
+        }
+        Self(sha256(&bytes))
+    }
+}
+
+impl fmt::Display for MaterialShaderDigest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(formatter, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Limits for admitting authored material source before backend compilation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialAdmissionPolicy {
+    max_source_bytes: usize,
+    max_module_count: usize,
+    max_extra_bind_groups: u32,
+    max_bindings_per_group: u32,
+    max_texture_bindings: u32,
+    max_sampler_bindings: u32,
+    max_storage_buffer_bindings: u32,
+    max_uniform_buffer_bindings: u32,
+    max_payload_bytes: usize,
+    max_statement_complexity: usize,
+    allow_storage_textures: bool,
+    allow_read_write_storage: bool,
+    allow_atomics: bool,
+}
+
+impl Default for MaterialAdmissionPolicy {
+    fn default() -> Self {
+        Self::with_resource_permissions(false, false, false)
+    }
+}
+
+impl MaterialAdmissionPolicy {
+    /// Creates a host policy with default budgets and explicit permissions for storage
+    /// textures, writable storage buffers, and atomics, in that order.
+    pub const fn with_resource_permissions(
+        allow_storage_textures: bool,
+        allow_read_write_storage: bool,
+        allow_atomics: bool,
+    ) -> Self {
+        Self {
+            max_source_bytes: 65_536,
+            max_module_count: 16,
+            max_extra_bind_groups: MAX_MATERIAL_GROUP,
+            max_bindings_per_group: 8,
+            max_texture_bindings: 4,
+            max_sampler_bindings: 4,
+            max_storage_buffer_bindings: 2,
+            max_uniform_buffer_bindings: 4,
+            max_payload_bytes: MAX_PAYLOAD_BYTES,
+            max_statement_complexity: 2_048,
+            allow_storage_textures,
+            allow_read_write_storage,
+            allow_atomics,
+        }
+    }
+
+    /// Intersects both policies, keeping the smaller limits and shared permissions.
+    #[must_use]
+    pub fn tighten(self, other: Self) -> Self {
+        let mut policy = self
+            .with_max_source_bytes(other.max_source_bytes)
+            .with_max_module_count(other.max_module_count)
+            .with_max_extra_bind_groups(other.max_extra_bind_groups)
+            .with_max_bindings_per_group(other.max_bindings_per_group)
+            .with_max_texture_bindings(other.max_texture_bindings)
+            .with_max_sampler_bindings(other.max_sampler_bindings)
+            .with_max_storage_buffer_bindings(other.max_storage_buffer_bindings)
+            .with_max_uniform_buffer_bindings(other.max_uniform_buffer_bindings)
+            .with_max_payload_bytes(other.max_payload_bytes)
+            .with_max_statement_complexity(other.max_statement_complexity);
+        policy.allow_storage_textures &= other.allow_storage_textures;
+        policy.allow_read_write_storage &= other.allow_read_write_storage;
+        policy.allow_atomics &= other.allow_atomics;
+        policy
+    }
+
+    /// Returns the byte budget for all submitted sources.
+    pub const fn max_source_bytes(&self) -> usize {
+        self.max_source_bytes
+    }
+
+    /// Reduces the source byte budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_source_bytes(mut self, limit: usize) -> Self {
+        self.max_source_bytes = self.max_source_bytes.min(limit);
+        self
+    }
+
+    /// Returns the budget for submitted modules, including the entry module.
+    pub const fn max_module_count(&self) -> usize {
+        self.max_module_count
+    }
+
+    /// Reduces the module count budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_module_count(mut self, limit: usize) -> Self {
+        self.max_module_count = self.max_module_count.min(limit);
+        self
+    }
+
+    /// Returns the highest material-owned bind group allowed by the policy.
+    pub const fn max_extra_bind_groups(&self) -> u32 {
+        self.max_extra_bind_groups
+    }
+
+    /// Reduces the material bind group limit within the ABI range of zero to three.
+    #[must_use]
+    pub fn with_max_extra_bind_groups(mut self, limit: u32) -> Self {
+        self.max_extra_bind_groups = self.max_extra_bind_groups.min(limit);
+        self
+    }
+
+    /// Returns the binding count budget per material-owned bind group.
+    pub const fn max_bindings_per_group(&self) -> u32 {
+        self.max_bindings_per_group
+    }
+
+    /// Reduces the per-group binding count budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_bindings_per_group(mut self, limit: u32) -> Self {
+        self.max_bindings_per_group = self.max_bindings_per_group.min(limit);
+        self
+    }
+
+    /// Returns the total sampled and storage texture binding budget.
+    pub const fn max_texture_bindings(&self) -> u32 {
+        self.max_texture_bindings
+    }
+
+    /// Reduces the total texture binding budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_texture_bindings(mut self, limit: u32) -> Self {
+        self.max_texture_bindings = self.max_texture_bindings.min(limit);
+        self
+    }
+
+    /// Returns the total sampler binding budget.
+    pub const fn max_sampler_bindings(&self) -> u32 {
+        self.max_sampler_bindings
+    }
+
+    /// Reduces the total sampler binding budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_sampler_bindings(mut self, limit: u32) -> Self {
+        self.max_sampler_bindings = self.max_sampler_bindings.min(limit);
+        self
+    }
+
+    /// Returns the total read-only and writable storage buffer binding budget.
+    pub const fn max_storage_buffer_bindings(&self) -> u32 {
+        self.max_storage_buffer_bindings
+    }
+
+    /// Reduces the total storage buffer binding budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_storage_buffer_bindings(mut self, limit: u32) -> Self {
+        self.max_storage_buffer_bindings = self.max_storage_buffer_bindings.min(limit);
+        self
+    }
+
+    /// Returns the total uniform buffer binding budget.
+    pub const fn max_uniform_buffer_bindings(&self) -> u32 {
+        self.max_uniform_buffer_bindings
+    }
+
+    /// Reduces the total uniform buffer binding budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_uniform_buffer_bindings(mut self, limit: u32) -> Self {
+        self.max_uniform_buffer_bindings = self.max_uniform_buffer_bindings.min(limit);
+        self
+    }
+
+    /// Returns the byte limit within the 64-byte instance payload.
+    pub const fn max_payload_bytes(&self) -> usize {
+        self.max_payload_bytes
+    }
+
+    /// Reduces the payload budget within the 64-byte ABI ceiling.
+    #[must_use]
+    pub fn with_max_payload_bytes(mut self, limit: usize) -> Self {
+        self.max_payload_bytes = self.max_payload_bytes.min(limit);
+        self
+    }
+
+    /// Returns the budget for the authored shader's static complexity score.
+    pub const fn max_statement_complexity(&self) -> usize {
+        self.max_statement_complexity
+    }
+
+    /// Reduces the static complexity budget to at most the given limit.
+    #[must_use]
+    pub fn with_max_statement_complexity(mut self, limit: usize) -> Self {
+        self.max_statement_complexity = self.max_statement_complexity.min(limit);
+        self
+    }
+
+    /// Returns whether the host permits storage textures.
+    pub const fn allow_storage_textures(&self) -> bool {
+        self.allow_storage_textures
+    }
+
+    /// Returns whether the host permits writable storage buffers.
+    pub const fn allow_read_write_storage(&self) -> bool {
+        self.allow_read_write_storage
+    }
+
+    /// Returns whether the host permits atomic types and operations.
+    pub const fn allow_atomics(&self) -> bool {
+        self.allow_atomics
+    }
+}
+
+/// Resource kind for a material-owned binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialBindingKind {
+    /// A buffer declared in the uniform address space.
+    UniformBuffer,
+    /// A storage buffer with read-only access.
+    StorageBufferReadOnly,
+    /// A storage buffer with write access.
+    StorageBufferReadWrite,
+    /// A sampled, depth, multisampled, or external texture.
+    Texture,
+    /// A storage texture.
+    StorageTexture,
+    /// A regular or comparison sampler.
+    Sampler,
+}
+
+/// One binding declared by an authored shader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialBindingReflection {
+    group: u32,
+    binding: u32,
+    kind: MaterialBindingKind,
+    name: String,
+}
+
+impl MaterialBindingReflection {
+    /// Returns the material-owned bind group index.
+    pub const fn group(&self) -> u32 {
+        self.group
+    }
+
+    /// Returns the binding index within the group.
+    pub const fn binding(&self) -> u32 {
+        self.binding
+    }
+
+    /// Returns the resource kind of the binding.
+    pub const fn kind(&self) -> MaterialBindingKind {
+        self.kind
+    }
+
+    /// Returns the WGSL variable name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// One named payload field from a material's @payload annotation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialPayloadFieldReflection {
+    name: String,
+    offset_bytes: u32,
+    size_bytes: u32,
+}
+
+impl MaterialPayloadFieldReflection {
+    /// Returns the name in the payload annotation.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the index of the first 16-byte slot containing the field.
+    pub const fn slot_index(&self) -> u32 {
+        self.offset_bytes / PAYLOAD_SLOT_BYTES as u32
+    }
+
+    /// Returns the starting byte offset in the instance payload.
+    pub const fn offset_bytes(&self) -> u32 {
+        self.offset_bytes
+    }
+
+    /// Returns the size of the annotated field in bytes.
+    pub const fn size_bytes(&self) -> u32 {
+        self.size_bytes
+    }
+}
+
+/// Static metadata for the authored portion of a material shader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialShaderReflection {
+    digest: MaterialShaderDigest,
+    vertex_entry: String,
+    fragment_entry: String,
+    bindings: Vec<MaterialBindingReflection>,
+    payload_fields: Vec<MaterialPayloadFieldReflection>,
+    extra_bind_group_count: u32,
+    texture_binding_count: u32,
+    sampler_binding_count: u32,
+    statement_complexity: usize,
+    source_bytes: usize,
+    uses_fret_clip_coverage: bool,
+    payload_words_referenced: u16,
+}
+
+impl MaterialShaderReflection {
+    /// Returns the canonical digest for the admitted source and entry points.
+    pub const fn digest(&self) -> MaterialShaderDigest {
+        self.digest
+    }
+
+    /// Returns the selected vertex entry point name.
+    pub fn vertex_entry(&self) -> &str {
+        &self.vertex_entry
+    }
+
+    /// Returns the selected fragment entry point name.
+    pub fn fragment_entry(&self) -> &str {
+        &self.fragment_entry
+    }
+
+    /// Returns material-owned bindings sorted by group and binding index.
+    pub fn bindings(&self) -> &[MaterialBindingReflection] {
+        &self.bindings
+    }
+
+    /// Returns the named payload fields in annotation order.
+    pub fn payload_fields(&self) -> &[MaterialPayloadFieldReflection] {
+        &self.payload_fields
+    }
+
+    /// Returns the number of layout positions needed after Fret's group zero.
+    pub const fn extra_bind_group_count(&self) -> u32 {
+        self.extra_bind_group_count
+    }
+
+    /// Returns the number of sampled and storage texture bindings.
+    pub const fn texture_binding_count(&self) -> u32 {
+        self.texture_binding_count
+    }
+
+    /// Returns the number of regular and comparison sampler bindings.
+    pub const fn sampler_binding_count(&self) -> u32 {
+        self.sampler_binding_count
+    }
+
+    /// Returns the static score. Statement terminators cost one point, conditional
+    /// and switch clauses cost four, and loop declarations cost 32 each.
+    pub const fn statement_complexity(&self) -> usize {
+        self.statement_complexity
+    }
+
+    /// Returns the total authored input bytes before normalization or linking.
+    pub const fn source_bytes(&self) -> usize {
+        self.source_bytes
+    }
+
+    /// Returns whether the authored code contains a call to Fret's clip coverage helper.
+    pub const fn uses_fret_clip_coverage(&self) -> bool {
+        self.uses_fret_clip_coverage
+    }
+
+    /// Returns a bit per four-byte word referenced by the shader or its annotations.
+    /// Bit zero covers bytes zero through three. Dynamic accesses are conservative.
+    pub const fn payload_words_referenced(&self) -> u16 {
+        self.payload_words_referenced
+    }
+}
+
+/// Failure to admit an authored shader or publish its compiled pipeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MaterialAdmissionError {
+    /// Authored inputs exceed the byte budget.
+    SourceTooLarge {
+        /// Total input bytes.
+        bytes: usize,
+        /// Allowed input bytes.
+        limit: usize,
+    },
+    /// The submitted source set exceeds the module budget.
+    TooManyModules {
+        /// Number of input modules.
+        count: usize,
+        /// Allowed module count.
+        limit: usize,
+    },
+    /// Composition or static source parsing failed.
+    ComposeFailed(ShaderComposeError),
+    /// The shader lacks the selected entry point with the correct stage annotation.
+    MissingEntryPoint {
+        /// Required pipeline stage.
+        stage: &'static str,
+        /// Required entry point name.
+        expected: String,
+    },
+    /// Authored source declares a binding in Fret's reserved group zero.
+    ForbiddenGroupZeroDeclaration {
+        /// Binding index declared in group zero.
+        binding: u32,
+    },
+    /// The shader or its supplied layouts exceed the highest permitted bind group.
+    BindGroupOutOfRange {
+        /// Material bind group index outside the supported range.
+        group: u32,
+        /// Highest allowed material bind group index.
+        max_group: u32,
+    },
+    /// A material-owned group exceeds its binding budget.
+    TooManyBindingsInGroup {
+        /// Group that exceeded the budget.
+        group: u32,
+        /// Observed binding count in the group.
+        count: u32,
+        /// Allowed bindings per group.
+        limit: u32,
+    },
+    /// Multiple authored declarations use the same binding location.
+    DuplicateBinding {
+        /// Group that contains the duplicate binding.
+        group: u32,
+        /// Repeated binding index.
+        binding: u32,
+    },
+    /// The shader exceeds the total budget for a resource kind.
+    ResourceBudgetExceeded {
+        /// Kind of resource that exceeded the budget.
+        resource: &'static str,
+        /// Observed number of bindings for this kind.
+        count: u32,
+        /// Allowed number of bindings for this kind.
+        limit: u32,
+    },
+    /// The shader declares a storage texture without host permission.
+    StorageTexturesDisallowed,
+    /// The shader declares a writable storage buffer without host permission.
+    ReadWriteStorageDisallowed,
+    /// The shader uses an atomic type or operation without host permission.
+    AtomicsDisallowed,
+    /// The shader exceeds the static statement complexity budget.
+    ComplexityBudgetExceeded {
+        /// Observed complexity score.
+        score: usize,
+        /// Maximum allowed score.
+        limit: usize,
+    },
+    /// An access or annotation lies outside the permitted instance payload.
+    PayloadOutOfRange {
+        /// Exclusive byte end of the access, saturated when unrepresentable.
+        accessed_bytes: usize,
+        /// Maximum permitted payload byte extent.
+        limit: usize,
+    },
+    /// The supplied pipeline layout does not cover the reflected shader layout.
+    LayoutMismatch {
+        /// Digest of the shader whose reflected layout must be satisfied.
+        expected_digest: [u8; 32],
+        /// Description of the incompatible layout.
+        detail: String,
+    },
+    /// The backend rejected the candidate shader or pipeline.
+    CompilationFailed(String),
+}
+
+impl fmt::Display for MaterialAdmissionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SourceTooLarge { bytes, limit } => {
+                write!(
+                    formatter,
+                    "material source has {bytes} bytes, limit is {limit}"
+                )
+            }
+            Self::TooManyModules { count, limit } => {
+                write!(
+                    formatter,
+                    "material has {count} source modules, limit is {limit}"
+                )
+            }
+            Self::ComposeFailed(error) => fmt::Display::fmt(error, formatter),
+            Self::MissingEntryPoint { stage, expected } => {
+                write!(formatter, "missing material {stage} entry point {expected}")
+            }
+            Self::ForbiddenGroupZeroDeclaration { binding } => {
+                write!(
+                    formatter,
+                    "material binding {binding} uses reserved group 0"
+                )
+            }
+            Self::BindGroupOutOfRange { group, max_group } => {
+                write!(formatter, "material bind group {group} exceeds {max_group}")
+            }
+            Self::TooManyBindingsInGroup {
+                group,
+                count,
+                limit,
+            } => write!(
+                formatter,
+                "material group {group} has {count} bindings, limit is {limit}"
+            ),
+            Self::DuplicateBinding { group, binding } => {
+                write!(
+                    formatter,
+                    "duplicate material group {group} binding {binding}"
+                )
+            }
+            Self::ResourceBudgetExceeded {
+                resource,
+                count,
+                limit,
+            } => write!(
+                formatter,
+                "material has {count} {resource} bindings, limit is {limit}"
+            ),
+            Self::StorageTexturesDisallowed => {
+                formatter.write_str("material storage textures are disabled")
+            }
+            Self::ReadWriteStorageDisallowed => {
+                formatter.write_str("writable material storage buffers are disabled")
+            }
+            Self::AtomicsDisallowed => formatter.write_str("material atomics are disabled"),
+            Self::ComplexityBudgetExceeded { score, limit } => {
+                write!(
+                    formatter,
+                    "material complexity is {score}, limit is {limit}"
+                )
+            }
+            Self::PayloadOutOfRange {
+                accessed_bytes,
+                limit,
+            } => write!(
+                formatter,
+                "material references {accessed_bytes} payload bytes, limit is {limit}"
+            ),
+            Self::LayoutMismatch {
+                expected_digest,
+                detail,
+            } => write!(
+                formatter,
+                "material shader {} has an incompatible layout: {detail}",
+                MaterialShaderDigest(*expected_digest)
+            ),
+            Self::CompilationFailed(detail) => {
+                write!(formatter, "material compilation failed: {detail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MaterialAdmissionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ComposeFailed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<ShaderComposeError> for MaterialAdmissionError {
+    fn from(error: ShaderComposeError) -> Self {
+        Self::ComposeFailed(error)
+    }
+}
+
+/// Reports the outcome of a material update and the live generation for its target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialAdmissionReceipt {
+    material_name: String,
+    digest: MaterialShaderDigest,
+    generation: u64,
+    extra_bind_group_count: u32,
+    statement_complexity: usize,
+    error: Option<Box<MaterialAdmissionError>>,
+}
+
+impl MaterialAdmissionReceipt {
+    /// Records the publication of a compiled and validated shader.
+    pub fn accepted(name: &str, generation: u64, reflection: &MaterialShaderReflection) -> Self {
+        Self::new(name, generation, Some(reflection), None)
+    }
+
+    /// Records a rejected update and the target generation still available for drawing.
+    pub fn rejected(
+        name: &str,
+        retained_generation: Option<u64>,
+        reflection: Option<&MaterialShaderReflection>,
+        error: MaterialAdmissionError,
+    ) -> Self {
+        Self::new(
+            name,
+            retained_generation.unwrap_or(0),
+            reflection,
+            Some(error),
+        )
+    }
+
+    fn new(
+        name: &str,
+        generation: u64,
+        reflection: Option<&MaterialShaderReflection>,
+        error: Option<MaterialAdmissionError>,
+    ) -> Self {
+        Self {
+            material_name: name.into(),
+            digest: reflection.map_or(
+                MaterialShaderDigest([0; 32]),
+                MaterialShaderReflection::digest,
+            ),
+            generation,
+            extra_bind_group_count: reflection
+                .map_or(0, MaterialShaderReflection::extra_bind_group_count),
+            statement_complexity: reflection
+                .map_or(0, MaterialShaderReflection::statement_complexity),
+            error: error.map(Box::new),
+        }
+    }
+
+    /// Returns the requested material name.
+    pub fn material_name(&self) -> &str {
+        &self.material_name
+    }
+
+    /// Returns the candidate's digest, or all zeros when no reflection is available.
+    pub const fn digest(&self) -> MaterialShaderDigest {
+        self.digest
+    }
+
+    /// Returns the published or retained target generation, or zero when absent.
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Returns whether the candidate was installed.
+    pub const fn admitted(&self) -> bool {
+        self.error.is_none()
+    }
+
+    /// Returns the target generation preserved by a rejected update, if any.
+    pub fn retained_previous_generation(&self) -> Option<u64> {
+        (!self.admitted() && self.generation != 0).then_some(self.generation)
+    }
+
+    /// Returns the candidate's required layout span, or zero before successful reflection.
+    pub const fn extra_bind_group_count(&self) -> u32 {
+        self.extra_bind_group_count
+    }
+
+    /// Returns the candidate's static score, or zero before successful reflection.
+    pub const fn statement_complexity(&self) -> usize {
+        self.statement_complexity
+    }
+
+    /// Returns the cause of a rejected update.
+    pub fn error(&self) -> Option<&MaterialAdmissionError> {
+        self.error.as_deref()
+    }
+}
+
+/// Reflects an authored WGSL material against the policy before backend compilation.
+/// Binding coordinates must be nonnegative integer literals. Authored bindings use individual
+/// resources. An optional @payload(name, offset_bytes, size_bytes) attribute on a module
+/// declaration reflects a named range of four-byte-aligned instance payload words.
+pub fn admit_material_wgsl(
+    source: &str,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<MaterialShaderReflection, MaterialAdmissionError> {
+    check_material_module_count(1, policy)?;
+    check_material_source_bytes(source.len(), policy)?;
+    Ok(
+        reflect_material_source(source, vertex_entry, fragment_entry, source.len(), policy)?
+            .reflection,
+    )
+}
+
+/// Admits authored WGSL and assembles the module for backend compilation.
+/// Leading WGSL directives precede the material ABI. Payload annotations are consumed
+/// by reflection and omitted from the compiled module.
+pub fn custom_material_wgsl_source(
+    source: &str,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
+    check_material_module_count(1, policy)?;
+    check_material_source_bytes(source.len(), policy)?;
+    let material =
+        reflect_material_source(source, vertex_entry, fragment_entry, source.len(), policy)?;
+    Ok(material.assemble(source))
+}
+
+/// Links WESL modules, reflects the selected authored declarations, and returns WGSL
+/// ready for backend compilation with Fret's material ABI. All submitted modules and
+/// their input bytes count toward the policy before composition.
+pub fn admit_material_wesl(
+    modules: &[ShaderModuleSource<'_>],
+    entry_module: &str,
+    features: ShaderFeatureFlags<'_>,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(String, MaterialShaderReflection), MaterialAdmissionError> {
+    check_material_module_count(modules.len(), policy)?;
+    let source_bytes = modules.iter().fold(0_usize, |bytes, module| {
+        bytes.saturating_add(module.source.len())
+    });
+    check_material_source_bytes(source_bytes, policy)?;
+    let authored = ShaderComposer::new(modules).compose_source(entry_module, features, false)?;
+    let material = reflect_material_source(
+        &authored,
+        vertex_entry,
+        fragment_entry,
+        source_bytes,
+        policy,
+    )?;
+    Ok(material.assemble(&authored))
+}
+
+fn check_material_module_count(
+    count: usize,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(), MaterialAdmissionError> {
+    if count > policy.max_module_count {
+        return Err(MaterialAdmissionError::TooManyModules {
+            count,
+            limit: policy.max_module_count,
+        });
+    }
+    Ok(())
+}
+
+fn check_material_source_bytes(
+    bytes: usize,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(), MaterialAdmissionError> {
+    if bytes > policy.max_source_bytes {
+        return Err(MaterialAdmissionError::SourceTooLarge {
+            bytes,
+            limit: policy.max_source_bytes,
+        });
+    }
+    Ok(())
+}
+
+const MATERIAL_SOURCE: &str = "<material>";
+
+fn material_syntax(token: ShaderToken<'_>, expected: &'static str) -> MaterialAdmissionError {
+    ShaderComposeError::Syntax {
+        module: MATERIAL_SOURCE.into(),
+        offset: token.offset,
+        expected,
+    }
+    .into()
+}
+
+struct ReflectedMaterialSource {
+    reflection: MaterialShaderReflection,
+    directive_end: usize,
+    payload_attributes: Vec<Range<usize>>,
+}
+
+impl ReflectedMaterialSource {
+    fn assemble(self, source: &str) -> (String, MaterialShaderReflection) {
+        let mut shader = String::with_capacity(source.len() + QUAD_SHADER_PRELUDE.len());
+        let mut prelude_at = self.directive_end;
+        let mut cursor = 0;
+        for attribute in self.payload_attributes {
+            shader.push_str(&source[cursor..attribute.start]);
+            shader.push(' ');
+            if attribute.end <= self.directive_end {
+                prelude_at -= attribute.len() - 1;
+            }
+            cursor = attribute.end;
+        }
+        shader.push_str(&source[cursor..]);
+        shader.insert_str(prelude_at, QUAD_SHADER_PRELUDE);
+        (shader, self.reflection)
+    }
+}
+
+#[derive(Default)]
+struct MaterialDeclarationAttributes {
+    group: Option<u32>,
+    binding: Option<u32>,
+    vertex: bool,
+    fragment: bool,
+}
+
+fn reflect_material_source(
+    source: &str,
+    vertex_entry: &str,
+    fragment_entry: &str,
+    source_bytes: usize,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<ReflectedMaterialSource, MaterialAdmissionError> {
+    let mut parser = ShaderParser::new(MATERIAL_SOURCE, source)?;
+    let mut pending_bindings = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
+    let mut group_counts = [0; MAX_MATERIAL_GROUP as usize];
+    let mut payload_fields = Vec::new();
+    let mut payload_attributes = Vec::new();
+    let mut usage = MaterialShaderUsage::default();
+    let mut leading_directives = true;
+    let mut directive_end = 0;
+    let mut found_vertex = false;
+    let mut found_fragment = false;
+
+    while parser.peek().is_some() {
+        if parser.take(";") {
+            leading_directives = false;
+            continue;
+        }
+        let mut attrs = MaterialDeclarationAttributes::default();
+        while parser.take("@") {
+            let start = parser.cursor - 1;
+            let (name, args) = parser.attribute()?;
+            let token = parser.tokens[start + 1];
+            let args = &parser.tokens[args];
+            match name {
+                "vertex" => attrs.vertex = parser.cursor == start + 2,
+                "fragment" => attrs.fragment = parser.cursor == start + 2,
+                "group" | "binding" => {
+                    let pair = if name == "group" {
+                        &mut attrs.group
+                    } else {
+                        &mut attrs.binding
+                    };
+                    let value = match trim_token_comma(args) {
+                        [value] => shader_u32(value.text),
+                        _ => None,
+                    }
+                    .ok_or_else(|| {
+                        material_syntax(token, "a nonnegative integer binding coordinate")
+                    })?;
+                    if pair.replace(value).is_some() {
+                        return Err(material_syntax(
+                            token,
+                            "one attribute per binding coordinate",
+                        ));
+                    }
+                }
+                "payload" => {
+                    let field = reflect_payload_field(args, token, policy)?;
+                    let first_word = field.offset_bytes as usize / PAYLOAD_WORD_BYTES;
+                    let word_count = field.size_bytes as usize / PAYLOAD_WORD_BYTES;
+                    usage.payload_words |= (((1_u32 << word_count) - 1) << first_word) as u16;
+                    payload_fields.push(field);
+                    payload_attributes
+                        .push(parser.tokens[start].offset..parser.tokens[parser.cursor - 1].end());
+                }
+                _ => {}
+            }
+        }
+        let item = parser.declaration(parser.cursor)?;
+        let tokens = &parser.tokens[item.tokens.clone()];
+        let kind = tokens[0];
+        leading_directives &= item.directive;
+        if leading_directives {
+            directive_end = tokens.last().map_or(directive_end, |token| token.end());
+        }
+        if let Some(name) = item.symbol {
+            if kind.text == "fn" && tokens.get(2).is_some_and(|token| token.text == "(") {
+                found_vertex |= attrs.vertex && name == vertex_entry;
+                found_fragment |= attrs.fragment && name == fragment_entry;
+            } else if let [_, _, equals, ty, ..] = tokens
+                && kind.text == "alias"
+                && equals.text == "="
+            {
+                aliases.insert(name, ty.text);
+            }
+        }
+        if attrs.group.is_some() || attrs.binding.is_some() {
+            let (Some(group), Some(binding), Some(name), "var") =
+                (attrs.group, attrs.binding, item.symbol, kind.text)
+            else {
+                return Err(material_syntax(
+                    kind,
+                    "both group and binding attributes on a module variable",
+                ));
+            };
+            if group == 0 {
+                return Err(MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding });
+            }
+            if group > policy.max_extra_bind_groups {
+                return Err(MaterialAdmissionError::BindGroupOutOfRange {
+                    group,
+                    max_group: policy.max_extra_bind_groups,
+                });
+            }
+            if pending_bindings
+                .insert((group, binding), (name, item.tokens))
+                .is_some()
+            {
+                return Err(MaterialAdmissionError::DuplicateBinding { group, binding });
+            }
+            let count = &mut group_counts[group as usize - 1];
+            *count += 1;
+            if *count > policy.max_bindings_per_group {
+                return Err(MaterialAdmissionError::TooManyBindingsInGroup {
+                    group,
+                    count: *count,
+                    limit: policy.max_bindings_per_group,
+                });
+            }
+        }
+        usage.scan(tokens, policy)?;
+    }
+
+    for (found, stage, expected) in [
+        (found_vertex, "vertex", vertex_entry),
+        (found_fragment, "fragment", fragment_entry),
+    ] {
+        if !found {
+            return Err(MaterialAdmissionError::MissingEntryPoint {
+                stage,
+                expected: expected.into(),
+            });
+        }
+    }
+    let extra_bind_group_count = pending_bindings
+        .last_key_value()
+        .map_or(0, |(&(group, _), _)| group);
+    let mut counts = MaterialResourceCounts::default();
+    let mut bindings = Vec::with_capacity(pending_bindings.len());
+    for ((group, binding), (name, tokens)) in pending_bindings {
+        let kind = material_binding_kind(&parser.tokens[tokens], &aliases)?;
+        counts.add(kind, policy)?;
+        bindings.push(MaterialBindingReflection {
+            group,
+            binding,
+            kind,
+            name: name.into(),
+        });
+    }
+    Ok(ReflectedMaterialSource {
+        directive_end,
+        payload_attributes,
+        reflection: MaterialShaderReflection {
+            digest: MaterialShaderDigest::from_source(
+                source,
+                vertex_entry,
+                fragment_entry,
+                extra_bind_group_count,
+            ),
+            vertex_entry: vertex_entry.into(),
+            fragment_entry: fragment_entry.into(),
+            bindings,
+            payload_fields,
+            extra_bind_group_count,
+            texture_binding_count: counts.textures,
+            sampler_binding_count: counts.samplers,
+            statement_complexity: usage.complexity,
+            source_bytes,
+            uses_fret_clip_coverage: usage.clip_coverage,
+            payload_words_referenced: usage.payload_words,
+        },
+    })
+}
+
+fn trim_token_comma<'a, 'source>(tokens: &'a [ShaderToken<'source>]) -> &'a [ShaderToken<'source>] {
+    match tokens.split_last() {
+        Some((last, rest)) if last.text == "," => rest,
+        _ => tokens,
+    }
+}
+
+fn shader_u32(text: &str) -> Option<u32> {
+    let text = text.strip_suffix(['u', 'i']).unwrap_or(text);
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        text.parse().ok()
+    }
+}
+
+fn material_binding_kind(
+    tokens: &[ShaderToken<'_>],
+    aliases: &BTreeMap<&str, &str>,
+) -> Result<MaterialBindingKind, MaterialAdmissionError> {
+    let (address, declaration) = if tokens.get(1).is_some_and(|token| token.text == "<") {
+        let close = tokens
+            .iter()
+            .position(|token| token.text == ">")
+            .ok_or_else(|| material_syntax(tokens[0], "a binding address space"))?;
+        (&tokens[2..close], &tokens[close + 1..])
+    } else {
+        (&[][..], &tokens[1..])
+    };
+    let [_, colon, ty, ..] = declaration else {
+        return Err(material_syntax(tokens[0], "an explicit binding type"));
+    };
+    if colon.text != ":" {
+        return Err(material_syntax(*colon, "an explicit binding type"));
+    }
+    let mut ty_name = ty.text;
+    // A valid alias chain can visit at most every declared alias once.
+    for _ in 0..aliases.len() {
+        let Some(&next) = aliases.get(ty_name) else {
+            break;
+        };
+        ty_name = next;
+    }
+    if aliases.contains_key(ty_name) || ty_name == "binding_array" {
+        return Err(material_syntax(
+            *ty,
+            "a single resource type without an alias cycle",
+        ));
+    }
+    use MaterialBindingKind as Kind;
+    match address.first().map(|token| token.text) {
+        Some("uniform") => Ok(Kind::UniformBuffer),
+        Some("storage") if address.get(2).is_none_or(|token| token.text == "read") => {
+            Ok(Kind::StorageBufferReadOnly)
+        }
+        Some("storage") => Ok(Kind::StorageBufferReadWrite),
+        None if ty_name.starts_with("texture_storage_") => Ok(Kind::StorageTexture),
+        None if ty_name.starts_with("texture_") => Ok(Kind::Texture),
+        None if matches!(ty_name, "sampler" | "sampler_comparison") => Ok(Kind::Sampler),
+        _ => Err(material_syntax(
+            *ty,
+            "a uniform buffer, storage buffer, texture, or sampler",
+        )),
+    }
+}
+
+#[derive(Default)]
+struct MaterialResourceCounts {
+    textures: u32,
+    samplers: u32,
+    storage_buffers: u32,
+    uniform_buffers: u32,
+}
+
+impl MaterialResourceCounts {
+    fn add(
+        &mut self,
+        kind: MaterialBindingKind,
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(), MaterialAdmissionError> {
+        use MaterialBindingKind as Kind;
+        let (resource, count, limit) = match kind {
+            Kind::StorageTexture if !policy.allow_storage_textures => {
+                return Err(MaterialAdmissionError::StorageTexturesDisallowed);
+            }
+            Kind::StorageBufferReadWrite if !policy.allow_read_write_storage => {
+                return Err(MaterialAdmissionError::ReadWriteStorageDisallowed);
+            }
+            Kind::Texture | Kind::StorageTexture => {
+                ("texture", &mut self.textures, policy.max_texture_bindings)
+            }
+            Kind::Sampler => ("sampler", &mut self.samplers, policy.max_sampler_bindings),
+            Kind::UniformBuffer => (
+                "uniform buffer",
+                &mut self.uniform_buffers,
+                policy.max_uniform_buffer_bindings,
+            ),
+            Kind::StorageBufferReadOnly | Kind::StorageBufferReadWrite => (
+                "storage buffer",
+                &mut self.storage_buffers,
+                policy.max_storage_buffer_bindings,
+            ),
+        };
+        *count += 1;
+        if *count > limit {
+            return Err(MaterialAdmissionError::ResourceBudgetExceeded {
+                resource,
+                count: *count,
+                limit,
+            });
+        }
+        Ok(())
+    }
+}
+
+fn reflect_payload_field(
+    args: &[ShaderToken<'_>],
+    attribute: ShaderToken<'_>,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<MaterialPayloadFieldReflection, MaterialAdmissionError> {
+    let syntax = || {
+        material_syntax(
+            attribute,
+            "@payload(name, offset_bytes, size_bytes) with whole payload words",
+        )
+    };
+    let [name, first_comma, offset, second_comma, size] = trim_token_comma(args) else {
+        return Err(syntax());
+    };
+    if !name.text.starts_with(shader_identifier_start)
+        || first_comma.text != ","
+        || second_comma.text != ","
+    {
+        return Err(syntax());
+    }
+    let offset_bytes = shader_u32(offset.text).ok_or_else(syntax)?;
+    let size_bytes = shader_u32(size.text).ok_or_else(syntax)?;
+    let word_bytes = PAYLOAD_WORD_BYTES as u32;
+    if size_bytes == 0
+        || !size_bytes.is_multiple_of(word_bytes)
+        || !offset_bytes.is_multiple_of(word_bytes)
+    {
+        return Err(syntax());
+    }
+    check_payload_extent(
+        (offset_bytes as usize).saturating_add(size_bytes as usize),
+        policy,
+    )?;
+    Ok(MaterialPayloadFieldReflection {
+        name: name.text.into(),
+        offset_bytes,
+        size_bytes,
+    })
+}
+
+fn check_payload_extent(
+    accessed_bytes: usize,
+    policy: &MaterialAdmissionPolicy,
+) -> Result<(), MaterialAdmissionError> {
+    if accessed_bytes > policy.max_payload_bytes {
+        return Err(MaterialAdmissionError::PayloadOutOfRange {
+            accessed_bytes,
+            limit: policy.max_payload_bytes,
+        });
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct MaterialShaderUsage {
+    complexity: usize,
+    clip_coverage: bool,
+    payload_words: u16,
+}
+
+struct ShaderDelimiter {
+    start: usize,
+    last_comma: Option<usize>,
+}
+
+impl MaterialShaderUsage {
+    fn scan(
+        &mut self,
+        tokens: &[ShaderToken<'_>],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(), MaterialAdmissionError> {
+        let mut delimiters: Vec<ShaderDelimiter> = Vec::new();
+        for (index, token) in tokens.iter().enumerate() {
+            let next = tokens.get(index + 1).map(|token| token.text);
+            self.complexity += match token.text {
+                "for" | "while" | "loop" => 32,
+                "if" | "else" | "switch" | "case" | "default" | "continuing" => 4,
+                ";" => 1,
+                _ => 0,
+            };
+            if self.complexity > policy.max_statement_complexity {
+                return Err(MaterialAdmissionError::ComplexityBudgetExceeded {
+                    score: self.complexity,
+                    limit: policy.max_statement_complexity,
+                });
+            }
+            if !policy.allow_atomics && is_shader_atomic(token.text) {
+                return Err(MaterialAdmissionError::AtomicsDisallowed);
+            }
+            self.clip_coverage |= token.text == "fret_clip_coverage" && next == Some("(");
+            match token.text {
+                "(" | "[" => delimiters.push(ShaderDelimiter {
+                    start: index,
+                    last_comma: None,
+                }),
+                "," if next != Some(")") => {
+                    if let Some(delimiter) = delimiters.last_mut() {
+                        delimiter.last_comma = Some(index);
+                    }
+                }
+                ")" | "]" => {
+                    let Some(delimiter) = delimiters.pop() else {
+                        continue;
+                    };
+                    let preceding = delimiter
+                        .start
+                        .checked_sub(1)
+                        .map(|previous| tokens[previous].text);
+                    let slot = match (token.text, preceding, delimiter.last_comma) {
+                        ("]", Some("payload"), _) => &tokens[delimiter.start + 1..index],
+                        (")", Some("fret_material_payload_vec4"), Some(comma)) => {
+                            trim_token_comma(&tokens[comma + 1..index])
+                        }
+                        _ => continue,
+                    };
+                    self.record_payload_access(slot, &tokens[index + 1..], policy)?;
+                }
+                "payload" if next != Some("[") && index > 0 && tokens[index - 1].text == "." => {
+                    // Taking the entire array can make every word available through an alias.
+                    check_payload_extent(MAX_PAYLOAD_BYTES, policy)?;
+                    self.payload_words = u16::MAX;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn record_payload_access(
+        &mut self,
+        slot: &[ShaderToken<'_>],
+        suffix: &[ShaderToken<'_>],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(), MaterialAdmissionError> {
+        let slot = payload_literal_index(slot);
+        if let Some(slot) = slot
+            && slot >= MAX_PAYLOAD_BYTES / PAYLOAD_SLOT_BYTES
+        {
+            let accessed_bytes = slot.saturating_add(1).saturating_mul(PAYLOAD_SLOT_BYTES);
+            return Err(MaterialAdmissionError::PayloadOutOfRange {
+                accessed_bytes,
+                limit: policy.max_payload_bytes,
+            });
+        }
+        let components = match suffix {
+            [dot, swizzle, ..] if dot.text == "." => payload_swizzle(swizzle.text),
+            [open, index, close, ..] if open.text == "[" && close.text == "]" => {
+                shader_u32(index.text)
+                    .filter(|&index| index < 4)
+                    .map_or(0b1111, |index| 1 << index)
+            }
+            _ => 0b1111,
+        };
+        let words = slot.map_or(components * 0x1111, |slot| components << (slot * 4));
+        let end_word = (u16::BITS - words.leading_zeros()) as usize;
+        check_payload_extent(end_word * PAYLOAD_WORD_BYTES, policy)?;
+        self.payload_words |= words;
+        Ok(())
+    }
+}
+
+fn payload_literal_index(mut tokens: &[ShaderToken<'_>]) -> Option<usize> {
+    while let [open, inside @ .., close] = tokens {
+        if open.text != "(" || close.text != ")" {
+            break;
+        }
+        tokens = inside;
+    }
+    match tokens {
+        [value] => shader_u32(value.text).map(|value| value as usize),
+        [minus, value] if minus.text == "-" => {
+            shader_u32(value.text).map(|value| if value == 0 { 0 } else { usize::MAX })
+        }
+        _ => None,
+    }
+}
+
+fn payload_swizzle(text: &str) -> u16 {
+    let mut components = 0;
+    for component in text.bytes() {
+        components |= match component {
+            b'x' | b'r' => 1,
+            b'y' | b'g' => 2,
+            b'z' | b'b' => 4,
+            b'w' | b'a' => 8,
+            _ => return 0b1111,
+        };
+    }
+    components
+}
+
+fn is_shader_atomic(token: &str) -> bool {
+    matches!(
+        token,
+        "atomic"
+            | "atomicLoad"
+            | "atomicStore"
+            | "atomicAdd"
+            | "atomicSub"
+            | "atomicMax"
+            | "atomicMin"
+            | "atomicAnd"
+            | "atomicOr"
+            | "atomicXor"
+            | "atomicExchange"
+            | "atomicCompareExchangeWeak"
+            | "textureAtomicAdd"
+            | "textureAtomicMin"
+            | "textureAtomicMax"
+            | "textureAtomicAnd"
+            | "textureAtomicOr"
+            | "textureAtomicXor"
+    )
+}
+
+// FIPS 180-4 SHA-256 for fingerprints in the hostless renderer.
+const SHA256_ROUND_CONSTANTS: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = [
+        0x6a09e667_u32,
+        0xbb67ae85,
+        0x3c6ef372,
+        0xa54ff53a,
+        0x510e527f,
+        0x9b05688c,
+        0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    for block in blocks {
+        sha256_compress(&mut hash, block);
+    }
+
+    let mut last = [0; 64];
+    last[..tail.len()].copy_from_slice(tail);
+    last[tail.len()] = 0x80;
+    if tail.len() >= 56 {
+        sha256_compress(&mut hash, &last);
+        last = [0; 64];
+    }
+    last[56..].copy_from_slice(&(bytes.len() as u64).wrapping_mul(8).to_be_bytes());
+    sha256_compress(&mut hash, &last);
+
+    let mut digest = [0; 32];
+    for (output, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(hash) {
+        *output = word.to_be_bytes();
+    }
+    digest
+}
+
+fn sha256_compress(hash: &mut [u32; 8], block: &[u8; 64]) {
+    let mut words = [0_u32; 64];
+    for (word, chunk) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*chunk);
+    }
+    for i in 16..64 {
+        let x = words[i - 15];
+        let y = words[i - 2];
+        words[i] = words[i - 16]
+            .wrapping_add(x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3))
+            .wrapping_add(words[i - 7])
+            .wrapping_add(y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10));
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *hash;
+    for (constant, word) in SHA256_ROUND_CONSTANTS.into_iter().zip(words) {
+        let t1 = h
+            .wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25))
+            .wrapping_add((e & f) ^ (!e & g))
+            .wrapping_add(constant)
+            .wrapping_add(word);
+        let t2 = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22))
+            .wrapping_add((a & b) ^ (a & c) ^ (b & c));
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+    for (state, word) in hash.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+        *state = state.wrapping_add(word);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ENTRY_POINTS: &str = r"
+@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+    return fret_quad_vertex(v, i, 0.0);
+}
+@fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
+    return vec4f(fret_clip_coverage(input, fret_instances[input.instance].clip));
+}
+";
+
+    fn admit(source: &str) -> Result<MaterialShaderReflection, MaterialAdmissionError> {
+        admit_material_wgsl(
+            source,
+            "vs_main",
+            "fs_main",
+            &MaterialAdmissionPolicy::default(),
+        )
+    }
+
+    #[test]
+    fn wgsl_reflects_groups_payload_words_and_a_stable_digest() {
+        let source = format!(
+            r"
+// @group(0) @binding(0) var reserved: sampler;
+/* ignored /* @group(4) */ and atomic<u32> */
+diagnostic(off, derivative_uniformity);
+alias Sampled = texture_2d<f32>;
+@binding(5u) @group(0x3) var tex: Sampled;
+@group(1) @binding(2) var samp: sampler_comparison;
+@payload(tint, 16, 16)
+fn tint(material: FretMaterialInstance) -> vec4f {{
+    let first = fret_material_payload_vec4(material, 0u,).g;
+    let last = material.payload[(3)][2];
+    return vec4f(first + f32(last));
+}}
+{ENTRY_POINTS}"
+        );
+        let (wgsl, reflected) = custom_material_wgsl_source(
+            &source,
+            "vs_main",
+            "fs_main",
+            &MaterialAdmissionPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(reflected, admit(&source).unwrap());
+        assert_eq!(
+            reflected.digest(),
+            admit(&source.replace('\n', "\r\n")).unwrap().digest()
+        );
+        assert_eq!(reflected.source_bytes(), source.len());
+        assert_eq!(
+            (reflected.vertex_entry(), reflected.fragment_entry()),
+            ("vs_main", "fs_main")
+        );
+        assert_eq!(reflected.extra_bind_group_count(), 3);
+        assert_eq!(
+            (
+                reflected.texture_binding_count(),
+                reflected.sampler_binding_count()
+            ),
+            (1, 1)
+        );
+        assert!(reflected.uses_fret_clip_coverage());
+        let [sampler, texture] = reflected.bindings() else {
+            panic!("expected two bindings");
+        };
+        assert_eq!(
+            (
+                sampler.group(),
+                sampler.binding(),
+                sampler.kind(),
+                sampler.name()
+            ),
+            (1, 2, MaterialBindingKind::Sampler, "samp")
+        );
+        assert_eq!(
+            (
+                texture.group(),
+                texture.binding(),
+                texture.kind(),
+                texture.name()
+            ),
+            (3, 5, MaterialBindingKind::Texture, "tex")
+        );
+        let [tint] = reflected.payload_fields() else {
+            panic!("expected tint annotation");
+        };
+        assert_eq!(
+            (
+                tint.name(),
+                tint.slot_index(),
+                tint.offset_bytes(),
+                tint.size_bytes()
+            ),
+            ("tint", 1, 16, 16)
+        );
+        assert_eq!(
+            reflected.payload_words_referenced(),
+            (1 << 1) | (0b1111 << 4) | (1 << 14)
+        );
+        assert!(!wgsl.contains("@payload"));
+        assert!(
+            wgsl.find("diagnostic(off, derivative_uniformity);")
+                .unwrap()
+                < wgsl.find("struct FretGlobals").unwrap()
+        );
+        assert_eq!(wgsl.matches("var<uniform> fret_globals").count(), 1);
+    }
+
+    #[test]
+    fn wesl_admission_links_dependencies_and_budgets_the_authored_modules() {
+        let root = format!(
+            "import fret::prelude;\nimport hud::color::{{gain}};\n{ENTRY_POINTS}\nfn tone() -> f32 {{ return gain(); }}"
+        );
+        let color = "import fret::prelude;\n@group(1) @binding(0) var<uniform> intensity: f32;\nfn gain() -> f32 { return intensity; }\n@if(experimental) fn unselected() { let x = atomicLoad(); }";
+        let modules = [
+            ShaderModuleSource::new("hud::main", &root),
+            ShaderModuleSource::new("hud::color", color),
+        ];
+        let policy = MaterialAdmissionPolicy::default();
+        let admit = |modules: &[ShaderModuleSource<'_>], policy: &MaterialAdmissionPolicy| {
+            admit_material_wesl(
+                modules,
+                "hud::main",
+                ShaderFeatureFlags::default(),
+                "vs_main",
+                "fs_main",
+                policy,
+            )
+        };
+        let (wgsl, reflection) = admit(&modules, &policy).unwrap();
+        assert_eq!(wgsl.matches("var<uniform> fret_globals").count(), 1);
+        assert!(wgsl.contains("return intensity;"));
+        assert!(!wgsl.contains("unselected"));
+        assert_eq!(
+            reflection.bindings()[0].kind(),
+            MaterialBindingKind::UniformBuffer
+        );
+        assert_eq!(reflection.source_bytes(), root.len() + color.len());
+        let root_crlf = root.replace('\n', "\r\n");
+        let color_crlf = color.replace('\n', "\r\n");
+        let crlf = [
+            ShaderModuleSource::new("hud::color", &color_crlf),
+            ShaderModuleSource::new("hud::main", &root_crlf),
+        ];
+        assert_eq!(
+            reflection.digest(),
+            admit(&crlf, &policy).unwrap().1.digest()
+        );
+        assert_eq!(
+            admit(&modules, &policy.with_max_module_count(1)),
+            Err(MaterialAdmissionError::TooManyModules { count: 2, limit: 1 })
+        );
+        assert_eq!(
+            admit(&modules, &policy.with_max_source_bytes(root.len())),
+            Err(MaterialAdmissionError::SourceTooLarge {
+                bytes: root.len() + color.len(),
+                limit: root.len()
+            })
+        );
+        assert!(matches!(
+            admit(&modules[..1], &policy),
+            Err(MaterialAdmissionError::ComposeFailed(
+                ShaderComposeError::MissingModule { .. }
+            ))
+        ));
+        let rogue = ShaderModuleSource::new(
+            "hud::color",
+            "@group(0) @binding(3) var<uniform> intensity: f32; fn gain() -> f32 { return intensity; }",
+        );
+        assert_eq!(
+            admit(&[modules[0], rogue], &policy),
+            Err(MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding: 3 })
+        );
+    }
+
+    #[test]
+    fn every_policy_limit_and_permission_is_monotonic() {
+        let policy = MaterialAdmissionPolicy::default();
+        macro_rules! limit {
+            ($get:ident, $set:ident, $default:expr) => {{
+                assert_eq!(policy.$get(), $default);
+                assert_eq!(policy.$set(1_000_000), policy);
+                let tight = policy.$set(1);
+                assert_eq!(tight.$get(), 1);
+                assert_eq!(tight.$set(2), tight);
+                assert_eq!(tight.$set(0).$get(), 0);
+                assert_eq!(policy.tighten(tight), tight);
+                assert_eq!(tight.tighten(policy), tight);
+            }};
+        }
+        limit!(max_source_bytes, with_max_source_bytes, 65_536);
+        limit!(max_module_count, with_max_module_count, 16);
+        limit!(max_extra_bind_groups, with_max_extra_bind_groups, 3);
+        limit!(max_bindings_per_group, with_max_bindings_per_group, 8);
+        limit!(max_texture_bindings, with_max_texture_bindings, 4);
+        limit!(max_sampler_bindings, with_max_sampler_bindings, 4);
+        limit!(
+            max_storage_buffer_bindings,
+            with_max_storage_buffer_bindings,
+            2
+        );
+        limit!(
+            max_uniform_buffer_bindings,
+            with_max_uniform_buffer_bindings,
+            4
+        );
+        limit!(max_payload_bytes, with_max_payload_bytes, 64);
+        limit!(
+            max_statement_complexity,
+            with_max_statement_complexity,
+            2_048
+        );
+        let enabled = MaterialAdmissionPolicy::with_resource_permissions(true, true, true);
+        assert_eq!(enabled.tighten(policy), policy);
+        assert_eq!(policy.tighten(enabled), policy);
+        let first = MaterialAdmissionPolicy::with_resource_permissions(true, false, true)
+            .with_max_payload_bytes(16);
+        let second = MaterialAdmissionPolicy::with_resource_permissions(false, true, true)
+            .with_max_texture_bindings(1);
+        let intersected = first.tighten(second);
+        assert_eq!(intersected, second.tighten(first));
+        assert_eq!(intersected, intersected.tighten(intersected));
+        assert!(
+            !intersected.allow_storage_textures()
+                && !intersected.allow_read_write_storage()
+                && intersected.allow_atomics()
+        );
+        assert_eq!(
+            (
+                intersected.max_payload_bytes(),
+                intersected.max_texture_bindings()
+            ),
+            (16, 1)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_spoofed_entry_points() {
+        let fragment = "@fragment fn fs_main() -> @location(0) vec4f { return vec4f(0.0); }";
+        for prefix in [
+            "// @vertex fn vs_main() {}\n",
+            "/* @vertex fn vs_main() {} /* inner */ */",
+            r#"fn quoted() { let x = "\" @vertex fn vs_main() {}"; }"#,
+            "@fragment fn vs_main() {}",
+        ] {
+            assert_eq!(
+                admit(&format!("{prefix}{fragment}")),
+                Err(MaterialAdmissionError::MissingEntryPoint {
+                    stage: "vertex",
+                    expected: "vs_main".into()
+                })
+            );
+        }
+        assert_eq!(
+            admit(&ENTRY_POINTS.replace("fs_main", "not_the_fragment")),
+            Err(MaterialAdmissionError::MissingEntryPoint {
+                stage: "fragment",
+                expected: "fs_main".into()
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_reserved_groups_duplicates_and_unpermitted_resources() {
+        for (declarations, expected) in [
+            (
+                "// line comment\r@binding(2) @group(0x0u) var<uniform> own_clip: vec4f;",
+                MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding: 2 },
+            ),
+            (
+                "// line comment\u{2028}@group(0) @binding(9) var<uniform> own: f32;",
+                MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding: 9 },
+            ),
+            (
+                "@group(4u) @binding(0) var tex: texture_2d<f32>;",
+                MaterialAdmissionError::BindGroupOutOfRange {
+                    group: 4,
+                    max_group: 3,
+                },
+            ),
+            (
+                "@group(1) @binding(2) var a: sampler; @binding(0x2) @group(1) var b: sampler;",
+                MaterialAdmissionError::DuplicateBinding {
+                    group: 1,
+                    binding: 2,
+                },
+            ),
+            (
+                "alias Image = texture_storage_2d<rgba8unorm, write>; @group(1) @binding(0) var tex: Image;",
+                MaterialAdmissionError::StorageTexturesDisallowed,
+            ),
+            (
+                "@group(1) @binding(0) var<storage, read_write> data: array<u32>;",
+                MaterialAdmissionError::ReadWriteStorageDisallowed,
+            ),
+            (
+                "var<workgroup> state: atomic<u32>;",
+                MaterialAdmissionError::AtomicsDisallowed,
+            ),
+            (
+                "fn update() { atomicAdd(&state, 1u); }",
+                MaterialAdmissionError::AtomicsDisallowed,
+            ),
+        ] {
+            assert_eq!(
+                admit(&format!("{declarations}\n{ENTRY_POINTS}")),
+                Err(expected)
+            );
+        }
+        assert!(matches!(
+            admit(&format!(
+                "const GROUP: u32 = 0u; @group(GROUP) @binding(0) var tex: sampler; {ENTRY_POINTS}"
+            )),
+            Err(MaterialAdmissionError::ComposeFailed(
+                ShaderComposeError::Syntax { .. }
+            ))
+        ));
+        assert!(matches!(
+            admit(&format!(
+                "@group(1) @binding(0) var<uniform> values: binding_array<vec4f, 8>; {ENTRY_POINTS}"
+            )),
+            Err(MaterialAdmissionError::ComposeFailed(
+                ShaderComposeError::Syntax { .. }
+            ))
+        ));
+
+        let source = format!(
+            "
+            @group(1) @binding(0) var storage_image: texture_storage_2d<rgba8unorm, write>;
+            @group(2) @binding(0) var<storage, read_write> counters: array<atomic<u32>>;
+            {ENTRY_POINTS}"
+        );
+        let policy = MaterialAdmissionPolicy::with_resource_permissions(true, true, true);
+        let reflection = admit_material_wgsl(&source, "vs_main", "fs_main", &policy).unwrap();
+        assert_eq!(
+            reflection.bindings()[0].kind(),
+            MaterialBindingKind::StorageTexture
+        );
+        assert_eq!(
+            reflection.bindings()[1].kind(),
+            MaterialBindingKind::StorageBufferReadWrite
+        );
+    }
+
+    #[test]
+    fn enforces_source_binding_and_complexity_budgets() {
+        let policy = MaterialAdmissionPolicy::default();
+        let admit = |source: &str, policy: MaterialAdmissionPolicy| {
+            admit_material_wgsl(source, "vs_main", "fs_main", &policy)
+        };
+        assert_eq!(
+            admit(ENTRY_POINTS, policy.with_max_source_bytes(1)),
+            Err(MaterialAdmissionError::SourceTooLarge {
+                bytes: ENTRY_POINTS.len(),
+                limit: 1
+            })
+        );
+        assert_eq!(
+            admit(ENTRY_POINTS, policy.with_max_module_count(0)),
+            Err(MaterialAdmissionError::TooManyModules { count: 1, limit: 0 })
+        );
+        let loops =
+            format!("fn loops() {{ for (var i = 0; i < 2; i++) {{ continue; }} }} {ENTRY_POINTS}");
+        assert_eq!(
+            admit(&loops, policy.with_max_statement_complexity(31)),
+            Err(MaterialAdmissionError::ComplexityBudgetExceeded {
+                score: 32,
+                limit: 31
+            })
+        );
+        let grouped = format!(
+            "@group(1) @binding(0) var a: sampler; @group(1) @binding(1) var b: sampler; {ENTRY_POINTS}"
+        );
+        assert_eq!(
+            admit(&grouped, policy.with_max_bindings_per_group(1)),
+            Err(MaterialAdmissionError::TooManyBindingsInGroup {
+                group: 1,
+                count: 2,
+                limit: 1
+            })
+        );
+        for (declaration, resource, limited) in [
+            (
+                "var tex: texture_2d<f32>;",
+                "texture",
+                policy.with_max_texture_bindings(0),
+            ),
+            (
+                "var samp: sampler;",
+                "sampler",
+                policy.with_max_sampler_bindings(0),
+            ),
+            (
+                "var<uniform> gain: f32;",
+                "uniform buffer",
+                policy.with_max_uniform_buffer_bindings(0),
+            ),
+            (
+                "var<storage, read> samples: array<u32>;",
+                "storage buffer",
+                policy.with_max_storage_buffer_bindings(0),
+            ),
+        ] {
+            let source = format!("@group(1) @binding(0) {declaration} {ENTRY_POINTS}");
+            assert_eq!(
+                admit(&source, limited),
+                Err(MaterialAdmissionError::ResourceBudgetExceeded {
+                    resource,
+                    count: 1,
+                    limit: 0
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn payload_indices_and_dynamic_reads_obey_the_byte_ceiling() {
+        for read in [
+            "material.payload[4]",
+            "material.payload[0x4u].x",
+            "fret_material_payload_vec4(material, (4u)).r",
+        ] {
+            let source = format!(
+                "fn read(material: FretMaterialInstance) {{ let x = {read}; }} {ENTRY_POINTS}"
+            );
+            assert_eq!(
+                admit(&source),
+                Err(MaterialAdmissionError::PayloadOutOfRange {
+                    accessed_bytes: 80,
+                    limit: 64
+                })
+            );
+        }
+        let dynamic = format!(
+            "fn read(item: FretMaterialInstance, i: u32) -> u32 {{ return item.payload[i].x; }} {ENTRY_POINTS}"
+        );
+        assert_eq!(admit(&dynamic).unwrap().payload_words_referenced(), 0x1111);
+        let limited = MaterialAdmissionPolicy::default().with_max_payload_bytes(51);
+        assert_eq!(
+            admit_material_wgsl(&dynamic, "vs_main", "fs_main", &limited),
+            Err(MaterialAdmissionError::PayloadOutOfRange {
+                accessed_bytes: 52,
+                limit: 51
+            })
+        );
+        assert_eq!(
+            admit(&format!("@payload(over, 60, 8) {ENTRY_POINTS}")),
+            Err(MaterialAdmissionError::PayloadOutOfRange {
+                accessed_bytes: 68,
+                limit: 64
+            })
+        );
+    }
+
+    #[test]
+    fn shader_sha256_matches_reference_vectors_and_binds_digest_inputs() {
+        assert_eq!(
+            MaterialShaderDigest(sha256(b"abc")).to_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let input: [u8; 56] = std::array::from_fn(|i| i as u8);
+        assert_eq!(
+            MaterialShaderDigest(sha256(&input)).to_string(),
+            "da2ae4d6b36748f2a318f23e7ab1dfdf45acdc9d049bd80e59de82a60895f562"
+        );
+        let digest = MaterialShaderDigest::from_source(ENTRY_POINTS, "vs_main", "fs_main", 0);
+        assert_ne!(
+            digest,
+            MaterialShaderDigest::from_source(ENTRY_POINTS, "vs_other", "fs_main", 0)
+        );
+        assert_ne!(
+            digest,
+            MaterialShaderDigest::from_source(ENTRY_POINTS, "vs_main", "fs_other", 0)
+        );
+        assert_ne!(
+            digest,
+            MaterialShaderDigest::from_source(ENTRY_POINTS, "vs_main", "fs_main", 1)
+        );
+    }
 
     fn compose(modules: &[ShaderModuleSource<'_>]) -> Result<String, ShaderComposeError> {
         ShaderComposer::new(modules).compose("hud::main", ShaderFeatureFlags::default())

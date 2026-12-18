@@ -1,8 +1,10 @@
+use std::ops::Range;
+
 use super::{UniformDescriptor, UniformSemantic, UniformType};
 use crate::UiValue;
 
 /// A validated reflected field, encoded in an internal property key after linking.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct UniformField {
     kind: UniformType,
     color: bool,
@@ -54,6 +56,11 @@ impl UniformField {
         self.offset + self.size()
     }
 
+    /// Returns the physical bytes occupied by the field, excluding alignment padding.
+    pub(crate) fn byte_range(self) -> Range<usize> {
+        self.offset..self.end()
+    }
+
     pub(crate) fn accepts(self, value: &UiValue) -> bool {
         self.words(value).is_some()
     }
@@ -85,8 +92,9 @@ impl UniformField {
     }
 
     pub(crate) fn pack(self, value: &UiValue, bytes: &mut [u8; 64]) -> usize {
-        let end = self.end();
-        let (lanes, _) = bytes[self.offset..end].as_chunks_mut::<4>();
+        let range = self.byte_range();
+        let end = range.end;
+        let (lanes, _) = bytes[range].as_chunks_mut::<4>();
         for (lane, word) in lanes.iter_mut().zip(self.words(value).unwrap_or_default()) {
             *lane = word.to_le_bytes();
         }
