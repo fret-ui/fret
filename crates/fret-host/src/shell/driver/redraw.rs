@@ -132,6 +132,18 @@ struct FrameLatency {
     budget: Duration,
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+fn paint_dock_window<F>(surface: &SolvedWindow, painter: &mut Painter<'_, F>) -> Result<(), HostError>
+where
+    F: FnMut(fret_dockspace::PanePlacement, &mut DrawList, &mut TextLayoutCache) -> Result<(), HostError>,
+{
+    super::dock_paint::paint_window(surface, painter)?;
+    if let Some(overlay) = surface.overlay {
+        fret_dockspace::DockPainter::paint_pane(painter, overlay)?;
+    }
+    Ok(())
+}
+
 impl HostSession {
     /// Renders a docked frame at a fixed clock via the CPU backend. The coordinates
     /// specify physical dimensions, DPI and zoom. Native input retains its presented frame.
@@ -173,7 +185,7 @@ impl HostSession {
         let cpu = self.rendering.cpu.get_or_insert_with(Default::default);
         let mut titles = std::mem::take(&mut dock.titles);
         let result = compose_surface(&mut list, mapping, |list| {
-            super::dock_paint::paint_window(
+            paint_dock_window(
                 &solved,
                 &mut Painter {
                     list,
@@ -377,7 +389,7 @@ fn compose_dock<A: HostApp>(
     let mut siblings = Vec::new();
     let palette = dock.chrome_theme(app, &window.environment);
     let result = compose_surface(&mut list, mapping, |list| {
-        super::dock_paint::paint_window(
+        paint_dock_window(
             surface,
             &mut Painter {
                 list,

@@ -255,7 +255,15 @@ impl HostSession {
 
     fn surface_modal_opening(&self, surface: SurfaceId) -> Option<u64> {
         let (ui, _) = self.surfaces.get(&surface)?;
-        let modal = ui.tree.active_modal_for(ui.root, ui.root)?;
+        let modal = ui.tree.active_modal_for(ui.root, ui.root).or_else(|| {
+            let frame = self.dock.as_ref()?.presented.as_ref()?;
+            if frame.surface.overlay_surface() != Some(surface) || !ui.tree.has_interactive_modal(ui.root) {
+                return None;
+            }
+            ui.tree.surface_layers(ui.root).rev().find_map(|layer| {
+                ui.tree.active_modal_for(ui.root, layer.root)
+            })
+        })?;
         ui.tree.layer_open_generation(modal.root)
     }
 
@@ -293,6 +301,11 @@ impl HostSession {
     fn dock_modal_pane(&self) -> Option<SurfaceId> {
         let dock = self.dock.as_ref()?;
         let frame = dock.presented.as_ref()?;
+        if let Some(overlay) = frame.surface.overlay_surface()
+            && self.surface_modal_opening(overlay).is_some()
+        {
+            return Some(overlay);
+        }
         frame
             .surface
             .all_panes()

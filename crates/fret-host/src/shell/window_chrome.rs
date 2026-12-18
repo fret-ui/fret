@@ -2,11 +2,13 @@ use super::*;
 use fret_dockspace::SurfaceHit;
 use fret_render::Rect;
 
-/// Fixed heights in logical pixels. Top chrome gets first claim in a short window.
+/// Fixed-height bars in logical pixels and an optional full-client overlay.
+/// Top chrome gets first claim in a short window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowChromeSlots {
     top: Option<(SurfaceId, f32)>,
     bottom: Option<(SurfaceId, f32)>,
+    overlay: Option<SurfaceId>,
 }
 
 impl WindowChromeSlots {
@@ -22,6 +24,17 @@ impl WindowChromeSlots {
         self
     }
 
+    /// Paints above all panes and bars. Use a pass-through root for uncovered areas.
+    #[must_use]
+    pub fn with_overlay(mut self, surface: SurfaceId) -> Self {
+        self.overlay = Some(surface);
+        self
+    }
+
+    pub fn overlay(&self) -> Option<SurfaceId> {
+        self.overlay
+    }
+
     pub fn top(&self) -> Option<(SurfaceId, f32)> {
         self.top
     }
@@ -30,7 +43,7 @@ impl WindowChromeSlots {
     }
 
     fn boundaries(self, height: f32) -> [f32; 2] {
-        let Self { top, bottom } = self;
+        let Self { top, bottom, overlay: _ } = self;
         let height = height.max(0.);
         let top_end = top.map_or(0., |(_, h)| h.max(0.).min(height));
         let bottom_start = (height - bottom.map_or(0., |(_, h)| h.max(0.))).max(top_end);
@@ -47,7 +60,7 @@ impl WindowChromeSlots {
 #[derive(Clone, Copy, Default)]
 pub(super) struct ChromeBindings {
     pub(super) config: WindowChromeSlots,
-    slots: [Option<(ItemId, SurfaceId)>; 2],
+    slots: [Option<(ItemId, SurfaceId)>; 3],
 }
 
 impl ChromeBindings {
@@ -56,20 +69,21 @@ impl ChromeBindings {
         dock: &DockContainer,
         surfaces: &Surfaces,
     ) -> Result<Self, HostError> {
-        let WindowChromeSlots { top, bottom } = config;
+        let WindowChromeSlots { top, bottom, overlay } = config;
         let mut bindings = Self {
             config,
-            slots: [None; 2],
+            slots: [None; 3],
         };
-        for (index, slot) in [top, bottom].into_iter().enumerate() {
+        let bar = |(surface, height)| (surface, Some(height));
+        let slots = [top.map(bar), bottom.map(bar), overlay.map(|id| (id, None))];
+        for (index, slot) in slots.into_iter().enumerate() {
             let Some((surface, height)) = slot else {
                 continue;
             };
             if !surfaces.contains_key(&surface) {
                 return Err(HostError::MissingSurface(surface));
             }
-            if !height.is_finite()
-                || height < 0.
+            if height.is_some_and(|height| !height.is_finite() || height < 0.)
                 || bindings.item(surface).is_some()
                 || dock.items.contains_key(&surface)
                 || dock.closing.contains(&surface)
@@ -119,6 +133,27 @@ impl ChromeBindings {
         self.slots.iter().flatten().map(|pair| pair.1)
     }
 
+    pub(super) fn overlay_surface(&self) -> Option<SurfaceId> {
+        self.slots[2].map(|(_, surface)| surface)
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn overlay_item(&self) -> Option<ItemId> {
+        self.slots[2].map(|(item, _)| item)
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn overlay_placement(&self, [width, height]: [f32; 2]) -> Option<PanePlacement> {
+        let item = self.overlay_item()?;
+        let clip = Rect::new(0., 0., width, height);
+        (width > 0. && height > 0.).then_some(PanePlacement {
+            surface: DOCK_SURFACE,
+            item,
+            layout_bounds: clip,
+            clip,
+        })
+    }
+
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn layout(
         &self,
@@ -163,8 +198,8 @@ impl DockContainer {
 
 impl HostSession {
     fn resolve_chrome_slots(&self, config: WindowChromeSlots) -> Result<ChromeBindings, HostError> {
-        let WindowChromeSlots { top, bottom } = config;
-        for (id, _) in [top, bottom].into_iter().flatten() {
+        let WindowChromeSlots { top, bottom, overlay } = config;
+        for id in [top.map(|bar| bar.0), bottom.map(|bar| bar.0), overlay].into_iter().flatten() {
             if self
                 .window_for_surface(id)
                 .is_some_and(|window| window != HostWindowId::PRIMARY)
@@ -193,6 +228,7 @@ pub(in crate::session) struct SolvedWindow {
     pub(super) dock: SolvedSurface,
     pub(super) slots: ChromeBindings,
     pub(in crate::session) bars: [Option<PanePlacement>; 2],
+    pub(in crate::session) overlay: Option<PanePlacement>,
 }
 
 impl std::ops::Deref for SolvedWindow {
@@ -203,6 +239,11 @@ impl std::ops::Deref for SolvedWindow {
 }
 
 impl SolvedWindow {
+    pub(in crate::session) fn overlay_surface(&self) -> Option<SurfaceId> {
+        self.overlay?;
+        self.slots.overlay_surface()
+    }
+
     pub(in crate::session) fn surface_id(&self, dock: &DockContainer, item: ItemId) -> SurfaceId {
         self.slots
             .surface(item)
@@ -230,13 +271,12 @@ impl SolvedWindow {
             .iter()
             .filter(|_| self.has_work_area())
             .chain(self.bars.iter().flatten())
+            .chain(self.overlay.iter())
     }
 
     pub(in crate::session) fn placement(&self, item: ItemId) -> Option<PanePlacement> {
-        self.bars
-            .iter()
-            .flatten()
-            .find(|bar| bar.item == item)
+        self.overlay.iter().chain(self.bars.iter().flatten())
+            .find(|pane| pane.item == item)
             .copied()
             .or_else(|| self.dock.placement(item).filter(|_| self.has_work_area()))
     }

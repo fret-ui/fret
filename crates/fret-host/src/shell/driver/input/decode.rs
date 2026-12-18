@@ -2,8 +2,6 @@
 
 use std::time::Instant;
 
-#[cfg(target_os = "windows")]
-use dockspace::LogicalPoint;
 use fret_core::input::{InputDeviceId, PointerPhase as Mouse, ScrollPhase};
 use fret_core::{InputEvent, InputOrigin, InputResponse, Modifiers, PointerId};
 use winit::dpi::PhysicalPosition;
@@ -908,11 +906,7 @@ impl<A: HostApp> Driver<A> {
             .as_ref()
             .filter(|_| id == HostWindowId::PRIMARY)
         {
-            dock.presented.as_ref().and_then(|frame| {
-                let position = LogicalPoint::new(f64::from(point[0]), f64::from(point[1])).ok()?;
-                let (pane, local) = frame.surface.pane_hit(position)?;
-                Some((dock.surface(pane.item), local))
-            })
+            dock.scroll_pane_hit(surfaces, self.session.drag.native.device(device), point)
         } else {
             window.active.map(|surface| (surface, point))
         };
