@@ -132,6 +132,7 @@ impl Live {
             sources,
             atlas_bytes,
             pending: Changes::default(),
+            awaiting_pending: false,
             limit: gpu.device.limits().max_texture_dimension_2d,
         };
         let worker = reload::Worker::spawn(source, signal, requests, wake)?;

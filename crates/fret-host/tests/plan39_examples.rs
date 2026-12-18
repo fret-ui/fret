@@ -234,8 +234,15 @@ mod renderer_telemetry {
             blend_mode: BlendMode::SrcOver,
             color_matrix: None,
         });
-        list.push_material(panel, material, &0.75_f32.to_le_bytes(), 1.0, 4);
+        list.push_quad(
+            panel,
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
         list.push(DrawCmd::PopLayer);
+        list.push_material(panel, material, &0.75_f32.to_le_bytes(), 1.0, 4);
 
         let size = [48_u32, 32];
         let surface = UiSurface::Offscreen {

@@ -39,6 +39,7 @@ pub(super) struct Source {
     pub sources: BlueprintSources,
     pub atlas_bytes: AssetBytes,
     pub pending: Changes,
+    pub awaiting_pending: bool,
     pub limit: u32,
 }
 struct Candidate {
@@ -63,6 +64,11 @@ impl Source {
         for error in changes.errors {
             eprintln!("Asset watcher: {error}");
         }
+
+        if changes.changed.is_empty() && !self.awaiting_pending {
+            return Ok(None);
+        }
+        self.awaiting_pending = false;
 
         for uri in changes.changed {
             let blueprint = self.sources.contains(&uri);
@@ -108,6 +114,7 @@ impl Source {
                     .sources
                     .load(&mut HudAssets(&mut self.assets), Some(atlas_bytes))?
                 else {
+                    self.awaiting_pending = true;
                     return Ok(None);
                 };
                 Some(blueprint)
