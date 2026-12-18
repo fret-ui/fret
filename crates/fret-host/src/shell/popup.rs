@@ -444,6 +444,10 @@ pub(super) struct PopupWindow {
     backing: PopupBacking,
     content_invalidated: bool,
     focus_when_visible: bool,
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    allow_in_tree_fallback: bool,
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    anchored_fallback: Option<super::AnchoredMenuPopup>,
 }
 
 impl PopupWindow {
@@ -701,10 +705,13 @@ impl super::HostSession {
 
     fn popup_parent(&self, popup: &PopupWindow) -> Option<&HostedSurface> {
         let owner = self.windows.get(&popup.request.owner)?;
-        if owner.retiring
-            || owner.active != Some(popup.owner_surface)
-            || owner.window.is_minimized() == Some(true)
-        {
+        let presented = owner.active == Some(popup.owner_surface)
+            || (popup.request.owner == HostWindowId::PRIMARY
+                && self
+                    .dock
+                    .as_ref()
+                    .is_some_and(|dock| dock.placement(popup.owner_surface).is_some()));
+        if owner.retiring || !presented || owner.window.is_minimized() == Some(true) {
             return None;
         }
         Some(&self.surfaces.get(&popup.owner_surface)?.0)
@@ -917,7 +924,60 @@ impl<A: HostApp> Driver<A> {
         request: NativePopup,
         policy: NativePopupPolicy,
     ) -> Result<(), HostError> {
-        if self.session.modal_blocks_target(request.owner, None) {
+        self.open_popup_inner(event_loop, None, request, policy, true)
+    }
+
+    pub(super) fn open_popup_from_surface(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        owner_surface: SurfaceId,
+        request: NativePopup,
+        policy: NativePopupPolicy,
+        allow_in_tree_fallback: bool,
+    ) -> Result<(), HostError> {
+        self.open_popup_inner(
+            event_loop,
+            Some(owner_surface),
+            request,
+            policy,
+            allow_in_tree_fallback,
+        )
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn attach_anchored_popup_fallback(
+        &mut self,
+        surface: SurfaceId,
+        fallback: super::AnchoredMenuPopup,
+    ) {
+        if let Some(popup) = self
+            .session
+            .windows
+            .values_mut()
+            .filter(|window| !window.retiring)
+            .find_map(|window| {
+                window
+                    .popup
+                    .as_mut()
+                    .filter(|popup| popup.request.surface == surface)
+            })
+        {
+            popup.anchored_fallback = Some(fallback);
+        }
+    }
+
+    fn open_popup_inner(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        owner_surface_override: Option<SurfaceId>,
+        request: NativePopup,
+        policy: NativePopupPolicy,
+        allow_in_tree_fallback: bool,
+    ) -> Result<(), HostError> {
+        if self
+            .session
+            .modal_blocks_target(request.owner, owner_surface_override)
+        {
             return Err(HostError::PopupUnavailable);
         }
         let host = &self.session;
@@ -933,26 +993,41 @@ impl<A: HostApp> Driver<A> {
                         .and_then(|id| host.surfaces.get(&id))
                         .is_some_and(|(ui, _)| {
                             window.in_tree_popups.contains(ui, request.surface)
-                                && (id != request.owner
+                                && (!allow_in_tree_fallback
+                                    || id != request.owner
                                     || !window.in_tree_popups.can_reopen(ui, request))
                         })
             })
         {
             return Err(HostError::PopupAlreadyOpen(request.surface));
         }
-        self.open_unpresented_popup(event_loop, request, policy)
+        self.open_unpresented_popup(
+            event_loop,
+            owner_surface_override,
+            request,
+            policy,
+            allow_in_tree_fallback,
+        )
     }
 
     fn open_unpresented_popup(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
+        owner_surface_override: Option<SurfaceId>,
         request: NativePopup,
         policy: NativePopupPolicy,
+        allow_in_tree_fallback: bool,
     ) -> Result<(), HostError> {
         let registered = self.session.surfaces.contains_key(&request.surface);
         self.session
             .restore_surface(&mut self.app, request.surface)?;
-        let result = self.present_admitted_popup(event_loop, request, policy);
+        let result = self.present_admitted_popup(
+            event_loop,
+            owner_surface_override,
+            request,
+            policy,
+            allow_in_tree_fallback,
+        );
         if !registered && self.session.window_for_surface(request.surface).is_none() {
             remove_surface(&mut self.app, &mut self.session.surfaces, request.surface);
         }
@@ -962,8 +1037,10 @@ impl<A: HostApp> Driver<A> {
     fn present_admitted_popup(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
+        owner_surface_override: Option<SurfaceId>,
         request: NativePopup,
         policy: NativePopupPolicy,
+        allow_in_tree_fallback: bool,
     ) -> Result<(), HostError> {
         let host = &self.session;
         let owner = host
@@ -971,7 +1048,21 @@ impl<A: HostApp> Driver<A> {
             .get(&request.owner)
             .filter(|owner| !owner.retiring && owner.window.is_minimized() != Some(true))
             .ok_or(HostError::PopupUnavailable)?;
-        let owner_surface = owner.active.ok_or(HostError::PopupUnavailable)?;
+        let owner_surface = match owner_surface_override {
+            Some(surface) => {
+                let presented = owner.active == Some(surface)
+                    || (request.owner == HostWindowId::PRIMARY
+                        && host
+                            .dock
+                            .as_ref()
+                            .is_some_and(|dock| dock.placement(surface).is_some()));
+                if !presented {
+                    return Err(HostError::PopupUnavailable);
+                }
+                surface
+            }
+            None => owner.active.ok_or(HostError::PopupUnavailable)?,
+        };
         let owner_ui = &host
             .surfaces
             .get(&owner_surface)
@@ -980,7 +1071,10 @@ impl<A: HostApp> Driver<A> {
         if popup_opener(owner_ui, request.anchor).is_none() {
             return Err(HostError::PopupUnavailable);
         }
-        if owner.in_tree_popups.can_reopen(owner_ui, request) {
+        if allow_in_tree_fallback
+            && owner.active == Some(owner_surface)
+            && owner.in_tree_popups.can_reopen(owner_ui, request)
+        {
             return self.open_in_tree_popup(request, policy);
         }
         // Wayland reports an unavailable client origin for top-level windows.
@@ -989,13 +1083,32 @@ impl<A: HostApp> Driver<A> {
             self,
             client,
             |driver, client| {
-                driver.open_positioned_popup(event_loop, request, policy, owner_surface, client)
+                driver.open_positioned_popup(
+                    event_loop,
+                    request,
+                    policy,
+                    owner_surface,
+                    client,
+                    allow_in_tree_fallback,
+                )
             },
-            |driver| driver.open_in_tree_popup(request, policy),
+            |driver| {
+                if allow_in_tree_fallback
+                    && driver
+                        .session
+                        .windows
+                        .get(&request.owner)
+                        .is_some_and(|window| window.active == Some(owner_surface))
+                {
+                    driver.open_in_tree_popup(request, policy)
+                } else {
+                    Err(HostError::PopupUnavailable)
+                }
+            },
         )
     }
 
-    fn open_in_tree_popup(
+    pub(super) fn open_in_tree_popup(
         &mut self,
         request: NativePopup,
         policy: NativePopupPolicy,
@@ -1006,6 +1119,7 @@ impl<A: HostApp> Driver<A> {
             .ok_or(HostError::PopupUnavailable)?;
         window.in_tree_popups.open(ui, request, policy)?;
         window.request_redraw();
+        self.session.bump_menu_popup_epoch();
         self.check_popup_lifetimes = true;
         self.deliver_popup_opening(request.surface);
         Ok(())
@@ -1035,8 +1149,10 @@ impl<A: HostApp> Driver<A> {
                     policy,
                     owner_surface,
                     hop,
+                    allow_in_tree_fallback,
                     ..
                 } = *popup;
+                let anchored_fallback = popup.anchored_fallback.clone();
                 let current = self
                     .session
                     .popup_parent(popup)
@@ -1046,7 +1162,14 @@ impl<A: HostApp> Driver<A> {
                         .modal_blocks_target(request.owner, Some(owner_surface));
                 self.retire_popup(event_loop, id, false);
                 if current {
-                    self.open_in_tree_popup(request, policy)?;
+                    if allow_in_tree_fallback {
+                        self.open_in_tree_popup(request, policy)?;
+                    } else if let Some(anchored) = anchored_fallback {
+                        let _ = self.session.open_menu_in_overlay(&anchored)?;
+                        if let Some(window) = self.session.windows.get(&request.owner) {
+                            window.request_redraw();
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -1060,6 +1183,11 @@ impl<A: HostApp> Driver<A> {
         policy: NativePopupPolicy,
         owner_surface: SurfaceId,
         client: PhysicalRect,
+        #[cfg_attr(
+            not(any(feature = "backend-cpu", feature = "backend-wgpu")),
+            allow(unused_variables)
+        )]
+        allow_in_tree_fallback: bool,
     ) -> Result<(), PopupCreationError> {
         let host = &mut self.session;
         let owner = &host.windows[&request.owner];
@@ -1069,7 +1197,7 @@ impl<A: HostApp> Driver<A> {
             .ok_or(HostError::PopupUnavailable)?
             .0;
         let opener = popup_opener(owner_ui, request.anchor).ok_or(HostError::PopupUnavailable)?;
-        let target = popup_target(host, owner, client, request, owner_ui)
+        let target = popup_target(host, owner, client, request, owner_surface, owner_ui)
             .ok_or(PopupCreationError::Recoverable)?;
         let zoom = owner.coordinates.zoom();
         let environment = owner.environment.clone();
@@ -1139,7 +1267,12 @@ impl<A: HostApp> Driver<A> {
             backing: PopupBacking::default(),
             content_invalidated: false,
             focus_when_visible: false,
+            #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+            allow_in_tree_fallback,
+            #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+            anchored_fallback: None,
         });
+        self.session.bump_menu_popup_epoch();
         self.popup_work_area_check
             .get_or_insert_with(|| Instant::now() + WORK_AREA_REFRESH);
         self.check_popup_lifetimes = true;
@@ -1167,13 +1300,18 @@ impl<A: HostApp> Driver<A> {
             return;
         }
         let host = &mut self.session;
+        let mut closed = false;
         for window in host.windows.values_mut().filter(|window| !window.retiring) {
             if let Some((_, ui)) = window.active_surface(&mut host.surfaces)
                 && window.in_tree_popups.close(ui, surface)
             {
                 window.request_redraw();
+                closed = true;
                 break;
             }
+        }
+        if closed {
+            host.bump_menu_popup_epoch();
         }
     }
 
@@ -1218,6 +1356,7 @@ impl<A: HostApp> Driver<A> {
             };
             if closed {
                 window.request_redraw();
+                host.bump_menu_popup_epoch();
             }
         }
     }
@@ -1289,15 +1428,21 @@ impl<A: HostApp> Driver<A> {
         self.session.retire(event_loop, id);
         self.suspend(event_loop, popup.request.surface);
         self.sync_popups(event_loop, id);
+        self.session.bump_menu_popup_epoch();
         self.session.modal_input_lock();
         if restore_focus && authorized && (focused || popup.policy == NativePopupPolicy::Menu) {
-            self.restore_popup_opener(popup, focused);
+            self.restore_popup_opener(event_loop, popup, focused);
         }
         self.check_popup_lifetimes = true;
         true
     }
 
-    fn restore_popup_opener(&mut self, popup: PopupWindow, activate: bool) {
+    fn restore_popup_opener(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        popup: PopupWindow,
+        activate: bool,
+    ) {
         let owner = popup.request.owner;
         if self
             .session
@@ -1320,6 +1465,27 @@ impl<A: HostApp> Driver<A> {
                 window.focus_popup_family();
             }
             window.request_redraw();
+            return;
+        }
+        if owner == HostWindowId::PRIMARY
+            && self
+                .session
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.placement(popup.owner_surface).is_some())
+        {
+            self.focus_dock_surface(event_loop, popup.owner_surface);
+            if let Some((ui, _)) = self.session.surfaces.get_mut(&popup.owner_surface) {
+                let _ = ui
+                    .tree
+                    .set_focus_in(ui.root, popup.hop.presentation.logical_opener.node);
+            }
+            if let Some(window) = super::window::live_window(&mut self.session.windows, owner) {
+                if activate && !window.window.focused() {
+                    window.focus_popup_family();
+                }
+                window.request_redraw();
+            }
         }
     }
 
@@ -1372,12 +1538,16 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
     ) -> bool {
-        self.session.windows.get(&id).is_some_and(|window| {
+        if self.session.windows.get(&id).is_some_and(|window| {
             window
                 .popup
                 .as_ref()
                 .is_some_and(|popup| popup.policy == NativePopupPolicy::Menu)
         }) && self.close_popup_at(event_loop, id)
+        {
+            return true;
+        }
+        self.dismiss_window_overlay_menu_on_escape(event_loop, id)
     }
 
     pub(super) fn route_popup_outside_press(
@@ -1615,8 +1785,15 @@ impl<A: HostApp> Driver<A> {
             return Ok(placement_only);
         }
         let client = client_bounds(owner.window.as_ref()).ok_or(HostError::PopupUnavailable)?;
-        let target = popup_target(host, owner, client, popup.request, owner_ui)
-            .ok_or(HostError::PopupUnavailable)?;
+        let target = popup_target(
+            host,
+            owner,
+            client,
+            popup.request,
+            popup.owner_surface,
+            owner_ui,
+        )
+        .ok_or(HostError::PopupUnavailable)?;
         if placement_only {
             // Only a redraw has published content and can prepare the new backing frame.
             if target != popup.geometry.target
@@ -1820,10 +1997,21 @@ fn popup_target(
     owner: &NativeWindow,
     client: PhysicalRect,
     request: NativePopup,
+    owner_surface: SurfaceId,
     ui: &HostedSurface,
 ) -> Option<Target> {
     let mut anchor = anchor_bounds(ui, request.anchor)?;
-    if let Some(pane) = owner.pane_placement {
+    let placement = host
+        .dock
+        .as_ref()
+        .filter(|_| request.owner == HostWindowId::PRIMARY)
+        .and_then(|dock| dock.placement(owner_surface))
+        .or_else(|| {
+            (owner.active == Some(owner_surface))
+                .then_some(owner.pane_placement)
+                .flatten()
+        });
+    if let Some(pane) = placement {
         anchor = anchor.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
         anchor = anchor.intersection(pane.clip)?;
     }
@@ -1933,7 +2121,7 @@ fn desktop_rect(bounds: PhysicalRect) -> Rect {
     )
 }
 
-fn anchor_bounds(ui: &HostedSurface, anchor: NodeId) -> Option<Rect> {
+pub(super) fn anchor_bounds(ui: &HostedSurface, anchor: NodeId) -> Option<Rect> {
     let flags = SemanticsFlags::HIDDEN | SemanticsFlags::DISABLED;
     let tree = &ui.tree;
     if tree.semantic_flags(ui.root).intersects(flags)

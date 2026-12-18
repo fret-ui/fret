@@ -33,6 +33,7 @@ mod mounts;
 #[path = "test_support/native_backend.rs"]
 mod native_backend_tests;
 mod popup;
+mod popup_bridge;
 mod window;
 
 pub use crate::HostBackend;
@@ -131,6 +132,10 @@ pub use input::native_ime_window_event;
 pub use inspection::BundleStyleProperty;
 pub use key::{NativeKey, gamepad_button_key};
 pub use popup::{NativePopup, NativePopupPolicy, PopupOpening};
+pub use popup_bridge::{
+    ActiveMenuBarPopup, AnchoredMenuPopup, MenuPopupBridge, MenuPopupFallback,
+    MenuPopupPresentation,
+};
 pub use window::{ContinuousGrab, ContinuousGrabMode, CursorGrab, SurfaceCoordinates};
 pub use winit::icon::Icon;
 pub use winit::monitor::Fullscreen;
@@ -1204,6 +1209,11 @@ records! {
         ClosePopup(SurfaceId),
         /// Closes a captured opening if it is still current.
         ClosePopupOpening(PopupOpening),
+        /// Opens a declaratively anchored menu, promoting to a native popup or falling
+        /// back to the window overlay portal when global positioning is unavailable.
+        OpenAnchoredMenu(AnchoredMenuPopup),
+        /// Closes an anchored menu presented as a native popup, overlay portal, or in-tree fallback.
+        CloseAnchoredMenu(SurfaceId),
         Zoom { window: HostWindowId, factor: f64 },
         /// Delivers the committed workspace to [`HostApp::workspace_snapshot`].
         SnapshotWorkspace,
@@ -1796,6 +1806,8 @@ records! {
         shutdown_deadline: Option<std::time::Instant>, exiting: bool,
         deferred_close: HashMap<HostWindowId, ClosePlan>, exit_pending: Option<Vec<ExitClose>>,
         closing_surfaces: HashMap<SurfaceId, HostWindowId>,
+        overlay_menus: Vec<popup_bridge::OverlayMenuState>,
+        menu_popup_epoch: u64,
     }
 }
 
@@ -1953,8 +1965,85 @@ impl HostSession {
     }
 
     /// Borrows a registered surface, including one that is not currently presented.
+    pub fn surface(&self, surface: SurfaceId) -> Option<&HostedSurface> {
+        self.surfaces.get(&surface).map(|(ui, _)| ui.as_ref())
+    }
+
+    /// Borrows a registered surface, including one that is not currently presented.
     pub fn surface_mut(&mut self, surface: SurfaceId) -> Option<&mut HostedSurface> {
         self.surfaces.get_mut(&surface).map(|(ui, _)| ui.as_mut())
+    }
+
+    /// Returns the committed window-level overlay portal surface for the primary dock, if any.
+    pub fn overlay_surface(&self) -> Option<SurfaceId> {
+        self.dock
+            .as_ref()?
+            .presented
+            .as_ref()?
+            .surface
+            .overlay_surface()
+    }
+
+    /// Resolves a node's clipped bounds into logical window coordinates, accounting for
+    /// window chrome bars and dock pane placements on the owning window.
+    pub fn surface_node_window_rect(
+        &self,
+        window: HostWindowId,
+        surface: SurfaceId,
+        node: NodeId,
+    ) -> Option<fret_render::Rect> {
+        let (ui, _) = self.surfaces.get(&surface)?;
+        let mut rect = popup::anchor_bounds(ui, node)?;
+        if window == HostWindowId::PRIMARY
+            && let Some(dock) = &self.dock
+        {
+            if let Some(pane) = dock.placement(surface) {
+                rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
+                return rect.intersection(pane.clip);
+            }
+            if dock.presented.is_some() {
+                return None;
+            }
+            if let Some(native) = self.windows.get(&window) {
+                if native.retiring || native.active != Some(surface) {
+                    return None;
+                }
+                if let Some(pane) = native.pane_placement {
+                    rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
+                    return rect.intersection(pane.clip);
+                }
+            }
+            return Some(rect);
+        }
+        if let Some(native) = self.windows.get(&window) {
+            if native.retiring || native.active != Some(surface) {
+                return None;
+            }
+            if let Some(pane) = native.pane_placement {
+                rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
+                return rect.intersection(pane.clip);
+            }
+            return Some(rect);
+        }
+        (window == HostWindowId::PRIMARY).then_some(rect)
+    }
+
+    /// Solves and commits primary dock and chrome slot placements for headless
+    /// window-space geometry queries and overlay anchoring without opening a native window.
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub fn present_dock_layout(
+        &mut self,
+        app: &impl HostApp,
+        coordinates: SurfaceCoordinates,
+    ) -> Result<(), HostError> {
+        let mapping = coordinates.mapping();
+        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        let solved = dock
+            .prepare(app, &mut self.text, mapping.logical_size(), mapping.scale())
+            .inspect_err(|_| dock.titles.clear(&mut self.text))?;
+        dock.admit_presentation(&solved)?;
+        dock.commit_presentation(solved, mapping);
+        Ok(())
     }
 
     /// Returns the most recently active committed document, excluding utility surfaces.
@@ -2054,6 +2143,7 @@ impl HostSession {
                 cpu_display: None,
                 next_window: 2, fatal: None, shutdown_deadline: None, exiting: false,
                 deferred_close: HashMap::new(), exit_pending: None, closing_surfaces: HashMap::new(),
+                overlay_menus: Vec::new(), menu_popup_epoch: 0,
             }
         };
         fn active_mut(&mut self, id: HostWindowId) -> Option<(&mut NativeWindow, SurfaceId, &mut HostedSurface, &mut TextLayoutCache)> = {
