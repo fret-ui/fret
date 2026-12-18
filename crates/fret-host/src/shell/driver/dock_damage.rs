@@ -342,16 +342,18 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                         decoration.ring_offset = 2.0;
                         decoration.ring_color = Color::WHITE;
                     }));
-                source.push_quad(
-                    base,
-                    Color::TRANSPARENT,
-                    border,
-                    1.0,
-                    QuadPaint {
-                        decoration: Some(decoration),
-                        ..Default::default()
-                    },
-                );
+                for target in [base, highlight] {
+                    source.push_quad(
+                        target,
+                        Color::TRANSPARENT,
+                        border,
+                        1.0,
+                        QuadPaint {
+                            decoration: Some(decoration),
+                            ..Default::default()
+                        },
+                    );
+                }
             }
         }
         if frame == 2 {
@@ -392,9 +394,39 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
             _ => assert!(region.is_empty()),
         }
         if matches!(frame, 4..=8) {
-            let [x, y] = mapping.physical_point([pane.layout_bounds.x - 4.0, 20.0]);
-            let start = 4 * (y as usize * width as usize + x as usize);
-            assert_eq!(actual[start + 3] > 0, matches!(frame, 4 | 6));
+            let [out_x, out_y] =
+                mapping.physical_point([pane.layout_bounds.x - 4.0, pane.layout_bounds.y + 6.0]);
+            let out_start = 4 * (out_y as usize * width as usize + out_x as usize);
+            assert_eq!(
+                actual[out_start + 3],
+                0,
+                "host pane clip must keep focus rings from bleeding outside pane.clip"
+            );
+            let [in_x, in_y] =
+                mapping.physical_point([pane.layout_bounds.x + 13.0, pane.layout_bounds.y + 6.0]);
+            let in_start = 4 * (in_y as usize * width as usize + in_x as usize);
+            let expected_in = if matches!(frame, 4 | 6..=8) {
+                [255, 255, 255, 255]
+            } else {
+                [46, 110, 143, 255]
+            };
+            assert_eq!(
+                &actual[in_start..in_start + 4],
+                &expected_in,
+                "in-pane ring frame {frame}"
+            );
+            let [old_x, old_y] = mapping.physical_point([pane.layout_bounds.x + 13.0, 21.7]);
+            let old_start = 4 * (old_y as usize * width as usize + old_x as usize);
+            let expected_old = match frame {
+                4 | 6 => [255, 255, 255, 255],
+                5 => [46, 110, 143, 255],
+                _ => [0, 0, 0, 0],
+            };
+            assert_eq!(
+                &actual[old_start..old_start + 4],
+                &expected_old,
+                "stationary ring sample frame {frame}"
+            );
         }
         damage.commit();
     }
