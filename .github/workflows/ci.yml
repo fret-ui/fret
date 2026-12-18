@@ -433,7 +433,8 @@ jobs:
             --test wave6_plan15c_wesl \
             --test plan39_material_admission \
             --test plan39_gpu_debug_and_stats \
-            --test plan39_world_sdf
+            --test plan39_world_sdf \
+            --test plan40_world_mtsdf
 
       - name: Run registry GPU pixel tests and CPU/GPU parity
         env:
