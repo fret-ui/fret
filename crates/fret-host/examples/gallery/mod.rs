@@ -2513,17 +2513,17 @@ fn compile_catalog(catalog: &StoryCatalog) -> Result<CatalogBlueprints> {
     // and the small-stack test calls compile_story directly for every story.
     #[cfg(test)]
     if std::env::var_os("FRET_REGISTRIES_DIR").is_none() {
-        use std::sync::OnceLock;
-        static DEFAULT: OnceLock<(StoryCatalog, std::result::Result<CatalogBlueprints, String>)> =
-            OnceLock::new();
-        let (original, compiled) = DEFAULT.get_or_init(|| {
-            (
-                catalog.clone(),
-                compile_catalog_parallel(catalog).map_err(|error| error.to_string()),
-            )
-        });
-        if original == catalog {
-            return compiled.clone().map_err(Into::into);
+        use std::sync::Mutex;
+        static DEFAULT: Mutex<Option<(StoryCatalog, CatalogBlueprints)>> = Mutex::new(None);
+        let mut cache = DEFAULT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((original, compiled)) = cache.as_ref() {
+            if original == catalog {
+                return Ok(compiled.clone());
+            }
+        } else {
+            let compiled = compile_catalog_parallel(catalog)?;
+            *cache = Some((catalog.clone(), compiled.clone()));
+            return Ok(compiled);
         }
     }
     compile_catalog_parallel(catalog)

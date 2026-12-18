@@ -682,14 +682,17 @@ fn watcher_survives_a_panicking_wake_callback() {
     assert_eq!(ready(&mut assets, "asset.fret", b"first"), revision + 1);
 
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut delay = Duration::from_millis(1);
     while let Err(error) = fs::write(&path, b"second") {
+        let remaining = deadline.saturating_duration_since(Instant::now());
         assert!(
             cfg!(windows)
                 && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
-                && Instant::now() < deadline,
+                && !remaining.is_zero(),
             "failed to write the second asset revision: {error}"
         );
-        thread::yield_now();
+        thread::park_timeout(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(16));
     }
     wait_for_change(&mut assets, Some(&wake), "asset.fret");
     assert_eq!(ready(&mut assets, "asset.fret", b"second"), revision + 2);

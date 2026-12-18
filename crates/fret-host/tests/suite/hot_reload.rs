@@ -2,7 +2,7 @@ mod native {
     #[cfg(feature = "hot-reload")]
     use std::{
         fs,
-        io::Write,
+        io::{self, Write},
         path::Path,
         sync::mpsc::{self, Receiver},
         time::{Duration, Instant},
@@ -16,14 +16,43 @@ mod native {
         AssetBytes, AssetProvider, AssetStatus, AssetUri, LoadOutcome, MemoryAssetProvider,
         load_blueprint,
     };
+    use fret_data::hot_reload::{LiveBlueprint, ReloadError, ReloadOutcome};
     use fret_data::{frame::SurfaceFrameInput, patch::mount_blueprint};
     #[cfg(feature = "hot-reload")]
     use fret_host::hot_reload::FsAssetProvider;
-    use fret_host::{
-        hot_reload::{LiveBlueprint, ReloadError, ReloadOutcome},
-        session::HostedSurface,
-    };
+    use fret_host::session::HostedSurface;
     use fret_render::DrawCmd;
+
+    #[cfg(feature = "hot-reload")]
+    fn sharing_violation_backoff() -> impl FnMut(&io::Error) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut delay = Duration::from_millis(1);
+        move |error| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                cfg!(windows) && error.raw_os_error() == Some(32) && !remaining.is_zero(),
+                "unexpected file I/O failure: {error}"
+            );
+            std::thread::park_timeout(delay.min(remaining));
+            delay = (delay * 2).min(Duration::from_millis(16));
+        }
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn write_watched(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
+        let mut backoff = sharing_violation_backoff();
+        while let Err(error) = fs::write(&path, &contents) {
+            backoff(&error);
+        }
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn remove_watched(path: impl AsRef<Path>) {
+        let mut backoff = sharing_violation_backoff();
+        while let Err(error) = fs::remove_file(&path) {
+            backoff(&error);
+        }
+    }
 
     #[cfg(feature = "hot-reload")]
     fn watched(root: &Path) -> (FsAssetProvider, Receiver<()>) {
@@ -99,9 +128,12 @@ mod native {
         assert!(live.watches_directory(&directory));
         assert_eq!(assets.revision(manifest.as_str()), None);
         let write_manifest = |file: &str| {
-            fs::write(root.join("fret.toml"), format!(
-                "[package]\nname = 'test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/{file}.fret'\n"
-            )).unwrap();
+            write_watched(
+                root.join("fret.toml"),
+                format!(
+                    "[package]\nname = 'test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/{file}.fret'\n"
+                ),
+            );
         };
         let wait_for_directory = |assets: &mut FsAssetProvider, live: &LiveBlueprint| {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -138,7 +170,7 @@ mod native {
         );
         assert_eq!(tree.text_content(label).unwrap().as_str(), "Second");
 
-        fs::remove_file(root.join("fret.toml")).unwrap();
+        remove_watched(root.join("fret.toml"));
         wait_for_directory(&mut assets, &live);
         let error = live
             .reload(&mut assets, &mut tree, surface, &mut store, &mut mount)
@@ -256,12 +288,12 @@ export component Panel() { text(f"Color {color}") }"#,
         assert!(load_blueprint(&mut assets, &hud).is_err());
         let missing_rev = assets.revision(colors).unwrap();
 
-        fs::write(
-            root.join(colors),
+        let target = root.join(colors);
+        write_watched(
+            &target,
             r#"@fret(1)
 export const color: Int = 1"#,
-        )
-        .unwrap();
+        );
         wait_for(&mut assets, &wake, &[colors]);
         let LoadOutcome::Ready(blueprint) = load_blueprint(&mut assets, &hud).unwrap() else {
             panic!("the missing import should now be ready");
@@ -272,35 +304,23 @@ export const color: Int = 1"#,
         let mut temp = tempfile::NamedTempFile::new_in(&nested).unwrap();
         let saved = b"@fret(1)\nexport const color: Int = 2\n";
         temp.write_all(saved).unwrap();
-        temp.persist(root.join(colors)).unwrap();
+        let mut backoff = sharing_violation_backoff();
+        while let Err(err) = temp.persist(&target) {
+            temp = err.file;
+            backoff(&err.error);
+        }
         wait_for(&mut assets, &wake, &[colors]);
         assert_eq!(ready_bytes(&mut assets, colors, saved), missing_rev + 2);
 
-        let retry_sharing_violation = |mut op: Box<dyn FnMut() -> std::io::Result<()>>| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while let Err(error) = op() {
-                assert!(
-                    cfg!(windows)
-                        && error.raw_os_error() == Some(32)
-                        && std::time::Instant::now() < deadline,
-                    "unexpected file I/O failure: {error}"
-                );
-                std::thread::yield_now();
-            }
-        };
-
-        let target = root.join(colors);
-        retry_sharing_violation(Box::new(|| {
-            fs::write(
-                &target,
-                r#"@fret(1)
+        write_watched(
+            &target,
+            r#"@fret(1)
 export const color: Int = 3"#,
-            )
-        }));
+        );
         wait_for(&mut assets, &wake, &[colors]);
         assert_eq!(assets.revision(colors), Some(missing_rev + 3));
 
-        retry_sharing_violation(Box::new(|| fs::remove_file(&target)));
+        remove_watched(&target);
         wait_for(&mut assets, &wake, &[colors]);
         assert!(matches!(assets.fetch(colors), AssetStatus::NotFound));
         assert_eq!(assets.revision(colors), Some(missing_rev + 4));
@@ -313,8 +333,8 @@ export const color: Int = 3"#,
         let (mut assets, wake) = watched(dir.path());
         let removed = AssetUri::new("removed.fret").unwrap();
         let retained = "retained.fret";
-        fs::write(dir.path().join(removed.as_str()), b"previous").unwrap();
-        fs::write(dir.path().join(retained), b"previous").unwrap();
+        write_watched(dir.path().join(removed.as_str()), b"previous");
+        write_watched(dir.path().join(retained), b"previous");
         let AssetStatus::Ready {
             bytes,
             rev: released_rev,
@@ -328,8 +348,8 @@ export const color: Int = 3"#,
         assets.release(&removed);
         assert_eq!(assets.revision(removed.as_str()), None);
         assert_eq!(bytes.as_ref(), b"previous");
-        fs::write(dir.path().join(removed.as_str()), b"updated").unwrap();
-        fs::write(dir.path().join(retained), b"updated").unwrap();
+        write_watched(dir.path().join(removed.as_str()), b"updated");
+        write_watched(dir.path().join(retained), b"updated");
         wait_for(&mut assets, &wake, &[retained]);
         assert_eq!(assets.revision(removed.as_str()), None);
         assert_eq!(ready_bytes(&mut assets, retained, b"updated"), rev + 1);
@@ -598,7 +618,7 @@ export component Status() { text &status("After") }"#,
         for uri in ["atlas.json", "page.png", "typeface.otf", "glow.wgsl"] {
             assert!(matches!(assets.fetch(uri), AssetStatus::NotFound));
             let rev = assets.revision(uri).unwrap();
-            fs::write(dir.path().join(uri), b"asset bytes").unwrap();
+            write_watched(dir.path().join(uri), b"asset bytes");
             wait_for(&mut assets, &wake, &[uri]);
             assert_eq!(ready_bytes(&mut assets, uri, b"asset bytes"), rev + 1);
         }
@@ -630,7 +650,7 @@ export component Status() { text &status("After") }"#,
         .unwrap();
         let rev = ready_bytes(&mut assets, uri, b"original");
 
-        fs::write(&path, b"updated!").unwrap();
+        write_watched(&path, b"updated!");
         wait_for(&mut assets, &wake, &[uri]);
         assert_eq!(ready_bytes(&mut assets, uri, b"updated!"), rev + 1);
     }
@@ -670,10 +690,10 @@ export component Status() { text &status("After") }"#,
         let alias_rev = ready_bytes(&mut assets, alias, b"previous");
 
         // Hold the watcher while both creations and the alias swap coalesce in the directory.
-        fs::write(&new_target, b"after!").unwrap();
+        write_watched(&new_target, b"after!");
         wake.recv_timeout(Duration::from_secs(5)).unwrap();
-        fs::write(atlas.join("atlas.json"), b"descriptor").unwrap();
-        fs::write(atlas.join("atlas.png"), b"image").unwrap();
+        write_watched(atlas.join("atlas.json"), b"descriptor");
+        write_watched(atlas.join("atlas.png"), b"image");
         fs::rename(&staged_link, root.join(alias)).unwrap();
         resume.send(()).unwrap();
         wait_for(&mut assets, &wake, &[descriptor, image, alias]);
@@ -681,8 +701,8 @@ export component Status() { text &status("After") }"#,
         let descriptor_rev = ready_bytes(&mut assets, descriptor, b"descriptor");
         let image_rev = ready_bytes(&mut assets, image, b"image");
 
-        fs::write(atlas.join("atlas.json"), b"next descriptor").unwrap();
-        fs::write(atlas.join("atlas.png"), b"next image").unwrap();
+        write_watched(atlas.join("atlas.json"), b"next descriptor");
+        write_watched(atlas.join("atlas.png"), b"next image");
         wait_for(&mut assets, &wake, &[descriptor, image]);
         assert_eq!(
             ready_bytes(&mut assets, descriptor, b"next descriptor"),
@@ -721,7 +741,7 @@ export component Status() { text &status("After") }"#,
 
         // In-place writes must arrive on the replacement inode without another rename.
         for (offset, bytes) in [(1, b"edited!"), (2, b"revised")] {
-            fs::write(&target, bytes).unwrap();
+            write_watched(&target, bytes);
             wait_for(&mut assets, &wake, &[uri]);
             assert_eq!(ready_bytes(&mut assets, uri, bytes), rev + offset);
         }
@@ -733,7 +753,7 @@ export component Status() { text &status("After") }"#,
         fs::rename(&staging, &target).unwrap();
         wait_for(&mut assets, &wake, &[uri]);
         assert_eq!(ready_bytes(&mut assets, uri, b"revised"), rev + 4);
-        fs::write(&target, b"restored").unwrap();
+        write_watched(&target, b"restored");
         wait_for(&mut assets, &wake, &[uri]);
         assert_eq!(ready_bytes(&mut assets, uri, b"restored"), rev + 5);
 
@@ -751,7 +771,7 @@ export component Status() { text &status("After") }"#,
         fs::rename(&staging, root.join(uri)).unwrap();
         wait_for(&mut assets, &wake, &[uri]);
         assert_eq!(ready_bytes(&mut assets, uri, b"replacement"), rev + 7);
-        fs::write(&replacement, b"new target edit").unwrap();
+        write_watched(&replacement, b"new target edit");
         wait_for(&mut assets, &wake, &[uri]);
         assert_eq!(ready_bytes(&mut assets, uri, b"new target edit"), rev + 8);
     }

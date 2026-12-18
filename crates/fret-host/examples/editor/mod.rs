@@ -25,7 +25,7 @@ use std::{
     cell::Cell,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -2658,11 +2658,15 @@ fn compile_editor_sources(source: &str) -> Result<EditorSources> {
     }
 
     thread::scope(|scope| {
-        let outliner = scope.spawn(|| compile_outliner().map_err(|error| error.to_string()));
-        let inspector =
-            scope.spawn(|| compile_workbench_inspector().map_err(|error| error.to_string()));
-        let preview =
-            scope.spawn(|| compile_preview_inspector().map_err(|error| error.to_string()));
+        let outliner = thread::Builder::new().spawn_scoped(scope, || {
+            compile_outliner().map_err(|error| error.to_string())
+        })?;
+        let inspector = thread::Builder::new().spawn_scoped(scope, || {
+            compile_workbench_inspector().map_err(|error| error.to_string())
+        })?;
+        let preview = thread::Builder::new().spawn_scoped(scope, || {
+            compile_preview_inspector().map_err(|error| error.to_string())
+        })?;
         Ok(EditorSources {
             workbench: compile_editor(source)?,
             outliner: join(outliner)?,
@@ -2692,20 +2696,23 @@ fn load_editor_sources() -> Result<EditorSources> {
     if examples.is_some() || std::env::var_os("FRET_REGISTRIES_DIR").is_some() {
         return compile_editor_sources(&source);
     }
+    cached_editor_sources(source)
+}
 
+fn cached_editor_sources(source: String) -> Result<EditorSources> {
     // Only the default registry snapshot is immutable. Recheck the on-disk entry on every load.
-    static DEFAULT: OnceLock<(String, std::result::Result<EditorSources, String>)> =
-        OnceLock::new();
-    let (original, compiled) = DEFAULT.get_or_init(|| {
-        (
-            source.clone(),
-            compile_editor_sources(&source).map_err(|error| error.to_string()),
-        )
-    });
-    if original != &source {
+    static DEFAULT: Mutex<Option<(String, EditorSources)>> = Mutex::new(None);
+    let mut cache = DEFAULT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((original, compiled)) = cache.as_ref() {
+        if original == &source {
+            return Ok(compiled.clone());
+        }
+        drop(cache);
         return compile_editor_sources(&source);
     }
-    compiled.clone().map_err(Into::into)
+    let compiled = compile_editor_sources(&source)?;
+    *cache = Some((source, compiled.clone()));
+    Ok(compiled)
 }
 
 fn editor_fonts(interactive: bool) -> TextLayoutCache {

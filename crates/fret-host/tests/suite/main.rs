@@ -45,10 +45,5 @@ mod transfer_drags;
 #[cfg(not(target_arch = "wasm32"))]
 mod w1b_host_scrub;
 mod wave5c_mobile_web;
-#[cfg(all(
-    target_arch = "wasm32",
-    any(feature = "backend-cpu", feature = "backend-wgpu")
-))]
-pub mod web_backend;
 #[cfg(not(target_arch = "wasm32"))]
 mod window_overlay_portal;
