@@ -13,21 +13,28 @@ pub use fret_base::UiSurfaceRuntime;
 /// Whether a pointer edge is unobstructed by application overlays or modal guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerClearance {
+    /// The dock may handle this pointer sample.
     #[default]
     Unobstructed,
+    /// Host chrome or a modal consumes the sample.
     Blocked,
 }
 
 /// An application's pane in the dockspace surface's logical coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PanePlacement {
+    /// Surface containing the pane.
     pub surface: SurfaceId,
+    /// Application item rendered here.
     pub item: ItemId,
+    /// Unclipped rectangle used for layout and coordinate conversion.
     pub layout_bounds: Rect,
+    /// Visible clipping rectangle in surface coordinates.
     pub clip: Rect,
 }
 
 impl PanePlacement {
+    /// Converts a solved pane into a retained presentation placement.
     pub fn from_solved(surface: SurfaceId, pane: &SolvedPane) -> Self {
         Self {
             surface,

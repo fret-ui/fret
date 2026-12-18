@@ -2,7 +2,7 @@
 
 use dockspace::{
     SolvedEdgeDock, SolvedFloating, SolvedJunction, SolvedOverlay, SolvedSplitter, SolvedTabs,
-    SolvedTree, SurfaceId,
+    SolvedTree, SurfaceHitOwner, SurfaceId,
 };
 use dockspace_chrome::SolvedTabStrip;
 
@@ -11,6 +11,7 @@ use crate::{PanePlacement, SolvedOpenPopup, SolvedSurface};
 /// Composes a [`SolvedSurface`] in canonical back-to-front Z-order.
 /// The caller supplies pane rendering, chrome styling, and destination draw list.
 pub trait DockPainter {
+    /// Failure reported by the destination painter.
     type Error;
 
     /// Paints a collapsible edge dock frame or collapsed strip before its inner tree.
@@ -63,7 +64,8 @@ pub trait DockPainter {
     /// in surface coordinates. Preserve each pane's draw resources when composing.
     fn paint_pane(&mut self, placement: PanePlacement) -> Result<(), Self::Error>;
 
-    /// Paints active drag drop-guides, drop preview, floating outline, and tab-gap indicator.
+    /// Paints drag guides and previews immediately above the target layer.
+    /// Feedback with no target owner appears above all dock layers.
     fn paint_overlay(
         &mut self,
         _surface: SurfaceId,
@@ -90,25 +92,45 @@ pub fn paint_surface<P: DockPainter>(
     let sid = surface.surface();
     let layout = surface.layout();
 
-    for edge in &layout.edge_docks {
-        painter.paint_edge_dock(sid, edge)?;
-        if let Some(tree) = &edge.tree {
-            paint_tree(surface, tree, painter)?;
+    let paint_feedback = |painter: &mut P, owner| -> Result<(), P::Error> {
+        if let Some(overlay) = &layout.overlay
+            && overlay.target_owner == owner
+        {
+            painter.paint_overlay(sid, overlay)?;
         }
-    }
-
+        Ok(())
+    };
+    let paint_drawers = |painter: &mut P, island: bool| -> Result<(), P::Error> {
+        for edge in layout
+            .edge_docks
+            .iter()
+            .filter(|edge| edge.is_island() == island)
+        {
+            painter.paint_edge_dock(sid, edge)?;
+            if let Some(tree) = &edge.tree {
+                paint_tree(surface, tree, painter)?;
+            }
+            let owner = if island {
+                SurfaceHitOwner::IslandEdge(edge.root)
+            } else {
+                SurfaceHitOwner::DockedEdge(edge.root)
+            };
+            paint_feedback(painter, Some(owner))?;
+        }
+        Ok(())
+    };
+    paint_drawers(painter, false)?;
     if let Some(main) = &layout.main {
         paint_tree(surface, main, painter)?;
     }
-
+    paint_feedback(painter, Some(SurfaceHitOwner::Main))?;
+    paint_drawers(painter, true)?;
     for fl in &layout.contained {
         painter.paint_floating_frame(sid, fl)?;
         paint_tree(surface, &fl.tree, painter)?;
+        paint_feedback(painter, Some(SurfaceHitOwner::Floating(fl.id)))?;
     }
-
-    if let Some(overlay) = &layout.overlay {
-        painter.paint_overlay(sid, overlay)?;
-    }
+    paint_feedback(painter, None)?;
 
     if let Some(popup) = surface.popup() {
         painter.paint_popup(sid, popup)?;

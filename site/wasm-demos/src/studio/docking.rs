@@ -70,7 +70,7 @@ impl Docking {
         };
         let config = LayoutConfig {
             tabs_chrome: ChromeInsets::header(36.0),
-            ..Default::default()
+            ..LayoutConfig::docked()
         };
         let dock =
             Dockspace::from_layout_with_config(initial.clone(), policy, config).map_err(error)?;

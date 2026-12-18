@@ -685,3 +685,56 @@ fn switching_active_tab_moves_indicator_and_swaps_tab_inks() {
         .expect("capture switched active tab");
     assert_active_and_inactive_tabs(&switched, geometry.assets, geometry.scene, "after switch");
 }
+
+#[cfg(feature = "backend-cpu")]
+#[test]
+fn dock_config_and_drawer_mode_reach_the_offscreen_composite() {
+    use dockspace::{
+        DockLayout, DockNode, DockRoot, DockSide, DockSurface, EdgeDockMode, EdgeDockSpec,
+        LayoutConfig, RootId,
+    };
+    use support::*;
+    let mut host = build_session();
+    let mut app = ThemeApp {
+        theme: custom_theme(),
+    };
+    assert_eq!(host.dock_layout_config().unwrap().pane_gap, 0.);
+    let config = LayoutConfig::island();
+    assert!(host.set_dock_layout_config(config.clone()).unwrap());
+    let spaced = host
+        .capture_dock_composite(&mut app, coordinates())
+        .unwrap();
+    assert_eq!(pixel(&spaced, 20, 90), rgba([28, 34, 44]));
+    assert_ne!(pixel(&spaced, 4, 90), pixel(&spaced, 20, 90));
+    maybe_save_png(&spaced, "dock-spacing.png");
+
+    let side = DockSide::Right;
+    let surface = DockSurface::new(
+        dockspace::SurfaceId::const_new::<1>(),
+        DockRoot::new(
+            RootId::const_new::<1>(),
+            DockNode::tabs([item(SCENE), item(ASSETS)]),
+        ),
+    )
+    .with_edge_dock(EdgeDockSpec::new(
+        side,
+        DockRoot::new(RootId::const_new::<2>(), DockNode::tabs([item(INSPECTOR)])),
+        160.,
+    ));
+    host.set_dockspace(DockLayout::new([surface]).unwrap())
+        .unwrap();
+    host.set_dock_layout_config(config).unwrap();
+    assert_eq!(host.edge_dock_mode(side), Some(EdgeDockMode::Docked));
+    let docked = host
+        .capture_dock_composite(&mut app, coordinates())
+        .unwrap();
+    assert!(host.set_edge_dock_mode(side, EdgeDockMode::Island).unwrap());
+    assert!(!host.set_edge_dock_mode(side, EdgeDockMode::Island).unwrap());
+    let island = host
+        .capture_dock_composite(&mut app, coordinates())
+        .unwrap();
+    assert_eq!(pixel(&docked, 466, 90), rgba([32, 32, 46]));
+    assert_eq!(pixel(&island, 466, 90), rgba([28, 34, 44]));
+    assert_eq!(pixel(&island, 400, 90), rgba([32, 32, 46]));
+    maybe_save_png(&island, "dock-island.png");
+}

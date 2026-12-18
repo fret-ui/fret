@@ -92,7 +92,10 @@ pub enum DockTabBarAction {
     /// A close event entered the dockspace close-policy machinery.
     Close(CloseOutcome),
     /// The host must save or discard dirty content before closing.
-    DirtyCloseConfirmationRequired { id: RowKey },
+    DirtyCloseConfirmationRequired {
+        /// Row whose pending close needs a decision.
+        id: RowKey,
+    },
 }
 
 /// Error raised while projecting a dock group.

@@ -13,10 +13,12 @@ use fret_render::PositionedGlyph;
 /// Static [`LayoutMetrics`] applying a uniform [`PaneSizing`] across all panes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StaticMetrics {
+    /// Sizing shared by all panes.
     pub pane_sizing: PaneSizing,
 }
 
 impl StaticMetrics {
+    /// Uses a common minimum content size.
     pub const fn with_min_pane_size(size: LogicalSize) -> Self {
         Self {
             pane_sizing: PaneSizing::from_minimum(size),
@@ -45,6 +47,7 @@ struct Overrides {
 }
 
 impl PaneMetrics {
+    /// Creates an empty set of overrides with the supplied default.
     pub fn new(fallback: PaneSizing) -> Self {
         Self {
             fallback,
@@ -152,6 +155,7 @@ pub struct TabTextNodes {
 }
 
 impl TabTextNodes {
+    /// Creates a title registry for one workspace.
     pub fn new() -> Self {
         Self::default()
     }
@@ -230,6 +234,7 @@ pub struct TabLabelMeasurer<'a> {
 }
 
 impl<'a> TabLabelMeasurer<'a> {
+    /// Borrows a title registry and its shaping cache for this solve.
     pub fn new(
         text: &'a mut TextLayoutCache,
         nodes: &'a mut TabTextNodes,

@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, HashSet};
 use dockspace::{
     Axis, ClosePolicy, DockError, DockSide, Dockspace, DragSource, FloatingId, ItemId, JunctionId,
     LayoutDirection, LayoutMetrics, LogicalPoint, LogicalRect, NodeId, ResizeEdge, SolvedTree,
-    SplitterId, SurfaceId, SurfaceLayout, TabDropSlot, TabKey, TabMemberInfo,
+    SplitterId, SurfaceHitOwner, SurfaceId, SurfaceLayout, TabDropSlot, TabKey, TabMemberInfo,
 };
-use dockspace_chrome::{SolvedPopupMenu, SolvedTabStrip, TabStripConfig, TabStripHit};
+use dockspace_chrome::{
+    HeaderActionSlot, SolvedPopupMenu, SolvedTabStrip, TabStripConfig, TabStripDropHit, TabStripHit,
+};
 use fret_core::CursorIcon;
 use fret_render::Rect;
 
@@ -16,10 +18,15 @@ use crate::{PaneMetrics, PanePlacement, measure::TabLabelMeasurer, pane::rect};
 /// Visible tab header geometry for one solved tab entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PresentedTab {
+    /// Tab group containing this entry.
     pub tabs_node: NodeId,
+    /// Identity of the item or nested layout.
     pub key: TabKey,
+    /// Direct pane identity for an item tab.
     pub item: Option<ItemId>,
+    /// Visible portion of the tab in surface coordinates.
     pub bounds: Rect,
+    /// Whether this entry is active.
     pub selected: bool,
 }
 
@@ -35,60 +42,100 @@ struct OpenPopup {
 /// Solved overflow tab-list popup ready to paint and hit-test.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolvedOpenPopup {
+    /// Group whose overflow control opened the menu.
     pub tabs_node: NodeId,
+    /// Header rectangle used for menu positioning.
     pub anchor: LogicalRect,
+    /// Clipped rows and scroll geometry.
     pub menu: SolvedPopupMenu,
+    /// Tab metadata in menu order.
     pub members: Vec<TabMemberInfo>,
 }
 
 /// Front-to-back hit-test result on a [`SolvedSurface`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum SurfaceHit {
+    /// A selectable overflow entry.
     PopupRow {
+        /// Group owning the menu.
         tabs_node: NodeId,
+        /// Member represented by the row.
         key: TabKey,
     },
+    /// Space inside the popup outside its selectable rows.
     PopupBody {
+        /// Group owning the menu.
         tabs_node: NodeId,
     },
+    /// Area outside an open menu that dismisses it on press.
     PopupBackdrop,
+    /// An enabled resize handle on a floating window.
     FloatingResize {
+        /// Frame being resized.
         floating: FloatingId,
+        /// Side or corner under the pointer.
         edge: ResizeEdge,
     },
+    /// Draggable title region of a floating frame.
     FloatingTitle {
+        /// Frame owning the title.
         floating: FloatingId,
     },
+    /// Opaque floating area outside its inner controls and panes.
     FloatingBody {
+        /// Frame under the pointer.
         floating: FloatingId,
+        /// Frame to raise on primary press, if behind another frame.
         background_floating: Option<FloatingId>,
     },
+    /// Inner resize handle of an open drawer.
     EdgeDockResize {
+        /// Logical drawer side.
         side: DockSide,
     },
+    /// Collapsed drawer strip.
     EdgeDockStrip {
+        /// Logical drawer side.
         side: DockSide,
+        /// Whether the solver temporarily collapsed an open drawer.
         auto_collapsed: bool,
     },
+    /// Intersection of multiple dividers.
     Junction {
+        /// Junction owning the resize gesture.
         id: JunctionId,
+        /// Whether horizontal movement is available.
         has_horizontal: bool,
+        /// Whether vertical movement is available.
         has_vertical: bool,
+        /// Background frame to raise on press.
         background_floating: Option<FloatingId>,
     },
+    /// Resizable divider between adjacent tracks.
     Splitter {
+        /// Divider owning the resize gesture.
         id: SplitterId,
+        /// Axis of pointer movement.
         axis: Axis,
+        /// Background frame to raise on press.
         background_floating: Option<FloatingId>,
     },
+    /// A group header, including its registered actions.
     TabStrip {
+        /// Group owning the header.
         tabs_node: NodeId,
+        /// Specific tab, control or empty header region.
         hit: TabStripHit,
+        /// Background frame to raise on press.
         background_floating: Option<FloatingId>,
     },
+    /// Visible pane content.
     Pane {
+        /// Presented pane geometry.
         placement: PanePlacement,
+        /// Position relative to the pane origin.
         local: [f32; 2],
+        /// Background frame to raise on press.
         background_floating: Option<FloatingId>,
     },
 }
@@ -128,13 +175,21 @@ struct TabStripState {
     selected: Option<TabKey>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HeaderActions {
+    leading: Vec<HeaderActionSlot>,
+    trailing: Vec<HeaderActionSlot>,
+}
+
 /// Per-surface retained chrome state (tab-strip scroll offsets and overflow popup).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DockChromeState {
     captured: PaneMetrics,
     items: Option<(u64, Vec<ItemId>)>,
     tab_strips: BTreeMap<NodeId, TabStripState>,
+    header_actions: BTreeMap<NodeId, HeaderActions>,
     open_popup: Option<OpenPopup>,
+    /// Tab widths, action spacing and overflow sizing for this surface.
     pub strip_config: TabStripConfig,
 }
 
@@ -163,23 +218,63 @@ impl DockChromeState {
         }
     }
 
+    /// Creates empty chrome state with default strip sizing.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Uses custom sizing for all groups on this surface.
     pub fn with_strip_config(mut self, strip_config: TabStripConfig) -> Self {
         self.strip_config = strip_config;
         self
     }
 
+    /// Replaces a group's slots in logical order. Pass two empty slices to clear them.
+    /// Registrations survive hidden or collapsed groups and changes of reading direction.
+    pub fn set_header_actions(
+        &mut self,
+        node: NodeId,
+        leading: &[HeaderActionSlot],
+        trailing: &[HeaderActionSlot],
+    ) {
+        if leading.is_empty() && trailing.is_empty() {
+            self.header_actions.remove(&node);
+        } else {
+            let slots = self.header_actions.entry(node).or_default();
+            // Invalid widths are ignored by the solver. Keep NaNs out of retained
+            // state so an idle frame still compares equal to its cached copy.
+            for (input, output) in [
+                (leading, &mut slots.leading),
+                (trailing, &mut slots.trailing),
+            ] {
+                output.clear();
+                output.extend(
+                    input
+                        .iter()
+                        .copied()
+                        .filter(|slot| slot.width.is_finite() && slot.width > 0.),
+                );
+            }
+        }
+    }
+
+    /// Clears transient scroll and popup state while preserving group registrations.
+    pub fn reset_interaction(&mut self) {
+        self.tab_strips.clear();
+        self.close_popup();
+    }
+
+    /// Whether an overflow menu is open.
     pub fn has_open_popup(&self) -> bool {
         self.open_popup.is_some()
     }
 
+    /// Group owning the current menu.
     pub fn open_popup_node(&self) -> Option<NodeId> {
         self.open_popup.map(|popup| popup.tabs_node)
     }
 
+    /// Opens a fresh overflow menu at the supplied anchor.
     pub fn open_popup(&mut self, tabs_node: NodeId, anchor: LogicalRect) {
         self.open_popup = Some(OpenPopup {
             tabs_node,
@@ -208,10 +303,12 @@ impl DockChromeState {
             .clamp(0.0, menu.max_scroll_offset);
     }
 
+    /// Dismisses the current menu and reports whether one was open.
     pub fn close_popup(&mut self) -> bool {
         self.open_popup.take().is_some()
     }
 
+    /// Scrolls a group within its solved range and reports movement.
     pub fn scroll_tab_strip(
         &mut self,
         tabs_node: NodeId,
@@ -230,6 +327,7 @@ impl DockChromeState {
         state.scroll_offset != previous
     }
 
+    /// Adjusts the next solve to reveal the requested member.
     pub fn ensure_tab_visible(
         &mut self,
         tabs_node: NodeId,
@@ -245,6 +343,7 @@ impl DockChromeState {
         (next - prev).abs() > 1e-3
     }
 
+    /// Scrolls the open menu within its solved range.
     pub fn scroll_popup(&mut self, delta: f64, menu: &SolvedPopupMenu) -> bool {
         let Some(popup) = &mut self.open_popup else {
             return false;
@@ -322,13 +421,20 @@ impl DockChromeState {
             };
             let strip_config = self.strip_config;
             let state = self.tab_strips.entry(solved_tabs.node).or_default();
+            let (leading, trailing) = self
+                .header_actions
+                .get(&solved_tabs.node)
+                .map(|slots| (slots.leading.as_slice(), slots.trailing.as_slice()))
+                .unwrap_or_default();
             let mut solve_strip = |scroll| {
-                SolvedTabStrip::solve(
+                SolvedTabStrip::solve_with_actions(
                     header,
                     &solved_tabs.members,
                     scroll,
                     direction,
                     strip_config,
+                    leading,
+                    trailing,
                     |member| tab_is_closable(dock, member),
                     |member| measurer.tab_width(member),
                 )
@@ -405,25 +511,17 @@ impl DockChromeState {
             }
         }
 
-        let mut panes = Vec::new();
-        let mut background_contained = BTreeMap::new();
-        for dock_edge in &layout.edge_docks {
-            if let Some(tree) = &dock_edge.tree {
-                collect_tree_panes(surface, tree, &mut panes);
-            }
-        }
-        if let Some(main) = &layout.main {
-            collect_tree_panes(surface, main, &mut panes);
-        }
-        for fl in &layout.contained {
-            let start = panes.len();
-            collect_tree_panes(surface, &fl.tree, &mut panes);
-            if !fl.is_frontmost {
-                for pane in &panes[start..] {
-                    background_contained.insert(pane.item, fl.id);
-                }
-            }
-        }
+        let panes = layout
+            .all_panes()
+            .map(|pane| PanePlacement::from_solved(surface, pane))
+            .filter(|pane| pane.visible_bounds().is_some())
+            .collect();
+        let background_contained = layout
+            .contained
+            .iter()
+            .filter(|frame| !frame.is_frontmost)
+            .flat_map(|frame| frame.tree.panes.iter().map(|pane| (pane.item, frame.id)))
+            .collect();
 
         // Resolve the range against the very same weights and constraints as the
         // rectangles. All consumers, including paint and hit testing, use this flag.
@@ -494,15 +592,6 @@ pub(crate) fn tab_is_closable(dock: &Dockspace, member: &TabMemberInfo) -> bool 
     }
 }
 
-fn collect_tree_panes(surface: SurfaceId, tree: &SolvedTree, out: &mut Vec<PanePlacement>) {
-    for pane in &tree.panes {
-        let placement = PanePlacement::from_solved(surface, pane);
-        if placement.visible_bounds().is_some() {
-            out.push(placement);
-        }
-    }
-}
-
 /// Complete solved surface snapshot (layout, tab strips, popup, and back-to-front panes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolvedSurface(std::sync::Arc<SurfaceSnapshot>);
@@ -541,22 +630,27 @@ impl SolvedSurface {
         &self.0.pane_metrics
     }
 
+    /// Identity of the solved surface.
     pub fn surface(&self) -> SurfaceId {
         self.0.surface
     }
 
+    /// Engine version captured when solving this frame.
     pub fn version(&self) -> u64 {
         self.0.version
     }
 
+    /// Source of the drag in this frame, if any.
     pub fn active_drag_source(&self) -> Option<DragSource> {
         self.0.active_drag_source
     }
 
+    /// Checks the engine version and geometry configuration against this frame.
     pub fn matches(&self, dock: &Dockspace) -> bool {
-        dock.version() == self.0.version
+        dock.version() == self.0.version && dock.config() == &self.0.config
     }
 
+    /// Engine geometry used for both drawing and hit testing.
     pub fn layout(&self) -> &SurfaceLayout {
         &self.0.layout
     }
@@ -571,30 +665,37 @@ impl SolvedSurface {
         Some(&self.0.splitters.get(&id)?.neighbors)
     }
 
+    /// Solved headers keyed by group identity.
     pub fn strips(&self) -> &BTreeMap<NodeId, SolvedTabStrip> {
         &self.0.strips
     }
 
+    /// Header geometry for a visible group.
     pub fn strip(&self, tabs_node: NodeId) -> Option<&SolvedTabStrip> {
         self.0.strips.get(&tabs_node)
     }
 
+    /// Solved overflow menu, if open.
     pub fn popup(&self) -> Option<&SolvedOpenPopup> {
         self.0.popup.as_ref()
     }
 
+    /// Visible pane placements in back-to-front order.
     pub fn panes(&self) -> &[PanePlacement] {
         &self.0.panes
     }
 
+    /// Visible tab entries in paint order.
     pub fn tabs(&self) -> &[PresentedTab] {
         &self.0.tabs
     }
 
+    /// Finds the frontmost visible placement of a pane.
     pub fn placement(&self, item: ItemId) -> Option<PanePlacement> {
         self.0.panes.iter().rfind(|pane| pane.item == item).copied()
     }
 
+    /// Returns the visible tab under the pointer, including its close button.
     pub fn tab_at(&self, point: [f32; 2]) -> Option<PresentedTab> {
         let logical = LogicalPoint::new(f64::from(point[0]), f64::from(point[1])).ok()?;
         let SurfaceHit::TabStrip {
@@ -612,6 +713,7 @@ impl SolvedSurface {
             .copied()
     }
 
+    /// Returns the background frame to raise when activating this pane.
     pub fn background_floating_for(&self, item: ItemId) -> Option<FloatingId> {
         self.0.background_contained.get(&item).copied()
     }
@@ -638,61 +740,58 @@ impl SolvedSurface {
             return None;
         }
 
-        // 1. Contained floating frames in front-to-back Z-order.
-        for fl in self.0.layout.contained.iter().rev() {
-            for slot in &fl.resize_edges {
+        let layout = self.layout();
+        // Handles straddle their layer bounds. Stop at the first opaque owner so
+        // an underlying handle cannot steal a hit from a higher window or island.
+        let owner = layout.topmost_hit_owner(point);
+        for frame in layout.contained.iter().rev() {
+            let id = frame.id;
+            for slot in &frame.resize_edges {
                 if slot.operable && slot.hit_bounds.contains(point) {
                     return Some(SurfaceHit::FloatingResize {
-                        floating: fl.id,
+                        floating: id,
                         edge: slot.edge,
                     });
                 }
             }
-            if fl.clip_bounds.contains(point) {
-                if fl.title_bounds.contains(point) {
-                    return Some(SurfaceHit::FloatingTitle { floating: fl.id });
+            if owner == Some(SurfaceHitOwner::Floating(id)) {
+                if frame.title_bounds.contains(point) {
+                    return Some(SurfaceHit::FloatingTitle { floating: id });
                 }
-                let bg = (!fl.is_frontmost).then_some(fl.id);
-                if let Some(hit) = self.hit_test_tree(&fl.tree, point, bg) {
-                    return Some(hit);
+                let background_floating = (!frame.is_frontmost).then_some(id);
+                return self
+                    .hit_test_tree(&frame.tree, point, background_floating)
+                    .or(Some(SurfaceHit::FloatingBody {
+                        floating: id,
+                        background_floating,
+                    }));
+            }
+        }
+        for island in [true, false] {
+            for dock in layout
+                .edge_docks
+                .iter()
+                .rev()
+                .filter(|dock| dock.is_island() == island)
+            {
+                if dock.resize_handle.is_some_and(|r| r.contains(point)) {
+                    return Some(SurfaceHit::EdgeDockResize { side: dock.side });
                 }
-                // Floating frame body occludes surfaces behind it even on empty chrome margin.
-                return Some(SurfaceHit::FloatingBody {
-                    floating: fl.id,
-                    background_floating: bg,
-                });
+                if matches!(owner, Some(SurfaceHitOwner::IslandEdge(root) | SurfaceHitOwner::DockedEdge(root)) if root == dock.root)
+                {
+                    if !dock.open {
+                        return Some(SurfaceHit::EdgeDockStrip {
+                            side: dock.side,
+                            auto_collapsed: dock.auto_collapsed,
+                        });
+                    }
+                    return self.hit_test_tree(dock.tree.as_ref()?, point, None);
+                }
             }
         }
-
-        // 2. Edge docks (resize handles, collapsed strips, open trees).
-        for dock in &self.0.layout.edge_docks {
-            if dock.resize_handle.is_some_and(|r| r.contains(point)) {
-                return Some(SurfaceHit::EdgeDockResize { side: dock.side });
-            }
-            if !dock.open
-                && dock
-                    .collapsed_strip_bounds
-                    .is_some_and(|r| r.contains(point))
-            {
-                return Some(SurfaceHit::EdgeDockStrip {
-                    side: dock.side,
-                    auto_collapsed: dock.auto_collapsed,
-                });
-            }
-            if let Some(tree) = &dock.tree
-                && let Some(hit) = self.hit_test_tree(tree, point, None)
-            {
-                return Some(hit);
-            }
+        if owner == Some(SurfaceHitOwner::Main) {
+            return self.hit_test_tree(layout.main.as_ref()?, point, None);
         }
-
-        // 3. Main tree.
-        if let Some(main) = &self.0.layout.main
-            && let Some(hit) = self.hit_test_tree(main, point, None)
-        {
-            return Some(hit);
-        }
-
         None
     }
 
@@ -790,43 +889,29 @@ impl SolvedSurface {
 
     /// Resolves a [`TabDropSlot`] when `point` hovers any visible tab bar header, respecting Z-order.
     pub fn tab_drop_slot_at(&self, point: LogicalPoint) -> Option<TabDropSlot> {
-        for fl in self.0.layout.contained.iter().rev() {
-            if fl.clip_bounds.contains(point) {
-                return self.tree_tab_drop_slot(&fl.tree, point);
-            }
-        }
-        for dock in &self.0.layout.edge_docks {
-            if let Some(tree) = &dock.tree
-                && let Some(slot) = self.tree_tab_drop_slot(tree, point)
-            {
-                return Some(slot);
-            }
-        }
-        if let Some(main) = &self.0.layout.main {
-            return self.tree_tab_drop_slot(main, point);
-        }
-        None
+        self.tab_drop_target(point).0
     }
 
-    fn tree_tab_drop_slot(&self, tree: &SolvedTree, point: LogicalPoint) -> Option<TabDropSlot> {
-        for tabs in tree.tabs.iter().rev() {
-            let Some(strip) = self.0.strips.get(&tabs.node) else {
-                continue;
-            };
-            if !strip.header_bounds.contains(point) {
-                continue;
-            }
-            let hovered_tab = match strip.hit_test(point) {
-                Some(TabStripHit::TabBody(key) | TabStripHit::TabClose(key)) => Some(key),
-                _ => None,
-            };
-            return Some(TabDropSlot {
-                surface: self.0.surface,
-                tabs_node: tabs.node,
-                index: strip.drop_index_at(point),
-                hovered_tab,
-            });
+    // A blocked strip must also suppress the engine's fallback node and tear-off targets.
+    pub(crate) fn tab_drop_target(&self, point: LogicalPoint) -> (Option<TabDropSlot>, bool) {
+        if self.popup().is_some() {
+            return (None, true);
         }
-        None
+        let Some(SurfaceHit::TabStrip { tabs_node, .. }) = self.hit_test(point) else {
+            return (None, false);
+        };
+        match self.0.strips[&tabs_node].drop_hit_at(point) {
+            TabStripDropHit::Gap { index, hovered } => (
+                Some(TabDropSlot {
+                    surface: self.surface(),
+                    tabs_node,
+                    index,
+                    hovered_tab: hovered,
+                }),
+                false,
+            ),
+            TabStripDropHit::Blocked => (None, true),
+            TabStripDropHit::Outside => (None, false),
+        }
     }
 }

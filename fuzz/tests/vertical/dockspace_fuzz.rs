@@ -28,6 +28,7 @@ const ASSETS: ItemId = ItemId::const_new::<6>();
 struct InvariantPainter {
     panes: usize,
     splitters: usize,
+    junctions: usize,
     tabs: usize,
     popups: usize,
 }
@@ -90,6 +91,7 @@ impl DockPainter for InvariantPainter {
         junction: &SolvedJunction,
     ) -> Result<(), Self::Error> {
         assert_finite_rect(junction.hit_bounds);
+        self.junctions += 1;
         Ok(())
     }
 
@@ -236,12 +238,7 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
             }
             4 => {
                 // Drag a solved splitter (if present) and verify pointer_up or cancel releases gesture.
-                if let Some(splitter) = surface
-                    .layout()
-                    .main
-                    .as_ref()
-                    .and_then(|tree| tree.splitters.first())
-                {
+                if let Some(splitter) = surface.layout().all_splitters().next() {
                     let start_x = splitter.hit_bounds.x() + splitter.hit_bounds.width() * 0.5;
                     let start_y = splitter.hit_bounds.y() + splitter.hit_bounds.height() * 0.5;
                     if let (Ok(start), Ok(mid), Ok(end)) = (
@@ -386,6 +383,11 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                 }
                 let mut painter = InvariantPainter::default();
                 paint_surface(&surface, &mut painter).unwrap();
+                let layout = surface.layout();
+                assert_eq!(painter.panes, surface.panes().len());
+                assert_eq!(painter.tabs, layout.all_tabs().count());
+                assert_eq!(painter.splitters, layout.all_splitters().count());
+                assert_eq!(painter.junctions, layout.all_junctions().count());
             }
         }
     }

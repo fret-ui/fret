@@ -2101,3 +2101,333 @@ fn floating_splitter_uses_presented_title_and_container_chrome() {
     }
     assert_eq!(original.layout(), solve(&dock, 40.).layout());
 }
+
+#[test]
+fn spacing_and_island_layers_follow_engine_paint_and_hit_order() {
+    use fret_dockspace::{
+        WorkspaceManager,
+        dockspace::{
+            DockEvent, DockSide, EdgeDockMode, EdgeDockSpec, EdgeInsets, LayoutConfig,
+            SurfaceHitOwner,
+        },
+    };
+    let split = DockNode::split(
+        Axis::Horizontal,
+        [(DockNode::pane(MAIN), 1.), (DockNode::pane(FLOAT), 1.)],
+    )
+    .unwrap();
+    let root = RootId::const_new::<2>();
+    let side = DockSide::Left;
+    let surface =
+        DockSurface::new(SURFACE, DockRoot::new(RootId::const_new::<1>(), split)).with_edge_dock(
+            EdgeDockSpec::new(side, DockRoot::new(root, DockNode::pane(FRONT)), 160.),
+        );
+    let mut dock =
+        Dockspace::from_layout(DockLayout::new([surface]).unwrap(), DockPolicy::default()).unwrap();
+    assert_eq!(dock.config(), &LayoutConfig::docked());
+    let frame = |dock: &Dockspace| {
+        solve(
+            dock,
+            &mut DockChromeState::new(),
+            &mut TabTextNodes::new(),
+            &mut TextLayoutCache::new(),
+            800.,
+        )
+    };
+    let original = frame(&dock);
+    let config = LayoutConfig {
+        surface_padding: EdgeInsets::uniform(10.),
+        pane_gap: 14.,
+        edge_dock_gap: 6.,
+        island_inset: EdgeInsets::uniform(12.),
+        ..LayoutConfig::island()
+    };
+    assert!(WorkspaceManager::set_layout_config(&mut dock, config.clone()).unwrap());
+    assert!(!original.matches(&dock));
+    assert!(!WorkspaceManager::set_layout_config(&mut dock, config).unwrap());
+    let reserved = frame(&dock);
+    assert_eq!(
+        reserved.layout().padded_bounds,
+        LogicalRect::new(10., 10., 780., 280.).unwrap()
+    );
+    assert_eq!(reserved.layout().main_bounds.x(), 176.);
+    let split = reserved.layout().all_splitters().next().unwrap();
+    assert_eq!(split.after_bounds.x() - split.before_bounds.max().x(), 14.);
+    assert!(
+        reserved
+            .hit_test(LogicalPoint::new(4., 100.).unwrap())
+            .is_none()
+    );
+    assert!(
+        WorkspaceManager::set_edge_dock_mode(&mut dock, SURFACE, side, EdgeDockMode::Island)
+            .unwrap()
+    );
+    assert!(
+        dock.drain_events()
+            .contains(&DockEvent::EdgeDockModeChanged {
+                surface: SURFACE,
+                side,
+                mode: EdgeDockMode::Island
+            })
+    );
+    let island = frame(&dock);
+    let layout = island.layout();
+    assert_eq!(layout.main_bounds, layout.padded_bounds);
+    let edge = &layout.edge_docks[0];
+    assert_eq!(edge.mode, EdgeDockMode::Island);
+    assert_eq!(edge.bounds.x(), 22.);
+    let handle = LogicalPoint::new(edge.bounds.max().x() + 1., edge.bounds.center().y()).unwrap();
+    assert_eq!(
+        island.hit_test(handle),
+        Some(SurfaceHit::EdgeDockResize { side })
+    );
+    let point = edge.bounds.center();
+    assert_eq!(
+        layout.topmost_hit_owner(point),
+        Some(SurfaceHitOwner::IslandEdge(root))
+    );
+    assert_eq!(island.pane_hit(point).unwrap().0.item, FRONT);
+    assert_eq!(island.panes().last().unwrap().item, FRONT);
+    let mut recorder = Recorder::default();
+    paint_surface(&island, &mut recorder).unwrap();
+    assert_eq!(
+        recorder.0,
+        [
+            PaintOp::Pane(MAIN),
+            PaintOp::Pane(FLOAT),
+            PaintOp::Pane(FRONT)
+        ]
+    );
+
+    use fret_dockspace::dockspace::EdgeDockPolicy;
+    let mut locked = dock.to_layout();
+    let mut policy = EdgeDockPolicy::default_for(side);
+    policy.forced_mode = Some(EdgeDockMode::Docked);
+    assert!(
+        locked
+            .apply_edge_dock_policy(SURFACE, side, policy)
+            .unwrap()
+    );
+    let mut dock = Dockspace::from_layout(locked, DockPolicy::default()).unwrap();
+    assert!(!frame(&dock).layout().edge_docks[0].allow_mode_change);
+    assert!(
+        WorkspaceManager::set_edge_dock_mode(&mut dock, SURFACE, side, EdgeDockMode::Island)
+            .is_err()
+    );
+    assert_eq!(
+        dock.edge_dock_mode(SURFACE, side),
+        Some(EdgeDockMode::Docked)
+    );
+    assert!(dock.drain_events().is_empty());
+}
+
+#[test]
+fn header_actions_route_only_matching_clicks_and_block_drops_in_both_directions() {
+    use fret_dockspace::{
+        dockspace::DragHoverState,
+        dockspace_chrome::{HeaderActionId, HeaderActionSlot},
+    };
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        let mut dock = make_dock([]);
+        let node = dock.item_location(MAIN).unwrap().node;
+        let mut chrome = DockChromeState::new();
+        chrome.strip_config.action_spacing = 4.;
+        let pin = HeaderActionId::Pin;
+        let menu = HeaderActionId::PaneMenu;
+        chrome.set_header_actions(
+            node,
+            &[
+                HeaderActionSlot::new(pin, f64::NAN, 10),
+                HeaderActionSlot::new(pin, 36., 1),
+            ],
+            &[HeaderActionSlot::new(menu, 36., 9)],
+        );
+        let render = |chrome: &mut DockChromeState, dock: &Dockspace, width| {
+            chrome
+                .solve(
+                    dock,
+                    SURFACE,
+                    LogicalRect::new(0., 0., width, 300.).unwrap(),
+                    direction,
+                    &DefaultMetrics,
+                    &mut TabLabelMeasurer::new(
+                        &mut TextLayoutCache::new(),
+                        &mut TabTextNodes::new(),
+                        TextStyle::default().resolve(Direction::Ltr, None, 13.),
+                        1.,
+                    ),
+                )
+                .unwrap()
+        };
+        assert_eq!(chrome, chrome.clone());
+        let narrow = render(&mut chrome, &dock, 110.);
+        let strip = narrow.strip(node).unwrap();
+        assert_eq!(strip.hidden_actions, [pin]);
+        assert!(strip.leading_actions.is_empty());
+        assert_eq!(strip.trailing_actions[0].id, menu);
+        assert!(
+            narrow
+                .tab_drop_slot_at(strip.overflow_menu.unwrap().center())
+                .is_none()
+        );
+        let frame = render(&mut chrome, &dock, 360.);
+        let strip = frame.strip(node).unwrap();
+        assert!(strip.hidden_actions.is_empty());
+        let first = strip.leading_actions[0].bounds.center();
+        let last = strip.trailing_actions[0].bounds.center();
+        assert_eq!(first.x() < last.x(), direction == LayoutDirection::Ltr);
+        let mut input = DockInputController::new();
+        let primary = PointerButton::Primary;
+        for (start, end, action) in [
+            (first, last, None),
+            (first, first, Some(pin)),
+            (last, last, Some(menu)),
+        ] {
+            assert!(frame.tab_drop_slot_at(start).is_none());
+            assert!(
+                matches!(frame.hit_test(start), Some(SurfaceHit::TabStrip { tabs_node, hit: TabStripHit::Action(_), .. }) if tabs_node == node)
+            );
+            let (route, down) = input
+                .pointer_down(
+                    &mut dock,
+                    &mut chrome,
+                    &frame,
+                    start,
+                    primary,
+                    CLEAR,
+                    &DefaultMetrics,
+                )
+                .unwrap();
+            assert_eq!(route, PointerRoute::Dock);
+            assert!(input.owns_press(primary));
+            assert!(down.header_action.is_none());
+            let up = input
+                .pointer_up(
+                    &mut dock,
+                    &mut chrome,
+                    &frame,
+                    end,
+                    primary,
+                    &DefaultMetrics,
+                )
+                .unwrap();
+            assert_eq!(up.header_action, action.map(|id| (node, id)));
+            assert!(!input.has_active_gesture(&dock));
+        }
+        input
+            .pointer_down(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                first,
+                primary,
+                CLEAR,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert!(input.cancel_pointer(&mut dock, primary));
+        let cancelled = input
+            .pointer_up(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                first,
+                primary,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert!(cancelled.header_action.is_none());
+        let start = tab_center(&frame, MAIN);
+        assert_eq!(
+            frame.tab_drop_slot_at(start).unwrap().hovered_tab,
+            Some(TabKey::Item(MAIN))
+        );
+        let before = dock.to_layout();
+        input
+            .pointer_down(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                start,
+                primary,
+                CLEAR,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        let moved = input
+            .pointer_move(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                last,
+                DragModifiers::default(),
+                Duration::from_millis(25),
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert_eq!(moved.drag_hover, Some(DragHoverState::OwnChrome));
+        let up = input
+            .pointer_up(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                last,
+                primary,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert!(up.header_action.is_none());
+        assert_eq!(dock.to_layout(), before);
+    }
+}
+
+#[test]
+fn floating_reference_and_title_clamp_survive_a_frame_and_preset_round_trip() {
+    use fret_dockspace::{
+        WorkspaceManager,
+        dockspace::{FloatingChromeQuery, LayoutConfig, LayoutMetrics},
+    };
+    struct InvalidTitle;
+    impl LayoutMetrics for InvalidTitle {
+        fn floating_title_height(&self, _: FloatingChromeQuery<'_>, _: &LayoutConfig) -> f64 {
+            f64::NAN
+        }
+    }
+    let work = LogicalRect::new(0., 28., 640., 360.).unwrap();
+    let mut dock = make_dock([FloatingSpec::new(
+        FloatingId::const_new::<1>(),
+        DockRoot::new(RootId::const_new::<2>(), DockNode::pane(FLOAT)),
+        LogicalRect::new(24., 48., 320., 180.).unwrap(),
+    )
+    .with_work_rect(work)]);
+    let mut workspace = WorkspaceManager::new();
+    workspace.save_preset("float", &dock);
+    workspace.apply_preset("float", &mut dock).unwrap();
+    assert_eq!(
+        dock.to_layout().surfaces[0].floating[0].work_rect,
+        Some(work)
+    );
+    let solved = DockChromeState::new()
+        .solve_frame(
+            &mut dock,
+            SURFACE,
+            work,
+            LayoutDirection::Ltr,
+            &InvalidTitle,
+            &mut TabLabelMeasurer::new(
+                &mut TextLayoutCache::new(),
+                &mut TabTextNodes::new(),
+                TextStyle::default().resolve(Direction::Ltr, None, 13.),
+                1.,
+            ),
+        )
+        .unwrap();
+    let replay = dock
+        .solve(SURFACE, work, LayoutDirection::Ltr, solved.pane_metrics())
+        .unwrap();
+    assert_eq!(&replay, solved.layout());
+    assert_eq!(
+        replay.contained[0].title_bounds.height(),
+        dock.config().floating_title_height
+    );
+}

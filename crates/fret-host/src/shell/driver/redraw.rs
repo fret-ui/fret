@@ -200,7 +200,7 @@ impl HostSession {
                     text: &mut self.text,
                     titles: &mut titles,
                     strips: solved.strips(),
-                    floating: &solved.layout().contained,
+                    layout: Some(solved.layout()),
                     scale: mapping.scale(),
                     palette,
                     chrome: None,
@@ -412,7 +412,7 @@ fn compose_dock<A: HostApp>(
                 text,
                 titles: &mut titles,
                 strips: surface.strips(),
-                floating: &surface.layout().contained,
+                layout: Some(surface.layout()),
                 scale: mapping.scale(),
                 palette,
                 #[cfg(feature = "backend-cpu")]

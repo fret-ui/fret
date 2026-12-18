@@ -7,7 +7,7 @@ use dockspace::{
     DragModifiers, DragSource, DragUpdate, FloatingId, ItemId, LayoutMetrics, LogicalPoint, NodeId,
     SplitterAdjustment, SplitterId, SurfaceId, TabKey,
 };
-use dockspace_chrome::TabStripHit;
+use dockspace_chrome::{HeaderActionId, TabStripHit};
 use fret_core::{
     InputDeviceId, KeyCode, KeyStroke, Modifiers, NavDirection, PointerButton, PointerId, SeatId,
     input::GestureSlop,
@@ -21,7 +21,9 @@ const TAB_SCROLL_STEP_PX: f64 = 120.0;
 /// The last known placement and local position for an exact pointer's captured pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneCapture {
+    /// Last committed pane placement.
     pub placement: PanePlacement,
+    /// Pointer position relative to the pane origin.
     pub local: [f32; 2],
 }
 
@@ -32,8 +34,11 @@ pub enum PointerRoute {
     Dock,
     /// Delivered to an application pane at pane-local coordinates.
     Pane {
+        /// Destination pane.
         item: ItemId,
+        /// Pointer position in pane coordinates.
         local: [f32; 2],
+        /// Background frame to raise before delivering the event.
         raise_floating: Option<FloatingId>,
     },
     /// Blocked by an overlay, popup backdrop, or occluded clearance.
@@ -42,10 +47,19 @@ pub enum PointerRoute {
 
 /// Result of handling one pointer edge inside [`DockInputController`].
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct DockInputOutcome {
+    /// Group and action activated by a matching primary press and release.
+    pub header_action: Option<(NodeId, HeaderActionId)>,
+    /// Engine feedback for this drag sample, including chrome-blocked targets.
+    pub drag_hover: Option<dockspace::DragHoverState>,
+    /// Whether the host should schedule a frame.
     pub repaint: bool,
+    /// Result of an attempted close, including pending approvals.
     pub close_outcome: Option<CloseOutcome>,
+    /// Pane requesting keyboard focus.
     pub focus_item: Option<ItemId>,
+    /// Whether the controller owns the primary gesture.
     pub manipulating: bool,
     /// Native window effects from an operation that also reports requested focus.
     pub window_effects: Vec<DockEffect>,
@@ -100,6 +114,7 @@ impl PendingDrag {
 pub struct DockInputController {
     pending_drag: Option<PendingDrag>,
     primary_press: Option<(SeatId, DockPointerButton)>,
+    pressed_action: Option<(SurfaceId, NodeId, HeaderActionId)>,
     pressed_close: Option<(SurfaceId, TabPress)>,
     splitter_click: Option<SplitterClick>,
     keyboard: Option<KeyboardResize>,
@@ -107,7 +122,7 @@ pub struct DockInputController {
     pointer_anchor: Option<LogicalPoint>,
     slop: f64,
     middle_press: Option<MiddlePress>,
-    last_drag_update: Option<DragUpdate>,
+    last_drag_update: Option<(SurfaceId, LogicalPoint, DragUpdate)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -124,8 +139,11 @@ struct KeyboardResize {
 /// represents the default mouse and keeps single-pointer host routing unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DockPointerButton {
+    /// Originating input device.
     pub device: InputDeviceId,
+    /// Pointer within that device.
     pub pointer: PointerId,
+    /// Button owning the gesture.
     pub button: PointerButton,
 }
 
@@ -149,6 +167,7 @@ pub struct DockPress {
 }
 
 impl DockPress {
+    /// Records the button, seat and monotonic event time.
     pub fn new(edge: impl Into<DockPointerButton>, seat: SeatId, time: Duration) -> Self {
         Self {
             seat,
@@ -238,10 +257,12 @@ struct MiddlePress {
 }
 
 impl DockInputController {
+    /// Creates an idle input controller.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Whether a primary press or engine gesture is active.
     pub fn has_active_gesture(&self, dock: &Dockspace) -> bool {
         self.primary_press.is_some() || dock.has_active_gesture()
     }
@@ -484,6 +505,11 @@ impl DockInputController {
                     outcome.manipulating = true;
                     Ok((PointerRoute::Dock, outcome))
                 }
+                TabStripHit::Action(id) => {
+                    self.pressed_action = Some((sid, tabs_node, id));
+                    outcome.manipulating = true;
+                    Ok((PointerRoute::Dock, outcome))
+                }
                 TabStripHit::TabClose(key) => {
                     self.pressed_close = Some((sid, TabPress { tabs_node, key }));
                     outcome.manipulating = true;
@@ -670,8 +696,8 @@ impl DockInputController {
 
         if dock.is_dragging() {
             let update = drag_update(surface, point, modifiers, now, desktop);
-            let _ = dock.update_drag(&update, metrics)?;
-            self.last_drag_update = Some(update);
+            outcome.drag_hover = Some(dock.update_drag(&update, metrics)?.hover_state);
+            self.last_drag_update = Some((surface.surface(), point, update));
             outcome.repaint = true;
             outcome.manipulating = true;
             return Ok(outcome);
@@ -710,6 +736,18 @@ impl DockInputController {
             return Ok(outcome);
         }
         self.primary_press = None;
+        if let Some(pressed) = self.pressed_action.take() {
+            if let Some(SurfaceHit::TabStrip {
+                tabs_node,
+                hit: TabStripHit::Action(id),
+                ..
+            }) = surface.hit_test(point)
+                && pressed == (surface.surface(), tabs_node, id)
+            {
+                outcome.header_action = Some((tabs_node, id));
+            }
+            return Ok(outcome);
+        }
         if let Some((sid, pressed)) = self.pressed_close.take() {
             if sid == surface.surface()
                 && let Some(SurfaceHit::TabStrip {
@@ -749,9 +787,8 @@ impl DockInputController {
         if dock.is_dragging() {
             let (modifiers, now, desktop) = self.last_drag_update.take().map_or_else(
                 || (DragModifiers::default(), Duration::ZERO, None),
-                |last| {
-                    let current =
-                        last.surface == Some(surface.surface()) && last.local_pos == Some(point);
+                |(origin, position, last)| {
+                    let current = origin == surface.surface() && position == point;
                     (last.modifiers, last.now, last.desktop.filter(|_| current))
                 },
             );
@@ -762,9 +799,12 @@ impl DockInputController {
                 sample.time.unwrap_or(now),
                 desktop,
             );
-            if let Err(error) = dock.update_drag(&update, metrics) {
-                dock.cancel_drag();
-                return Err(error);
+            match dock.update_drag(&update, metrics) {
+                Ok(status) => outcome.drag_hover = Some(status.hover_state),
+                Err(error) => {
+                    dock.cancel_drag();
+                    return Err(error);
+                }
             }
             let _ = dock.commit_drag()?;
             outcome.repaint = true;
@@ -870,6 +910,7 @@ impl DockInputController {
         self.pending_drag = None;
         self.last_drag_update = None;
         self.splitter_click = None;
+        self.pressed_action = None;
         self.pressed_close = None;
         self.keyboard = None;
         dock.cancel_all_gestures();
@@ -1272,16 +1313,21 @@ fn drag_update(
             desktop.hovered_surface == Some(surface.surface()) && !desktop.over_foreign_window
         })
     });
-    DragUpdate {
-        surface: Some(surface.surface()),
-        local_pos: Some(point),
-        surface_bounds: Some(layout.bounds),
-        direction: layout.direction,
-        tab_slot: tab_point.and_then(|point| surface.tab_drop_slot_at(point)),
-        modifiers,
-        now,
-        desktop,
+    let mut update = match desktop {
+        Some(desktop) => DragUpdate::desktop(desktop, layout.direction, now),
+        None => DragUpdate::local(
+            surface.surface(),
+            point,
+            layout.bounds,
+            layout.direction,
+            now,
+        ),
+    };
+    update.modifiers = modifiers;
+    if let Some(point) = tab_point {
+        (update.tab_slot, update.over_own_chrome) = surface.tab_drop_target(point);
     }
+    update
 }
 
 fn select_popup_tab(
@@ -1335,6 +1381,7 @@ impl Default for TabSpringLoad {
 }
 
 impl TabSpringLoad {
+    /// Uses the specified hover delay before activating a tab.
     pub fn new(delay: Duration) -> Self {
         Self {
             delay,

@@ -2,6 +2,7 @@
 //!
 //! The caller owns frame time, pane runtimes, rendering, and native window lifecycle.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub use dockspace;
 pub use dockspace_chrome;
