@@ -192,7 +192,7 @@ struct ChromeDraw {
 pub(super) enum ChromePaint {
     Quad(Rect, Color, BorderWidths, QuadPaint, Option<BoxShadow>),
     Label([f32; 2], Color, Range<usize>),
-    Icon(IconId, Color),
+    Icon(IconId, Color, Rect),
 }
 
 impl ChromeFrame {
@@ -232,21 +232,35 @@ impl ChromeFrame {
     }
 
     fn accumulate(&self, next: &Self, damage: &mut DamageRegion) {
-        for index in 0..self.draws.len().max(next.draws.len()) {
-            let old = self.draws.get(index);
-            let new = next.draws.get(index);
-            let equal = old.zip(new).is_some_and(|(old, new)| {
-                old.bounds == new.bounds
-                    && old.clip == new.clip
-                    && old.pane_count == new.pane_count
-                    && match (&old.paint, &new.paint) {
-                        (ChromePaint::Label(a, ac, ar), ChromePaint::Label(b, bc, br)) => {
-                            a == b && ac == bc && self.glyphs[ar.clone()] == next.glyphs[br.clone()]
-                        }
-                        (a, b) => a == b,
+        let same = |old: &ChromeDraw, new: &ChromeDraw| {
+            old.bounds == new.bounds
+                && old.clip == new.clip
+                && old.pane_count == new.pane_count
+                && match (&old.paint, &new.paint) {
+                    (ChromePaint::Label(a, ac, ar), ChromePaint::Label(b, bc, br)) => {
+                        a == b && ac == bc && self.glyphs[ar.clone()] == next.glyphs[br.clone()]
                     }
-            });
-            if equal {
+                    (a, b) => a == b,
+                }
+        };
+        // Inserting a dot or removing an icon shifts later draw indices. Keep the
+        // unchanged suffix (including other cards) out of the damage region.
+        let suffix = if self.draws.len() != next.draws.len() {
+            self.draws
+                .iter()
+                .rev()
+                .zip(next.draws.iter().rev())
+                .take_while(|(a, b)| same(a, b))
+                .count()
+        } else {
+            0
+        };
+        let old_draws = &self.draws[..self.draws.len() - suffix];
+        let new_draws = &next.draws[..next.draws.len() - suffix];
+        for index in 0..old_draws.len().max(new_draws.len()) {
+            let old = old_draws.get(index);
+            let new = new_draws.get(index);
+            if old.zip(new).is_some_and(|(a, b)| same(a, b)) {
                 continue;
             }
             for draw in old.into_iter().chain(new) {

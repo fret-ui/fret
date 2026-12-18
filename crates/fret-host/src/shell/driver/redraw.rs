@@ -147,7 +147,7 @@ where
 {
     super::dock_paint::paint_window(surface, painter)?;
     if let Some(overlay) = surface.overlay {
-        fret_dockspace::DockPainter::paint_pane(painter, overlay)?;
+        painter.paint_content(overlay)?;
     }
     Ok(())
 }
@@ -185,9 +185,15 @@ impl HostSession {
             ..Default::default()
         };
         app.dock_environment(&environment);
-        let solved = dock.prepare(app, &mut self.text, mapping.logical_size(), mapping.scale());
-        let solved = solved.inspect_err(|_| dock.titles.clear(&mut self.text))?;
         let palette = dock.chrome_theme(app, &environment);
+        let solved = dock.prepare_with_theme(
+            app,
+            &mut self.text,
+            mapping.logical_size(),
+            mapping.scale(),
+            palette,
+        );
+        let solved = solved.inspect_err(|_| dock.titles.clear(&mut self.text))?;
         let mut list = DrawList::new();
         list.set_font_scope(self.text.font_scope());
         let cpu = self.rendering.cpu.get_or_insert_with(Default::default);
@@ -2129,11 +2135,13 @@ impl<A: HostApp> Driver<A> {
         let mapping = window.coordinates.mapping();
         let dock = host.dock.as_mut().ok_or(HostError::Dock)?;
         self.app.dock_environment(&window.environment);
-        let solved = dock.prepare(
+        let palette = dock.chrome_theme(&self.app, &window.environment);
+        let solved = dock.prepare_with_theme(
             &self.app,
             &mut host.text,
             mapping.logical_size(),
             mapping.scale(),
+            palette,
         )?;
         let result = render(host, &mut self.app, &solved);
         #[cfg(feature = "devtools")]
@@ -3182,6 +3190,131 @@ mod tests {
     use fret_core::{
         GamepadRepeatSettings, InputEvent, NavDirection, NodeKind, NodeStyle, SeatId, UiTree,
     };
+
+    #[cfg(feature = "backend-cpu")]
+    #[test]
+    fn dock_card_damage_matches_cold_capture_after_each_visual_change() {
+        use super::super::dock_damage::DockDamage;
+        use crate::session::{
+            DockChromeTheme, DockHeaderActionVisual, DockTabDecoration, HeaderActionId,
+            HeaderActionSlot, HostConfig, SurfaceCoordinates,
+        };
+        use dockspace::{DockLayout, DockNode, EdgeInsets, ItemId};
+        use fret_cpu::{CpuTarget, CpuUiRenderer};
+        use fret_render::{Color, Icon, IconPath, IconStyle};
+
+        const SIZE: [u32; 2] = [420, 144];
+        let coordinates = SurfaceCoordinates::new(SIZE, 1., 1.);
+        let mapping = coordinates.mapping();
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut host = HostSession::new(HostConfig::default(), ui);
+        host.text_cache_mut()
+            .register_font_bytes(ttf_noto_sans::REGULAR);
+        let pane = SurfaceId::ROOT;
+        let item = ItemId::try_new(pane.0).unwrap();
+        host.set_dockspace(DockLayout::single(DockNode::tabs([item])))
+            .unwrap();
+        let mut config = host.dock_layout_config().unwrap().clone();
+        config.surface_padding = EdgeInsets::uniform(6.);
+        host.set_dock_layout_config(config).unwrap();
+        let mut palette = DockChromeTheme::dark();
+        palette.group_corner_radius = 6.;
+        palette.group_border = Some(Color::WHITE);
+        palette.canvas_backdrop = Some(Color::BLACK);
+        let action = HeaderActionId::Pin;
+        host.set_dock_header_actions(
+            host.dock_tabs_node(pane).unwrap(),
+            &[],
+            &[HeaderActionSlot::new(action, 28., 1)],
+        )
+        .unwrap();
+        let icon = |path: &'static str| Icon::new([IconPath::new(path, IconStyle::Fill)]);
+        let first = icon("M2 2H22V22H2Z");
+        let second = icon("M12 2L22 22H2Z");
+        let mut tab = DockTabDecoration::default().with_icon(Some(first.clone()));
+        let mut damage = DockDamage::default();
+        let mut renderer = CpuUiRenderer::new();
+        let [width, height] = SIZE;
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        for frame in 0..9 {
+            match frame {
+                1 => tab = tab.with_dirty(true),
+                2 => tab = tab.with_icon(Some(second.clone())),
+                3 => host.set_dock_header_action_visual(
+                    action,
+                    DockHeaderActionVisual::default().with_icon(Some(first.clone())),
+                ),
+                4 => palette.group_border = Some(Color::from_srgb8(130, 150, 170, 255)),
+                5 => tab = tab.with_dirty(false),
+                6 => palette.group_corner_radius = 12.,
+                7 => palette.canvas_backdrop = Some(Color::from_srgb8(30, 31, 35, 255)),
+                _ => {}
+            }
+            host.set_dock_chrome(Some(palette), Default::default())
+                .unwrap();
+            host.set_dock_tab_decoration(pane, tab.clone()).unwrap();
+            let cold = host.capture_dock_composite(&mut (), coordinates).unwrap();
+            let dock = host.dock.as_mut().unwrap();
+            let solved = dock
+                .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+                .unwrap();
+            let mut list = DrawList::new();
+            list.set_font_scope(host.text.font_scope());
+            damage.begin(true, list.font_scope());
+            // Reuse the captured pane list so only the host chrome can dirty pixels.
+            compose_surface(&mut list, mapping, |list| {
+                paint_dock_window(
+                    &solved,
+                    &mut Painter {
+                        list,
+                        text: &mut host.text,
+                        titles: &mut dock.titles,
+                        strips: solved.strips(),
+                        layout: Some(solved.layout()),
+                        scale: 1.,
+                        palette,
+                        chrome: Some(damage.chrome()),
+                        pane: |placement, list: &mut DrawList, _: &mut TextLayoutCache| {
+                            compose_pane(list, &host.surfaces[&pane].0.list, placement, |slot| slot)
+                        },
+                    },
+                )
+            })
+            .unwrap();
+            let region = damage.finish(mapping);
+            let stats = renderer
+                .render(
+                    &list,
+                    CpuTarget {
+                        pixels: &mut pixels,
+                        width,
+                        height,
+                        stride: width as usize * 4,
+                        format: Default::default(),
+                        scale_factor: 1.,
+                    },
+                    region,
+                    &host.text,
+                )
+                .unwrap();
+            if (1..=6).contains(&frame) {
+                assert!(
+                    (1..(width * height) as usize).contains(&stats.pixels_touched),
+                    "frame {frame}: {region:?}"
+                );
+            } else if frame == 8 {
+                assert!(region.is_empty());
+            }
+            assert!(
+                pixels == cold.rgba(),
+                "frame {frame}, first differing byte {:?}",
+                pixels.iter().zip(cold.rgba()).position(|(a, b)| a != b)
+            );
+            damage.commit();
+        }
+    }
 
     #[test]
     fn redraw_cancels_a_failed_acquisition_but_not_a_pending_native_release() {

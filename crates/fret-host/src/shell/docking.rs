@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
+    sync::Arc,
     time::Instant,
 };
 
@@ -16,7 +17,10 @@ use fret_dockspace::TabLabelMeasurer;
 use fret_dockspace::{
     DockChromeState, DockInputController, PaneCapture, PanePlacement, SolvedSurface, StaticMetrics,
 };
-use fret_dockspace::{TabTextNodes, WorkspaceManager, dockspace_chrome::HeaderActionSlot};
+use fret_dockspace::{
+    TabTextNodes, WorkspaceManager,
+    dockspace_chrome::{HeaderActionId, HeaderActionSlot},
+};
 use fret_render::Color;
 use fret_render::{DrawList, SurfaceMapping};
 use winit::window::Theme;
@@ -308,6 +312,18 @@ pub struct DockChromeTheme {
     pub guide_cue: Color,
     pub guide_active_cue: Color,
     pub guide_shadow: Color,
+    /// Outer radius of pane cards in logical pixels.
+    pub group_corner_radius: f32,
+    /// Optional inset stroke around each pane card.
+    pub group_border: Option<Color>,
+    /// Inset stroke width in logical pixels.
+    pub group_border_width: f32,
+    /// Work area color visible through layout gaps and surface padding.
+    pub canvas_backdrop: Option<Color>,
+    /// Unsaved-change dot color. Defaults to contrasting amber.
+    pub dirty_indicator: Option<Color>,
+    /// Leading tab icon extent in logical pixels.
+    pub tab_icon_size: f32,
 }
 
 impl DockChromeTheme {
@@ -355,6 +371,66 @@ impl DockChromeTheme {
         sanitize_color(self.active_tab_indicator.unwrap_or(self.focus))
     }
 
+    /// Finite nonnegative outer radius, constrained to the card at paint time.
+    #[must_use]
+    pub fn resolved_group_corner_radius(&self) -> f32 {
+        finite_extent(self.group_corner_radius)
+    }
+
+    /// Sanitized optional card outline color.
+    #[must_use]
+    pub fn resolved_group_border(&self) -> Option<Color> {
+        self.group_border.map(sanitize_color)
+    }
+
+    /// Finite nonnegative inset border width.
+    #[must_use]
+    pub fn resolved_group_border_width(&self) -> f32 {
+        finite_extent(self.group_border_width)
+    }
+
+    /// Sanitized optional work area background.
+    #[must_use]
+    pub fn resolved_canvas_backdrop(&self) -> Option<Color> {
+        self.canvas_backdrop.map(sanitize_color)
+    }
+
+    /// Finite leading icon extent in the range 0–24 logical pixels.
+    #[must_use]
+    pub fn resolved_tab_icon_size(&self) -> f32 {
+        finite_extent(self.tab_icon_size).min(24.)
+    }
+
+    /// Resolves the unsaved-change cue against resting and interactive tab fills.
+    #[must_use]
+    pub fn resolved_dirty_indicator(&self) -> Color {
+        if let Some(color) = self.dirty_indicator {
+            return sanitize_color(color);
+        }
+        let backgrounds =
+            [self.chrome, self.selected, self.hover, self.pressed].map(sanitize_color);
+        let contrast = |ink| {
+            backgrounds
+                .iter()
+                .map(|&bg| contrast_ratio(ink, bg))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let bright = Color::from_srgb8(255, 199, 76, 255);
+        let deep = Color::from_srgb8(112, 55, 0, 255);
+        let amber = if contrast(bright) >= contrast(deep) {
+            bright
+        } else {
+            deep
+        };
+        if contrast(amber) >= 3.0 {
+            amber
+        } else if contrast(Color::WHITE) >= contrast(Color::BLACK) {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        }
+    }
+
     pub fn dark() -> Self {
         Self {
             hover: Color::from_srgb8(68, 80, 98, 255),
@@ -363,6 +439,12 @@ impl DockChromeTheme {
             chrome: Color::from_linear(0.035, 0.043, 0.053, 1.0),
             selected: Color::from_linear(0.069, 0.091, 0.116, 1.0),
             ink: Color::from_linear(0.88, 0.91, 0.94, 1.0),
+            group_corner_radius: 0.,
+            group_border: None,
+            group_border_width: 1.,
+            canvas_backdrop: None,
+            dirty_indicator: None,
+            tab_icon_size: 15.,
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
@@ -388,6 +470,12 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(223, 223, 227, 255),
             selected: Color::from_srgb8(244, 244, 246, 255),
             ink: Color::from_srgb8(27, 27, 30, 255),
+            group_corner_radius: 0.,
+            group_border: None,
+            group_border_width: 1.,
+            canvas_backdrop: None,
+            dirty_indicator: None,
+            tab_icon_size: 15.,
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
@@ -413,6 +501,12 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(0, 0, 0, 255),
             selected: Color::from_srgb8(24, 24, 30, 255),
             ink: Color::from_srgb8(255, 255, 255, 255),
+            group_corner_radius: 0.,
+            group_border: None,
+            group_border_width: 1.,
+            canvas_backdrop: None,
+            dirty_indicator: None,
+            tab_icon_size: 15.,
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
@@ -438,6 +532,12 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(255, 255, 255, 255),
             selected: Color::from_srgb8(232, 236, 242, 255),
             ink: Color::from_srgb8(0, 0, 0, 255),
+            group_corner_radius: 0.,
+            group_border: None,
+            group_border_width: 1.,
+            canvas_backdrop: None,
+            dirty_indicator: None,
+            tab_icon_size: 15.,
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
@@ -454,6 +554,10 @@ impl DockChromeTheme {
             guide_shadow: Color::from_srgb8(0, 0, 0, 72),
         }
     }
+}
+
+fn finite_extent(value: f32) -> f32 {
+    if value.is_finite() { value.max(0.) } else { 0. }
 }
 
 impl Default for DockChromeTheme {
@@ -512,13 +616,113 @@ pub enum UnknownPanePolicy {
     PruneAndReport,
 }
 
+/// Presentation metadata independent of a pane's title and close affordance.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DockTabDecoration {
+    icon: Option<fret_render::Icon>,
+    dirty: bool,
+}
+
+impl DockTabDecoration {
+    /// Sets or removes the leading monochrome icon.
+    #[must_use]
+    pub fn with_icon(mut self, icon: Option<fret_render::Icon>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    /// Shows or hides the unsaved-change dot.
+    #[must_use]
+    pub fn with_dirty(mut self, dirty: bool) -> Self {
+        self.dirty = dirty;
+        self
+    }
+
+    /// Returns the leading icon, if configured.
+    pub fn icon(&self) -> Option<&fret_render::Icon> {
+        self.icon.as_ref()
+    }
+
+    /// Whether the pane has unsaved changes.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+}
+
+/// Icon and accessible name shared by header slots with the same action ID.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DockHeaderActionVisual {
+    icon: Option<fret_render::Icon>,
+    label: String,
+}
+
+impl DockHeaderActionVisual {
+    /// Sets a monochrome icon or restores the built-in glyph.
+    #[must_use]
+    pub fn with_icon(mut self, icon: Option<fret_render::Icon>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    /// Sets the accessible button name. Empty labels use the built-in name.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// Returns the custom icon, if configured.
+    pub fn icon(&self) -> Option<&fret_render::Icon> {
+        self.icon.as_ref()
+    }
+
+    /// Returns the custom accessible name.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TabInsets {
+    pub(super) icon: f64,
+    pub(super) dot: f64,
+}
+
+impl TabInsets {
+    pub(super) fn new(tab: &DockTabDecoration, icon_size: f32, height: f64) -> Self {
+        Self {
+            icon: if tab.icon.is_some() {
+                f64::from(icon_size).min(height)
+            } else {
+                0.
+            },
+            dot: if tab.dirty { 6.0_f64.min(height) } else { 0. },
+        }
+    }
+
+    pub(super) fn leading(self) -> f64 {
+        if self.icon > 0. { self.icon + 5. } else { 0. }
+    }
+    pub(super) fn trailing(self) -> f64 {
+        if self.dot > 0. { self.dot + 6. } else { 0. }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct DockVisuals {
+    pub(super) tabs: HashMap<ItemId, DockTabDecoration>,
+    pub(super) actions: HashMap<HeaderActionId, DockHeaderActionVisual>,
+}
+
 type ChromeHit = (
     dockspace::NodeId,
     fret_dockspace::dockspace_chrome::TabStripHit,
 );
-#[derive(Default)]
 pub(super) struct DockTitles {
     pub(super) nodes: TabTextNodes,
+    pub(super) visuals: Arc<DockVisuals>,
+    pub(super) decoration_width: f64,
+    pub(super) card_bounds: HashMap<ItemId, LogicalRect>,
     pub(super) metrics: DockMetrics,
     pub(super) hover: Option<ChromeHit>,
     pub(super) pressed: Option<ChromeHit>,
@@ -527,6 +731,27 @@ pub(super) struct DockTitles {
     pub(super) popup: Option<dockspace::NodeId>,
     pub(super) highlight: Option<TabKey>,
 }
+impl Default for DockTitles {
+    fn default() -> Self {
+        // Native composition temporarily takes the title cache every frame.
+        static EMPTY: std::sync::LazyLock<Arc<DockVisuals>> =
+            std::sync::LazyLock::new(Arc::default);
+        Self {
+            nodes: TabTextNodes::default(),
+            visuals: Arc::clone(&EMPTY),
+            decoration_width: 0.,
+            card_bounds: HashMap::new(),
+            metrics: DockMetrics::default(),
+            hover: None,
+            pressed: None,
+            focus: None,
+            splitter_focus: None,
+            popup: None,
+            highlight: None,
+        }
+    }
+}
+
 impl std::ops::Deref for DockTitles {
     type Target = TabTextNodes;
     fn deref(&self) -> &Self::Target {
@@ -708,6 +933,8 @@ impl DockContainer {
         copy.pending_slots = self.pending_slots;
         copy.chrome = self.chrome.clone();
         copy.titles.metrics = self.titles.metrics;
+        copy.titles.visuals = Arc::clone(&self.titles.visuals);
+        copy.titles.decoration_width = self.titles.decoration_width;
         copy.metrics = self.metrics;
         copy.theme = self.theme;
         copy.pending_reveal = self.pending_reveal;
@@ -1170,12 +1397,19 @@ impl DockContainer {
         self.commit_activation(staged, item)
     }
 
+    fn mark_closed(&mut self, item: ItemId) {
+        if self.titles.visuals.tabs.contains_key(&item) {
+            Arc::make_mut(&mut self.titles.visuals).tabs.remove(&item);
+        }
+        self.closing.insert(self.surface(item));
+    }
+
     pub(super) fn record_close_outcome(&mut self, outcome: CloseOutcome) {
         match outcome {
             CloseOutcome::Pending(plan) => self.pending_closes.push(plan),
             CloseOutcome::Closed { items } => {
                 for item in items {
-                    self.closing.insert(self.surface(item));
+                    self.mark_closed(item);
                 }
             }
             CloseOutcome::Vetoed => {}
@@ -1203,7 +1437,7 @@ impl DockContainer {
             self.dock.resolve_close_plan(request, decision)
         {
             for item in closed_items {
-                self.closing.insert(self.surface(item));
+                self.mark_closed(item);
             }
         }
     }
@@ -1215,6 +1449,19 @@ impl DockContainer {
         text: &mut TextLayoutCache,
         size: [f32; 2],
         scale: f32,
+    ) -> Result<SolvedWindow, HostError> {
+        let palette = app.dock_chrome_theme().or(self.theme).unwrap_or_default();
+        self.prepare_with_theme(app, text, size, scale, palette)
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn prepare_with_theme(
+        &mut self,
+        app: &impl HostApp,
+        text: &mut TextLayoutCache,
+        size: [f32; 2],
+        scale: f32,
+        palette: DockChromeTheme,
     ) -> Result<SolvedWindow, HostError> {
         let (bounds, bars) = self.pending_slots.layout(size)?;
         let overlay = self.pending_slots.overlay_placement(size);
@@ -1229,6 +1476,7 @@ impl DockContainer {
             self.titles.metrics = environment;
             self.chrome.reset_interaction();
             self.chrome.strip_config = Default::default();
+            self.titles.decoration_width = 0.;
             let cfg = &mut self.chrome.strip_config;
             cfg.min_tab_width *= factor;
             cfg.max_tab_width *= factor;
@@ -1239,6 +1487,26 @@ impl DockContainer {
                 environment.header_height.max(20.) * factor;
             self.popup_highlight = None;
             self.reveal_popup_highlight = false;
+        }
+        // The kit measures plain titles and shares one padding budget across strips.
+        // Reserve the widest pair of adornments and redistribute it at paint time.
+        let height = self.dock.config().tabs_chrome.header_height;
+        let width = self
+            .titles
+            .visuals
+            .tabs
+            .values()
+            .map(|tab| {
+                let insets = TabInsets::new(tab, palette.resolved_tab_icon_size(), height);
+                insets.leading() + insets.trailing()
+            })
+            .fold(0., f64::max);
+        let delta = width - self.titles.decoration_width;
+        if delta != 0. {
+            let cfg = &mut self.chrome.strip_config;
+            cfg.tab_horizontal_padding += delta;
+            cfg.max_tab_width += delta;
+            self.titles.decoration_width = width;
         }
         self.titles.popup = self.chrome.open_popup_node();
         self.titles.highlight = self.popup_highlight;
@@ -1441,6 +1709,7 @@ impl DockContainer {
         self.pane_presentations
             .retain(|_, pane| pane.last_seen == epoch);
         self.a11y.retain_splitters(&surface);
+        self.a11y.visuals = Arc::clone(&self.titles.visuals);
         self.presented = Some(DockPresentation { surface, mapping });
     }
 
@@ -1457,8 +1726,11 @@ impl HostSession {
         metrics: DockMetrics,
     ) -> Result<(), HostError> {
         let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
-        dock.theme = theme;
-        dock.metrics = metrics;
+        if dock.theme != theme || dock.metrics != metrics {
+            dock.theme = theme;
+            dock.metrics = metrics;
+            self.redraw_dock_workspace();
+        }
         Ok(())
     }
 
@@ -1505,6 +1777,72 @@ impl HostSession {
         let dock = self.dock.as_ref()?;
         let location = dock.dock.item_location(dock.bound_item(pane)?)?;
         location.tab_index.map(|_| location.node)
+    }
+
+    /// Replaces an open pane's decoration. Passing the default clears it.
+    pub fn set_dock_tab_decoration(
+        &mut self,
+        pane: SurfaceId,
+        decoration: DockTabDecoration,
+    ) -> Result<(), HostError> {
+        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        let item = dock.dock_item(pane)?;
+        if !dock.is_item_open(item) || !self.surfaces.contains_key(&pane) {
+            return Err(HostError::Dock);
+        }
+        let old = dock.titles.visuals.tabs.get(&item);
+        if old == Some(&decoration) || (old.is_none() && decoration == DockTabDecoration::default())
+        {
+            return Ok(());
+        }
+        let tabs = &mut Arc::make_mut(&mut dock.titles.visuals).tabs;
+        if decoration == DockTabDecoration::default() {
+            tabs.remove(&item);
+        } else {
+            tabs.insert(item, decoration);
+        }
+        dock.solve_cache.solved = None;
+        self.redraw_dock_workspace();
+        Ok(())
+    }
+
+    /// Returns the decoration registered for an open pane, including inactive tabs.
+    pub fn dock_tab_decoration(&self, pane: SurfaceId) -> Option<&DockTabDecoration> {
+        let dock = self.dock.as_ref()?;
+        let item = dock.dock_item(pane).ok()?;
+        dock.titles
+            .visuals
+            .tabs
+            .get(&item)
+            .filter(|_| dock.is_item_open(item))
+    }
+
+    /// Overrides the icon and accessible name for an action in the installed workspace.
+    pub fn set_dock_header_action_visual(
+        &mut self,
+        action: HeaderActionId,
+        visual: DockHeaderActionVisual,
+    ) {
+        if let Some(dock) = &mut self.dock
+            && dock.titles.visuals.actions.get(&action) != Some(&visual)
+        {
+            Arc::make_mut(&mut dock.titles.visuals)
+                .actions
+                .insert(action, visual);
+            self.redraw_dock_workspace();
+        }
+    }
+
+    /// Restores the built-in glyph and accessible name for an action.
+    pub fn clear_dock_header_action_visual(&mut self, action: HeaderActionId) {
+        if let Some(dock) = &mut self.dock
+            && dock.titles.visuals.actions.contains_key(&action)
+        {
+            Arc::make_mut(&mut dock.titles.visuals)
+                .actions
+                .remove(&action);
+            self.redraw_dock_workspace();
+        }
     }
 
     /// Sets logical leading and trailing slots. Two empty slices remove the registration.
@@ -1711,6 +2049,7 @@ impl SplitterNode {
 
 #[derive(Default)]
 pub(super) struct DockAccessibility {
+    visuals: Arc<DockVisuals>,
     pub(super) active: bool,
     pub(super) next_scroll_update: Option<Instant>,
     projection_dirty: bool,
@@ -1811,6 +2150,7 @@ impl DockAccessibility {
         *self = Self {
             active,
             projection_dirty: active,
+            visuals: Arc::clone(&self.visuals),
             splitter_focus: self.splitter_focus,
             modal_scope: self.modal_scope,
             ..Default::default()
@@ -1980,6 +2320,13 @@ impl DockAccessibility {
                         .unwrap_or(header);
                     let mut tab = Node::new(Role::Tab);
                     tab.set_label(title);
+                    if member
+                        .item
+                        .and_then(|item| self.visuals.tabs.get(&item))
+                        .is_some_and(DockTabDecoration::is_dirty)
+                    {
+                        tab.set_description("Unsaved changes");
+                    }
                     tab.set_selected(member.selected);
                     tab.set_bounds(dock_rect(bounds, mapping));
                     tab.add_action(Action::Click);
@@ -2039,6 +2386,16 @@ impl DockAccessibility {
                     );
                     list_children.push(overflow_id);
                     nodes.push((overflow_id, overflow));
+                }
+                for action in strip.leading_actions.iter().chain(&strip.trailing_actions) {
+                    let (id, button) = native_dock::header_button(
+                        solved_tabs.node,
+                        action,
+                        self.visuals.actions.get(&action.id),
+                        mapping,
+                    );
+                    list_children.push(id);
+                    nodes.push((id, button));
                 }
                 let mut list = Node::new(Role::TabList);
                 list.set_bounds(dock_rect(header, mapping));
@@ -2233,9 +2590,13 @@ mod chrome_tests {
             assert_eq!(dock.dock.item_location(item), Some(original));
             assert!(dock.dock.to_layout().surfaces[0].floating.is_empty());
 
+            Arc::make_mut(&mut dock.titles.visuals)
+                .tabs
+                .insert(item, DockTabDecoration::default().with_dirty(true));
             dock.request_close(surface).unwrap();
             let close = dock.pending_closes.pop().unwrap();
             dock.resolve_close_plan(close.request_id, CloseDecision::Allow);
+            assert!(!dock.titles.visuals.tabs.contains_key(&item));
             assert!(dock.closing.remove(&surface));
             assert!(dock.dock.item_location(item).is_none());
             assert_eq!(dock.dock.main_root(DOCK_SURFACE), Some(original.root));
@@ -2482,6 +2843,77 @@ mod chrome_tests {
             ] {
                 assert!(node.supports_action(action));
             }
+        }
+    }
+
+    #[test]
+    fn dock_accessibility_preserves_titles_and_describes_visible_header_actions() {
+        use super::super::SurfaceCoordinates;
+        use accesskit::Role;
+        let item = ItemId::const_new::<1>();
+        let mut dock = DockContainer::new(
+            Dockspace::from_layout(DockLayout::single(DockNode::tabs([item])), policy()).unwrap(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let group = dock.dock.item_location(item).unwrap().node;
+        let custom = HeaderActionId::Custom(42);
+        dock.chrome.set_header_actions(
+            group,
+            &[HeaderActionSlot::new(custom, 28., 1)],
+            &[HeaderActionSlot::new(HeaderActionId::Pin, 28., 1)],
+        );
+        let visuals = Arc::make_mut(&mut dock.titles.visuals);
+        visuals
+            .tabs
+            .insert(item, DockTabDecoration::default().with_dirty(true));
+        visuals.actions.insert(
+            custom,
+            DockHeaderActionVisual::default().with_label("Run preview"),
+        );
+        let mut text = TextLayoutCache::new();
+        let mapping = SurfaceCoordinates::new([480, 180], 1., 1.).mapping();
+        let frame = dock
+            .prepare(&(), &mut text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
+        dock.a11y.set_active(true);
+        let frame = &dock.presented.as_ref().unwrap().surface;
+        let strip = frame.strip(group).unwrap();
+        let mut nodes = Vec::new();
+        dock.a11y.publish_with_chrome(
+            (
+                &[],
+                Some(DockA11yChrome {
+                    surface: frame,
+                    dock: &dock.dock,
+                    bindings: &dock.bindings,
+                }),
+                |_| true,
+            ),
+            None,
+            mapping,
+            (&mut Surfaces::default(), &mut text, &mut ()),
+            Instant::now(),
+            |update| nodes.extend(update.nodes),
+        );
+        let tab = nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Tab)
+            .unwrap();
+        assert_eq!(tab.1.label(), Some("Pane"));
+        assert_eq!(tab.1.description(), Some("Unsaved changes"));
+        for (name, slot) in [
+            ("Run preview", strip.leading_actions[0]),
+            ("Pin pane", strip.trailing_actions[0]),
+        ] {
+            let (_, button) = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(name))
+                .unwrap();
+            assert_eq!(button.role(), Role::Button);
+            assert_eq!(button.bounds(), Some(dock_rect(slot.bounds, mapping)));
         }
     }
 

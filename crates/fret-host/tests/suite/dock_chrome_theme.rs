@@ -32,6 +32,17 @@ fn presets_expose_distinct_tab_inks_splitter_and_indicator_with_wcag_contrast() 
     ];
 
     for (name, theme, min_contrast) in presets {
+        assert_eq!(theme.group_corner_radius, 0.);
+        assert_eq!(theme.group_border, None);
+        assert_eq!(theme.group_border_width, 1.);
+        assert_eq!(theme.canvas_backdrop, None);
+        assert_eq!(theme.dirty_indicator, None);
+        assert_eq!(theme.tab_icon_size, 15.);
+        let dot = theme.resolved_dirty_indicator();
+        assert!(dot.r > dot.g && dot.g > dot.b, "{name}: amber dot");
+        for bg in [theme.chrome, theme.selected, theme.hover, theme.pressed] {
+            assert!(contrast_ratio(dot, bg) >= 3., "{name}: {dot:?} on {bg:?}");
+        }
         assert_eq!(
             theme.active_tab_ink, None,
             "{name}: preset active_tab_ink must default to None so ink overrides inherit"
@@ -196,6 +207,29 @@ fn legacy_ink_and_chrome_overrides_adapt_derived_tab_inks_and_splitter() {
     );
 }
 
+#[test]
+fn card_tokens_sanitize_non_finite_inputs() {
+    let mut theme = DockChromeTheme::dark();
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.] {
+        theme.group_corner_radius = invalid;
+        theme.group_border_width = invalid;
+        theme.tab_icon_size = invalid;
+        assert_eq!(theme.resolved_group_corner_radius(), 0.);
+        assert_eq!(theme.resolved_group_border_width(), 0.);
+        assert_eq!(theme.resolved_tab_icon_size(), 0.);
+    }
+    theme.tab_icon_size = 80.;
+    assert_eq!(theme.resolved_tab_icon_size(), 24.);
+    let bad = Some(Color::from_linear(f32::NAN, 0.4, f32::INFINITY, 3.));
+    theme.group_border = bad;
+    theme.canvas_backdrop = bad;
+    theme.dirty_indicator = bad;
+    let clean = Color::from_linear(0., 0.4, 0., 1.);
+    assert_eq!(theme.resolved_group_border(), Some(clean));
+    assert_eq!(theme.resolved_canvas_backdrop(), Some(clean));
+    assert_eq!(theme.resolved_dirty_indicator(), clean);
+}
+
 #[cfg(feature = "backend-cpu")]
 mod support {
     use std::path::Path;
@@ -273,7 +307,7 @@ mod support {
         }
     }
 
-    fn make_surface(bg: [u8; 3]) -> HostedSurface {
+    pub fn make_surface(bg: [u8; 3]) -> HostedSurface {
         let mut tree = UiTree::new();
         tree.set_reduced_motion(true);
         let root = tree.spawn(
@@ -505,7 +539,11 @@ mod support {
     }
 
     pub fn maybe_save_png(image: &DockComposite, name: &str) {
-        let Some(dir) = std::env::var_os("FRET_P38_W3_PNG_DIR") else {
+        save_png(image, name, "FRET_P38_W3_PNG_DIR");
+    }
+
+    pub fn save_png(image: &DockComposite, name: &str, variable: &str) {
+        let Some(dir) = std::env::var_os(variable) else {
             return;
         };
         let dir = Path::new(&dir);
@@ -737,4 +775,167 @@ fn dock_config_and_drawer_mode_reach_the_offscreen_composite() {
     assert_eq!(pixel(&island, 466, 90), rgba([28, 34, 44]));
     assert_eq!(pixel(&island, 400, 90), rgba([32, 32, 46]));
     maybe_save_png(&island, "dock-island.png");
+}
+
+#[cfg(feature = "backend-cpu")]
+#[test]
+fn card_workspace_mirrors_decorations_actions_and_clips_opaque_panes() {
+    use dockspace::{Axis, DockLayout, DockNode, EdgeInsets, LayoutDirection};
+    use fret_core::behaviors::KeepLifecycle;
+    use fret_host::{
+        DockHeaderActionVisual, DockTabDecoration, SurfaceId,
+        session::{
+            DockMetrics, HeaderActionId as Id, HeaderActionSlot as Slot, SurfaceCoordinates,
+        },
+    };
+    use fret_render::{Icon, IconPath, IconStyle};
+    use support::*;
+
+    let icon =
+        |path: &'static str| Icon::new([IconPath::new(path, IconStyle::Stroke { width: 2. })]);
+    const BACKDROP: [u8; 3] = [13, 16, 21];
+    const BORDER: [u8; 3] = [77, 86, 103];
+    const TIMELINE: SurfaceId = SurfaceId(4);
+    const W: usize = 900;
+    let coords = SurfaceCoordinates::new([W as u32, 360], 1., 1.);
+    let mut host = build_session();
+    assert!(host.add_tab(TIMELINE, make_surface([31, 37, 46]), KeepLifecycle::Keep));
+    let column = DockNode::split(
+        Axis::Vertical,
+        [
+            (DockNode::tabs([item(SCENE), item(ASSETS)]), 2.),
+            (DockNode::pane(item(TIMELINE)), 1.),
+        ],
+    )
+    .unwrap();
+    host.set_dockspace(DockLayout::single(
+        DockNode::split(
+            Axis::Horizontal,
+            [(column, 2.), (DockNode::tabs([item(INSPECTOR)]), 1.)],
+        )
+        .unwrap(),
+    ))
+    .unwrap();
+    let mut config = host.dock_layout_config().unwrap().clone();
+    config.surface_padding = EdgeInsets::uniform(6.);
+    config.pane_gap = 6.;
+    host.set_dock_layout_config(config).unwrap();
+    let mut theme = DockChromeTheme::dark();
+    theme.chrome = color([37, 43, 53]);
+    theme.selected = color([51, 62, 78]);
+    theme.group_border = Some(color(BORDER));
+    theme.group_corner_radius = 6.;
+    theme.canvas_backdrop = Some(color(BACKDROP));
+    theme.active_tab_ink = Some(color([166, 213, 255]));
+    theme.inactive_tab_ink = Some(color([184, 191, 204]));
+    let mut app = ThemeApp { theme };
+    for (pane, path, dirty) in [
+        (
+            SCENE,
+            "M12 2L22 7V17L12 22L2 17V7Z M2 7L12 12L22 7 M12 12V22",
+            true,
+        ),
+        (ASSETS, "M2 5H10L13 8H22V20H2Z M2 10H22", true),
+        (
+            INSPECTOR,
+            "M3 6H21 M3 12H21 M3 18H21 M8 3V9 M16 9V15 M10 15V21",
+            false,
+        ),
+    ] {
+        let decoration = DockTabDecoration::default()
+            .with_icon(Some(icon(path)))
+            .with_dirty(dirty);
+        host.set_dock_tab_decoration(pane, decoration.clone())
+            .unwrap();
+        assert_eq!(host.dock_tab_decoration(pane), Some(&decoration));
+    }
+    assert!(
+        host.set_dock_tab_decoration(SurfaceId(99), DockTabDecoration::default())
+            .is_err()
+    );
+    let actions = [Id::Pin, Id::Float, Id::PaneMenu].map(|id| Slot::new(id, 28., 1));
+    host.set_dock_header_actions(host.dock_tabs_node(SCENE).unwrap(), &[], &actions)
+        .unwrap();
+    host.set_dock_header_actions(
+        host.dock_tabs_node(INSPECTOR).unwrap(),
+        &[Slot::new(Id::Zoom, 28., 1)],
+        &[],
+    )
+    .unwrap();
+    let custom = DockHeaderActionVisual::default()
+        .with_label("Float")
+        .with_icon(Some(icon("M3 7H16V20H3Z M8 7V3H21V16H16")));
+    host.set_dock_header_action_visual(Id::Float, custom.clone());
+    for (direction, name) in [
+        (LayoutDirection::Ltr, "card-ltr.png"),
+        (LayoutDirection::Rtl, "card-rtl.png"),
+    ] {
+        let mut metrics = DockMetrics::default();
+        metrics.direction = direction;
+        host.set_dock_chrome(Some(theme), metrics).unwrap();
+        let image = host.capture_dock_composite(&mut app, coords).unwrap();
+        save_png(&image, name, "FRET_CAPTURE_P42_DOCK_PNG_DIR");
+        let at = |x: usize, y| {
+            pixel(
+                &image,
+                if direction == LayoutDirection::Ltr {
+                    x
+                } else {
+                    W - 1 - x
+                },
+                y,
+            )
+        };
+        for (x, y) in [
+            (0, 60),
+            (5, 60),
+            (6, 6),
+            (6, 353),
+            (596, 80),
+            (300, 239),
+            (893, 353),
+        ] {
+            assert_eq!(at(x, y), rgba(BACKDROP), "{name} gap or corner {x},{y}");
+        }
+        for (x, y) in [(6, 90), (6, 300), (40, 6), (40, 353), (893, 90)] {
+            assert_eq!(at(x, y), rgba(BORDER), "{name} border {x},{y}");
+        }
+        assert_eq!(at(7, 90), rgba([28, 34, 44]));
+        assert_eq!(at(7, 300), rgba([31, 37, 46]));
+        let count = |start, end, filter: fn([u8; 4]) -> bool| {
+            (start..end)
+                .flat_map(|x| (10..32).map(move |y| at(x, y)))
+                .filter(|&p| filter(p))
+                .count()
+        };
+        let amber = |[r, g, b, _]: [u8; 4]| r > 240 && g > 175 && g < 215 && b < 100;
+        assert!(
+            count(16, 31, |[r, g, b, _]| b > 190 && g > 150 && b > r + 45) > 10,
+            "{name} scene icon"
+        );
+        assert!(
+            count(117, 145, |[r, g, b, _]| r > 135 && g > 135 && b > 145) > 10,
+            "{name} assets icon"
+        );
+        assert!(
+            count(50, 112, amber) > 12 && count(150, 228, amber) > 12,
+            "{name} dirty dots"
+        );
+        for center in [524, 552, 580, 614] {
+            assert!(
+                count(center - 9, center + 9, |[r, g, b, _]| r > 130
+                    && g > 130
+                    && b > 130)
+                    > 5,
+                "{name} action {center}"
+            );
+        }
+        host.clear_dock_header_action_visual(Id::Float);
+        let fallback = host.capture_dock_composite(&mut app, coords).unwrap();
+        assert_ne!(image.rgba(), fallback.rgba());
+        host.set_dock_header_action_visual(Id::Float, custom.clone());
+    }
+    host.set_dock_tab_decoration(SCENE, Default::default())
+        .unwrap();
+    assert!(host.dock_tab_decoration(SCENE).is_none());
 }
