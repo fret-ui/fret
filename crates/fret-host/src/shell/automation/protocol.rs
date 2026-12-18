@@ -101,6 +101,7 @@ pub enum DriverInput {
     PointerUp {
         point: [f32; 2],
     },
+    PointerCancel,
     PointerMove {
         point: [f32; 2],
         #[serde(default)]
@@ -164,6 +165,7 @@ pub enum DriverErrorCode {
     InvalidInput,
     MissingSurface,
     ActionRejected,
+    UnsupportedCommand,
     LimitExceeded,
     Projection,
     Frame,

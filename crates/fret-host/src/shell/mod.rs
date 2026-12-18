@@ -333,7 +333,7 @@ records! {
         accessibility_scroll: window::AccessibilityScroll,
         clock: SurfaceClock,
         #[cfg(feature = "external-driver")]
-        driver_time: Option<Instant>,
+        driver_time: Option<automation::DriverTime>,
         pending_environment: Option<environment::NativeSurfaceEnvironment>,
         window_environment: Option<environment::AppliedWindowEnvironment>,
         completed_frame_epoch: u64,
@@ -575,10 +575,39 @@ impl HostedSurface {
         self.controls.sample_timer_time(&self.tree, nanos);
     }
 
-    fn control_clock_ns(&self, now: Instant) -> u64 {
+    fn virtual_clock_active(&self) -> bool {
         #[cfg(feature = "external-driver")]
-        let now = self.driver_time.unwrap_or(now);
-        self.clock.nanoseconds(now)
+        return self
+            .driver_time
+            .as_ref()
+            .is_some_and(automation::DriverTime::active);
+        #[cfg(not(feature = "external-driver"))]
+        false
+    }
+
+    fn clock_sample(&self, now: Instant) -> Instant {
+        #[cfg(feature = "external-driver")]
+        if let Some(driver) = &self.driver_time {
+            return driver.sample(now);
+        }
+        now
+    }
+
+    fn clock_deadline(&self, elapsed: std::time::Duration) -> Option<Instant> {
+        #[cfg(feature = "external-driver")]
+        if self.virtual_clock_active() {
+            return None;
+        }
+        let at = self.clock.instant_at(elapsed)?;
+        #[cfg(feature = "external-driver")]
+        if let Some(driver) = &self.driver_time {
+            return driver.deadline(at);
+        }
+        Some(at)
+    }
+
+    fn control_clock_ns(&self, now: Instant) -> u64 {
+        self.clock.nanoseconds(self.clock_sample(now))
     }
 
     fn next_native_frame_epoch(&self) -> u64 {
@@ -613,14 +642,15 @@ impl HostedSurface {
     }
 
     fn native_frame_clock(&self, dt_seconds: f32, now: Instant) -> FrameClockSample {
-        #[cfg(feature = "external-driver")]
-        let (dt_seconds, now) = match self.driver_time {
-            Some(time) if time != now => (0.0, time),
-            _ => (dt_seconds, now),
+        let sample = self.clock_sample(now);
+        let dt_seconds = if self.virtual_clock_active() && sample != now {
+            0.0
+        } else {
+            dt_seconds
         };
         self.clock.frame(
             DriverClockSample {
-                real: now,
+                real: sample,
                 sim_delta: std::time::Duration::try_from_secs_f32(dt_seconds).unwrap_or_default(),
             },
             self.next_native_frame_epoch(),
@@ -628,17 +658,12 @@ impl HostedSurface {
     }
 
     fn advance_shortcut_clock(&mut self, now: Instant) -> bool {
-        #[cfg(feature = "external-driver")]
-        let now = self.driver_time.unwrap_or(now);
+        let now = self.clock_sample(now);
         self.tree.advance_keymap_clock(self.clock.elapsed(now))
     }
 
     fn shortcut_deadline(&self) -> Option<Instant> {
-        #[cfg(feature = "external-driver")]
-        if self.driver_time.is_some() {
-            return None;
-        }
-        self.clock.instant_at(self.tree.key_chord_deadline()?)
+        self.clock_deadline(self.tree.key_chord_deadline()?)
     }
 
     /// Samples redraw work using the same monotonic nanosecond domain as the frame clock.
@@ -647,12 +672,7 @@ impl HostedSurface {
     }
 
     fn instant_at_deadline(&self, demand: WakeDemand) -> Option<Instant> {
-        #[cfg(feature = "external-driver")]
-        if self.driver_time.is_some() {
-            return None;
-        }
-        self.clock
-            .instant_at(std::time::Duration::from_nanos(demand.deadline_ns()?))
+        self.clock_deadline(std::time::Duration::from_nanos(demand.deadline_ns()?))
     }
 
     fn control_timer_deadline(&self, now: Instant) -> Option<Instant> {
@@ -905,7 +925,7 @@ impl HostedSurface {
             };
             ui.tree
                 .flush_diagnostics(epoch, fret_core::FrameStage::InputArbitration);
-            ui.flush_app_mounts(surface, Some(input), epoch, text, app, false)
+            ui.flush_app_mounts(surface, Some(input), epoch, text, app, true)
                 .and_then(|(_, error)| error.map_or(Ok(()), Err))?;
             #[cfg(feature = "devtools")]
             ui.inspector.bindings_finished(bindings_started);
@@ -1743,6 +1763,8 @@ records! {
     pub struct HostSession {
         #[cfg(feature = "external-driver")]
         external_driver: Option<automation::ExternalDriverConfig>,
+        #[cfg(feature = "external-driver")]
+        headless_active: SurfaceId,
         config: HostConfig, surfaces: Surfaces, windows: Windows,
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
@@ -2011,6 +2033,8 @@ impl HostSession {
                 config, shared_store: None, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
                 #[cfg(feature = "external-driver")]
                 external_driver: None,
+                #[cfg(feature = "external-driver")]
+                headless_active: SurfaceId::ROOT,
                 text,
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
@@ -2140,7 +2164,10 @@ impl HostSession {
             use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
             let mut events = events;
             let mut handler = handler;
-            events.run_app_on_demand(&mut handler)?;
+            let result = events.run_app_on_demand(&mut handler);
+            #[cfg(feature = "external-driver")]
+            handler.detach_external_driver();
+            result?;
             handler.session.fatal.map_or(Ok(()), Err)
         }
     }

@@ -152,7 +152,14 @@ impl Worker {
                 reader.get_mut().handshake = None;
             }
             let shutdown = shutdown(&response);
-            if write_response(&mut reader.get_mut().stream, response).is_err() || shutdown {
+            if write_response(
+                &mut reader.get_mut().stream,
+                response,
+                self.limits.message_bytes,
+            )
+            .is_err()
+                || shutdown
+            {
                 return shutdown;
             }
         }
@@ -195,16 +202,19 @@ impl ExternalDriverRuntime {
         proxy: Option<HostEventProxy>,
     ) -> Result<Self, ExternalDriverError> {
         let ExternalDriverConfig { endpoint, limits } = config;
+        if limits.queued_requests == 0 {
+            return Err(ExternalDriverError::InvalidLimits);
+        }
         let mut stdio = None;
         let task: Box<dyn FnOnce(Worker) + Send>;
         let endpoint = match endpoint {
             ExternalDriverEndpoint::Stdin => {
-                let (relay, input, output) = stdio::Relay::start()?;
+                let (relay, input) = stdio::Relay::start()?;
                 stdio = Some(relay);
                 task = Box::new(move |worker| {
                     let _ = serve(
                         BufReader::new(input),
-                        output,
+                        io::stdout(),
                         &worker.report,
                         worker.limits.message_bytes,
                         |request| worker.submit(request),
@@ -272,12 +282,30 @@ impl ExternalDriverRuntime {
     }
 
     pub fn pump_headless(&mut self, session: &mut HostSession, wait: Duration) -> bool {
+        self.pump_headless_with_app(session, &mut (), wait)
+    }
+
+    pub fn pump_headless_with_app(
+        &mut self,
+        session: &mut HostSession,
+        app: &mut impl HostApp,
+        wait: Duration,
+    ) -> bool {
         let Ok(pending) = self.pending.recv_timeout(wait) else {
+            if self.stopped() {
+                self.release_clock(session);
+            }
             return false;
         };
-        let reply = self.executor.execute_headless(session, pending.request);
+        let reply = self
+            .executor
+            .execute_headless_with_app(session, app, pending.request);
         let _ = pending.reply.send(reply);
         true
+    }
+
+    pub fn release_clock(&mut self, session: &mut HostSession) {
+        self.executor.release_clock(session);
     }
 
     pub(in crate::session) fn pump_live<App: HostApp>(
@@ -302,9 +330,7 @@ impl Drop for ExternalDriverRuntime {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
-            if let Some(relay) = self.stdio.as_mut() {
-                relay.stop(&worker);
-            }
+            drop(self.stdio.take());
             let _ = worker.join();
         }
     }
@@ -317,13 +343,25 @@ impl ExternalDriverExecutor {
         input: impl BufRead,
         output: impl Write,
     ) -> io::Result<()> {
-        serve(
+        self.serve_headless_with_app(session, &mut (), input, output)
+    }
+
+    pub fn serve_headless_with_app(
+        &mut self,
+        session: &mut HostSession,
+        app: &mut impl HostApp,
+        input: impl BufRead,
+        output: impl Write,
+    ) -> io::Result<()> {
+        let result = serve(
             input,
             output,
             &ExternalDriverReport::new(ExternalDriverEndpoint::Stdin),
             self.limits.message_bytes,
-            |request| self.execute_headless(session, request),
-        )
+            |request| self.execute_headless_with_app(session, app, request),
+        );
+        self.release_clock(session);
+        result
     }
 }
 
@@ -337,7 +375,7 @@ fn serve(
     let mut framing = Framing::new(limit);
     while let Some(response) = framing.next(&mut input, report, &mut dispatch)? {
         let done = shutdown(&response);
-        write_response(&mut output, response)?;
+        write_response(&mut output, response, limit)?;
         if done {
             break;
         }
@@ -352,13 +390,20 @@ fn shutdown(response: &DriverResponse) -> bool {
         .is_some_and(|result| result["shutdown"] == true)
 }
 
-fn write_response(mut writer: impl Write, response: DriverResponse) -> io::Result<()> {
+fn write_response(
+    mut writer: impl Write,
+    response: DriverResponse,
+    limit: usize,
+) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(&response)?;
-    if bytes.len() > MAX_MESSAGE_BYTES {
+    if bytes.len() > limit {
         bytes = serde_json::to_vec(&DriverResponse::failure(
             response.id,
             Error::MessageTooLarge,
         ))?;
+        if bytes.len() > limit {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
     }
     bytes.push(b'\n');
     writer.write_all(&bytes)?;

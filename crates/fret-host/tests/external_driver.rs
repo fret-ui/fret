@@ -4,7 +4,9 @@
 use fret_base::BaseRuntime;
 use fret_core::{
     NodeKind, UiTree,
-    behaviors::{KeepLifecycle, Layer, LayerKind, OpenPresentation},
+    behaviors::{
+        Animation, AnimationIterations, KeepLifecycle, Layer, LayerKind, OpenPresentation,
+    },
     semantics::SemanticsFlags,
 };
 use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
@@ -88,7 +90,7 @@ fn opt_in_is_strict_and_limits_only_decrease() {
         "socket",
         "socket:udp://127.0.0.1:1",
         "socket:tcp://0.0.0.0:9999",
-        "socket:tcp://192.168.1.10:9999",
+        "socket:tcp://192.0.2.1:9999",
         "socket:tcp://example.com:9999",
         "socket:tcp://[::]:0",
         "socket:tcp://127.0.0.1:65536",
@@ -109,6 +111,27 @@ fn opt_in_is_strict_and_limits_only_decrease() {
     tight.advance_ms = 20;
     tight.queued_requests = 2;
     assert_eq!(tight.tighten(Default::default()), tight);
+    tight.queued_requests = 0;
+    assert!(matches!(
+        ExternalDriverRuntime::start(config(TCP).with_limits(tight)),
+        Err(ExternalDriverError::InvalidLimits)
+    ));
+}
+
+#[test]
+fn tightened_message_limit_applies_to_observe_responses() {
+    let mut limits = ExternalDriverLimits::default();
+    limits.message_bytes = 96;
+    let mut driver = ExternalDriverExecutor::with_limits(limits);
+    let (mut host, _mount) = session();
+    let response = exchange(
+        &mut driver,
+        &mut host,
+        json!({"version":1,"id":42,"command":"observe"}),
+    );
+    assert_eq!(response.id, 42);
+    assert_eq!(response.error, Some(DriverErrorCode::MessageTooLarge));
+    assert!(serde_json::to_vec(&response).unwrap().len() <= limits.message_bytes);
 }
 
 fn exchange(
@@ -183,6 +206,118 @@ fn ndjson_recovers_and_captures_are_single_use() {
     let save = ui.tree.find_by_key(ui.root, "save").unwrap();
     let count = mount.module_local_path(&ui.store, save, "count").unwrap();
     assert_eq!(ui.store.get(count), Some(&UiValue::I64(1)));
+}
+
+#[test]
+fn headless_with_app_delivers_action_commands() {
+    let (ui, mount) = surface();
+    let app_host = AppHost::new(HostConfig::new("Driver", 100, 100), ui).on_action(|context, _| {
+        let surface = context.surface;
+        context.command(fret_host::HostCommand::Show(surface));
+        context.command(fret_host::HostCommand::CloseTab(surface));
+    });
+    let mut host = app_host.into_session().unwrap();
+    let mut driver = ExternalDriverExecutor::default();
+    let query = driver.execute_headless(
+        &mut host,
+        DriverRequest::new(DriverCommand::Query {
+            surface: None,
+            selector: QUERY.into(),
+        }),
+    );
+    let mut app = ();
+    let response = driver.execute_headless_with_app(
+        &mut host,
+        &mut app,
+        DriverRequest::new(DriverCommand::PerformAction {
+            capture_id: query.result.as_ref().unwrap()["capture_id"]
+                .as_u64()
+                .unwrap(),
+            element_token: query.result.as_ref().unwrap()["element_token"]
+                .as_u64()
+                .unwrap() as usize,
+            surface: None,
+            action: DriverSemanticAction::Invoke,
+        }),
+    );
+    assert_eq!(response.error, None);
+    let surfaces =
+        driver.execute_headless(&mut host, DriverRequest::new(DriverCommand::ListSurfaces));
+    assert_eq!(surfaces.result.unwrap()["surfaces"], json!([]));
+    drop(mount);
+}
+
+#[test]
+fn one_shot_animation_frame_request_settles_after_admission() {
+    let (mut host, _mount) = session();
+    let (mut other, _other_mount) = surface();
+    let other_root = other.root;
+    other.tree.request_anim_frame(other_root);
+    assert!(host.add_tab(SurfaceId(2), other, KeepLifecycle::Keep));
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let root = ui.root;
+    ui.tree.request_anim_frame(root);
+    let mut driver = ExternalDriverExecutor::default();
+    let response = exchange(
+        &mut driver,
+        &mut host,
+        json!({"version":1,"command":"advance","ms":0}),
+    );
+    assert_eq!(response.error, None);
+    assert_eq!(response.result.unwrap()["settled"], true);
+    assert!(
+        host.surface_mut(SurfaceId(2))
+            .unwrap()
+            .tree
+            .has_anim_frame_request_for(other_root)
+    );
+}
+
+#[test]
+fn continuous_animation_respects_the_settle_step_budget() {
+    let (mut host, _mount) = session();
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let node = ui.tree.find_by_key(ui.root, "save").unwrap();
+    ui.tree.set_animation(
+        node,
+        Some(Animation {
+            iterations: AnimationIterations::Infinite,
+            ..Animation::default()
+        }),
+    );
+    let mut driver = ExternalDriverExecutor::default();
+    let response = exchange(
+        &mut driver,
+        &mut host,
+        json!({"version":1,"command":"settle","max_steps":3,"step_ms":1}),
+    );
+    let result = response.result.unwrap();
+    assert_eq!(result["steps"], 3);
+    assert_eq!(result["settled"], false);
+}
+
+#[test]
+fn focused_text_input_caret_blink_does_not_block_settle() {
+    let (mut host, _mount) = session();
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let input = ui.tree.find_by_key(ui.root, "save").unwrap();
+    ui.tree.set_text_input(input, Some(Default::default()));
+    assert!(ui.tree.set_focus_in(ui.root, input));
+    let mut driver = ExternalDriverExecutor::default();
+    let response = exchange(
+        &mut driver,
+        &mut host,
+        json!({"version":1,"command":"settle","max_steps":3,"step_ms":1}),
+    );
+    let result = response.result.unwrap();
+    assert_eq!(result["settled"], true);
+    assert!(result["steps"].as_u64().unwrap() < 3);
+}
+
+#[test]
+fn stdio_runtime_drop_cancels_the_reader_process() {
+    let runtime = ExternalDriverRuntime::start(config("stdin")).unwrap();
+    drop(runtime);
 }
 
 fn socket_roundtrip(runtime: &mut ExternalDriverRuntime, stream: impl std::io::Read + Write) {

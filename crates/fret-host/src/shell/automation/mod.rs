@@ -15,6 +15,35 @@ pub use protocol::*;
 pub use transport::ExternalDriverRuntime;
 
 use crate::HostSession;
+use std::{
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
+
+#[derive(Debug)]
+pub(super) struct DriverTime {
+    now: Instant,
+    released: Arc<OnceLock<Instant>>,
+}
+
+impl DriverTime {
+    pub(super) fn active(&self) -> bool {
+        self.released.get().is_none()
+    }
+
+    pub(super) fn sample(&self, wall: Instant) -> Instant {
+        match self.released.get() {
+            Some(released) => self.now + wall.saturating_duration_since(*released),
+            None => self.now,
+        }
+    }
+
+    pub(super) fn deadline(&self, at: Instant) -> Option<Instant> {
+        self.released
+            .get()
+            .and_then(|released| released.checked_add(at.saturating_duration_since(self.now)))
+    }
+}
 
 impl HostSession {
     pub(crate) fn configure_external_driver(

@@ -1,39 +1,50 @@
 use super::{
-    ExternalDriverLimits,
+    DriverTime, ExternalDriverLimits,
     observe::{self, DriverCaptureLease},
     protocol::*,
 };
 use crate::{
-    HostApp, HostSession, HostWindowId, SurfaceId,
+    HostApp, HostCommand, HostSession, HostWindowId, SurfaceId,
     session::{
         HostedSurface,
-        driver::{Driver, drain_actions},
+        driver::{Driver, RedrawActions, drain_actions, suspend_surface},
     },
 };
 use DriverErrorCode as Error;
 use accesskit::{Action, ActionData, ActionRequest, TreeId};
 use fret_core::{
     InputEvent, InputOrigin, InputResponse, KeyCode, KeyStroke, PointerButton, PointerId,
-    WakeDemand, input::PointerPhase, layout::ViewportMetrics,
+    WakeDemand, WakeReason, input::PointerPhase, layout::ViewportMetrics,
 };
 use fret_data::frame::SurfaceFrameInput;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use winit::event_loop::ActiveEventLoop;
+
+#[derive(Debug, Default)]
+struct ClockOwner(Arc<OnceLock<Instant>>);
+
+impl Drop for ClockOwner {
+    fn drop(&mut self) {
+        self.0.get_or_init(Instant::now);
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct ExternalDriverExecutor {
     pub(super) limits: ExternalDriverLimits,
     leases: HashMap<SurfaceId, DriverCaptureLease>,
     epoch: u64,
+    clock: ClockOwner,
     pub(super) closed: bool,
 }
 
 enum Host<'a, App> {
-    Headless(&'a mut HostSession, App),
+    Headless(&'a mut HostSession, &'a mut App),
     Live(&'a mut Driver<App>, &'a dyn ActiveEventLoop),
 }
 
@@ -55,42 +66,52 @@ impl<App: HostApp> Host<'_, App> {
             .ok_or(Error::MissingSurface)
     }
 
-    fn admit(&mut self, surface: SurfaceId) -> Result<HostWindowId, Error> {
+    fn admission(&mut self, surface: SurfaceId) -> Result<(HostWindowId, bool), Error> {
         let live = matches!(self, Self::Live(..));
         let session = self.parts().0;
         if session.exiting || session.surface_is_closing(surface) {
             return Err(Error::Closed);
         }
         if !live {
-            if headless_modal(session).is_some_and(|owner| owner != surface) {
-                return Err(Error::ModalBlocked);
-            }
-            return Ok(HostWindowId::PRIMARY);
+            let blocked = headless_modal(session).is_some_and(|owner| owner != surface);
+            return Ok((HostWindowId::PRIMARY, blocked));
         }
         let window = session
             .window_for_surface(surface)
             .ok_or(Error::MissingSurface)?;
-        if session.modal_blocks_target(window, Some(surface)) {
-            return Err(Error::ModalBlocked);
-        }
-        Ok(window)
+        Ok((window, session.modal_blocks_target(window, Some(surface))))
     }
 
-    fn frame(&mut self, surface: SurfaceId, ms: u64) -> Result<f32, Error> {
+    fn deliver_commands(&mut self, commands: Vec<HostCommand>) -> Result<(), Error> {
+        match self {
+            Self::Live(driver, events) => {
+                driver.commands(*events, commands);
+                Ok(())
+            }
+            Self::Headless(session, app) => headless_commands(session, *app, commands),
+        }
+    }
+
+    fn frame(
+        &mut self,
+        surface: SurfaceId,
+        ms: u64,
+        owner: Option<&ClockOwner>,
+    ) -> Result<f32, Error> {
         let (session, app) = self.parts();
         let window = session
             .window_for_surface(surface)
-            .and_then(|id| session.windows.get(&id));
+            .and_then(|id| session.windows.get_mut(&id));
         let (ui, _) = session
             .surfaces
             .get_mut(&surface)
             .ok_or(Error::MissingSurface)?;
+        rebase_clock(ui);
         let dt = Duration::from_millis(ms);
-        let now = virtual_time(ui)?
-            .checked_add(dt)
-            .ok_or(Error::LimitExceeded)?;
+        let start = virtual_time(ui)?;
+        let now = start.checked_add(dt).ok_or(Error::LimitExceeded)?;
         let seconds = dt.as_secs_f32();
-        let input = if let Some(window) = window {
+        let input = if let Some(window) = window.as_deref() {
             if let Some(pane) = session
                 .dock
                 .as_ref()
@@ -108,76 +129,98 @@ impl<App: HostApp> Host<'_, App> {
                 ViewportMetrics::new([session.config.width as f32, session.config.height as f32]);
             SurfaceFrameInput::new(ui.root, viewport, 1.0, seconds)
         };
-        ui.driver_time = Some(now);
-        ui.advance_shortcut_clock(now);
-        ui.step_with_app_at(surface, input, now, &mut session.text, app)
-            .map_err(|_| Error::Frame)?;
-        if ms > 0
-            && let Some(window) = window
-        {
-            window.request_redraw();
+        let scale = input.scale_factor();
+        ui.tree.admit_anim_frame_requests(ui.root);
+        if let Some(owner) = owner {
+            ui.driver_time = Some(DriverTime {
+                now,
+                released: owner.0.clone(),
+            });
+            if let Some(window) = window.filter(|window| window.active == Some(surface)) {
+                window.caret_clock.tick(ui, start);
+                window.caret_clock.tick(ui, now);
+                if ms > 0 {
+                    window.request_redraw();
+                }
+            } else {
+                ui.tree.tick_caret(seconds);
+            }
         }
-        Ok(input.scale_factor())
+        ui.advance_shortcut_clock(now);
+        let mut commands = Vec::new();
+        let mut actions = RedrawActions {
+            profiler: &mut session.profiler,
+            services: (
+                &mut session.clipboard,
+                &mut session.on_action,
+                &mut session.rendering.uploads,
+            )
+                .into(),
+            commands: &mut commands,
+        };
+        #[cfg(feature = "devtools")]
+        ui.inspector.clear_batches(&mut ui.tree, ui.root);
+        let result = ui.with_redraw_epoch(|ui| {
+            let clock = actions.admit(surface, ui, app, &mut session.text, input, now)?;
+            ui.finish_app_frame(surface, input, clock, &mut session.text, app, None)
+        });
+        #[cfg(feature = "devtools")]
+        if result.is_ok() {
+            ui.inspector.complete_frame(None);
+        } else {
+            ui.inspector.abandon_frame();
+        }
+        self.deliver_commands(commands)?;
+        result.map_err(|_| Error::Frame)?;
+        Ok(scale)
     }
 
-    fn input(&mut self, surface: SurfaceId, event: InputEvent) -> Result<(), Error> {
-        let window = self.admit(surface)?;
-        let now = virtual_time(ui(self.parts().0, surface)?)?;
-        match self {
-            Self::Live(driver, events) => {
-                let response = driver.dispatch_surface_input_at(
-                    *events,
-                    window,
-                    surface,
-                    event.with_origin(InputOrigin::Programmatic),
-                    Default::default(),
-                    now,
-                );
-                if response.suppressed {
-                    return Err(Error::ActionRejected);
-                }
-            }
-            Self::Headless(session, app) => {
-                let (ui, _) = session
-                    .surfaces
-                    .get_mut(&surface)
-                    .ok_or(Error::MissingSurface)?;
-                ui.sample_control_clock(now);
-                let mut response = crate::driver_core::dispatch_input(
-                    crate::driver_core::InputTarget {
-                        tree: &mut ui.tree,
-                        store: &mut ui.store,
-                        controls: &mut ui.controls,
-                        root: ui.root,
-                        active_touches: &mut ui.active_touches,
-                    },
-                    crate::driver_core::DriverInput {
-                        event: &event,
-                        origin: InputOrigin::Programmatic,
-                        scroll: None,
-                        pointer: (None, None),
-                    },
-                    |_| None,
-                );
-                let _ = drain_actions(
-                    app,
-                    (
-                        &mut session.clipboard,
-                        &mut session.on_action,
-                        &mut session.rendering.uploads,
-                    ),
-                    (window, surface),
-                    ui,
-                    Some(&event),
-                    &mut response,
-                    &mut session.text,
-                );
-                if response.suppressed {
-                    return Err(Error::ActionRejected);
-                }
+    fn input(&mut self, surface: SurfaceId, mut event: InputEvent) -> Result<(), Error> {
+        let (window, blocked) = self.admission(surface)?;
+        if blocked {
+            match event {
+                InputEvent::PointerUp { id, .. } => event = InputEvent::PointerCancel { id },
+                InputEvent::KeyUp { .. } | InputEvent::PointerCancel { .. } => {}
+                _ => return Err(Error::ModalBlocked),
             }
         }
-        Ok(())
+        let now = virtual_time(ui(self.parts().0, surface)?)?;
+        let response = match self {
+            Self::Live(driver, events) => driver.dispatch_surface_input_at(
+                *events,
+                window,
+                surface,
+                event.with_origin(InputOrigin::Programmatic),
+                Default::default(),
+                now,
+            ),
+            Self::Headless(session, app) => {
+                let ui = session.surface_mut(surface).ok_or(Error::MissingSurface)?;
+                ui.sample_control_clock(now);
+                let seat = ui.tree.seat_for_input(&event, Default::default());
+                let stamp = ui.tree.seat_stamp(seat);
+                let target = crate::driver_core::InputTarget {
+                    tree: &mut ui.tree,
+                    store: &mut ui.store,
+                    controls: &mut ui.controls,
+                    root: ui.root,
+                    active_touches: &mut ui.active_touches,
+                };
+                let input = crate::driver_core::DriverInput {
+                    event: &event,
+                    origin: InputOrigin::Programmatic,
+                    scroll: None,
+                    pointer: (None, None),
+                };
+                if blocked {
+                    crate::driver_core::dispatch_cleanup(target, input, stamp)
+                } else {
+                    let response = crate::driver_core::dispatch_input(target, input, |_| None);
+                    return headless_effects(session, *app, surface, Some(&event), response);
+                }
+            }
+        };
+        accepted(response)
     }
 
     fn perform(
@@ -187,7 +230,10 @@ impl<App: HostApp> Host<'_, App> {
         token: usize,
         action: DriverSemanticAction,
     ) -> Result<(), Error> {
-        let window = self.admit(surface)?;
+        let (window, blocked) = self.admission(surface)?;
+        if blocked {
+            return Err(Error::ModalBlocked);
+        }
         let target = lease.targets.get(token).ok_or(Error::StaleCapture)?;
         let (action, data) = match action {
             DriverSemanticAction::Invoke => (Action::Click, None),
@@ -226,28 +272,130 @@ impl<App: HostApp> Host<'_, App> {
             return Err(Error::ActionRejected);
         }
         match self {
-            Self::Live(driver, events) => driver.external_effects(*events, window, surface),
+            Self::Live(driver, events) => {
+                accepted(driver.external_effects(*events, window, surface))
+            }
             Self::Headless(session, app) => {
-                let (ui, _) = session
+                headless_effects(session, *app, surface, None, InputResponse::default())
+            }
+        }
+    }
+}
+
+fn accepted(response: InputResponse) -> Result<(), Error> {
+    if response.suppressed {
+        Err(Error::ActionRejected)
+    } else {
+        Ok(())
+    }
+}
+
+fn headless_effects(
+    session: &mut HostSession,
+    app: &mut impl HostApp,
+    surface: SurfaceId,
+    event: Option<&InputEvent>,
+    mut response: InputResponse,
+) -> Result<(), Error> {
+    let (ui, _) = session
+        .surfaces
+        .get_mut(&surface)
+        .ok_or(Error::MissingSurface)?;
+    let commands = drain_actions(
+        app,
+        (
+            &mut session.clipboard,
+            &mut session.on_action,
+            &mut session.rendering.uploads,
+        ),
+        (HostWindowId::PRIMARY, surface),
+        ui,
+        event,
+        &mut response,
+        &mut session.text,
+    );
+    accepted(response)?;
+    headless_commands(session, app, commands)
+}
+
+fn headless_commands(
+    session: &mut HostSession,
+    app: &mut impl HostApp,
+    commands: Vec<HostCommand>,
+) -> Result<(), Error> {
+    let mut pending = VecDeque::from(commands);
+    while let Some(command) = pending.pop_front() {
+        match command {
+            HostCommand::Show(surface) => {
+                session
+                    .prepare_show(app, surface)
+                    .map_err(|_| Error::ActionRejected)?;
+                session.headless_active = surface;
+            }
+            HostCommand::CloseTab(surface) => {
+                let (_, lifecycle) = session
                     .surfaces
                     .get_mut(&surface)
                     .ok_or(Error::MissingSurface)?;
-                let _ = drain_actions(
+                *lifecycle = fret_core::behaviors::KeepLifecycle::Destroy;
+                pending.extend(suspend_surface(
                     app,
                     (
                         &mut session.clipboard,
                         &mut session.on_action,
                         &mut session.rendering.uploads,
                     ),
-                    (window, surface),
-                    ui,
-                    None,
-                    &mut InputResponse::default(),
+                    &mut session.surfaces,
+                    (HostWindowId::PRIMARY, surface),
                     &mut session.text,
-                );
+                ));
+                if session.headless_active == surface {
+                    if let Some(next) = session.surfaces.keys().copied().min() {
+                        session.headless_active = next;
+                    } else {
+                        session.exiting = true;
+                    }
+                }
             }
+            HostCommand::Redraw(surface) => {
+                let ui = session.surface_mut(surface).ok_or(Error::MissingSurface)?;
+                ui.tree.request_anim_frame(ui.root);
+            }
+            HostCommand::FlushSemantics(surface) => {
+                let (ui, _) = session
+                    .surfaces
+                    .get_mut(&surface)
+                    .ok_or(Error::MissingSurface)?;
+                let now = virtual_time(ui)?;
+                let input = SurfaceFrameInput::new(
+                    ui.root,
+                    ViewportMetrics::new([
+                        session.config.width as f32,
+                        session.config.height as f32,
+                    ]),
+                    1.0,
+                    0.0,
+                );
+                ui.step_with_app_at(surface, input, now, &mut session.text, app)
+                    .map_err(|_| Error::ActionRejected)?;
+            }
+            HostCommand::Exit => {
+                session.exiting = true;
+                break;
+            }
+            _ => return Err(Error::UnsupportedCommand),
         }
-        Ok(())
+    }
+    Ok(())
+}
+
+fn rebase_clock(ui: &mut HostedSurface) {
+    if let Some(driver) = &ui.driver_time
+        && let Some(released) = driver.released.get()
+        && let Some(epoch) = released.checked_sub(ui.clock.elapsed(driver.now))
+    {
+        ui.clock = crate::driver_core::SurfaceClock::new(epoch);
+        ui.driver_time = None;
     }
 }
 
@@ -261,6 +409,9 @@ fn ui(session: &HostSession, surface: SurfaceId) -> Result<&HostedSurface, Error
 
 fn virtual_time(ui: &HostedSurface) -> Result<Instant, Error> {
     ui.driver_time
+        .as_ref()
+        .filter(|driver| driver.active())
+        .map(|driver| driver.now)
         .or_else(|| {
             ui.clock
                 .instant_at(Duration::from_nanos(ui.tree.frame_monotonic_ns()))
@@ -273,7 +424,7 @@ fn active(session: &HostSession) -> SurfaceId {
         .windows
         .get(&HostWindowId::PRIMARY)
         .and_then(|window| window.active)
-        .unwrap_or(SurfaceId::ROOT)
+        .unwrap_or(session.headless_active)
 }
 
 fn headless_modal(session: &HostSession) -> Option<SurfaceId> {
@@ -306,14 +457,28 @@ fn list(session: &mut HostSession) -> Value {
 fn motion(ui: &HostedSurface) -> (bool, Vec<String>) {
     let now = ui.tree.frame_monotonic_ns();
     let mut reasons = Vec::new();
+    let mut settled = ui
+        .controls
+        .surface_timer_wake_demand(&ui.tree, ui.root, now)
+        .demand
+        == WakeDemand::Parked
+        && ui.tree.key_chord_deadline().is_none()
+        && !ui.store.has_pending_publication(&ui.tree)
+        && ui.published_actions.is_empty();
     if let Some(snapshot) = ui.tree.surface_wake_snapshot(ui.root, now) {
-        reasons.extend(snapshot.sources.into_iter().map(|source| source.reason));
-        reasons.extend(snapshot.leases.into_iter().map(|lease| lease.lease.reason));
+        for source in snapshot.sources {
+            settled &= source.reason == WakeReason::Caret || source.demand == WakeDemand::Parked;
+            reasons.push(source.reason);
+        }
+        for lease in snapshot.leases {
+            settled &= lease.lease.demand == WakeDemand::Parked;
+            reasons.push(lease.lease.reason);
+        }
         reasons.sort_unstable();
         reasons.dedup();
     }
     (
-        ui.wake_demand(now).demand == WakeDemand::Parked,
+        settled,
         reasons
             .into_iter()
             .map(|reason| format!("{reason:?}"))
@@ -334,7 +499,40 @@ impl ExternalDriverExecutor {
         session: &mut HostSession,
         request: DriverRequest,
     ) -> DriverResponse {
-        self.execute(&mut Host::Headless(session, ()), request)
+        self.execute_headless_with_app(session, &mut (), request)
+    }
+
+    pub fn execute_headless_with_app(
+        &mut self,
+        session: &mut HostSession,
+        app: &mut impl HostApp,
+        request: DriverRequest,
+    ) -> DriverResponse {
+        self.execute(&mut Host::Headless(session, app), request)
+    }
+
+    pub fn release_clock(&mut self, session: &mut HostSession) {
+        let owner = std::mem::take(&mut self.clock);
+        let released = *owner.0.get_or_init(Instant::now);
+        for (&surface, (ui, _)) in &mut session.surfaces {
+            if ui
+                .driver_time
+                .as_ref()
+                .is_some_and(|driver| Arc::ptr_eq(&driver.released, &owner.0))
+            {
+                rebase_clock(ui);
+                for window in session
+                    .windows
+                    .values_mut()
+                    .filter(|window| window.active == Some(surface))
+                {
+                    window.caret_clock.tick(ui, released);
+                    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+                    window.frame = Some(released);
+                    window.request_redraw();
+                }
+            }
+        }
     }
 
     pub(super) fn execute_live<App: HostApp>(
@@ -443,6 +641,7 @@ impl ExternalDriverExecutor {
                 self.advance(host, surface, 0, steps, step)
             }
             Shutdown => {
+                self.release_clock(host.parts().0);
                 self.closed = true;
                 Ok(json!({"shutdown":true}))
             }
@@ -459,7 +658,7 @@ impl ExternalDriverExecutor {
     ) -> Result<Value, Error> {
         let surface = host.target(surface)?;
         self.leases.remove(&surface);
-        host.frame(surface, ms)?;
+        host.frame(surface, ms, Some(&self.clock))?;
         let mut steps = 0;
         loop {
             let ui = ui(host.parts().0, surface)?;
@@ -469,7 +668,7 @@ impl ExternalDriverExecutor {
                     json!({"surface":surface.0,"settled":settled,"wake_reasons":reasons,"steps":steps,"clock_ns":ui.tree.frame_monotonic_ns()}),
                 );
             }
-            host.frame(surface, step)?;
+            host.frame(surface, step, Some(&self.clock))?;
             steps += 1;
         }
     }
@@ -482,7 +681,7 @@ impl ExternalDriverExecutor {
     ) -> Result<Value, Error> {
         let surface = host.target(surface)?;
         self.leases.remove(&surface);
-        let scale = host.frame(surface, 0)?;
+        let scale = host.frame(surface, 0, None)?;
         let session = host.parts().0;
         let (ui, _) = session
             .surfaces
@@ -526,7 +725,9 @@ impl DriverInput {
             Self::PointerMove { point, delta } | Self::Scroll { point, delta } => {
                 finite(point) && finite(delta)
             }
-            Self::KeyDown { .. } | Self::KeyUp { .. } | Self::Text { .. } => true,
+            Self::PointerCancel | Self::KeyDown { .. } | Self::KeyUp { .. } | Self::Text { .. } => {
+                true
+            }
         };
         if !valid {
             return Err(Error::InvalidInput);
@@ -544,6 +745,9 @@ impl DriverInput {
             Self::Click { point } => return Ok((pointer(down, point), Some(pointer(up, point)))),
             Self::PointerDown { point } => pointer(down, point),
             Self::PointerUp { point } => pointer(up, point),
+            Self::PointerCancel => InputEvent::PointerCancel {
+                id: PointerId::Mouse,
+            },
             Self::PointerMove { point, delta } => pointer(PointerPhase::Move(delta), point),
             Self::Scroll { point, delta } => {
                 pointer(PointerPhase::Wheel(delta, Default::default()), point)
