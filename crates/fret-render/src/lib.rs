@@ -59,8 +59,11 @@ pub use profile::{
     NoopProfiler, ProfileEvent, ProfileGuard, ProfileSpan, ProfilerSink, RecordingProfiler,
 };
 pub use quad_shader::{
-    FRAME_SHADER_PRELUDE, QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer,
-    ShaderFeatureFlags, ShaderModuleSource,
+    FRAME_SHADER_PRELUDE, MaterialAdmissionError, MaterialAdmissionPolicy,
+    MaterialAdmissionReceipt, MaterialBindingKind, MaterialBindingReflection,
+    MaterialPayloadFieldReflection, MaterialShaderDigest, MaterialShaderReflection,
+    QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer, ShaderFeatureFlags,
+    ShaderModuleSource, admit_material_wesl, admit_material_wgsl, custom_material_wgsl_source,
 };
 pub use sprite::{
     AlphaHitMask, AxisStretchMode, NineSliceStyle, SpriteRadialFill, linear_region_uv,

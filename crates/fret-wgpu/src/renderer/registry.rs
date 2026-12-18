@@ -6,7 +6,11 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use fret_render::{ColorTransfer, MaterialId, TextureId};
+use fret_render::{
+    ColorTransfer, MaterialAdmissionError, MaterialAdmissionPolicy, MaterialAdmissionReceipt,
+    MaterialId, MaterialShaderDigest, MaterialShaderReflection, TextureId,
+    custom_material_wgsl_source,
+};
 use rustc_hash::FxHashMap;
 use wgpu::{ErrorFilter, TextureDimension, TextureFormat, TextureUsages};
 
@@ -31,6 +35,20 @@ pub(super) struct TextureEntries {
     pub slots: FxHashMap<TextureId, Arc<TextureSlot>>,
     #[cfg(feature = "vello")]
     pub ring_ids: rustc_hash::FxHashSet<TextureId>,
+    // Keep registration metadata in the renderer's existing resource registry storage.
+    material_registrations: FxHashMap<MaterialId, MaterialRegistration>,
+}
+
+#[derive(Debug, Default)]
+struct MaterialRegistration {
+    generation: u64,
+    targets: FxHashMap<PassTargetKey, MaterialTargetRegistration>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MaterialTargetRegistration {
+    generation: u64,
+    digest: Option<MaterialShaderDigest>,
 }
 
 impl TextureRegistry {
@@ -221,10 +239,222 @@ impl WgpuUiRenderer {
         self.material_names.get(name).copied()
     }
 
+    /// Returns the digest of the currently admitted source for this material and target.
+    /// Caller-created pipelines registered with [Self::register_material] have no source digest.
+    pub fn last_known_good_digest(
+        &self,
+        id: MaterialId,
+        target: PassTargetKey,
+    ) -> Option<MaterialShaderDigest> {
+        self.material_target_registration(id, target)?.digest
+    }
+
+    /// Returns the latest successful pipeline installation generation for this material ID.
+    /// Generations start at one and advance across installations for all of the ID's targets.
+    pub fn material_generation(&self, id: MaterialId) -> Option<u64> {
+        self.textures.read(|entries| {
+            entries
+                .material_registrations
+                .get(&id)
+                .map(|registration| registration.generation)
+        })
+    }
+
+    fn material_target_registration(
+        &self,
+        id: MaterialId,
+        target: PassTargetKey,
+    ) -> Option<MaterialTargetRegistration> {
+        self.textures.read(|entries| {
+            entries
+                .material_registrations
+                .get(&id)?
+                .targets
+                .get(&target)
+                .copied()
+        })
+    }
+
+    fn previous_material_generation(&self, name: &str, target: PassTargetKey) -> Option<u64> {
+        self.material_target_registration(self.material_id(name)?, target)
+            .map(|registration| registration.generation)
+    }
+
+    /// Validates and installs a WGSL quad material when the device validates synchronously.
+    /// Use [Self::admit_custom_material_wgsl_async] on browser WebGPU.
+    /// A rejected update preserves the pipeline, generation, and prepared draws for the target.
+    pub fn admit_custom_material_wgsl(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        match poll_validation(self.admit_custom_material_wgsl_async(
+            name,
+            target,
+            source,
+            extra_bind_group_layouts,
+            policy,
+        )) {
+            Poll::Ready(result) => result,
+            Poll::Pending => Err(MaterialAdmissionReceipt::rejected(
+                name,
+                retained,
+                None,
+                MaterialAdmissionError::CompilationFailed(
+                    "device validation is asynchronous, use admit_custom_material_wgsl_async"
+                        .into(),
+                ),
+            )),
+        }
+    }
+
+    /// Admits authored WGSL and awaits device validation before publishing the pipeline.
+    /// The shader uses vs_main and fs_main, the Fret material ABI, a triangle strip, and
+    /// premultiplied output. Supply layouts from this renderer's device for groups one
+    /// through three in order. Use [Self::set_material_bind_group] to set their bindings.
+    pub async fn admit_custom_material_wgsl_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        let (source, reflection) =
+            custom_material_wgsl_source(source, "vs_main", "fs_main", policy)
+                .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
+        let reject =
+            |error| MaterialAdmissionReceipt::rejected(name, retained, Some(&reflection), error);
+        let supplied = u32::try_from(extra_bind_group_layouts.len()).unwrap_or(u32::MAX);
+        if supplied > policy.max_extra_bind_groups() {
+            return Err(reject(MaterialAdmissionError::BindGroupOutOfRange {
+                group: supplied,
+                max_group: policy.max_extra_bind_groups(),
+            }));
+        }
+        let required = reflection.extra_bind_group_count();
+        if required > supplied {
+            return Err(reject(MaterialAdmissionError::LayoutMismatch {
+                expected_digest: *reflection.digest().as_bytes(),
+                detail: format!(
+                    "shader requires group {required} and {supplied} extra layouts were supplied"
+                ),
+            }));
+        }
+        self.validate_target(target).map_err(|error| {
+            reject(MaterialAdmissionError::CompilationFailed(error.to_string()))
+        })?;
+        if self.registration_serial == u64::MAX
+            || (self.next_material_id == u32::MAX && self.material_id(name).is_none())
+        {
+            return Err(reject(MaterialAdmissionError::CompilationFailed(
+                "material registration capacity exhausted".into(),
+            )));
+        }
+
+        let mut extra_layouts = [None; 3];
+        for (slot, layout) in extra_layouts.iter_mut().zip(extra_bind_group_layouts) {
+            *slot = Some(*layout);
+        }
+        let pipeline = self
+            .compile_material_pipeline(target, source, &reflection, extra_bind_group_layouts)
+            .await
+            .map_err(reject)?;
+        let desc = MaterialDesc::new(target, pipeline)
+            .with_shader_clipping(reflection.uses_fret_clip_coverage())
+            .with_batching(true)
+            .with_extra_layouts(extra_layouts);
+        let (id, generation) = self.install_material(name, desc, Some(reflection.digest()));
+        Ok((
+            id,
+            MaterialAdmissionReceipt::accepted(name, generation, &reflection),
+        ))
+    }
+
+    async fn compile_material_pipeline(
+        &self,
+        target: PassTargetKey,
+        source: String,
+        reflection: &MaterialShaderReflection,
+        extra_layouts: &[&wgpu::BindGroupLayout],
+    ) -> Result<wgpu::RenderPipeline, MaterialAdmissionError> {
+        let device = &self.device;
+        let memory = device.push_error_scope(ErrorFilter::OutOfMemory);
+        let internal = device.push_error_scope(ErrorFilter::Internal);
+        let validation = device.push_error_scope(ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fret.wgpu.material.shader"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let mut layouts = [Some(self.material_layout()), None, None, None];
+        for (slot, layout) in layouts[1..].iter_mut().zip(extra_layouts) {
+            *slot = Some(*layout);
+        }
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fret.wgpu.material.pipeline_layout"),
+            bind_group_layouts: &layouts[..=extra_layouts.len()],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fret.wgpu.material.pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(reflection.vertex_entry()),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: target.cull_mode(),
+                ..Default::default()
+            },
+            depth_stencil: target.depth_stencil(),
+            multisample: wgpu::MultisampleState {
+                count: target.sample_count(),
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(reflection.fragment_entry()),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target.color_format(),
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Pop each scope before awaiting so cancellation leaves the device's stack intact.
+        let validation = validation.pop();
+        let internal = internal.pop();
+        let memory = memory.pop();
+        if let Some(error) = validation.await.or(internal.await).or(memory.await) {
+            return Err(MaterialAdmissionError::CompilationFailed(error.to_string()));
+        }
+        Ok(pipeline)
+    }
+
     /// Registers a custom pipeline for a name such as `@pkg/name` and one pass target.
     /// The same name returns the same ID across targets and pipeline replacements.
     /// ID zero is reserved for pending materials and is never returned.
     pub fn register_material(&mut self, name: &str, desc: MaterialDesc<'_>) -> MaterialId {
+        self.install_material(name, desc, None).0
+    }
+
+    fn install_material(
+        &mut self,
+        name: &str,
+        desc: MaterialDesc<'_>,
+        digest: Option<MaterialShaderDigest>,
+    ) -> (MaterialId, u64) {
         let MaterialDesc {
             target,
             pipeline,
@@ -269,7 +499,16 @@ impl WgpuUiRenderer {
                 extra_groups: Mutex::new(extra_groups),
             }),
         );
-        id
+        let generation = self.textures.edit(|entries| {
+            let registration = entries.material_registrations.entry(id).or_default();
+            registration.generation += 1;
+            let generation = registration.generation;
+            registration
+                .targets
+                .insert(target, MaterialTargetRegistration { generation, digest });
+            generation
+        });
+        (id, generation)
     }
 
     /// Sets a binding at a registered material group in `1..=3`.
@@ -312,6 +551,9 @@ impl WgpuUiRenderer {
         if removed {
             self.material_names
                 .retain(|_, registered| *registered != id);
+            self.textures.edit(|entries| {
+                entries.material_registrations.remove(&id);
+            });
         }
         removed
     }
@@ -344,10 +586,14 @@ impl WgpuUiRenderer {
 pub(super) fn immediate_texture_validation<T>(
     operation: impl Future<Output = Result<T, RenderError>>,
 ) -> Result<T, RenderError> {
-    match std::pin::pin!(operation).poll(&mut Context::from_waker(Waker::noop())) {
+    match poll_validation(operation) {
         Poll::Ready(result) => result,
         Poll::Pending => Err(RenderError::AsyncTextureValidation),
     }
+}
+
+fn poll_validation<T>(operation: impl Future<Output = T>) -> Poll<T> {
+    std::pin::pin!(operation).poll(&mut Context::from_waker(Waker::noop()))
 }
 
 fn check_texture_properties(

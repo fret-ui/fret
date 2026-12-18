@@ -15,10 +15,12 @@ use std::{
 };
 
 use fret_core::MaterialPaintLease;
-use fret_render::MaterialId;
+use fret_render::{MaterialId, MaterialShaderReflection};
 use thiserror::Error;
 
-use crate::schema::{DescriptorError, TagSpec, UniformDescriptor, validate_descriptor};
+use crate::schema::{
+    DescriptorError, TagSpec, UniformDescriptor, material::UniformField, validate_descriptor,
+};
 
 /// The fingerprint of the semantic fields and byte layout of a reflected material block.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -48,6 +50,70 @@ impl MaterialLayoutDigest {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// A shader reflection could not be verified against the material's declared layout.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum MaterialLayoutReflectionError {
+    /// The uniform descriptors failed schema validation.
+    #[error(transparent)]
+    InvalidDescriptors(#[from] DescriptorError),
+    /// The descriptors fingerprint to a different layout than the one the host expects.
+    #[error("material layout digest {actual:?} differs from expected {expected:?}")]
+    DigestMismatch {
+        /// Layout digest supplied by the host or pinned to the registration.
+        expected: MaterialLayoutDigest,
+        /// Canonical digest recomputed from the supplied descriptors.
+        actual: MaterialLayoutDigest,
+    },
+    /// A referenced four-byte word is outside all declared uniform ranges.
+    #[error(
+        "payload word at byte {offset_bytes} is undeclared (layout extent {declared_extent_bytes} bytes)"
+    )]
+    PayloadWordOutsideLayout {
+        /// Byte offset of the first referenced word outside the declared ranges.
+        offset_bytes: usize,
+        /// Exclusive end of the last declared uniform, including any preceding gaps.
+        declared_extent_bytes: usize,
+    },
+    /// The material is absent or the specified generation is stale.
+    #[error(transparent)]
+    Registration(#[from] MaterialRegistryError),
+}
+
+/// Verifies the descriptor digest and checks that each reflected payload word belongs
+/// to a declared uniform. Padding between fields and beyond the layout is excluded.
+pub fn validate_shader_reflection_against_layout(
+    descriptors: &[UniformDescriptor],
+    expected_digest: MaterialLayoutDigest,
+    reflection: &MaterialShaderReflection,
+) -> Result<(), MaterialLayoutReflectionError> {
+    let actual = MaterialLayoutDigest::from_uniforms(descriptors)?;
+    if actual != expected_digest {
+        return Err(MaterialLayoutReflectionError::DigestMismatch {
+            expected: expected_digest,
+            actual,
+        });
+    }
+
+    let mut declared_words = 0_u16;
+    let mut declared_extent_bytes = 0;
+    for descriptor in descriptors {
+        let range = UniformField::from_descriptor(descriptor).byte_range();
+        declared_extent_bytes = declared_extent_bytes.max(range.end);
+        for offset in range.step_by(4) {
+            declared_words |= 1 << (offset / 4);
+        }
+    }
+    let undeclared = reflection.payload_words_referenced() & !declared_words;
+    if undeclared != 0 {
+        return Err(MaterialLayoutReflectionError::PayloadWordOutsideLayout {
+            offset_bytes: undeclared.trailing_zeros() as usize * 4,
+            declared_extent_bytes,
+        });
+    }
+    Ok(())
 }
 
 /// Identifies one registration, including across registry or renderer replacement.
@@ -187,6 +253,24 @@ impl MaterialRegistry {
         }))
     }
 
+    /// Checks a shader against the pinned layout of a live registration and returns its
+    /// lease. This check leaves the registry revision and generation intact.
+    pub fn validate_shader_reflection(
+        &self,
+        id: MaterialId,
+        generation: MaterialGeneration,
+        descriptors: &[UniformDescriptor],
+        reflection: &MaterialShaderReflection,
+    ) -> Result<MaterialLease, MaterialLayoutReflectionError> {
+        let registration = self.registration(id, Some(generation))?;
+        validate_shader_reflection_against_layout(
+            descriptors,
+            registration.layout.clone(),
+            reflection,
+        )?;
+        Ok(MaterialLease { id, generation })
+    }
+
     /// Rechecks a prepared or retained lease against the current host generation.
     pub fn accepts(&self, lease: MaterialLease) -> bool {
         self.check_generation(lease.id, lease.generation).is_ok()
@@ -228,6 +312,8 @@ impl MaterialRegistry {
 
 #[cfg(test)]
 mod tests {
+    use fret_render::{MaterialAdmissionPolicy, admit_material_wgsl};
+
     use crate::schema::{UniformSemantic, UniformType};
 
     use super::*;
@@ -264,6 +350,99 @@ mod tests {
         assert!(MaterialLayoutDigest::from_uniforms(&[color, gain]).is_err());
         assert!(
             MaterialLayoutDigest::from_uniforms(&[field("bad", UniformType::Vec3, 4)]).is_err()
+        );
+    }
+
+    fn reflect_payload(expression: &str) -> MaterialShaderReflection {
+        let source = format!(
+            r"
+            @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {{
+                return fret_quad_vertex(v, i, 0.0);
+            }}
+            @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {{
+                let item = fret_instances[input.instance];
+                return vec4f({expression});
+            }}"
+        );
+        admit_material_wgsl(
+            &source,
+            "vs_main",
+            "fs_main",
+            &MaterialAdmissionPolicy::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn reflection_matches_the_digest_and_only_reads_declared_uniform_words() {
+        let layout = [
+            field("gain", UniformType::Float, 0),
+            field("tint", UniformType::Vec4, 16),
+            field("offset", UniformType::Vec3, 32),
+        ];
+        let digest = MaterialLayoutDigest::from_uniforms(&layout).unwrap();
+        let reflection = reflect_payload(
+            "fret_material_payload_vec4(item, 1u) * fret_material_payload_vec4(item, 0u).x",
+        );
+        assert_eq!(
+            validate_shader_reflection_against_layout(&layout, digest.clone(), &reflection),
+            Ok(())
+        );
+        for (expression, offset_bytes) in [
+            ("fret_material_payload_vec4(item, 0u).y", 4),
+            ("fret_material_payload_vec4(item, 2u).w", 44),
+            ("f32(item.payload[3u][0u])", 48),
+        ] {
+            let reflection = reflect_payload(expression);
+            assert_eq!(
+                validate_shader_reflection_against_layout(&layout, digest.clone(), &reflection),
+                Err(MaterialLayoutReflectionError::PayloadWordOutsideLayout {
+                    offset_bytes,
+                    declared_extent_bytes: 44
+                })
+            );
+        }
+        let stale = MaterialLayoutDigest::from_uniforms(&layout[..2]).unwrap();
+        assert_eq!(
+            validate_shader_reflection_against_layout(&layout, stale.clone(), &reflection),
+            Err(MaterialLayoutReflectionError::DigestMismatch {
+                expected: stale,
+                actual: digest
+            })
+        );
+    }
+
+    #[test]
+    fn failed_shader_layout_checks_leave_the_live_lease_and_revision_intact() {
+        let id = MaterialId(7);
+        let layout = [field("gain", UniformType::Float, 0)];
+        let digest = MaterialLayoutDigest::from_uniforms(&layout).unwrap();
+        let mut registry = MaterialRegistry::default();
+        let generation = registry.register(id, digest.clone()).unwrap();
+        let revision = registry.revision();
+        let good = reflect_payload("fret_material_payload_vec4(item, 0u).x");
+        let lease = registry
+            .validate_shader_reflection(id, generation, &layout, &good)
+            .unwrap();
+        assert_eq!(lease.id(), id);
+        let bad = reflect_payload("fret_material_payload_vec4(item, 0u).y");
+        assert!(matches!(
+            registry.validate_shader_reflection(id, generation, &layout, &bad),
+            Err(MaterialLayoutReflectionError::PayloadWordOutsideLayout {
+                offset_bytes: 4,
+                ..
+            })
+        ));
+        let mismatched = [field("gain", UniformType::Vec4, 0)];
+        assert!(matches!(
+            registry.validate_shader_reflection(id, generation, &mismatched, &good),
+            Err(MaterialLayoutReflectionError::DigestMismatch { .. })
+        ));
+        assert_eq!(registry.revision(), revision);
+        assert!(registry.accepts(lease));
+        assert_eq!(
+            registry.resolve(id, Some(generation), &digest),
+            Ok(MaterialResolution::Ready(lease))
         );
     }
 
