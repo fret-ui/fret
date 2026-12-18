@@ -1817,11 +1817,9 @@ impl BaseRuntime {
         reset_local_toggle_port(store, &control.port)
     }
 
-    pub(crate) fn check_owner(
-        &self,
-        tree: &UiTree,
-        store: &DataStore,
-    ) -> Result<(), BlueprintError> {
+    /// Check tree and store compatibility before publishing host data. An unbound
+    /// runtime accepts its first owner without binding it during this query.
+    pub fn check_owner(&self, tree: &UiTree, store: &DataStore) -> Result<(), BlueprintError> {
         if self.owner.is_some() && !self.owns(tree, store) {
             return Err(BlueprintError::new(
                 Default::default(),

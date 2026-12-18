@@ -174,7 +174,11 @@ impl DopesheetRenderer {
         opacity: f32,
         out: &mut DrawList,
     ) {
-        if !valid(pane) || viewport.validate().is_err() || !opacity.is_finite() || opacity <= 0.0 {
+        if !valid(pane)
+            || crate::session::validate_viewport(viewport).is_err()
+            || !opacity.is_finite()
+            || opacity <= 0.0
+        {
             return;
         }
         let (w, h) = viewport.canvas_px;
@@ -328,6 +332,14 @@ fn feedback(
         let w = style.playhead_width;
         let r = style.cap_radius.min(ruler * 0.25);
         let top = ruler - 2.0 * r;
+        // A one-pixel casing separates the playhead from clips and host media.
+        if w > 0.0 {
+            quad(
+                out,
+                Rect::new(x - w * 0.5 - 1.0, top, w + 2.0, canvas.height - top),
+                style.key_stroke,
+            );
+        }
         quad(
             out,
             Rect::new(x - w * 0.5, top, w, canvas.height - top),

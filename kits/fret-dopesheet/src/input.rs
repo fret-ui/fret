@@ -1,15 +1,13 @@
 //! Fret input translated to canvas-local engine gestures.
 
 use crate::{DopesheetError, DopesheetSession};
-use dopesheet::{
-    interaction::{
-        CursorHint, HitTarget, InputOutcome, Modifiers as Keys, PointerButton as Button,
-        SelectionSet, TimelineInput, TimelineKey,
-    },
-    view::Viewport2D,
+use dopesheet::interaction::{
+    CursorHint, HitTarget, InputOutcome, Modifiers as Keys, PointerButton as Button, SelectionSet,
+    TimelineInput, TimelineKey,
 };
 use fret_core::{
-    CursorIcon, InputEvent, KeyCode, Modifiers, NavDirection, PointerButton, PointerId,
+    CursorIcon, InputEvent, KeyCode, Modifiers, NavDirection, OccupantId, PointerButton, PointerId,
+    UiTree,
 };
 use fret_render::Rect;
 
@@ -42,6 +40,13 @@ pub(crate) struct Capture {
     id: PointerId,
     physical: PointerButton,
     routed: Button,
+    layout: PaneLayout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PaneLayout {
+    bounds: Rect,
+    transform: Option<(OccupantId, fret_render::Homography2d)>,
 }
 
 /// Reusable input router. Capture belongs to the session so reload invalidates it immediately.
@@ -72,9 +77,42 @@ impl DopesheetInput {
         )
     }
 
-    /// Route one event. The pane is the canvas rectangle in surface logical pixels.
+    /// Route surface events for a live occupant after the host's hit/clip routing.
+    /// Invert ancestor and node transforms into the same layout space as overlay paint.
+    pub fn handle_tree_event(
+        &mut self,
+        session: &mut DopesheetSession,
+        tree: &UiTree,
+        pane: OccupantId,
+        event: &InputEvent,
+    ) -> Result<DopesheetOutcome> {
+        self.handle_tree_event_with_modifiers(session, tree, pane, event, Modifiers::default())
+    }
+
+    /// As above, with host keyboard modifiers for pointer gestures.
+    pub fn handle_tree_event_with_modifiers(
+        &mut self,
+        session: &mut DopesheetSession,
+        tree: &UiTree,
+        pane: OccupantId,
+        event: &InputEvent,
+        modifiers: Modifiers,
+    ) -> Result<DopesheetOutcome> {
+        self.handle(
+            session,
+            tree.bounds(pane.node).unwrap_or_default(),
+            None,
+            Some((tree, pane)),
+            event,
+            modifiers,
+        )
+    }
+
+    /// Route a pre-mapped layout event. The pane bounds crop the canvas at its layout
+    /// origin. Update the full canvas size explicitly during layout, before rebuilding.
     /// Wheel zooms at the pointer, trackpad scrolls, Shift pans and Ctrl/Command zooms.
     /// Pointer modifiers supplement event-local keyboard and scroll modifiers.
+    /// F frames all content. Shift+F frames the selection.
     /// S splits a selected clip at the playhead. Alt+Left/Right slips it one frame,
     /// and Alt+Shift+Left/Right slides it between its neighbors.
     /// On error the gesture is aborted and the presenter should release any capture.
@@ -85,9 +123,34 @@ impl DopesheetInput {
         event: &InputEvent,
         modifiers: Modifiers,
     ) -> Result<DopesheetOutcome> {
+        self.handle_clipped_event(session, pane, None, event, modifiers)
+    }
+
+    /// Route a layout-space event with an optional additional scissor in the same space.
+    pub fn handle_clipped_event(
+        &mut self,
+        session: &mut DopesheetSession,
+        pane: Rect,
+        clip: Option<Rect>,
+        event: &InputEvent,
+        modifiers: Modifiers,
+    ) -> Result<DopesheetOutcome> {
+        self.handle(session, pane, clip, None, event, modifiers)
+    }
+
+    fn handle(
+        &mut self,
+        session: &mut DopesheetSession,
+        pane: Rect,
+        clip: Option<Rect>,
+        tree: Option<(&UiTree, OccupantId)>,
+        event: &InputEvent,
+        modifiers: Modifiers,
+    ) -> Result<DopesheetOutcome> {
         let capture = session.capture;
         if let (Some(c), Some(id)) = (capture, event.pointer_id())
-            && c.id != id
+            && (c.id != id
+                || matches!(event, InputEvent::PointerDown { button, .. } | InputEvent::PointerUp { button, .. } if *button != c.physical))
         {
             return Ok(DopesheetOutcome::default());
         }
@@ -105,7 +168,7 @@ impl DopesheetInput {
         if compare_selection {
             self.previous.clone_from(session.selection());
         }
-        let effect = match route(session, pane, event, modifiers) {
+        let effect = match route(session, pane, clip, tree, event, modifiers) {
             Ok(effect) => effect,
             Err(error) => {
                 let _ = blur(session);
@@ -136,7 +199,7 @@ impl DopesheetInput {
     }
 }
 
-fn blur(s: &mut DopesheetSession) -> Result<InputOutcome> {
+pub(crate) fn blur(s: &mut DopesheetSession) -> Result<InputOutcome> {
     s.capture = None;
     s.dispatch(TimelineInput::WindowBlur)
 }
@@ -174,10 +237,20 @@ fn local(pane: Rect, [x, y]: [f32; 2]) -> Option<(f32, f32)> {
 fn route(
     s: &mut DopesheetSession,
     pane: Rect,
+    clip: Option<Rect>,
+    tree: Option<(&UiTree, OccupantId)>,
     event: &InputEvent,
     m: Modifiers,
 ) -> Result<InputOutcome> {
-    let point = match *event {
+    if tree.is_some_and(|(tree, id)| !id.is_live_in(tree)) {
+        return blur(s);
+    }
+    // A repeated physical down means the previous up was lost. Reject this down
+    // after releasing capture, so the presenter never needs two effects in one event.
+    if s.capture.is_some() && matches!(event, InputEvent::PointerDown { .. }) {
+        return blur(s);
+    }
+    let mut point = match *event {
         InputEvent::WindowFocus(false)
         | InputEvent::PointerCancel { .. }
         | InputEvent::PointerLeave { .. } => return blur(s),
@@ -191,18 +264,32 @@ fn route(
         | InputEvent::TrackpadScroll { point, .. } => point,
         _ => return Ok(InputOutcome::default()),
     };
+    let mut layout = PaneLayout {
+        bounds: pane,
+        transform: None,
+    };
+    if let Some((tree, id)) = tree {
+        let Some(mapped) = tree.layout_point(id.node, point) else {
+            return blur(s);
+        };
+        point = mapped;
+        if s.capture.is_some() || matches!(event, InputEvent::PointerDown { .. }) {
+            let Some(transform) = tree.world_homography(id.node) else {
+                return blur(s);
+            };
+            layout.transform = Some((id, transform));
+        }
+    }
+    let (width, height) = s.viewport().canvas_px;
     let Some(pointer_px) = local(pane, point) else {
         return blur(s);
     };
-    let canvas_px = (pane.width, pane.height);
-    if s.viewport().canvas_px != canvas_px {
-        if s.capture.is_some() {
-            return blur(s);
-        }
-        s.set_viewport(Viewport2D {
-            canvas_px,
-            ..*s.viewport()
-        })?;
+    if pointer_px.0 >= width
+        || pointer_px.1 >= height
+        || clip.is_some_and(|rect| local(rect, point).is_none())
+        || s.capture.is_some_and(|c| c.layout != layout)
+    {
+        return blur(s);
     }
     let mut modifiers = keys(m, Modifiers::default());
     match *event {
@@ -251,6 +338,7 @@ fn route(
                     id,
                     physical,
                     routed: button,
+                    layout,
                 });
             }
             Ok(effect)
@@ -369,6 +457,10 @@ fn keyboard(
                 .frame_rate
                 .frame_to_tick(frames, time.ticks_per_second)?
                 .as_i64();
+            // A display frame can quantize to zero at low tick rates.
+            if delta == 0 {
+                return ignore();
+            }
             if modifiers.shift {
                 s.slide_clip(clip, delta)?;
             } else {
@@ -385,7 +477,22 @@ fn keyboard(
         KeyCode::Home => TimelineKey::Home,
         KeyCode::End => TimelineKey::End,
         KeyCode::Delete | KeyCode::Backspace => TimelineKey::Delete,
-        KeyCode::Character(k) if k.eq_ignore_ascii_case("f") => TimelineKey::KeyF,
+        KeyCode::Character(k) if k.eq_ignore_ascii_case("f") => {
+            // The engine's KeyF tries selected bounds first. Hide the selection for
+            // Frame All, restoring its original buffers even on dispatch failure.
+            if modifiers.shift && s.selection_count() == 0 {
+                return ignore();
+            }
+            let saved = (!modifiers.shift).then(|| std::mem::take(&mut s.view_mut().selection));
+            let effect = s.dispatch(TimelineInput::KeyDown {
+                key: TimelineKey::KeyF,
+                modifiers,
+            });
+            if let Some(saved) = saved {
+                s.view_mut().selection = saved;
+            }
+            return effect;
+        }
         KeyCode::Character(k) if k.eq_ignore_ascii_case("s") && !repeat => {
             let &[clip] = s.selection().clips.as_slice() else {
                 return ignore();

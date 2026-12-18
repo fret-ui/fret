@@ -22,6 +22,10 @@ pub(super) fn rows(
             Rect::new(0.0, r.y + r.height - 1.0, r.width, 1.0),
             faded(style.divider, 0.45),
         );
+        if row.selected {
+            // Keep the selection edge independent of alternating fills and curve hues.
+            quad(out, Rect::new(0.0, r.y, r.width, 2.0), style.selected_key);
+        }
         if row.kind == VisibleTrackKind::Curve {
             quad(
                 out,

@@ -24,7 +24,7 @@ WASM_CHECKS = (
      "-p", "fret-inspector", "-p", "fret-devtools", "-p", "fret-wgpu", "-p", "fret-a11y", "-p", "fret-driver"),
     (*CHECK, *WASM, "-p", "fret-wgpu", "--features", "vello"),
     (*CHECK, *WASM, "-p", "fret-wgpu", "--example", "embedded_3d_sandbox"),
-    (*CHECK, *KITS, *WASM, "-p", "fret-datetime", "-p", "fret-dockspace", "-p", "fret-editor",
+    (*CHECK, *KITS, *WASM, "-p", "fret-datetime", "-p", "fret-dockspace", "-p", "fret-dopesheet", "-p", "fret-editor",
      "-p", "fret-game", "-p", "fret-graph",
      "-p", "fret-table", "-p", "fret-timeline", "-p", "fret-grid", "-p", "fret-fluent", "-p", "fret-tooling",
      "-p", "fret-ui-assets"),
@@ -63,6 +63,22 @@ GPU_CHECKS = (
     (*TEST, *KITS, "-p", "fret-cli", "--features", "gpu", "--test", "preview",
      "phantom_renders_offscreen_around_the_unavailable_host_render_slot", "--", "--exact"),
 )
+
+
+def check_wasm_kits() -> None:
+    """Keep the default kit matrix independent of optional feature checks."""
+    prefix = (*CHECK, *KITS, *WASM)
+
+    def packages(commands):
+        return {name for cmd in commands if cmd[:len(prefix)] == prefix and "--features" not in cmd
+                for flag, name in zip(cmd, cmd[1:]) if flag == "-p"}
+
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    ci = packages(tuple(shlex.split(line)) for line in workflow.splitlines()
+                  if line.strip().startswith("cargo check "))
+    local = packages(WASM_CHECKS)
+    if not ci or ci != local:
+        raise RuntimeError(f"WASM kit mismatch. CI only {sorted(ci - local)}, local only {sorted(local - ci)}")
 
 
 def boundary_python() -> str:
@@ -133,6 +149,7 @@ def main() -> int:
     preset = parser.parse_args().preset
 
     try:
+        check_wasm_kits()
         if preset == "gpu":
             run_checks(GPU_CHECKS)
         else:

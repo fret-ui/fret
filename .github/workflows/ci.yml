@@ -307,6 +307,7 @@ jobs:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
         run: |
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml --workspace
+          cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-dopesheet --features "gltf,otio"
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
 
