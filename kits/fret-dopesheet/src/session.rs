@@ -14,7 +14,7 @@ use dopesheet::{
         InputOutcome, LoopMode, PlayState, PlaybackController, SelectionSet, SnapConfig,
         TimelineInput, TimelineSession,
     },
-    model::TimelineDoc,
+    model::{TimelineDoc, TrackFlags, TrackKind},
     nle::{self, TrimEdge},
     transaction::{EditDelta, HistoryStack},
     view::{TimelineViewSnapshot, ViewMode, Viewport2D},
@@ -34,6 +34,9 @@ pub enum DopesheetError {
     /// The pane does not belong to this session.
     #[error("unknown timeline pane {0:?}")]
     UnknownPane(SessionId),
+    /// A session always needs a pane for input and transport.
+    #[error("cannot remove the final timeline pane")]
+    LastPane,
     /// Additional panes require a shared host.
     #[error("single-view workspace")]
     SingleView,
@@ -77,7 +80,46 @@ enum Workspace {
     },
 }
 
+/// Immutable inputs to one renderer. Rebuild the desired panes before borrowing any.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct DopesheetPaneProjection<'a> {
+    /// Last rebuilt geometry for this pane.
+    pub snapshot: &'a TimelineViewSnapshot,
+    /// Layout and zoom used by this pane.
+    pub viewport: &'a Viewport2D,
+    /// Shared document, including any live preview.
+    pub doc: &'a TimelineDoc,
+}
+
+pub(crate) fn validate_viewport(v: &Viewport2D) -> Result<()> {
+    let layout = v.layout;
+    if v.time_max()? <= v.time_min
+        || v.scroll_y_px < 0.0
+        || !v.px_per_tick().is_finite()
+        || !(v.value_max - v.value_min).is_finite()
+        || !layout.row_height_px.is_finite()
+        || layout.row_height_px <= 0.0
+        || !layout.ruler_height_px.is_finite()
+        || layout.ruler_height_px < 0.0
+        || !layout.header_width_px.is_finite()
+        || layout.header_width_px < 0.0
+        || matches!(v.mode, ViewMode::Split { split_ratio, .. } if !(0.1..=0.9).contains(&split_ratio))
+    {
+        return Err(dopesheet::CoreError::NonFiniteOrOutOfDomain("pane layout or span").into());
+    }
+    Ok(())
+}
+
+fn committed(mut doc: TimelineDoc) -> Result<TimelineDoc> {
+    if doc.preview().active_lease().is_some() {
+        doc.invalidate_preview()?;
+    }
+    Ok(doc)
+}
+
 /// One document, history and transport. Each pane retains its own selection and viewport.
+/// Opening or reloading keeps committed data and discards external preview leases.
 /// Rebuild snapshots after changes, before painting or publishing visible rows.
 #[derive(Debug)]
 pub struct DopesheetSession {
@@ -87,36 +129,39 @@ pub struct DopesheetSession {
 
 impl DopesheetSession {
     /// Create an empty single-view workspace.
-    pub fn new(id: DocId, viewport: Viewport2D) -> Self {
+    pub fn new(id: DocId, viewport: Viewport2D) -> Result<Self> {
         Self::from_doc(TimelineDoc::new(id), viewport)
     }
 
     /// Open an existing timeline with an empty history.
-    pub fn from_doc(doc: TimelineDoc, viewport: Viewport2D) -> Self {
-        Self {
+    pub fn from_doc(doc: TimelineDoc, viewport: Viewport2D) -> Result<Self> {
+        validate_viewport(&viewport)?;
+        let doc = committed(doc)?;
+        Ok(Self {
             workspace: Workspace::Single(Box::new(DopesheetWorkspace::from_doc(doc, viewport))),
             capture: None,
-        }
+        })
     }
 
     /// Start a shared host with its first pane active.
-    pub fn multi_view(doc: TimelineDoc, viewport: Viewport2D) -> Self {
-        let host = Box::new(MultiViewHost::from_doc(doc));
+    pub fn multi_view(doc: TimelineDoc, viewport: Viewport2D) -> Result<Self> {
+        validate_viewport(&viewport)?;
+        let host = Box::new(MultiViewHost::from_doc(committed(doc)?));
         let active = Box::new(host.create_pane(viewport));
-        Self {
+        Ok(Self {
             workspace: Workspace::Shared {
                 host,
                 active,
                 others: Vec::new(),
             },
             capture: None,
-        }
+        })
     }
 
     /// Replace the document, discarding history, previews, selections and transport.
     /// Preserves layouts with fresh shared pane IDs. Returns whether to release capture.
-    #[must_use]
-    pub fn reload(&mut self, doc: TimelineDoc) -> bool {
+    pub fn reload(&mut self, doc: TimelineDoc) -> Result<bool> {
+        let doc = committed(doc)?;
         let viewport = *self.viewport();
         match &mut self.workspace {
             Workspace::Single(w) => **w = DopesheetWorkspace::from_doc(doc, viewport),
@@ -132,7 +177,7 @@ impl DopesheetSession {
                 }
             }
         }
-        self.capture.take().is_some()
+        Ok(self.capture.take().is_some())
     }
 
     /// ID targeted by input and projection.
@@ -154,10 +199,46 @@ impl DopesheetSession {
         let Workspace::Shared { host, others, .. } = &mut self.workspace else {
             return Err(DopesheetError::SingleView);
         };
+        validate_viewport(&viewport)?;
         let pane = host.create_pane(viewport);
         let id = pane.session().id();
         others.push(pane);
         Ok(id)
+    }
+
+    /// Close a pane, keeping at least one open. Returns whether to release capture.
+    /// Closing the active pane cancels its gesture and focuses the last sibling.
+    pub fn remove_pane(&mut self, id: SessionId) -> Result<bool> {
+        let is_active = id == self.active_pane();
+        let Workspace::Shared { others, .. } = &mut self.workspace else {
+            return Err(if is_active {
+                DopesheetError::LastPane
+            } else {
+                DopesheetError::UnknownPane(id)
+            });
+        };
+        if !is_active {
+            let index = others
+                .iter()
+                .position(|p| p.session().id() == id)
+                .ok_or(DopesheetError::UnknownPane(id))?;
+            others.remove(index);
+            return Ok(false);
+        }
+        let next = others
+            .last()
+            .ok_or(DopesheetError::LastPane)?
+            .session()
+            .id();
+        let release = self.capture.is_some();
+        if release {
+            crate::input::blur(self)?;
+        }
+        self.activate_pane(next)?;
+        if let Workspace::Shared { others, .. } = &mut self.workspace {
+            others.pop();
+        }
+        Ok(release)
     }
 
     /// Change input focus after a gesture finishes.
@@ -211,18 +292,20 @@ impl DopesheetSession {
     /// Replace the active viewport after validating its canvas and time extent.
     pub fn set_viewport(&mut self, viewport: Viewport2D) -> Result<()> {
         self.require_idle()?;
-        viewport.time_max()?;
-        let layout = viewport.layout;
-        if !layout.row_height_px.is_finite()
-            || layout.row_height_px <= 0.0
-            || !layout.ruler_height_px.is_finite()
-            || layout.ruler_height_px < 0.0
-            || matches!(viewport.mode, ViewMode::Split { split_ratio, .. } if !split_ratio.is_finite())
-        {
-            return Err(dopesheet::CoreError::NonFiniteOrOutOfDomain("pane layout").into());
-        }
+        validate_viewport(&viewport)?;
         self.view_mut().viewport = viewport;
         Ok(())
+    }
+
+    /// Apply the full layout size before rebuilding. Scissors never change this size.
+    pub fn set_viewport_size(&mut self, width: f32, height: f32) -> Result<()> {
+        if self.viewport().canvas_px == (width, height) {
+            return Ok(());
+        }
+        self.set_viewport(Viewport2D {
+            canvas_px: (width, height),
+            ..*self.viewport()
+        })
     }
 
     /// Active dope sheet, graph editor or split layout.
@@ -281,14 +364,52 @@ impl DopesheetSession {
     }
 
     /// Project a sibling pane without disrupting focus or a live preview.
-    pub fn rebuild_pane(&mut self, id: SessionId) -> Result<&TimelineViewSnapshot> {
+    pub fn rebuild_pane(&mut self, id: SessionId) -> Result<()> {
         if id == self.active_pane() {
-            return self.rebuild_snapshot();
+            return self.rebuild_snapshot().map(|_| ());
         }
         if let Workspace::Shared { host, others, .. } = &mut self.workspace
             && let Some(pane) = others.iter_mut().find(|p| p.session().id() == id)
         {
-            return Ok(pane.rebuild_snapshot(host)?);
+            pane.rebuild_snapshot(host)?;
+            return Ok(());
+        }
+        Err(DopesheetError::UnknownPane(id))
+    }
+
+    /// Refresh each projection once, including siblings observing an active drag.
+    pub fn rebuild_all_panes(&mut self) -> Result<()> {
+        self.rebuild_snapshot()?;
+        if let Workspace::Shared { host, others, .. } = &mut self.workspace {
+            for pane in others {
+                pane.rebuild_snapshot(host)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Borrow the active pane without changing focus or rebuilding.
+    pub fn active_projection(&self) -> DopesheetPaneProjection<'_> {
+        DopesheetPaneProjection {
+            snapshot: self.snapshot(),
+            viewport: self.viewport(),
+            doc: self.doc(),
+        }
+    }
+
+    /// Borrow any pane alongside other projections from this frame.
+    pub fn pane_projection(&self, id: SessionId) -> Result<DopesheetPaneProjection<'_>> {
+        if id == self.active_pane() {
+            return Ok(self.active_projection());
+        }
+        if let Workspace::Shared { host, others, .. } = &self.workspace
+            && let Some(pane) = others.iter().find(|p| p.session().id() == id)
+        {
+            return Ok(DopesheetPaneProjection {
+                snapshot: pane.snapshot(),
+                viewport: &pane.session().viewport,
+                doc: host.doc(),
+            });
         }
         Err(DopesheetError::UnknownPane(id))
     }
@@ -477,8 +598,36 @@ impl DopesheetSession {
         Ok(())
     }
 
+    fn skip_zero_delta(&self, id: ClipId, delta: i64) -> Result<bool> {
+        if delta != 0 {
+            return Ok(false);
+        }
+        self.require_idle()?;
+        // A stationary slide needs no neighbors. Check the owning track and its
+        // ancestors without building the planner's clip drafts or replacement ops.
+        let doc = self.doc();
+        let (owner, _) = doc.tracks().find(|(_, track)| {
+            matches!(track.kind(), TrackKind::Clip(clips) if clips.clips().contains(&id))
+        }).ok_or(dopesheet::CoreError::InvalidHandle("clip"))?;
+        if let Some(locked) = std::iter::once(owner)
+            .chain(doc.ancestors_of(owner))
+            .find(|&track| {
+                doc.track(track)
+                    .is_some_and(|t| t.properties().flags.contains(TrackFlags::LOCKED))
+            })
+        {
+            return Err(
+                nle::PlanError::Blocked(nle::ConstraintBlocker::LockedTrack(locked)).into(),
+            );
+        }
+        Ok(true)
+    }
+
     /// Trim a clip edge by a signed timeline tick offset.
     pub fn trim_clip(&mut self, id: ClipId, edge: TrimEdge, delta: i64) -> Result<()> {
+        if self.skip_zero_delta(id, delta)? {
+            return Ok(());
+        }
         self.apply_edit(
             &nle::plan_trim(self.doc(), id, edge, delta)?.delta,
             "Trim clip",
@@ -487,11 +636,17 @@ impl DopesheetSession {
 
     /// Move source content without changing timeline placement.
     pub fn slip_clip(&mut self, id: ClipId, delta: i64) -> Result<()> {
+        if self.skip_zero_delta(id, delta)? {
+            return Ok(());
+        }
         self.apply_edit(&nle::plan_slip(self.doc(), id, delta)?.delta, "Slip clip")
     }
 
     /// Move a clip together with its adjacent edit points.
     pub fn slide_clip(&mut self, id: ClipId, delta: i64) -> Result<()> {
+        if self.skip_zero_delta(id, delta)? {
+            return Ok(());
+        }
         self.apply_edit(&nle::plan_slide(self.doc(), id, delta)?.delta, "Slide clip")
     }
 
@@ -509,17 +664,17 @@ impl DopesheetSession {
 
     /// Decode under explicit host budgets and open a fresh single-view session.
     pub fn decode_binary(bytes: &[u8], limits: DecodeLimits) -> Result<Self> {
-        Ok(Self::from_doc(
+        Self::from_doc(
             binary::decode_doc_with_limits(bytes, limits)?,
             Viewport2D::default(),
-        ))
+        )
     }
 
     /// Load embedded glTF animation channels and their binding report.
     #[cfg(feature = "gltf")]
     pub fn import_gltf(json: &str, id: DocId) -> Result<(Self, gltf::GltfImportReport)> {
         let (doc, report) = gltf::import_gltf_json(json, id)?;
-        Ok((Self::from_doc(doc, Viewport2D::default()), report))
+        Ok((Self::from_doc(doc, Viewport2D::default())?, report))
     }
 
     /// Export committed channels with host-provided bindings.
@@ -535,7 +690,7 @@ impl DopesheetSession {
     #[cfg(feature = "otio")]
     pub fn import_otio(json: &str, id: DocId) -> Result<(Self, otio::ImportReport)> {
         let (doc, report) = otio::import_otio_json(json, id)?;
-        Ok((Self::from_doc(doc, Viewport2D::default()), report))
+        Ok((Self::from_doc(doc, Viewport2D::default())?, report))
     }
 
     /// Export committed clips and markers to OpenTimelineIO.

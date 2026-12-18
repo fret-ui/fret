@@ -60,7 +60,7 @@ pub(super) fn ruler(
                     label.as_str(),
                     x + 5.0,
                     5.0,
-                    faded(style.label, 0.7 + 0.3 * tick.label_alpha),
+                    style.ruler_label(tick.label_alpha),
                 );
                 next = end + 8.0;
             }

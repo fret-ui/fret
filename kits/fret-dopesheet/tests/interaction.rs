@@ -87,9 +87,9 @@ impl Editor {
     fn new(shared: bool) -> Self {
         let (doc, track, clip) = document();
         let mut s = if shared {
-            DopesheetSession::multi_view(doc, viewport())
+            DopesheetSession::multi_view(doc, viewport()).unwrap()
         } else {
-            DopesheetSession::from_doc(doc, viewport())
+            DopesheetSession::from_doc(doc, viewport()).unwrap()
         };
         s.set_snap_config(SnapConfig {
             enabled_time: false,
@@ -226,7 +226,8 @@ fn sibling_sees_preview_and_history_but_has_independent_view_and_selection() {
     e.down(100., 40.);
     e.drag(130., 40.);
     assert!(e.s.activate_pane(second).is_err());
-    let snap = e.s.rebuild_pane(second).unwrap();
+    e.s.rebuild_pane(second).unwrap();
+    let snap = e.s.pane_projection(second).unwrap().snapshot;
     assert_eq!(snap.playhead_x_px, 20.);
     assert_eq!(snap.dopesheet_keys[0].tick, Tick(130));
     assert!(e.up(130., 40.).document_changed);
@@ -435,7 +436,7 @@ fn cancellation_sanitizes_capture_without_committing() {
     assert!(e.input.cancel(&mut e.s).unwrap().capture_released);
     e.down(100., 40.);
     e.drag(150., 40.);
-    assert!(e.s.reload(document().0));
+    assert!(e.s.reload(document().0).unwrap());
     assert_eq!(e.input.captured_pointer(&e.s), None);
     assert!(!e.up(150., 40.).document_changed);
     assert_eq!(e.s.selection_count(), 0);
@@ -652,6 +653,12 @@ struct TrackHeader {
  id: String, name: String, kind: String, muted: Bool, locked: Bool, solo: Bool,
  expanded: Bool, selected: Bool, depth: Int,
 }
+struct SelectedKey {
+ kind: String, tick: Int, scalar: Number?, payload_id: Int?,
+ quaternion_x: Number?, quaternion_y: Number?, quaternion_z: Number?, quaternion_w: Number?,
+ interpolation: String?, tangent_mode: String?,
+}
+extern readonly selected_key: SelectedKey? = "ds.selected_key"
 extern readonly readout: String = "ds.playhead_readout"
 extern readonly tick: Int = "ds.playhead_tick"
 extern readonly tracks: List<TrackHeader> = "ds.tracks"
@@ -659,6 +666,7 @@ extern readonly selected: Int = "ds.selection_count"
 extern readonly undo_available: Bool = "ds.can_undo"
 export component Studio() {
  col {
+  text &inspector(selected_key?.kind ?? "none", selectable: false)
   text &clock(readout, selectable: false)
   text &status(f"{tick} {selected} {undo_available}", selectable: false)
   for item in tracks key item.id { text(item.name, selectable: false) }
@@ -761,7 +769,7 @@ fn trackpad_scroll_and_zoom_update_the_visible_window() {
         doc.add_track(None, TrackKind::Group).unwrap();
     }
     let mut e = Editor::new(false);
-    assert!(!e.s.reload(doc));
+    assert!(!e.s.reload(doc).unwrap());
     let mut store = DataStore::new();
     let mut projection = DopesheetMount::new(&mut store, "ds");
     let tracks = store.path("ds.tracks");
@@ -826,7 +834,7 @@ fn nle_shortcuts_slip_and_slide_by_one_display_frame() {
         let clip = Clip::new(range, Tick(second), FrameRate::FPS_60, PayloadId(7)).unwrap();
         doc.add_clip(track, clip).unwrap()
     });
-    assert!(!e.s.reload(doc));
+    assert!(!e.s.reload(doc).unwrap());
     e.s.set_viewport(Viewport2D {
         time_spanned: (4 * second) as f64,
         ..viewport()
@@ -875,4 +883,611 @@ fn warmed_snapshots_and_unchanged_publications_do_not_allocate() {
         }
     });
     assert_eq!(measured.bytes_total, 0);
+}
+
+#[test]
+fn inspector_accepts_every_key_kind_in_one_mounted_component() {
+    use dopesheet::{
+        curve::QuatInterp,
+        model::{DiscreteTrack, QuatTrack},
+    };
+    let (mut doc, _, _) = document();
+    let mut discrete = DiscreteTrack::default();
+    discrete.insert_key(Tick(100), PayloadId(77)).unwrap();
+    doc.add_track(None, TrackKind::Discrete(discrete)).unwrap();
+    let mut quat = QuatTrack::default();
+    quat.insert_key(Tick(100), [0., 0., 0., 1.], QuatInterp::Slerp)
+        .unwrap();
+    doc.add_track(None, TrackKind::Quat(quat)).unwrap();
+    let mut e = Editor::new(false);
+    e.s.reload(doc).unwrap();
+    e.s.rebuild_snapshot().unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    mount.try_publish(&e.s, &mut store).unwrap();
+    let mut studio = mount_blueprint_with_tags(
+        &mut tree,
+        &mut store,
+        parse_blueprint_with_tags(STUDIO, DOPESHEET_TAGS).unwrap(),
+        "Studio",
+        None,
+        DOPESHEET_TAGS,
+    )
+    .unwrap();
+    let label = studio.named_node("inspector").unwrap();
+    let path = store.path("ds.selected_key");
+    let mut base = BaseRuntime::default();
+    for (y, kind) in [
+        (40., "curve"),
+        (88., "discrete"),
+        (112., "quat"),
+        (0., "none"),
+        (40., "curve"),
+    ] {
+        if y == 0. {
+            e.key(KeyCode::Escape);
+        } else {
+            e.down(100., y);
+            e.up(100., y);
+        }
+        e.s.rebuild_snapshot().unwrap();
+        assert!(
+            mount
+                .flush(&e.s, &mut base, &mut tree, &mut store, &mut studio)
+                .unwrap()
+        );
+        assert_eq!(tree.text_content(label).unwrap().as_str(), kind);
+        let value = store.get(path).unwrap();
+        if kind == "none" {
+            assert_eq!(value, &UiValue::Null);
+            continue;
+        }
+        let row = value.as_object().unwrap();
+        assert_eq!(row["tick"], UiValue::I64(100));
+        assert_eq!(
+            row["scalar"],
+            if kind == "curve" {
+                UiValue::F64(0.)
+            } else {
+                UiValue::Null
+            }
+        );
+        assert_eq!(
+            row["payload_id"],
+            if kind == "discrete" {
+                UiValue::I64(77)
+            } else {
+                UiValue::Null
+            }
+        );
+        for (field, v) in [
+            ("quaternion_x", 0.),
+            ("quaternion_y", 0.),
+            ("quaternion_z", 0.),
+            ("quaternion_w", 1.),
+        ] {
+            assert_eq!(
+                row[field],
+                if kind == "quat" {
+                    UiValue::F64(v)
+                } else {
+                    UiValue::Null
+                }
+            );
+        }
+        assert_eq!(
+            row["tangent_mode"].as_str(),
+            (kind == "curve").then_some("free")
+        );
+    }
+}
+
+#[test]
+fn rejected_inspector_write_reports_path_and_retries_after_unmount() {
+    let mut e = Editor::new(false);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    mount.try_publish(&e.s, &mut store).unwrap();
+    let source = r#"@fret(1)
+extern readonly incompatible: String? = "ds.selected_key"
+export component Wrong() { text(incompatible ?? "empty") }
+"#;
+    let mut wrong = mount_blueprint_with_tags(
+        &mut tree,
+        &mut store,
+        parse_blueprint_with_tags(source, &[]).unwrap(),
+        "Wrong",
+        None,
+        &[],
+    )
+    .unwrap();
+    e.down(100., 40.);
+    e.up(100., 40.);
+    let path = store.path("ds.selected_key");
+    let rev = store.revision(path);
+    let err = mount.try_publish(&e.s, &mut store).unwrap_err();
+    assert!(err.to_string().contains("ds.selected_key"));
+    assert_eq!(store.revision(path), rev);
+    assert!(
+        mount
+            .flush(
+                &e.s,
+                &mut BaseRuntime::default(),
+                &mut tree,
+                &mut store,
+                &mut wrong
+            )
+            .is_err()
+    );
+    wrong.unmount(&mut tree, &mut store);
+    assert!(mount.try_publish(&e.s, &mut store).unwrap());
+    assert!(!mount.try_publish(&e.s, &mut store).unwrap());
+}
+
+#[test]
+fn foreign_runtime_tree_or_mounted_store_cannot_change_any_projection() {
+    let mut e = Editor::new(false);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    e.s.rebuild_snapshot().unwrap();
+    mount.try_publish(&e.s, &mut store).unwrap();
+    let fields = [
+        "playhead_tick",
+        "playhead_readout",
+        "fps",
+        "ticks_per_second",
+        "fps_num",
+        "fps_den",
+        "playing",
+        "loop_enabled",
+        "zoom",
+        "view_mode",
+        "selection_count",
+        "can_undo",
+        "can_redo",
+        "tracks",
+        "selected_key",
+    ];
+    let paths = fields.map(|name| store.path(&format!("ds.{name}")));
+    let snapshot =
+        |store: &DataStore| paths.map(|path| (store.get(path).cloned(), store.revision(path)));
+    let mut other_tree = UiTree::new();
+    let mut other_store = DataStore::new();
+    let blueprint = || {
+        parse_blueprint_with_tags(
+            "@fret(1)
+export component Empty() { col {} }",
+            &[],
+        )
+        .unwrap()
+    };
+    let mut foreign = BaseRuntime::default();
+    let _bound = foreign
+        .mount(
+            &mut other_tree,
+            &mut other_store,
+            blueprint(),
+            "Empty",
+            Default::default(),
+        )
+        .unwrap();
+    let mut local =
+        mount_blueprint_with_tags(&mut tree, &mut store, blueprint(), "Empty", None, &[]).unwrap();
+    let mut wrong =
+        mount_blueprint_with_tags(&mut tree, &mut other_store, blueprint(), "Empty", None, &[])
+            .unwrap();
+    let before = snapshot(&store);
+    e.s.set_playhead(Tick(FLICKS_PER_SECOND));
+    e.s.play();
+    e.down(100., 40.);
+    e.up(100., 40.);
+    e.s.rebuild_snapshot().unwrap();
+    assert!(
+        mount
+            .flush(&e.s, &mut foreign, &mut tree, &mut store, &mut local)
+            .is_err()
+    );
+    assert_eq!(snapshot(&store), before);
+    let mut base = BaseRuntime::default();
+    assert!(
+        mount
+            .flush(&e.s, &mut base, &mut tree, &mut store, &mut wrong)
+            .is_err()
+    );
+    assert_eq!(snapshot(&store), before);
+    assert!(
+        mount
+            .flush(&e.s, &mut base, &mut other_tree, &mut store, &mut local)
+            .is_err()
+    );
+    assert_eq!(snapshot(&store), before);
+    assert!(
+        mount
+            .flush(&e.s, &mut base, &mut tree, &mut store, &mut local)
+            .unwrap()
+    );
+}
+
+#[test]
+fn same_name_foreign_canvas_contract_is_rejected() {
+    use fret_data::patch::TagSpec;
+    let tags = &[TagSpec::new("dopesheet", &[]).with_projected_contract("other-kit", 1)];
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let source = "@fret(1)
+export component Foreign() { dopesheet &canvas(w: 400dp, h: 160dp) }";
+    let mounted = mount_blueprint_with_tags(
+        &mut tree,
+        &mut store,
+        parse_blueprint_with_tags(source, tags).unwrap(),
+        "Foreign",
+        None,
+        tags,
+    )
+    .unwrap();
+    let node = mounted.named_node("canvas").unwrap();
+    assert_eq!(mounted.tag(node), Some("dopesheet"));
+    assert!(
+        DopesheetPanes::bind(&tree, &mounted, Some(node))
+            .canvas(&tree)
+            .is_none()
+    );
+}
+
+fn set_timebase(doc: &mut TimelineDoc, ticks: i64, rate: FrameRate) {
+    let mut base = doc.timebase().clone();
+    base.ticks_per_second = ticks;
+    base.tempo_map =
+        dopesheet::time::TempoMap::try_new(ticks, base.tempo_map.points().to_vec()).unwrap();
+    base.frame_rate = rate;
+    doc.set_timebase(base).unwrap();
+}
+
+#[test]
+fn integer_timebase_and_warmed_numeric_playback() {
+    let (mut doc, _, _) = document();
+    set_timebase(&mut doc, 48000, FrameRate::try_new(30000, 1001).unwrap());
+    let mut s = DopesheetSession::from_doc(doc, viewport()).unwrap();
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    s.play();
+    s.rebuild_snapshot().unwrap();
+    mount.try_publish(&s, &mut store).unwrap();
+    for (field, value) in [
+        ("ticks_per_second", 48000),
+        ("fps_num", 30000),
+        ("fps_den", 1001),
+    ] {
+        let path = store.path(&format!("ds.{field}"));
+        assert_eq!(store.get(path), Some(&UiValue::I64(value)));
+    }
+    let fps = store.path("ds.fps");
+    assert_eq!(store.get(fps), Some(&UiValue::F64(30000. / 1001.)));
+    let readout = store.path("ds.playhead_readout");
+    let rev = store.revision(readout);
+    let mut frame = || {
+        s.advance_playback(1. / 60.).unwrap();
+        s.rebuild_snapshot().unwrap();
+        assert!(mount.publish_numeric(&s, &mut store).unwrap());
+    };
+    for _ in 0..4 {
+        frame();
+    }
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..60 {
+            frame();
+        }
+    });
+    assert_eq!(measured.bytes_total, 0);
+    assert_eq!(store.revision(readout), rev);
+    assert!(mount.try_publish(&s, &mut store).unwrap());
+    assert_ne!(store.revision(readout), rev);
+}
+
+#[test]
+fn unchanged_row_metadata_survives_continuous_scroll_and_curve_edits() {
+    let mut e = Editor::new(false);
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    let tracks = store.path("ds.tracks");
+    e.s.rebuild_snapshot().unwrap();
+    mount.try_publish(&e.s, &mut store).unwrap();
+    let rev = store.revision(tracks);
+    for offset in [0.1, 0.2, 0.0] {
+        e.s.set_viewport(Viewport2D {
+            scroll_y_px: offset,
+            ..viewport()
+        })
+        .unwrap();
+        e.s.rebuild_snapshot().unwrap();
+        assert!(!mount.try_publish(&e.s, &mut store).unwrap());
+    }
+    let measured = allocation_counter::measure(|| {
+        for i in 1..32 {
+            e.s.set_viewport(Viewport2D {
+                scroll_y_px: i as f32 * 0.25,
+                ..viewport()
+            })
+            .unwrap();
+            e.s.rebuild_snapshot().unwrap();
+            assert!(!mount.try_publish(&e.s, &mut store).unwrap());
+        }
+    });
+    assert_eq!(measured.bytes_total, 0);
+    e.down(100., 32.);
+    e.drag(130., 32.);
+    e.up(130., 32.);
+    assert_eq!(e.times()[0], Tick(130));
+    e.key(KeyCode::Escape);
+    e.s.rebuild_snapshot().unwrap();
+    let measured = allocation_counter::measure(|| {
+        mount.try_publish(&e.s, &mut store).unwrap();
+    });
+    assert_eq!(measured.bytes_total, 0);
+    assert_eq!(store.revision(tracks), rev);
+
+    // Changing one name must retain the sibling's record even across a reload.
+    let before = store.get(tracks).unwrap().clone();
+    let (mut doc, track, _) = document();
+    doc.set_track_properties(
+        track,
+        TrackProperties {
+            name: "Renamed".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    e.s.reload(doc).unwrap();
+    e.s.rebuild_snapshot().unwrap();
+    assert!(mount.try_publish(&e.s, &mut store).unwrap());
+    let after = store.get(tracks).unwrap().as_list().unwrap();
+    assert_eq!(
+        after[0].as_object().unwrap()["name"].as_str(),
+        Some("Renamed")
+    );
+    assert!(std::ptr::eq(
+        before.as_list().unwrap()[1].as_object().unwrap(),
+        after[1].as_object().unwrap()
+    ));
+}
+
+#[test]
+fn transformed_canvas_maps_click_drag_zoom_and_cancels_on_transform_change() {
+    use fret_core::{NodeKind, NodeStyle, Transform2d};
+    let mut e = Editor::new(false);
+    let mut tree = UiTree::new();
+    let node = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let target = tree.occupant_id(node).unwrap();
+    let transform = Transform2d {
+        scale: [2.; 2],
+        origin: [0.; 2],
+        ..Default::default()
+    };
+    tree.node_mut(node)
+        .unwrap()
+        .set_bounds(Rect::new(10., 20., 400., 160.))
+        .unwrap();
+    tree.node_mut(node)
+        .unwrap()
+        .set_transform(transform)
+        .unwrap();
+    let send = |e: &mut Editor, tree: &UiTree, event| {
+        e.input
+            .handle_tree_event(&mut e.s, tree, target, &event)
+            .unwrap()
+    };
+    assert!(send(&mut e, &tree, down(200., 80.)).capture_requested);
+    assert_eq!(e.s.selection_count(), 1);
+    send(&mut e, &tree, motion(260., 80.));
+    assert!(send(&mut e, &tree, up(260., 80.)).document_changed);
+    assert_eq!(e.times()[0], Tick(130));
+    send(&mut e, &tree, down(260., 80.));
+    send(&mut e, &tree, motion(300., 80.));
+    tree.node_mut(node)
+        .unwrap()
+        .set_transform(Transform2d {
+            translate: [20., 0.],
+            ..transform
+        })
+        .unwrap();
+    assert!(send(&mut e, &tree, up(300., 80.)).capture_released);
+    assert_eq!(e.times()[0], Tick(130));
+    assert!(
+        send(
+            &mut e,
+            &tree,
+            InputEvent::Wheel {
+                id: PointerId::Mouse,
+                point: point(280., 80.),
+                delta: [0., 40.],
+                modifiers: Modifiers::default()
+            }
+        )
+        .viewport_changed
+    );
+    assert!((e.s.viewport().tick_to_x_f64(Tick(130).into()) - 130.).abs() < 1e-5);
+}
+
+#[test]
+fn duplicate_down_and_moved_origin_cancel_without_eating_other_buttons() {
+    let mut e = Editor::new(true);
+    for duplicate in [true, false] {
+        assert!(e.down(100., 40.).capture_requested);
+        e.drag(125., 40.);
+        let lease = e.s.doc().preview().active_lease().unwrap();
+        for (id, button) in [
+            (PointerId::Touch(2), PointerButton::Primary),
+            (PointerId::Mouse, PointerButton::Middle),
+        ] {
+            assert!(
+                !e.event(InputEvent::PointerDown {
+                    id,
+                    button,
+                    point: [-1., -1.]
+                })
+                .consumed
+            );
+            assert_eq!(e.s.doc().preview().active_lease(), Some(lease));
+        }
+        let outcome = if duplicate {
+            e.down(200., 40.)
+        } else {
+            e.input
+                .handle_event(
+                    &mut e.s,
+                    Rect::new(20., 20., 400., 160.),
+                    &up(125., 40.),
+                    Modifiers::default(),
+                )
+                .unwrap()
+        };
+        assert!(outcome.capture_released && !outcome.document_changed);
+        assert!(e.s.doc().preview().active_lease().is_none());
+        assert_eq!(e.times()[0], Tick(100));
+        assert!(!e.s.can_undo());
+    }
+}
+
+#[test]
+fn pane_removal_releases_only_its_own_gesture() {
+    let mut e = Editor::new(true);
+    let owner = e.s.active_pane();
+    assert!(e.s.remove_pane(owner).is_err());
+    let next = e.s.add_pane(viewport()).unwrap();
+    e.down(100., 40.);
+    e.drag(130., 40.);
+    let lease = e.s.doc().preview().active_lease().unwrap();
+    for _ in 0..4 {
+        let id = e.s.add_pane(viewport()).unwrap();
+        assert!(!e.s.remove_pane(id).unwrap());
+        assert!(e.s.remove_pane(id).is_err());
+        assert_eq!(e.s.doc().preview().active_lease(), Some(lease));
+    }
+    assert!(e.s.remove_pane(owner).unwrap());
+    assert_eq!(e.s.active_pane(), next);
+    assert!(e.s.pane_projection(owner).is_err());
+    assert!(e.input.captured_pointer(&e.s).is_none());
+    assert!(e.s.doc().preview().active_lease().is_none());
+    assert!(!e.up(130., 40.).document_changed);
+    assert_eq!(e.times()[0], Tick(100));
+    assert!(e.s.remove_pane(next).is_err());
+}
+
+#[test]
+fn incoming_preview_leases_are_discarded_before_open_or_reload() {
+    let leased = || {
+        let (mut doc, track, _) = document();
+        doc.begin_lease(dopesheet::SessionId(77), &[track], Default::default())
+            .unwrap();
+        doc
+    };
+    for shared in [false, true] {
+        let mut e = Editor::new(shared);
+        e.s = if shared {
+            DopesheetSession::multi_view(leased(), viewport())
+        } else {
+            DopesheetSession::from_doc(leased(), viewport())
+        }
+        .unwrap();
+        for _ in 0..2 {
+            assert!(e.s.doc().preview().active_lease().is_none());
+            e.down(100., 40.);
+            e.drag(150., 40.);
+            assert!(e.s.doc().preview().active_lease().is_some());
+            assert!(e.s.reload(leased()).unwrap());
+        }
+    }
+}
+
+#[test]
+fn frame_all_ignores_but_preserves_selection_and_shift_f_fits_it() {
+    let mut e = Editor::new(false);
+    let f = || KeyCode::Character("f".into());
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    e.down(100., 40.);
+    e.up(100., 40.);
+    for (x, span) in [(100., 1.25), (200., 125.)] {
+        if x == 200. {
+            e.send(down(x, 40.), shift);
+            e.up(x, 40.);
+        }
+        let selection = e.s.selection().clone();
+        e.event(press(f(), shift));
+        assert_eq!(e.s.viewport().time_spanned, span);
+        e.key(f());
+        assert_eq!(e.s.viewport().time_spanned, 137.5);
+        assert_eq!(e.s.selection(), &selection);
+        e.s.set_viewport(viewport()).unwrap();
+    }
+    e.s.reload(TimelineDoc::new(DocId(0))).unwrap();
+    assert!(!e.key(f()).viewport_changed);
+}
+
+#[test]
+fn zero_nle_deltas_validate_without_changing_history_or_redo() {
+    use dopesheet::{model::TrackFlags, nle::TrimEdge};
+    let mut e = Editor::new(false);
+    let (mut doc, _, id) = document();
+    set_timebase(&mut doc, 10, FrameRate::FPS_60);
+    e.s.reload(doc).unwrap();
+    e.down(140., 64.);
+    e.up(140., 64.);
+    e.s.slip_clip(id, 1).unwrap();
+    e.s.undo().unwrap();
+    let state = |s: &DopesheetSession| {
+        (
+            s.doc().history_head(),
+            s.history().undo_len(),
+            s.history().redo_len(),
+        )
+    };
+    let before = state(&e.s);
+    assert_eq!(before.2, 1);
+    let measured = allocation_counter::measure(|| {
+        e.s.trim_clip(id, TrimEdge::Head, 0).unwrap();
+        e.s.slip_clip(id, 0).unwrap();
+        e.s.slide_clip(id, 0).unwrap();
+    });
+    assert_eq!(measured.bytes_total, 0);
+    assert_eq!(e.s.selection().clips, [id]);
+    for shift in [true, false] {
+        assert!(
+            !e.event(press(
+                KeyCode::Arrow(NavDirection::Right),
+                Modifiers {
+                    shift,
+                    alt: true,
+                    ..Default::default()
+                }
+            ))
+            .document_changed
+        );
+    }
+    assert_eq!(state(&e.s), before);
+    let (mut doc, _, clip) = document();
+    let owner = doc
+        .tracks()
+        .find(|(_, t)| matches!(t.kind(), TrackKind::Clip(_)))
+        .unwrap()
+        .0;
+    doc.set_track_properties(
+        owner,
+        TrackProperties {
+            flags: TrackFlags::LOCKED,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for doc in [doc, TimelineDoc::new(DocId(0))] {
+        e.s.reload(doc).unwrap();
+        assert!(e.s.trim_clip(clip, TrimEdge::Tail, 0).is_err());
+        assert!(e.s.slip_clip(clip, 0).is_err());
+        assert!(e.s.slide_clip(clip, 0).is_err());
+    }
 }

@@ -9,3 +9,37 @@ Hostless nonlinear timeline, dope sheet, F-Curve editor, and NLE adapter for Fre
 - Projects playhead readouts, track headers, transport state, and selected-key properties into
   `fret-data::DataStore` for declarative `.fret` studio toolbars and inspectors.
 - Optional pass-through Cargo features: `serde`, `gltf`, `otio`, `parallel`.
+
+## Frame and input order
+
+Open a session with `DopesheetSession::from_doc` or `multi_view`. Opening and reloading discard
+external preview leases. Constructors, reload and viewport changes return `Result`.
+
+1. Set the full logical canvas size with `set_viewport_size` during layout. A smaller destination
+   pane crops the drawing at its origin. It leaves the projection scale and split height intact.
+2. Route surface input through `handle_tree_event` for live tree occupants. For pre-mapped layout
+   points use `handle_event` or `handle_clipped_event` with the same origin and scissor as paint.
+   A moved or transformed pane cancels capture. F frames all content and Shift+F frames the selection.
+3. Advance shared playback once. Call `rebuild_all_panes` or `rebuild_pane` before borrowing any
+   `pane_projection`. Each projection supplies the snapshot, document and viewport for its renderer.
+   Removing a captured pane returns `Ok(true)` to request release. The last pane must stay open.
+
+## Studio data
+
+Seed with `try_publish` before mounting. Both `try_publish` and `flush` return whether values changed
+and report rejected paths. A failed ownership check precedes all writes. A schema rejection can
+follow successful writes to earlier fields. Correct the contract and retry. During playback,
+`publish_numeric` leaves the text clock untouched until the next full publication. Use integer
+`ticks_per_second`, `fps_num` and `fps_den` for conversions and `fps` for display.
+
+```fret
+struct SelectedKey {
+    kind: String, tick: Int, scalar: Number?, payload_id: Int?,
+    quaternion_x: Number?, quaternion_y: Number?, quaternion_z: Number?, quaternion_w: Number?,
+    interpolation: String?, tangent_mode: String?,
+}
+extern readonly selected_key: SelectedKey? = "ds.selected_key"
+```
+
+A single selected key supplies `curve`, `discrete` or `quat` in `kind`. Unused fields are null.
+Discrete payload IDs outside the signed 64-bit `Int` range produce an explicit error.

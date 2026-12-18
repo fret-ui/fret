@@ -2,7 +2,7 @@
 
 use crate::DopesheetSession;
 use dopesheet::{
-    InstanceId, Tick,
+    Tick,
     curve::{Interpolation, QuatInterp, TangentMode},
     model::{TrackKind, preview::ResolvedCurveTrack},
     view::{ViewMode, VisibleTrackKind, VisibleTrackRow},
@@ -32,7 +32,13 @@ impl DopesheetPanes {
     pub fn bind(tree: &UiTree, mounted: &MountedBlueprint, node: Option<NodeId>) -> Self {
         let canvas = node
             .filter(|&id| {
-                mounted.tree_id() == tree.id() && mounted.tag(id) == Some(DOPESHEET_TAG.tag)
+                mounted.tree_id() == tree.id()
+                    && mounted.tag(id) == Some(DOPESHEET_TAG.tag)
+                    && mounted
+                        .module()
+                        .custom_tags()
+                        .iter()
+                        .any(|tag| tag.is_compatible_with(&DOPESHEET_TAG))
             })
             .and_then(|id| tree.occupant_id(id));
         Self { canvas }
@@ -46,15 +52,17 @@ impl DopesheetPanes {
 
 /// Paths scoped to a single host store. Seed before mounting, then publish after rebuilding
 /// the active snapshot. Zoom is logical pixels per second. Track IDs include their generation.
-/// The optional selected_key record uses a Number for scalar keys, a Vec4 for quaternion
-/// keys and an unsigned payload ID for discrete keys. Interpolation and tangent names
-/// use lowercase snake case.
+/// The optional selected_key record has a stable schema (see the crate README).
+/// Discrete payloads must fit the signed Int domain of the host.
 #[derive(Debug)]
 pub struct DopesheetMount {
     store: StoreId,
     playhead_readout: PathId,
     playhead_tick: PathId,
     fps: PathId,
+    ticks_per_second: PathId,
+    fps_num: PathId,
+    fps_den: PathId,
     playing: PathId,
     loop_enabled: PathId,
     zoom: PathId,
@@ -64,13 +72,13 @@ pub struct DopesheetMount {
     can_redo: PathId,
     tracks: PathId,
     selected_key: PathId,
-    rows: Vec<VisibleTrackRow>,
-    row_stamp: Option<(InstanceId, u64)>,
+    rows: Vec<CachedRow>,
+    row_revision: Option<u64>,
     inspector: Option<(Option<KeyInfo>, u64)>,
 }
 
 impl DopesheetMount {
-    /// Intern the twelve read-only paths under the supplied namespace.
+    /// Intern the read-only paths under the supplied namespace.
     pub fn new(store: &mut DataStore, namespace: &str) -> Self {
         let id = store.id();
         let mut path = |name| store.path(&format!("{namespace}.{name}"));
@@ -79,6 +87,9 @@ impl DopesheetMount {
             playhead_readout: path("playhead_readout"),
             playhead_tick: path("playhead_tick"),
             fps: path("fps"),
+            ticks_per_second: path("ticks_per_second"),
+            fps_num: path("fps_num"),
+            fps_den: path("fps_den"),
             playing: path("playing"),
             loop_enabled: path("loop_enabled"),
             zoom: path("zoom"),
@@ -89,15 +100,44 @@ impl DopesheetMount {
             tracks: path("tracks"),
             selected_key: path("selected_key"),
             rows: Vec::new(),
-            row_stamp: None,
+            row_revision: None,
             inspector: None,
         }
     }
 
-    /// Write only changed values. Returns false for unchanged state or an unrelated store.
+    /// Convenience for callers interested only in successful changes. Use try_publish
+    /// to distinguish a rejection from an unchanged projection.
     pub fn publish(&mut self, s: &DopesheetSession, store: &mut DataStore) -> bool {
+        self.try_publish(s, store).unwrap_or(false)
+    }
+
+    /// Publish all fields. A rejected path is named in the error and retried next time.
+    pub fn try_publish(
+        &mut self,
+        s: &DopesheetSession,
+        store: &mut DataStore,
+    ) -> Result<bool, BlueprintError> {
+        self.publish_inner(s, store, true)
+    }
+
+    /// Publish without formatting or changing playhead_readout. Call try_publish
+    /// whenever a visible text clock needs to catch up.
+    pub fn publish_numeric(
+        &mut self,
+        s: &DopesheetSession,
+        store: &mut DataStore,
+    ) -> Result<bool, BlueprintError> {
+        self.publish_inner(s, store, false)
+    }
+
+    fn publish_inner(
+        &mut self,
+        s: &DopesheetSession,
+        store: &mut DataStore,
+        readout: bool,
+    ) -> Result<bool, BlueprintError> {
         if store.id() != self.store {
-            return false;
+            return Err(owner_error());
         }
         let base = s.doc().timebase();
         let rate = base.frame_rate;
@@ -117,6 +157,9 @@ impl DopesheetMount {
                 self.fps,
                 (f64::from(rate.num()) / f64::from(rate.den())).into(),
             ),
+            (self.ticks_per_second, UiValue::I64(base.ticks_per_second)),
+            (self.fps_num, UiValue::I64(rate.num().into())),
+            (self.fps_den, UiValue::I64(rate.den().into())),
             (self.playing, s.is_playing().into()),
             (
                 self.loop_enabled,
@@ -133,28 +176,14 @@ impl DopesheetMount {
             (self.can_undo, s.can_undo().into()),
             (self.can_redo, s.can_redo().into()),
         ] {
-            changed |= write(store, path, value);
+            changed |= write(store, path, value)?;
         }
-        for (path, text) in [
-            (self.view_mode, mode),
-            (self.playhead_readout, s.readout().as_str()),
-        ] {
-            if store.get(path).and_then(UiValue::as_str) != Some(text) {
-                changed |= store.set(path, text.into());
-            }
+        changed |= write_text(store, self.view_mode, mode)?;
+        if readout {
+            changed |= write_text(store, self.playhead_readout, s.readout().as_str())?;
         }
-        // A host can overwrite a path between frames. Include its revision in each cache key.
-        let rows = &s.snapshot().visible_rows;
-        let instance = s.doc().instance_id();
-        if self.row_stamp.is_none()
-            || self.row_stamp != store.revision(self.tracks).map(|rev| (instance, rev))
-            || self.rows != *rows
-        {
-            let values: Vec<_> = rows.iter().map(|r| track_record(s, r)).collect();
-            let revision = publish_record(store, self.tracks, values.into(), &mut changed);
-            self.rows.clone_from(rows);
-            self.row_stamp = revision.map(|rev| (instance, rev));
-        }
+
+        changed |= self.publish_rows(s, store)?;
         let info = key_info(s);
         if self.inspector.is_none()
             || self.inspector
@@ -162,11 +191,57 @@ impl DopesheetMount {
                     .revision(self.selected_key)
                     .map(|rev| (info.clone(), rev))
         {
-            let value = info.as_ref().map_or(UiValue::Null, KeyInfo::record);
-            let revision = publish_record(store, self.selected_key, value, &mut changed);
-            self.inspector = revision.map(|rev| (info, rev));
+            let value = info.as_ref().map_or(Ok(UiValue::Null), KeyInfo::record)?;
+            changed |= write(store, self.selected_key, value)?;
+            self.inspector = store.revision(self.selected_key).map(|rev| (info, rev));
         }
-        changed
+        Ok(changed)
+    }
+
+    fn publish_rows(
+        &mut self,
+        s: &DopesheetSession,
+        store: &mut DataStore,
+    ) -> Result<bool, BlueprintError> {
+        // Cache only fields that reach the store. A scroll offset or key edit is
+        // invisible to the outliner. Reuse unchanged objects when another row changes.
+        let rows = &s.snapshot().visible_rows;
+        let mut dirty = self.row_revision.is_none()
+            || self.row_revision != store.revision(self.tracks)
+            || self.rows.len() != rows.len();
+        self.rows.truncate(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let name = s
+                .doc()
+                .track(row.track_id)
+                .map_or("", |t| t.properties().name.as_str());
+            let fields = RowFields::from(row);
+            if let Some(old) = self.rows.get(i)
+                && old.fields == fields
+                && old.name == name
+            {
+                continue;
+            }
+            let cached = CachedRow {
+                value: fields.record(name),
+                fields,
+                name: name.into(),
+            };
+            if i == self.rows.len() {
+                self.rows.push(cached);
+            } else {
+                self.rows[i] = cached;
+            }
+            dirty = true;
+        }
+        if dirty {
+            self.row_revision = None;
+            let values: Vec<_> = self.rows.iter().map(|r| r.value.clone()).collect();
+            let changed = write(store, self.tracks, values.into())?;
+            self.row_revision = store.revision(self.tracks);
+            return Ok(changed);
+        }
+        Ok(false)
     }
 
     /// Publish and settle host controls. Reject the wrong store before touching paths or controls.
@@ -177,35 +252,45 @@ impl DopesheetMount {
         tree: &mut UiTree,
         store: &mut DataStore,
         mounted: &mut MountedBlueprint,
-    ) -> Result<(), BlueprintError> {
-        if self.store != store.id() || mounted.tree_id() != tree.id() {
-            return Err(BlueprintError::new(
-                Default::default(),
-                "dopesheet mount owner mismatch",
-            ));
+    ) -> Result<bool, BlueprintError> {
+        runtime.check_owner(tree, store)?;
+        if self.store != store.id()
+            || mounted.tree_id() != tree.id()
+            || mounted
+                .mounted_bundle()
+                .is_none_or(|bundle| bundle.check_owner_identity(tree, store).is_err())
+        {
+            return Err(owner_error());
         }
-        self.publish(s, store);
-        runtime.flush(tree, store, mounted)
+        let changed = self.try_publish(s, store)?;
+        runtime.flush(tree, store, mounted)?;
+        Ok(changed)
     }
 }
 
-fn write(store: &mut DataStore, path: PathId, value: UiValue) -> bool {
-    store.get(path) != Some(&value) && store.set(path, value)
+fn owner_error() -> BlueprintError {
+    BlueprintError::new(Default::default(), "dopesheet mount owner mismatch")
 }
-// A rejected write must be retried even when the store revision stays unchanged.
-fn publish_record(
-    store: &mut DataStore,
-    path: PathId,
-    value: UiValue,
-    changed: &mut bool,
-) -> Option<u64> {
-    if store.get(path) != Some(&value) {
-        if !store.set(path, value) {
-            return None;
-        }
-        *changed = true;
+
+fn write_text(store: &mut DataStore, path: PathId, text: &str) -> Result<bool, BlueprintError> {
+    if store.get(path).and_then(UiValue::as_str) == Some(text) {
+        return Ok(false);
     }
-    store.revision(path)
+    write(store, path, text.into())
+}
+
+fn write(store: &mut DataStore, path: PathId, value: UiValue) -> Result<bool, BlueprintError> {
+    if store.get(path) == Some(&value) {
+        return Ok(false);
+    }
+    if !store.set(path, value) {
+        let name = store.resolve_path(path).unwrap_or("<unknown>");
+        return Err(BlueprintError::new(
+            Default::default(),
+            format!("rejected dopesheet field {name}"),
+        ));
+    }
+    Ok(true)
 }
 
 fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
@@ -217,49 +302,115 @@ fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
     ))
 }
 
-fn track_record(s: &DopesheetSession, r: &VisibleTrackRow) -> UiValue {
-    let id = r.track_id;
-    let name = s
-        .doc()
-        .track(id)
-        .map_or("", |t| t.properties().name.as_str());
-    let kind = match r.kind {
-        VisibleTrackKind::Group => "group",
-        VisibleTrackKind::Curve => "curve",
-        VisibleTrackKind::Quat => "quat",
-        VisibleTrackKind::Discrete => "discrete",
-        VisibleTrackKind::Clip => "clip",
-        VisibleTrackKind::Marker => "marker",
-    };
-    record([
-        ("id", format!("{}:{}", id.index(), id.generation()).into()),
-        ("name", name.into()),
-        ("kind", kind.into()),
-        ("muted", r.muted.into()),
-        ("locked", r.locked.into()),
-        ("solo", r.solo.into()),
-        ("expanded", (!r.collapsed).into()),
-        ("selected", r.selected.into()),
-        ("depth", UiValue::I64(r.depth as i64)),
-    ])
+#[derive(Debug)]
+struct CachedRow {
+    fields: RowFields,
+    name: smol_str::SmolStr,
+    value: UiValue,
+}
+
+#[derive(Debug, PartialEq)]
+struct RowFields {
+    id: dopesheet::TrackId,
+    kind: VisibleTrackKind,
+    depth: usize,
+    muted: bool,
+    locked: bool,
+    solo: bool,
+    collapsed: bool,
+    selected: bool,
+}
+
+impl From<&VisibleTrackRow> for RowFields {
+    fn from(r: &VisibleTrackRow) -> Self {
+        Self {
+            id: r.track_id,
+            kind: r.kind,
+            depth: r.depth,
+            muted: r.muted,
+            locked: r.locked,
+            solo: r.solo,
+            collapsed: r.collapsed,
+            selected: r.selected,
+        }
+    }
+}
+
+impl RowFields {
+    fn record(&self, name: &str) -> UiValue {
+        let id = self.id;
+        let kind = match self.kind {
+            VisibleTrackKind::Group => "group",
+            VisibleTrackKind::Curve => "curve",
+            VisibleTrackKind::Quat => "quat",
+            VisibleTrackKind::Discrete => "discrete",
+            VisibleTrackKind::Clip => "clip",
+            VisibleTrackKind::Marker => "marker",
+        };
+        record([
+            ("id", format!("{}:{}", id.index(), id.generation()).into()),
+            ("name", name.into()),
+            ("kind", kind.into()),
+            ("muted", self.muted.into()),
+            ("locked", self.locked.into()),
+            ("solo", self.solo.into()),
+            ("expanded", (!self.collapsed).into()),
+            ("selected", self.selected.into()),
+            ("depth", UiValue::I64(self.depth as i64)),
+        ])
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct KeyInfo {
     tick: Tick,
-    value: UiValue,
+    value: KeyValue,
     interpolation: &'static str,
-    tangent_mode: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum KeyValue {
+    Curve(f64, &'static str),
+    Discrete(u64),
+    Quat([f64; 4]),
 }
 
 impl KeyInfo {
-    fn record(&self) -> UiValue {
-        record([
+    fn record(&self) -> Result<UiValue, BlueprintError> {
+        let mut scalar = UiValue::Null;
+        let mut quaternion = [UiValue::Null, UiValue::Null, UiValue::Null, UiValue::Null];
+        let mut payload = UiValue::Null;
+        let mut tangent = UiValue::Null;
+        let kind = match self.value {
+            KeyValue::Curve(value, mode) => {
+                scalar = value.into();
+                tangent = mode.into();
+                "curve"
+            }
+            KeyValue::Discrete(id) => {
+                payload = UiValue::I64(i64::try_from(id).map_err(|_| {
+                    BlueprintError::new(Default::default(), "selected_key.payload_id exceeds Int")
+                })?);
+                "discrete"
+            }
+            KeyValue::Quat(q) => {
+                quaternion = q.map(UiValue::F64);
+                "quat"
+            }
+        };
+        let [x, y, z, w] = quaternion;
+        Ok(record([
+            ("kind", kind.into()),
             ("tick", UiValue::I64(self.tick.as_i64())),
-            ("value", self.value.clone()),
+            ("scalar", scalar),
+            ("quaternion_x", x),
+            ("quaternion_y", y),
+            ("quaternion_z", z),
+            ("quaternion_w", w),
+            ("payload_id", payload),
             ("interpolation", self.interpolation.into()),
-            ("tangent_mode", self.tangent_mode.into()),
-        ])
+            ("tangent_mode", tangent),
+        ]))
     }
 }
 
@@ -299,18 +450,16 @@ fn key_info(s: &DopesheetSession) -> Option<KeyInfo> {
             };
             Some(KeyInfo {
                 tick: key.tick,
-                value: key.value.into(),
+                value: KeyValue::Curve(key.value, tangent_mode),
                 interpolation,
-                tangent_mode,
             })
         }
         TrackKind::Discrete(t) => {
             let i = t.dense_index(id)?;
             Some(KeyInfo {
                 tick: t.times()[i],
-                value: UiValue::U64(t.payloads()[i].0),
+                value: KeyValue::Discrete(t.payloads()[i].0),
                 interpolation: "constant",
-                tangent_mode: "none",
             })
         }
         TrackKind::Quat(t) => {
@@ -323,9 +472,8 @@ fn key_info(s: &DopesheetSession) -> Option<KeyInfo> {
             };
             Some(KeyInfo {
                 tick: t.times()[i],
-                value: UiValue::Vec4(t.quats()[i].map(|v| v as f32)),
+                value: KeyValue::Quat(t.quats()[i]),
                 interpolation,
-                tangent_mode: "none",
             })
         }
         _ => None,

@@ -122,7 +122,7 @@ impl DopesheetStyle {
             loop_fill: Color::from_srgb8(69, 217, 196, 18),
             loop_edge: Color::from_srgb8(84, 220, 199, 255),
             marker: Color::from_srgb8(255, 170, 101, 255),
-            playhead: Color::from_srgb8(255, 101, 127, 255),
+            playhead: Color::from_srgb8(255, 161, 175, 255),
             scrubber: Color::from_srgb8(255, 133, 153, 255),
             linear_key: Color::from_srgb8(192, 215, 255, 255),
             bezier_key: Color::from_srgb8(114, 230, 193, 255),
@@ -238,9 +238,64 @@ impl DopesheetStyle {
         }
     }
 
-    /// Replaces negative and non-finite dimensions with zero before painting.
+    /// Apply the ruler fade with a contrast floor for linear-light compositing.
+    #[must_use]
+    pub fn ruler_label(&self, fade: f32) -> Color {
+        self.label
+            .modulate_alpha(0.92 + 0.08 * fade.clamp(0.0, 1.0))
+    }
+
+    /// Replace non-finite channels and invalid dimensions before caching or painting.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        for color in [
+            &mut self.background,
+            &mut self.alternate_row,
+            &mut self.selected_row,
+            &mut self.header,
+            &mut self.divider,
+            &mut self.ruler,
+            &mut self.label,
+            &mut self.minor_tick,
+            &mut self.medium_tick,
+            &mut self.major_tick,
+            &mut self.work_fill,
+            &mut self.work_edge,
+            &mut self.loop_fill,
+            &mut self.loop_edge,
+            &mut self.marker,
+            &mut self.playhead,
+            &mut self.scrubber,
+            &mut self.linear_key,
+            &mut self.bezier_key,
+            &mut self.stepped_key,
+            &mut self.summary_key,
+            &mut self.key_stroke,
+            &mut self.selected_key,
+            &mut self.tangent_handle,
+            &mut self.tangent_arm,
+            &mut self.modifier_fill,
+            &mut self.clip_body,
+            &mut self.clip_selected,
+            &mut self.clip_border,
+            &mut self.crossfade,
+            &mut self.loop_tick,
+            &mut self.warp_badge,
+            &mut self.ghost,
+            &mut self.marquee_fill,
+            &mut self.marquee_border,
+            &mut self.snap_guide,
+        ]
+        .into_iter()
+        .chain(&mut self.curves)
+        {
+            for channel in [&mut color.r, &mut color.g, &mut color.b, &mut color.a] {
+                if !channel.is_finite() {
+                    *channel = 0.0;
+                }
+            }
+            color.a = color.a.clamp(0.0, 1.0);
+        }
         for value in [
             &mut self.key_radius,
             &mut self.handle_radius,

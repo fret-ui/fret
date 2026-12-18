@@ -642,3 +642,309 @@ fn ripple_ghost_and_snap_guides_are_dynamic() {
         );
     }
 }
+
+fn editing_scene(mode: ViewMode) -> fret_dopesheet::DopesheetSession {
+    use dopesheet::{interaction::SnapConfig, model::TimelineDoc};
+    let mut doc = TimelineDoc::new(DocId(43));
+    let mut curve = CurveTrack::default();
+    for tick in [100, 200, 320] {
+        curve
+            .insert_key(CurveKey::new(
+                Tick(tick),
+                0.,
+                KeyTangent {
+                    interpolation: Interpolation::Linear,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+    }
+    doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+    let mut s = fret_dopesheet::DopesheetSession::multi_view(
+        doc,
+        Viewport2D {
+            mode,
+            time_spanned: 400.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_viewport_size(400., 300.).unwrap();
+    s.set_snap_config(SnapConfig {
+        enabled_time: false,
+        ..Default::default()
+    });
+    s.rebuild_snapshot().unwrap();
+    s
+}
+
+fn pointer(point: [f32; 2], down: bool) -> fret_core::InputEvent {
+    use fret_core::{InputEvent, PointerButton, PointerId};
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    if down {
+        InputEvent::PointerDown { id, button, point }
+    } else {
+        InputEvent::PointerUp { id, button, point }
+    }
+}
+
+#[test]
+fn cropped_cpu_pixels_and_hits_use_the_same_full_canvas() {
+    for mode in [ViewMode::DopeSheet, SPLIT] {
+        let mut s = editing_scene(mode);
+        let mut input = fret_dopesheet::DopesheetInput::new();
+        let mut renderer = DopesheetRenderer::default();
+        let mut list = DrawList::new();
+        let projection = s.active_projection();
+        let key = projection.snapshot.dopesheet_keys[0];
+        let [x, y] = if mode == SPLIT {
+            projection.snapshot.graph_keys[0].position_px
+        } else {
+            [key.x_px, key.row_y_px]
+        };
+        let pane = if mode == SPLIT {
+            Rect::new(51., 37., 400., y + 10.)
+        } else {
+            Rect::new(51., 37., 200., 300.)
+        };
+        let point = [pane.x + x, pane.y + y];
+        renderer.render_snapshot(
+            projection.snapshot,
+            projection.doc,
+            projection.viewport,
+            pane,
+            1.,
+            &mut list,
+        );
+        let buf = pixels(&list);
+        assert!(matches_color(
+            &pixel(&buf, point[0] as usize, point[1] as usize),
+            renderer.style.linear_key
+        ));
+        assert_eq!(
+            pixel(&buf, (pane.x + pane.width + 1.) as usize, point[1] as usize)[3],
+            0
+        );
+        assert_eq!(
+            pixel(
+                &buf,
+                point[0] as usize,
+                (pane.y + pane.height + 1.) as usize
+            )[3],
+            0
+        );
+        let clip = Rect::new(point[0] + 1., pane.y, 80., pane.height);
+        let blocked = input
+            .handle_clipped_event(
+                &mut s,
+                pane,
+                Some(clip),
+                &pointer(point, true),
+                Default::default(),
+            )
+            .unwrap();
+        assert!(!blocked.capture_requested);
+        assert_eq!(s.selection_count(), 0);
+        for down in [true, false] {
+            let outcome = input
+                .handle_event(&mut s, pane, &pointer(point, down), Default::default())
+                .unwrap();
+            assert!(!outcome.viewport_changed);
+        }
+        assert_eq!(s.viewport().canvas_px, (400., 300.));
+        assert_eq!(s.selection().keys, [(key.track_id, key.key_id)]);
+        let p = {
+            s.rebuild_snapshot().unwrap();
+            s.active_projection()
+        };
+        list.clear();
+        renderer.render_snapshot(p.snapshot, p.doc, p.viewport, pane, 1., &mut list);
+        assert!(matches_color(
+            &pixel(&pixels(&list), point[0] as usize, point[1] as usize),
+            renderer.style.selected_key
+        ));
+    }
+}
+
+#[test]
+fn simultaneous_panes_paint_live_commit_cancel_and_undo_at_distinct_zooms() {
+    use fret_core::{InputEvent, PointerId};
+    use fret_dopesheet::{DopesheetInput, DopesheetSession};
+    let mut s = editing_scene(ViewMode::DopeSheet);
+    let a = s.active_pane();
+    let b = s
+        .add_pane(Viewport2D {
+            time_spanned: 800.,
+            ..*s.viewport()
+        })
+        .unwrap();
+    let left = Rect::new(20., 40., 400., 300.);
+    let right = Rect::new(500., 40., 400., 300.);
+    let mut input = DopesheetInput::new();
+    let mut renderer = DopesheetRenderer::default();
+    let mut check = |s: &mut DopesheetSession, tick: usize| {
+        s.set_viewport_size(left.width, left.height).unwrap();
+        s.rebuild_all_panes().unwrap();
+        let pa = s.pane_projection(a).unwrap();
+        let pb = s.pane_projection(b).unwrap();
+        let mut list = DrawList::new();
+        for (p, bounds) in [(pa, left), (pb, right)] {
+            assert_eq!(p.snapshot.dopesheet_keys[0].tick, Tick(tick as i64));
+            renderer.render_snapshot(p.snapshot, p.doc, p.viewport, bounds, 1., &mut list);
+        }
+        let buf = pixels(&list);
+        let style = renderer.style;
+        for (x, ink) in [
+            (20 + tick, style.selected_key),
+            (500 + tick / 2, style.linear_key),
+        ] {
+            let mut expected = ink;
+            if s.doc().preview().active_lease().is_some() {
+                // The live feedback halo tints the marker at its new center.
+                let a = style.ghost.a * 0.35;
+                expected.r += (style.ghost.r - ink.r) * a;
+                expected.g += (style.ghost.g - ink.g) * a;
+                expected.b += (style.ghost.b - ink.b) * a;
+            }
+            let actual = pixel(&buf, x, 80);
+            assert!(
+                matches_color(&actual, expected),
+                "tick {tick} at {x} got {actual:?}, expected {expected:?}"
+            );
+        }
+    };
+    let send = |s: &mut DopesheetSession, input: &mut DopesheetInput, event| {
+        input
+            .handle_event(s, left, &event, Default::default())
+            .unwrap()
+    };
+    for commit in [false, true] {
+        send(&mut s, &mut input, pointer([120., 80.], true));
+        send(
+            &mut s,
+            &mut input,
+            InputEvent::PointerMove {
+                id: PointerId::Mouse,
+                point: [160., 80.],
+                delta: [40., 0.],
+            },
+        );
+        check(&mut s, 140);
+        if commit {
+            assert!(send(&mut s, &mut input, pointer([160., 80.], false)).document_changed);
+            check(&mut s, 140);
+            assert!(s.undo().unwrap());
+        } else {
+            assert!(input.cancel(&mut s).unwrap().capture_released);
+        }
+        check(&mut s, 100);
+    }
+}
+
+#[test]
+fn linear_light_contrast_survives_ruler_fades_and_editor_overlays() {
+    fn luminance(c: Color) -> f32 {
+        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    }
+    fn contrast(ink: Color, base: Color) -> f32 {
+        let bg = luminance(base);
+        let fg = bg + (luminance(ink) - bg) * ink.a;
+        (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05)
+    }
+    let ws = scene(SPLIT);
+    let mut renderer = DopesheetRenderer::default();
+    let mut list = DrawList::new();
+    for s in [
+        DopesheetStyle::dark(),
+        DopesheetStyle::light(),
+        DopesheetStyle::high_contrast_dark(),
+        DopesheetStyle::high_contrast_light(),
+    ] {
+        renderer.style = s;
+        render(&ws, &mut renderer, &mut list);
+        let buf = pixels(&list);
+        // Check the actual two-pixel selection edge and the cased playhead
+        // crossing the selected clip, including both high-contrast variants.
+        assert!(matches_color(&pixel(&buf, 73, 68), s.selected_key));
+        assert!(matches_color(&pixel(&buf, 73, 69), s.selected_key));
+        assert!(matches_color(&pixel(&buf, 522, 225), s.playhead));
+        assert!(matches_color(&pixel(&buf, 520, 225), s.key_stroke));
+        assert!(matches_color(&pixel(&buf, 518, 225), s.clip_selected));
+        for tier in [0., 0.25, 0.5, 0.75, 1.] {
+            assert!(contrast(s.ruler_label(tier), s.ruler) >= 4.5);
+        }
+        for row in [s.background, s.alternate_row, s.header, s.selected_row] {
+            // The selected row has a two-pixel edge in selected_key ink.
+            for key in [
+                s.linear_key,
+                s.bezier_key,
+                s.stepped_key,
+                s.summary_key,
+                s.selected_key,
+            ] {
+                assert!(contrast(key, row) >= 3.);
+                assert!(contrast(key, s.key_stroke) >= 3.);
+            }
+            assert!(contrast(s.playhead, row) >= 3.);
+        }
+        for clip in [s.clip_body, s.clip_selected] {
+            assert!(contrast(s.playhead, clip) >= 3., "playhead on {clip:?}");
+            assert!(contrast(s.playhead, s.key_stroke) >= 3.);
+        }
+    }
+}
+
+#[test]
+fn invalid_layout_spans_and_colors_cannot_enter_the_render_cache() {
+    let mut s = editing_scene(SPLIT);
+    let original = *s.viewport();
+    let mut r = DopesheetRenderer::default();
+    let mut list = DrawList::new();
+    for i in 0..10 {
+        let mut v = original;
+        match i {
+            0 => v.layout.header_width_px = f32::NAN,
+            1 => v.layout.ruler_height_px = f32::INFINITY,
+            2 => v.layout.row_height_px = 0.,
+            3 => v.scroll_y_px = f32::NEG_INFINITY,
+            4 => v.time_spanned = f64::MIN_POSITIVE,
+            5 => v.time_spanned = f64::NAN,
+            6 => v.value_max = f64::INFINITY,
+            7 => v.layout.header_width_px = -1.,
+            8 => v.scroll_y_px = -1.,
+            _ => v.canvas_px.1 = 0.,
+        }
+        assert!(fret_dopesheet::DopesheetSession::new(DocId(43), v).is_err());
+        assert!(
+            fret_dopesheet::DopesheetSession::multi_view(
+                dopesheet::model::TimelineDoc::new(DocId(43)),
+                v
+            )
+            .is_err()
+        );
+        assert!(s.add_pane(v).is_err());
+        assert!(s.set_viewport(v).is_err());
+        assert_eq!(s.viewport(), &original);
+        r.render_snapshot(s.snapshot(), s.doc(), &v, PANE, 1., &mut list);
+        assert!(list.commands().is_empty());
+    }
+    r.style.playhead.r = f32::NAN;
+    r.style.selected_key.g = f32::NEG_INFINITY;
+    r.style.label.a = f32::INFINITY;
+    r.style.curves[3].b = f32::NAN;
+    let fixed = r.style.sanitized();
+    assert_eq!(fixed, fixed.sanitized());
+    assert_eq!(
+        [
+            fixed.playhead.r,
+            fixed.selected_key.g,
+            fixed.label.a,
+            fixed.curves[3].b
+        ],
+        [0.; 4]
+    );
+    r.render_snapshot(s.snapshot(), s.doc(), s.viewport(), PANE, 1., &mut list);
+    assert!(!list.commands().is_empty());
+    pixels(&list);
+}
