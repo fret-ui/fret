@@ -10,6 +10,8 @@ mod hostile;
 mod input;
 mod multiview;
 mod redraw;
+#[cfg(feature = "external-driver")]
+pub(super) use redraw::RedrawActions;
 
 pub(super) use drag::MouseDrag;
 pub(super) use input::DockScroll;
@@ -139,13 +141,19 @@ impl<A: HostApp> Driver<A> {
         self
     }
 
+    pub(super) fn detach_external_driver(&mut self) {
+        if let Some(mut runtime) = self.external_driver.take() {
+            runtime.release_clock(&mut self.session);
+        }
+    }
+
     pub(super) fn external_effects(
         &mut self,
         events: &dyn ActiveEventLoop,
         window: HostWindowId,
         surface: SurfaceId,
-    ) {
-        self.actions_for_surface(events, window, surface, None, InputResponse::default());
+    ) -> InputResponse {
+        self.actions_for_surface(events, window, surface, None, InputResponse::default())
     }
 }
 
@@ -454,7 +462,12 @@ impl HostSession {
 struct PostPublishHostEffects {
     actions: Vec<PublishedAction>,
     cues: Vec<UiCue>,
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        feature = "external-driver",
+        feature = "backend-cpu",
+        feature = "backend-wgpu"
+    ))]
     has_settlements: bool,
     error: Option<HostError>,
 }
@@ -475,7 +488,12 @@ fn publish_host_effects(
     ui.tree
         .flush_diagnostics(epoch, FrameStage::InputArbitration);
     let (batch, error) = ui.publish_mounts_with_app(surface, text, app, (input, epoch))?;
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        feature = "external-driver",
+        feature = "backend-cpu",
+        feature = "backend-wgpu"
+    ))]
     let has_settlements = batch
         .as_ref()
         .is_some_and(|batch| !batch.settlements.is_empty());
@@ -513,7 +531,12 @@ fn publish_host_effects(
     Ok(PostPublishHostEffects {
         actions,
         cues: ui.tree.drain_cues().collect(),
-        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+        #[cfg(any(
+            test,
+            feature = "external-driver",
+            feature = "backend-cpu",
+            feature = "backend-wgpu"
+        ))]
         has_settlements,
         error,
     })
@@ -535,7 +558,7 @@ fn report_publication_error(
     app.on_error(window, &error.to_string());
 }
 
-pub(super) struct ActionServices<'a> {
+pub(in crate::session) struct ActionServices<'a> {
     clipboard: &'a mut ClipboardService,
     hooks: Option<(
         &'a mut Option<crate::app_host::ActionHandler>,
@@ -727,7 +750,12 @@ fn preempt_edit_leases(
         let effects = PostPublishHostEffects {
             actions: ui.delivered_edits.cancel_all(),
             cues: Vec::new(),
-            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+            #[cfg(any(
+                test,
+                feature = "external-driver",
+                feature = "backend-cpu",
+                feature = "backend-wgpu"
+            ))]
             has_settlements: false,
             error: None,
         };
@@ -788,7 +816,12 @@ pub(super) fn suspend_surface<'a>(
         let effects = PostPublishHostEffects {
             actions,
             cues: Vec::new(),
-            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+            #[cfg(any(
+                test,
+                feature = "external-driver",
+                feature = "backend-cpu",
+                feature = "backend-wgpu"
+            ))]
             has_settlements: false,
             error: None,
         };
@@ -843,7 +876,11 @@ impl<A: HostApp> Driver<A> {
         Ok(())
     }
 
-    fn commands(&mut self, event_loop: &dyn ActiveEventLoop, commands: Vec<HostCommand>) {
+    pub(super) fn commands(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        commands: Vec<HostCommand>,
+    ) {
         for command in commands {
             if let Err(error) = self.command(event_loop, command) {
                 self.app.on_error(HostWindowId::PRIMARY, &error.to_string());
@@ -1660,9 +1697,7 @@ impl<A: HostApp> Driver<A> {
                 if let Some(mut runtime) = self.external_driver.take() {
                     let shutdown = runtime.pump_live(self, event_loop);
                     if shutdown || runtime.stopped() {
-                        for (ui, _) in self.session.surfaces.values_mut() {
-                            ui.driver_time = None;
-                        }
+                        runtime.release_clock(&mut self.session);
                         if shutdown {
                             self.request_exit(event_loop);
                         }
@@ -1786,7 +1821,8 @@ impl<A: HostApp> Driver<A> {
                         else {
                             return;
                         };
-                        let caret_changed = window.caret_clock.tick(ui, Instant::now());
+                        let caret_changed = !ui.virtual_clock_active()
+                            && window.caret_clock.tick(ui, Instant::now());
                         let handled =
                             ui.accessibility_action(surface, &mut self.app, &window.a11y, request);
                         if handled {

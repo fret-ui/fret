@@ -10,6 +10,8 @@ pub const MAX_SETTLE_STEPS: u32 = 256;
 pub enum ExternalDriverError {
     #[error("invalid FRET_DRIVER endpoint (expected stdin or a local socket)")]
     InvalidEndpoint,
+    #[error("external driver requires at least one queued request")]
+    InvalidLimits,
     #[error("external driver I/O failed: {0}")]
     Io(#[from] io::Error),
 }
@@ -200,4 +202,9 @@ fn tightening_is_monotonic_and_capped() {
     assert_eq!(large.tighten(large), limits);
     assert_eq!(limits.tighten(small).tighten(large), small);
     assert_eq!(small.tighten(limits), small);
+    let zero = ExternalDriverLimits {
+        queued_requests: 0,
+        ..small
+    };
+    assert_eq!(limits.tighten(zero).tighten(large), zero);
 }

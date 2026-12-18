@@ -1,13 +1,10 @@
 use std::{
     io,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    process::{Child, ChildStdout, Command, Stdio},
 };
 
 pub(super) struct Relay {
     reader: Child,
-    writer: Option<Child>,
 }
 
 fn copy_stream() -> Command {
@@ -32,53 +29,24 @@ fn copy_stream() -> Command {
 }
 
 impl Relay {
-    pub(super) fn start() -> io::Result<(Self, ChildStdout, ChildStdin)> {
+    pub(super) fn start() -> io::Result<(Self, ChildStdout)> {
         let reader = copy_stream()
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut relay = Self {
-            reader,
-            writer: None,
-        };
+        let mut relay = Self { reader };
         let input = relay
             .reader
             .stdout
             .take()
             .ok_or(io::ErrorKind::BrokenPipe)?;
-        let writer = copy_stream()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::inherit())
-            .spawn()?;
-        let output = relay
-            .writer
-            .insert(writer)
-            .stdin
-            .take()
-            .ok_or(io::ErrorKind::BrokenPipe)?;
-        Ok((relay, input, output))
-    }
-
-    pub(super) fn stop(&mut self, worker: &JoinHandle<()>) {
-        let _ = self.reader.kill();
-        let deadline = Instant::now() + Duration::from_millis(500);
-        if let Some(writer) = &mut self.writer {
-            while Instant::now() < deadline {
-                if worker.is_finished() && matches!(writer.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            let _ = writer.kill();
-        }
+        Ok((relay, input))
     }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        for child in std::iter::once(&mut self.reader).chain(self.writer.iter_mut()) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.reader.kill();
+        let _ = self.reader.wait();
     }
 }

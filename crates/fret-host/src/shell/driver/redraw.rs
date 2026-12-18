@@ -4,12 +4,24 @@ use std::time::{Duration, Instant};
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::super::docking::SolvedWindow;
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
 use fret_core::FrameClockSample;
 use fret_core::text::TextLayoutCache;
 use fret_core::{InputResponse, WakeDemand};
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
+use fret_data::frame::SurfaceFrameInput;
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-use fret_data::frame::{SurfaceFrameInput, SurfaceFrameResult};
+use fret_data::frame::SurfaceFrameResult;
 #[cfg(feature = "backend-cpu")]
 use fret_render::DamageRegion;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -21,6 +33,15 @@ use fret_wgpu::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
+use super::super::HostCommand;
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::super::RedrawPolicy;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::super::docking::DockContainer;
 #[cfg(feature = "vello")]
@@ -37,8 +58,6 @@ use super::super::{
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::super::{FrameRequests, SurfacePaintIdentity, Surfaces};
 use super::super::{HostApp, HostError, HostSession, HostedSurface};
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-use super::super::{HostCommand, RedrawPolicy};
 use super::Driver;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::dock_paint::{Painter, compose_pane, compose_surface};
@@ -47,7 +66,12 @@ use super::drag::MOUSE_CANCEL;
 use super::input::RawReleaseWait;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::input::apply_input_lock;
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
 use super::{ActionDelivery, ActionServices, deliver_host_effects, publish_host_effects};
 #[cfg(feature = "backend-cpu")]
 use crate::cpu::PresentFrame;
@@ -63,17 +87,32 @@ enum PresentedFrame {
     Cpu(Option<fret_cpu::CpuFrameStats>),
 }
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
 use fret_render::{ProfileGuard, ProfileSpan, ProfilerSink};
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
 use super::super::profile_sink;
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-struct RedrawActions<'a> {
-    profiler: &'a mut Option<Box<dyn ProfilerSink>>,
-    services: ActionServices<'a>,
-    commands: &'a mut Vec<HostCommand>,
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
+pub(in crate::session) struct RedrawActions<'a> {
+    pub(in crate::session) profiler: &'a mut Option<Box<dyn ProfilerSink>>,
+    pub(in crate::session) services: ActionServices<'a>,
+    pub(in crate::session) commands: &'a mut Vec<HostCommand>,
 }
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -244,9 +283,14 @@ impl HostSession {
     }
 }
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    feature = "external-driver",
+    feature = "backend-cpu",
+    feature = "backend-wgpu"
+))]
 impl RedrawActions<'_> {
-    fn admit(
+    pub(in crate::session) fn admit(
         &mut self,
         surface: SurfaceId,
         ui: &mut HostedSurface,
@@ -360,8 +404,8 @@ fn compose_dock<A: HostApp>(
                     if track_damage {
                         ui.paint_cache.enable_damage_tracking();
                     }
-                    let _ = ui.tree.take_anim_frame_request();
-                    if window.active == Some(surface) {
+                    let _ = ui.tree.admit_anim_frame_requests(ui.root);
+                    if window.active == Some(surface) && !ui.virtual_clock_active() {
                         window.caret_clock.tick(ui, now);
                     }
                     let mut input = window.pane_input(pane, ui, dt, mapping);
@@ -494,10 +538,10 @@ fn begin_window_frame(
     text: &mut TextLayoutCache,
     actions: &mut RedrawActions<'_>,
 ) -> Result<(SurfaceFrameInput, FrameClockSample), HostError> {
-    let _ = ui.tree.take_anim_frame_request();
+    let _ = ui.tree.admit_anim_frame_requests(ui.root);
     let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());
     // The source window owns the clock until a pending presentation is accepted.
-    if window.active == Some(surface) {
+    if window.active == Some(surface) && !ui.virtual_clock_active() {
         window.caret_clock.tick(ui, now);
     }
     let mut input = window.frame_input(ui, dt);
@@ -2641,11 +2685,16 @@ impl<A: HostApp> Driver<A> {
             } else {
                 control_timer_redraw(window.pending.or(window.active).and_then(surface), now)
             };
-            let (caret_changed, caret_deadline) = window
-                .active_surface(&mut host.surfaces)
-                .map_or((false, None), |(_, ui)| {
-                    window.caret_clock.tick_for_wait(ui, now)
-                });
+            let (caret_changed, caret_deadline) =
+                window
+                    .active_surface(&mut host.surfaces)
+                    .map_or((false, None), |(_, ui)| {
+                        if ui.virtual_clock_active() {
+                            (false, None)
+                        } else {
+                            window.caret_clock.tick_for_wait(ui, now)
+                        }
+                    });
             if timer_due || caret_changed {
                 window.request_redraw();
             }
