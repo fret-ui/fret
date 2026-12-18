@@ -125,22 +125,23 @@ pub(super) fn visible_projected_bounds(
 }
 
 pub(super) fn glyph_raster(scale: f32, transform: Matrix, world_space: bool) -> GlyphRaster {
-    let mut raster = GlyphRaster {
-        scale,
-        zoom: 1.0,
-        offset: [0.0; 2],
-        snap: false,
+    // A subnormal density can yield a finite pen but an unrepresentable coverage tile.
+    let scale = if world_space && (!scale.is_finite() || scale <= 0.0 || !scale.recip().is_finite())
+    {
+        0.0
+    } else {
+        scale
     };
-    if affine_xy(transform) {
-        let [x, y, ..] = transform;
-        let zoom = x[0].hypot(x[1]).max(y[0].hypot(y[1]));
-        raster.zoom = GlyphRaster::zoom_bucket(zoom);
+    let zoom = planar_affine(transform)
+        .and_then(|affine| GlyphRaster::screen(scale, affine))
+        .map_or(1.0, |raster| raster.zoom);
+    let translation = translation_xy(transform).filter(|_| !world_space && zoom == 1.0);
+    GlyphRaster {
+        scale,
+        zoom,
+        offset: translation.map_or([0.0; 2], |offset| offset.map(|value| value * scale)),
+        snap: translation.is_some(),
     }
-    if let Some(offset) = translation_xy(transform).filter(|_| !world_space && raster.zoom == 1.0) {
-        raster.offset = offset.map(|v| v * scale);
-        raster.snap = true;
-    }
-    raster
 }
 
 pub(super) fn glyph_distance(transform: Matrix, world_space: bool) -> GlyphDistance {
@@ -308,6 +309,37 @@ fn only_one_to_one_screen_text_gets_exact_texels() {
             !meta(GlyphMaskKind::ColorBitmap, [8, 11]).exact_texel(),
             "color emoji: {name}"
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn world_glyph_raster_rejects_invalid_density_and_keeps_fractional_baselines() {
+    use fret_render::{GlyphKey, PositionedGlyph};
+
+    let glyph = PositionedGlyph {
+        key: GlyphKey {
+            size_px_q4: 14 * 16,
+            ..GlyphKey::default()
+        },
+        x: 12.25,
+        y: 32.25,
+    };
+    for scale in [0.0, -1.0, f32::from_bits(1), f32::INFINITY, f32::NAN] {
+        assert!(
+            glyph_raster(scale, IDENTITY, true)
+                .placement(glyph, 0.0)
+                .is_none()
+        );
+    }
+    for scale in [0.5, 1.0, 2.5, 4.0] {
+        let placement = glyph_raster(scale, IDENTITY, true)
+            .placement(glyph, 0.0)
+            .unwrap();
+        assert_eq!(placement.variant.glyph, glyph.key);
+        assert!(!placement.variant.hint_mode);
+        let bounds = placement.bounds(Rect::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!([bounds.x, bounds.y], [glyph.x, glyph.y]);
     }
 }
 

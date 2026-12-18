@@ -34,7 +34,8 @@ pub use reveal::{
     VisibleCharsMode, next_reveal_grapheme, reveal_grapheme_at, reveal_grapheme_count,
 };
 pub use rich::{
-    HoldAction, MirrorPolicy, RichSpan, RichSpanHit, RichToken, RichTokenPaint, RichTokenVisual,
+    HoldAction, MirrorPolicy, RichInlineBinding, RichInlineCatalog, RichInlinePart, RichSpan,
+    RichSpanHit, RichToken, RichTokenPaint, RichTokenVisual,
 };
 pub use semantics::SemanticTextRun;
 pub use style::{
@@ -326,7 +327,7 @@ text_styles! {
     text_effect: Option<TextEffect> = None,
     /// Paint-only range driven by host or data progress, independent of the animation clock.
     text_modifier_range: Option<TextModifierRange> = None,
-    /// Frame paint metadata for in-flow rich prompt slots.
+    /// Frame paint metadata for in-flow rich text slots.
     inline_token_paints: Option<Arc<[RichTokenPaint]>> = None
         => &'a [RichTokenPaint] => style.inline_token_paints.as_deref().unwrap_or_default()
         => (!style.inline_token_paints.is_empty()).then(|| style.inline_token_paints.into()),

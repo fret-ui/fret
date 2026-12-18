@@ -1337,7 +1337,7 @@ impl TextShaper {
                         .all(|v| v.is_finite() && v >= 0.0)
                     && slot.baseline.is_none_or(f32::is_finite);
                 if valid && !inserted.contains(&slot.index) {
-                    inserted.push(slot.index);
+                    let source_index = slot.index;
                     let mut slot = slot.clone();
                     if let Some(cap_height) = optical_cap_height
                         && slot.baseline.is_none()
@@ -1359,6 +1359,13 @@ impl TextShaper {
                     if let BaselineShift::Length(shift) = &mut slot.vertical_align.shift {
                         *shift *= scale;
                     }
+                    if ![slot.width, slot.height].into_iter().all(f32::is_finite)
+                        || slot.baseline.is_some_and(|baseline| !baseline.is_finite())
+                        || matches!(slot.vertical_align.shift, BaselineShift::Length(shift) if !shift.is_finite())
+                    {
+                        continue;
+                    }
+                    inserted.push(source_index);
                     builder.push_inline_box(slot);
                 }
             }

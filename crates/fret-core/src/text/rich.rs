@@ -1,15 +1,19 @@
-use std::{collections::BinaryHeap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, BinaryHeap},
+    ops::Range,
+    sync::Arc,
+};
 
-use fret_render::{Color, Rect, TextureId, UvRect};
-use parley::Affinity;
+use fret_render::{Color, Icon, Rect, TextureId, UvRect};
+use parley::{Affinity, BaselineShift};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use super::{
     FontFeatureSettings, FontStyle, FontVariationSettings, FontWeight, InlineBox, RichText,
-    TextSpan, geometry::DisplayMap,
+    TextSpan, VerticalAlign, geometry::DisplayMap,
 };
-use crate::{DirtyFlags, NodeId, NodeKind, UiTree};
+use crate::{DirtyFlags, NodeId, NodeKind, TreeError, UiTree};
 
 #[derive(PartialEq)]
 pub(super) struct LayoutSpan<'a> {
@@ -76,7 +80,9 @@ impl RichText {
         })
     }
 
-    pub(super) fn same_shape(&self, other: &Self) -> bool {
+    /// Compares inline boxes and shaping spans. The caller compares source text and node style
+    /// separately when deciding whether to reuse a layout.
+    pub fn same_shape(&self, other: &Self) -> bool {
         self.inline_boxes == other.inline_boxes
             && self
                 .layout_spans(None, self.text.len())
@@ -136,13 +142,14 @@ pub(super) fn span_segments<'a, T: 'a, const N: usize>(
     }
 }
 
-/// A localized prompt slot. Its identity and dimensions belong to the layout;
-/// its atlas region or keycap caption can change independently.
+/// An accessible inline slot with retained identity and logical layout geometry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RichToken {
     id: u64,
     size: [f32; 2],
     alt: SmolStr,
+    baseline: Option<f32>,
+    vertical_align: VerticalAlign,
 }
 
 impl RichToken {
@@ -155,12 +162,60 @@ impl RichToken {
     /// Creates a slot with positive finite dimensions in logical pixels and a nonblank
     /// accessible label. Labels cannot contain the reserved placeholder or joiner.
     pub fn new(id: u64, size: [f32; 2], alt: SmolStr) -> Option<Self> {
-        (size
-            .into_iter()
+        Self::valid_metadata(size, &alt).then_some(Self {
+            id,
+            size,
+            alt,
+            baseline: None,
+            vertical_align: VerticalAlign::BASELINE,
+        })
+    }
+
+    /// Checks the dimensions and accessible label accepted by [`Self::new`].
+    pub fn valid_metadata(size: [f32; 2], alt: &str) -> bool {
+        size.into_iter()
             .all(|extent| extent.is_finite() && extent > 0.0)
             && !alt.trim().is_empty()
-            && !alt.contains([Self::PLACEHOLDER, Self::JOINER]))
-        .then_some(Self { id, size, alt })
+            && !alt.contains([Self::PLACEHOLDER, Self::JOINER])
+    }
+
+    /// Returns the slot ID used to associate geometry with paint.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Returns the width and height in logical pixels.
+    pub fn size(&self) -> [f32; 2] {
+        self.size
+    }
+
+    /// Returns the explicit baseline in logical pixels from the slot's top edge.
+    pub fn baseline(&self) -> Option<f32> {
+        self.baseline
+    }
+
+    /// Returns the vertical placement within the line.
+    pub fn vertical_align(&self) -> VerticalAlign {
+        self.vertical_align
+    }
+
+    /// Overrides the optical baseline with a finite offset from the slot's top edge.
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: f32) -> Option<Self> {
+        if !baseline.is_finite() {
+            return None;
+        }
+        self.baseline = Some(baseline);
+        Some(self)
+    }
+
+    /// Sets vertical placement within the line. A nonfinite length shift is ignored.
+    #[must_use]
+    pub fn with_vertical_align(mut self, align: VerticalAlign) -> Self {
+        if !matches!(align.shift, BaselineShift::Length(shift) if !shift.is_finite()) {
+            self.vertical_align = align;
+        }
+        self
     }
 
     /// Borrows the localized text that represents the token in the semantic string.
@@ -175,12 +230,12 @@ impl RichToken {
             index,
             width: self.size[0],
             height: self.size[1],
-            baseline: None,
-            vertical_align: Default::default(),
+            baseline: self.baseline,
+            vertical_align: self.vertical_align,
         }
     }
 
-    /// Appends a prompt to both the layout and semantic strings in reading order.
+    /// Appends a slot to both the layout and semantic strings in reading order.
     pub fn append(&self, rich: &mut RichText, semantic: &mut String) {
         let index = rich.text.len() + Self::JOINER.len_utf8();
         rich.text = smol_str::format_smolstr!("{}{slot}", rich.text, slot = Self::JOINED_SLOT);
@@ -189,13 +244,13 @@ impl RichToken {
     }
 }
 
-/// Controls horizontal mirroring of a prompt sprite in right-to-left paragraphs.
+/// Controls horizontal mirroring of an inline image in right-to-left paragraphs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MirrorPolicy {
-    /// Uses the atlas region as supplied.
+    /// Uses the visual as supplied.
     #[default]
     None,
-    /// Flips the sprite for a right-to-left paragraph.
+    /// Flips the visual for a right-to-left paragraph.
     Directional,
 }
 
@@ -228,6 +283,15 @@ pub enum RichTokenVisual {
         /// Optional progress sweep painted over the sprite.
         hold: Option<HoldAction>,
     },
+    /// Fits a vector icon inside the measured slot.
+    Icon {
+        /// Vector paths and intrinsic geometry of the icon.
+        icon: Icon,
+        /// Ink applied to the vector mask.
+        tint: Color,
+        /// Whether the icon is reflected for right-to-left text.
+        mirror: MirrorPolicy,
+    },
     /// Paints a keycap with a text label in the slot.
     Keycap {
         /// Label shaped within the keycap bounds.
@@ -246,6 +310,141 @@ pub struct RichTokenPaint {
     pub slot: u64,
     /// Frame paint for the existing slot bounds.
     pub visual: RichTokenVisual,
+}
+
+/// Reusable geometry, accessible text, and paint for a named inline visual.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RichInlineBinding {
+    token: RichToken,
+    visual: RichTokenVisual,
+}
+
+impl RichInlineBinding {
+    /// Creates a binding with the same size and alternative-text constraints as [`RichToken`].
+    pub fn new(size: [f32; 2], alt: impl Into<SmolStr>, visual: RichTokenVisual) -> Option<Self> {
+        Some(Self {
+            token: RichToken::new(0, size, alt.into())?,
+            visual,
+        })
+    }
+
+    /// Overrides the optical baseline with a finite offset from the top edge.
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: f32) -> Option<Self> {
+        self.token = self.token.with_baseline(baseline)?;
+        Some(self)
+    }
+
+    /// Sets vertical placement within the line. A nonfinite length shift is ignored.
+    #[must_use]
+    pub fn with_vertical_align(mut self, align: VerticalAlign) -> Self {
+        self.token = self.token.with_vertical_align(align);
+        self
+    }
+
+    /// Instantiates the binding's geometry and alternative text for one slot ID.
+    pub fn token(&self, id: u64) -> RichToken {
+        RichToken {
+            id,
+            ..self.token.clone()
+        }
+    }
+
+    /// Borrows the paint for this binding.
+    pub fn visual(&self) -> &RichTokenVisual {
+        &self.visual
+    }
+}
+
+/// Source fragments of one rich-text value, in logical reading order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RichInlinePart<'a> {
+    /// Text to shape and expose to accessibility.
+    Text(&'a str),
+    /// Name of an entry in the inline catalog.
+    Inline(&'a str),
+}
+
+/// Host-provided catalog of reusable inline bindings.
+#[derive(Debug, Clone, Default)]
+pub struct RichInlineCatalog {
+    bindings: BTreeMap<SmolStr, RichInlineBinding>,
+}
+
+impl RichInlineCatalog {
+    /// Registers a binding and returns the previous entry for that name, if any.
+    pub fn register(
+        &mut self,
+        name: impl Into<SmolStr>,
+        binding: RichInlineBinding,
+    ) -> Option<RichInlineBinding> {
+        self.bindings.insert(name.into(), binding)
+    }
+
+    /// Finds a binding by name.
+    pub fn get(&self, name: &str) -> Option<&RichInlineBinding> {
+        self.bindings.get(name)
+    }
+
+    /// Replaces the visual for future assemblies. Returns whether the entry changed.
+    /// Use [`UiTree::set_rich_token_visual`] to update an already mounted slot directly.
+    pub fn set_visual(&mut self, name: &str, visual: RichTokenVisual) -> bool {
+        let Some(binding) = self.bindings.get_mut(name) else {
+            return false;
+        };
+        if binding.visual == visual {
+            return false;
+        }
+        binding.visual = visual;
+        true
+    }
+
+    /// Assembles geometry, accessible text, and paint for [`UiTree::set_rich_inline_text`].
+    /// Slot IDs start at zero in logical inline order, independent of byte indices and bidi
+    /// reordering. Reserved object markers in literal fragments are discarded. Returns
+    /// `None` if a referenced binding is missing.
+    pub fn assemble<'a>(
+        &self,
+        parts: impl IntoIterator<Item = RichInlinePart<'a>>,
+    ) -> Option<(RichText, String, Vec<RichTokenPaint>)> {
+        let mut text = String::new();
+        let mut semantic = String::new();
+        let mut inline_boxes = Vec::new();
+        let mut paints = Vec::new();
+        for part in parts {
+            match part {
+                RichInlinePart::Text(fragment) => {
+                    let start = text.len();
+                    text.extend(
+                        fragment.chars().filter(|ch| {
+                            !matches!(*ch, RichToken::PLACEHOLDER | RichToken::JOINER)
+                        }),
+                    );
+                    semantic.push_str(&text[start..]);
+                }
+                RichInlinePart::Inline(name) => {
+                    let binding = self.get(name)?;
+                    let token = binding.token(inline_boxes.len() as u64);
+                    inline_boxes.push(token.inline_box(text.len() + RichToken::JOINER.len_utf8()));
+                    text.push_str(RichToken::JOINED_SLOT);
+                    semantic.push_str(token.alt());
+                    paints.push(RichTokenPaint {
+                        slot: token.id(),
+                        visual: binding.visual().clone(),
+                    });
+                }
+            }
+        }
+        Some((
+            RichText {
+                text: text.into(),
+                spans: Vec::new(),
+                inline_boxes,
+            },
+            semantic,
+            paints,
+        ))
+    }
 }
 
 /// A link projected from a styled text span, resolved to a logical source range.
@@ -276,8 +475,79 @@ impl RichSpanHit {
 }
 
 impl UiTree {
-    /// Replaces paint for one slot. The `RichText` instance and its measured geometry stay live.
-    /// To change the slot's dimensions, replace the `RichText` instead.
+    /// Applies inline geometry, accessible text, and paint to a live node. A change to
+    /// the visuals alone only invalidates paint.
+    ///
+    /// # Errors
+    ///
+    /// Returns a tree error if the node is missing or a kind change would interrupt composition.
+    pub fn set_rich_inline_text(
+        &mut self,
+        id: NodeId,
+        rich: RichText,
+        semantic: impl Into<SmolStr>,
+        paints: Vec<RichTokenPaint>,
+    ) -> Result<(), TreeError> {
+        if !matches!(self.kind(id), Some(NodeKind::RichText(current)) if **current == rich) {
+            self.set_kind(id, NodeKind::RichText(Arc::new(rich)))?;
+        }
+        let mut semantic = semantic.into();
+        if semantic.contains([RichToken::PLACEHOLDER, RichToken::JOINER]) {
+            semantic = semantic
+                .replace([RichToken::PLACEHOLDER, RichToken::JOINER], "")
+                .into();
+        }
+        self.node_mut(id)?.set_inline_text_alt(Some(semantic))?;
+        let current = self
+            .text_styles
+            .get(id)
+            .and_then(|style| style.inline_token_paints.as_deref())
+            .unwrap_or_default();
+        if current != paints.as_slice()
+            && let Some(entry) = self.text_styles.entry(id)
+        {
+            entry.or_default().inline_token_paints = (!paints.is_empty()).then(|| paints.into());
+            self.mark_dirty(id, DirtyFlags::PAINT);
+        }
+        Ok(())
+    }
+
+    /// Applies a catalog binding's geometry and paint to an existing inline slot. The slot
+    /// keeps the accessible text supplied when the rich text was assembled or localized.
+    /// Returns whether the slot changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a tree error if the node is missing or its text is composing during a geometry update.
+    pub fn bind_rich_inline_slot(
+        &mut self,
+        id: NodeId,
+        slot: u64,
+        binding: &RichInlineBinding,
+    ) -> Result<bool, TreeError> {
+        let NodeKind::RichText(rich) = self.kind(id).ok_or(TreeError::MissingNode)? else {
+            return Ok(false);
+        };
+        let Some((index, current)) = rich
+            .inline_boxes
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.id == slot)
+        else {
+            return Ok(false);
+        };
+        let inline = binding.token(slot).inline_box(current.index);
+        let geometry_changed = inline != *current;
+        if geometry_changed {
+            let mut updated = (**rich).clone();
+            updated.inline_boxes[index] = inline;
+            self.set_kind(id, NodeKind::RichText(Arc::new(updated)))?;
+        }
+        let paint_changed = self.set_rich_token_visual(id, slot, binding.visual().clone());
+        Ok(geometry_changed || paint_changed)
+    }
+
+    /// Replaces paint for one slot while preserving its measured geometry.
     pub fn set_rich_token_visual(
         &mut self,
         id: NodeId,

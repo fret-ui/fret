@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use fret_core::{layout::Length, value::UiValue};
+use fret_core::{layout::Length, text::RichToken, value::UiValue};
 use fret_loader::*;
 use fret_render::GradientStop;
 use smol_str::SmolStr;
@@ -423,7 +423,7 @@ pub(super) fn decode_span(value: &UiValue) -> VmResult<Span<'_>> {
     };
     let inline_size = match size {
         UiValue::Null => None,
-        UiValue::Vec2(size) if size.iter().all(|n| n.is_finite() && *n > 0.0) => Some(*size),
+        UiValue::Vec2(size) if RichToken::valid_metadata(*size, text) => Some(*size),
         _ => return Err(VmFault::Type),
     };
     Ok(Span {
@@ -448,4 +448,26 @@ pub(super) fn decode_style<'a>(
         return Err(VmFault::Type);
     }
     Ok(Some(ValSlot::new(ty, decode(scope, ty, payload)?)))
+}
+
+#[cfg(test)]
+#[test]
+fn stored_inline_prompt_revalidates_geometry_and_alt() {
+    let prompt = |text: &str, size| {
+        list([
+            UiValue::Str(text.into()),
+            UiValue::Null,
+            UiValue::Null,
+            UiValue::Vec2(size),
+        ])
+    };
+    let valid = prompt("Map", [18.0, 12.0]);
+    assert_eq!(decode_span(&valid).unwrap().inline_size, Some([18.0, 12.0]));
+    for invalid in [
+        prompt("\u{2060}", [18.0, 12.0]),
+        prompt("\u{fffc}", [18.0, 12.0]),
+        prompt("Map", [18.0, f32::INFINITY]),
+    ] {
+        assert!(matches!(decode_span(&invalid), Err(VmFault::Type)));
+    }
 }

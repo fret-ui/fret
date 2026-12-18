@@ -66,6 +66,8 @@ pub struct CpuGlyphCache {
     rasterizer: GlyphRasterizer,
     icon_rasterizer: IconRasterizer,
     scratch: RasterImage,
+    // Projected panels preserve fractional pen positions in their coverage raster.
+    pub(super) world_space: bool,
     #[cfg(test)]
     pub(crate) rasterizations: usize,
 }
@@ -99,6 +101,7 @@ impl CpuGlyphCache {
             rasterizer: GlyphRasterizer::default(),
             icon_rasterizer: IconRasterizer::default(),
             scratch: RasterImage::new(),
+            world_space: false,
             #[cfg(test)]
             rasterizations: 0,
         }
@@ -157,6 +160,7 @@ impl CpuGlyphCache {
             ..glyph
         };
         let Some(placement) = GlyphRaster::screen(scale, transform).and_then(|mut raster| {
+            raster.snap &= !self.world_space;
             raster.offset = std::array::from_fn(|axis| raster.offset[axis] + origin[axis]);
             raster.placement_with_snap(glyph, stroke_width, snap)
         }) else {

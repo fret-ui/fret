@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use fret_core::{
     NodeId, NodeKind, NodeStyle, UiTree,
-    text::{FontStyle, FontWeight, RichText, RichToken, TextSpan},
+    text::{FontStyle, FontWeight, RichInlineCatalog, RichText, RichToken, TextSpan},
 };
 use fret_loader::schema::{FontNumericKeyword, FontStyleKeyword, rich_span_fields};
 use fret_render::{
@@ -12,7 +12,45 @@ use fret_render::{
     StrokeLineJoin,
 };
 
-use super::{BundleError, FretBundle, style::PixelUnits, tree_error, vm};
+use super::{
+    BundleError, FretBundle, MountedBundle, owner_error, style::PixelUnits, tree_error, vm,
+};
+
+impl MountedBundle {
+    /// Applies a host-provided structured `@rich-text` value to a live node of this mount.
+    /// Each box is `[index, width, height]` with an optional numeric baseline and alignment
+    /// keyword. Use `null` for the default baseline when providing only the alignment.
+    /// The binding names follow box order and supply visuals from the catalog. An empty slice
+    /// supplies no visuals, and individual empty entries leave those slots unpainted.
+    /// Returns false for an invalid value, an unknown binding, or a non-live node.
+    ///
+    /// # Errors
+    ///
+    /// Returns a mount error for a different tree or if the tree rejects the update.
+    pub fn set_structured_rich_text(
+        &self,
+        tree: &mut UiTree,
+        node: NodeId,
+        value: &crate::UiValue,
+        catalog: &RichInlineCatalog,
+        bindings: &[Option<&str>],
+    ) -> Result<bool, BundleError> {
+        if tree.id() != self.tree {
+            return Err(owner_error());
+        }
+        if !self.is_live_node(node) {
+            return Ok(false);
+        }
+        let Some((rich, alt, paints)) =
+            crate::patch::rich_text::read_with_paints(value, catalog, bindings)
+        else {
+            return Ok(false);
+        };
+        tree.set_rich_inline_text(node, rich, alt, paints)
+            .map_err(tree_error)?;
+        Ok(true)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct InlineIcon {
@@ -257,7 +295,10 @@ pub(super) fn set_text(
             return Ok(());
         };
         if let Some(alt) = &mut alternate {
-            alt.push_str(next);
+            alt.extend(
+                next.chars()
+                    .filter(|ch| !matches!(*ch, RichToken::PLACEHOLDER | RichToken::JOINER)),
+            );
         }
         if let Some(size) = span.inline_size {
             let Some(token) = RichToken::new(inline_boxes.len() as u64, size, next.into()) else {
@@ -291,13 +332,27 @@ pub(super) fn set_text(
         }
     }
     let alternate = alternate.map(smol_str::SmolStr::new);
-    let rich = RichText {
+    let mut rich = RichText {
         text: text.into(),
         spans: styles,
         inline_boxes,
     };
-    let different =
-        !matches!(tree.kind(node), Some(NodeKind::RichText(current)) if **current == rich);
+    let current = match tree.kind(node) {
+        Some(NodeKind::RichText(current)) => Some(current.as_ref()),
+        _ => None,
+    };
+    // Keep host placement for stable slots when a prompt's accessible label changes.
+    if let Some(current) = current.filter(|current| current.text == rich.text) {
+        for (old, new) in current.inline_boxes.iter().zip(&mut rich.inline_boxes) {
+            if (old.id, old.index, old.width, old.height)
+                == (new.id, new.index, new.width, new.height)
+            {
+                new.baseline = old.baseline;
+                new.vertical_align = old.vertical_align;
+            }
+        }
+    }
+    let different = current != Some(&rich);
     let mut target = tree.node_mut(node).map_err(tree_error)?;
     if different {
         target
