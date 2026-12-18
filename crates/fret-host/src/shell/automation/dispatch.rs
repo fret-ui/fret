@@ -528,7 +528,9 @@ impl ExternalDriverExecutor {
                 {
                     window.caret_clock.tick(ui, released);
                     #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
-                    window.frame = Some(released);
+                    {
+                        window.frame = Some(released);
+                    }
                     window.request_redraw();
                 }
             }
