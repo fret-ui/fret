@@ -276,7 +276,7 @@ mod fs_staging {
         assert!(receipt.rolled_back());
         assert_eq!(receipt.source_generation(), 1);
         assert_eq!(receipt.committed_generation(), 1);
-        assert_eq!(receipt.applied_uris(), [font_uri.clone()]);
+        assert_eq!(receipt.applied_uris(), std::slice::from_ref(&font_uri));
         assert_eq!(reverted, [(font_uri.clone(), Font)]);
         assert!(receipt.rollback_failures().is_empty());
         assert!(!live.needs_recovery());

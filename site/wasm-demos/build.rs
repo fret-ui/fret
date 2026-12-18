@@ -94,9 +94,9 @@ fn phantom_gpu() -> String {
         "pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat, hud: &Hud)",
         "pub async fn new(adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, hud: &Hud, surface: UiSurface)",
     );
-    source.replace(
-        "        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;\n",
-        "",
+    source.take_before(
+        "        let (device, queue) =",
+        "        let mut renderer =",
     );
     source.replace("        Ok(Self {", "        let mut gpu = Self {");
     source.replace(
@@ -138,9 +138,9 @@ fn kingdoms_gpu() -> String {
         "        sprites: &[super::art::SpriteArt],\n    ) -> Result<Self>",
     );
     source.replace("for sprite in &app.sprites", "for sprite in sprites");
-    source.replace(
-        "        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;\n",
-        "",
+    source.take_before(
+        "        let (device, queue) =",
+        "        let mut renderer =",
     );
     source.replace(
         "renderer.register_external_texture(sprite.id, texture)?;",
@@ -149,7 +149,7 @@ fn kingdoms_gpu() -> String {
     source.replace(
         "    pub fn draw(",
         r#"    pub async fn upload(&mut self, id: fret_render::TextureId, size: [u32; 2], rgba: &[u8]) -> Result<()> {
-        let texture = upload_srgb_sprite(&self.device, &self.queue, Some("Three Kingdoms sprite"), size, &[rgba], TextureSamplerDesc::LINEAR)?;
+        let texture = upload_srgb_sprite(&self.device, &self.queue, Some("fret.three_kingdoms_menu.sprite"), size, &[rgba], TextureSamplerDesc::LINEAR)?;
         self.renderer.register_external_texture_async(id, texture).await?;
         Ok(())
     }
