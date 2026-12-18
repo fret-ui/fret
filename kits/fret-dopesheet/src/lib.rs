@@ -9,9 +9,13 @@ pub use dopesheet;
 mod a11y;
 mod input;
 mod mount;
+mod paint;
 mod session;
+mod style;
 
 pub use a11y::DopesheetA11ySummary;
 pub use input::{DopesheetInput, DopesheetOutcome};
 pub use mount::{DOPESHEET_TAG, DOPESHEET_TAGS, DopesheetMount, DopesheetPanes};
+pub use paint::{DopesheetClipPainter, DopesheetOverlay, DopesheetRenderer};
 pub use session::{DopesheetError, DopesheetSession, tighten_decode_limits};
+pub use style::DopesheetStyle;
