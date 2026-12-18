@@ -19,13 +19,14 @@ pub enum GlyphMaskKind {
     ColorTintMask = 3,
 }
 
-/// Mask kind, sampling flag and calibration strength in one glyph instance word.
+/// Mask kind, sampling flags and calibration strength in one glyph instance word.
 #[derive(Debug, Clone, Copy)]
 pub struct GlyphMaskMeta(u32);
 
 impl GlyphMaskMeta {
     const KIND_MASK: u32 = 3;
     const EXACT_TEXEL: u32 = 1 << 2;
+    const MULTI_CHANNEL_DISTANCE: u32 = 1 << 3;
     const STRENGTH_SHIFT: u32 = 8;
     const STRENGTH_MASK: u32 = 255;
 
@@ -64,6 +65,19 @@ impl GlyphMaskMeta {
     /// Reports whether monochrome coverage can be loaded at exact texel centers.
     pub fn exact_texel(self) -> bool {
         self.0 & Self::EXACT_TEXEL != 0
+    }
+
+    /// Selects whether the distance atlas texel contains a multi-channel field.
+    #[must_use]
+    pub fn with_multi_channel_distance(mut self, enabled: bool) -> Self {
+        self.0 &= !Self::MULTI_CHANNEL_DISTANCE;
+        self.0 |= u32::from(enabled) * Self::MULTI_CHANNEL_DISTANCE;
+        self
+    }
+
+    /// Reports whether the glyph shader should decode RGB distance and true-distance alpha.
+    pub fn is_multi_channel_distance(self) -> bool {
+        self.0 & Self::MULTI_CHANNEL_DISTANCE != 0
     }
 
     /// Returns the monochrome calibration weight from zero to one.
@@ -299,6 +313,26 @@ pub fn glyph_mask_wgsl() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_channel_distance_uses_only_bit_three() {
+        for kind in [
+            GlyphMaskKind::MonochromeText,
+            GlyphMaskKind::ColorBitmap,
+            GlyphMaskKind::LinearIcon,
+            GlyphMaskKind::ColorTintMask,
+        ] {
+            let original = GlyphMaskMeta::new(kind, 24 * 16, true);
+            assert!(!original.is_multi_channel_distance());
+            let mtsdf = original.with_multi_channel_distance(true);
+            assert!(mtsdf.is_multi_channel_distance());
+            assert_eq!(mtsdf.bits() ^ original.bits(), 1 << 3);
+            assert_eq!(
+                mtsdf.with_multi_channel_distance(false).bits(),
+                original.bits()
+            );
+        }
+    }
 
     #[test]
     fn packed_coverage_keeps_endpoints_and_attenuates_polarity_at_display_sizes() {

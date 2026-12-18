@@ -27,20 +27,41 @@ pub(super) enum PageKind {
     Coverage,
     Color,
     Distance,
+    DistanceMtsdf,
 }
 
 impl PageKind {
-    pub(super) const COUNT: usize = 3;
+    pub(super) const COUNT: usize = 4;
+
+    pub fn is_distance(self) -> bool {
+        matches!(self, Self::Distance | Self::DistanceMtsdf)
+    }
+
+    // Each atlas admits one distance format at a time. Both formats share the
+    // sandbox's distance append slot and count as one family in page sizing.
+    pub(super) const FAMILIES: usize = 3;
+
+    pub fn append_index(self) -> usize {
+        if self.is_distance() {
+            Self::Distance as usize
+        } else {
+            self as usize
+        }
+    }
 
     pub fn layers(self, device: &wgpu::Device) -> u32 {
-        match self {
-            Self::Distance => 4.min(device.limits().max_texture_array_layers),
-            _ => 1,
+        if self.is_distance() {
+            4.min(device.limits().max_texture_array_layers)
+        } else {
+            1
         }
     }
 
     pub fn bytes_per_texel(self) -> u32 {
-        if self == Self::Color { 4 } else { 1 }
+        match self {
+            Self::Color | Self::DistanceMtsdf => 4,
+            Self::Coverage | Self::Distance => 1,
+        }
     }
 
     pub fn page_bytes(self, extent: u32, layers: u32) -> u64 {
@@ -163,10 +184,10 @@ impl Page {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: if self.kind == PageKind::Color {
-                    wgpu::TextureFormat::Rgba8UnormSrgb
-                } else {
-                    wgpu::TextureFormat::R8Unorm
+                format: match self.kind {
+                    PageKind::Color => wgpu::TextureFormat::Rgba8UnormSrgb,
+                    PageKind::DistanceMtsdf => wgpu::TextureFormat::Rgba8Unorm,
+                    PageKind::Coverage | PageKind::Distance => wgpu::TextureFormat::R8Unorm,
                 },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
@@ -177,7 +198,7 @@ impl Page {
                 sampler,
                 &texture.create_view(&wgpu::TextureViewDescriptor {
                     label: Some(crate::debug_labels::VIEW_ATLAS_PAGE),
-                    dimension: Some(if self.kind == PageKind::Distance {
+                    dimension: Some(if self.kind.is_distance() {
                         wgpu::TextureViewDimension::D2Array
                     } else {
                         wgpu::TextureViewDimension::D2
@@ -398,6 +419,7 @@ impl Page {
         let bpp = self.kind.bytes_per_texel() as usize;
         let stride = size.width as usize * bpp;
         let row_bytes = width as usize * bpp;
+        debug_assert_eq!(image.data.len(), row_bytes * height as usize);
         let pad_bytes = PADDING as usize * bpp;
         let offset = self.uploads.bytes.len();
         // Include a transparent filter border when overwriting a recycled tile.

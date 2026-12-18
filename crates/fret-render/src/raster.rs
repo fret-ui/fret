@@ -6,6 +6,7 @@ mod glyph;
 mod hinting;
 mod icon;
 mod image;
+mod msdf;
 mod outline;
 mod scaler;
 mod svg;

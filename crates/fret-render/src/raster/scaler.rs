@@ -3,20 +3,21 @@ use std::fmt;
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{LocationRef, NormalizedCoord, Size},
-    outline::DrawSettings,
+    outline::{DrawSettings, Hinting},
 };
 use smallvec::SmallVec;
 use zeno::{Angle, Cap, Fill, Join, Scratch, Stroke, Style, Transform, Vector};
 
 use crate::{FontScope, FontSource, GlyphKey, Rect, font::EMBOLDEN_STRENGTH_EM};
 
-use super::{GlyphVariant, RasterImage, bitmap, colr, hinting::VerticalHinter};
+use super::{GlyphVariant, RasterImage, bitmap, colr, hinting::VerticalHinter, msdf};
 
 /// Shared monochrome and color rasterizer for the CPU mask cache and GPU atlas.
 #[derive(Default)]
 pub struct GlyphRasterizer {
     vertical: VerticalHinter,
     mask: Scratch,
+    mtsdf: msdf::Rasterizer,
     bitmap: bitmap::Decoder,
     scope: Option<FontScope>,
     epoch: u64,
@@ -98,7 +99,7 @@ pub struct GlyphBitmap {
     pub bounds: Rect,
     /// Whether this raster is reusable across outline hint modes.
     pub hint_independent: bool,
-    /// Whether the image is outline coverage suitable for a distance field.
+    /// Whether the image was rasterized from a vector outline.
     pub outline: bool,
 }
 
@@ -128,6 +129,48 @@ impl fmt::Debug for ScaledGlyph<'_> {
 }
 
 impl ScaledGlyph<'_> {
+    /// Rasterizes an unhinted filled outline into linear RGBA8 distance texels.
+    ///
+    /// RGB encodes the edge-colored field and alpha encodes Euclidean distance.
+    /// The image uses four-byte storage ([`RasterContent::Color`](super::RasterContent::Color)) and includes
+    /// `spread` texels of padding on each side. Returns `None` for bitmap or color sources,
+    /// synthetic weight, strokes, or outlines that exceed the raster limits.
+    pub fn rasterize_mtsdf(
+        &mut self,
+        spread: u32,
+        max_extent: u32,
+        image: &mut RasterImage,
+    ) -> Option<GlyphBitmap> {
+        image.clear();
+        if self.stroke != 0.0 || self.bold != 0.0 || spread == 0 {
+            return None;
+        }
+        let size = Size::new(self.size);
+        if self.font.color_glyphs().get(self.glyph).is_some()
+            || bitmap::color_strikes(&self.font, size, self.glyph)
+                .next()
+                .is_some()
+            || bitmap::alpha_strikes(&self.font, size, self.glyph)
+                .next()
+                .is_some()
+        {
+            return None;
+        }
+        let glyph = self.font.outline_glyphs().get(self.glyph)?;
+        let path = &mut self.rasterizer.vertical.path;
+        let settings = DrawSettings::unhinted(size, LocationRef::new(&self.coords));
+        if glyph.draw_memory_size(Hinting::None) > msdf::MAX_DRAW_MEMORY
+            || path.draw_bounded(&glyph, settings, msdf::MAX_PATH_WORK) != Some(true)
+        {
+            return None;
+        }
+        let transform = self.skew.then_translate(self.offset.x, self.offset.y);
+        self.rasterizer
+            .mtsdf
+            .render(path, transform, spread, max_extent, image)?;
+        self.result(image, true, true, false)
+    }
+
     /// Conservative clipping probe before allocating or rasterizing an atlas tile.
     pub fn ink_may_reach_clip(&mut self, mut visible: impl FnMut(Rect) -> bool) -> bool {
         if self.restore_scale != 1.0 {

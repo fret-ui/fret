@@ -1,6 +1,7 @@
 const FRET_GLYPH_DISPLAY_SRGB: u32 = 2u;
 const FRET_TUNE_GLYPH_COVERAGE: u32 = 8u;
 const FRET_EXACT_GLYPH_GRID: u32 = 16u;
+const DISTANCE_MTSDF: u32 = 1u << 3u;
 
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(0) var distance_atlas: texture_2d_array<f32>;
@@ -79,6 +80,10 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     return out;
 }
 
+fn median3(r: f32, g: f32, b: f32) -> f32 {
+    return max(min(r, g), min(max(r, g), b));
+}
+
 @fragment
 fn fs_distance(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
@@ -87,7 +92,13 @@ fn fs_distance(input: FretVertex) -> @location(0) vec4<f32> {
     let high = vec2<f32>(vec2<u32>(refs.z & 0xffffu, refs.z >> 16u));
     let pos = clamp(mix(low, high, input.unit), low + 0.5, high - 0.5);
     let uv = pos / vec2<f32>(textureDimensions(distance_atlas));
-    let field = textureSampleLevel(distance_atlas, atlas_sampler, uv, i32(refs.w >> 16u), 0.0).r;
+    let raw = textureSampleLevel(distance_atlas, atlas_sampler, uv, i32(refs.w >> 16u), 0.0);
+    var field = raw.r;
+    if (refs.w & DISTANCE_MTSDF) != 0u {
+        let msdf = median3(raw.r, raw.g, raw.b);
+        // Use true distance where edge extensions stray far from the silhouette.
+        field = select(msdf, raw.a, abs(msdf - raw.a) > 0.25);
+    }
     let aa = max(fwidth(field), 1.0 / 255.0);
     let mask = saturate((field - 128.0 / 255.0) / aa + 0.5);
     let clip = fret_clip_coverage(input, refs.x);

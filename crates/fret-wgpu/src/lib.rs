@@ -49,6 +49,17 @@ pub use vello_layer::{
     VelloPrepass, VelloStagedPrepass,
 };
 
+/// Atlas encoding for transformed and world-space outline glyphs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DistanceFieldMode {
+    /// Single-channel signed distance stored in one byte per texel.
+    #[default]
+    Sdf,
+    /// Edge-colored RGB distance and true signed distance in alpha, stored in four bytes per texel.
+    Mtsdf,
+}
+
 #[doc(hidden)]
 mod public_boundary_contracts {
     //! The draw boundary type is exposed at the crate root.

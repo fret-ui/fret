@@ -30,6 +30,7 @@ use fret_render::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
 
+use crate::DistanceFieldMode;
 use crate::atlas::{ClippedInk, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPins};
 use crate::batch::{BatchKey, Batcher, Bounds, Pipeline};
 
@@ -812,6 +813,7 @@ pub struct WgpuUiRenderer {
     materials: FxHashMap<(MaterialId, PassTargetKey), Arc<Material>>,
     atlas: GlyphAtlas,
     private_atlas: Option<Box<GlyphAtlas>>,
+    distance_field_mode: DistanceFieldMode,
     gamma: GammaParams,
     registration_serial: u64,
     next_material_id: u32,
@@ -871,6 +873,7 @@ impl WgpuUiRenderer {
             materials: FxHashMap::default(),
             atlas,
             private_atlas: None,
+            distance_field_mode: DistanceFieldMode::default(),
             gamma: GammaParams::platform_default(),
             registration_serial: 0,
             next_material_id: 1,
@@ -942,6 +945,23 @@ impl WgpuUiRenderer {
         self.atlas.set_budget(budget);
     }
 
+    /// Returns the atlas encoding for glyphs that use distance fields.
+    pub fn distance_field_mode(&self) -> DistanceFieldMode {
+        self.distance_field_mode
+    }
+
+    /// Sets the distance encoding for subsequent preparations and glyph prewarming.
+    /// Prepared and recorded draws retain their previous pages until their leases release them.
+    pub fn set_distance_field_mode(&mut self, mode: DistanceFieldMode) {
+        if self.distance_field_mode != mode {
+            self.distance_field_mode = mode;
+            self.atlas.invalidate_distance_fields();
+            if let Some(atlas) = &mut self.private_atlas {
+                atlas.invalidate_distance_fields();
+            }
+        }
+    }
+
     /// Controls new public glyph and icon rasters per preparation. Cached tiles still draw.
     pub fn set_max_new_glyphs_per_frame(&mut self, maximum: std::num::NonZeroU32) {
         self.atlas.max_new_glyphs = maximum.get();
@@ -989,7 +1009,7 @@ impl WgpuUiRenderer {
             scratch: &mut self.glyph_pin_scratch,
             pins,
         };
-        let mut ink = ClippedInk::default();
+        let mut ink = ClippedInk::new(self.distance_field_mode);
         let mut placed = 0_u32;
         let result = glyphs.into_iter().try_for_each(|glyph| {
             guard

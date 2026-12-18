@@ -802,7 +802,16 @@ impl WgpuUiRenderer {
         } else {
             target
         };
-        let atlas_revision = if let Some(sandbox) = &state.sandbox {
+        let mode_changed = state
+            .glyph_ink
+            .set_distance_field_mode(self.distance_field_mode);
+        let atlas_revision = if let Some(sandbox) = &mut state.sandbox {
+            if mode_changed {
+                sandbox.public.invalidate_distance_fields();
+                if let Some(private) = &mut sandbox.private {
+                    private.invalidate_distance_fields();
+                }
+            }
             sandbox.public.revision()
         } else {
             self.atlas.collect_retired_pages();

@@ -26,7 +26,7 @@ use fret_render::{
 pub(crate) use icon::{AtlasRasterSource, IconRasterCursor};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::renderer::RenderError;
+use crate::{DistanceFieldMode, renderer::RenderError};
 use page::{GrowOutcome, Page, PageKind, Slot};
 
 const PAGE_SIZE: u32 = MAX_MASK_EXTENT + 2 * PADDING;
@@ -69,7 +69,7 @@ impl GlyphDistance {
 pub struct GlyphAtlasBudget {
     /// Maximum number of resident texture pages.
     pub max_pages: usize,
-    /// One byte per mask texel and four bytes per color texel.
+    /// One byte per coverage or SDF texel and four bytes per color or MTSDF texel.
     pub max_bytes: u64,
 }
 
@@ -101,6 +101,7 @@ struct Variant {
     font_scope: FontScope,
     raster: GlyphVariant,
     distance: bool,
+    mtsdf: bool,
 }
 
 type IconVariant = (IconId, u32);
@@ -110,10 +111,18 @@ pub(crate) struct ClippedInk {
     bounds: FxHashMap<Variant, Rect>,
     glyphs_in_draw: usize,
     empty_positions: Vec<u64>,
+    distance_field_mode: DistanceFieldMode,
     pub(crate) position: Option<usize>,
 }
 
 impl ClippedInk {
+    pub(crate) fn new(distance_field_mode: DistanceFieldMode) -> Self {
+        Self {
+            distance_field_mode,
+            ..Self::default()
+        }
+    }
+
     fn is_empty_at_position(&self) -> bool {
         self.position.is_some_and(|index| {
             self.empty_positions
@@ -147,6 +156,11 @@ pub(crate) struct GlyphInkCache {
 }
 
 impl GlyphInkCache {
+    pub(crate) fn set_distance_field_mode(&mut self, mode: DistanceFieldMode) -> bool {
+        self.private.distance_field_mode = mode;
+        std::mem::replace(&mut self.public.distance_field_mode, mode) != mode
+    }
+
     pub(crate) fn begin_frame(
         &mut self,
         raster_source: AtlasRasterSource,
@@ -216,7 +230,9 @@ impl Tile {
         let [min, max] = self.texels.map(|word| [word & 0xffff, word >> 16]);
         let extent = [max[0] - min[0], max[1] - min[1]];
         Self {
-            mask: placement.mask_meta(self.mask.kind(), self.bounds, extent),
+            mask: placement
+                .mask_meta(self.mask.kind(), self.bounds, extent)
+                .with_multi_channel_distance(self.mask.is_multi_channel_distance()),
             bounds: placement.bounds(self.bounds),
             ..self
         }
@@ -302,7 +318,7 @@ pub(crate) struct GlyphAtlas {
     pub(crate) max_new_glyphs: u32,
     pub(crate) max_evictions: u32,
     pub(crate) max_page_extent: u32,
-    pub(crate) append_pages: Option<[Option<usize>; PageKind::COUNT]>,
+    pub(crate) append_pages: Option<[Option<usize>; PageKind::FAMILIES]>,
     rasterizer: GlyphRasterizer,
     distance_field: edt::DistanceField,
     scratch: RasterImage,
@@ -427,6 +443,25 @@ impl GlyphAtlas {
         self.trim_to_budget();
     }
 
+    pub(crate) fn invalidate_distance_fields(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.release_retired_pages();
+        for index in 0..self.pages.len() {
+            let Some(page) = self.pages[index]
+                .as_ref()
+                .filter(|page| page.kind.is_distance())
+            else {
+                continue;
+            };
+            if page.is_pinned() {
+                self.retired_pages
+                    .push((Arc::downgrade(&page.pin), page.byte_len()));
+            }
+            self.remove_page(index);
+        }
+        self.trim_page_slots();
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -533,14 +568,15 @@ impl GlyphAtlas {
         let Some(page) = self.forget_page_tiles(index) else {
             return;
         };
-        let kind = page.kind as usize;
-        if self.recent_pages[kind] == Some(index) {
-            self.recent_pages[kind] = None;
+        let kind = page.kind;
+        if self.recent_pages[kind as usize] == Some(index) {
+            self.recent_pages[kind as usize] = None;
         }
+        let append_index = kind.append_index();
         if let Some(active) = &mut self.append_pages
-            && active[kind] == Some(index)
+            && active[append_index] == Some(index)
         {
-            active[kind] = None;
+            active[append_index] = None;
         }
         self.pages[index] = None;
     }
@@ -637,7 +673,7 @@ impl GlyphAtlas {
 
     pub fn binding(&self, page: u32) -> Option<(&wgpu::BindGroup, bool)> {
         let page = self.pages.get(page as usize)?.as_ref()?;
-        Some((page.binding()?, page.kind == PageKind::Distance))
+        Some((page.binding()?, page.kind.is_distance()))
     }
 
     pub fn tile<'a>(
@@ -666,6 +702,7 @@ impl GlyphAtlas {
             font_scope,
             raster: placement.variant,
             distance: ppem.is_some(),
+            mtsdf: ppem.is_some() && ink.distance_field_mode == DistanceFieldMode::Mtsdf,
         };
         if let Some(tile) = self.cached_tile(variant) {
             return Ok(self.visible_tile(tile, placement, pins, visible));
@@ -678,6 +715,7 @@ impl GlyphAtlas {
                     Variant {
                         raster: projected.variant,
                         distance: false,
+                        mtsdf: false,
                         ..variant
                     },
                 )
@@ -818,6 +856,17 @@ impl GlyphAtlas {
             return Ok(None);
         }
         let usable = extent - 2 * PADDING;
+        let distance_kind = if variant.mtsdf {
+            PageKind::DistanceMtsdf
+        } else {
+            PageKind::Distance
+        };
+        let vector_extent = if variant.mtsdf {
+            self.page_extent(device, distance_kind)
+                .saturating_sub(2 * PADDING)
+        } else {
+            0
+        };
         if !self.request_raster() {
             return Ok(None);
         }
@@ -829,7 +878,12 @@ impl GlyphAtlas {
             self.rasterizations -= 1;
             return Ok(None);
         }
-        let Some(bitmap) = scaler.render_into(&mut self.scratch) else {
+        let vector = if vector_extent > 2 * edt::SPREAD {
+            scaler.rasterize_mtsdf(edt::SPREAD, vector_extent, &mut self.scratch)
+        } else {
+            None
+        };
+        let Some(bitmap) = vector.or_else(|| scaler.render_into(&mut self.scratch)) else {
             // A clipped pen can reach rasterization to check for ink overhang.
             // Admit an empty cache entry only when the pen itself reaches the clip.
             ink.remember_empty_position();
@@ -855,7 +909,7 @@ impl GlyphAtlas {
             tile.hint_independent = true;
             return Ok(Some(tile.touch(self.serial)));
         }
-        let mask_kind = if self.scratch.content == RasterContent::Color {
+        let mask_kind = if vector.is_none() && self.scratch.content == RasterContent::Color {
             GlyphMaskKind::ColorBitmap
         } else {
             GlyphMaskKind::MonochromeText
@@ -863,13 +917,11 @@ impl GlyphAtlas {
         let mut kind = if mask_kind == GlyphMaskKind::ColorBitmap {
             PageKind::Color
         } else if variant.distance && bitmap.outline {
-            PageKind::Distance
+            distance_kind
         } else {
             PageKind::Coverage
         };
-        if kind == PageKind::Distance
-            && self.page_extent(device, kind) <= 2 * (PADDING + edt::SPREAD)
-        {
+        if kind.is_distance() && self.page_extent(device, kind) <= 2 * (PADDING + edt::SPREAD) {
             kind = PageKind::Coverage;
         }
         let extent = self.page_extent(device, kind);
@@ -878,7 +930,9 @@ impl GlyphAtlas {
         } else {
             return Err(RenderError::GlyphAtlasFull);
         };
-        if kind == PageKind::Distance {
+        if vector.is_some() {
+            debug_assert_eq!(kind, PageKind::DistanceMtsdf);
+        } else if kind.is_distance() {
             fit_image(&mut self.scratch, usable - 2 * edt::SPREAD);
             let pad_x = edt::SPREAD as f32 * bounds.width / self.scratch.placement.width as f32;
             let pad_y = edt::SPREAD as f32 * bounds.height / self.scratch.placement.height as f32;
@@ -888,7 +942,7 @@ impl GlyphAtlas {
                 bounds.width + 2.0 * pad_x,
                 bounds.height + 2.0 * pad_y,
             );
-            self.distance_field.encode(&mut self.scratch);
+            self.distance_field.encode(&mut self.scratch, variant.mtsdf);
         } else {
             fit_image(&mut self.scratch, usable);
         }
@@ -928,7 +982,8 @@ impl GlyphAtlas {
         Ok(Some(Tile {
             page: page as u32,
             array_layer,
-            mask: GlyphMaskMeta::new(mask_kind, u16::MAX, false),
+            mask: GlyphMaskMeta::new(mask_kind, u16::MAX, false)
+                .with_multi_channel_distance(kind == PageKind::DistanceMtsdf),
             texels,
             bounds,
             hint_independent: true,
@@ -939,7 +994,7 @@ impl GlyphAtlas {
     }
 
     fn max_page_extent_for(&self, device: &wgpu::Device, kind: PageKind) -> u32 {
-        let bound = if kind == PageKind::Distance {
+        let bound = if kind.is_distance() {
             512
         } else {
             self.max_page_extent
@@ -962,7 +1017,8 @@ impl GlyphAtlas {
         size: Size,
         kind: PageKind,
     ) -> Result<Option<(usize, u32, Slot)>, RenderError> {
-        let append_page = self.append_pages.map(|pages| pages[kind as usize]);
+        let append_index = kind.append_index();
+        let append_page = self.append_pages.map(|pages| pages[append_index]);
         // Continue a run on its most recently sampled page before first-fit,
         // while honoring the active sandbox append-page restriction.
         if let Some(index) = self.recent_pages[kind as usize]
@@ -1052,7 +1108,7 @@ impl GlyphAtlas {
                 let allocation = self.recycle_page(index, size);
                 self.evictions += 1;
                 if let Some(pages) = &mut self.append_pages {
-                    pages[kind as usize] = Some(index);
+                    pages[append_index] = Some(index);
                 }
                 return allocation
                     .map(|(layer, allocation)| Some((index, layer, allocation)))
@@ -1088,7 +1144,7 @@ impl GlyphAtlas {
             self.pages[index] = Some(page);
         }
         if let Some(pages) = &mut self.append_pages {
-            pages[kind as usize] = Some(index);
+            pages[append_index] = Some(index);
         }
         Ok(Some((index, layer, allocation)))
     }
@@ -1192,7 +1248,7 @@ impl GlyphAtlas {
                     device,
                 )));
                 bytes += page.byte_len() - old_bytes;
-                let layout = if page.kind == PageKind::Distance {
+                let layout = if page.kind.is_distance() {
                     &self.sdf_layout
                 } else {
                     &self.layout
@@ -1209,16 +1265,12 @@ impl GlyphAtlas {
     }
 
     fn page_byte_share(&self) -> u64 {
-        self.budget.max_bytes / self.budget.max_pages.clamp(1, PageKind::COUNT) as u64
+        self.budget.max_bytes / self.budget.max_pages.clamp(1, PageKind::FAMILIES) as u64
     }
 }
 
 fn extent_for_bytes(bytes: u64, kind: PageKind, device: &wgpu::Device) -> u32 {
-    let bound = if kind == PageKind::Distance {
-        512
-    } else {
-        PAGE_SIZE
-    };
+    let bound = if kind.is_distance() { 512 } else { PAGE_SIZE };
     (bytes / u64::from(kind.bytes_per_texel() * kind.layers(device)))
         .isqrt()
         .min(u64::from(bound)) as u32
@@ -1538,6 +1590,7 @@ mod tests {
                     hint_mode: false,
                 },
                 distance: false,
+                mtsdf: false,
             };
             let bounds = Rect::new(0.0, 0.0, 9.0, 9.0);
             cache.public.bounds.insert(variant, bounds);
@@ -1555,37 +1608,40 @@ mod tests {
     fn recent_pages_honors_append_page_and_remove_page_clears_index() {
         let (adapter, device, _) = crate::renderer::noop_device();
         let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
-        let mut atlas = renderer.empty_glyph_atlas();
-        atlas.set_budget(GlyphAtlasBudget {
-            max_pages: 2,
-            max_bytes: 2 * 64 * 64,
-        });
-        atlas.append_pages = Some([None; PageKind::COUNT]);
-        atlas.begin_frame();
+        for kind in [PageKind::Coverage, PageKind::DistanceMtsdf] {
+            let mut atlas = renderer.empty_glyph_atlas();
+            let layers = kind.layers(&device);
+            atlas.set_budget(GlyphAtlasBudget {
+                max_pages: 2,
+                max_bytes: 2 * kind.page_bytes(64, layers),
+            });
+            atlas.append_pages = Some([None; PageKind::FAMILIES]);
+            atlas.begin_frame();
 
-        let (p0, _, _) = atlas
-            .allocate(&device, 64, size2(32, 32), PageKind::Coverage)
-            .unwrap()
-            .unwrap();
-        assert_eq!(p0, 0);
-        let mut page1 = Page::new(64, PageKind::Coverage, 1);
-        let _ = page1.allocate(size2(16, 16));
-        atlas.pages.push(Some(page1));
-        atlas.append_pages = Some([Some(1), None, None]);
-        atlas.recent_pages[PageKind::Coverage as usize] = Some(0);
+            let (p0, _, _) = atlas
+                .allocate(&device, 64, size2(32, 32), kind)
+                .unwrap()
+                .unwrap();
+            assert_eq!(p0, 0);
+            let append_index = kind.append_index();
+            assert_eq!(atlas.append_pages.unwrap()[append_index], Some(0));
+            let mut page1 = Page::new(64, kind, layers);
+            let _ = page1.allocate(size2(16, 16));
+            atlas.pages.push(Some(page1));
+            atlas.append_pages.as_mut().unwrap()[append_index] = Some(1);
+            atlas.recent_pages[kind as usize] = Some(0);
 
-        let (allocated_page, _, _) = atlas
-            .allocate(&device, 64, size2(16, 16), PageKind::Coverage)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            allocated_page, 1,
-            "recent_pages must not bypass append_pages"
-        );
+            let (allocated_page, _, _) = atlas
+                .allocate(&device, 64, size2(16, 16), kind)
+                .unwrap()
+                .unwrap();
+            assert_eq!(allocated_page, 1, "append page for {kind:?}");
 
-        atlas.recent_pages[PageKind::Coverage as usize] = Some(1);
-        atlas.remove_page(1);
-        assert_eq!(atlas.recent_pages[PageKind::Coverage as usize], None);
+            atlas.recent_pages[kind as usize] = Some(1);
+            atlas.remove_page(1);
+            assert_eq!(atlas.recent_pages[kind as usize], None);
+            assert_eq!(atlas.append_pages.unwrap()[append_index], None);
+        }
     }
 
     #[test]
@@ -1608,6 +1664,7 @@ mod tests {
                 hint_mode: false,
             },
             distance: false,
+            mtsdf: false,
         };
         let v_big = make_variant(1);
         let v_small = make_variant(2);
@@ -1681,6 +1738,7 @@ mod tests {
                 hint_mode: false,
             },
             distance: false,
+            mtsdf: false,
         };
         let v_hot = make_variant(1);
         let v_cold = make_variant(2);

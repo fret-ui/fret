@@ -1,4 +1,4 @@
-use fret_render::raster::RasterImage;
+use fret_render::raster::{RasterContent, RasterImage};
 
 pub(super) const SPREAD: u32 = 6;
 const FAR: f64 = 1e12;
@@ -13,7 +13,7 @@ pub(super) struct DistanceField {
 }
 
 impl DistanceField {
-    pub(super) fn encode(&mut self, image: &mut RasterImage) {
+    pub(super) fn encode(&mut self, image: &mut RasterImage, multi_channel: bool) {
         let padding = SPREAD as usize;
         let old_width = image.placement.width as usize;
         let old_height = image.placement.height as usize;
@@ -68,11 +68,20 @@ impl DistanceField {
                 );
             }
         }
-        image.data.resize(area, 0);
-        for ((pixel, inside), outside) in image.data.iter_mut().zip(&self.inside).zip(&self.outside)
+        // Replicate EDT into every MTSDF channel so both median RGB and alpha reconstruct it.
+        let channels = if multi_channel { 4 } else { 1 };
+        image.data.resize(area * channels, 0);
+        for ((pixel, inside), outside) in image
+            .data
+            .chunks_exact_mut(channels)
+            .zip(&self.inside)
+            .zip(&self.outside)
         {
             let signed = outside.sqrt() - inside.sqrt();
-            *pixel = (128.0 + signed * (127.0 / f64::from(SPREAD))).round() as u8;
+            pixel.fill((128.0 + signed * (127.0 / f64::from(SPREAD))).round() as u8);
+        }
+        if multi_channel {
+            image.content = RasterContent::Color;
         }
         image.placement.width = width as u32;
         image.placement.height = height as u32;
@@ -119,6 +128,30 @@ fn transform<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgba_fallback_copies_the_single_channel_field_byte_for_byte() {
+        let coverage = || RasterImage {
+            placement: fret_render::raster::RasterPlacement {
+                width: 3,
+                height: 2,
+                ..Default::default()
+            },
+            data: vec![0, 128, 255, 0, 255, 255],
+            ..RasterImage::new()
+        };
+        let mut sdf = coverage();
+        let mut rgba = coverage();
+        let mut field = DistanceField::default();
+        field.encode(&mut sdf, false);
+        field.encode(&mut rgba, true);
+        assert_eq!(sdf.placement, rgba.placement);
+        assert_eq!(rgba.content, RasterContent::Color);
+        assert_eq!(rgba.data.as_chunks::<4>().0.len(), sdf.data.len());
+        for (pixel, &distance) in rgba.data.as_chunks::<4>().0.iter().zip(&sdf.data) {
+            assert_eq!(*pixel, [distance; 4]);
+        }
+    }
 
     #[test]
     fn envelope_matches_brute_force_for_fractional_and_empty_seeds() {
