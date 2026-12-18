@@ -145,14 +145,8 @@ impl IconRasterizer {
             if svg::parse(&path.data, &mut self.commands).is_none() || self.commands.is_empty() {
                 continue;
             }
-            if icon.is_mirrored_horizontal() {
-                for command in &mut self.commands {
-                    *command = mirror_command_x(*command, view_box);
-                }
-            } else {
-                for command in &mut self.commands {
-                    *command = command.transform(&origin);
-                }
+            for command in &mut self.commands {
+                *command = command.transform(&origin);
             }
             let limit = limit.map(|limit| limit - path.stroke_outset());
             if !self
@@ -189,19 +183,12 @@ impl IconRasterizer {
             }
             painted = true;
         }
+        if painted && icon.is_mirrored_horizontal() {
+            for row in image.data.chunks_exact_mut(stride) {
+                row.reverse();
+            }
+        }
         painted && image.data.iter().any(|&alpha| alpha != 0)
-    }
-}
-
-fn mirror_command_x(command: Command, view_box: Rect) -> Command {
-    let right = view_box.x + view_box.width;
-    let point = |p: Point| Point::new(right - p.x, p.y - view_box.y);
-    match command {
-        Command::MoveTo(p) => Command::MoveTo(point(p)),
-        Command::LineTo(p) => Command::LineTo(point(p)),
-        Command::QuadTo(a, b) => Command::QuadTo(point(a), point(b)),
-        Command::CurveTo(a, b, c) => Command::CurveTo(point(a), point(b), point(c)),
-        Command::Close => Command::Close,
     }
 }
 
@@ -280,8 +267,8 @@ mod tests {
                 for x in 0..width {
                     let lhs = normal_img.data[y * width + x];
                     let rhs = mirrored_img.data[y * width + (width - 1 - x)];
-                    assert!(
-                        lhs.abs_diff(rhs) <= 1,
+                    assert_eq!(
+                        lhs, rhs,
                         "mismatch at ({x}, {y}): normal={lhs}, mirrored={rhs}"
                     );
                 }
