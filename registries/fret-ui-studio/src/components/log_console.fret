@@ -270,7 +270,8 @@ skin LogFiltersSkin(compact: Bool = false) {
 
 component LogToolbar(compact: Bool, filters: Bool) {
     flow(key: "header", skin: LogHeaderSkin(compact: compact), wrap: true, align_y: .center)
-        @container(axis: .inline) as export part header: Skin<Paint> {
+        @container(axis: .inline)
+        as export part header: Skin<Paint> {
         slot heading
         slot actions
         if filters {
