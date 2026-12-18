@@ -1,6 +1,6 @@
 # Plan 43: First-Party `kits/fret-dopesheet` Adapter (`dopesheet = "0.2.0"`)
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Bootstrap Skeleton -> Tier A (`P43-W1` || `P43-W2`) -> Tier B Integration & End-to-End Suite -> Adversarial Audit & Visual Verification -> Full Verification
 - **Authoritative Specs**: [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0002](../adr/0002-capability-placement.md), [Component Craft Standards](../component-craft-standards.md)
