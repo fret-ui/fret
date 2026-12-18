@@ -18,6 +18,7 @@ use super::{
     TextureSamplerDesc, UiPassState, WgpuUiRenderer, bucket_extent,
 };
 use crate::StagingRing;
+use crate::debug_labels::{self, EncoderDebugGroup};
 
 const FILTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(super) const ROOT_CAPTURE_USAGE: Usage = Usage::RENDER_ATTACHMENT
@@ -324,12 +325,14 @@ impl Capture {
     fn new(renderer: &WgpuUiRenderer, key: CaptureKey, mut extent: wgpu::Extent3d) -> Self {
         let sharp = attachment_texture(
             renderer,
-            "Fret backdrop snapshot",
+            debug_labels::TEXTURE_BACKDROP_SNAPSHOT,
             key.format,
             extent,
             Usage::COPY_DST | Usage::TEXTURE_BINDING,
         );
-        let sharp_view = sharp.create_view(&Default::default());
+        let sharp_view = sharp.create_view(&debug_labels::view_descriptor(
+            debug_labels::VIEW_BACKDROP_SNAPSHOT,
+        ));
         let mut passes: Vec<FilterPass> = Vec::with_capacity(key.reductions as usize + 2);
         for index in 0..key.reductions + 2 {
             if index < key.reductions {
@@ -337,12 +340,14 @@ impl Capture {
             }
             let view = attachment_texture(
                 renderer,
-                "Fret backdrop filter",
+                debug_labels::TEXTURE_BACKDROP_FILTER,
                 FILTER_FORMAT,
                 extent,
                 Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
             )
-            .create_view(&Default::default());
+            .create_view(&debug_labels::view_descriptor(
+                debug_labels::VIEW_BACKDROP_FILTER,
+            ));
             let source = passes.last().map_or(&sharp_view, |pass| &pass.view);
             let bindings = FilterBindings::new(source, source);
             passes.push(FilterPass { view, bindings });
@@ -363,9 +368,10 @@ impl Capture {
         (source, uploads): (&wgpu::Texture, &mut CaptureUploads<'_>),
         key: CaptureKey,
         pins: &mut Vec<Arc<()>>,
-    ) -> Result<(), RenderError> {
+    ) -> Result<u64, RenderError> {
         let mut copy = source.as_image_copy();
         [copy.origin.x, copy.origin.y] = key.region.origin;
+        encoder.insert_debug_marker(debug_labels::MARKER_BACKDROP_CAPTURE);
         encoder.copy_texture_to_texture(
             copy,
             self.sharp.as_image_copy(),
@@ -376,6 +382,7 @@ impl Capture {
             .as_ref()
             .expect("backdrop pipelines");
         let mut extent = key.region.size;
+        let mut filter_pixels = 0_u64;
         for (index, pass) in self.passes.iter_mut().enumerate() {
             let binding = pass.bindings.update(
                 renderer,
@@ -400,6 +407,7 @@ impl Capture {
                 &pipelines.gaussian
             };
             record_filter(encoder, pipeline, &pass.view, binding, extent, pins);
+            filter_pixels = filter_pixels.saturating_add(super::pixel_area(extent));
         }
         self.composite.update(
             renderer,
@@ -414,7 +422,7 @@ impl Capture {
                 ..FilterParams::default()
             },
         )?;
-        Ok(())
+        Ok(filter_pixels)
     }
 }
 
@@ -635,7 +643,7 @@ impl BackdropState {
         id: usize,
         draw: BackdropDraw,
         (target, scale, max_dimension): (RecordTarget, f32, u32),
-    ) -> Result<([u32; 2], u32), RenderError> {
+    ) -> Result<([u32; 2], u32, u64), RenderError> {
         let key = draw.capture(target, scale);
         let bucket = capture_extent(key.region.size, Some(self), id, max_dimension);
         let slot = &mut self.captures[id];
@@ -646,10 +654,11 @@ impl BackdropState {
         }) {
             *slot = Some(Capture::new(renderer, key, bucket));
         }
-        slot.as_mut()
+        let filter_pixels = slot
+            .as_mut()
             .ok_or(RenderError::LayersNotPrepared)?
             .record(renderer, encoder, source, key, &mut self.prepass_pins)?;
-        Ok((key.region.size, key.reductions + 2))
+        Ok((key.region.size, key.reductions + 2, filter_pixels))
     }
 
     pub(super) fn seed(
@@ -748,7 +757,7 @@ impl BackdropPipelines {
             count: None,
         };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Fret backdrop texture layout"),
+            label: Some(debug_labels::BIND_GROUP_LAYOUT_BACKDROP_FILTER),
             entries: &[
                 texture(0),
                 sampler,
@@ -766,34 +775,34 @@ impl BackdropPipelines {
             ],
         });
         let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Fret backdrop filter layout"),
+            label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_FILTER),
             bind_group_layouts: &[None, Some(&layout)],
             immediate_size: 0,
         });
         let scene_textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Fret scene-backed layer textures"),
+            label: Some(debug_labels::BIND_GROUP_LAYOUT_BACKDROP_SCENE),
             entries: &[texture(0), texture(2), texture(4)],
         });
         let scene_mask_textures =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Fret scene-backed mask textures"),
+                label: Some(debug_labels::BIND_GROUP_LAYOUT_BACKDROP_MASK),
                 entries: &[texture(0), sampler, texture(4)],
             });
-        let post = |entry| {
+        let post = |label, entry| {
             pipeline(
                 device,
                 &post_layout,
                 renderer.shaders.external_shader(),
-                "Fret backdrop filter",
+                label,
                 PassTargetKey::new(FILTER_FORMAT),
                 "vs_filter",
                 (entry, None, &[]),
             )
         };
         let (copy, reduce, gaussian) = (
-            post("fs_scene_copy"),
-            post("fs_reduce"),
-            post("fs_gaussian"),
+            post(debug_labels::PIPELINE_BACKDROP_SEED, "fs_scene_copy"),
+            post(debug_labels::PIPELINE_BACKDROP_REDUCE, "fs_reduce"),
+            post(debug_labels::PIPELINE_BACKDROP_GAUSSIAN, "fs_gaussian"),
         );
         Self {
             layout,
@@ -860,7 +869,7 @@ impl WgpuUiRenderer {
             let layout = self
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Fret backdrop coverage layout"),
+                    label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_COVERAGE),
                     bind_group_layouts: &[Some(&self.frame_layout)],
                     immediate_size: 0,
                 });
@@ -868,7 +877,7 @@ impl WgpuUiRenderer {
                 &self.device,
                 &layout,
                 self.shaders.external_shader(),
-                "Fret backdrop coverage",
+                debug_labels::PIPELINE_BACKDROP_COVERAGE,
                 isolated,
                 "vs_main",
                 (
@@ -881,7 +890,7 @@ impl WgpuUiRenderer {
         let scene_layout = || {
             self.device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Fret scene-backed layer layout"),
+                    label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_SCENE),
                     bind_group_layouts: &[
                         Some(&self.frame_layout),
                         Some(&pipelines.scene_textures),
@@ -894,7 +903,7 @@ impl WgpuUiRenderer {
                 &self.device,
                 &scene_layout(),
                 self.shaders.external_shader(),
-                "Fret scene-backed filtered layer coverage",
+                debug_labels::PIPELINE_BACKDROP_SCENE_COVERAGE,
                 layer_target.expect("isolated backdrop target"),
                 "vs_main",
                 (
@@ -913,7 +922,7 @@ impl WgpuUiRenderer {
             let mask_layout = self
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Fret scene-backed mask layout"),
+                    label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_MASK),
                     bind_group_layouts: &[
                         Some(&self.frame_layout),
                         Some(&pipelines.scene_mask_textures),
@@ -935,7 +944,7 @@ impl WgpuUiRenderer {
                     &self.device,
                     &mask_layout,
                     self.shaders.external_shader(),
-                    "Fret scene-backed DstIn mask",
+                    debug_labels::PIPELINE_BACKDROP_DST_IN_MASK,
                     isolated,
                     "vs_main",
                     (
@@ -951,7 +960,7 @@ impl WgpuUiRenderer {
                     &self.device,
                     &mask_layout,
                     self.shaders.external_shader(),
-                    "Fret scene-backed DstIn underlay",
+                    debug_labels::PIPELINE_BACKDROP_DST_IN_UNDERLAY,
                     isolated,
                     "vs_main",
                     (
@@ -973,7 +982,7 @@ impl WgpuUiRenderer {
                 let layout = self
                     .device
                     .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("Fret backdrop composite layout"),
+                        label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_COMPOSITE),
                         bind_group_layouts: &[Some(&self.frame_layout), Some(&pipelines.layout)],
                         immediate_size: 0,
                     });
@@ -991,7 +1000,7 @@ impl WgpuUiRenderer {
                         &self.device,
                         &layout,
                         self.shaders.external_shader(),
-                        "Fret backdrop composite",
+                        debug_labels::PIPELINE_BACKDROP_COMPOSITE,
                         key,
                         "vs_main",
                         (fragment, Some(blend), &[]),
@@ -1030,7 +1039,7 @@ impl WgpuUiRenderer {
             resource: wgpu::BindingResource::TextureView(views[i]),
         });
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Fret scene-backed layer textures"),
+            label: Some(debug_labels::BIND_GROUP_BACKDROP_SCENE),
             layout: &pipelines.scene_textures,
             entries: &entries,
         })
@@ -1047,7 +1056,7 @@ impl WgpuUiRenderer {
             .expect("backdrop pipelines");
         let sampler = &self.samplers[&TextureSamplerDesc::LINEAR].sampler;
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Fret scene-backed mask textures"),
+            label: Some(debug_labels::BIND_GROUP_BACKDROP_MASK),
             layout: &pipelines.scene_mask_textures,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -1077,13 +1086,13 @@ impl WgpuUiRenderer {
             .as_ref()
             .expect("backdrop pipelines");
         let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Fret backdrop filter parameters"),
+            label: Some(debug_labels::BUFFER_BACKDROP_FILTER),
             size: size_of::<FilterParams>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Fret backdrop filter inputs"),
+            label: Some(debug_labels::BIND_GROUP_BACKDROP_FILTER),
             layout: &pipelines.layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -1126,6 +1135,7 @@ impl WgpuUiRenderer {
         slots: Option<&mut CaptureSlots<'_>>,
     ) -> Result<(), RenderError> {
         let frame = state.prepared.as_ref().expect("prepared backdrop");
+        let mut encoder = EncoderDebugGroup::new(encoder, debug_labels::GROUP_WGPU_BACKDROP);
         let projection = screen_projection(frame.signature.logical_size, frame.signature.target);
         let mut target = RecordTarget::root(state, frame, size, projection);
         target.key = frame.signature.target.backdrop_prefix();
@@ -1143,7 +1153,7 @@ impl WgpuUiRenderer {
         }
         let (view, load) = if backdrop.reads_root {
             let (view, load) =
-                self.capture_root_scene(encoder, &mut backdrop.scratch, target, source);
+                self.capture_root_scene(&mut encoder, &mut backdrop.scratch, target, source);
             if matches!(source, BackdropSource::Copy(_)) {
                 state.last_stats.backdrop_copy(view.texture(), size);
             }
@@ -1155,7 +1165,7 @@ impl WgpuUiRenderer {
         let mut parents = std::mem::take(&mut backdrop.parents);
         let result = self.record_captures(
             state,
-            encoder,
+            &mut encoder,
             LayerPass::new(target, view, load, 0..state.resources.len()),
             &mut parents,
             (uploads, slots),
@@ -1200,18 +1210,21 @@ impl WgpuUiRenderer {
             *scratch = Some(
                 attachment_texture(
                     self,
-                    "Fret backdrop capture",
+                    debug_labels::TEXTURE_BACKDROP_CAPTURE,
                     format,
                     extent,
                     ROOT_CAPTURE_USAGE,
                 )
-                .create_view(&Default::default()),
+                .create_view(&debug_labels::view_descriptor(
+                    debug_labels::VIEW_BACKDROP_CAPTURE,
+                )),
             );
         }
         let view = scratch.as_ref().expect("allocated capture").clone();
         let load = match source {
             BackdropSource::Clear(color) => LoadOp::Clear(color),
             BackdropSource::Copy(scene) => {
+                encoder.insert_debug_marker(debug_labels::MARKER_BACKDROP_CAPTURE);
                 encoder.copy_texture_to_texture(
                     scene.as_image_copy(),
                     view.texture().as_image_copy(),
@@ -1234,7 +1247,7 @@ fn record_filter(
 ) {
     pins.push(Arc::clone(&binding.pin));
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Fret backdrop filter pass"),
+        label: Some(debug_labels::PASS_BACKDROP_FILTER),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: output,
             depth_slice: None,
@@ -1246,6 +1259,7 @@ fn record_filter(
         })],
         ..Default::default()
     });
+    pass.insert_debug_marker(debug_labels::MARKER_BACKDROP_FILTER);
     pass.set_scissor_rect(0, 0, width, height);
     pass.set_pipeline(pipeline);
     pass.set_bind_group(1, &binding.group, &[]);

@@ -44,7 +44,7 @@ pub use elements::{ElementRow, GuardedElementAction};
 pub use events::{
     ActionKind, EventFilter, EventRecord, EventTap, EventTrace, InputKind, RouteKind, RouteTrace,
 };
-pub use observe::{FrameCounters, Invalidation};
+pub use observe::{FrameCounters, Invalidation, RendererStatsSnapshot};
 pub use overlays::{BatchTrace, OverlayDescriptor, OverlayKind, OverlayToggles};
 pub use perf::{
     FastPathAttribution, FrameTiming, LatencyHistogram, PerfHistory, RendererPrepareFallback,
@@ -230,7 +230,7 @@ impl DevTools {
         if self.is_open() {
             return Err(DevToolsError::AlreadyOpen);
         }
-        tree.kind(surface).ok_or(TreeError::MissingNode)?;
+        let owner = tree.occupant_id(surface).ok_or(TreeError::MissingNode)?;
         let slot = ObserverSlot::reserve(tree.id(), surface).ok_or(DevToolsError::ObserverInUse)?;
         let (panel, rows) = mount_skin(tree, store, panel_parent, skin)?;
         let origin = SurfaceOrigin {
@@ -244,7 +244,7 @@ impl DevTools {
             store: store.id(),
             surface,
             panel_parent,
-            observer: Observer::install(tree, &sample),
+            observer: Observer::install(tree, owner, &sample),
             sample: Some(sample),
             _slot: slot,
             panel,
@@ -256,6 +256,7 @@ impl DevTools {
             input_trace: InputTrace::default(),
             event_filter: EventFilter::All,
             perf: PerfHistory::new(self.timing_capacity),
+            renderer_hud: views::RendererHud::default(),
             store_view: StoreView::default(),
             view: DevToolsView::Elements,
             picking: false,
@@ -857,10 +858,7 @@ impl DevTools {
                 }
                 views::events(session, tree, store, mounts)
             }
-            DevToolsView::Perf => views::perf(
-                &session.perf,
-                session.observed().and_then(|observed| observed.counters),
-            ),
+            DevToolsView::Perf => return views::sync_perf(session, tree, store),
         };
         let _ = store.set(session.panel.ports.model(session.view), model);
         session.panel.flush(tree, store)?;
@@ -1029,6 +1027,7 @@ struct Session {
     input_trace: InputTrace,
     event_filter: EventFilter,
     perf: PerfHistory,
+    renderer_hud: views::RendererHud,
     store_view: StoreView,
     view: DevToolsView,
     picking: bool,

@@ -6,6 +6,7 @@ use super::{
     presentation::SrgbBlit,
     primitive_shader::PRIMITIVE_SHADER_PRELUDE,
 };
+use crate::debug_labels;
 use fret_render::glyph::{GLYPH_MATH_WGSL, glyph_mask_wgsl};
 use fret_render::{BlendMode, FRAME_SHADER_PRELUDE};
 use std::sync::OnceLock;
@@ -31,8 +32,10 @@ impl PipelineSet {
         self.paint[kind as usize].get_or_init(|| {
             let layout = renderer.shaders.paint_layout(renderer, kind);
             let (module_index, label, entry) = match kind {
-                IndexedPaint::Gradient => (0, "Fret indexed gradient", "fs_gradient"),
-                IndexedPaint::BgImage => (1, "Fret indexed background image", "fs_bg_image"),
+                IndexedPaint::Gradient => {
+                    (0, debug_labels::PIPELINE_INDEXED_GRADIENT, "fs_gradient")
+                }
+                IndexedPaint::BgImage => (1, debug_labels::PIPELINE_INDEXED_IMAGE, "fs_bg_image"),
             };
             pipeline(
                 &renderer.device,
@@ -85,18 +88,35 @@ pub(super) struct BuiltinShaders {
 }
 
 impl BuiltinShaders {
-    const SOURCES: [(&str, &str); 4] = [
-        ("Fret SDF quad", include_str!("../shaders/sdf_quad.wgsl")),
-        ("Fret sprite", include_str!("../shaders/sprite.wgsl")),
-        ("Fret glyph", include_str!("../shaders/glyph.wgsl")),
+    const SOURCES: [(&str, &str, &str, &str); 4] = [
         (
-            "Fret external texture",
+            debug_labels::SHADER_QUAD,
+            debug_labels::PIPELINE_LAYOUT_QUAD,
+            debug_labels::PIPELINE_QUAD,
+            include_str!("../shaders/sdf_quad.wgsl"),
+        ),
+        (
+            debug_labels::SHADER_SPRITE,
+            debug_labels::PIPELINE_LAYOUT_SPRITE,
+            debug_labels::PIPELINE_SPRITE,
+            include_str!("../shaders/sprite.wgsl"),
+        ),
+        (
+            debug_labels::SHADER_GLYPH,
+            debug_labels::PIPELINE_LAYOUT_GLYPH,
+            debug_labels::PIPELINE_GLYPH,
+            include_str!("../shaders/glyph.wgsl"),
+        ),
+        (
+            debug_labels::SHADER_EXTERNAL,
+            debug_labels::PIPELINE_LAYOUT_EXTERNAL,
+            debug_labels::PIPELINE_EXTERNAL,
             include_str!("../shaders/external_texture.wgsl"),
         ),
     ];
 
     fn source(index: usize) -> String {
-        let (_, wgsl) = Self::SOURCES[index];
+        let (_, _, _, wgsl) = Self::SOURCES[index];
         let mut source = format!("{FRAME_SHADER_PRELUDE}\n{PRIMITIVE_SHADER_PRELUDE}\n{wgsl}");
         if index == 2 {
             source.push_str(GLYPH_MATH_WGSL);
@@ -113,21 +133,21 @@ impl BuiltinShaders {
         distance: &wgpu::BindGroupLayout,
     ) -> Self {
         let shaders = std::array::from_fn(|index| {
-            let (label, _) = Self::SOURCES[index];
+            let (shader_label, layout_label, _, _) = Self::SOURCES[index];
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
+                label: Some(shader_label),
                 source: wgpu::ShaderSource::Wgsl(Self::source(index).into()),
             });
             let layouts = [Some(frame), Some(if index == 2 { glyphs } else { images })];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
+                label: Some(layout_label),
                 bind_group_layouts: &layouts[..if index == 0 { 1 } else { 2 }],
                 immediate_size: 0,
             });
             (module, layout)
         });
         let distance_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Fret distance glyph layout"),
+            label: Some(debug_labels::PIPELINE_LAYOUT_DISTANCE_GLYPH),
             bind_group_layouts: &[Some(frame), Some(distance)],
             immediate_size: 0,
         });
@@ -157,9 +177,9 @@ impl BuiltinShaders {
             )
         };
         let [quad, sprite, glyph, external] =
-            std::array::from_fn(|index| create(index, Self::SOURCES[index].0, "fs_main"));
+            std::array::from_fn(|index| create(index, Self::SOURCES[index].2, "fs_main"));
         PipelineSet {
-            simple_quad: create(0, "Fret simple quad", "fs_simple"),
+            simple_quad: create(0, debug_labels::PIPELINE_SIMPLE_QUAD, "fs_simple"),
             quad,
             sprite,
             glyph,
@@ -186,7 +206,7 @@ impl BuiltinShaders {
             device,
             &self.distance_layout,
             &self.shaders[2].0,
-            "Fret distance glyph",
+            debug_labels::PIPELINE_DISTANCE_GLYPH,
             target,
             "vs_main",
             (
@@ -219,7 +239,7 @@ impl BuiltinShaders {
                 device,
                 layout,
                 module,
-                "Fret scene-backed layer",
+                debug_labels::PIPELINE_LAYER_SCENE,
                 key,
                 "vs_main",
                 (
@@ -282,7 +302,7 @@ impl BuiltinShaders {
             BlendMode::SrcOver => (
                 create(
                     target,
-                    "Fret filtered layer",
+                    debug_labels::PIPELINE_LAYER_FILTERED,
                     "fs_main",
                     over_alpha,
                     over_alpha,
@@ -292,14 +312,14 @@ impl BuiltinShaders {
             BlendMode::Screen => (
                 create(
                     target.with_read_only_depth_stencil(),
-                    "Fret screen mask",
+                    debug_labels::PIPELINE_LAYER_SCREEN_MASK,
                     "fs_screen_mask",
                     blend(F::Zero, F::OneMinusSrc),
                     blend(F::Zero, F::One),
                 ),
                 Some(create(
                     target,
-                    "Fret screen source",
+                    debug_labels::PIPELINE_LAYER_SCREEN_SOURCE,
                     "fs_main",
                     blend(F::One, F::One),
                     over_alpha,
@@ -308,7 +328,7 @@ impl BuiltinShaders {
             BlendMode::Additive => (
                 create(
                     target,
-                    "Fret additive layer",
+                    debug_labels::PIPELINE_LAYER_ADDITIVE,
                     "fs_main",
                     blend(F::One, F::One),
                     over_alpha,
@@ -320,14 +340,14 @@ impl BuiltinShaders {
             BlendMode::Multiply => (
                 create(
                     target.with_read_only_depth_stencil(),
-                    "Fret multiply mask",
+                    debug_labels::PIPELINE_LAYER_MULTIPLY_MASK,
                     "fs_multiply_mask",
                     blend(F::Zero, F::OneMinusSrc),
                     blend(F::Zero, F::One),
                 ),
                 Some(create(
                     target,
-                    "Fret multiply source",
+                    debug_labels::PIPELINE_LAYER_MULTIPLY_SOURCE,
                     "fs_main",
                     blend(F::OneMinusDstAlpha, F::One),
                     over_alpha,
@@ -342,7 +362,7 @@ impl BuiltinShaders {
                         } else {
                             target
                         },
-                        "Fret fixed-function layer blend",
+                        debug_labels::PIPELINE_LAYER_BLEND,
                         match mode {
                             BlendMode::Darken => "fs_darken",
                             BlendMode::DstIn => "fs_dst_in",
@@ -474,7 +494,7 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
 "
         ),
     );
-    for (index, (name, _)) in BuiltinShaders::SOURCES.into_iter().enumerate() {
+    for (index, (name, ..)) in BuiltinShaders::SOURCES.into_iter().enumerate() {
         let (module, info) = validate(name, &BuiltinShaders::source(index));
         if index == 0 {
             assert!(module.entry_points.iter().any(|point| {
@@ -621,7 +641,7 @@ pub(super) fn pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
-    label: &str,
+    label: &'static str,
     target: PassTargetKey,
     vertex_entry: &str,
     (fragment_entry, blend, constants): (&str, Option<wgpu::BlendState>, &[(&str, f64)]),

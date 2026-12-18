@@ -362,6 +362,16 @@ pub struct FrameStats {
     pub batch_breaks: BatchBreakCounts,
     /// Bytes uploaded to instance, clip, decoration, and indexed paint storage.
     pub instance_upload_bytes: u64,
+    /// Physical pixel area of the prepared surface.
+    pub viewport_pixels: u64,
+    /// Sum of the outward-rounded, clipped pixel bounds of emitted primitives.
+    /// World panels use surface-local raster pixels before camera projection.
+    /// The scroll-offset preparation path leaves this estimate at zero.
+    pub estimated_shaded_pixels: u64,
+    /// Shaded pixels divided by viewport pixels, in thousandths of one viewport.
+    pub estimated_overdraw_thousandths: u32,
+    /// Main target area plus active regions of encoded prepasses and backdrop copies.
+    pub pass_pixel_traffic: u64,
     /// Public text and vector icon rasterizations, including attempts producing no ink.
     pub atlas_rasterizations: u32,
     /// Texels uploaded to the shared public atlas.
@@ -374,6 +384,13 @@ pub struct FrameStats {
     pub backdrop_copy_bytes: u64,
     /// Peak texture bytes owned by this pass state's layer and backdrop prepasses.
     pub peak_offscreen_attachment_bytes: u64,
+    /// Texture bytes resident in active isolated layer targets after the prepass.
+    pub layer_attachment_bytes: u64,
+    /// Texture bytes resident in active backdrop captures and filter targets after the prepass.
+    pub backdrop_attachment_bytes: u64,
+    /// Estimated public atlas, peak offscreen attachment, and instance upload bytes.
+    /// Finalized by layer preparation, including on frames with no offscreen draws.
+    pub peak_vram_estimate_bytes: u64,
     /// Public atlas page evictions or recycles. Does not include private text.
     pub glyph_evictions: u32,
     /// Public tiles released by partial page recycling, excluding whole-page resets.
@@ -393,18 +410,62 @@ impl FrameStats {
         self
     }
 
+    /// Returns the estimated number of viewport equivalents shaded by UI primitives.
+    pub fn estimated_overdraw(&self) -> f32 {
+        self.estimated_overdraw_thousandths as f32 / 1000.0
+    }
+
+    fn set_draw_coverage(&mut self, extent: [u32; 2], shaded_pixels: u64) {
+        self.viewport_pixels = pixel_area(extent);
+        self.estimated_shaded_pixels = shaded_pixels;
+        self.estimated_overdraw_thousandths = ((u128::from(shaded_pixels) * 1000)
+            / u128::from(self.viewport_pixels.max(1)))
+        .min(u128::from(u32::MAX)) as u32;
+        self.pass_pixel_traffic = self.viewport_pixels;
+    }
+
     fn reset_prepasses(&mut self) {
         self.layer_pass_count = 0;
         self.filter_pass_count = 0;
         self.backdrop_copy_bytes = 0;
         self.peak_offscreen_attachment_bytes = 0;
+        self.pass_pixel_traffic = self.viewport_pixels;
+        self.layer_attachment_bytes = 0;
+        self.backdrop_attachment_bytes = 0;
+        self.peak_vram_estimate_bytes = 0;
+    }
+
+    fn add_pass_pixels(&mut self, pixels: u64) {
+        self.pass_pixel_traffic = self.pass_pixel_traffic.saturating_add(pixels);
+    }
+
+    fn finish_attachment_stats(
+        &mut self,
+        [layers, backdrop, presentation]: [u64; 3],
+        previous: u64,
+    ) {
+        self.layer_attachment_bytes = layers;
+        self.backdrop_attachment_bytes = backdrop;
+        let active = layers.saturating_add(backdrop).saturating_add(presentation);
+        self.peak_offscreen_attachment_bytes = active.max(previous);
+        self.peak_vram_estimate_bytes = self
+            .atlas_bytes
+            .saturating_add(self.peak_offscreen_attachment_bytes)
+            .saturating_add(self.instance_upload_bytes);
     }
 
     fn backdrop_copy(&mut self, texture: &wgpu::Texture, [width, height]: [u32; 2]) {
-        self.backdrop_copy_bytes += u64::from(width)
-            * u64::from(height)
-            * u64::from(texture.format().block_copy_size(None).unwrap_or(0));
+        let pixels = pixel_area([width, height]);
+        let bytes_per_pixel = u64::from(texture.format().block_copy_size(None).unwrap_or(0));
+        self.backdrop_copy_bytes = self
+            .backdrop_copy_bytes
+            .saturating_add(pixels.saturating_mul(bytes_per_pixel));
+        self.add_pass_pixels(pixels);
     }
+}
+
+fn pixel_area([width, height]: [u32; 2]) -> u64 {
+    u64::from(width) * u64::from(height)
 }
 
 #[derive(Debug)]
@@ -462,6 +523,8 @@ struct Geometry {
     batcher: Batcher,
     instances: instances::Instances,
     gpu_clips: Vec<clip::GpuClip>,
+    shading_extent: [u32; 2],
+    shaded_pixels: u64,
     sandbox_flux: Option<u64>,
     sandbox_scale: f32,
     sandbox_samples: u32,
@@ -578,6 +641,7 @@ pub struct UiPassState {
     backdrop: Option<Box<BackdropState>>,
     layers: Option<Box<LayerState>>,
     sdr_surface: Option<Box<SdrSurface>>,
+    host_surface_debug_labels: bool,
     prepared: Option<PreparedPass>,
     last_stats: FrameStats,
     hdr_white_scale: f32,
@@ -645,7 +709,13 @@ impl UiPassState {
 
     /// Returns the latest preparation statistics, including any recorded prepass work.
     pub fn last_stats(&self) -> FrameStats {
-        self.last_stats
+        let mut stats = self.last_stats;
+        if stats.viewport_pixels == 0
+            && let Some(frame) = &self.prepared
+        {
+            stats.set_draw_coverage(frame.pixel_extent, 0);
+        }
+        stats
     }
 
     /// Reports the reuse outcome of the current prepared frame, if available.
@@ -828,6 +898,7 @@ impl WgpuUiRenderer {
             backdrop: None,
             layers: None,
             sdr_surface: None,
+            host_surface_debug_labels: false,
             prepared: None,
             last_stats: FrameStats::default(),
             hdr_white_scale: 1.0,

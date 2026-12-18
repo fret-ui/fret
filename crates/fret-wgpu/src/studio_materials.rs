@@ -58,11 +58,11 @@ pub fn register_studio_materials(
         return id;
     }
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(SV_MATERIAL),
+        label: Some(crate::debug_labels::SHADER_STUDIO_SV),
         source: wgpu::ShaderSource::Wgsl(format!("{QUAD_SHADER_PRELUDE}\n{COLOR_SHADER}").into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(SV_MATERIAL),
+        label: Some(crate::debug_labels::PIPELINE_LAYOUT_STUDIO_SV),
         bind_group_layouts: &[Some(renderer.material_layout())],
         immediate_size: 0,
     });
@@ -77,7 +77,7 @@ pub fn register_studio_materials(
         wgpu::TextureFormat::Rgb10a2Unorm,
     ] {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(SV_MATERIAL),
+            label: Some(crate::debug_labels::PIPELINE_STUDIO_SV),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,

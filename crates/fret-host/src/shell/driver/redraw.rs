@@ -30,6 +30,7 @@ use fret_render::DrawList;
 use fret_wgpu::{
     FrameRingUpload, FrameStats, PassTargetKey, RenderError, StagingError, StagingUploadToken,
     UiPassState,
+    debug_labels::{self, EncoderDebugGroup},
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
@@ -705,6 +706,53 @@ fn recorded_frame(
     pass.last_stats()
 }
 
+#[cfg(all(feature = "backend-wgpu", feature = "devtools"))]
+fn renderer_stats_snapshot(stats: FrameStats) -> fret_devtools::RendererStatsSnapshot {
+    use fret_wgpu::BatchBreakReason;
+
+    let instances = [
+        stats.quad_instances,
+        stats.glyph_instances,
+        stats.sprite_instances,
+        stats.external_textures,
+        stats.custom_materials,
+    ]
+    .into_iter()
+    .map(u64::from)
+    .sum();
+    let batch_breaks = [
+        BatchBreakReason::PipelineKind,
+        BatchBreakReason::TextureOrAtlasPage,
+        BatchBreakReason::OverlapOrder,
+        BatchBreakReason::TransformChange,
+        BatchBreakReason::Barrier,
+        BatchBreakReason::HardwareScissor,
+    ]
+    .into_iter()
+    .map(|reason| u64::from(stats.batch_breaks.count(reason)))
+    .sum();
+    fret_devtools::RendererStatsSnapshot::default().with(|snapshot| {
+        snapshot.instances = instances;
+        snapshot.draw_calls = stats.draw_calls;
+        snapshot.batch_breaks = batch_breaks;
+        snapshot.viewport_pixels = stats.viewport_pixels;
+        snapshot.estimated_shaded_pixels = stats.estimated_shaded_pixels;
+        snapshot.estimated_overdraw_thousandths = stats.estimated_overdraw_thousandths;
+        snapshot.pass_pixel_traffic = stats.pass_pixel_traffic;
+        snapshot.glyph_atlas_pages = stats.atlas_pages;
+        snapshot.glyph_atlas_bytes = stats.atlas_bytes;
+        snapshot.peak_offscreen_attachment_bytes = stats.peak_offscreen_attachment_bytes;
+        snapshot.layer_attachment_bytes = stats.layer_attachment_bytes;
+        snapshot.backdrop_attachment_bytes = stats.backdrop_attachment_bytes;
+        snapshot.peak_vram_estimate_bytes = stats.peak_vram_estimate_bytes;
+        snapshot.backdrop_copy_bytes = stats.backdrop_copy_bytes;
+        snapshot.deferred_glyph_rasters = stats.deferred_glyph_rasters;
+        snapshot.glyph_evictions = stats.glyph_evictions;
+        snapshot.reclaimed_atlas_tiles = stats.reclaimed_tiles;
+        snapshot.custom_materials = stats.custom_materials;
+    })
+}
+
 #[cfg(feature = "backend-wgpu")]
 impl WindowEncoder<'_> {
     fn record_and_submit(
@@ -754,20 +802,25 @@ impl WindowEncoder<'_> {
             let upload_started = Instant::now();
             let mut phase = ProfileGuard::new(profiler, ProfileSpan::Prepare);
             staging.begin_frame().map_err(RenderError::from)?;
-            let staged = renderer.prepare_with_ring_for_attachment(
-                pass,
-                list,
-                (
-                    PassTargetKey::new(texture.format()),
-                    screen,
-                    [texture.width(), texture.height()],
-                ),
-                fonts,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: staging,
-                },
-            )?;
+            pass.use_host_surface_debug_labels();
+            let staged = {
+                let mut frame_encoder =
+                    EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_UPLOAD);
+                renderer.prepare_with_ring_for_attachment(
+                    pass,
+                    list,
+                    (
+                        PassTargetKey::new(texture.format()),
+                        screen,
+                        [texture.width(), texture.height()],
+                    ),
+                    fonts,
+                    FrameRingUpload {
+                        encoder: &mut frame_encoder,
+                        ring: staging,
+                    },
+                )?
+            };
             #[cfg(feature = "devtools")]
             let upload = upload_started.elapsed();
             #[cfg(feature = "devtools")]
@@ -778,17 +831,21 @@ impl WindowEncoder<'_> {
             let index =
                 staged.submit_with_recording(|renderer, state| -> Result<_, HostError> {
                     phase.transition(ProfileSpan::Record);
-                    let layers = WindowGpu::record_staged(
-                        renderer,
-                        state,
-                        FrameRingUpload {
-                            encoder: &mut encoder,
-                            ring: staging,
-                        },
-                        texture,
-                        clear_color,
-                        slots,
-                    )?;
+                    let layers = {
+                        let mut frame_encoder =
+                            EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_FRAME);
+                        WindowGpu::record_staged(
+                            renderer,
+                            state,
+                            FrameRingUpload {
+                                encoder: &mut frame_encoder,
+                                ring: staging,
+                            },
+                            texture,
+                            clear_color,
+                            slots,
+                        )?
+                    };
                     drop(phase);
                     let index =
                         submit_encoder(submissions, (device, queue), errors, scopes, encoder)?;
@@ -1466,11 +1523,17 @@ impl<A: HostApp> Driver<A> {
             .get_mut(&surface)
             .ok_or(HostError::MissingSurface(surface))?;
         let screen = input.render_surface();
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&debug_labels::encoder_descriptor(
+                debug_labels::ENCODER_HOST_FRAME,
+            ));
+        let mut frame_encoder =
+            EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_FRAME);
         let revision = ui.store.value_revision();
         let FrameRequests { redraw, siblings } =
             self.app
-                .before_frame(surface, ui, gpu, &mut encoder, input, &mut host.text);
+                .before_frame(surface, ui, gpu, &mut frame_encoder, input, &mut host.text);
         if gpu.errors.is_lost() {
             return Ok(());
         }
@@ -1482,13 +1545,14 @@ impl<A: HostApp> Driver<A> {
             .begin_prepass();
         #[cfg(feature = "vello")]
         {
-            let vector = VectorFrame::new(&mut prepass, &mut encoder, screen);
+            let vector = VectorFrame::new(&mut prepass, &mut frame_encoder, screen);
             let vector = match scopes.as_mut() {
                 Some(scopes) => vector.with_validation(&gpu.device, &mut scopes.validation),
                 None => vector,
             };
             self.app.vector_frame(surface, ui, vector)?;
         }
+        drop(frame_encoder);
         ui.request_publication_after(revision);
         if !window.popup_frame_is_current(ui) {
             return Ok(());
@@ -1595,6 +1659,11 @@ impl<A: HostApp> Driver<A> {
         }
         #[cfg(feature = "devtools")]
         {
+            fret_devtools::DevTools::publish_renderer_stats(
+                &ui.tree,
+                ui.root,
+                Some(renderer_stats_snapshot(stats)),
+            );
             if inspector_trace {
                 ui.inspector
                     .publish_batches(&mut ui.tree, ui.root, &window.batch_candidate);
@@ -1725,12 +1794,15 @@ impl<A: HostApp> Driver<A> {
             let presented_at = Instant::now();
             host.driver.note_presented(presented_at, id, surface);
             #[cfg(feature = "devtools")]
-            ui.inspector.record_presented(
-                upload,
-                presented_at.saturating_duration_since(latency.started),
-                latency.budget,
-                None,
-            );
+            {
+                fret_devtools::DevTools::publish_renderer_stats(&ui.tree, ui.root, None);
+                ui.inspector.record_presented(
+                    upload,
+                    presented_at.saturating_duration_since(latency.started),
+                    latency.budget,
+                    None,
+                );
+            }
         } else {
             #[cfg(feature = "devtools")]
             ui.inspector.complete_frame(Some(upload));
@@ -1842,6 +1914,7 @@ impl<A: HostApp> Driver<A> {
                     if let Some((ui, _)) =
                         host.surfaces.get_mut(&display.surface_id(dock, pane.item))
                     {
+                        fret_devtools::DevTools::publish_renderer_stats(&ui.tree, ui.root, None);
                         ui.inspector.record_presented(
                             upload,
                             presented_at.saturating_duration_since(latency.started),
@@ -1876,7 +1949,13 @@ impl<A: HostApp> Driver<A> {
                 .as_mut()
                 .ok_or(HostError::BackendUnavailable)?;
             let screen = window.coordinates.surface();
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&debug_labels::encoder_descriptor(
+                    debug_labels::ENCODER_HOST_FRAME,
+                ));
+            let mut frame_encoder =
+                EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_FRAME);
             #[cfg(feature = "vello")]
             let mut prepass = host
                 .rendering
@@ -1904,11 +1983,15 @@ impl<A: HostApp> Driver<A> {
                     continuous |=
                         host.driver
                             .continues(surface, false, app.sim_clock_active(surface));
-                    let requests = app.before_frame(surface, ui, gpu, &mut encoder, input, text);
+                    let requests =
+                        app.before_frame(surface, ui, gpu, &mut frame_encoder, input, text);
                     #[cfg(feature = "vello")]
                     {
-                        let vector =
-                            VectorFrame::new(&mut prepass, &mut encoder, input.render_surface());
+                        let vector = VectorFrame::new(
+                            &mut prepass,
+                            &mut frame_encoder,
+                            input.render_surface(),
+                        );
                         let vector = match scopes.as_mut() {
                             Some(scopes) => {
                                 vector.with_validation(&gpu.device, &mut scopes.validation)
@@ -1920,6 +2003,7 @@ impl<A: HostApp> Driver<A> {
                     Ok(requests)
                 },
             )?;
+            drop(frame_encoder);
             if gpu.errors.is_lost() {
                 return Ok(None);
             }
@@ -1994,14 +2078,24 @@ impl<A: HostApp> Driver<A> {
                 window.active.unwrap_or(SurfaceId::ROOT),
             );
             #[cfg(feature = "devtools")]
-            for pane in display.all_panes() {
-                if let Some((ui, _)) = host.surfaces.get_mut(&display.surface_id(dock, pane.item)) {
-                    ui.inspector.record_presented(
-                        upload + submitted.upload,
-                        presented_at.saturating_duration_since(latency.started),
-                        latency.budget,
-                        submitted.prepare,
-                    );
+            {
+                let renderer_stats = Some(renderer_stats_snapshot(stats));
+                for pane in display.all_panes() {
+                    if let Some((ui, _)) =
+                        host.surfaces.get_mut(&display.surface_id(dock, pane.item))
+                    {
+                        fret_devtools::DevTools::publish_renderer_stats(
+                            &ui.tree,
+                            ui.root,
+                            renderer_stats,
+                        );
+                        ui.inspector.record_presented(
+                            upload + submitted.upload,
+                            presented_at.saturating_duration_since(latency.started),
+                            latency.budget,
+                            submitted.prepare,
+                        );
+                    }
                 }
             }
             if continuous {
@@ -2978,20 +3072,32 @@ fn present_clear(
     clear_color: wgpu::Color,
     scopes: &mut Option<GpuErrorScopes>,
 ) -> Result<bool, HostError> {
-    let view = frame.texture.create_view(&Default::default());
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear_color),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
+    let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(debug_labels::VIEW_HOST_SURFACE),
         ..Default::default()
-    }));
+    });
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&debug_labels::encoder_descriptor(
+            debug_labels::ENCODER_HOST_FRAME,
+        ));
+    let mut frame_encoder = EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_FRAME);
+    drop(
+        frame_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(debug_labels::PASS_HOST_CLEAR),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear_color),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }),
+    );
+    drop(frame_encoder);
     if submit_encoder(
         &mut gpu.submissions,
         (&gpu.device, &gpu.queue),

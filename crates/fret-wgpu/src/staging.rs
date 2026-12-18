@@ -335,7 +335,11 @@ impl StagingRing {
             return Err(StagingError::InvalidCopy);
         }
         if size > self.chunk_size {
-            let buffer = mapped_buffer(&self.device, size, "Fret one-shot upload");
+            let buffer = mapped_buffer(
+                &self.device,
+                size,
+                crate::debug_labels::BUFFER_STAGING_ONE_SHOT,
+            );
             write(&mut buffer.get_mapped_range_mut(..)?, 0);
             self.one_shots.push(buffer);
             return self
@@ -360,7 +364,11 @@ impl StagingRing {
             }
             index
         } else {
-            let buffer = mapped_buffer(&self.device, self.chunk_size, "Fret staging chunk");
+            let buffer = mapped_buffer(
+                &self.device,
+                self.chunk_size,
+                crate::debug_labels::BUFFER_STAGING_CHUNK,
+            );
             let mapped = buffer.get_mapped_range_mut(..)?;
             let index = self.chunks.len();
             self.chunks.push(Chunk {
@@ -387,7 +395,7 @@ pub(crate) fn poll_device(device: &wgpu::Device) -> bool {
         .is_ok_and(|result| result.is_ok())
 }
 
-fn mapped_buffer(device: &wgpu::Device, size: u64, label: &str) -> wgpu::Buffer {
+fn mapped_buffer(device: &wgpu::Device, size: u64, label: &'static str) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size,

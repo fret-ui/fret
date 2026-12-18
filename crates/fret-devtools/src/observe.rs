@@ -8,7 +8,7 @@ use fret_core::{
     observe::{CoreFrameStats, InvalidationCause, UiObserver},
 };
 
-use crate::Preview;
+use crate::{DevTools, Preview};
 
 const INVALIDATION_LIMIT: usize = 512;
 const HIERARCHY_CANDIDATE_LIMIT: usize = 128;
@@ -50,6 +50,106 @@ impl From<CoreFrameStats> for FrameCounters {
     }
 }
 
+/// Renderer work and memory estimates supplied by the host for one UI frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RendererStatsSnapshot {
+    /// Prepared quad, glyph, image, and custom material instances.
+    pub instances: u64,
+    /// Draw calls represented by prepared batches, including composites.
+    pub draw_calls: u32,
+    /// Draw boundaries attributed to changes in batching state or order.
+    pub batch_breaks: u64,
+    /// Area of the prepared surface in physical pixels.
+    pub viewport_pixels: u64,
+    /// Sum of the clipped pixel bounds of emitted primitives.
+    pub estimated_shaded_pixels: u64,
+    /// Estimated overdraw in thousandths of one viewport.
+    pub estimated_overdraw_thousandths: u32,
+    /// Estimated pixels touched by the main pass, prepasses, and backdrop copies.
+    pub pass_pixel_traffic: u64,
+    /// Public glyph atlas texture pages, including retired leases.
+    pub glyph_atlas_pages: usize,
+    /// Public glyph atlas texture residency in bytes.
+    pub glyph_atlas_bytes: u64,
+    /// Peak offscreen attachment residency in bytes.
+    pub peak_offscreen_attachment_bytes: u64,
+    /// Active isolated layer attachment residency in bytes.
+    pub layer_attachment_bytes: u64,
+    /// Active backdrop and filter attachment residency in bytes.
+    pub backdrop_attachment_bytes: u64,
+    /// Estimated atlas, peak offscreen attachment, and instance upload bytes.
+    pub peak_vram_estimate_bytes: u64,
+    /// Bytes copied by backdrop capture commands.
+    pub backdrop_copy_bytes: u64,
+    /// Public glyph raster requests deferred to later frames.
+    pub deferred_glyph_rasters: u32,
+    /// Public atlas page evictions or recycles in the frame.
+    pub glyph_evictions: u32,
+    /// Glyph atlas tiles reclaimed by partial page recycling.
+    pub reclaimed_atlas_tiles: u32,
+    /// Prepared instances using registered custom materials.
+    pub custom_materials: u32,
+}
+
+impl RendererStatsSnapshot {
+    /// Edits the counters in a snapshot and returns the updated value.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+}
+
+impl DevTools {
+    /// Updates the renderer sample for the open inspection session.
+    pub fn set_renderer_stats(&mut self, stats: RendererStatsSnapshot) {
+        if let Some(mut observed) = self.session.as_ref().and_then(|session| session.observed()) {
+            observed.renderer_stats = Some(stats);
+        }
+    }
+
+    /// Returns the latest renderer sample for the open inspection session.
+    pub fn renderer_stats(&self) -> Option<RendererStatsSnapshot> {
+        self.session.as_ref()?.observed()?.renderer_stats
+    }
+
+    /// Publishes a renderer sample to the inspection session for this surface, if open.
+    /// Pass `None` when the surface presents without renderer telemetry.
+    pub fn publish_renderer_stats(
+        tree: &UiTree,
+        surface: NodeId,
+        stats: Option<RendererStatsSnapshot>,
+    ) {
+        if tree.observer().is_none() {
+            return;
+        }
+        let Some(owner) = tree.occupant_id(surface) else {
+            return;
+        };
+        let observer = INSPECTED_TREES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&tree.id())
+            .and_then(|state| state.observer.upgrade());
+        if let Some(observer) = observer.filter(|observer| observer.is_installed(tree)) {
+            let samples = observer
+                .observed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(sample) = samples
+                .iter()
+                .find(|sample| sample.owner == owner)
+                .and_then(|sample| sample.observed.upgrade())
+            {
+                sample
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .renderer_stats = stats;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalidation {
     pub node: NodeId,
@@ -63,6 +163,7 @@ pub(crate) struct Observed {
     pub paused: bool,
     pub frames: u64,
     pub counters: Option<FrameCounters>,
+    pub renderer_stats: Option<RendererStatsSnapshot>,
     pub hierarchy_revision: u64,
     hierarchy_candidates: Vec<NodeId>,
     hierarchy_overflow: bool,
@@ -131,11 +232,24 @@ impl Drop for ObserverSlot {
 
 pub(crate) struct Observer {
     previous: Option<Arc<dyn UiObserver>>,
-    observed: Mutex<Vec<Weak<Mutex<Observed>>>>,
+    observed: Mutex<Vec<ObservationSample>>,
+}
+
+struct ObservationSample {
+    owner: OccupantId,
+    observed: Weak<Mutex<Observed>>,
 }
 
 impl Observer {
-    pub fn install(tree: &mut UiTree, observed: &Arc<Mutex<Observed>>) -> Arc<Self> {
+    pub fn install(
+        tree: &mut UiTree,
+        owner: OccupantId,
+        observed: &Arc<Mutex<Observed>>,
+    ) -> Arc<Self> {
+        let sample = ObservationSample {
+            owner,
+            observed: Arc::downgrade(observed),
+        };
         let mut trees = INSPECTED_TREES
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -147,14 +261,14 @@ impl Observer {
                 .observed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            samples.retain(|sample| sample.strong_count() != 0);
-            samples.push(Arc::downgrade(observed));
+            samples.retain(|sample| sample.observed.strong_count() != 0);
+            samples.push(sample);
             drop(samples);
             return observer;
         }
         let observer = Arc::new(Self {
             previous: tree.observer().cloned(),
-            observed: Mutex::new(vec![Arc::downgrade(observed)]),
+            observed: Mutex::new(vec![sample]),
         });
         state.observer = Arc::downgrade(&observer);
         tree.set_observer(Some(observer.clone()));
@@ -169,7 +283,7 @@ impl Observer {
 
     pub fn restore(self: &Arc<Self>, tree: &mut UiTree) {
         let mut samples = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
-        samples.retain(|sample| sample.strong_count() != 0);
+        samples.retain(|sample| sample.observed.strong_count() != 0);
         if samples.is_empty() && self.is_installed(tree) {
             tree.set_observer(self.previous.clone());
         }
@@ -177,7 +291,10 @@ impl Observer {
 
     fn for_each_sample(&self, mut update: impl FnMut(&mut Observed)) {
         let samples = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
-        for sample in samples.iter().filter_map(Weak::upgrade) {
+        for sample in samples
+            .iter()
+            .filter_map(|sample| sample.observed.upgrade())
+        {
             update(&mut sample.lock().unwrap_or_else(PoisonError::into_inner));
         }
     }

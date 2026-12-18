@@ -2,6 +2,7 @@
 
 use fret_render::{AlphaMode, Color, ColorTransfer};
 
+use crate::debug_labels;
 use crate::{ExternalTextureDesc, TextureSamplerDesc};
 
 /// An invalid static sprite extent, mip count, or RGBA8 payload.
@@ -31,10 +32,11 @@ pub enum SpriteUploadError {
 /// Each level is premultiplied in linear space before sRGB encoding. The resulting
 /// view decodes in hardware, so bilinear and trilinear filters interpolate premultiplied light.
 /// Supply any prefiltered levels with the same alpha and transfer convention as level zero.
+/// GPU captures identify these uploads with the canonical sprite texture and view labels.
 pub fn upload_srgb_sprite(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    label: Option<&str>,
+    _label: Option<&str>,
     size: [u32; 2],
     levels: &[&[u8]],
     sampler: TextureSamplerDesc,
@@ -61,7 +63,7 @@ pub fn upload_srgb_sprite(
 
     let [width, height] = size;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label,
+        label: Some(debug_labels::TEXTURE_SPRITE),
         size: wgpu::Extent3d {
             width,
             height,
@@ -110,8 +112,9 @@ pub fn upload_srgb_sprite(
             },
         );
     }
-    Ok(ExternalTextureDesc::from_texture(
-        texture,
+    Ok(ExternalTextureDesc::from_texture_view(
+        &texture,
+        &debug_labels::view_descriptor(debug_labels::VIEW_SPRITE),
         ColorTransfer::Linear,
         AlphaMode::Premultiplied,
         sampler,

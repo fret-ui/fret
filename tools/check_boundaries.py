@@ -717,9 +717,25 @@ def check_public_dependency_types(sources: dict[Path, str], errors: list[str]) -
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: keep {dependency} out of public API declarations")
 
 
-def scan_runtime_file(
+def ambient_runtime_api(tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+    token = tokens[index]
+    suffix = tokens[index + 1:index + 3]
+    if token in {"Instant", "SystemTime"} and suffix == ["::", "now"]:
+        return f"{token}::now"
+    if token in {"std", "tokio"} and suffix == ["::", "fs"]:
+        return f"{token}::fs"
+    if token in {"std", "tokio"} and suffix == ["::", "{"]:
+        member = index + 3
+        while member < groups.get(index + 2, member):
+            if tokens[member] == "fs":
+                return f"{token}::fs"
+            member = groups.get(member, member) + 1
+    return None
+
+
+def scan_production_rust_file(
     path: Path, source: str, files: set[Path],
-    extra_rule: Callable[[list[str], int], str | None] | None = None,
+    rule: Callable[[list[str], dict[int, int], int], str | None],
 ) -> tuple[list[tuple[int, str]], list[tuple[Path, bool]]]:
     violations: list[tuple[int, str]] = []
     # Record every external module edge, including test-only edges, so a file
@@ -793,22 +809,8 @@ def scan_runtime_file(
             if item_test:
                 index = skip_item(head, end)
                 continue
-            if not test_only:
-                token = tokens[index]
-                suffix = tokens[index + 1:index + 3]
-                if extra_rule is not None and (api := extra_rule(tokens, index)):
-                    violations.append((lexed[index][1], api))
-                if token in {"Instant", "SystemTime"} and suffix == ["::", "now"]:
-                    violations.append((lexed[index][1], f"{token}::now"))
-                if token in {"std", "tokio"} and suffix == ["::", "fs"]:
-                    violations.append((lexed[index][1], f"{token}::fs"))
-                if token in {"std", "tokio"} and suffix == ["::", "{"]:
-                    member = index + 3
-                    while member < groups.get(index + 2, member):
-                        if tokens[member] == "fs":
-                            violations.append((lexed[member][1], f"{token}::fs"))
-                            break
-                        member = groups.get(member, member) + 1
+            if not test_only and (diagnostic := rule(tokens, groups, index)):
+                violations.append((lexed[index][1], diagnostic))
             index += 1
 
     module_dir = path.parent if path.name in {"lib.rs", "main.rs", "mod.rs"} else path.with_suffix("")
@@ -820,23 +822,24 @@ def scan_runtime_file(
 def check_runtime_sources(sources: dict[Path, str], errors: list[str]) -> None:
     if not any(RUNTIME_API.search(source) for source in sources.values()):
         return
-    for path, line, api in production_runtime_violations(sources):
+    for path, line, api in production_rust_violations(sources, ambient_runtime_api):
         report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path
         errors.append(f"{report_path}:{line}: {api} is forbidden in hostless runtime source; inject time and assets")
 
 
-def production_runtime_violations(
-    sources: dict[Path, str], extra_rule: Callable[[list[str], int], str | None] | None = None,
+def production_rust_violations(
+    sources: dict[Path, str], rule: Callable[[list[str], dict[int, int], int], str | None],
+    test_file: Callable[[Path], bool] = lambda _path: False,
 ) -> Iterator[tuple[Path, int, str]]:
     files = set(sources)
-    scans = {path: scan_runtime_file(path, source, files, extra_rule) for path, source in sources.items()}
+    scans = {path: scan_production_rust_file(path, source, files, rule) for path, source in sources.items()}
     referenced = {target for _, modules in scans.values() for target, _ in modules}
-    pending = list(files - referenced)
+    pending = [path for path in files - referenced if not test_file(path)]
     production = set(pending)
     while pending:
         _, modules = scans[pending.pop()]
         for target, test_only in modules:
-            if not test_only and target not in production:
+            if not test_only and not test_file(target) and target not in production:
                 production.add(target)
                 pending.append(target)
     for path in sorted(production):
@@ -851,7 +854,7 @@ RAW_PRESENTATION_METHODS = {
 }
 
 
-def raw_presentation_call(tokens: list[str], index: int) -> str | None:
+def raw_presentation_call(tokens: list[str], _groups: dict[int, int], index: int) -> str | None:
     if tokens[index:index + 4] == ["Layer", "::", "new", "("]:
         return "Layer::new"
     token = tokens[index]
@@ -863,7 +866,7 @@ def raw_presentation_call(tokens: list[str], index: int) -> str | None:
 
 def check_base_floating(sources: dict[Path, str], errors: list[str]) -> None:
     controls = ROOT / "crates" / "fret-base" / "src" / "controls"
-    for path, line, api in production_runtime_violations(sources, raw_presentation_call):
+    for path, line, api in production_rust_violations(sources, raw_presentation_call):
         if path.is_relative_to(controls) and api in RAW_PRESENTATION_METHODS | {"Layer::new"}:
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {api}; use BaseRuntime's floating subsystem")
 
@@ -3889,7 +3892,7 @@ BASE_SEAT_APIS = {
 }
 
 
-def base_seat_api(tokens: list[str], index: int) -> str | None:
+def base_seat_api(tokens: list[str], _groups: dict[int, int], index: int) -> str | None:
     if index > 0 and tokens[index - 1] in {".", "::"} and tokens[index] in BASE_SEAT_APIS:
         return tokens[index]
     return None
@@ -3897,15 +3900,15 @@ def base_seat_api(tokens: list[str], index: int) -> str | None:
 
 def check_base_seat_hygiene(sources: dict[Path, str], errors: list[str]) -> None:
     """Ratchet: fret-base production code must use explicit seat and input context APIs."""
-    for path, line, api in production_runtime_violations(sources, base_seat_api):
+    for path, line, api in production_rust_violations(sources, base_seat_api):
         if api in BASE_SEAT_APIS:
             report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
             errors.append(f"{report_path}:{line}: {BASE_SEAT_APIS[api]}")
 
 
 
-def implicit_primary_call(tokens: list[str], index: int) -> str | None:
-    api = base_seat_api(tokens, index)
+def implicit_primary_call(tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+    api = base_seat_api(tokens, groups, index)
     if api in {"can_interact_in", "input_modifiers"}:
         if tokens[index - 1] == "::":
             return api
@@ -3917,7 +3920,7 @@ def implicit_primary_call(tokens: list[str], index: int) -> str | None:
 
 
 def check_implicit_primary(sources: dict[Path, str], errors: list[str]) -> None:
-    for path, line, api in production_runtime_violations(sources, implicit_primary_call):
+    for path, line, api in production_rust_violations(sources, implicit_primary_call):
         if api in {"can_interact_in", "input_modifiers"}:
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {BASE_SEAT_APIS[api]}")
 
@@ -3941,6 +3944,154 @@ def rust_path_literal(token: str) -> str | None:
         except (ValueError, TypeError):
             return None
     return None
+
+
+GPU_DESCRIPTOR_CREATORS = {
+    "create_command_encoder": "CommandEncoderDescriptor",
+    "begin_render_pass": "RenderPassDescriptor",
+    "create_buffer": "BufferDescriptor",
+    "create_buffer_init": "BufferInitDescriptor",
+    "create_texture": "TextureDescriptor",
+    "create_texture_with_data": "TextureDescriptor",
+    "create_view": "TextureViewDescriptor",
+    "create_sampler": "SamplerDescriptor",
+    "create_bind_group": "BindGroupDescriptor",
+    "create_bind_group_layout": "BindGroupLayoutDescriptor",
+    "create_pipeline_layout": "PipelineLayoutDescriptor",
+    "create_render_pipeline": "RenderPipelineDescriptor",
+    "create_shader_module": "ShaderModuleDescriptor",
+}
+GPU_DESCRIPTORS = frozenset(GPU_DESCRIPTOR_CREATORS.values())
+GPU_LABEL = re.compile(r"fret\.[a-z0-9_]+(?:\.[a-z0-9_]+)+")
+
+# Existing literals in the shared resource implementation outside P39-W2 ownership.
+# The ratchet permits one occurrence per existing descriptor and literal.
+LEGACY_GPU_LABELS = {
+    ("BindGroupLayoutDescriptor", "Fret frame layout"),
+    ("BindGroupDescriptor", "Fret frame binding"),
+    ("BindGroupLayoutDescriptor", "Fret texture layout"),
+    ("BindGroupDescriptor", "Fret texture binding"),
+    ("SamplerDescriptor", "Fret texture sampler"),
+    ("BufferInitDescriptor", "Fret image sampler parameters"),
+    ("BindGroupDescriptor", "Fret image binding"),
+}
+
+
+def gpu_label_expression(expression: list[str]) -> str | None:
+    if any(left == "format" and right == "!" for left, right in zip(expression, expression[1:])):
+        return "use a static GPU label instead of format!()"
+    if expression[:1] == ["&"]:
+        expression = expression[1:]
+    if len(expression) == 1 and (label := rust_path_literal(expression[0])) is not None:
+        if not GPU_LABEL.fullmatch(label):
+            return f"noncanonical GPU label {label!r}"
+    return None
+
+
+def gpu_descriptor_label(tokens: list[str], groups: dict[int, int], index: int, end: int) -> str | None:
+    name = tokens[index]
+    path = index
+    while path >= 2 and tokens[path - 1] == "::":
+        path -= 2
+    if tokens[path - 2:path] == ["-", ">"] or tokens[path - 1:path] == ["struct"]:
+        return None
+    field = index + 2
+    while field < end:
+        stop = min(rust_decl_end(tokens, groups, field, {",", "}"}), end)
+        if tokens[field:field + 2] == ["label", ":"]:
+            value = tokens[field + 2:stop]
+            if value == ["None"]:
+                return f"{name}: label: None requires an explicit static GPU label"
+            if value[:2] == ["Some", "("] and value[-1:] == [")"]:
+                args = value[2:-1]
+                if args[-1:] == [","]:
+                    args = args[:-1]
+                if problem := gpu_label_expression(args):
+                    return f"{name}: {problem}"
+            return None
+        if tokens[field:stop] == ["label"]:
+            return None
+        field = stop + 1
+    return f"{name}: missing explicit GPU label"
+
+
+def gpu_debug_label_rule(tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+    name = tokens[index]
+    start = index + 1
+    end = groups.get(start)
+    if end is None:
+        return None
+    if name in GPU_DESCRIPTORS and tokens[start] == "{":
+        return gpu_descriptor_label(tokens, groups, index, end)
+    if tokens[start] != "(" or index == 0 or tokens[index - 1] not in {".", "::"}:
+        return None
+    if name not in GPU_DESCRIPTOR_CREATORS and name not in {
+        "push_debug_group", "pop_debug_group", "insert_debug_marker",
+    }:
+        return None
+    argument = start + 1
+    if tokens[index - 1] == "::":
+        argument = rust_decl_end(tokens, groups, argument, {",", ")"}) + 1
+    if name in GPU_DESCRIPTOR_CREATORS:
+        if name == "create_texture_with_data":
+            argument = rust_decl_end(tokens, groups, argument, {",", ")"}) + 1
+        stop = min(rust_decl_end(tokens, groups, argument, {",", ")"}), end)
+        value = tokens[argument:stop]
+        if value[-4:] == ["::", "default", "(", ")"] and (
+            value[-5:-4] in (["Default"], [GPU_DESCRIPTOR_CREATORS[name]])
+        ):
+            return f"{name}: default descriptor requires an explicit static GPU label"
+    if name in {"push_debug_group", "insert_debug_marker"}:
+        args = tokens[argument:end]
+        if args[-1:] == [","]:
+            args = args[:-1]
+        problem = gpu_label_expression(args)
+        if problem:
+            return f"{name}: {problem}"
+        if name == "push_debug_group":
+            return name
+    if name == "pop_debug_group":
+        return name
+    return None
+
+
+def check_gpu_debug_labels(root: Path) -> list[str]:
+    """Checks production GPU descriptors, capture markers, and debug group pairing."""
+    root = root.resolve()
+    sources = {
+        path: path.read_text(encoding="utf-8")
+        for directory in ("crates/fret-wgpu/src", "crates/fret-host/src", "bridges/fret-bevy/src")
+        for path in (root / directory).rglob("*.rs")
+    }
+
+    def test_file(path: Path) -> bool:
+        return path.name == "tests.rs" or any(
+            part.startswith("test_support") for part in path.relative_to(root).parts
+        )
+
+    errors = []
+    groups: dict[str, tuple[list[int], list[int]]] = {}
+    remaining_legacy = {
+        f"{descriptor}: noncanonical GPU label {label!r}"
+        for descriptor, label in LEGACY_GPU_LABELS
+    }
+    for path, line, diagnostic in production_rust_violations(sources, gpu_debug_label_rule, test_file):
+        relative = path.relative_to(root).as_posix()
+        api, _, problem = diagnostic.partition(": ")
+        if api in {"push_debug_group", "pop_debug_group"}:
+            pushes, pops = groups.setdefault(relative, ([], []))
+            (pushes if api == "push_debug_group" else pops).append(line)
+            if not problem:
+                continue
+        if relative == "crates/fret-wgpu/src/renderer/resources.rs" and diagnostic in remaining_legacy:
+            remaining_legacy.remove(diagnostic)
+            continue
+        errors.append(f"{relative}:{line}: {diagnostic}")
+    for relative, (pushes, pops) in groups.items():
+        if len(pushes) != len(pops):
+            line = (pushes if len(pushes) > len(pops) else pops)[0]
+            errors.append(f"{relative}:{line}: unbalanced push_debug_group/pop_debug_group; use a debug group guard")
+    return errors
 
 
 def package_include_path(args: list[str], crate: Path) -> str | None:
@@ -4618,6 +4769,7 @@ def main() -> int:
 
     check_compiler_leakage(cargo, errors)
     check_cpu_host(cargo, errors)
+    errors.extend(check_gpu_debug_labels(ROOT))
     host = ROOT / "crates" / "fret-host" / "src"
     check_host_sources({path: path.read_text(encoding="utf-8") for path in host.rglob("*.rs")}, errors)
     base = ROOT / "crates" / "fret-base" / "src"

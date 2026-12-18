@@ -142,6 +142,107 @@ mod shared;
         self.assertEqual([message.split(":")[0] for message in errors], ["kits/example/src/fixtures/shared.rs"])
 
 
+class GpuDebugLabelTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def write(self, relative, source):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    def test_static_labels_guards_and_paired_groups(self):
+        self.write("crates/fret-wgpu/src/lib.rs", r'''
+fn frame() {
+    let desc = wgpu::CommandEncoderDescriptor { label: Some(LABEL) };
+    let mut encoder = device.create_command_encoder(&desc);
+    let mut group = EncoderDebugGroup::new(&mut encoder, GROUP);
+    let _ = group.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(r#"fret.wgpu.main.pass"#),
+        ..Default::default()
+    });
+    encoder.push_debug_group("fret.wgpu.frame");
+    encoder.insert_debug_marker(MARKER);
+    encoder.pop_debug_group();
+    let source = format!("label: None");
+    let _ = Widget { label: None };
+}
+''')
+        self.assertEqual(check_boundaries.check_gpu_debug_labels(self.root), [])
+
+    def test_comments_strings_and_test_only_modules_are_ignored(self):
+        invalid = "fn fake() { device.create_command_encoder(&Default::default()); }"
+        root = "crates/fret-host/src"
+        self.write(f"{root}/lib.rs", f'''
+// {invalid}
+/* {invalid} */
+const SOURCE: &str = r#"{invalid}"#;
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+mod tests;
+#[cfg(all(test, feature = "backend-wgpu"))]
+mod inline {{ {invalid} }}
+#[test]
+{invalid}
+''')
+        self.write(f"{root}/tests.rs", f'#[path = "shared_fixture.rs"]\nmod shared_fixture;\n{invalid}')
+        for path in ("fixture.rs", "shared_fixture.rs", "test_support_gpu.rs", "test_support/gpu.rs"):
+            self.write(f"{root}/{path}", invalid)
+        self.write("crates/fret-render/src/lib.rs", invalid)
+        self.assertEqual(check_boundaries.check_gpu_debug_labels(self.root), [])
+
+    def test_missing_invalid_and_dynamic_labels_are_rejected(self):
+        fixtures = {
+            "None": 'wgpu::BufferDescriptor { label: None }',
+            "missing explicit": 'wgpu::TextureViewDescriptor { ..Default::default() }',
+            "Fret bad prose": 'wgpu::RenderPassDescriptor { label: Some("Fret bad prose") }',
+            "fret.wgpu..view": 'wgpu::TextureViewDescriptor { label: Some(r"fret.wgpu..view") }',
+            "format!()": 'wgpu::ShaderModuleDescriptor { label: Some(&format!("fret.wgpu.{name}")) }',
+        }
+        for expected, expr in fixtures.items():
+            with self.subTest(expr=expr):
+                self.write("crates/fret-wgpu/src/lib.rs", f"fn allocate() {{ let _ = {expr}; }}")
+                errors = check_boundaries.check_gpu_debug_labels(self.root)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(expected, errors[0])
+
+    def test_default_descriptors_are_rejected_in_every_gpu_creation_api(self):
+        source = "crates/fret-host/src/shell/redraw.rs"
+        for name, descriptor in check_boundaries.GPU_DESCRIPTOR_CREATORS.items():
+            for value in ("Default::default()", f"wgpu::{descriptor}::default()"):
+                with self.subTest(name=name, value=value):
+                    prefix = "queue, " if name == "create_texture_with_data" else ""
+                    self.write(source, f"fn create() {{ gpu.{name}({prefix}&{value},); }}")
+                    [error] = check_boundaries.check_gpu_debug_labels(self.root)
+                    self.assertIn(f"{source}:1: {name}: default descriptor", error)
+
+    def test_bevy_feature_code_cannot_allocate_capture_labels_or_leave_groups_open(self):
+        source = "bridges/fret-bevy/src/lib.rs"
+        self.write(source, '''#[cfg(any(test, feature = "gpu"))]
+fn record() {
+    pass.push_debug_group(&format!("fret.bevy.{}", view));
+    pass.insert_debug_marker(&format!("fret.bevy.{}", view));
+    pass.push_debug_group("fret.bevy.view");
+    pass.pop_debug_group();
+}
+''')
+        errors = check_boundaries.check_gpu_debug_labels(self.root)
+        self.assertEqual(len(errors), 3, errors)
+        self.assertIn("push_debug_group: use a static GPU label", errors[0])
+        self.assertIn("insert_debug_marker: use a static GPU label", errors[1])
+        self.assertIn("unbalanced push_debug_group/pop_debug_group", errors[2])
+
+    def test_existing_prose_exceptions_are_local_and_cannot_grow(self):
+        source = 'fn make() { let _ = wgpu::BindGroupDescriptor { label: Some("Fret frame binding") }; }'
+        resources = "crates/fret-wgpu/src/renderer/resources.rs"
+        self.write(resources, source)
+        self.assertEqual(check_boundaries.check_gpu_debug_labels(self.root), [])
+        self.write(resources, f"{source}\n{source}")
+        self.write("crates/fret-wgpu/src/lib.rs", source)
+        self.assertEqual(len(check_boundaries.check_gpu_debug_labels(self.root)), 2)
+
+
 class SourcePackagingTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()

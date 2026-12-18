@@ -10,13 +10,14 @@ use fret_render::{
 use super::instances::{
     GlyphInstance, ImageInstance, MaterialInstance, QuadInstance, unit_opacity,
 };
+use super::layers::PixelRegion;
 use super::snap::{
     glyph_distance, glyph_raster, material_scissor, screen_snap, visible_projected_bounds,
 };
 use super::{
     BackdropDraw, BatchKey, Bounds, ClipState, FrameStats, Geometry, GpuAdmissionResource,
     IDENTITY, LayerState, Matrix, Pipeline, PreparedPass, PreparedTexture, RenderError,
-    RenderSlotEntry, ResourceRevisions, WgpuUiRenderer, affine_xy, mul, quad_style,
+    RenderSlotEntry, ResourceRevisions, WgpuUiRenderer, affine_xy, mul, pixel_area, quad_style,
     transformed_bounds,
 };
 
@@ -137,6 +138,8 @@ impl WgpuUiRenderer {
             );
         }
         let mut stats = FrameStats::default();
+        geometry.shading_extent = pass.pixel_extent;
+        geometry.shaded_pixels = 0;
         geometry.batcher.begin();
         geometry.instances.clear();
         geometry.gpu_clips.clear();
@@ -794,6 +797,7 @@ impl WgpuUiRenderer {
             pass.max_texture_dimension,
             previous_layers,
         )?;
+        stats.set_draw_coverage(pass.pixel_extent, geometry.shaded_pixels);
         Ok(stats)
     }
 
@@ -983,6 +987,12 @@ impl Geometry {
         ordering: Option<Bounds>,
         make: impl FnOnce(&mut Self, u32) -> T,
     ) {
+        if !matches!(key.pipeline, Pipeline::Backdrop(_))
+            && let Some(pixels) =
+                PixelRegion::crop(visible, self.sandbox_scale, self.shading_extent)
+        {
+            self.shaded_pixels = self.shaded_pixels.saturating_add(pixel_area(pixels.size));
+        }
         if let Some(flux) = &mut self.sandbox_flux {
             let bounds = self.world_bounds.unwrap_or(visible);
             let scale = f64::from(self.sandbox_scale);

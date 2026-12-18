@@ -10,6 +10,7 @@ use fret_render::{AlphaMode, ColorTransfer};
 use rustc_hash::FxHashMap;
 
 use super::VelloLayerOptions;
+use crate::debug_labels::{self, EncoderDebugGroup};
 use crate::renderer::bucket_extent;
 use crate::{ExternalTextureDesc, TextureSamplerDesc};
 
@@ -74,7 +75,13 @@ impl TargetConversion {
             } else {
                 0
             };
-        let texture = color_texture(device, "Fret Vello layer", size, format, levels);
+        let texture = color_texture(
+            device,
+            debug_labels::TEXTURE_VELLO_LAYER,
+            size,
+            format,
+            levels,
+        );
         let transfer = if options.linear_output() {
             ColorTransfer::Linear
         } else {
@@ -88,7 +95,9 @@ impl TargetConversion {
             },
             ..TextureSamplerDesc::LINEAR
         };
-        let view = texture.create_view(&Default::default());
+        let view = texture.create_view(&debug_labels::view_descriptor(
+            debug_labels::VIEW_VELLO_LAYER,
+        ));
         let attachment = if levels == 1 {
             view.clone()
         } else {
@@ -103,7 +112,7 @@ impl TargetConversion {
         let depth = options.depth.then(|| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Fret Vello depth"),
+                    label: Some(debug_labels::TEXTURE_VELLO_DEPTH),
                     size: depth_size,
                     mip_level_count: 1,
                     sample_count: 1,
@@ -112,7 +121,9 @@ impl TargetConversion {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 })
-                .create_view(&Default::default())
+                .create_view(&debug_labels::view_descriptor(
+                    debug_labels::VIEW_VELLO_DEPTH,
+                ))
         });
         let mut mips = Vec::with_capacity(levels.saturating_sub(1) as usize);
         if levels > 1 {
@@ -239,11 +250,13 @@ impl TargetConversion {
             },
         );
         let resolve = &target.resolve;
-        encode_pass(encoder, &pipeline, &resolve.attachment, &group);
+        let mut encoder = EncoderDebugGroup::new(encoder, debug_labels::GROUP_WGPU_VELLO);
+        encoder.insert_debug_marker(debug_labels::MARKER_VELLO_COMPOSITE);
+        encode_pass(&mut encoder, &pipeline, &resolve.attachment, &group);
         if !resolve.mips.is_empty() {
             let pipeline = self.pipeline(device, format, OutputPass::Mip);
             for (target, group) in &resolve.mips {
-                encode_pass(encoder, pipeline, target, group);
+                encode_pass(&mut encoder, pipeline, target, group);
             }
         }
     }
@@ -256,7 +269,7 @@ impl TargetConversion {
     ) -> &wgpu::RenderPipeline {
         let shader = self.shader.get_or_insert_with(|| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Fret Vello output"),
+                label: Some(debug_labels::SHADER_VELLO_RESOLVE),
                 source: wgpu::ShaderSource::Wgsl(
                     include_str!("../shaders/vello_resolve.wgsl").into(),
                 ),
@@ -264,7 +277,7 @@ impl TargetConversion {
         });
         self.pipelines.entry((format, pass)).or_insert_with(|| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Fret Vello output"),
+                label: Some(debug_labels::PIPELINE_VELLO_RESOLVE),
                 layout: None,
                 vertex: wgpu::VertexState {
                     module: shader,
@@ -307,13 +320,15 @@ impl RasterBucket {
     fn new(device: &wgpu::Device, size: wgpu::Extent3d, bytes: u64) -> Self {
         let texture = color_texture(
             device,
-            "Fret Vello conversion source",
+            debug_labels::TEXTURE_VELLO_RASTER,
             size,
             RASTER_FORMAT,
             1,
         );
         Self {
-            view: texture.create_view(&Default::default()),
+            view: texture.create_view(&debug_labels::view_descriptor(
+                debug_labels::VIEW_VELLO_RASTER,
+            )),
             bytes,
             bindings: VecDeque::new(),
         }
@@ -370,7 +385,7 @@ fn texture_bytes(size: wgpu::Extent3d, format: wgpu::TextureFormat, levels: u32)
 
 fn color_texture(
     device: &wgpu::Device,
-    label: &str,
+    label: &'static str,
     size: wgpu::Extent3d,
     format: wgpu::TextureFormat,
     mip_level_count: u32,
@@ -389,6 +404,7 @@ fn color_texture(
 
 fn mip_view(texture: &wgpu::Texture, base_mip_level: u32) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(debug_labels::VIEW_VELLO_MIP),
         base_mip_level,
         mip_level_count: Some(1),
         ..Default::default()
@@ -403,7 +419,7 @@ fn resolve_binding(
     extent: [u32; 2],
 ) -> wgpu::BindGroup {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Fret Vello scene extent"),
+        label: Some(debug_labels::BUFFER_VELLO_SCENE_EXTENT),
         size: size_of::<[u32; 2]>() as u64,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
@@ -432,7 +448,7 @@ fn output_binding(
         None => &[texture_entry],
     };
     device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Fret Vello output"),
+        label: Some(debug_labels::BIND_GROUP_VELLO_RESOLVE),
         layout: &pipeline.get_bind_group_layout(0),
         entries,
     })
@@ -445,7 +461,7 @@ fn encode_pass(
     group: &wgpu::BindGroup,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Fret Vello output"),
+        label: Some(debug_labels::PASS_VELLO_RESOLVE),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             depth_slice: None,
