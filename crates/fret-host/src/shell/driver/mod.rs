@@ -42,6 +42,8 @@ use crate::{HostWindowId, SurfaceId};
 pub(super) const HOST_EVENT_BUDGET: usize = 64;
 
 pub(super) struct Driver<A> {
+    #[cfg(feature = "external-driver")]
+    external_driver: Option<Box<super::automation::ExternalDriverRuntime>>,
     pub(super) session: HostSession,
     pub(super) app: A,
     pub(super) check_popup_lifetimes: bool,
@@ -106,6 +108,8 @@ impl ExitClose {
 impl<A> Driver<A> {
     pub(in crate::session) fn new(session: HostSession, app: A) -> Self {
         Self {
+            #[cfg(feature = "external-driver")]
+            external_driver: None,
             session,
             app,
             check_popup_lifetimes: false,
@@ -125,10 +129,30 @@ impl<A> Driver<A> {
     }
 }
 
+#[cfg(feature = "external-driver")]
+impl<A: HostApp> Driver<A> {
+    pub(super) fn with_external_driver(
+        mut self,
+        runtime: Option<super::automation::ExternalDriverRuntime>,
+    ) -> Self {
+        self.external_driver = runtime.map(Box::new);
+        self
+    }
+
+    pub(super) fn external_effects(
+        &mut self,
+        events: &dyn ActiveEventLoop,
+        window: HostWindowId,
+        surface: SurfaceId,
+    ) {
+        self.actions_for_surface(events, window, surface, None, InputResponse::default());
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ModalInputLock {
     pub(super) window: HostWindowId,
-    pane: Option<SurfaceId>,
+    pub(super) pane: Option<SurfaceId>,
 }
 
 impl ModalInputLock {
@@ -1631,6 +1655,22 @@ impl<A: HostApp> Driver<A> {
     pub(super) fn handle_host_event(&mut self, event_loop: &dyn ActiveEventLoop, event: HostEvent) {
         self.flush_mouse_motion(event_loop);
         match event {
+            #[cfg(feature = "external-driver")]
+            HostEvent::ExternalDriver => {
+                if let Some(mut runtime) = self.external_driver.take() {
+                    let shutdown = runtime.pump_live(self, event_loop);
+                    if shutdown || runtime.stopped() {
+                        for (ui, _) in self.session.surfaces.values_mut() {
+                            ui.driver_time = None;
+                        }
+                        if shutdown {
+                            self.request_exit(event_loop);
+                        }
+                    } else {
+                        self.external_driver = Some(runtime);
+                    }
+                }
+            }
             HostEvent::Accessibility { window_id, event } => {
                 let Some(&id) = self.session.native.get(&window_id) else {
                     return;

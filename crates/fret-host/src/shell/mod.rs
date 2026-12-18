@@ -1,5 +1,7 @@
 //! Native windows, shared renderer resources, and per-window input and presentation state.
 
+#[cfg(feature = "external-driver")]
+pub mod automation;
 #[cfg(test)]
 #[path = "test_support/bundle_fixture.rs"]
 mod bundle_fixture;
@@ -244,6 +246,9 @@ records! {
     #[derive(Debug, Error)]
     #[non_exhaustive]
     pub enum HostError {
+        #[cfg(feature = "external-driver")]
+        #[error(transparent)]
+        ExternalDriver(#[from] automation::ExternalDriverError),
         #[error(transparent)]
         EventLoop(#[from] winit::error::EventLoopError),
         #[error(transparent)]
@@ -327,6 +332,8 @@ records! {
         active_touches: Vec<PointerId>,
         accessibility_scroll: window::AccessibilityScroll,
         clock: SurfaceClock,
+        #[cfg(feature = "external-driver")]
+        driver_time: Option<Instant>,
         pending_environment: Option<environment::NativeSurfaceEnvironment>,
         window_environment: Option<environment::AppliedWindowEnvironment>,
         completed_frame_epoch: u64,
@@ -371,6 +378,8 @@ impl HostedSurface {
                 active_touches: Vec::new(),
                 accessibility_scroll: Default::default(),
                 clock: SurfaceClock::new(Instant::now()),
+                #[cfg(feature = "external-driver")]
+                driver_time: None,
                 pending_environment: None,
                 window_environment: None,
                 completed_frame_epoch: 0,
@@ -567,6 +576,8 @@ impl HostedSurface {
     }
 
     fn control_clock_ns(&self, now: Instant) -> u64 {
+        #[cfg(feature = "external-driver")]
+        let now = self.driver_time.unwrap_or(now);
         self.clock.nanoseconds(now)
     }
 
@@ -602,6 +613,11 @@ impl HostedSurface {
     }
 
     fn native_frame_clock(&self, dt_seconds: f32, now: Instant) -> FrameClockSample {
+        #[cfg(feature = "external-driver")]
+        let (dt_seconds, now) = match self.driver_time {
+            Some(time) if time != now => (0.0, time),
+            _ => (dt_seconds, now),
+        };
         self.clock.frame(
             DriverClockSample {
                 real: now,
@@ -612,10 +628,16 @@ impl HostedSurface {
     }
 
     fn advance_shortcut_clock(&mut self, now: Instant) -> bool {
+        #[cfg(feature = "external-driver")]
+        let now = self.driver_time.unwrap_or(now);
         self.tree.advance_keymap_clock(self.clock.elapsed(now))
     }
 
     fn shortcut_deadline(&self) -> Option<Instant> {
+        #[cfg(feature = "external-driver")]
+        if self.driver_time.is_some() {
+            return None;
+        }
         self.clock.instant_at(self.tree.key_chord_deadline()?)
     }
 
@@ -625,6 +647,10 @@ impl HostedSurface {
     }
 
     fn instant_at_deadline(&self, demand: WakeDemand) -> Option<Instant> {
+        #[cfg(feature = "external-driver")]
+        if self.driver_time.is_some() {
+            return None;
+        }
         self.clock
             .instant_at(std::time::Duration::from_nanos(demand.deadline_ns()?))
     }
@@ -1195,6 +1221,8 @@ records! {
     #[derive(Debug)]
     #[non_exhaustive]
     pub enum HostEvent {
+        #[cfg(feature = "external-driver")]
+        ExternalDriver,
         Accessibility { window_id: WindowId, event: AccessEvent },
         #[cfg(feature = "backend-wgpu")]
         GpuError { device: Arc<DeviceErrorState>, error: Arc<str>, lost: bool },
@@ -1478,6 +1506,14 @@ pub struct ActiveDocumentPane {
 }
 
 pub trait HostApp {
+    #[cfg(feature = "external-driver")]
+    fn external_driver_ready(
+        &mut self,
+        report: &automation::ExternalDriverReport,
+    ) -> Result<(), automation::ExternalDriverError> {
+        report.announce_socket()
+    }
+
     /// Transfers session-owned platform providers into the application before startup.
     fn install_platform_services(&mut self, _services: crate::services::PlatformServices) {}
 
@@ -1705,6 +1741,8 @@ impl HostApp for () {}
 
 records! {
     pub struct HostSession {
+        #[cfg(feature = "external-driver")]
+        external_driver: Option<automation::ExternalDriverConfig>,
         config: HostConfig, surfaces: Surfaces, windows: Windows,
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
@@ -1971,6 +2009,8 @@ impl HostSession {
                 #[cfg(not(feature = "backend-wgpu"))]
                 rendering: Default::default(),
                 config, shared_store: None, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
+                #[cfg(feature = "external-driver")]
+                external_driver: None,
                 text,
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
@@ -2054,6 +2094,10 @@ impl HostSession {
     }
 
     pub fn run(mut self, mut app: impl HostApp + 'static) -> Result<(), HostError> {
+        #[cfg(feature = "external-driver")]
+        if self.external_driver.is_none() {
+            self.configure_external_driver(None)?;
+        }
         if self.config.backend == HostBackend::Cpu && !cfg!(feature = "backend-cpu") {
             return Err(HostError::CpuBackendDisabled);
         }
@@ -2075,8 +2119,20 @@ impl HostSession {
         for (&id, (ui, _)) in &mut self.surfaces {
             proxy.wake_on_publication(&mut ui.store, id);
         }
+        #[cfg(feature = "external-driver")]
+        let external = self
+            .external_driver
+            .take()
+            .map(|config| automation::ExternalDriverRuntime::start_live(config, proxy.clone()))
+            .transpose()?;
+        #[cfg(feature = "external-driver")]
+        if let Some(runtime) = &external {
+            app.external_driver_ready(runtime.report())?;
+        }
         app.ready(proxy);
         let handler = Driver::new(self, app);
+        #[cfg(feature = "external-driver")]
+        let handler = handler.with_external_driver(external);
         #[cfg(target_os = "ios")]
         return events.run_app(handler).map_err(Into::into);
         #[cfg(not(target_os = "ios"))]

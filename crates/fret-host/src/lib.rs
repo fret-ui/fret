@@ -33,6 +33,8 @@ pub mod services;
 #[path = "shell/mod.rs"]
 pub mod session;
 pub use fret_driver::surface;
+#[cfg(all(feature = "external-driver", not(target_arch = "wasm32")))]
+pub use session::automation;
 #[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
 pub use surface::DisplayColor;
 
