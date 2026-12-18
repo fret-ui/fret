@@ -17,6 +17,40 @@ use super::super::window::{PlatformWindowSeam, surface_origin};
 use super::super::{HostSession, SurfacePaintIdentity};
 use crate::HostWindowId;
 
+pub(super) fn header_button(
+    group: dockspace::NodeId,
+    action: &fret_dockspace::dockspace_chrome::SolvedHeaderAction,
+    visual: Option<&super::DockHeaderActionVisual>,
+    mapping: fret_render::SurfaceMapping,
+) -> (accesskit::NodeId, accesskit::Node) {
+    use fret_dockspace::dockspace_chrome::HeaderActionId as Id;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    (group, action.id).hash(&mut hash);
+    // Keep action identity stable across scrolling, mirroring and priority changes.
+    let id = accesskit::NodeId((1 << 62) | (6 << 56) | (hash.finish() & ((1 << 54) - 1)));
+    let mut button = accesskit::Node::new(accesskit::Role::Button);
+    let label = visual
+        .map(super::DockHeaderActionVisual::label)
+        .unwrap_or_default();
+    if !label.trim().is_empty() {
+        button.set_label(label);
+    } else {
+        match action.id {
+            Id::Zoom => button.set_label("Zoom pane"),
+            Id::PaneMenu => button.set_label("More actions"),
+            Id::Pin => button.set_label("Pin pane"),
+            Id::CollapseDrawer => button.set_label("Collapse drawer"),
+            Id::Float => button.set_label("Float pane"),
+            Id::PopOut => button.set_label("Move to window"),
+            Id::DockBack => button.set_label("Dock pane"),
+            Id::Custom(n) => button.set_label(format!("Pane action {n}")),
+        }
+    }
+    button.set_bounds(super::dock_rect(action.bounds, mapping));
+    (id, button)
+}
+
 pub(in crate::session) const WORK_AREA_REFRESH: Duration = Duration::from_millis(500);
 
 #[derive(Default)]

@@ -16,7 +16,10 @@ mod driver;
 mod environment;
 mod files;
 mod fonts;
-pub use docking::{DockChromeTheme, DockMetrics, UnknownPanePolicy, WindowChromeSlots};
+pub use docking::{
+    DockChromeTheme, DockHeaderActionVisual, DockMetrics, DockTabDecoration, UnknownPanePolicy,
+    WindowChromeSlots,
+};
 pub use fonts::FontPolicy;
 #[cfg(feature = "backend-wgpu")]
 mod gpu;

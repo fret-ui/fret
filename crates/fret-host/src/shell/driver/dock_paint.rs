@@ -5,7 +5,7 @@ use dockspace::{
     SolvedSplitter, SolvedTabs, SurfaceId, TabGapIndicator, TabMemberInfo,
 };
 use fret_core::text::TextLayoutCache;
-use fret_dockspace::dockspace_chrome::SolvedTabStrip;
+use fret_dockspace::dockspace_chrome::{HeaderActionId, SolvedTabItem, SolvedTabStrip};
 use fret_dockspace::{DockPainter, PanePlacement, SolvedOpenPopup, TabLabelMeasurer};
 use fret_render::{
     Affine2d, BorderWidths, BoxShadow, ClipShape, Color, Corners, DrawCmd, DrawList,
@@ -17,7 +17,7 @@ use super::super::HostError;
 use super::dock_damage::{ChromeFrame, ChromePaint};
 
 pub(super) use super::super::docking::DockChromeTheme as DockPalette;
-use super::super::docking::{DockTitles, sanitize_color};
+use super::super::docking::{DockTitles, TabInsets, sanitize_color};
 use fret_dockspace::dockspace_chrome::TabStripHit;
 pub(super) struct Painter<'a, F> {
     pub(super) list: &'a mut DrawList,
@@ -133,7 +133,83 @@ static LEFT: LazyLock<fret_render::Icon> = LazyLock::new(|| line_icon("M 15 5 L 
 static RIGHT: LazyLock<fret_render::Icon> = LazyLock::new(|| line_icon("M 9 5 L 16 12 L 9 19"));
 static MENU: LazyLock<fret_render::Icon> = LazyLock::new(|| line_icon("M 5 8 L 12 15 L 19 8"));
 
+fn action_icon(action: HeaderActionId) -> &'static fret_render::Icon {
+    static PIN: LazyLock<fret_render::Icon> =
+        LazyLock::new(|| line_icon("M6 3H18 M8 3V10L5 14V15H19V14L16 10V3 M12 15V22"));
+    static FLOAT: LazyLock<fret_render::Icon> =
+        LazyLock::new(|| line_icon("M5 8H2V21H16V18 M8 3H22V15H8Z"));
+    static ZOOM: LazyLock<fret_render::Icon> =
+        LazyLock::new(|| line_icon("M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"));
+    static OUT: LazyLock<fret_render::Icon> =
+        LazyLock::new(|| line_icon("M10 5H3V21H19V14 M13 3H21V11 M21 3L10 14"));
+    static DOCK: LazyLock<fret_render::Icon> =
+        LazyLock::new(|| line_icon("M3 4H21V20H3Z M15 4V20"));
+    static MORE: LazyLock<fret_render::Icon> = LazyLock::new(|| {
+        fret_render::Icon::new([fret_render::IconPath::new(
+            "M10 3H14V7H10Z M10 10H14V14H10Z M10 17H14V21H10Z",
+            fret_render::IconStyle::Fill,
+        )])
+    });
+    match action {
+        HeaderActionId::Pin => &PIN,
+        HeaderActionId::Float => &FLOAT,
+        HeaderActionId::Zoom => &ZOOM,
+        HeaderActionId::PopOut => &OUT,
+        HeaderActionId::DockBack => &DOCK,
+        HeaderActionId::CollapseDrawer => &MENU,
+        HeaderActionId::PaneMenu | HeaderActionId::Custom(_) => &MORE,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Card {
+    bounds: Rect,
+    corners: Corners,
+    border: BorderWidths,
+    color: Color,
+}
+
+impl Card {
+    fn new(bounds: Rect, palette: DockPalette) -> Self {
+        let limit = bounds.width.min(bounds.height) * 0.5;
+        let color = palette.resolved_group_border();
+        let width = if color.is_some() {
+            palette.resolved_group_border_width().min(limit)
+        } else {
+            0.
+        };
+        Self {
+            bounds,
+            corners: Corners::all(palette.resolved_group_corner_radius().min(limit)),
+            border: BorderWidths::all(width),
+            color: color.unwrap_or(Color::TRANSPARENT),
+        }
+    }
+
+    fn clip(self) -> ClipShape {
+        ClipShape::padding_box(self.bounds, self.corners, self.border, [true; 2])
+    }
+}
+
 impl<F> Painter<'_, F> {
+    fn cards(&self) -> bool {
+        self.palette.resolved_group_corner_radius() > 0. || self.palette.group_border.is_some()
+    }
+
+    fn paint_card(&mut self, card: Card) {
+        self.quad(
+            card.bounds,
+            self.palette.chrome,
+            card.border,
+            QuadPaint {
+                border_color: card.color,
+                corners: card.corners,
+                decoration: None,
+            },
+            None,
+        );
+    }
+
     fn quad(
         &mut self,
         bounds: Rect,
@@ -400,12 +476,18 @@ impl<F> Painter<'_, F> {
         ink: Color,
     ) {
         let ink = sanitize_color(ink);
-        let mut measurer = TabLabelMeasurer::new(
-            self.text,
-            &mut self.titles.nodes,
-            self.titles.metrics.style(),
-            self.scale,
-        );
+        let mut style = self.titles.metrics.style();
+        if self.titles.decoration_width > 0. {
+            // Keep mixed-script titles aligned to the icon regardless of paragraph direction.
+            style.alignment = match self.titles.metrics.direction {
+                LayoutDirection::Ltr => fret_core::text::Alignment::Left,
+                LayoutDirection::Rtl => fret_core::text::Alignment::Right,
+            };
+            style.wrap = false;
+            style.text_overflow = fret_core::text::TextOverflow::Ellipsis;
+        }
+        let mut measurer =
+            TabLabelMeasurer::new(self.text, &mut self.titles.nodes, style, self.scale);
         let bounds = rect(bounds);
         let glyphs = measurer.glyphs_with_width(member, Some(bounds.width));
         let origin = [
@@ -423,31 +505,134 @@ impl<F> Painter<'_, F> {
         self.list.push(DrawCmd::PopClip);
     }
 
+    fn tab_label(
+        &mut self,
+        member: &TabMemberInfo,
+        tab: &SolvedTabItem,
+        direction: LayoutDirection,
+        ink: Color,
+    ) {
+        let layout = tab.text_layout_bounds;
+        let extra = self.titles.decoration_width;
+        if extra == 0. {
+            if tab.text_bounds.width() > 0. {
+                self.label_with_ink(member, layout, tab.text_bounds, ink);
+            }
+            return;
+        }
+        let full = tab.full_bounds;
+        let decoration = member
+            .item
+            .and_then(|item| self.titles.visuals.tabs.get(&item));
+        let insets = decoration
+            .map(|d| TabInsets::new(d, self.palette.resolved_tab_icon_size(), full.height()))
+            .unwrap_or_default();
+        let icon = decoration.and_then(|d| d.icon()).cloned();
+        // Anchor all three parts to the full tab, even when scrolling clips either end.
+        let rtl = direction == LayoutDirection::Rtl;
+        let left = (layout.x() - extra * 0.5).max(full.x());
+        let right = (layout.max().x() + extra * 0.5).min(full.max().x());
+        let width = right - left;
+        let x = |start: f64, size: f64| {
+            if rtl {
+                right - start - size
+            } else {
+                left + start
+            }
+        };
+        let square = |start, size| {
+            Rect::new(
+                x(start, size) as f32,
+                (full.center().y() - size * 0.5) as f32,
+                size as f32,
+                size as f32,
+            )
+        };
+        let clip = rect(tab.visible_bounds);
+        self.list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
+        if insets.icon > 0.
+            && insets.icon + insets.trailing() <= width
+            && let Some(icon) = icon
+        {
+            let bounds = square(0., insets.icon);
+            self.icon(&icon, bounds, ink, clip);
+        }
+        if insets.dot > 0. && insets.dot <= width {
+            let dot = square(width - insets.dot, insets.dot);
+            #[cfg(feature = "backend-cpu")]
+            if let Some(chrome) = &mut self.chrome {
+                chrome.clip = Some(clip);
+            }
+            self.quad(
+                dot,
+                self.palette.resolved_dirty_indicator(),
+                BorderWidths::default(),
+                QuadPaint {
+                    corners: Corners::all(dot.width * 0.5),
+                    ..Default::default()
+                },
+                None,
+            );
+            #[cfg(feature = "backend-cpu")]
+            if let Some(chrome) = &mut self.chrome {
+                chrome.clip = None;
+            }
+        }
+        self.list.push(DrawCmd::PopClip);
+        let text_width = width - insets.leading() - insets.trailing();
+        if text_width > 0.
+            && let Ok(text) = LogicalRect::new(
+                x(insets.leading(), text_width),
+                layout.y(),
+                text_width,
+                layout.height(),
+            )
+            && let Some(visible) = text.intersect(tab.visible_bounds)
+        {
+            self.label_with_ink(member, text, visible, ink);
+        }
+    }
+
     fn control(&mut self, bounds: LogicalRect, icon: &fret_render::Icon) {
         self.control_with_ink(bounds, icon, self.theme().ink);
     }
 
     fn control_with_ink(&mut self, bounds: LogicalRect, icon: &fret_render::Icon, ink: Color) {
-        let ink = sanitize_color(ink);
+        self.centered_icon(bounds, icon, ink, 12.0 * self.titles.metrics.factor());
+    }
+
+    fn centered_icon(
+        &mut self,
+        bounds: LogicalRect,
+        icon: &fret_render::Icon,
+        ink: Color,
+        extent: f32,
+    ) {
         let bounds = rect(bounds);
-        let size = bounds
-            .width
-            .min(bounds.height)
-            .min(12.0 * self.titles.metrics.factor());
+        let size = bounds.width.min(bounds.height).min(extent);
         let bounds = Rect::new(
             bounds.x + (bounds.width - size) * 0.5,
             bounds.y + (bounds.height - size) * 0.5,
             size,
             size,
         );
-        #[cfg(feature = "backend-cpu")]
-        if let Some(chrome) = &mut self.chrome {
-            chrome.draw(bounds, ChromePaint::Icon(icon.id(), ink));
-        }
-        self.list.push_icon(icon, bounds, ink);
+        self.icon(icon, bounds, ink, bounds);
     }
 
-    fn paint_active_tab_indicator(&mut self, bounds: LogicalRect) {
+    fn icon(&mut self, icon: &fret_render::Icon, bounds: Rect, ink: Color, clip: Rect) {
+        let ink = sanitize_color(ink);
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome
+            && let Some(visible) = bounds.intersection(clip)
+        {
+            chrome.draw(visible, ChromePaint::Icon(icon.id(), ink, bounds));
+        }
+        if bounds.intersection(clip).is_some() {
+            self.list.push_icon(icon, bounds, ink);
+        }
+    }
+
+    fn paint_active_tab_indicator(&mut self, bounds: LogicalRect, inset: f64) {
         let height = self.theme().active_tab_indicator_height;
         let color = sanitize_color(self.theme().resolved_active_tab_indicator());
         if !height.is_finite()
@@ -458,8 +643,10 @@ impl<F> Painter<'_, F> {
         {
             return;
         }
-        let height = f64::from(height).min(bounds.height());
-        if let Ok(indicator) = LogicalRect::new(bounds.x(), bounds.y(), bounds.width(), height) {
+        let height = f64::from(height).min(bounds.height() - inset);
+        if let Ok(indicator) =
+            LogicalRect::new(bounds.x(), bounds.y() + inset, bounds.width(), height)
+        {
             self.fill(indicator, color);
         }
     }
@@ -481,7 +668,9 @@ where
         } else {
             dock.collapsed_strip_bounds.unwrap_or(dock.bounds)
         };
-        self.fill(bounds, self.theme().chrome);
+        if !dock.open || !self.cards() && self.palette.canvas_backdrop.is_none() {
+            self.fill(bounds, self.theme().chrome);
+        }
         Ok(())
     }
 
@@ -519,10 +708,21 @@ where
         let palette = self.theme();
         let active_tab_ink = palette.resolved_active_tab_ink();
         let inactive_tab_ink = palette.resolved_inactive_tab_ink();
-        self.fill(tabs.bounds, palette.chrome);
+        let card = self.cards().then(|| Card::new(rect(tabs.bounds), palette));
+        if let Some(card) = card {
+            self.paint_card(card);
+            if let Some(item) = tabs.selected.and_then(|key| key.item()) {
+                self.titles.card_bounds.insert(item, tabs.bounds);
+            }
+        } else {
+            self.fill(tabs.bounds, palette.chrome);
+        }
         let Some(strip) = strip else {
             return Ok(());
         };
+        if let Some(card) = card {
+            self.list.push(DrawCmd::PushClip(card.clip()));
+        }
         self.fill(strip.header_bounds, palette.chrome);
         for tab in &strip.tabs {
             let (fill, focused, paint_fill) = self.tab_control_fill(
@@ -533,7 +733,10 @@ where
                 self.fill(tab.visible_bounds, fill);
             }
             if tab.selected {
-                self.paint_active_tab_indicator(tab.visible_bounds);
+                self.paint_active_tab_indicator(
+                    tab.visible_bounds,
+                    card.map_or(0., |c| f64::from(c.border.0[2])),
+                );
             }
             if focused {
                 self.fill_framed(tab.visible_bounds, Color::TRANSPARENT, palette.focus);
@@ -543,10 +746,8 @@ where
             } else {
                 inactive_tab_ink
             };
-            if tab.text_bounds.width() > 0.0
-                && let Some(member) = tabs.members.iter().find(|m| m.key == tab.key)
-            {
-                self.label_with_ink(member, tab.text_layout_bounds, tab.text_bounds, tab_ink);
+            if let Some(member) = tabs.members.get(tab.ordinal) {
+                self.tab_label(member, tab, strip.direction, tab_ink);
             }
             if let Some(close) = tab.close_bounds {
                 self.tab_control(tabs.node, TabStripHit::TabClose(tab.key), close, false);
@@ -575,6 +776,31 @@ where
             );
             self.control(bounds, &MENU);
         }
+        for action in strip.leading_actions.iter().chain(&strip.trailing_actions) {
+            self.tab_control(
+                tabs.node,
+                TabStripHit::Action(action.id),
+                action.bounds,
+                false,
+            );
+            let icon = self
+                .titles
+                .visuals
+                .actions
+                .get(&action.id)
+                .and_then(|v| v.icon())
+                .unwrap_or_else(|| action_icon(action.id))
+                .clone();
+            self.centered_icon(
+                action.bounds,
+                &icon,
+                palette.ink,
+                16. * self.titles.metrics.factor(),
+            );
+        }
+        if card.is_some() {
+            self.list.push(DrawCmd::PopClip);
+        }
         Ok(())
     }
 
@@ -583,7 +809,15 @@ where
         _surface: SurfaceId,
         splitter: &SolvedSplitter,
     ) -> Result<(), HostError> {
-        if self.titles.splitter_focus == Some(splitter.id) && splitter.operable {
+        let focused = self.titles.splitter_focus == Some(splitter.id) && splitter.operable;
+        if self.cards() || self.palette.canvas_backdrop.is_some() {
+            // The hit target can overlap both cards. Only the draw band lies in the gap.
+            if focused {
+                self.fill(splitter.draw_bounds, self.palette.focus);
+            } else if self.palette.splitter.is_some() || self.palette.canvas_backdrop.is_none() {
+                self.fill(splitter.draw_bounds, self.palette.resolved_splitter());
+            }
+        } else if focused {
             let hit = rect(splitter.hit_bounds);
             let mut band = hit;
             match splitter.axis {
@@ -611,11 +845,20 @@ where
     }
 
     fn paint_pane(&mut self, placement: PanePlacement) -> Result<(), HostError> {
-        #[cfg(feature = "backend-cpu")]
-        if let Some(chrome) = &mut self.chrome {
-            chrome.advance_pane();
+        if !self.cards() {
+            return self.paint_content(placement);
         }
-        (self.pane)(placement, self.list, self.text)
+        let card = if let Some(&bounds) = self.titles.card_bounds.get(&placement.item) {
+            Card::new(rect(bounds), self.palette)
+        } else {
+            let card = Card::new(placement.layout_bounds, self.palette);
+            self.paint_card(card);
+            card
+        };
+        self.list.push(DrawCmd::PushClip(card.clip()));
+        let result = self.paint_content(placement);
+        self.list.push(DrawCmd::PopClip);
+        result
     }
 
     fn paint_overlay(
@@ -664,6 +907,19 @@ where
     }
 }
 
+impl<F> Painter<'_, F>
+where
+    F: FnMut(PanePlacement, &mut DrawList, &mut TextLayoutCache) -> Result<(), HostError>,
+{
+    pub(super) fn paint_content(&mut self, placement: PanePlacement) -> Result<(), HostError> {
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            chrome.advance_pane();
+        }
+        (self.pane)(placement, self.list, self.text)
+    }
+}
+
 fn line_icon(path: &'static str) -> fret_render::Icon {
     fret_render::Icon::new([fret_render::IconPath::new(
         path,
@@ -680,7 +936,7 @@ where
     F: FnMut(PanePlacement, &mut DrawList, &mut TextLayoutCache) -> Result<(), HostError>,
 {
     if let Some(top) = surface.bars[0] {
-        painter.paint_pane(top)?;
+        painter.paint_content(top)?;
     }
     let work = rect(surface.layout().bounds);
     if surface.has_work_area() {
@@ -690,6 +946,10 @@ where
                 .list
                 .push(DrawCmd::PushClip(ClipShape::host_rect(work)));
         }
+        painter.titles.card_bounds.clear();
+        if let Some(color) = painter.palette.resolved_canvas_backdrop() {
+            painter.fill(surface.layout().bounds, color);
+        }
         let result = fret_dockspace::paint_surface(surface, painter);
         if clip {
             painter.list.push(DrawCmd::PopClip);
@@ -697,7 +957,7 @@ where
         result?;
     }
     if let Some(bottom) = surface.bars[1] {
-        painter.paint_pane(bottom)?;
+        painter.paint_content(bottom)?;
     }
     Ok(())
 }
