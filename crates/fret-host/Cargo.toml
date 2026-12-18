@@ -24,6 +24,7 @@ backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:po
 bundled-fonts = ["fret-core/bundled-fonts", "dep:ttf-noto-sans"]
 complex-scripts = ["fret-core/complex-scripts"]
 devtools = ["dep:fret-devtools"]
+external-driver = ["dep:serde", "dep:serde_json"]
 gamepad = ["dep:gilrs"]
 hot-reload = ["dep:kqueue", "dep:notify", "fret-data/hot-reload"]
 system-fonts = ["fret-core/system-fonts", "dep:fontique", "dep:fonttide"]
@@ -87,6 +88,8 @@ fret-wgpu = { workspace = true, optional = true, features = ["raster-png"] }
 notify = { version = "9", default-features = false, features = ["macos_fsevent"], optional = true }
 pollster = { workspace = true, optional = true }
 raw-window-handle = { workspace = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 softbuffer = { version = "0.4", default-features = false, optional = true, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 sys-locale = "0.3"
 ttf-noto-sans = { workspace = true, optional = true }

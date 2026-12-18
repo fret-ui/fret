@@ -28,6 +28,8 @@ use fret_data::{
     patch::{CustomTagSpec, EnvironmentScope, MountOptions, MountedBlueprint},
 };
 use fret_grid::DATA_GRID_TAG;
+#[cfg(test)]
+use fret_host::session::HostSession;
 use fret_host::{
     AppHost, HostWindowId, SurfaceId,
     session::{
@@ -35,8 +37,6 @@ use fret_host::{
         HostedSurface, RedrawPolicy,
     },
 };
-#[cfg(test)]
-use fret_host::session::HostSession;
 #[cfg(test)]
 use fret_render::Color;
 use fret_render::UiSurface;

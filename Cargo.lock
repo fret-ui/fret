@@ -1377,6 +1377,7 @@ dependencies = [
  "png",
  "pollster",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "softbuffer",
  "sys-locale",
