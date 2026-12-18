@@ -216,6 +216,12 @@ impl ChromeFrame {
         });
     }
 
+    pub(super) fn icon(&mut self, icon: &fret_render::Icon, bounds: Rect, ink: Color, clip: Rect) {
+        if let Some(visible) = icon.paint_bounds(bounds, None).intersection(clip) {
+            self.draw(visible, ChromePaint::Icon(icon.id(), ink, bounds));
+        }
+    }
+
     pub(super) fn label(
         &mut self,
         bounds: Rect,
@@ -335,7 +341,13 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
     let accent = Color::from_srgb8(230, 143, 34, 255);
     let border = BorderWidths::default();
     let paint = QuadPaint::default();
-    for frame in 0..9 {
+    let edge = ["M0 0V24", "M24 0V24"].map(|path| {
+        fret_render::Icon::new([fret_render::IconPath::new(
+            path,
+            fret_render::IconStyle::Stroke { width: 8. },
+        )])
+    });
+    for frame in 0usize..12 {
         let prior = source.revision();
         let mut local = DamageRegion::EMPTY;
         if matches!(frame, 0 | 1 | 4 | 5 | 6) {
@@ -387,6 +399,14 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                 chrome_quad,
                 ChromePaint::Quad(chrome_quad, chrome_ink, border, paint, None),
             );
+            if let Some(icon) = frame.checked_sub(9usize).and_then(|i| edge.get(i)) {
+                let bounds = Rect::new(56., 9., 24., 24.);
+                let clip = Rect::new(48., 6., 40., 30.);
+                list.push(DrawCmd::PushClip(fret_render::ClipShape::rect(clip)));
+                list.push_icon(icon, bounds, Color::WHITE);
+                list.push(DrawCmd::PopClip);
+                damage.chrome().icon(icon, bounds, Color::WHITE, clip);
+            }
             compose_pane(list, &source, pane, |id| id)
         })
         .unwrap();
@@ -405,6 +425,7 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                 (101..(width * height / 4) as usize).contains(&touched),
                 "pane and chrome touched {touched} pixels"
             ),
+            9..=11 => assert!(!region.is_full() && !region.is_empty()),
             _ => assert!(region.is_empty()),
         }
         if matches!(frame, 4..=8) {

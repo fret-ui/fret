@@ -235,6 +235,78 @@ export component Main() {
     }
 
     #[test]
+    fn registry_icon_preserves_fills_when_resizing_strokes() {
+        use fret_compiler::{CompileOptions, MemoryPackageFs};
+        let svg = r#"<svg><path d="M1 1H4V4Z"/><path d="M5 5H15V15H5Z M6 6H9V9H6Z" fill-rule="evenodd"/><path d="M3 20H21" fill="none" stroke="black" stroke-width="4"/></svg>"#;
+        let registry = include_str!("../../../registries/fret-ui-icons/src/index.fret");
+        let source = [
+            "@fret(1)\nexport tokens Icons { default_color: Color = #757575 }\n",
+            &registry[registry.find("export component Icon(").unwrap()..],
+            r#"
+const mixed: AssetRef<Icon> = "assets/mixed.svg"
+export component Main() { Icon(glyph: mixed, size: 24dp, key: "mixed") }"#,
+        ]
+        .concat();
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text("fret.toml", "[package]\nname = 'icons'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[assets]\ninclude = ['assets/*.svg']\n");
+        fs.insert_text("src/main.fret", &source);
+        fs.insert_text("assets/mixed.svg", svg);
+        let bundle =
+            FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
+        let vectors = [(
+            bundle.asset(0).unwrap().digest,
+            Icon::from_svg_bytes(svg.as_bytes()).unwrap(),
+        )];
+        let mut options = BundleMountOptions::default();
+        options.icons = &vectors;
+        let mut tree = UiTree::new();
+        let mount = bundle
+            .mount("Main", &mut tree, &mut DataStore::new(), options)
+            .unwrap();
+        let paths = icon(&tree, tree.find_by_key(mount.root(), "mixed").unwrap()).paths();
+        assert_eq!(paths[0].style, IconStyle::Fill);
+        assert_eq!(paths[1].style, IconStyle::EvenOddFill);
+        assert_eq!(paths[2].style, IconStyle::Stroke { width: 1.5 });
+    }
+
+    #[test]
+    fn named_icon_keys_are_checked_before_mount_and_reload() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+export component Main() { icon &target(path: "icon://a") }"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let keys = [
+            ("a", Icon::from_svg_bytes(BRAND).unwrap()),
+            ("a", Icon::from_svg_bytes(LINE).unwrap()),
+        ];
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_named_icons(&keys),
+            )
+            .unwrap();
+        for name in ["", " a", "a ", "a\0b", "icon://a"] {
+            let bad = [(name, keys[0].1.clone())];
+            let options = BundleMountOptions::default().with_named_icons(&bad);
+            assert!(
+                bundle
+                    .mount("Main", &mut tree, &mut store, options)
+                    .is_err()
+            );
+            assert!(
+                mount
+                    .reload(&bundle, "Main", &mut tree, &mut store, options)
+                    .is_err()
+            );
+            assert_eq!(icon(&tree, mount.named_node("target").unwrap()), &keys[1].1);
+        }
+    }
+
+    #[test]
     fn dynamic_paths_cancel_pending_readers_and_clear_on_null() {
         let bundle = FretBundle::compile_single_module(
             r#"@fret(1)
@@ -257,6 +329,35 @@ export component Main() { icon &target(path: glyph) }"#,
             .unwrap();
         let node = mount.named_node("target").unwrap();
         assert_eq!(icon(&tree, node).paths().len(), 2);
+        let values: [UiValue; 2] = ["icon://b".into(), "icon://a".into()];
+        let mut alternate = || {
+            for value in &values {
+                assert!(store.set(path, value.clone()));
+                mount.flush(&mut tree, &mut store).unwrap();
+            }
+        };
+        for _ in 0..4 {
+            alternate();
+        }
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..64 {
+                alternate();
+            }
+        });
+        assert_eq!(allocations.count_total, 0);
+        for invalid in [
+            "icon://",
+            "icon:// a",
+            "icon://a ",
+            "icon://a\0b",
+            "icon://icon://a",
+        ] {
+            assert!(store.set(path, invalid.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(icon(&tree, node).paths().is_empty());
+        }
+        assert!(store.set(path, "icon://a".into()));
+        mount.flush(&mut tree, &mut store).unwrap();
         assert!(store.remove_icon("a"));
         for (value, stale, expected) in [
             ("icon://b".into(), "a", Some("M3 3L12 21L21 3")),

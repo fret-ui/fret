@@ -208,6 +208,18 @@ fn legacy_ink_and_chrome_overrides_adapt_derived_tab_inks_and_splitter() {
 }
 
 #[test]
+fn dirty_cue_contrasts_with_each_mixed_theme_surface() {
+    let mut theme = DockChromeTheme::dark();
+    theme.chrome = Color::BLACK;
+    theme.selected = Color::WHITE;
+    theme.hover = Color::from_srgb8(96, 96, 96, 255);
+    theme.pressed = Color::from_srgb8(192, 192, 192, 255);
+    for fill in [theme.chrome, theme.selected, theme.hover, theme.pressed] {
+        assert!(contrast_ratio(theme.dirty_indicator_for(fill), fill) >= 3.);
+    }
+}
+
+#[test]
 fn card_tokens_sanitize_non_finite_inputs() {
     let mut theme = DockChromeTheme::dark();
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.] {
@@ -737,6 +749,17 @@ fn dock_config_and_drawer_mode_reach_the_offscreen_composite() {
         theme: custom_theme(),
     };
     assert_eq!(host.dock_layout_config().unwrap().pane_gap, 0.);
+    let before = host.dock_layout_config().unwrap().clone();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.] {
+        let mut invalid = before.clone();
+        invalid.pane_gap = bad;
+        assert!(matches!(
+            host.set_dock_layout_config(invalid),
+            Err(fret_host::HostError::Dock)
+        ));
+        assert_eq!(host.dock_layout_config(), Some(&before));
+    }
+    assert!(!host.set_dock_layout_config(before).unwrap());
     let config = LayoutConfig::island();
     assert!(host.set_dock_layout_config(config.clone()).unwrap());
     let spaced = host
@@ -775,6 +798,89 @@ fn dock_config_and_drawer_mode_reach_the_offscreen_composite() {
     assert_eq!(pixel(&island, 466, 90), rgba([28, 34, 44]));
     assert_eq!(pixel(&island, 400, 90), rgba([32, 32, 46]));
     maybe_save_png(&island, "dock-island.png");
+}
+
+#[cfg(feature = "backend-cpu")]
+#[test]
+fn split_island_gap_occludes_main_pixels_and_pane_hits() {
+    use dockspace::{
+        Axis, DockLayout, DockNode, DockPolicy, DockRoot, DockSide, DockSurface, Dockspace,
+        EdgeDockMode, EdgeDockSpec, LayoutDirection, LogicalRect, RootId,
+    };
+    use fret_core::{
+        layout::Direction,
+        text::{TextLayoutCache, TextStyle},
+    };
+    use fret_dockspace::{DockChromeState, StaticMetrics, TabLabelMeasurer, TabTextNodes};
+    use support::*;
+    let surface = dockspace::SurfaceId::const_new::<1>();
+    let drawer = DockNode::equal_split(
+        Axis::Vertical,
+        [
+            DockNode::pane(item(ASSETS)),
+            DockNode::pane(item(INSPECTOR)),
+        ],
+    )
+    .unwrap();
+    let layout = DockLayout::new([DockSurface::new(
+        surface,
+        DockRoot::new(RootId::const_new::<1>(), DockNode::pane(item(SCENE))),
+    )
+    .with_edge_dock(
+        EdgeDockSpec::new(
+            DockSide::Right,
+            DockRoot::new(RootId::const_new::<2>(), drawer),
+            180.,
+        )
+        .with_mode(EdgeDockMode::Island),
+    )])
+    .unwrap();
+    let mut host = build_session();
+    host.set_dockspace(layout.clone()).unwrap();
+    let mut config = host.dock_layout_config().unwrap().clone();
+    config.pane_gap = 8.;
+    host.set_dock_layout_config(config.clone()).unwrap();
+    let mut theme = DockChromeTheme::dark();
+    theme.canvas_backdrop = Some(color([255, 240, 80]));
+    theme.group_corner_radius = 8.;
+    let image = host
+        .capture_dock_composite(&mut ThemeApp { theme }, coordinates())
+        .unwrap();
+    save_png(&image, "island-gap.png", "FRET_CAPTURE_P42_DOCK_PNG_DIR");
+    let mut dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();
+    *dock.config_mut() = config;
+    let mut text = TextLayoutCache::new();
+    let mut nodes = TabTextNodes::new();
+    let style = TextStyle::default();
+    let frame = DockChromeState::new()
+        .solve(
+            &dock,
+            surface,
+            LogicalRect::new(0., 0., WIDTH.into(), HEIGHT.into()).unwrap(),
+            LayoutDirection::Ltr,
+            &StaticMetrics::default(),
+            &mut TabLabelMeasurer::new(
+                &mut text,
+                &mut nodes,
+                style.resolve(Direction::Ltr, None, 16.),
+                1.,
+            ),
+        )
+        .unwrap();
+    let gap = frame
+        .layout()
+        .all_splitters()
+        .next()
+        .unwrap()
+        .draw_bounds
+        .center();
+    assert!(frame.pane_hit(gap).is_none());
+    assert_eq!(
+        pixel(&image, gap.x() as usize, gap.y() as usize),
+        rgba([255, 240, 80])
+    );
+    assert_eq!(pixel(&image, 100, gap.y() as usize), rgba([28, 34, 44]));
+    assert_eq!(pixel(&image, gap.x() as usize, 40), rgba([24, 40, 44]));
 }
 
 #[cfg(feature = "backend-cpu")]
@@ -930,6 +1036,30 @@ fn card_workspace_mirrors_decorations_actions_and_clips_opaque_panes() {
                 "{name} action {center}"
             );
         }
+        let scene_group = host.dock_tabs_node(SCENE).unwrap();
+        let inspector_group = host.dock_tabs_node(INSPECTOR).unwrap();
+        host.set_dock_group_header_action_visual(inspector_group, Id::Float, Default::default());
+        assert_eq!(
+            host.capture_dock_composite(&mut app, coords)
+                .unwrap()
+                .rgba(),
+            image.rgba()
+        );
+        host.set_dock_group_header_action_visual(scene_group, Id::Float, Default::default());
+        assert_ne!(
+            host.capture_dock_composite(&mut app, coords)
+                .unwrap()
+                .rgba(),
+            image.rgba()
+        );
+        host.clear_dock_group_header_action_visual(scene_group, Id::Float);
+        host.clear_dock_group_header_action_visual(inspector_group, Id::Float);
+        assert_eq!(
+            host.capture_dock_composite(&mut app, coords)
+                .unwrap()
+                .rgba(),
+            image.rgba()
+        );
         host.clear_dock_header_action_visual(Id::Float);
         let fallback = host.capture_dock_composite(&mut app, coords).unwrap();
         assert_ne!(image.rgba(), fallback.rgba());

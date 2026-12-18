@@ -46,6 +46,49 @@ impl WorkspaceManager {
         dock: &mut Dockspace,
         config: LayoutConfig,
     ) -> Result<bool, DockError> {
+        if [
+            config.surface_padding.left,
+            config.surface_padding.right,
+            config.surface_padding.top,
+            config.surface_padding.bottom,
+            config.island_inset.left,
+            config.island_inset.right,
+            config.island_inset.top,
+            config.island_inset.bottom,
+            config.tabs_chrome.header_height,
+            config.tabs_chrome.left,
+            config.tabs_chrome.right,
+            config.tabs_chrome.top,
+            config.tabs_chrome.bottom,
+            config.pane_gap,
+            config.edge_dock_gap,
+            config.tear_off_threshold,
+            config.splitter_thickness,
+            config.splitter_hit_extent,
+            config.junction_hit_extent,
+            config.minimum_pane_size.width(),
+            config.minimum_pane_size.height(),
+            config.minimum_floating_size.width(),
+            config.minimum_floating_size.height(),
+            config.floating_title_height,
+            config.floating_border_width,
+            config.floating_resize_extent,
+            config.guide_button_extent,
+            config.guide_gap,
+            config.guide_outer_inset,
+            config.guide_hysteresis,
+            config.edge_drop_fraction,
+            config.default_collapsed_strip_extent,
+            config.edge_dock_resize_hit_extent,
+            config.edge_dock_collapse_threshold,
+        ]
+        .iter()
+        .any(|&value| !value.is_finite() || value < 0.)
+        {
+            return Err(DockError::PolicyRejected(
+                "layout geometry must be finite and nonnegative",
+            ));
+        }
         if dock.config() == &config {
             return Ok(false);
         }

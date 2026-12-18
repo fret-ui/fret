@@ -431,6 +431,20 @@ impl DockChromeTheme {
         }
     }
 
+    /// Resolves the dirty cue against the fill actually painted for this tab state.
+    #[must_use]
+    pub fn dirty_indicator_for(&self, fill: Color) -> Color {
+        let preferred = self.resolved_dirty_indicator();
+        let fill = sanitize_color(fill);
+        if self.dirty_indicator.is_some() || contrast_ratio(preferred, fill) >= 3. {
+            preferred
+        } else if contrast_ratio(Color::WHITE, fill) >= contrast_ratio(Color::BLACK, fill) {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        }
+    }
+
     pub fn dark() -> Self {
         Self {
             hover: Color::from_srgb8(68, 80, 98, 255),
@@ -654,6 +668,7 @@ impl DockTabDecoration {
 pub struct DockHeaderActionVisual {
     icon: Option<fret_render::Icon>,
     label: String,
+    tooltip: Option<String>,
 }
 
 impl DockHeaderActionVisual {
@@ -669,6 +684,18 @@ impl DockHeaderActionVisual {
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = label.into();
         self
+    }
+
+    /// Provides a description for the header button.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// Returns the optional header button description.
+    pub fn tooltip(&self) -> Option<&str> {
+        self.tooltip.as_deref()
     }
 
     /// Returns the custom icon, if configured.
@@ -711,7 +738,45 @@ impl TabInsets {
 #[derive(Clone, Default)]
 pub(super) struct DockVisuals {
     pub(super) tabs: HashMap<ItemId, DockTabDecoration>,
-    pub(super) actions: HashMap<HeaderActionId, DockHeaderActionVisual>,
+    actions: Arc<HeaderVisuals>,
+    changed_tabs: HashSet<ItemId>,
+}
+
+#[derive(Clone, Default)]
+struct HeaderVisuals {
+    global: HashMap<HeaderActionId, DockHeaderActionVisual>,
+    groups: HashMap<(dockspace::NodeId, HeaderActionId), DockHeaderActionVisual>,
+}
+
+impl HeaderVisuals {
+    fn get(
+        &self,
+        node: dockspace::NodeId,
+        action: HeaderActionId,
+    ) -> Option<&DockHeaderActionVisual> {
+        self.groups
+            .get(&(node, action))
+            .or_else(|| self.global.get(&action))
+    }
+}
+
+impl DockVisuals {
+    pub(super) fn action(
+        &self,
+        node: dockspace::NodeId,
+        action: HeaderActionId,
+    ) -> Option<&DockHeaderActionVisual> {
+        self.actions.get(node, action)
+    }
+
+    fn set_tab(&mut self, item: ItemId, decoration: DockTabDecoration) {
+        self.changed_tabs.insert(item);
+        if decoration == DockTabDecoration::default() {
+            self.tabs.remove(&item);
+        } else {
+            self.tabs.insert(item, decoration);
+        }
+    }
 }
 
 type ChromeHit = (
@@ -721,7 +786,6 @@ type ChromeHit = (
 pub(super) struct DockTitles {
     pub(super) nodes: TabTextNodes,
     pub(super) visuals: Arc<DockVisuals>,
-    pub(super) decoration_width: f64,
     pub(super) card_bounds: HashMap<ItemId, LogicalRect>,
     pub(super) metrics: DockMetrics,
     pub(super) hover: Option<ChromeHit>,
@@ -739,7 +803,6 @@ impl Default for DockTitles {
         Self {
             nodes: TabTextNodes::default(),
             visuals: Arc::clone(&EMPTY),
-            decoration_width: 0.,
             card_bounds: HashMap::new(),
             metrics: DockMetrics::default(),
             hover: None,
@@ -934,7 +997,6 @@ impl DockContainer {
         copy.chrome = self.chrome.clone();
         copy.titles.metrics = self.titles.metrics;
         copy.titles.visuals = Arc::clone(&self.titles.visuals);
-        copy.titles.decoration_width = self.titles.decoration_width;
         copy.metrics = self.metrics;
         copy.theme = self.theme;
         copy.pending_reveal = self.pending_reveal;
@@ -1037,6 +1099,29 @@ impl DockContainer {
             return None;
         }
         self.a11y.chrome_action(node)
+    }
+
+    pub(super) fn header_action_visible(
+        &self,
+        group: dockspace::NodeId,
+        action: HeaderActionId,
+    ) -> bool {
+        let Some(frame) = &self.presented else {
+            return false;
+        };
+        let surface = &frame.surface;
+        let Some(bounds) = surface
+            .strip(group)
+            .and_then(|strip| strip.action_bounds(action))
+        else {
+            return false;
+        };
+        !self.a11y.modal_scope.blocks(None)
+            && surface.matches(&self.dock)
+            && self.chrome.has_header_action(group, action)
+            && matches!(surface.hit_test(bounds.center()), Some(fret_dockspace::SurfaceHit::TabStrip {
+                tabs_node, hit: fret_dockspace::dockspace_chrome::TabStripHit::Action(id), ..
+            }) if tabs_node == group && id == action)
     }
 
     pub(super) fn dispatch_splitter(
@@ -1399,7 +1484,7 @@ impl DockContainer {
 
     fn mark_closed(&mut self, item: ItemId) {
         if self.titles.visuals.tabs.contains_key(&item) {
-            Arc::make_mut(&mut self.titles.visuals).tabs.remove(&item);
+            Arc::make_mut(&mut self.titles.visuals).set_tab(item, Default::default());
         }
         self.closing.insert(self.surface(item));
     }
@@ -1476,7 +1561,6 @@ impl DockContainer {
             self.titles.metrics = environment;
             self.chrome.reset_interaction();
             self.chrome.strip_config = Default::default();
-            self.titles.decoration_width = 0.;
             let cfg = &mut self.chrome.strip_config;
             cfg.min_tab_width *= factor;
             cfg.max_tab_width *= factor;
@@ -1487,26 +1571,6 @@ impl DockContainer {
                 environment.header_height.max(20.) * factor;
             self.popup_highlight = None;
             self.reveal_popup_highlight = false;
-        }
-        // The kit measures plain titles and shares one padding budget across strips.
-        // Reserve the widest pair of adornments and redistribute it at paint time.
-        let height = self.dock.config().tabs_chrome.header_height;
-        let width = self
-            .titles
-            .visuals
-            .tabs
-            .values()
-            .map(|tab| {
-                let insets = TabInsets::new(tab, palette.resolved_tab_icon_size(), height);
-                insets.leading() + insets.trailing()
-            })
-            .fold(0., f64::max);
-        let delta = width - self.titles.decoration_width;
-        if delta != 0. {
-            let cfg = &mut self.chrome.strip_config;
-            cfg.tab_horizontal_padding += delta;
-            cfg.max_tab_width += delta;
-            self.titles.decoration_width = width;
         }
         self.titles.popup = self.chrome.open_popup_node();
         self.titles.highlight = self.popup_highlight;
@@ -1531,6 +1595,25 @@ impl DockContainer {
             } else {
                 fallback
             };
+            let insets = self
+                .titles
+                .visuals
+                .tabs
+                .get(&item)
+                .map(|tab| {
+                    TabInsets::new(
+                        tab,
+                        palette.resolved_tab_icon_size(),
+                        self.dock.config().tabs_chrome.header_height,
+                    )
+                })
+                .unwrap_or_default();
+            if self
+                .titles
+                .set_decoration_width(item, insets.leading() + insets.trailing())
+            {
+                self.solve_cache.solved = None;
+            }
             self.solve_cache.metrics.set(item, sizing);
         }
         let metrics = self.solve_cache.metrics.clone();
@@ -1709,8 +1792,29 @@ impl DockContainer {
         self.pane_presentations
             .retain(|_, pane| pane.last_seen == epoch);
         self.a11y.retain_splitters(&surface);
-        self.a11y.visuals = Arc::clone(&self.titles.visuals);
+        self.commit_visuals();
         self.presented = Some(DockPresentation { surface, mapping });
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn commit_visuals(&mut self) {
+        // Only publish changes after presentation. Never share the mutable tab map
+        // with AccessKit, since a single dirty edit would detach the entire workspace.
+        if !self.titles.visuals.changed_tabs.is_empty() {
+            let visuals = Arc::make_mut(&mut self.titles.visuals);
+            for item in visuals.changed_tabs.drain() {
+                if visuals
+                    .tabs
+                    .get(&item)
+                    .is_some_and(DockTabDecoration::is_dirty)
+                {
+                    self.a11y.dirty_tabs.insert(item);
+                } else {
+                    self.a11y.dirty_tabs.remove(&item);
+                }
+            }
+        }
+        self.a11y.actions = Arc::clone(&self.titles.visuals.actions);
     }
 
     pub(super) fn pane_presentation(&self, pane: PanePlacement) -> Option<u64> {
@@ -1745,7 +1849,8 @@ impl HostSession {
         config: dockspace::LayoutConfig,
     ) -> Result<bool, HostError> {
         let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
-        let changed = WorkspaceManager::set_layout_config(&mut dock.dock, config)?;
+        let changed = WorkspaceManager::set_layout_config(&mut dock.dock, config)
+            .map_err(|_| HostError::Dock)?;
         if changed {
             self.redraw_dock_workspace();
         }
@@ -1795,13 +1900,7 @@ impl HostSession {
         {
             return Ok(());
         }
-        let tabs = &mut Arc::make_mut(&mut dock.titles.visuals).tabs;
-        if decoration == DockTabDecoration::default() {
-            tabs.remove(&item);
-        } else {
-            tabs.insert(item, decoration);
-        }
-        dock.solve_cache.solved = None;
+        Arc::make_mut(&mut dock.titles.visuals).set_tab(item, decoration);
         self.redraw_dock_workspace();
         Ok(())
     }
@@ -1823,26 +1922,56 @@ impl HostSession {
         action: HeaderActionId,
         visual: DockHeaderActionVisual,
     ) {
-        if let Some(dock) = &mut self.dock
-            && dock.titles.visuals.actions.get(&action) != Some(&visual)
-        {
-            Arc::make_mut(&mut dock.titles.visuals)
-                .actions
-                .insert(action, visual);
-            self.redraw_dock_workspace();
-        }
+        self.update_header_visual(None, action, Some(visual));
     }
 
     /// Restores the built-in glyph and accessible name for an action.
     pub fn clear_dock_header_action_visual(&mut self, action: HeaderActionId) {
-        if let Some(dock) = &mut self.dock
-            && dock.titles.visuals.actions.contains_key(&action)
-        {
-            Arc::make_mut(&mut dock.titles.visuals)
-                .actions
-                .remove(&action);
-            self.redraw_dock_workspace();
+        self.update_header_visual(None, action, None);
+    }
+
+    /// Overrides a header button in one tab group only.
+    pub fn set_dock_group_header_action_visual(
+        &mut self,
+        node: dockspace::NodeId,
+        action: HeaderActionId,
+        visual: DockHeaderActionVisual,
+    ) {
+        self.update_header_visual(Some(node), action, Some(visual));
+    }
+
+    /// Restores the workspace default for one group's action.
+    pub fn clear_dock_group_header_action_visual(
+        &mut self,
+        node: dockspace::NodeId,
+        action: HeaderActionId,
+    ) {
+        self.update_header_visual(Some(node), action, None);
+    }
+
+    fn update_header_visual(
+        &mut self,
+        node: Option<dockspace::NodeId>,
+        action: HeaderActionId,
+        visual: Option<DockHeaderActionVisual>,
+    ) {
+        let Some(dock) = &mut self.dock else { return };
+        let actions = &mut Arc::make_mut(&mut dock.titles.visuals).actions;
+        let old = match node {
+            Some(group) => actions.groups.get(&(group, action)),
+            None => actions.global.get(&action),
+        };
+        if old == visual.as_ref() {
+            return;
         }
+        let actions = Arc::make_mut(actions);
+        match (node, visual) {
+            (Some(group), Some(visual)) => actions.groups.insert((group, action), visual),
+            (Some(group), None) => actions.groups.remove(&(group, action)),
+            (None, Some(visual)) => actions.global.insert(action, visual),
+            (None, None) => actions.global.remove(&action),
+        };
+        self.redraw_dock_workspace();
     }
 
     /// Sets logical leading and trailing slots. Two empty slices remove the registration.
@@ -2015,6 +2144,10 @@ impl HostSession {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DockChromeAction {
+    HeaderAction {
+        group: dockspace::NodeId,
+        action: HeaderActionId,
+    },
     Splitter {
         id: dockspace::SplitterId,
     },
@@ -2049,7 +2182,8 @@ impl SplitterNode {
 
 #[derive(Default)]
 pub(super) struct DockAccessibility {
-    visuals: Arc<DockVisuals>,
+    dirty_tabs: HashSet<ItemId>,
+    actions: Arc<HeaderVisuals>,
     pub(super) active: bool,
     pub(super) next_scroll_update: Option<Instant>,
     projection_dirty: bool,
@@ -2150,7 +2284,8 @@ impl DockAccessibility {
         *self = Self {
             active,
             projection_dirty: active,
-            visuals: Arc::clone(&self.visuals),
+            dirty_tabs: std::mem::take(&mut self.dirty_tabs),
+            actions: Arc::clone(&self.actions),
             splitter_focus: self.splitter_focus,
             modal_scope: self.modal_scope,
             ..Default::default()
@@ -2322,8 +2457,7 @@ impl DockAccessibility {
                     tab.set_label(title);
                     if member
                         .item
-                        .and_then(|item| self.visuals.tabs.get(&item))
-                        .is_some_and(DockTabDecoration::is_dirty)
+                        .is_some_and(|item| self.dirty_tabs.contains(&item))
                     {
                         tab.set_description("Unsaved changes");
                     }
@@ -2391,8 +2525,15 @@ impl DockAccessibility {
                     let (id, button) = native_dock::header_button(
                         solved_tabs.node,
                         action,
-                        self.visuals.actions.get(&action.id),
+                        self.actions.get(solved_tabs.node, action.id),
                         mapping,
+                    );
+                    self.chrome_actions.insert(
+                        id,
+                        DockChromeAction::HeaderAction {
+                            group: solved_tabs.node,
+                            action: action.id,
+                        },
                     );
                     list_children.push(id);
                     nodes.push((id, button));
@@ -2865,12 +3006,16 @@ mod chrome_tests {
             &[HeaderActionSlot::new(HeaderActionId::Pin, 28., 1)],
         );
         let visuals = Arc::make_mut(&mut dock.titles.visuals);
-        visuals
-            .tabs
-            .insert(item, DockTabDecoration::default().with_dirty(true));
-        visuals.actions.insert(
+        visuals.set_tab(item, DockTabDecoration::default().with_dirty(true));
+        Arc::make_mut(&mut visuals.actions).global.insert(
             custom,
-            DockHeaderActionVisual::default().with_label("Run preview"),
+            DockHeaderActionVisual::default().with_label("Default preview"),
+        );
+        Arc::make_mut(&mut visuals.actions).groups.insert(
+            (group, custom),
+            DockHeaderActionVisual::default()
+                .with_label("Run preview")
+                .with_tooltip("Preview scene"),
         );
         let mut text = TextLayoutCache::new();
         let mapping = SurfaceCoordinates::new([480, 180], 1., 1.).mapping();
@@ -2914,7 +3059,173 @@ mod chrome_tests {
                 .unwrap();
             assert_eq!(button.role(), Role::Button);
             assert_eq!(button.bounds(), Some(dock_rect(slot.bounds, mapping)));
+            assert!(button.supports_action(accesskit::Action::Click));
+            if slot.id == custom {
+                assert_eq!(button.description(), Some("Preview scene"));
+            }
         }
+        use super::super::{
+            HostedSurface,
+            driver::{Driver, native_shutdown::NoWindows},
+        };
+        #[derive(Default)]
+        struct App(Vec<(dockspace::NodeId, HeaderActionId)>);
+        impl HostApp for App {
+            fn on_dock_header_action(&mut self, node: dockspace::NodeId, action: HeaderActionId) {
+                self.0.push((node, action));
+            }
+        }
+        let mut tree = fret_core::UiTree::new();
+        let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+        let pane = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut host =
+            HostSession::new_with_fonts(Default::default(), pane, crate::FontPolicy::BundledOnly);
+        let target_node = dock
+            .a11y
+            .published_chrome_node(DockChromeAction::HeaderAction {
+                group,
+                action: custom,
+            })
+            .unwrap();
+        #[derive(Debug)]
+        struct Wake;
+        impl winit::event_loop::EventLoopProxyProvider for Wake {
+            fn wake_up(&self) {}
+        }
+        let (proxy, receiver) = super::super::HostEventProxy::channel(
+            winit::event_loop::EventLoopProxy::new(Arc::new(Wake)),
+        );
+        host.proxy = Some(proxy);
+        host.dock = Some(Box::new(dock));
+        let mut driver = Driver::new(host, App::default());
+        let click = |driver: &mut Driver<App>| {
+            driver.dispatch_dock_chrome(
+                &NoWindows,
+                true,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_node,
+                    target_tree: accesskit::TreeId::ROOT,
+                    data: None,
+                },
+            );
+        };
+        click(&mut driver);
+        assert_eq!(driver.app.0, [(group, custom)]);
+        let event = receiver.try_recv().unwrap();
+        assert!(
+            matches!(event, super::super::HostEvent::DockHeaderAction {window: HostWindowId::PRIMARY,node,action} if node==group && action==custom)
+        );
+        driver.handle_host_event(&NoWindows, event);
+        driver
+            .session
+            .dock
+            .as_mut()
+            .unwrap()
+            .a11y
+            .set_modal_scope(DockModalScope::Blocked);
+        click(&mut driver);
+        let dock = driver.session.dock.as_mut().unwrap();
+        dock.a11y.set_modal_scope(DockModalScope::Open);
+        dock.chrome.set_header_actions(group, &[], &[]);
+        click(&mut driver);
+        let dock = driver.session.dock.as_mut().unwrap();
+        dock.chrome
+            .set_header_actions(group, &[HeaderActionSlot::new(custom, 500., 1)], &[]);
+        let hidden = dock
+            .prepare(&(), &mut text, mapping.logical_size(), 1.)
+            .unwrap();
+        assert!(hidden.strip(group).unwrap().action_bounds(custom).is_none());
+        dock.present_for_test(hidden, mapping).unwrap();
+        click(&mut driver);
+        let dock = driver.session.dock.as_mut().unwrap();
+        dock.chrome
+            .set_header_actions(group, &[HeaderActionSlot::new(custom, 28., 1)], &[]);
+        let visible = dock
+            .prepare(&(), &mut text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(visible, mapping).unwrap();
+        dock.dock.config_mut().pane_gap += 1.;
+        click(&mut driver);
+        assert_eq!(driver.app.0, [(group, custom)]);
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn dock_decoration_measurement_and_dirty_edits_are_local() {
+        use super::super::{HostedSurface, SurfaceCoordinates};
+        use fret_core::behaviors::KeepLifecycle;
+        let pane = || {
+            let mut tree = fret_core::UiTree::new();
+            let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+            HostedSurface::new(tree, Default::default(), Default::default(), root)
+        };
+        let mut host =
+            HostSession::new_with_fonts(Default::default(), pane(), crate::FontPolicy::BundledOnly);
+        assert!(host.text.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
+        for id in 2..=16 {
+            assert!(host.add_tab(SurfaceId(id), pane(), KeepLifecycle::Keep));
+        }
+        host.set_dockspace(DockLayout::single(DockNode::tabs(
+            (1..=16).map(|id| ItemId::try_new(id).unwrap()),
+        )))
+        .unwrap();
+        let group = host.dock_tabs_node(SurfaceId::ROOT).unwrap();
+        let mapping = SurfaceCoordinates::new([2400, 180], 1., 1.).mapping();
+        let prepare = |host: &mut HostSession| {
+            let dock = host.dock.as_mut().unwrap();
+            let frame = dock
+                .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+                .unwrap();
+            let solved = frame.dock.clone();
+            dock.present_for_test(frame, mapping).unwrap();
+            solved
+        };
+        let before = prepare(&mut host);
+        let width = |frame: &SolvedSurface, i: usize| {
+            frame.strip(group).unwrap().tabs[i].full_bounds.width()
+        };
+        let icon = |path: &'static str| {
+            fret_render::Icon::new([fret_render::IconPath::new(
+                path,
+                fret_render::IconStyle::Fill,
+            )])
+        };
+        let decorated = DockTabDecoration::default()
+            .with_icon(Some(icon("M0 0H9V9Z")))
+            .with_dirty(true);
+        host.set_dock_tab_decoration(SurfaceId::ROOT, decorated.clone())
+            .unwrap();
+        let after = prepare(&mut host);
+        assert!(width(&after, 0) > width(&before, 0));
+        assert_eq!(width(&after, 1), width(&before, 1));
+        host.set_dock_tab_decoration(
+            SurfaceId::ROOT,
+            decorated.clone().with_icon(Some(icon("M0 0H8V8Z"))),
+        )
+        .unwrap();
+        host.set_dock_group_header_action_visual(
+            group,
+            HeaderActionId::Pin,
+            DockHeaderActionVisual::default().with_tooltip("Pin"),
+        );
+        assert!(std::ptr::eq(after.layout(), prepare(&mut host).layout()));
+        for id in 2..=16 {
+            host.set_dock_tab_decoration(SurfaceId(id), decorated.clone())
+                .unwrap();
+        }
+        prepare(&mut host);
+        let allocations = allocation_counter::measure(|| {
+            for i in 0..64 {
+                host.set_dock_tab_decoration(
+                    SurfaceId::ROOT,
+                    decorated.clone().with_dirty(i % 2 == 1),
+                )
+                .unwrap();
+                host.dock.as_mut().unwrap().commit_visuals();
+            }
+        });
+        assert_eq!(allocations.count_total, 0);
     }
 
     #[test]

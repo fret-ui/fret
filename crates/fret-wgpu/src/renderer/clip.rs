@@ -151,7 +151,9 @@ impl Geometry {
         let bounded_aa = shaped && !safe.is_empty();
         let flags = (u32::from(planar) * PLANAR)
             | (u32::from(bounded_aa) * BOUNDED_AA)
-            | (u32::from(shape.hard) * HARD_BOX);
+            // Host boundaries also clip focus rings. Only square boundaries use
+            // the shader's hard box test, which bypasses the rounded contour.
+            | (u32::from(shape.hard && !rounded) * HARD_BOX);
 
         let mut shaped_parent = parent.shaped_chain;
         let affine_box =

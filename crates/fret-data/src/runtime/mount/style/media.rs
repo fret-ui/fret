@@ -202,6 +202,11 @@ impl MediaProjection {
                     .as_text()
                     .and_then(|text| text.resolve(tree, input.image().0.text_bytes()));
                 if let Some(name) = path.and_then(|path| path.strip_prefix("icon://")) {
+                    if super::super::resources::validate_icon_name(name).is_err() {
+                        self.inline_icon.asset = None;
+                        self.inline_icon.read_path(None, tree.tree().kind(node));
+                        return;
+                    }
                     self.inline_icon.path = None;
                     self.inline_icon.name = Some(
                         input

@@ -187,7 +187,7 @@ impl Card {
     }
 
     fn clip(self) -> ClipShape {
-        ClipShape::padding_box(self.bounds, self.corners, self.border, [true; 2])
+        ClipShape::host_padding_box(self.bounds, self.corners, self.border)
     }
 }
 
@@ -477,7 +477,10 @@ impl<F> Painter<'_, F> {
     ) {
         let ink = sanitize_color(ink);
         let mut style = self.titles.metrics.style();
-        if self.titles.decoration_width > 0. {
+        if member
+            .item
+            .is_some_and(|item| self.titles.visuals.tabs.contains_key(&item))
+        {
             // Keep mixed-script titles aligned to the icon regardless of paragraph direction.
             style.alignment = match self.titles.metrics.direction {
                 LayoutDirection::Ltr => fret_core::text::Alignment::Left,
@@ -511,28 +514,34 @@ impl<F> Painter<'_, F> {
         tab: &SolvedTabItem,
         direction: LayoutDirection,
         ink: Color,
+        fill: Color,
     ) {
         let layout = tab.text_layout_bounds;
-        let extra = self.titles.decoration_width;
-        if extra == 0. {
+        let Some(decoration) = member
+            .item
+            .and_then(|item| self.titles.visuals.tabs.get(&item))
+        else {
             if tab.text_bounds.width() > 0. {
                 self.label_with_ink(member, layout, tab.text_bounds, ink);
             }
             return;
-        }
+        };
         let full = tab.full_bounds;
-        let decoration = member
-            .item
-            .and_then(|item| self.titles.visuals.tabs.get(&item));
-        let insets = decoration
-            .map(|d| TabInsets::new(d, self.palette.resolved_tab_icon_size(), full.height()))
-            .unwrap_or_default();
-        let icon = decoration.and_then(|d| d.icon()).cloned();
-        // Anchor all three parts to the full tab, even when scrolling clips either end.
+        let insets = TabInsets::new(
+            decoration,
+            self.palette.resolved_tab_icon_size(),
+            full.height(),
+        );
+        let icon = decoration.icon().cloned();
+        // The strip removes base padding and the full close slot before clipping for scroll.
+        // Keep both decorations anchored to this inner interval, even on a 32dp strip.
         let rtl = direction == LayoutDirection::Rtl;
-        let left = (layout.x() - extra * 0.5).max(full.x());
-        let right = (layout.max().x() + extra * 0.5).min(full.max().x());
+        let left = layout.x().max(full.x());
+        let right = layout.max().x().min(full.max().x());
         let width = right - left;
+        if width <= 0. {
+            return;
+        }
         let x = |start: f64, size: f64| {
             if rtl {
                 right - start - size
@@ -565,7 +574,7 @@ impl<F> Painter<'_, F> {
             }
             self.quad(
                 dot,
-                self.palette.resolved_dirty_indicator(),
+                self.palette.dirty_indicator_for(fill),
                 BorderWidths::default(),
                 QuadPaint {
                     corners: Corners::all(dot.width * 0.5),
@@ -609,6 +618,7 @@ impl<F> Painter<'_, F> {
         extent: f32,
     ) {
         let bounds = rect(bounds);
+        let slot = bounds;
         let size = bounds.width.min(bounds.height).min(extent);
         let bounds = Rect::new(
             bounds.x + (bounds.width - size) * 0.5,
@@ -616,18 +626,18 @@ impl<F> Painter<'_, F> {
             size,
             size,
         );
-        self.icon(icon, bounds, ink, bounds);
+        self.list.push(DrawCmd::PushClip(ClipShape::rect(slot)));
+        self.icon(icon, bounds, ink, slot);
+        self.list.push(DrawCmd::PopClip);
     }
 
     fn icon(&mut self, icon: &fret_render::Icon, bounds: Rect, ink: Color, clip: Rect) {
         let ink = sanitize_color(ink);
-        #[cfg(feature = "backend-cpu")]
-        if let Some(chrome) = &mut self.chrome
-            && let Some(visible) = bounds.intersection(clip)
-        {
-            chrome.draw(visible, ChromePaint::Icon(icon.id(), ink, bounds));
-        }
-        if bounds.intersection(clip).is_some() {
+        if icon.paint_bounds(bounds, None).intersection(clip).is_some() {
+            #[cfg(feature = "backend-cpu")]
+            if let Some(chrome) = &mut self.chrome {
+                chrome.icon(icon, bounds, ink, clip);
+            }
             self.list.push_icon(icon, bounds, ink);
         }
     }
@@ -668,7 +678,23 @@ where
         } else {
             dock.collapsed_strip_bounds.unwrap_or(dock.bounds)
         };
-        if !dock.open || !self.cards() && self.palette.canvas_backdrop.is_none() {
+        if dock.open && dock.mode == dockspace::EdgeDockMode::Island {
+            let card = Card::new(rect(bounds), self.palette);
+            let backdrop = self
+                .palette
+                .resolved_canvas_backdrop()
+                .unwrap_or(self.palette.chrome);
+            self.quad(
+                card.bounds,
+                Color::from_linear(backdrop.r, backdrop.g, backdrop.b, 1.),
+                Default::default(),
+                QuadPaint {
+                    corners: card.corners,
+                    ..Default::default()
+                },
+                None,
+            );
+        } else if !dock.open || !self.cards() && self.palette.canvas_backdrop.is_none() {
             self.fill(bounds, self.theme().chrome);
         }
         Ok(())
@@ -747,7 +773,7 @@ where
                 inactive_tab_ink
             };
             if let Some(member) = tabs.members.get(tab.ordinal) {
-                self.tab_label(member, tab, strip.direction, tab_ink);
+                self.tab_label(member, tab, strip.direction, tab_ink, fill);
             }
             if let Some(close) = tab.close_bounds {
                 self.tab_control(tabs.node, TabStripHit::TabClose(tab.key), close, false);
@@ -786,8 +812,7 @@ where
             let icon = self
                 .titles
                 .visuals
-                .actions
-                .get(&action.id)
+                .action(tabs.node, action.id)
                 .and_then(|v| v.icon())
                 .unwrap_or_else(|| action_icon(action.id))
                 .clone();
@@ -1000,6 +1025,88 @@ pub(super) fn compose_pane(
 }
 
 #[test]
+fn dock_narrow_tab_decorations_stay_clear_of_close_slots() {
+    use super::super::DockTabDecoration;
+    use dockspace::{DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
+    use fret_dockspace::{DockChromeState, StaticMetrics};
+    let item = ItemId::const_new::<1>();
+    let surface = SurfaceId::const_new::<1>();
+    let dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::tabs([item])),
+        DockPolicy::default(),
+    )
+    .unwrap();
+    let mut titles = DockTitles::default();
+    std::sync::Arc::make_mut(&mut titles.visuals).tabs.insert(
+        item,
+        DockTabDecoration::default()
+            .with_icon(Some(line_icon("M3 3H21")))
+            .with_dirty(true),
+    );
+    let mut text = TextLayoutCache::new();
+    let mut palette = DockPalette::dark();
+    let dot = Color::from_srgb8(255, 0, 255, 255);
+    palette.dirty_indicator = Some(dot);
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        for width in [32., 48., 64.] {
+            let mut chrome = DockChromeState::new();
+            chrome.strip_config.min_tab_width = width;
+            chrome.strip_config.max_tab_width = width;
+            let frame = chrome
+                .solve(
+                    &dock,
+                    surface,
+                    LogicalRect::new(0., 0., width, 80.).unwrap(),
+                    direction,
+                    &StaticMetrics::default(),
+                    &mut TabLabelMeasurer::new(
+                        &mut text,
+                        &mut titles.nodes,
+                        titles.metrics.style(),
+                        1.,
+                    ),
+                )
+                .unwrap();
+            let tabs = frame.layout().all_tabs().next().unwrap();
+            let strip = frame.strip(tabs.node).unwrap();
+            let tab = &strip.tabs[0];
+            assert_eq!(tab.full_bounds.width(), width);
+            let close = rect(tab.close_bounds.unwrap());
+            let mut list = DrawList::new();
+            Painter {
+                list: &mut list,
+                text: &mut text,
+                titles: &mut titles,
+                strips: frame.strips(),
+                layout: None,
+                scale: 1.,
+                palette,
+                pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+                #[cfg(feature = "backend-cpu")]
+                chrome: None,
+            }
+            .paint_tabs_chrome(surface, tabs, Some(strip))
+            .unwrap();
+            let dots: Vec<_> = list
+                .commands()
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCmd::SdfQuad { bounds, fill, .. } if *fill == dot => Some(bounds),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                dots.len(),
+                usize::from(tab.text_layout_bounds.width() >= 6.)
+            );
+            for bounds in dots {
+                assert!(bounds.intersection(close).is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn scroll_buttons_paint_and_scroll_logically_in_ltr_and_rtl() {
     use dockspace::{DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
     use fret_core::{PointerButton, PointerId};
@@ -1170,7 +1277,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
     use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
     use fret_render::{DamageRegion, font_resolver};
 
-    const SIZE: [u32; 2] = [64, 64];
+    const SIZE: [u32; 2] = [128, 64];
     let pane_bounds = Rect::new(8.0, 12.0, 24.0, 24.0);
     let pane = PanePlacement {
         surface: SurfaceId::const_new::<1>(),
@@ -1221,8 +1328,65 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
     .unwrap();
     list.push(DrawCmd::PopClip);
 
+    // The same focus ring touches the lower corners of a bare and a tabbed card.
+    let mut titles = DockTitles::default();
+    let mut text = TextLayoutCache::new();
+    let mut palette = DockPalette::dark();
+    palette.group_corner_radius = 9.;
+    palette.group_border = Some(Color::from_srgb8(255, 0, 0, 255));
+    palette.group_border_width = 2.;
+    for (x, tabbed) in [(68., false), (100., true)] {
+        let bounds = Rect::new(x, 12., 24., 24.);
+        let placement = PanePlacement {
+            layout_bounds: bounds,
+            clip: bounds,
+            ..pane
+        };
+        let card = Rect::new(x, 6., 24., 30.);
+        if tabbed {
+            titles
+                .card_bounds
+                .insert(pane.item, LogicalRect::new(x.into(), 6., 24., 30.).unwrap());
+        }
+        let mut painter = Painter {
+            list: &mut list,
+            text: &mut text,
+            titles: &mut titles,
+            strips: &BTreeMap::new(),
+            layout: None,
+            scale: 1.,
+            palette,
+            pane: |placement, list: &mut DrawList, _: &mut TextLayoutCache| {
+                let mut contents = DrawList::new();
+                let decoration = contents.push_decoration(&ring);
+                contents.push_quad(
+                    Rect::new(3., 3., 18., 18.),
+                    Color::BLACK,
+                    Default::default(),
+                    1.,
+                    QuadPaint {
+                        decoration: Some(decoration),
+                        ..Default::default()
+                    },
+                );
+                compose_pane(list, &contents, placement, |id| id)
+            },
+            #[cfg(feature = "backend-cpu")]
+            chrome: None,
+        };
+        if tabbed {
+            painter.paint_card(Card::new(card, palette));
+        }
+        painter.paint_pane(placement).unwrap();
+    }
     let check = |pixels: &[u8], gpu: bool| {
-        let at = |x: usize, y: usize| -> &[u8] { &pixels[(y * 64 + x) * 4..][..4] };
+        let at = |x: usize, y: usize| -> &[u8] { &pixels[(y * SIZE[0] as usize + x) * 4..][..4] };
+        for x in [68, 100] {
+            assert_eq!(at(x, 35), [0; 4], "outside rounded corner");
+            assert_eq!(at(x + 3, 32), [255, 0, 0, 255], "inner corner border");
+            assert_eq!(at(x + 12, 35), [255, 0, 0, 255], "bottom border");
+            assert_eq!(at(x, 22), [255, 0, 0, 255], "side border");
+        }
         for y in 6..12 {
             for x in 8..32 {
                 if gpu {
@@ -1255,7 +1419,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
             "ordinary clips allow the ring to extend"
         );
     };
-    let mut cpu = vec![0; 64 * 64 * 4];
+    let mut cpu = vec![0; SIZE[0] as usize * SIZE[1] as usize * 4];
     CpuUiRenderer::new()
         .render(
             &list,
@@ -1336,6 +1500,24 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
             .unwrap();
         drop(pass);
         let gpu = readback.read(&device, &queue, encoder, &target).unwrap();
+        // CPU output is straight alpha, GPU readback premultiplied. Compare coverage
+        // everywhere and sRGB ink where both targets are opaque.
+        for x in [68, 100] {
+            for row in 6..36 {
+                for column in x..x + 24 {
+                    let offset = (row * SIZE[0] as usize + column) * 4;
+                    let a = &cpu[offset..offset + 4];
+                    let b = &gpu[offset..offset + 4];
+                    assert!(a[3].abs_diff(b[3]) <= 1, "card coverage at {column},{row}");
+                    if a[3] == 255 && b[3] == 255 {
+                        assert!(
+                            a.iter().zip(b).all(|(c, g)| c.abs_diff(*g) <= 1),
+                            "card ink at {column},{row}: {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+        }
         check(&gpu, true);
         if let Some(directory) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
             let directory = std::path::PathBuf::from(directory);
