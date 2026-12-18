@@ -270,6 +270,25 @@ impl GlyphPins {
         }
     }
 
+    pub fn suspend_prepared(&self) -> bool {
+        if self.prepared.swap(false, Ordering::Relaxed) {
+            for pin in &self.pages {
+                pin.page.release_prepared();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn restore_prepared(&self) {
+        if !self.prepared.swap(true, Ordering::Relaxed) {
+            for pin in &self.pages {
+                pin.page.acquire_prepared();
+            }
+        }
+    }
+
     pub fn retire(&self) {
         self.release_prepared();
         for pin in &self.pages {
@@ -304,6 +323,7 @@ pub(crate) struct GlyphAtlas {
     icon_tile_revision: u64,
     pages: Vec<Option<Page>>,
     retired_pages: Vec<(Weak<page::PageLease>, u64)>,
+    superseded_pins: Vec<Weak<page::PageLease>>,
     budget: GlyphAtlasBudget,
     retire_pages: Arc<AtomicBool>,
     budget_pending: bool,
@@ -355,6 +375,7 @@ impl GlyphAtlas {
             icon_tile_revision: 0,
             pages: Vec::new(),
             retired_pages: Vec::new(),
+            superseded_pins: Vec::new(),
             budget: GlyphAtlasBudget::default(),
             retire_pages: Arc::default(),
             budget_pending: false,
@@ -387,6 +408,7 @@ impl GlyphAtlas {
         self.evictions = 0;
         self.reclaimed_tiles = 0;
         self.recent_pages.fill(None);
+        self.superseded_pins.clear();
     }
 
     pub fn touch_pinned_pages(&mut self, pins: &[GlyphPagePin]) {
@@ -429,6 +451,7 @@ impl GlyphAtlas {
             pages.fill(None);
         }
         self.rasterizer = GlyphRasterizer::default();
+        self.superseded_pins.clear();
         self.release_retired_pages();
         // Prepared bindings own the textures. Keep charging their leases after cache invalidation.
         self.retired_pages
@@ -494,24 +517,57 @@ impl GlyphAtlas {
         reclaimed
     }
 
+    pub(crate) fn set_superseded_pins(&mut self, pins: &[GlyphPagePin]) {
+        self.superseded_pins.clear();
+        for pin in pins {
+            if Arc::ptr_eq(&self.retire_pages, &pin.retire_pages) {
+                self.superseded_pins.push(Arc::downgrade(&pin.page));
+            }
+        }
+    }
+
+    pub(crate) fn clear_superseded_pins(&mut self) {
+        self.superseded_pins.clear();
+    }
+
+    fn retired_pin_external_strong_count(&self, pin: &Weak<page::PageLease>) -> usize {
+        let owned = self
+            .superseded_pins
+            .iter()
+            .filter(|superseded| Weak::ptr_eq(superseded, pin))
+            .count();
+        pin.strong_count().saturating_sub(owned)
+    }
+
     fn release_retired_pages(&mut self) {
         self.retired_pages
             .retain(|(pin, _)| pin.strong_count() != 0);
     }
 
     pub(crate) fn usage(&self) -> (usize, u64) {
-        let retired_bytes = self.retired_pages.iter().map(|(_, bytes)| *bytes).sum();
-        self.pages.iter().flatten().fold(
-            (self.retired_pages.len(), retired_bytes),
-            |(pages, bytes), page| (pages + 1, bytes + page.byte_len()),
-        )
+        let (retired_pages, retired_bytes) = self.retired_pages.iter().fold(
+            (0_usize, 0_u64),
+            |(pages, bytes), (pin, page_bytes)| {
+                if self.retired_pin_external_strong_count(pin) != 0 {
+                    (pages + 1, bytes + *page_bytes)
+                } else {
+                    (pages, bytes)
+                }
+            },
+        );
+        self.pages
+            .iter()
+            .flatten()
+            .fold((retired_pages, retired_bytes), |(pages, bytes), page| {
+                (pages + 1, bytes + page.byte_len())
+            })
     }
 
     fn exceeds_budget(&self, pages: usize, bytes: u64) -> bool {
         pages > self.budget.max_pages || bytes > self.budget.max_bytes
     }
 
-    fn trim_to_budget(&mut self) {
+    pub(crate) fn trim_to_budget(&mut self) {
         self.release_retired_pages();
         let (mut pages, mut bytes) = self.usage();
         while self.exceeds_budget(pages, bytes) {
@@ -1176,6 +1232,9 @@ impl GlyphAtlas {
             account(pressure, page.byte_len());
         }
         for (pin, bytes) in &self.retired_pages {
+            if self.retired_pin_external_strong_count(pin) == 0 {
+                continue;
+            }
             let pressure = if pin.upgrade().is_some_and(|pin| pin.is_prepared()) {
                 PinnedByPeer
             } else {

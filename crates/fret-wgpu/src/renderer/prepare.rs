@@ -811,6 +811,11 @@ impl WgpuUiRenderer {
                 if let Some(private) = &mut sandbox.private {
                     private.invalidate_distance_fields();
                 }
+            } else {
+                sandbox.public.collect_retired_pages();
+                if let Some(private) = &mut sandbox.private {
+                    private.collect_retired_pages();
+                }
             }
             sandbox.public.revision()
         } else {
@@ -1376,39 +1381,68 @@ impl WgpuUiRenderer {
         let mut revisions = std::mem::take(&mut self.admission_revisions);
         revisions.textures.clear();
         revisions.materials.clear();
+        struct SuspendedPreparedPins<'a> {
+            pins: &'a crate::atlas::GlyphPins,
+            suspended: bool,
+        }
+
+        impl Drop for SuspendedPreparedPins<'_> {
+            fn drop(&mut self) {
+                if self.suspended {
+                    self.pins.restore_prepared();
+                }
+            }
+        }
+
         let mut pins = std::mem::take(&mut self.glyph_pin_scratch);
         pins.clear();
+        let suspended_prepared = if let Some(sandbox) = state.sandbox.as_deref_mut() {
+            let suspended = state.glyph_pins.suspend_prepared();
+            if Arc::strong_count(&state.glyph_pins) == 1 {
+                sandbox.public.set_superseded_pins(&state.glyph_pins.pages);
+                if let Some(private) = &mut sandbox.private {
+                    private.set_superseded_pins(&state.glyph_pins.pages);
+                }
+            }
+            Some(SuspendedPreparedPins {
+                pins: state.glyph_pins.as_ref(),
+                suspended,
+            })
+        } else {
+            None
+        };
         let glyphs = state
             .sandbox
             .as_deref_mut()
             .map(|sandbox| (&mut pins, Some(sandbox), &mut state.glyph_ink));
-        let checked = self
-            .collect(
-                &mut geometry,
-                list,
-                (pass, state.layers.as_deref()),
-                &mut revisions,
-                fonts,
-                glyphs,
-            )
-            .and_then(|stats| {
-                super::admission::admit_attachments(&geometry, pass, state.backdrop.as_deref())?;
-                if let Some(quota) = pass.signature.sandbox {
-                    super::admission::admit_sandbox(
-                        &geometry,
-                        pass,
-                        quota,
-                        state.backdrop.as_deref(),
-                    )?;
-                    if !self.capabilities.backdrop && !geometry.backdrops.is_empty() {
-                        return Err(RenderError::UnsupportedBackdropTarget);
-                    }
-                    if self.isolated_layer_target().is_none() && geometry.layers.active_count > 0 {
-                        return Err(RenderError::UnsupportedLayerTarget);
-                    }
+        let collected = self.collect(
+            &mut geometry,
+            list,
+            (pass, state.layers.as_deref()),
+            &mut revisions,
+            fonts,
+            glyphs,
+        );
+        if let Some(sandbox) = state.sandbox.as_deref_mut() {
+            sandbox.public.clear_superseded_pins();
+            if let Some(private) = &mut sandbox.private {
+                private.clear_superseded_pins();
+            }
+        }
+        drop(suspended_prepared);
+        let checked = collected.and_then(|stats| {
+            super::admission::admit_attachments(&geometry, pass, state.backdrop.as_deref())?;
+            if let Some(quota) = pass.signature.sandbox {
+                super::admission::admit_sandbox(&geometry, pass, quota, state.backdrop.as_deref())?;
+                if !self.capabilities.backdrop && !geometry.backdrops.is_empty() {
+                    return Err(RenderError::UnsupportedBackdropTarget);
                 }
-                Ok(stats)
-            });
+                if self.isolated_layer_target().is_none() && geometry.layers.active_count > 0 {
+                    return Err(RenderError::UnsupportedLayerTarget);
+                }
+            }
+            Ok(stats)
+        });
         let result = match checked {
             Ok(stats)
                 if pass.signature.sandbox.is_some()
@@ -1440,6 +1474,14 @@ impl WgpuUiRenderer {
             }
         };
         pins.clear();
+        if result.is_err()
+            && let Some(sandbox) = state.sandbox.as_deref_mut()
+        {
+            sandbox.public.trim_to_budget();
+            if let Some(private) = &mut sandbox.private {
+                private.trim_to_budget();
+            }
+        }
         if pins.capacity() <= super::MAX_GLYPH_PIN_SCRATCH_CAP {
             self.glyph_pin_scratch = pins;
         }

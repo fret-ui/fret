@@ -10,6 +10,9 @@ const MAX_SEGMENTS: usize = 1024;
 const MAX_CONTOURS: usize = 128;
 // Bounds the padded area times edge count, charging extra for quadratic solves.
 const MAX_SAMPLE_WORK: usize = 1 << 20;
+// Bounds intersection, subdivision, visibility-probe, and re-chaining work before sampling.
+const MAX_PREP_WORK: usize = 262_144;
+const MAX_TOTAL_SPLITS: usize = MAX_SEGMENTS * 4;
 const MAX_CUBIC_ERROR: f64 = 0.125;
 // Bound both the pen's retained path and skrifa's outline drawing scratch.
 pub(super) const MAX_PATH_WORK: usize = 4 * MAX_SEGMENTS + 2 * MAX_CONTOURS;
@@ -148,6 +151,23 @@ struct Edge {
 
 impl Edge {
     fn new(curve: Curve) -> Option<Self> {
+        let curve = match curve {
+            Curve::Quad(a, b, c) => {
+                let chord = c - a;
+                let len_sq = chord.dot(chord);
+                let ab = b - a;
+                let proj = ab.dot(chord);
+                if len_sq > 0.0
+                    && ab.cross(chord).abs() <= 1e-6 * len_sq.sqrt()
+                    && (-1e-9 * len_sq..=(1.0 + 1e-9) * len_sq).contains(&proj)
+                {
+                    Curve::Line(a, c)
+                } else {
+                    Curve::Quad(a, b, c)
+                }
+            }
+            line @ Curve::Line(..) => line,
+        };
         let (start, control, end) = match curve {
             Curve::Line(a, b) => (a, a.lerp(b, 0.5), b),
             Curve::Quad(a, b, c) => (a, b, c),
@@ -195,10 +215,6 @@ impl Edge {
         let [_, previous] = prior.directions;
         // sin(3 radians), the Chlumský edge-coloring threshold.
         previous.cross(next).abs() > 0.141_120_008_059_867_2 || previous.dot(next) <= 0.0
-    }
-
-    fn area_twice(&self, origin: Point) -> f64 {
-        (self.start - origin).cross(self.end - origin) + self.linear.cross(self.bend) / 3.0
     }
 
     fn point_at(&self, t: f64) -> Point {
@@ -405,9 +421,136 @@ pub(super) struct Rasterizer {
     edges: Vec<Edge>,
     raw_edges: Vec<Edge>,
     contours: Vec<std::ops::Range<usize>>,
+    contour_flips: Vec<bool>,
+    membership: Vec<(usize, usize, usize)>,
+    splits: Vec<Vec<f64>>,
+    visible: Vec<Edge>,
+    used: Vec<bool>,
+    quad_stack: Vec<(f64, f64, f64, f64, u8)>,
     crossings: Vec<(f64, i32)>,
     samples: Vec<[f64; 4]>,
     fix_mask: Vec<bool>,
+}
+
+struct PrepBudget {
+    remaining: usize,
+    splits: usize,
+}
+
+impl PrepBudget {
+    fn new() -> Self {
+        Self {
+            remaining: MAX_PREP_WORK,
+            splits: 0,
+        }
+    }
+
+    fn charge(&mut self, units: usize) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(units)?;
+        Some(())
+    }
+
+    fn record_split(&mut self) -> Option<()> {
+        if self.splits >= MAX_TOTAL_SPLITS {
+            return None;
+        }
+        self.splits += 1;
+        self.charge(1)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeVisibility {
+    LeftInside,
+    RightInside,
+    Hidden,
+}
+
+fn edge_work(edges: &[Edge]) -> usize {
+    edges
+        .iter()
+        .map(|edge| match edge.curve {
+            Curve::Line(..) => 1,
+            Curve::Quad(..) => 3,
+        })
+        .sum()
+}
+
+fn is_degenerate_contour(edges: &[Edge]) -> bool {
+    if edges.len() < 2 {
+        return true;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let origin = edges[0].start;
+    let mut farthest = Point::ZERO;
+    let mut max_dist_sq = 0.0_f64;
+    let mut consider = |p: Point| {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+        let d = p - origin;
+        let dist_sq = d.dot(d);
+        if dist_sq > max_dist_sq {
+            max_dist_sq = dist_sq;
+            farthest = d;
+        }
+    };
+    for edge in edges {
+        consider(edge.start);
+        if let Curve::Quad(_, control, _) = edge.curve {
+            consider(control);
+        }
+        consider(edge.end);
+    }
+    if max_x - min_x <= 1e-6 || max_y - min_y <= 1e-6 || max_dist_sq <= 1e-12 {
+        return true;
+    }
+    let axis = farthest * max_dist_sq.sqrt().recip();
+    let collinear = |p: Point| (p - origin).cross(axis).abs() <= 1e-6;
+    edges.iter().all(|edge| {
+        collinear(edge.start)
+            && collinear(edge.end)
+            && match edge.curve {
+                Curve::Line(..) => true,
+                Curve::Quad(_, control, _) => collinear(control),
+            }
+    })
+}
+
+fn curve_hull(curve: Curve) -> (Point, Point) {
+    match curve {
+        Curve::Line(a, b) => (
+            Point {
+                x: a.x.min(b.x),
+                y: a.y.min(b.y),
+            },
+            Point {
+                x: a.x.max(b.x),
+                y: a.y.max(b.y),
+            },
+        ),
+        Curve::Quad(a, b, c) => (
+            Point {
+                x: a.x.min(b.x).min(c.x),
+                y: a.y.min(b.y).min(c.y),
+            },
+            Point {
+                x: a.x.max(b.x).max(c.x),
+                y: a.y.max(b.y).max(c.y),
+            },
+        ),
+    }
+}
+
+fn hull_overlaps(a_min: Point, a_max: Point, b_min: Point, b_max: Point, tolerance: f64) -> bool {
+    a_min.x <= b_max.x + tolerance
+        && b_min.x <= a_max.x + tolerance
+        && a_min.y <= b_max.y + tolerance
+        && b_min.y <= a_max.y + tolerance
 }
 
 impl Rasterizer {
@@ -434,19 +577,10 @@ impl Rasterizer {
         }
         let left = (bounds.min.x.floor() as i32).checked_sub(padding)?;
         let top = (bounds.max.y.ceil() as i32).checked_add(padding)?;
-        self.build_edges(path, transform)?;
         let texels = (width as usize).checked_mul(height as usize)?;
-        let count_work = |edges: &[Edge]| -> usize {
-            edges
-                .iter()
-                .map(|edge| match edge.curve {
-                    Curve::Line(..) => 1,
-                    Curve::Quad(..) => 3,
-                })
-                .sum()
-        };
-        let edge_work = count_work(&self.edges).max(count_work(&self.raw_edges));
-        if texels > MAX_SAMPLE_WORK / edge_work {
+        self.build_edges(path, transform, Some(texels))?;
+        let final_edge_work = edge_work(&self.edges).max(edge_work(&self.raw_edges));
+        if final_edge_work == 0 || texels > MAX_SAMPLE_WORK / final_edge_work {
             return None;
         }
 
@@ -514,7 +648,12 @@ impl Rasterizer {
         Some(())
     }
 
-    fn build_edges(&mut self, path: &OutlinePath, transform: Transform) -> Option<()> {
+    fn build_edges(
+        &mut self,
+        path: &OutlinePath,
+        transform: Transform,
+        texels: Option<usize>,
+    ) -> Option<()> {
         self.edges.clear();
         self.raw_edges.clear();
         self.contours.clear();
@@ -564,11 +703,7 @@ impl Rasterizer {
                 Verb::Close => {
                     self.push_raw(Curve::Line(*current, *start))?;
                     let range = *first..self.raw_edges.len();
-                    let area = self.raw_edges[range.clone()]
-                        .iter()
-                        .map(|edge| edge.area_twice(*start))
-                        .sum::<f64>();
-                    if range.len() < 2 || area.abs() <= f64::EPSILON {
+                    if is_degenerate_contour(&self.raw_edges[range.clone()]) {
                         self.raw_edges.truncate(*first);
                     } else {
                         self.contours.push(range);
@@ -581,6 +716,12 @@ impl Rasterizer {
             *current = end;
         }
         if contour.is_some() || self.raw_edges.is_empty() {
+            return None;
+        }
+        let raw_edge_work = edge_work(&self.raw_edges);
+        if let Some(texels) = texels
+            && (raw_edge_work == 0 || texels > MAX_SAMPLE_WORK / raw_edge_work)
+        {
             return None;
         }
         self.resolve_and_color()
@@ -625,18 +766,26 @@ impl Rasterizer {
         const ENDPOINT_TOL: f64 = 1e-4;
         const SPLIT_EPS: f64 = 1e-5;
         let raw_len = self.raw_edges.len();
-        let mut splits: Vec<Vec<f64>> = vec![Vec::new(); raw_len];
+        let mut budget = PrepBudget::new();
+        if self.splits.len() < raw_len {
+            self.splits.resize_with(raw_len, Vec::new);
+        }
+        for slot in &mut self.splits[..raw_len] {
+            slot.clear();
+        }
         let mut any_split = false;
 
         // Track contour membership and local index so adjacent edges sharing a corner
         // are not misclassified as interior intersections.
-        let mut membership = vec![(0_usize, 0_usize, 0_usize); raw_len];
+        self.membership.clear();
+        self.membership.resize(raw_len, (0, 0, 0));
         for (cid, range) in self.contours.iter().enumerate() {
             let len = range.len();
             for (local, idx) in range.clone().enumerate() {
-                membership[idx] = (cid, local, len);
+                self.membership[idx] = (cid, local, len);
             }
         }
+        let membership = &self.membership;
         let is_adjacent = |i: usize, j: usize| -> bool {
             let (ci, li, len) = membership[i];
             let (cj, lj, _) = membership[j];
@@ -650,12 +799,21 @@ impl Rasterizer {
                 if !a.aabb_overlaps(b, ENDPOINT_TOL) {
                     continue;
                 }
+                budget.charge(1)?;
                 let adjacent = is_adjacent(i, j);
-                let (head, tail) = splits.split_at_mut(j);
+                let (head, tail) = self.splits[..raw_len].split_at_mut(j);
                 let splits_i = &mut head[i];
                 let splits_j = &mut tail[0];
-                if !collect_intersections(a, b, adjacent, SPLIT_EPS, splits_i, splits_j) {
-                    // Unresolvable degenerate curved self-intersection: fall back cleanly to EDT.
+                if !collect_intersections(
+                    a,
+                    b,
+                    adjacent,
+                    SPLIT_EPS,
+                    (splits_i, splits_j),
+                    &mut self.quad_stack,
+                    &mut budget,
+                ) {
+                    // Unresolvable crossing or preprocessing budget exhausted: fall back cleanly to EDT.
                     return None;
                 }
                 if !splits_i.is_empty() || !splits_j.is_empty() {
@@ -668,33 +826,45 @@ impl Rasterizer {
         // separates outside from inside without nested same-sign overlap.
         if !any_split {
             let mut all_visible = true;
-            let mut contour_flips = Vec::with_capacity(self.contours.len());
+            self.contour_flips.clear();
             for range in &self.contours {
                 let first = range.start;
                 let side = classify_edge_visibility(
                     &self.raw_edges,
                     &self.raw_edges[first],
                     &mut self.crossings,
-                );
-                let Some(left_inside) = side else {
-                    all_visible = false;
-                    break;
+                    &mut budget,
+                )?;
+                let left_inside = match side {
+                    EdgeVisibility::LeftInside => true,
+                    EdgeVisibility::RightInside => false,
+                    EdgeVisibility::Hidden => {
+                        all_visible = false;
+                        break;
+                    }
                 };
                 // Also verify no other edge in the contour is hidden inside another solid.
-                if range.clone().skip(1).any(|idx| {
-                    classify_edge_visibility(
+                for idx in range.clone().skip(1) {
+                    let next_side = classify_edge_visibility(
                         &self.raw_edges,
                         &self.raw_edges[idx],
                         &mut self.crossings,
-                    ) != Some(left_inside)
-                }) {
-                    all_visible = false;
+                        &mut budget,
+                    )?;
+                    if next_side != side {
+                        all_visible = false;
+                        break;
+                    }
+                }
+                if !all_visible {
                     break;
                 }
-                contour_flips.push(!left_inside);
+                self.contour_flips.push(!left_inside);
             }
             if all_visible {
-                for (range, flip) in self.contours.clone().into_iter().zip(contour_flips) {
+                for contour_idx in 0..self.contours.len() {
+                    let range = self.contours[contour_idx].clone();
+                    let flip = self.contour_flips[contour_idx];
                     let first = self.edges.len();
                     if flip {
                         for idx in range.rev() {
@@ -722,9 +892,9 @@ impl Rasterizer {
         // General path: split intersecting edges, prune hidden internal segments via
         // non-zero winding, orient surviving visible edges with interior on the left,
         // deduplicate coincident segments, and re-chain into clean closed contours.
-        let mut visible: Vec<Edge> = Vec::with_capacity(raw_len);
+        self.visible.clear();
         for (idx, edge) in self.raw_edges.iter().enumerate() {
-            let params = &mut splits[idx];
+            let params = &mut self.splits[idx];
             params.sort_unstable_by(f64::total_cmp);
             let mut prev = 0.0;
             for &t in params.iter().chain(std::iter::once(&1.0)) {
@@ -740,10 +910,15 @@ impl Rasterizer {
                 let Some(sub_edge) = Edge::new(sub_curve) else {
                     continue;
                 };
-                let Some(left_inside) =
-                    classify_edge_visibility(&self.raw_edges, &sub_edge, &mut self.crossings)
-                else {
-                    continue;
+                let left_inside = match classify_edge_visibility(
+                    &self.raw_edges,
+                    &sub_edge,
+                    &mut self.crossings,
+                    &mut budget,
+                )? {
+                    EdgeVisibility::LeftInside => true,
+                    EdgeVisibility::RightInside => false,
+                    EdgeVisibility::Hidden => continue,
                 };
                 let oriented = if left_inside {
                     sub_edge
@@ -753,28 +928,31 @@ impl Rasterizer {
                     };
                     rev
                 };
+                budget.charge(self.visible.len().max(1))?;
                 let mid = oriented.point_at(0.5);
-                let duplicate = visible.iter().any(|existing| {
+                let duplicate = self.visible.iter().any(|existing| {
                     points_close(existing.start, oriented.start, 1e-3)
                         && points_close(existing.end, oriented.end, 1e-3)
                         && points_close(existing.point_at(0.5), mid, 1e-3)
                 });
                 if !duplicate {
-                    if visible.len() == MAX_SEGMENTS {
+                    if self.visible.len() == MAX_SEGMENTS {
                         return None;
                     }
-                    visible.push(oriented);
+                    self.visible.push(oriented);
                 }
             }
         }
 
-        if visible.is_empty() {
+        let visible_len = self.visible.len();
+        if visible_len == 0 {
             return None;
         }
-        let mut used = vec![false; visible.len()];
+        self.used.clear();
+        self.used.resize(visible_len, false);
         let mut contour_count = 0;
-        for start_idx in 0..visible.len() {
-            if used[start_idx] {
+        for start_idx in 0..visible_len {
+            if self.used[start_idx] {
                 continue;
             }
             contour_count += 1;
@@ -782,40 +960,44 @@ impl Rasterizer {
                 return None;
             }
             let first_out = self.edges.len();
-            let chain_start = visible[start_idx].start;
+            let chain_start = self.visible[start_idx].start;
             let mut curr_idx = start_idx;
             loop {
-                used[curr_idx] = true;
+                self.used[curr_idx] = true;
                 if self.edges.len() == MAX_SEGMENTS {
                     return None;
                 }
-                let curr = visible[curr_idx];
+                let curr = self.visible[curr_idx];
                 self.edges.push(curr);
                 if points_close(curr.end, chain_start, 2e-3) && self.edges.len() > first_out {
-                    // Snap closed if no unvisited branch continues from this kiss point,
-                    // or when the contour has already returned to its opening vertex.
+                    // Snap closed when the contour returns to its opening vertex.
                     break;
                 }
+                budget.charge(visible_len)?;
                 let incoming_back = curr.directions[1] * -1.0;
                 let mut best_next: Option<(usize, f64, f64)> = None;
-                for (cand_idx, cand) in visible.iter().enumerate() {
-                    if used[cand_idx] {
+                for (cand_idx, cand) in self.visible.iter().enumerate() {
+                    if self.used[cand_idx] {
                         continue;
                     }
                     let gap = (cand.start - curr.end).dot(cand.start - curr.end);
                     if gap > 2e-3 * 2e-3 {
                         continue;
                     }
-                    // Prefer the sharpest CCW turn from incoming_back so face-tracing
-                    // keeps the interior strictly on the left at kiss vertices.
-                    let angle = incoming_back
+                    // Prefer the sharpest CW turn (largest CCW angle in (0, TAU)) from
+                    // incoming_back so face-tracing hugs the interior on the left and
+                    // separates kiss-vertex lobes cleanly.
+                    let mut angle = incoming_back
                         .cross(cand.directions[0])
                         .atan2(incoming_back.dot(cand.directions[0]))
                         .rem_euclid(std::f64::consts::TAU);
+                    if angle >= std::f64::consts::TAU - 1e-9 {
+                        angle = 0.0;
+                    }
                     let replace = match best_next {
                         None => true,
                         Some((_, best_angle, best_gap)) => {
-                            angle < best_angle - 1e-6
+                            angle > best_angle + 1e-6
                                 || ((angle - best_angle).abs() <= 1e-6 && gap < best_gap)
                         }
                     };
@@ -836,12 +1018,7 @@ impl Rasterizer {
 
     fn color_contour(&mut self, first: usize) -> Option<()> {
         let edges = &self.edges[first..];
-        let origin = edges.first()?.start;
-        let area = edges
-            .iter()
-            .map(|edge| edge.area_twice(origin))
-            .sum::<f64>();
-        if edges.len() < 2 || area.abs() <= f64::EPSILON {
+        if is_degenerate_contour(edges) {
             self.edges.truncate(first);
             return Some(());
         }
@@ -894,26 +1071,36 @@ fn points_close(a: Point, b: Point, tol: f64) -> bool {
     d.dot(d) <= tol * tol
 }
 
-fn winding_at(edges: &[Edge], point: Point, crossings: &mut Vec<(f64, i32)>) -> i32 {
+fn winding_at(
+    edges: &[Edge],
+    point: Point,
+    crossings: &mut Vec<(f64, i32)>,
+    budget: &mut PrepBudget,
+) -> Option<i32> {
+    budget.charge(edges.len().max(1))?;
     crossings.clear();
     for edge in edges {
         edge.crossings(point.y, crossings);
     }
-    crossings
-        .iter()
-        .filter(|&&(cross_x, _)| cross_x <= point.x)
-        .map(|&(_, change)| change)
-        .sum()
+    Some(
+        crossings
+            .iter()
+            .filter(|&&(cross_x, _)| cross_x <= point.x)
+            .map(|&(_, change)| change)
+            .sum(),
+    )
 }
 
-/// Returns `Some(true)` if the glyph interior lies on the left of `edge`, `Some(false)` if it
-/// lies on the right, and `None` if both sides have the same non-zero winding (hidden internal
-/// overlap edge or zero-area seam).
+/// Returns `Some(LeftInside)` if the glyph interior lies on the left of `edge`,
+/// `Some(RightInside)` if it lies on the right, `Some(Hidden)` if both sides share
+/// the same non-zero winding (hidden internal overlap edge or seam), and `None` if
+/// the preprocessing work budget is exhausted.
 fn classify_edge_visibility(
     raw_edges: &[Edge],
     edge: &Edge,
     crossings: &mut Vec<(f64, i32)>,
-) -> Option<bool> {
+    budget: &mut PrepBudget,
+) -> Option<EdgeVisibility> {
     const PROBE_TS: [f64; 3] = [0.4317, 0.5683, 0.2913];
     const NORMAL_EPS: f64 = 1e-3;
     let mut votes_left = 0_u8;
@@ -925,27 +1112,33 @@ fn classify_edge_visibility(
             x: -tan.y,
             y: tan.x,
         };
-        let left_inside = winding_at(raw_edges, mid + left_normal * NORMAL_EPS, crossings) != 0;
-        let right_inside = winding_at(raw_edges, mid - left_normal * NORMAL_EPS, crossings) != 0;
+        let left_inside =
+            winding_at(raw_edges, mid + left_normal * NORMAL_EPS, crossings, budget)? != 0;
+        let right_inside =
+            winding_at(raw_edges, mid - left_normal * NORMAL_EPS, crossings, budget)? != 0;
         match (left_inside, right_inside) {
             (true, false) => votes_left += 1,
             (false, true) => votes_right += 1,
             _ => {}
         }
     }
-    if votes_left >= 2 && votes_right == 0 {
-        Some(true)
+    Some(if votes_left >= 2 && votes_right == 0 {
+        EdgeVisibility::LeftInside
     } else if votes_right >= 2 && votes_left == 0 {
-        Some(false)
+        EdgeVisibility::RightInside
     } else {
-        None
-    }
+        EdgeVisibility::Hidden
+    })
 }
 
-fn push_split(splits: &mut Vec<f64>, t: f64, eps: f64) {
+fn push_split(splits: &mut Vec<f64>, t: f64, eps: f64, budget: &mut PrepBudget) -> bool {
     if t > eps && t < 1.0 - eps {
+        if budget.record_split().is_none() {
+            return false;
+        }
         splits.push(t);
     }
+    true
 }
 
 fn collect_intersections(
@@ -953,25 +1146,36 @@ fn collect_intersections(
     b: &Edge,
     adjacent: bool,
     split_eps: f64,
-    splits_a: &mut Vec<f64>,
-    splits_b: &mut Vec<f64>,
+    (splits_a, splits_b): (&mut Vec<f64>, &mut Vec<f64>),
+    quad_stack: &mut Vec<(f64, f64, f64, f64, u8)>,
+    budget: &mut PrepBudget,
 ) -> bool {
     match (a.curve, b.curve) {
-        (Curve::Line(a0, a1), Curve::Line(b0, b1)) => {
-            line_line_intersections(a0, a1, b0, b1, adjacent, split_eps, splits_a, splits_b);
-            true
-        }
+        (Curve::Line(a0, a1), Curve::Line(b0, b1)) => line_line_intersections(
+            a0,
+            a1,
+            b0,
+            b1,
+            adjacent,
+            split_eps,
+            (splits_a, splits_b),
+            budget,
+        ),
         (Curve::Line(a0, a1), Curve::Quad(..)) => {
-            line_quad_intersections(a0, a1, b, adjacent, split_eps, splits_a, splits_b);
-            true
+            line_quad_intersections(a0, a1, b, adjacent, split_eps, (splits_a, splits_b), budget)
         }
         (Curve::Quad(..), Curve::Line(b0, b1)) => {
-            line_quad_intersections(b0, b1, a, adjacent, split_eps, splits_b, splits_a);
-            true
+            line_quad_intersections(b0, b1, a, adjacent, split_eps, (splits_b, splits_a), budget)
         }
-        (Curve::Quad(..), Curve::Quad(..)) => {
-            quad_quad_intersections(a, b, adjacent, split_eps, splits_a, splits_b)
-        }
+        (Curve::Quad(..), Curve::Quad(..)) => quad_quad_intersections(
+            a,
+            b,
+            adjacent,
+            split_eps,
+            (splits_a, splits_b),
+            quad_stack,
+            budget,
+        ),
     }
 }
 
@@ -983,9 +1187,9 @@ fn line_line_intersections(
     b1: Point,
     adjacent: bool,
     split_eps: f64,
-    splits_a: &mut Vec<f64>,
-    splits_b: &mut Vec<f64>,
-) {
+    (splits_a, splits_b): (&mut Vec<f64>, &mut Vec<f64>),
+    budget: &mut PrepBudget,
+) -> bool {
     let da = a1 - a0;
     let db = b1 - b0;
     let denom = da.cross(db);
@@ -997,46 +1201,53 @@ fn line_line_intersections(
         if (-tol..=1.0 + tol).contains(&u) && (-tol..=1.0 + tol).contains(&v) {
             let u_inner = u > split_eps && u < 1.0 - split_eps;
             let v_inner = v > split_eps && v < 1.0 - split_eps;
-            if (!adjacent || u_inner || v_inner) && (u_inner || v_inner) {
-                push_split(splits_a, u, split_eps);
-                push_split(splits_b, v, split_eps);
+            if (!adjacent || u_inner || v_inner)
+                && (u_inner || v_inner)
+                && (!push_split(splits_a, u, split_eps, budget)
+                    || !push_split(splits_b, v, split_eps, budget))
+            {
+                return false;
             }
         }
-        return;
+        return true;
     }
     // Collinear overlap check.
     let len_a2 = da.dot(da);
     let len_b2 = db.dot(db);
     if len_a2 <= 1e-12 || len_b2 <= 1e-12 {
-        return;
+        return true;
     }
     if (b0 - a0).cross(da).abs() > 1e-4 * len_a2.sqrt() {
-        return;
+        return true;
     }
     for p in [b0, b1] {
         let u = (p - a0).dot(da) / len_a2;
-        push_split(splits_a, u, split_eps);
+        if !push_split(splits_a, u, split_eps, budget) {
+            return false;
+        }
     }
     for p in [a0, a1] {
         let v = (p - b0).dot(db) / len_b2;
-        push_split(splits_b, v, split_eps);
+        if !push_split(splits_b, v, split_eps, budget) {
+            return false;
+        }
     }
+    true
 }
 
-#[allow(clippy::too_many_arguments)]
 fn line_quad_intersections(
     a0: Point,
     a1: Point,
     quad: &Edge,
     adjacent: bool,
     split_eps: f64,
-    splits_line: &mut Vec<f64>,
-    splits_quad: &mut Vec<f64>,
-) {
+    (splits_line, splits_quad): (&mut Vec<f64>, &mut Vec<f64>),
+    budget: &mut PrepBudget,
+) -> bool {
     let da = a1 - a0;
     let len_a2 = da.dot(da);
     if len_a2 <= 1e-12 {
-        return;
+        return true;
     }
     let qa = quad.bend.cross(da);
     let qb = quad.linear.cross(da);
@@ -1069,11 +1280,15 @@ fn line_quad_intersections(
         }
         let u_inner = u > split_eps && u < 1.0 - split_eps;
         let t_inner = t > split_eps && t < 1.0 - split_eps;
-        if (!adjacent || u_inner || t_inner) && (u_inner || t_inner) {
-            push_split(splits_line, u, split_eps);
-            push_split(splits_quad, t, split_eps);
+        if (!adjacent || u_inner || t_inner)
+            && (u_inner || t_inner)
+            && (!push_split(splits_line, u, split_eps, budget)
+                || !push_split(splits_quad, t, split_eps, budget))
+        {
+            return false;
         }
     }
+    true
 }
 
 fn quad_quad_intersections(
@@ -1081,47 +1296,93 @@ fn quad_quad_intersections(
     b: &Edge,
     adjacent: bool,
     split_eps: f64,
-    splits_a: &mut Vec<f64>,
-    splits_b: &mut Vec<f64>,
+    (splits_a, splits_b): (&mut Vec<f64>, &mut Vec<f64>),
+    stack: &mut Vec<(f64, f64, f64, f64, u8)>,
+    budget: &mut PrepBudget,
 ) -> bool {
-    const MAX_DEPTH: u8 = 10;
-    const MAX_STACK: usize = 128;
+    const MAX_DEPTH: u8 = 20;
+    const MAX_STACK: usize = 256;
     const MAX_FOUND: usize = 8;
     let mut found = 0_usize;
-    let mut stack = Vec::with_capacity(32);
+    let mut found_pairs = [(0.0_f64, 0.0_f64); MAX_FOUND];
+    stack.clear();
     stack.push((0.0_f64, 1.0_f64, 0.0_f64, 1.0_f64, 0_u8));
     while let Some((a0, a1, b0, b1, depth)) = stack.pop() {
-        let Some(ea) = Edge::new(a.curve.subsegment(a0, a1)) else {
-            continue;
-        };
-        let Some(eb) = Edge::new(b.curve.subsegment(b0, b1)) else {
-            continue;
-        };
-        if !ea.aabb_overlaps(&eb, 1e-4) {
+        if budget.charge(1).is_none() {
+            return false;
+        }
+        let (a_min, a_max) = curve_hull(a.curve.subsegment(a0, a1));
+        let (b_min, b_max) = curve_hull(b.curve.subsegment(b0, b1));
+        if !hull_overlaps(a_min, a_max, b_min, b_max, 1e-6) {
             continue;
         }
-        let a_span = (ea.hull_max.x - ea.hull_min.x).max(ea.hull_max.y - ea.hull_min.y);
-        let b_span = (eb.hull_max.x - eb.hull_min.x).max(eb.hull_max.y - eb.hull_min.y);
-        if depth >= MAX_DEPTH || (a_span <= 1e-3 && b_span <= 1e-3) {
-            let ta = a0.midpoint(a1);
-            let tb = b0.midpoint(b1);
+        if adjacent
+            && ((a0 >= 1.0 - split_eps && b1 <= split_eps)
+                || (a1 <= split_eps && b0 >= 1.0 - split_eps))
+        {
+            continue;
+        }
+        let a_span = (a_max.x - a_min.x).max(a_max.y - a_min.y);
+        let b_span = (b_max.x - b_min.x).max(b_max.y - b_min.y);
+        let converged = a_span <= 1e-4 && b_span <= 1e-4;
+        if converged || depth >= MAX_DEPTH {
+            if !converged && (a_span > 1e-3 || b_span > 1e-3) {
+                // Overlapping coarse sub-boxes cannot exclude a real crossing: fail closed to EDT.
+                return false;
+            }
+            let mut ta = a0.midpoint(a1);
+            let mut tb = b0.midpoint(b1);
+            let pad_a = (a1 - a0) * 0.25;
+            let pad_b = (b1 - b0) * 0.25;
+            let lo_a = (a0 - pad_a).max(0.0);
+            let hi_a = (a1 + pad_a).min(1.0);
+            let lo_b = (b0 - pad_b).max(0.0);
+            let hi_b = (b1 + pad_b).min(1.0);
+            for _ in 0..6 {
+                let r = a.point_at(ta) - b.point_at(tb);
+                if r.dot(r) <= 1e-16 {
+                    break;
+                }
+                let da = a.linear + a.bend * (2.0 * ta);
+                let db = b.linear + b.bend * (2.0 * tb);
+                let det = da.cross(db);
+                if det.abs() <= 1e-12 {
+                    break;
+                }
+                let next_a = ta + db.cross(r) / det;
+                let next_b = tb + da.cross(r) / det;
+                if !(lo_a..=hi_a).contains(&next_a) || !(lo_b..=hi_b).contains(&next_b) {
+                    break;
+                }
+                ta = next_a;
+                tb = next_b;
+            }
             let a_inner = ta > split_eps && ta < 1.0 - split_eps;
             let b_inner = tb > split_eps && tb < 1.0 - split_eps;
             if adjacent && !a_inner && !b_inner {
                 continue;
             }
-            if !points_close(a.point_at(ta), b.point_at(tb), 2e-3) {
-                continue;
-            }
-            let duplicate = splits_a.iter().any(|&prev| (prev - ta).abs() < 2e-3)
-                && splits_b.iter().any(|&prev| (prev - tb).abs() < 2e-3);
-            if !duplicate && (a_inner || b_inner) {
-                found += 1;
-                if found > MAX_FOUND {
+            let tol = if converged { 2e-4 } else { 2e-3 };
+            if !points_close(a.point_at(ta), b.point_at(tb), tol) {
+                if !converged {
                     return false;
                 }
-                push_split(splits_a, ta, split_eps);
-                push_split(splits_b, tb, split_eps);
+                continue;
+            }
+            let duplicate = found_pairs[..found]
+                .iter()
+                .any(|&(pa, pb)| (pa - ta).abs() < 5e-4 && (pb - tb).abs() < 5e-4);
+            if !duplicate && (a_inner || b_inner) {
+                if found == MAX_FOUND {
+                    return false;
+                }
+                found_pairs[found] = (ta, tb);
+                found += 1;
+                if !push_split(splits_a, ta, split_eps, budget)
+                    || !push_split(splits_b, tb, split_eps, budget)
+                {
+                    return false;
+                }
             }
             continue;
         }
@@ -1194,97 +1455,111 @@ fn error_correction(
     }
 
     // 2. Pairwise channel-clash check across horizontal, vertical, and diagonal neighbors.
-    let check_pair =
-        |samples: &[[f64; 4]], fix_mask: &mut [bool], i: usize, j: usize, step: f64| {
-            let p = samples[i];
-            let q = samples[j];
-            if (p[3] > 0.0) == (q[3] > 0.0) {
-                let expected_inside = p[3] > 0.0;
-                // Opposite-direction channel swaps between same-side neighbors can create a
-                // false interior hairline or narrow-gap bridge even when each channel step is
-                // under 1 texel, while true corners never overshoot 0 by > 0.05 on same-side pairs.
-                let mut has_pos = false;
-                let mut has_neg = false;
-                for c in 0..3 {
-                    let d = q[c] - p[c];
-                    if d > 0.05 {
-                        has_pos = true;
-                    } else if d < -0.05 {
-                        has_neg = true;
-                    }
-                }
-                if !has_pos || !has_neg {
-                    return;
-                }
-                for t in [0.25_f64, 0.5, 0.75] {
-                    let u = 1.0 - t;
-                    let mr = p[0] * u + q[0] * t;
-                    let mg = p[1] * u + q[1] * t;
-                    let mb = p[2] * u + q[2] * t;
-                    let med = median3(mr, mg, mb);
-                    let false_flip = if expected_inside {
-                        med < -0.05
-                    } else {
-                        med > 0.05
-                    };
-                    if false_flip {
-                        fix_mask[i] = true;
-                        fix_mask[j] = true;
-                        return;
-                    }
-                }
-            } else {
-                // Across a real boundary, a discontinuous opposite-sign multi-channel swap
-                // can still create a false notch when the interpolated median diverges far
-                // from the true SDF midpoint.
-                let threshold = step * 1.001;
-                let mut pos_jump = 0_u8;
-                let mut neg_jump = 0_u8;
-                for c in 0..3 {
-                    let d = q[c] - p[c];
+    let check_pair = |samples: &[[f64; 4]],
+                      fix_mask: &mut [bool],
+                      i: usize,
+                      j: usize,
+                      step: f64,
+                      allow_smooth_flip: bool| {
+        let p = samples[i];
+        let q = samples[j];
+        if (p[3] > 0.0) == (q[3] > 0.0) {
+            let expected_inside = p[3] > 0.0;
+            // Opposite-direction channel swaps between same-side neighbors can create a
+            // false interior hairline or narrow-gap bridge even when each channel step is
+            // under 1 texel, while a diagonal straddling a subpixel-shifted sharp corner
+            // legitimately crosses the boundary unless all four cell corners share one sign
+            // or a channel violates the 1-Lipschitz step bound.
+            let threshold = step * 1.001;
+            let mut has_pos = false;
+            let mut has_neg = false;
+            let mut has_jump = false;
+            for c in 0..3 {
+                let d = q[c] - p[c];
+                if d > 0.05 {
+                    has_pos = true;
                     if d > threshold {
-                        pos_jump += 1;
-                    } else if d < -threshold {
-                        neg_jump += 1;
+                        has_jump = true;
                     }
-                }
-                if pos_jump > 0 && neg_jump > 0 {
-                    let mr = 0.5 * (p[0] + q[0]);
-                    let mg = 0.5 * (p[1] + q[1]);
-                    let mb = 0.5 * (p[2] + q[2]);
-                    let ma = 0.5 * (p[3] + q[3]);
-                    if (median3(mr, mg, mb) - ma).abs() > step {
-                        fix_mask[i] = true;
-                        fix_mask[j] = true;
+                } else if d < -0.05 {
+                    has_neg = true;
+                    if d < -threshold {
+                        has_jump = true;
                     }
                 }
             }
-        };
+            if !has_pos || !has_neg || (!allow_smooth_flip && !has_jump) {
+                return;
+            }
+            for t in [0.25_f64, 0.5, 0.75] {
+                let u = 1.0 - t;
+                let mr = p[0] * u + q[0] * t;
+                let mg = p[1] * u + q[1] * t;
+                let mb = p[2] * u + q[2] * t;
+                let med = median3(mr, mg, mb);
+                let false_flip = if expected_inside {
+                    med < -0.05
+                } else {
+                    med > 0.05
+                };
+                if false_flip {
+                    fix_mask[i] = true;
+                    fix_mask[j] = true;
+                    return;
+                }
+            }
+        } else {
+            // Across a real boundary, a discontinuous opposite-sign multi-channel swap
+            // can still create a false notch when the interpolated median diverges far
+            // from the true SDF midpoint.
+            let threshold = step * 1.001;
+            let mut pos_jump = 0_u8;
+            let mut neg_jump = 0_u8;
+            for c in 0..3 {
+                let d = q[c] - p[c];
+                if d > threshold {
+                    pos_jump += 1;
+                } else if d < -threshold {
+                    neg_jump += 1;
+                }
+            }
+            if pos_jump > 0 && neg_jump > 0 {
+                let mr = 0.5 * (p[0] + q[0]);
+                let mg = 0.5 * (p[1] + q[1]);
+                let mb = 0.5 * (p[2] + q[2]);
+                let ma = 0.5 * (p[3] + q[3]);
+                if (median3(mr, mg, mb) - ma).abs() > step {
+                    fix_mask[i] = true;
+                    fix_mask[j] = true;
+                }
+            }
+        }
+    };
 
     let diag = std::f64::consts::SQRT_2;
     for y in 0..height {
         for x in 0..width {
             let i = y * width + x;
             if x + 1 < width {
-                check_pair(samples, fix_mask, i, i + 1, 1.0);
+                check_pair(samples, fix_mask, i, i + 1, 1.0, true);
             }
             if y + 1 < height {
                 let down = (y + 1) * width + x;
-                check_pair(samples, fix_mask, i, down, 1.0);
+                check_pair(samples, fix_mask, i, down, 1.0, true);
                 if x + 1 < width {
-                    check_pair(samples, fix_mask, i, down + 1, diag);
-                    // Also check interior bilinear samples of a 2x2 cell when all four corners
-                    // lie strictly on the same true side, catching 3-way channel pinholes that
-                    // survive pairwise edge checks.
                     let c00 = samples[i];
                     let c10 = samples[i + 1];
                     let c01 = samples[down];
                     let c11 = samples[down + 1];
                     let expected_inside = c00[3] > 0.0;
-                    if [c10, c01, c11]
+                    let all_same_side = [c10, c01, c11]
                         .iter()
-                        .all(|c| (c[3] > 0.0) == expected_inside)
-                    {
+                        .all(|c| (c[3] > 0.0) == expected_inside);
+                    check_pair(samples, fix_mask, i, down + 1, diag, all_same_side);
+                    // Also check interior bilinear samples of a 2x2 cell when all four corners
+                    // lie strictly on the same true side, catching 3-way channel pinholes that
+                    // survive pairwise edge checks.
+                    if all_same_side {
                         let mut pinhole = false;
                         for (u, v) in [
                             (0.5_f64, 0.5_f64),
@@ -1316,7 +1591,11 @@ fn error_correction(
                     }
                 }
                 if x > 0 {
-                    check_pair(samples, fix_mask, i, down - 1, diag);
+                    let expected_inside = samples[i][3] > 0.0;
+                    let all_same_side = [samples[i - 1], samples[down], samples[down - 1]]
+                        .iter()
+                        .all(|c| (c[3] > 0.0) == expected_inside);
+                    check_pair(samples, fix_mask, i, down - 1, diag, all_same_side);
                 }
             }
         }
@@ -1473,7 +1752,7 @@ mod tests {
         smooth.close();
         let mut rasterizer = Rasterizer::default();
         rasterizer
-            .build_edges(&smooth, Transform::IDENTITY)
+            .build_edges(&smooth, Transform::IDENTITY, None)
             .unwrap();
         assert!(rasterizer.edges.iter().all(|edge| edge.color == WHITE));
 
@@ -1483,7 +1762,7 @@ mod tests {
         teardrop.quad_to(-6.0, 13.0, 0.0, 0.0);
         teardrop.close();
         rasterizer
-            .build_edges(&teardrop, Transform::IDENTITY)
+            .build_edges(&teardrop, Transform::IDENTITY, None)
             .unwrap();
         let colors: Vec<_> = rasterizer.edges.iter().map(|edge| edge.color).collect();
         assert_eq!(colors, [MAGENTA, WHITE, CYAN]);
@@ -1731,5 +2010,234 @@ mod tests {
                 .render(&path, Transform::IDENTITY, SPREAD, 512, &mut image)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn overlapping_strokes_exceeding_preprocessing_budget_fall_back_cleanly() {
+        let mut image = RasterImage::new();
+        let mut mtsdf = Rasterizer::default();
+
+        // 14x14 woven bars stay below MAX_SEGMENTS, MAX_CONTOURS, MAX_SAMPLE_WORK, and
+        // MAX_TOTAL_SPLITS, then exhaust MAX_PREP_WORK during visibility probes.
+        let mut prep_heavy = OutlinePath::default();
+        for index in 0..14 {
+            let offset = 1.0 + index as f32 * 2.0;
+            contour(
+                &mut prep_heavy,
+                &[
+                    (0.0, offset),
+                    (30.0, offset),
+                    (30.0, offset + 0.8),
+                    (0.0, offset + 0.8),
+                ],
+            );
+            contour(
+                &mut prep_heavy,
+                &[
+                    (offset, 0.0),
+                    (offset + 0.8, 0.0),
+                    (offset + 0.8, 30.0),
+                    (offset, 30.0),
+                ],
+            );
+        }
+        assert!(
+            mtsdf
+                .render(&prep_heavy, Transform::IDENTITY, SPREAD, 512, &mut image)
+                .is_none()
+        );
+        assert!(image.data.is_empty());
+
+        // 24x24 woven bars exceed MAX_TOTAL_SPLITS during pairwise intersection collection.
+        let mut split_heavy = OutlinePath::default();
+        for index in 0..24 {
+            let offset = 0.5 + index as f32 * 1.2;
+            contour(
+                &mut split_heavy,
+                &[
+                    (0.0, offset),
+                    (30.0, offset),
+                    (30.0, offset + 0.5),
+                    (0.0, offset + 0.5),
+                ],
+            );
+            contour(
+                &mut split_heavy,
+                &[
+                    (offset, 0.0),
+                    (offset + 0.5, 0.0),
+                    (offset + 0.5, 30.0),
+                    (offset, 30.0),
+                ],
+            );
+        }
+        assert!(
+            mtsdf
+                .render(&split_heavy, Transform::IDENTITY, SPREAD, 512, &mut image)
+                .is_none()
+        );
+        assert!(image.data.is_empty());
+    }
+
+    #[test]
+    fn quadratic_collinear_and_curved_overlaps_resolve_cleanly() {
+        let quad_square = |path: &mut OutlinePath, lo: f32, hi: f32| {
+            let mid = 0.5 * (lo + hi);
+            path.move_to(lo, lo);
+            path.quad_to(mid, lo, hi, lo);
+            path.quad_to(hi, mid, hi, hi);
+            path.quad_to(mid, hi, lo, hi);
+            path.quad_to(lo, mid, lo, lo);
+            path.close();
+        };
+
+        // Audit counterexample: [0.5, 20.5]^2 and [16.5, 36.5]^2 expressed as mid-control quads.
+        let mut squares = OutlinePath::default();
+        quad_square(&mut squares, 0.5, 20.5);
+        quad_square(&mut squares, 16.5, 36.5);
+        let mut rasterizer = Rasterizer::default();
+        rasterizer
+            .build_edges(&squares, Transform::IDENTITY, None)
+            .unwrap();
+        assert!(
+            rasterizer
+                .raw_edges
+                .iter()
+                .all(|edge| matches!(edge.curve, Curve::Line(..))),
+            "collinear degenerate quads must normalize to lines"
+        );
+        let square_img = render(&squares);
+        let hidden_seam = bilinear(&square_img, 20.5, 18.5);
+        assert!(
+            hidden_seam[3] > 140.0 && median(hidden_seam) > 140.0,
+            "hidden overlap seam at (20.5, 18.5) must stay solid: {hidden_seam:?}"
+        );
+        let outer_corner = bilinear(&square_img, 0.5, 0.5);
+        assert!(
+            (median(outer_corner) - 128.0).abs() <= 1.5,
+            "sharp corner reconstruction degraded: {outer_corner:?}"
+        );
+        let outside = bilinear(&square_img, 25.0, 10.0);
+        assert!(outside[3] < 128.0 && median(outside) < 128.0, "{outside:?}");
+
+        // Genuine non-collinear curved overlapping quadratic lenses with non-dyadic crossings.
+        let mut curved = OutlinePath::default();
+        curved.move_to(2.0, 10.0);
+        curved.quad_to(12.0, 0.0, 22.0, 10.0);
+        curved.quad_to(12.0, 20.0, 2.0, 10.0);
+        curved.close();
+        curved.move_to(12.3, 10.0);
+        curved.quad_to(22.3, 0.0, 32.3, 10.0);
+        curved.quad_to(22.3, 20.0, 12.3, 10.0);
+        curved.close();
+
+        rasterizer
+            .build_edges(&curved, Transform::IDENTITY, None)
+            .unwrap();
+        assert!(
+            rasterizer
+                .raw_edges
+                .iter()
+                .all(|edge| matches!(edge.curve, Curve::Quad(..)))
+        );
+        let curved_img = render(&curved);
+        for ((x, y), inside) in [
+            ((17.0, 10.0), true),
+            ((20.0, 8.2), true),
+            ((14.3, 11.8), true),
+            ((17.15, 4.0), false),
+            ((17.15, 16.0), false),
+        ] {
+            let texel = bilinear(&curved_img, x, y);
+            assert_eq!(
+                (texel[3] > 128.0, median(texel) > 128.0),
+                (inside, inside),
+                "curved overlap at ({x}, {y}): {texel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_algebraic_area_bowtie_preserves_both_lobes_alongside_square() {
+        let mut path = OutlinePath::default();
+        contour(&mut path, &[(0.0, 0.0), (8.0, 8.0), (0.0, 8.0), (8.0, 0.0)]);
+        contour(
+            &mut path,
+            &[(12.0, 0.0), (20.0, 0.0), (20.0, 8.0), (12.0, 8.0)],
+        );
+        let image = render(&path);
+        for ((x, y), inside) in [
+            ((4.0, 1.5), true),
+            ((4.0, 6.5), true),
+            ((1.0, 4.0), false),
+            ((7.0, 4.0), false),
+            ((16.0, 4.0), true),
+        ] {
+            let texel = bilinear(&image, x, y);
+            assert_eq!(
+                (texel[3] > 128.0, median(texel) > 128.0),
+                (inside, inside),
+                "bowtie+square at ({x}, {y}): {texel:?}"
+            );
+        }
+
+        let mut solo = OutlinePath::default();
+        contour(&mut solo, &[(0.0, 0.0), (8.0, 8.0), (0.0, 8.0), (8.0, 0.0)]);
+        let solo_image = render(&solo);
+        for (x, y) in [(4.0, 1.5), (4.0, 6.5)] {
+            let texel = bilinear(&solo_image, x, y);
+            assert!(
+                texel[3] > 128.0 && median(texel) > 128.0,
+                "solo bowtie lobe at ({x}, {y}): {texel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn subpixel_shifted_convex_and_concave_sharp_corners_survive_error_correction() {
+        for shift in [0.25_f32, 0.75_f32] {
+            let s = f64::from(shift);
+            let mut square = OutlinePath::default();
+            contour(
+                &mut square,
+                &[
+                    (shift, shift),
+                    (8.0 + shift, shift),
+                    (8.0 + shift, 8.0 + shift),
+                    (shift, 8.0 + shift),
+                ],
+            );
+            let square_img = render(&square);
+            for (cx, cy) in [(s, s), (8.0 + s, s), (8.0 + s, 8.0 + s), (s, 8.0 + s)] {
+                let corner = bilinear(&square_img, cx, cy);
+                let rgb_error = (median(corner) - 128.0).abs();
+                let alpha_error = (corner[3] - 128.0).abs();
+                assert!(
+                    rgb_error <= 1.5 && alpha_error > rgb_error + 2.0,
+                    "convex shift={shift} corner=({cx}, {cy}): {corner:?}"
+                );
+            }
+
+            let mut l_shape = OutlinePath::default();
+            contour(
+                &mut l_shape,
+                &[
+                    (shift, shift),
+                    (10.0 + shift, shift),
+                    (10.0 + shift, 4.0 + shift),
+                    (4.0 + shift, 4.0 + shift),
+                    (4.0 + shift, 10.0 + shift),
+                    (shift, 10.0 + shift),
+                ],
+            );
+            let l_img = render(&l_shape);
+            let concave = bilinear(&l_img, 4.0 + s, 4.0 + s);
+            let rgb_error = (median(concave) - 128.0).abs();
+            let alpha_error = (concave[3] - 128.0).abs();
+            assert!(
+                rgb_error <= 1.5 && alpha_error > rgb_error + 1.5,
+                "concave shift={shift}: {concave:?}"
+            );
+        }
     }
 }

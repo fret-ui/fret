@@ -15,8 +15,8 @@ use fret_render::{
     test_support::linear_to_rgba8,
 };
 use fret_wgpu::{
-    DistanceFieldMode, FrameStats, GlyphAtlasPressure, PassTargetKey, UiPassState, UiRenderPass,
-    WgpuUiRenderer,
+    DistanceFieldMode, FrameStats, GlyphAtlasPressure, PassTargetKey, RenderError,
+    SandboxRenderQuota, UiPassState, UiRenderPass, WgpuUiRenderer,
     atlas::GlyphAtlasBudget,
     test_support::{
         GpuContext, OffscreenTarget, headless_gpu, read_pixels, record_offscreen, write_rgba_png,
@@ -442,6 +442,163 @@ fn runtime_switch_preserves_prepared_draws_and_accounts_for_rgba_pages() {
     assert_eq!((restored.atlas_pages, restored.atlas_bytes), (1, sdf_bytes));
     assert_eq!(restored.atlas_rasterizations, 1);
     assert_eq!(render_gpu(&gpu, &renderer, &state, camera), first);
+    let error = pollster::block_on(validation.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
+#[test]
+fn sandbox_single_page_peerless_distance_field_mode_round_trip() {
+    let gpu = headless_gpu();
+    let (adapter, device, queue) = &gpu;
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut renderer = WgpuUiRenderer::new(device, adapter).unwrap();
+    let layers = u64::from(4.min(device.limits().max_texture_array_layers));
+    let sdf_bytes = layers * 512 * 512;
+    let mut quota = SandboxRenderQuota::default();
+    quota.glyph_atlas = GlyphAtlasBudget {
+        max_pages: 1,
+        max_bytes: 4 * sdf_bytes,
+    };
+    let mut state = renderer.create_sandbox_pass_state(quota);
+    let mut list = DrawList::new();
+    list.push_glyph_run(&[glyph(LATIN, 0, 'T', 48, 150.0, 82.0)], Color::WHITE);
+    let fonts = font_resolver(|id| match id {
+        0 => Some(source(LATIN)),
+        _ => None,
+    });
+    let world = surface(1.0, 0.0);
+    let extent = [PANEL[0] as u32, PANEL[1] as u32];
+    let density = 3.0_f32;
+    let [cx, cy] = extent.map(|side| 2.0 * PIXELS_PER_UNIT * density / side as f32);
+    let projection: Matrix = [
+        [cx, 0.0, 0.0, 0.0],
+        [0.0, cy, 0.0, 0.0],
+        [0.0, 0.0, 0.25, 1.0],
+        [0.0, 0.0, 0.5, 1.0],
+    ];
+    let render_sandbox = |renderer: &WgpuUiRenderer, state: &UiPassState| -> Vec<Pixel> {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("fret.test.plan40_sandbox_mtsdf"),
+        });
+        let readback = record_offscreen(
+            device,
+            &mut encoder,
+            OffscreenTarget::new(extent, TARGET),
+            |raw| {
+                renderer.render_with_projection(
+                    state,
+                    &mut UiRenderPass::new(raw, extent),
+                    projection,
+                )
+            },
+        )
+        .unwrap();
+        read_pixels(device, queue.submit([encoder.finish()]), &readback)
+    };
+
+    assert_eq!(renderer.distance_field_mode(), DistanceFieldMode::Sdf);
+    let sdf = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    assert_eq!((sdf.atlas_pages, sdf.atlas_bytes), (1, sdf_bytes));
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+    let first = render_sandbox(&renderer, &state);
+    assert!(first.iter().filter(|pixel| pixel[3] == 255).count() > 500);
+
+    // Switching Sdf -> Mtsdf on a peerless single-page sandbox must roll back cleanly on
+    // preflight failure, then succeed on the very first valid frame with zero deferrals.
+    renderer.set_distance_field_mode(DistanceFieldMode::Mtsdf);
+    assert_eq!(render_sandbox(&renderer, &state), first);
+    let mut failing = DrawList::new();
+    failing.push_glyph_run(
+        &[
+            glyph(LATIN, 0, 'T', 48, 150.0, 82.0),
+            glyph(LATIN, 99, 'E', 48, 180.0, 82.0),
+        ],
+        Color::WHITE,
+    );
+    assert!(matches!(
+        renderer.prepare_with_resolver(&mut state, queue, &failing, TARGET, world, &fonts),
+        Err(RenderError::MissingFont(99))
+    ));
+    assert_eq!(render_sandbox(&renderer, &state), first);
+
+    let mtsdf = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    assert_eq!(
+        (
+            mtsdf.atlas_pages,
+            mtsdf.atlas_bytes,
+            mtsdf.deferred_glyph_rasters,
+            mtsdf.atlas_rasterizations
+        ),
+        (1, 4 * sdf_bytes, 0, 1)
+    );
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+    let multi = render_sandbox(&renderer, &state);
+    assert!(multi.iter().filter(|pixel| pixel[3] == 255).count() > 500);
+    assert_ne!(multi, first);
+
+    // Switching back Mtsdf -> Sdf on the same peerless sandbox must also complete on frame 1.
+    renderer.set_distance_field_mode(DistanceFieldMode::Sdf);
+    assert_eq!(render_sandbox(&renderer, &state), multi);
+    let restored = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    assert_eq!(
+        (
+            restored.atlas_pages,
+            restored.atlas_bytes,
+            restored.deferred_glyph_rasters,
+            restored.atlas_rasterizations
+        ),
+        (1, sdf_bytes, 0, 1)
+    );
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+    assert_eq!(render_sandbox(&renderer, &state), first);
+
+    // An active unsubmitted GPU recording still holds the retired page under AwaitingSubmit
+    // (never PinnedByPeer) until submission completes, then recovers on the next frame.
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("fret.test.plan40_sandbox_inflight"),
+    });
+    let readback = record_offscreen(
+        device,
+        &mut encoder,
+        OffscreenTarget::new(extent, TARGET),
+        |raw| {
+            renderer.render_with_projection(&state, &mut UiRenderPass::new(raw, extent), projection)
+        },
+    )
+    .unwrap();
+    renderer.set_distance_field_mode(DistanceFieldMode::Mtsdf);
+    let blocked = renderer
+        .prepare_with_resolver(&mut state, queue, &list, TARGET, world, &fonts)
+        .unwrap();
+    assert_eq!(
+        (
+            blocked.atlas_pages,
+            blocked.atlas_bytes,
+            blocked.deferred_glyph_rasters
+        ),
+        (1, sdf_bytes, 1)
+    );
+    assert_eq!(
+        state.glyph_atlas_pressure(),
+        GlyphAtlasPressure::AwaitingSubmit
+    );
+    let inflight_pixels: Vec<Pixel> =
+        read_pixels(device, queue.submit([encoder.finish()]), &readback);
+    assert_eq!(inflight_pixels, first);
+
+    let recovered = prepare(&gpu, &mut renderer, &mut state, &list, world, &fonts);
+    assert_eq!(
+        (
+            recovered.atlas_pages,
+            recovered.atlas_bytes,
+            recovered.deferred_glyph_rasters,
+            recovered.atlas_rasterizations
+        ),
+        (1, 4 * sdf_bytes, 0, 1)
+    );
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+    assert_eq!(render_sandbox(&renderer, &state), multi);
+
     let error = pollster::block_on(validation.pop());
     assert!(error.is_none(), "{error:?}");
 }
