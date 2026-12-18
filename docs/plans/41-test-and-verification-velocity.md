@@ -1,6 +1,6 @@
 # Plan 41 — Test Suite, Boundary Checker & Verification Velocity Overhaul
 
-**Status**: In Progress  
+**Status**: Completed (Merged to `main`)  
 **Priority**: P0 (Engineering Velocity & CI Hygiene)  
 **Execution Mode**: Tier A (`P41-W1` || `P41-W2`) -> Tier B (`P41-W3` || `P41-W4`) -> Adversarial Audit -> Measured Before/After Gates  
 **Authoritative References**: [AGENTS.md](../../AGENTS.md), [CI Workflow](../../.github/workflows/ci.yml)
@@ -67,8 +67,25 @@ Measured on Windows 11 (24C/32T, 64 GB RAM, RTX 4090, warm `CARGO_TARGET_DIR`, `
 
 ## Acceptance Criteria
 
-- [ ] `python -m unittest tools/test_check_boundaries.py` passes all tests in `< 10s` (down from `643.2s`).
-- [ ] `kits/fret-test` `localized_labels_matrix_preserves_english_and_publishes_host_overrides` passes in `< 10s` (down from `86.1s`).
-- [ ] `audit_tests.py` reports `sleep_calls=0` and substantially reduced fragmented integration binaries.
-- [ ] Pure `opt-level = 0` 1 MiB stack gate (`editor` + `fret-data deep_blueprint`) passes on Windows.
-- [ ] Full CI-parity verification passes with before/after wall-clock metrics recorded in this plan.
+- [x] `python -m unittest tools/test_check_boundaries.py` passes all tests in `< 10s` (**643.2s -> 5.75s**, 86/86 tests including real-repo source wiring and Windows case-collision regressions — **112x speedup**).
+- [x] `kits/fret-test` `localized_labels_matrix_preserves_english_and_publishes_host_overrides` passes in `< 10s` (**86.1s -> 3.23s**, **26.7x speedup**; `manual_navigation_matrix`: **25.1s -> 1.94s**; `studio_menu_toggles`: **24.8s -> 2.30s**).
+- [x] `audit_tests.py` reports `sleep_calls=0` and eliminates fragmented-binary warnings on `fret-core` and `fret-host` (**92 -> 75** root test binaries, incremental `fret-host` relink **71s -> 6.03s**).
+- [x] Pure `opt-level = 0` 1 MiB stack gate (`editor` 1/1 + `fret-data deep_blueprint` 4/4) passes on Windows.
+- [x] Full CI-parity verification passes after resolving all 10/10 adversarial Codex audit findings (0 P0, 2/2 P1, 8/8 P2).
+
+---
+
+## Measured Before/After Summary
+
+| Gate / Benchmark | Before (`485bb93286`) | After Plan 41 | Speedup |
+| --- | ---: | ---: | ---: |
+| `python -m unittest tools/test_check_boundaries.py` | 643.2s (82 tests) | **5.75s** (86 tests) | **112x** |
+| Clippy + Rustdoc + Wasm32 (all workspaces) | 510s (8m 30s) | **266s** (4m 26s) | **1.9x** |
+| All 11 real-GPU suites (256 tests, single-process `OnceLock`) | 179+s (`nextest`) | **25.6s** (`pixel_tests`: 6.49s) | **7.0x** |
+| Full root workspace + GPU + editor + gallery (6,154 tests) | ~23 min (Gate 3) | **5.65 min** (339.1s) | **4.1x** |
+| `kits` workspace `nextest` (2,169 tests) | 301.3s (4 slow) | **159.5s** (0 slow > 30s) | **1.9x** |
+| `zag_matrix_studio::localized_labels` | 86.10s | **3.23s** | **26.7x** |
+| `zag_matrix_app::manual_navigation_matrix` | 25.09s | **1.94s** | **13.0x** |
+| `component_behavior::studio_menu_toggles` | 24.76s | **2.30s** | **10.7x** |
+| `fret-host` incremental test relink | 71s | **6.03s** | **11.8x** |
+| Real `thread::sleep` calls in tests | 1 | **0** | Cleared |

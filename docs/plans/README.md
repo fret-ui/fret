@@ -11,7 +11,7 @@ truth; [ADRs](../adr/README.md) own architectural decisions;
 
 | # | Plan Document | Priority | Execution Mode | Status | Authoritative Specs |
 | --- | --- | --- | --- | --- | --- |
-| **41** | [41-test-and-verification-velocity.md](./41-test-and-verification-velocity.md) | P0 | Tier A (`P41-W1` \|\| `P41-W2`) → Tier B (`P41-W3` \|\| `P41-W4`) | **In Progress** | [AGENTS.md](../../AGENTS.md), [CI Workflow](../../.github/workflows/ci.yml) |
+| **41** | [41-test-and-verification-velocity.md](./41-test-and-verification-velocity.md) | P0 | Tier A (`P41-W1` \|\| `P41-W2`) → Tier B (`P41-W3` \|\| `P41-W4`) | **Completed (Merged to `main`)** | [AGENTS.md](../../AGENTS.md), [CI Workflow](../../.github/workflows/ci.yml) |
 | **40** | [40-shared-flip-navigation-mtsdf-and-curved-hud.md](./40-shared-flip-navigation-mtsdf-and-curved-hud.md) | P0 | Tier A (`P40-W1` \|\| `P40-W3`) → Tier B (`P40-W2` \|\| `P40-W4`) | **Completed (Merged to `main`)** | [Core Contracts](../contracts.md), [Architecture](../architecture.md), [Roadmap](../roadmap.md) |
 | **39** | [39-expressive-graphics-liveops-and-gpu-debug-hygiene.md](./39-expressive-graphics-liveops-and-gpu-debug-hygiene.md) | P0 | Tier A (`P39-W1` \|\| `P39-W2`) → Tier B (`P39-W3` \|\| `P39-W4`) | **Completed (Merged to `main`)** | [Core Contracts](../contracts.md), [Architecture](../architecture.md), [Engine Integration](../engine-integration.md) |
 | **38** | [38-window-overlay-popup-bridge-and-studio-polish.md](./38-window-overlay-popup-bridge-and-studio-polish.md) | P0 | Tier A (`P38-W1` \|\| `P38-W2`) → Tier B (`P38-W3` \|\| `P38-W4`) | **Completed (Merged to `main`)** | [Core Contracts](../contracts.md), [Architecture](../architecture.md), [Component Craft Standards](../component-craft-standards.md) |
