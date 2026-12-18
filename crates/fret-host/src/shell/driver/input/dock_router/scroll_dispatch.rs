@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 impl<A: HostApp> Driver<A> {
     pub(super) fn route_scroll_impl(

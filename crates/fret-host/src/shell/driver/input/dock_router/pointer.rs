@@ -1,7 +1,5 @@
 use winit::event_loop::ActiveEventLoop;
 
-mod pointer_dispatch;
-
 use super::super::{Driver, InputStamp};
 use crate::SurfaceId;
 use crate::session::HostApp;
@@ -12,7 +10,7 @@ use fret_core::{InputEvent, PointerButton};
 use fret_dockspace::{DockPointerButton, DockPress};
 
 impl<A: HostApp> Driver<A> {
-    pub(super) fn dock_pointer(
+    pub(in crate::session::driver::input) fn dock_pointer(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         event: &mut InputEvent,
@@ -22,7 +20,7 @@ impl<A: HostApp> Driver<A> {
     }
 }
 
-pub(super) fn dock_pointer_position(
+pub(in crate::session::driver::input) fn dock_pointer_position(
     phase: fret_core::input::PointerPhase,
     point: [f32; 2],
     desktop: Option<&DesktopDragInput>,

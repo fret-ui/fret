@@ -23,8 +23,11 @@ use crate::session::window::live_window;
 use crate::{HostWindowId, SurfaceId};
 
 mod keyboard;
+mod keyboard_dispatch;
 mod pointer;
+mod pointer_dispatch;
 mod scroll;
+mod scroll_dispatch;
 
 pub(super) use pointer::dock_pointer_position;
 use pointer::dock_sample;
@@ -33,7 +36,7 @@ pub(in crate::session::driver) use scroll::DockScrollStream;
 pub(super) use scroll::ScrollReceiver;
 
 #[cfg(test)]
-use dockspace::{DesktopDragInput, ItemId, LogicalPoint};
+use dockspace::ItemId;
 #[cfg(test)]
 use fret_dockspace::{DockPointerButton, DockPress};
 

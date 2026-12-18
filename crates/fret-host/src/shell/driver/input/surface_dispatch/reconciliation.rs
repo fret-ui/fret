@@ -38,6 +38,9 @@ pub(super) fn reconcile_accessibility(
         && let InputEvent::PointerDown { id: pointer, .. }
         | InputEvent::PointerMove { id: pointer, .. } = event
     {
-        ui.observe_accessibility_pointer(stamp.device().unwrap_or(InputDeviceId::DEFAULT), pointer);
+        ui.observe_accessibility_pointer(
+            stamp.device().unwrap_or(InputDeviceId::DEFAULT),
+            *pointer,
+        );
     }
 }

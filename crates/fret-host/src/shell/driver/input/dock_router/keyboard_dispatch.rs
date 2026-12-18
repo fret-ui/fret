@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 impl<A: HostApp> Driver<A> {
     pub(super) fn handle_dock_popup_key_impl(

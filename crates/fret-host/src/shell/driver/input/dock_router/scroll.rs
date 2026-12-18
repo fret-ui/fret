@@ -9,8 +9,6 @@ use fret_core::input::{
 use fret_dockspace::PaneCapture;
 use winit::event_loop::ActiveEventLoop;
 
-mod scroll_dispatch;
-
 use super::super::Driver;
 use crate::session::HostApp;
 use crate::session::input::{MOMENTUM_HANDOFF_WINDOW, NativeScroll, ScrollMotion};
@@ -38,7 +36,10 @@ pub(in crate::session) struct DockScroll {
 }
 
 impl DockScroll {
-    fn retire(&mut self, mut matches: impl FnMut(ScrollReceiver) -> bool) -> Vec<DockScrollStream> {
+    pub(super) fn retire(
+        &mut self,
+        mut matches: impl FnMut(ScrollReceiver) -> bool,
+    ) -> Vec<DockScrollStream> {
         let mut retired = Vec::new();
         for stream in self.sequences.values_mut() {
             if !matches!(stream.receiver, ScrollReceiver::Blocked) && matches(stream.receiver) {
@@ -49,7 +50,7 @@ impl DockScroll {
         retired
     }
 
-    pub(super) fn ended_surface(
+    pub(in crate::session::driver::input) fn ended_surface(
         &self,
         key: ScrollKey,
         hovered: Option<SurfaceId>,
@@ -161,7 +162,7 @@ impl<A: HostApp> Driver<A> {
         self.expire_dock_scroll_impl(event_loop, now);
     }
 
-    pub(super) fn route_scroll(
+    pub(in crate::session::driver::input) fn route_scroll(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,

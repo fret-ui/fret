@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 impl<A: HostApp> Driver<A> {
     pub(super) fn dock_pointer_impl(
