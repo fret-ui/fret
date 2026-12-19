@@ -1,6 +1,8 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
 import { AppTextSkin, FocusSkin } from "./button.fret"
 
 import { FieldSkin } from "./field.fret"
@@ -46,7 +48,7 @@ export(package) skin DateTimeSegmentSkin {
 
 skin TimeDigitSkin {
     ...DateTimeSegmentSkin
-    w: clamp(2rem, .fit, .unbounded)
+    w: clamp(0dp, .fit, 1fr)
 }
 
 component TimeSlotList(slots: List<TimePickerSlot>, selected: String, label: String) wraps headless::Listbox {
@@ -98,6 +100,7 @@ export component TimePicker(
         text &field_label(label, font_weight: 500, selectable: false)
         TimeSegments(
             view: view,
+            w: clamp(0dp, .fit, 100%),
             hour_label: hour_label,
             minute_label: minute_label,
             second_label: second_label,
@@ -125,16 +128,24 @@ export component TimeSegments(
     meridiem_label: String = "AM or PM",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    let digit_width = 2rem - 2 * $AppTokens.space.xs
     row(
-        w: .fit,
+        w: clamp(0dp, .fit, 100vw),
         skin: FieldSkin(invalid: invalid || view.invalid, high_contrast: $env.prefers_high_contrast),
+        h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
         gap: 2dp,
         align_y: .center,
         ...root,
         aria_invalid: invalid || view.invalid,
     ) as export part frame: Skin<Paint> @visual_from(&segments, .focused) {
-        row &segments(gap: 2dp, align_y: .center) {
-            row(direction: .ltr, gap: 2dp, align_y: .center) {
+        flow &segments(
+            dir: .row,
+            wrap: true,
+            w: clamp(0dp, .fit, 1fr),
+            gap: 2dp,
+            align_y: .center,
+        ) {
+            row(w: clamp(0dp, .fit, 1fr), direction: .ltr, gap: 2dp, align_y: .center) {
                 for segment, index in view.segments key segment.key {
                     if index > 0 && segment.key != "meridiem" {
                         text(":", selectable: false, a11y: .decorative)
@@ -143,19 +154,31 @@ export component TimeSegments(
                         "hour" => {
                             frame(skin: TimeDigitSkin, a11y_label: hour_label)
                                 as export part hour: Skin<Paint, Typography> {
-                                text(segment.text, selectable: false)
+                                text(
+                                    segment.text,
+                                    w: clamp(0dp, digit_width, 100%),
+                                    selectable: false,
+                                )
                             }
                         }
                         "minute" => {
                             frame(skin: TimeDigitSkin, a11y_label: minute_label)
                                 as export part minute: Skin<Paint, Typography> {
-                                text(segment.text, selectable: false)
+                                text(
+                                    segment.text,
+                                    w: clamp(0dp, digit_width, 100%),
+                                    selectable: false,
+                                )
                             }
                         }
                         "second" => {
                             frame(skin: TimeDigitSkin, a11y_label: second_label)
                                 as export part second: Skin<Paint, Typography> {
-                                text(segment.text, selectable: false)
+                                text(
+                                    segment.text,
+                                    w: clamp(0dp, digit_width, 100%),
+                                    selectable: false,
+                                )
                             }
                         }
                         _ => {}

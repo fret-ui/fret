@@ -539,6 +539,47 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
     assert_eq!(combo.value().as_deref(), Some("2025-02-29"));
 
     let day_action = widget(bridge.action(&mut tester.tree, day_click.clone()));
+    for root in [mounts[0].parts().root(), mounts[1].parts().root()] {
+        tester
+            .tree
+            .set_pseudo_state(root, PseudoState::READ_ONLY, true);
+        // A click queued before the permission change must already be rejected.
+        tester
+            .with_mount(|tree, store, _, mount| {
+                assert!(
+                    mounts[0]
+                        .calendar_action(tree, store, mount, day_action)
+                        .is_none()
+                );
+                assert!(
+                    mounts[0]
+                        .calendar_target(tree, store, mount, day_action.target)
+                        .is_none()
+                );
+            })
+            .unwrap();
+        project(&mut tester, &mut mounts, &date, &time);
+        apply(&mut tester, &mut bridge, &mut live);
+        assert!(
+            !lookup(&bridge, &live, day_action.target)
+                .data()
+                .supports_action(Action::Click)
+        );
+        assert!(matches!(
+            bridge.action(&mut tester.tree, day_click.clone()),
+            ActionResult::Ignored
+        ));
+        assert!(
+            lookup(&bridge, &live, next_month)
+                .data()
+                .supports_action(Action::Click)
+        );
+        tester
+            .tree
+            .set_pseudo_state(root, PseudoState::READ_ONLY, false);
+        project(&mut tester, &mut mounts, &date, &time);
+        apply(&mut tester, &mut bridge, &mut live);
+    }
     let calendar_mount = &mounts[0];
     let target = tester
         .with_mount(|tree, store, _, mount| {
@@ -1382,6 +1423,79 @@ fn mounted_calendar_reveals_keyboard_focus_once_and_names_each_page_step() {
                 Some(label)
             );
         }
+    }
+}
+
+#[test]
+fn controlled_blur_retires_preedit_even_if_the_popup_stays_open() {
+    let source = r#"@fret(1)
+export component Picker() wraps headless::DatePicker {
+    col {
+        text_input(w: 100px, h: 24px) as part input
+        frame(w: 120px, h: 48px) as part dialog
+    }
+}
+"#;
+    let mut tester = FretTester::mount_with_store(
+        fret_data::blueprint::parse_blueprint_with_tags(source, DATETIME_TAGS).unwrap(),
+        "Picker",
+        (300.0, 160.0),
+        DATETIME_TAGS,
+        DataStore::new(),
+    )
+    .unwrap();
+    let mounted = tester
+        .with_mount(|tree, _, _, mount| {
+            let node = mount
+                .live_nodes()
+                .find(|&node| mount.tag(node) == Some("date_picker"))
+                .unwrap();
+            DateTimeMount::bind(tree, mount, node).unwrap()
+        })
+        .unwrap();
+    let input = mounted.parts().part(PartId("input")).unwrap();
+    tester.pump(Duration::ZERO).unwrap();
+    for veto in [true, false] {
+        let mut picker = DatePickerState::new(
+            CalendarState::new(date(20), CalendarOptions::default()),
+            DateFormatSpec::ISO,
+        );
+        assert!(mounted.bind_date_picker_open(&tester.tree, &mut picker));
+        assert!(mounted.observe_date_picker_open(&tester.tree, &mut picker, true));
+        assert!(
+            tester.tree.set_focus_in(tester.root(), input) || tester.tree.focused() == Some(input)
+        );
+        let draft = " 2024-02-21 ";
+        picker.input(draft);
+        picker.begin_composition();
+        picker.input("preedit");
+        assert_eq!(picker.blur().edits().count(), 0);
+        assert!(!picker.is_composing());
+        assert_eq!(picker.draft(), draft);
+        if veto {
+            picker.close_popup();
+        } else {
+            assert!(mounted.observe_date_picker_open(&tester.tree, &mut picker, false));
+            assert!(!picker.is_open());
+            picker.open_calendar();
+        }
+        let request = picker.open_request().unwrap();
+        assert_eq!(request.open(), !veto);
+        mounted
+            .settle_date_picker_open(&tester.tree, &mut picker, request, !veto)
+            .unwrap();
+        assert!(picker.is_open());
+        assert!(!picker.is_composing());
+        assert_eq!(picker.draft(), draft);
+        let right = KeyCode::Arrow(NavDirection::Right);
+        assert!(
+            picker
+                .handle_calendar_key(&right, Modifiers::default(), false)
+                .handled
+        );
+        let commit = picker.handle_calendar_key(&KeyCode::Enter, Modifiers::default(), false);
+        assert!(commit.edits().any(|edit| edit.phase == EditPhase::Commit
+            && edit.value == CalendarSelection::Single(date(22))));
     }
 }
 

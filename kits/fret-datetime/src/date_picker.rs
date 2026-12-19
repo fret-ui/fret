@@ -109,6 +109,9 @@ impl DatePickerState {
         self.open = open;
         self.open_request = None;
         if !open {
+            if !self.focused {
+                self.cancel_composition();
+            }
             self.calendar.hover_date(None);
         }
     }
@@ -167,10 +170,11 @@ impl DatePickerState {
     /// Reports loss of focus from the entire picker, including its popup.
     pub fn blur(&mut self) -> PickerUpdate<CalendarSelection> {
         self.focused = false;
+        // The host can veto closing the popup, but focus loss ends the IME session.
+        self.cancel_composition();
         if self.open && self.open_binding.is_some() {
             return PickerUpdate::handled();
         }
-        self.cancel_composition();
         if !self.open
             && !self.edit.session().is_active()
             && self.draft_is_text
@@ -274,9 +278,7 @@ impl DatePickerState {
     }
 
     fn apply_closed(&mut self) {
-        self.open = false;
-        self.open_request = None;
-        self.calendar.hover_date(None);
+        self.sync_open(false);
     }
 
     fn is_browsing(&self) -> bool {

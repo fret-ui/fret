@@ -51,6 +51,15 @@ pub fn calendar_cell(
     column: usize,
     labels: &CalendarLocaleLabels,
 ) -> ControlSemantics {
+    calendar_cell_with_access(cell, column, labels, false)
+}
+
+pub(crate) fn calendar_cell_with_access(
+    cell: &CalendarCell,
+    column: usize,
+    labels: &CalendarLocaleLabels,
+    read_only: bool,
+) -> ControlSemantics {
     let mut state = PseudoState::empty();
     state.set(PseudoState::SELECTED, cell.is_selected);
     state.set(PseudoState::DISABLED, cell.is_disabled);
@@ -60,7 +69,7 @@ pub fn calendar_cell(
         position_in_set: column.checked_add(1),
         owned: CELL_STATES,
         state,
-        actions: if cell.is_disabled {
+        actions: if cell.is_disabled || read_only {
             SemanticsActions::empty()
         } else {
             SemanticsActions::ACTIVATE
