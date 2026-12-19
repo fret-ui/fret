@@ -240,6 +240,8 @@ impl WindowChromeSlots {
 
     /// Paints above all panes and bars. Use a pass-through root for uncovered areas.
     #[must_use]
+    /// Use `hit: .none` on a non-modal root so uncovered regions reach the dock.
+    /// See [`HostSession::audit_overlay_passthrough`].
     pub fn with_overlay(mut self, surface: SurfaceId) -> Self {
         self.overlay = Some(surface);
         self
@@ -516,6 +518,54 @@ impl HostSession {
     }
 }
 
+impl crate::session::HostedSurface {
+    /// Checks the actual root hit shape in logical client coordinates. Modal
+    /// layers own their backdrop. IgnoreSelf still permits interactive children.
+    pub fn overlay_swallows_non_modal_hits(&self, [width, height]: [f32; 2]) -> bool {
+        if !(width > 0. && height > 0.)
+            || !self.tree.eligibility(self.root).is_pointer_hittable()
+            || self.tree.has_interactive_modal(self.root)
+        {
+            return false;
+        }
+        let root_only = |node, _| node == self.root;
+        let dx = 0.5_f32.min(width * 0.5);
+        let dy = 0.5_f32.min(height * 0.5);
+        [
+            [dx, dy],
+            [width - dx, dy],
+            [dx, height - dy],
+            [width - dx, height - dy],
+        ]
+        .into_iter()
+        .all(|point| self.tree.hit_test_with(self.root, point, Some(&root_only)) == Some(self.root))
+    }
+}
+
+impl HostSession {
+    /// Identifies a presented full-client overlay whose non-modal root consumes
+    /// uncovered hits. Pending slot changes take effect only after presentation.
+    pub fn audit_overlay_passthrough(&self) -> Option<SurfaceId> {
+        let frame = self.dock.as_ref()?.presented.as_ref()?;
+        let id = frame.surface.overlay_surface()?;
+        self.surface(id)?
+            .overlay_swallows_non_modal_hits(frame.mapping.logical_size())
+            .then_some(id)
+    }
+
+    pub(in crate::session) fn report_overlay_hits(&mut self, app: &mut impl HostApp) {
+        let blocked = self.audit_overlay_passthrough();
+        if let Some(dock) = &mut self.dock
+            && std::mem::replace(&mut dock.reported_overlay, blocked) != blocked
+            && let Some(id) = blocked
+        {
+            app.on_error(HostWindowId::PRIMARY, &format!(
+                "Non-modal window overlay {id:?} blocks dock pointer input. Set hit: .none on the overlay root."
+            ));
+        }
+    }
+}
+
 /// The dock engine owns its work area. The host owns placements outside it.
 pub(in crate::session) struct SolvedWindow {
     pub(super) dock: SolvedSurface,
@@ -733,6 +783,57 @@ mod tests {
         host.set_dockspace(DockLayout::single(split)).unwrap();
         host.set_window_chrome_slots(slots()).unwrap();
         (host, publisher)
+    }
+
+    #[test]
+    fn overlay_guard_reports_once_per_blocking_interval_and_respects_modals() {
+        use fret_core::{
+            behaviors::{Layer, LayerKind, OpenPresentation},
+            layout::{LayoutPass, ViewportMetrics},
+        };
+        struct Observer(usize);
+        impl HostApp for Observer {
+            fn on_error(&mut self, _: HostWindowId, error: &str) {
+                assert!(error.contains("hit: .none"));
+                self.0 += 1;
+            }
+        }
+        let mut app = Observer(0);
+        let (mut host, _) = session();
+        host.set_window_chrome_slots(WindowChromeSlots::default().with_overlay(TOP))
+            .unwrap();
+        assert_eq!(host.audit_overlay_passthrough(), None);
+        let mapping = SurfaceCoordinates::new([400, 300], 1., 1.).mapping();
+        let dock = host.dock.as_mut().unwrap();
+        let frame = dock
+            .prepare(&app, &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
+        let ui = host.surface_mut(TOP).unwrap();
+        let layout = || LayoutPass::new(ViewportMetrics::new([400., 300.]));
+        ui.tree.layout(layout());
+        assert!(!ui.overlay_swallows_non_modal_hits([500., 300.]));
+        assert_eq!(host.audit_overlay_passthrough(), Some(TOP));
+        host.report_overlay_hits(&mut app);
+        host.report_overlay_hits(&mut app);
+        assert_eq!(app.0, 1);
+        let ui = host.surface_mut(TOP).unwrap();
+        ui.tree.set_reduced_motion(true);
+        let dialog = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+        ui.tree
+            .open_presentation(OpenPresentation::surface(
+                ui.root,
+                Layer::new(dialog, LayerKind::Modal),
+            ))
+            .unwrap();
+        ui.tree.layout(layout());
+        assert_eq!(host.audit_overlay_passthrough(), None);
+        host.report_overlay_hits(&mut app);
+        let ui = host.surface_mut(TOP).unwrap();
+        assert!(ui.tree.close_layer(dialog));
+        ui.tree.layout(layout());
+        host.report_overlay_hits(&mut app);
+        assert_eq!(app.0, 2);
     }
 
     #[test]
@@ -1118,6 +1219,47 @@ mod tests {
         assert_eq!(image.rgba().len(), tight.max_rgba_bytes());
         assert_eq!(app.0, 1);
         unchanged(&host);
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    #[test]
+    fn studio_dock_chrome_composites() {
+        struct App;
+        impl HostApp for App {
+            fn pane_title(&self, id: SurfaceId) -> Option<&str> {
+                Some(if id == LEFT { "Hierarchy" } else { "Inspector" })
+            }
+        }
+        let (mut host, _) = session();
+        let mut images = Vec::new();
+        for palette in [
+            DockChromeTheme::studio_dark(),
+            DockChromeTheme::studio_slate_dark(),
+            DockChromeTheme::studio_light(),
+            DockChromeTheme::studio_high_contrast(),
+        ] {
+            host.set_dock_chrome(Some(palette), DockMetrics::default())
+                .unwrap();
+            let image = host
+                .capture_dock_composite(&mut App, SurfaceCoordinates::new([600, 220], 1., 1.))
+                .unwrap();
+            assert!(
+                images
+                    .chunks_exact(image.rgba().len())
+                    .all(|previous| previous != image.rgba())
+            );
+            images.extend_from_slice(image.rgba());
+        }
+        if let Some(path) = std::env::var_os("FRET_STUDIO_CHROME_PNG") {
+            let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), 600, 880);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&images)
+                .unwrap();
+        }
     }
 
     #[cfg(feature = "backend-cpu")]

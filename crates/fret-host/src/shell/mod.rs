@@ -21,6 +21,7 @@ pub use docking::{
     DockTabIndicatorPlacement, UnknownPanePolicy, WindowChromeSlots,
 };
 pub use fonts::FontPolicy;
+pub use fret_dockspace::StudioChromeTokens;
 #[cfg(feature = "backend-wgpu")]
 mod gpu;
 mod input;
@@ -32,6 +33,10 @@ mod key;
 #[path = "test_support/mount_delta.rs"]
 mod mount_delta_tests;
 mod mounts;
+mod scheduling;
+#[cfg(feature = "devtools")]
+pub use fret_devtools::{PaneWakeReason, PaneWakeStats};
+pub use scheduling::PaneScheduling;
 #[cfg(test)]
 #[path = "test_support/native_backend.rs"]
 mod native_backend_tests;
@@ -347,6 +352,7 @@ records! {
         #[cfg(feature = "backend-wgpu")]
         pub frame_stats: FrameStats,
         paint_cache: PaintCache, list: DrawList,
+        pane: scheduling::PaneState,
         focused: Option<NodeId>, tree_id: TreeId,
         #[cfg(feature = "devtools")]
         inspector: HostInspector,
@@ -392,6 +398,7 @@ impl HostedSurface {
                 #[cfg(feature = "backend-wgpu")]
                 frame_stats: FrameStats::default(),
                 paint_cache: PaintCache::new(),
+                pane: Default::default(),
                 list: DrawList::with_capacity(256, 1024),
                 focused: None, tree_id: TreeId(uuid::Uuid::new_v4()),
                 #[cfg(feature = "devtools")]
@@ -424,6 +431,7 @@ impl HostedSurface {
         request: accesskit::ActionRequest,
         now: Instant,
     ) -> bool {
+        self.pane.input();
         self.sample_control_clock(now);
         let set_value = request.action == accesskit::Action::SetValue;
         let editor = matches!(
@@ -1571,6 +1579,17 @@ pub trait HostApp {
     /// Current logical window metrics, including application locale and text zoom overrides.
     fn dock_metrics(&self) -> Option<DockMetrics> {
         None
+    }
+
+    /// Opt in only when external work is signalled with `Redraw`, a sibling
+    /// request, or `pane_has_pending_work`. Idle panes keep their last draw list.
+    fn pane_scheduling(&self, _surface: SurfaceId) -> PaneScheduling {
+        PaneScheduling::AlwaysBeforeFrame
+    }
+
+    /// App-owned mount changes or other work outside the tree and store.
+    fn pane_has_pending_work(&self, _surface: SurfaceId) -> bool {
+        false
     }
 
     /// Logical content constraints sampled once per pane while preparing a dock frame.

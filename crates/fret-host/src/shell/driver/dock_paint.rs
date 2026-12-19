@@ -629,7 +629,7 @@ impl<F> Painter<'_, F> {
         );
         self.quad(
             bounds,
-            self.palette.selected,
+            self.palette.tooltip_fill.unwrap_or(self.palette.selected),
             BorderWidths::all(1.),
             QuadPaint {
                 border_color: self.palette.guide_border,

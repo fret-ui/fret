@@ -21,9 +21,12 @@ pub mod native;
 pub mod paint;
 mod panels;
 pub use panels::{
-    PanelArchive, PanelArchiveError, PanelArchiveLimits, PanelDocument, PanelSlots, PanelState,
+    PanelArchive, PanelArchiveError, PanelArchiveLimits, PanelDocument, PanelRegistry, PanelSlots,
+    PanelState, PreparedPanel,
 };
 pub mod pane;
+mod studio;
+pub use studio::StudioChromeTokens;
 pub mod surface;
 pub mod tab_bar;
 pub mod workspace;

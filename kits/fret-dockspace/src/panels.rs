@@ -10,6 +10,8 @@ use std::{
 };
 
 mod decode;
+mod registry;
+pub use registry::{PanelRegistry, PreparedPanel};
 
 /// Failures validating a saved layout and its panel descriptors.
 #[derive(Debug, thiserror::Error, PartialEq)]

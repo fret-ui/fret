@@ -1212,3 +1212,105 @@ fn dock_08_cpu_cards_and_edge_modes() {
     sheet("dock-08-cards-and-slots.png", &cards);
     sheet("dock-08-edge-strip-mode.png", &edges);
 }
+
+#[test]
+fn studio_chrome_maps_the_same_palette_to_every_dock_state() {
+    use fret_host::session::{DockTabIndicatorPlacement, StudioChromeTokens};
+    for (tokens, theme) in [
+        (StudioChromeTokens::dark(), DockChromeTheme::studio_dark()),
+        (
+            StudioChromeTokens::slate_dark(),
+            DockChromeTheme::studio_slate_dark(),
+        ),
+        (StudioChromeTokens::light(), DockChromeTheme::studio_light()),
+        (
+            StudioChromeTokens::high_contrast(),
+            DockChromeTheme::studio_high_contrast(),
+        ),
+    ] {
+        assert_eq!(theme, DockChromeTheme::from_studio_tokens(tokens));
+        assert_eq!(theme.chrome, tokens.surface_frame);
+        assert_eq!(theme.selected, tokens.surface_panel);
+        assert_eq!(theme.group_shadow, Some(tokens.shadow_overlay));
+        assert_eq!(theme.tooltip_fill, Some(tokens.surface_overlay));
+        assert_eq!(
+            theme.active_tab_indicator_placement,
+            DockTabIndicatorPlacement::Bottom
+        );
+        assert_eq!(theme.resolved_active_tab_indicator(), tokens.accent_text);
+        assert!(contrast_ratio(theme.ink, tokens.surface_overlay) >= 4.5);
+        for fill in [theme.selected, theme.chrome, theme.pressed, theme.hover] {
+            assert!(contrast_ratio(theme.resolved_active_tab_ink(), fill) >= 4.5);
+            assert!(contrast_ratio(theme.resolved_inactive_tab_ink(), fill) >= 4.5);
+            assert!(contrast_ratio(theme.resolved_active_tab_indicator(), fill) >= 3.);
+            assert!(contrast_ratio(theme.resolved_dirty_indicator(), fill) >= 3.);
+        }
+        assert!(contrast_ratio(theme.resolved_splitter(), theme.chrome) >= 3.);
+    }
+    let high = DockChromeTheme::studio_high_contrast();
+    assert_eq!(high.group_shadow, Some(Color::TRANSPARENT));
+    assert!(contrast_ratio(high.focus, high.chrome) >= 7.);
+}
+
+mod studio_parity {
+    use super::Color;
+    use fret_host::session::StudioChromeTokens;
+
+    fn read(name: &str) -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../registries/fret-ui-studio/src/themes");
+        std::fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    fn token(source: &str, path: &str) -> Option<Color> {
+        let (group, name) = path.split_once('.')?;
+        let section = source
+            .split_once(&format!("    {group} {{"))?
+            .1
+            .split_once("    }")?
+            .0;
+        section.lines().find_map(|line| {
+            let (key, value) = line.trim().split_once(" = ")?;
+            if key.trim_end_matches(": Color") == name {
+                Color::from_hex(value)
+            } else {
+                None
+            }
+        })
+    }
+
+    #[test]
+    fn studio_presets_follow_the_registry_including_slate_inheritance() {
+        let dark = read("dark.fret");
+        for (palette, source) in [
+            (StudioChromeTokens::dark(), dark.clone()),
+            (StudioChromeTokens::slate_dark(), read("slate_dark.fret")),
+            (StudioChromeTokens::light(), read("light.fret")),
+            (
+                StudioChromeTokens::high_contrast(),
+                read("high_contrast.fret"),
+            ),
+        ] {
+            for (path, actual) in [
+                ("surface.frame", palette.surface_frame),
+                ("surface.panel", palette.surface_panel),
+                ("surface.hover", palette.surface_hover),
+                ("surface.pressed", palette.surface_pressed),
+                ("surface.overlay", palette.surface_overlay),
+                ("text.primary", palette.text_primary),
+                ("text.secondary", palette.text_secondary),
+                ("text.on_accent", palette.text_on_accent),
+                ("accent.primary", palette.accent_primary),
+                ("accent.text", palette.accent_text),
+                ("border.strong", palette.border_strong),
+                ("border.focus", palette.border_focus),
+                ("border.default", palette.border_default),
+                ("shadow.overlay", palette.shadow_overlay),
+                ("dirty.indicator", palette.dirty_indicator),
+            ] {
+                let expected = token(&source, path).or_else(|| token(&dark, path));
+                assert_eq!(Some(actual), expected, "{path}");
+            }
+        }
+    }
+}

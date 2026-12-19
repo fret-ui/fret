@@ -243,6 +243,9 @@ impl HostSession {
                 (None, None) => return Ok(Pass),
             };
             ui.prepare_input_layout(surface, &event, input, &mut self.text, app)?;
+            if down {
+                ui.pane.input();
+            }
             if blocks_titlebar(ui)
                 || interactive_hit(ui, local)
                 || ui.tree.ime_owns_input(ui.root, &event)
@@ -364,6 +367,7 @@ impl HostSession {
         let event = phase.at(PointerId::Mouse, local);
         let input = pane_frame_input(top, ui, 0., frame.mapping);
         ui.prepare_input_layout(surface, &event, input, &mut self.text, app)?;
+        ui.pane.input();
         if app.pointer_clearance(surface, ui, local) != PointerClearance::Unobstructed
             || app.intercept_input_for_device(surface, ui, device, &event)
         {

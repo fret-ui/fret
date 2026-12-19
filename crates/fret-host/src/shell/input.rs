@@ -405,6 +405,7 @@ pub(super) fn dispatch_surface_input_at(
     now: Instant,
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
+    ui.pane.input();
     ui.sample_control_clock(now);
     #[cfg(feature = "devtools")]
     let inspector = (origin != InputOrigin::TouchEmulated)
@@ -495,6 +496,7 @@ pub(super) fn prepare_native_input<A: HostApp>(
     if !validate(ui) {
         return Ok(None);
     }
+    ui.pane.input();
     if sample.origin == InputOrigin::TouchEmulated || ui.tree.ime_owns_input(ui.root, &sample.event)
     {
         return Ok(Some(false));

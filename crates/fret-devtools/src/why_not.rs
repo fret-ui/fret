@@ -518,6 +518,64 @@ impl LayoutBlame {
     }
 }
 
+/// Why a host admitted one dock pane. Keys are local to that pane's store.
+/// Resolve them with `DataStore::resolve_path` before comparing different panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PaneWakeReason {
+    InitialMount,
+    ExplicitRedraw,
+    SiblingRedraw,
+    Input,
+    StoreWrite { key: fret_data::PathId },
+    SharedFallback { key: fret_data::PathId },
+    GeometryOrEnvironment,
+    AnimationOrTimer,
+    PendingWork,
+    AlwaysBeforeFrame,
+}
+
+/// Cumulative dock frame decisions since the last reset. Wake leases and
+/// deadlines are reported separately by [`WakeDiagnostics`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PaneWakeStats {
+    wake_count: u64,
+    wake_reason: Option<PaneWakeReason>,
+    skipped_frames: u64,
+    rebuilt_slots: u64,
+}
+
+impl PaneWakeStats {
+    pub fn wake_count(&self) -> u64 {
+        self.wake_count
+    }
+
+    /// Last admission, retained across idle frames.
+    pub fn wake_reason(&self) -> Option<PaneWakeReason> {
+        self.wake_reason
+    }
+
+    pub fn skipped_frames(&self) -> u64 {
+        self.skipped_frames
+    }
+
+    /// Paint nodes visited after culling and cached subtree replay.
+    pub fn rebuilt_slots(&self) -> u64 {
+        self.rebuilt_slots
+    }
+
+    pub fn record_wake(&mut self, reason: PaneWakeReason, rebuilt_slots: usize) {
+        self.wake_count = self.wake_count.saturating_add(1);
+        self.wake_reason = Some(reason);
+        self.rebuilt_slots = self.rebuilt_slots.saturating_add(rebuilt_slots as u64);
+    }
+
+    pub fn record_reuse(&mut self) {
+        self.skipped_frames = self.skipped_frames.saturating_add(1);
+    }
+}
+
 /// Effective scheduling demand and its producers for the inspected surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeDiagnostics {

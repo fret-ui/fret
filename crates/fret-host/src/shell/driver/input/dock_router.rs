@@ -863,6 +863,7 @@ fn modal_pane_under_overlay_bypasses_non_modal_overlay_for_pointer_and_scroll() 
     let over_transparent = [240., 140.];
     let dock = host.dock.as_ref().unwrap();
 
+    assert_eq!(host.audit_overlay_passthrough(), None);
     // Without a modal excluding the overlay, hits over the opaque panel go to OVERLAY
     // and hits over the transparent overlay root pass through to DOC.
     assert_eq!(
@@ -886,5 +887,23 @@ fn modal_pane_under_overlay_bypasses_non_modal_overlay_for_pointer_and_scroll() 
         dock.primary_surface_hit(&host.surfaces, contact, over_panel, |_| false)
             .map(|(surface, _)| surface),
         Some(DOC)
+    );
+
+    let ui = host.surface_mut(OVERLAY).unwrap();
+    ui.tree
+        .node_mut(ui.root)
+        .unwrap()
+        .edit_style(|style| style.pointer_filter = PointerFilter::Pass)
+        .unwrap();
+    ui.tree
+        .layout(LayoutPass::new(ViewportMetrics::new([320., 200.])));
+    assert_eq!(host.audit_overlay_passthrough(), Some(OVERLAY));
+    assert_eq!(
+        host.dock
+            .as_ref()
+            .unwrap()
+            .primary_surface_hit(&host.surfaces, contact, over_transparent, |_| true)
+            .map(|(surface, _)| surface),
+        Some(OVERLAY)
     );
 }
