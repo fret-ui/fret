@@ -1,15 +1,21 @@
 use std::path::PathBuf;
 
-use fret_core::{InputEvent, semantics::SemanticsRole};
+use fret_core::{InputEvent, layout::Direction, semantics::SemanticsRole};
 use fret_render::Color;
-use fret_test::{Finder, FretTester, golden::CpuGoldenRenderer};
+use fret_test::{
+    Finder, FretTester,
+    golden::{CpuGoldenRenderer, RgbaImage},
+};
 
 use super::{
     ScaleContext, assert_glyph_text, contains_ink, glyph_outline, glyphs_in, part_in, set_text_ink,
     settle, text_glyphs_with_clip, visual,
 };
 use crate::{
-    craft_harness::{SceneBuilder, keyed, only, rects_overlap, required_text, save_capture},
+    craft_harness::{
+        CraftMatrix, SceneBuilder, keyed, only, rects_overlap, required_bounds, required_text,
+        save_capture,
+    },
     package_fixtures::{part, parts},
 };
 
@@ -256,6 +262,107 @@ fn log_console_compact_narrow_dock_at_double_text_scale_avoids_horizontal_overfl
             rect.y + rect.height <= viewport.y + 0.1,
             "{label} {rect:?} overlaps {viewport:?}"
         );
+    }
+}
+
+#[test]
+fn log_console_narrow_content_stays_inside_the_viewport() {
+    const SOURCE: &str = r#"@fret(1)
+import { LogConsole } from "@fret_ui/studio"
+
+export component Scene() {
+    col(w: 100vw, h: 100vh) {
+        LogConsole(compact: true, filters: false, h: 1fr, view_height: 1fr, rows: [{
+            id: 1u64, time: "12:34:56", level: .Warning, repeats: 42,
+            message: "Could not load the lighting profile for the current scene.",
+            detail: "Missing file in assets/environments/observatory/lighting.json",
+        }])
+    }
+}
+"#;
+    let cases = CraftMatrix::product(
+        &[[180, 640], [200, 640], [240, 640]],
+        &[Direction::Ltr, Direction::Rtl],
+        &[1.0, 2.0],
+    );
+    let capture_dir = std::env::var_os("FRET_CAPTURE_P45_STUDIO_PNG_DIR").map(PathBuf::from);
+    let mut captures = Vec::new();
+    CraftMatrix::new(&cases).run(
+        &[
+            ("compact", (true, false)),
+            ("standard", (false, false)),
+            ("compact with filters", (true, true)),
+            ("standard with filters", (false, true)),
+        ],
+        |_, (compact, filters)| {
+            SOURCE.replace(
+                "compact: true, filters: false",
+                &format!("compact: {compact}, filters: {filters}"),
+            )
+        },
+        |&(compact, filters), case, ui, context| {
+            let viewport = required_bounds(&ui, part(&ui, "viewport"));
+            assert!(
+                viewport.x >= -0.1 && viewport.x + viewport.width <= case.viewport[0] as f32 + 0.1,
+                "{context}: {viewport:?}"
+            );
+            let check = |node, name: &str| {
+                let rect = required_bounds(&ui, node);
+                assert!(
+                    rect.x >= viewport.x - 0.1
+                        && rect.x + rect.width <= viewport.x + viewport.width + 0.1,
+                    "{context}: {name} {rect:?} outside {viewport:?}"
+                );
+            };
+            for name in [
+                "header", "title", "entry", "time", "severity", "message", "detail", "repeats",
+            ] {
+                check(part(&ui, name), name);
+            }
+            let control =
+                |label: &str, role| only(&ui, Finder::Label(label).and(Finder::Role(role)));
+            check(control("Clear", SemanticsRole::Button), "Clear");
+            check(required_text(&ui, "Clear"), "Clear caption");
+            if filters {
+                for name in ["filters", "search"] {
+                    check(part(&ui, name), name);
+                }
+                for label in ["Info", "Warnings", "Errors", "Success"] {
+                    check(
+                        control(&format!("Show {label}"), SemanticsRole::CheckBox),
+                        label,
+                    );
+                    check(required_text(&ui, label), label);
+                }
+            }
+            if capture_dir.is_some()
+                && compact
+                && !filters
+                && case.viewport[0] == 180
+                && case.text_scale == 2.0
+            {
+                captures.push(CpuGoldenRenderer::default().capture(&ui).unwrap().image);
+            }
+        },
+    );
+    if let Some(dir) = capture_dir {
+        std::fs::create_dir_all(&dir).unwrap();
+        let [ltr, rtl] = captures.as_slice() else {
+            panic!("expected both text directions")
+        };
+        let [width, height] = ltr.size();
+        let stride = width as usize * 4;
+        let mut pixels = Vec::with_capacity(ltr.bytes().len() * 2);
+        for (left, right) in ltr
+            .bytes()
+            .chunks_exact(stride)
+            .zip(rtl.bytes().chunks_exact(stride))
+        {
+            pixels.extend_from_slice(left);
+            pixels.extend_from_slice(right);
+        }
+        let image = RgbaImage::from_rgba8([width * 2, height], pixels).unwrap();
+        save_capture(&image, &dir.join("logconsole-narrow-180dp-2x.png"));
     }
 }
 
