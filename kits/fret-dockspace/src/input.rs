@@ -122,7 +122,7 @@ pub struct DockInputController {
     primary_press: Option<(SeatId, DockPointerButton)>,
     pressed_mode: Option<(SurfaceId, dockspace::DockSide, u64)>,
     pressed_action: Option<HeaderPress>,
-    pressed_close: Option<(SurfaceId, TabPress)>,
+    pressed_close: Option<(SurfaceId, TabPress, Option<u64>)>,
     splitter_click: Option<SplitterClick>,
     keyboard: Option<KeyboardResize>,
     geometry: Option<SolvedSurface>,
@@ -372,6 +372,15 @@ impl DockInputController {
             outcome.repaint |= dock.bring_floating_to_front(sid, fid)?;
         }
         let routed: Result<_, DockError> = match hit {
+            SurfaceHit::PopupClose { tabs_node, key } => {
+                self.pressed_close = Some((
+                    sid,
+                    TabPress { tabs_node, key },
+                    Some(surface.geometry_version()),
+                ));
+                outcome.manipulating = true;
+                Ok((PointerRoute::Dock, outcome))
+            }
             SurfaceHit::PopupRow { tabs_node, key } => {
                 select_popup_tab(dock, chrome, surface, tabs_node, key, &mut outcome)?;
                 Ok((PointerRoute::Dock, outcome))
@@ -548,7 +557,7 @@ impl DockInputController {
                     Ok((PointerRoute::Dock, outcome))
                 }
                 TabStripHit::TabClose(key) => {
-                    self.pressed_close = Some((sid, TabPress { tabs_node, key }));
+                    self.pressed_close = Some((sid, TabPress { tabs_node, key }, None));
                     outcome.manipulating = true;
                     Ok((PointerRoute::Dock, outcome))
                 }
@@ -802,15 +811,23 @@ impl DockInputController {
             }
             return Ok(outcome);
         }
-        if let Some((sid, pressed)) = self.pressed_close.take() {
-            if sid == surface.surface()
-                && let Some(SurfaceHit::TabStrip {
+        if let Some((sid, pressed, popup_version)) = self.pressed_close.take() {
+            let released = match surface.hit_test(point) {
+                Some(SurfaceHit::PopupClose { tabs_node, key })
+                    if chrome.open_popup_node() == Some(tabs_node)
+                        && popup_version == Some(surface.geometry_version())
+                        && popup_version == Some(dock.geometry_version()) =>
+                {
+                    Some(TabPress { tabs_node, key })
+                }
+                Some(SurfaceHit::TabStrip {
                     tabs_node,
                     hit: TabStripHit::TabClose(key),
                     ..
-                }) = surface.hit_test(point)
-                && pressed == (TabPress { tabs_node, key })
-            {
+                }) if popup_version.is_none() => Some(TabPress { tabs_node, key }),
+                _ => None,
+            };
+            if sid == surface.surface() && released == Some(pressed) {
                 close_tab_key(dock, chrome, sid, pressed, &mut outcome)?;
             }
             return Ok(outcome);
@@ -884,7 +901,9 @@ impl DockInputController {
             return (PointerRoute::Blocked, false);
         };
         match hit {
-            SurfaceHit::PopupRow { .. } | SurfaceHit::PopupBody { .. } => {
+            SurfaceHit::PopupRow { .. }
+            | SurfaceHit::PopupClose { .. }
+            | SurfaceHit::PopupBody { .. } => {
                 let repaint = surface
                     .popup()
                     .is_some_and(|p| chrome.scroll_popup(f64::from(delta[1]), &p.menu));

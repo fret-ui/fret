@@ -9,7 +9,7 @@ use crate::session::docking::{DOCK_SURFACE, DockContact, DockContainer};
 use crate::session::{
     HostApp, HostSession, HostedSurface, PointerClearance, window::pane_frame_input,
 };
-use crate::{HostCommand, HostError, HostWindowId, SurfaceId, TitlebarState};
+use crate::{HostCommand, HostError, HostWindowId, SurfaceId, TitlebarHitZone, TitlebarState};
 use dockspace::{DesktopDragInput, LogicalPoint};
 use fret_core::{
     EventKind, FocusMode, InputDeviceId, InputEvent, InputOrigin, InputResponse, NodeKind,
@@ -113,11 +113,18 @@ impl HostSession {
             .dock
             .as_deref()
             .filter(|_| window == HostWindowId::PRIMARY);
-        let policy = dock.and_then(DockContainer::titlebar_policy);
+        let native = self.windows.get(&window);
+        let popout = native.and_then(|w| {
+            w.popout_titlebar
+                .as_ref()
+                .map(|bar| (bar, w.coordinates.dpi()))
+        });
+        let policy = dock
+            .and_then(DockContainer::titlebar_policy)
+            .or_else(|| popout.map(|(bar, _)| (bar.policy(), 0)));
         if !state.enabled && policy.is_none() {
             return Ok(Pass);
         }
-        let native = self.windows.get(&window);
         let frame = dock.and_then(|dock| dock.presented.as_ref());
         // Only the content hit uses canvas coordinates. The OS border is measured
         // in client pixels divided by monitor DPI, independent of zoom and bars.
@@ -145,12 +152,19 @@ impl HostSession {
             .map(|p| p.0)
             .unwrap_or_default()
             .resize_border_width();
-        let resize = state.resize_hit(client_point, border);
+        if popout.is_some_and(|(bar, _)| bar.excludes(client_point)) {
+            return Ok(Pass);
+        }
+        let zone = popout.map(|(bar, dpi)| state.popout_hit_zone(bar, dpi, client_point));
+        let maximize = zone == Some(TitlebarHitZone::MaximizeButton);
+        let resize = state.resize_hit(client_point, border).filter(|_| !maximize);
         let gesture = policy.filter(|(config, _)| {
-            down && (config.drag_empty_top_chrome() || config.double_click_maximize())
-                && frame
-                    .and_then(|f| f.surface.bars[0])
-                    .is_some_and(|pane| pane.clip.contains(point[0], point[1]))
+            down && (zone == Some(TitlebarHitZone::Caption)
+                || maximize
+                || (config.drag_empty_top_chrome() || config.double_click_maximize())
+                    && frame
+                        .and_then(|f| f.surface.bars[0])
+                        .is_some_and(|pane| pane.clip.contains(point[0], point[1])))
         });
         if resize.is_none() && gesture.is_none() {
             return Ok(Pass);
@@ -272,9 +286,19 @@ impl HostSession {
         let Some(policy) = gesture else {
             return Ok(Pass);
         };
+        if maximize {
+            return Ok(state
+                .maximize_button()
+                .map_or(Pass, |command| Claimed(Some(command))));
+        }
         candidate.size = state.size;
         candidate.clear_cursor();
-        let command = candidate.empty_press(device, point, now, policy);
+        let press = if popout.is_some() {
+            client_point
+        } else {
+            point
+        };
+        let command = candidate.empty_press(device, press, now, policy);
         *state = candidate;
         Ok(Claimed(command))
     }

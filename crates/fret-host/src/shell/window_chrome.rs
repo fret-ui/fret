@@ -440,9 +440,18 @@ impl DockContainer {
 }
 
 impl HostSession {
-    /// Return padding for the committed primary top bar, or zero for windows
-    /// without one. Before the first presentation, use the staged bar height.
+    /// Return logical padding for the committed primary top bar or a detached
+    /// pane's client titlebar. Before primary presentation use the staged height.
     pub fn window_titlebar_safe_insets(&self, window: HostWindowId) -> TitlebarSafeInsets {
+        if let Some(native) = self.windows.get(&window)
+            && let Some(bar) = &native.popout_titlebar
+        {
+            return bar.safe_insets(
+                TitlebarPlatform::current(),
+                native.client_size(),
+                native.coordinates.dpi(),
+            );
+        }
         let Some(dock) = self
             .dock
             .as_ref()

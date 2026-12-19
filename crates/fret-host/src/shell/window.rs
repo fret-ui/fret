@@ -36,10 +36,12 @@ mod lifecycle;
 mod native_drop;
 mod pointer;
 mod pointer_lock;
+mod popout;
 mod presenter;
 mod window_seam;
 
 pub use pointer::{TitlebarState, frameless_resize_direction, resize_direction_cursor};
+pub use popout::{PopoutTitlebar, TitlebarHitZone};
 
 /// Input policy and logical-pixel reservations for integrated top chrome.
 /// Invalid dimensions (negative or non-finite) are normalized to zero.
@@ -198,6 +200,7 @@ records! {
         ui_cursor: CursorIcon,
         pub(super) dock_cursor: Option<CursorIcon>,
         pub(super) titlebar: TitlebarState,
+        pub(super) popout_titlebar: Option<PopoutTitlebar>,
         lock_cursor_visible: bool,
         pub(super) continuous_grab: ContinuousGrab,
         pub(super) touches: TouchPositions,
@@ -261,6 +264,7 @@ impl NativeWindow {
                 ui_cursor: CursorIcon::Default,
                 dock_cursor: None,
                 titlebar,
+                popout_titlebar: None,
                 lock_cursor_visible: true,
                 continuous_grab: ContinuousGrab::new(),
                 touches: TouchPositions::default(),

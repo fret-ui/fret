@@ -758,6 +758,55 @@ fn tangent_handle_drag_uses_preview_and_undo() {
 }
 
 #[test]
+fn announcements_use_handles_and_transport_values_across_input_and_history() {
+    use fret_dopesheet::DopesheetA11yEvent as Event;
+    let mut e = Editor::new(false);
+    let outcome = e.key(KeyCode::Space);
+    let mut playing = None;
+    DopesheetA11ySummary::emit_input(&e.s, &outcome, |event| {
+        if let Event::Playback { playing: state } = event {
+            playing = Some(state);
+        }
+    });
+    assert_eq!(playing, Some(true));
+    e.s.pause();
+    let selection = e.down(100., 40.);
+    let mut primary = None;
+    DopesheetA11ySummary::emit_input(&e.s, &selection, |event| {
+        if let Event::Selection(set) = event {
+            primary = set.keys.last().copied();
+        }
+    });
+    let primary = primary.unwrap();
+    assert_eq!(primary.0, e.track);
+    let edit = e.up(120., 40.);
+    let mut edited = false;
+    DopesheetA11ySummary::emit_input(&e.s, &edit, |event| {
+        edited |= matches!(event, Event::KeysEdited { primary: key, count: 1 } if key == primary);
+    });
+    assert!(edited);
+    let delete = e.key(KeyCode::Delete);
+    let mut deleted = false;
+    DopesheetA11ySummary::emit_input(&e.s, &delete, |event| {
+        deleted |= matches!(event, Event::KeysDeleted { primary: key, count: 1 } if key == primary);
+    });
+    assert!(deleted);
+    assert!(e.s.undo().unwrap());
+    assert!(matches!(
+        DopesheetA11ySummary::undo_event(&e.s),
+        Some(Event::Undo(_))
+    ));
+    assert!(e.s.redo().unwrap());
+    assert!(matches!(
+        DopesheetA11ySummary::redo_event(&e.s),
+        Some(Event::Redo(_))
+    ));
+    DopesheetA11ySummary::emit_input(&e.s, &DopesheetOutcome::default(), |_| {
+        panic!("idle announcement")
+    });
+}
+
+#[test]
 fn status_summarizes_focus_selection_jumps_and_transactions() {
     let mut e = Editor::new(false);
     e.s.set_playhead(Tick(FLICKS_PER_SECOND));

@@ -9,6 +9,7 @@ use fret_canvas::{CanvasCmd, Painter2D, Stroke};
 use fret_render::Rect;
 
 mod attribution;
+pub(crate) mod charts;
 mod latency;
 pub use attribution::{FastPathAttribution, RendererPrepareFallback};
 pub use latency::LatencyHistogram;

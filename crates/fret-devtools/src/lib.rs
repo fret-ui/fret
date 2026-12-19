@@ -46,6 +46,9 @@ pub use events::{
 };
 pub use observe::{FrameCounters, Invalidation, RendererStatsSnapshot};
 pub use overlays::{BatchTrace, OverlayDescriptor, OverlayKind, OverlayToggles};
+pub use perf::charts::{
+    BudgetLine, FlameBar, FrameBar, FrameHistoryBarChart, ProfilerFlameGraph, ProfilerSpan, SpanId,
+};
 pub use perf::{
     FastPathAttribution, FrameTiming, LatencyHistogram, PerfHistory, RendererPrepareFallback,
     StageTiming, TimingDevice, TimingSeries, TimingStage,
