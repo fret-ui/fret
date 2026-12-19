@@ -64,7 +64,7 @@ export component Carousel(
                         0.10,
                     )
                 }
-                when .checked && !.focus_visible { border_color: $AppTokens.accent.selection }
+                when .checked && !.focus_visible { border_color: $AppTokens.accent.selection_mark }
                 when autoplay > 0.0 && .checked { a11y_label: start_label }
                 icon($Icons.pause, size: 14dp, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
@@ -160,7 +160,7 @@ export component Carousel(
                             bg: $AppTokens.accent.selection_subtle
                         }
                         when current && !.focus_visible && !.disabled {
-                            border_color: $AppTokens.accent.selection
+                            border_color: $AppTokens.accent.selection_mark
                         }
                         text(f"{dot_page:.0}", selectable: false)
                     }

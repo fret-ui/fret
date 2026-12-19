@@ -245,7 +245,7 @@ export component CalendarBody(
                                     color: $AppTokens.text.muted
                                 }
                                 when day.is_today {
-                                    border: { width: 1px, color: $AppTokens.accent.selection }
+                                    border: { width: 1px, color: $AppTokens.accent.selection_mark }
                                 }
                                 when (day.is_in_range || day.is_in_preview_range) && !solid && !.pressed && !.disabled {
                                     bg: $AppTokens.accent.selection_subtle

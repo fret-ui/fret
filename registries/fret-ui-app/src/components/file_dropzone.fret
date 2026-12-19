@@ -55,7 +55,7 @@ export component FileDropzone(
             when .hover && !.disabled { bg: $AppTokens.surface.hover }
             when .drop_target && !.disabled {
                 bg: $AppTokens.accent.selection_subtle;
-                border_color: $AppTokens.accent.selection;
+                border_color: $AppTokens.accent.selection_mark;
                 border_style: .solid
             }
             when .invalid { border_color: $AppTokens.status.danger }

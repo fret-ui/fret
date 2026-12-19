@@ -23,7 +23,7 @@ export theme dark for AppTokens {
         muted = #9E9E9E
         disabled = #8A8A8A
         on_accent = #121212
-        selection = #F5F5F51A
+        selection = #456DAF
     }
     accent {
         primary = #F5F5F5

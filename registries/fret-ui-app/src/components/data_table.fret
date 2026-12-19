@@ -34,7 +34,7 @@ export skin TableRowSkin {
         bg: $AppTokens.accent.selection_subtle
         box_shadow: { inset: true, spread: 1px, color: $AppTokens.status.info }
     }
-    when .active { border_color: $AppTokens.accent.selection }
+    when .active { border_color: $AppTokens.accent.selection_mark }
 }
 
 export skin TableCellSkin {

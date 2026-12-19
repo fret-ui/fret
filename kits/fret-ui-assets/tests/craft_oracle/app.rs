@@ -1363,3 +1363,503 @@ export component Scene() {{
         }
     }
 }
+
+// Each strip is a separate, settled CPU frame so mutually exclusive pointer states stay real.
+mod app_wave3 {
+    use super::*;
+    use fret_render::{Color, Rect};
+    use fret_test::golden::RgbaImage;
+
+    fn capture_dir() -> Option<std::path::PathBuf> {
+        std::env::var_os("FRET_CAPTURE_P46_W3_PNG_DIR").map(Into::into)
+    }
+
+    fn save_frames(name: &str, frames: &[RgbaImage]) {
+        let Some(dir) = capture_dir() else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let width = frames[0].size()[0];
+        let mut height = 0;
+        let mut bytes = Vec::new();
+        for frame in frames {
+            assert_eq!(frame.size()[0], width);
+            height += frame.size()[1];
+            bytes.extend_from_slice(frame.bytes());
+        }
+        let image = RgbaImage::from_rgba8([width, height], bytes).unwrap();
+        craft_harness::save_capture(&image, &dir.join(name));
+    }
+
+    fn capture(ui: &mut FretTester) -> RgbaImage {
+        CpuGoldenRenderer::default().capture(ui).unwrap().image
+    }
+
+    fn center(rect: Rect) -> [f32; 2] {
+        [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0]
+    }
+
+    #[track_caller]
+    fn inside(inner: Rect, outer: Rect) {
+        assert!(
+            inner.x >= outer.x - 0.01
+                && inner.y >= outer.y - 0.01
+                && inner.x + inner.width <= outer.x + outer.width + 0.01
+                && inner.y + inner.height <= outer.y + outer.height + 0.01,
+            "{inner:?} outside {outer:?}"
+        );
+    }
+
+    #[test]
+    fn segmented_control_wraps_eight_clickable_options_at_double_scale() {
+        let source = r#"@fret(1)
+import { SegmentedControl, AppTokens, light } from "@fret_ui/app"
+export component Scene() {
+    state selected: RowKey? = 8u64
+    col(w: 180dp, h: 100vh, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: light) {
+        SegmentedControl(selected <=> selected, items: [
+            {id: 1u64, label: "One"}, {id: 2u64, label: "Two"},
+            {id: 3u64, label: "Three"}, {id: 4u64, label: "Four"},
+            {id: 5u64, label: "Five"}, {id: 6u64, label: "Six"},
+            {id: 7u64, label: "Seven"}, {id: 8u64, label: "Eight"},
+        ])
+    }
+}
+"#;
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut ui = SceneBuilder::new(source, [180, 304])
+                .direction(direction)
+                .font_scale(2.0)
+                .mount();
+            let root = only(&ui, Finder::Role(SemanticsRole::RadioGroup));
+            let panel = required_bounds(&ui, root);
+            inside(panel, Rect::new(0.0, 0.0, 180.0, 304.0));
+            let labels = [
+                "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+            ];
+            let items = labels.map(|label| {
+                let text = required_text(&ui, label);
+                let item = ui.tree.parent(text).unwrap();
+                let bounds = required_bounds(&ui, item);
+                inside(required_bounds(&ui, text), bounds);
+                inside(bounds, panel);
+                (item, bounds)
+            });
+            if direction == Direction::Rtl && capture_dir().is_some() {
+                save_frames("segmented-8-180dp-2x-rtl.png", &[capture(&mut ui)]);
+            }
+            for (index, &(item, bounds)) in items.iter().enumerate() {
+                for &(_, other) in &items[..index] {
+                    assert!(
+                        !rects_overlap(bounds, other, 0.0),
+                        "{bounds:?} vs {other:?}"
+                    );
+                }
+                ui.click(
+                    &Finder::Label(labels[index]).and(Finder::Role(SemanticsRole::RadioButton)),
+                    true,
+                )
+                .unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+                assert!(ui.tree.pseudo_state(item).contains(PseudoState::CHECKED));
+            }
+            key_down(&mut ui, KeyCode::Home);
+            for &(item, _) in &items {
+                assert_eq!(ui.tree.focused(), Some(item));
+                assert!(ui.tree.pseudo_state(item).contains(PseudoState::CHECKED));
+                let next = if direction == Direction::Rtl {
+                    NavDirection::Left
+                } else {
+                    NavDirection::Right
+                };
+                key_down(&mut ui, KeyCode::Arrow(next));
+            }
+        }
+    }
+
+    #[test]
+    fn tooltip_and_hover_card_bound_long_titles_and_bodies_at_double_scale() {
+        let mut frames = Vec::new();
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for arrow in [false, true] {
+                let align = if arrow { ".center" } else { ".start" };
+                for (popup, interactive) in [
+                    (
+                        r#"Tooltip(message: "Save changes before leaving.\nUnsaved material will be lost.\nWorkspaceRevisionIdentifier", interactive: true,"#,
+                        true,
+                    ),
+                    (
+                        r#"Tooltip(message: "Changes are saved automatically.\nWorkspaceRevisionIdentifier","#,
+                        false,
+                    ),
+                    (
+                        r#"HoverCard(title: "Team plan\nReview notes", description: "Invite your collaborators to review this project.\nWorkspaceRevisionIdentifier","#,
+                        true,
+                    ),
+                ] {
+                    let source = format!(
+                        r#"@fret(1)
+import {{ Tooltip, HoverCard, AppTokens, light }} from "@fret_ui/app"
+export component Scene() {{
+    col(w: 100vw, h: 100vh, pad: 8dp, align_y: {align}, bg: $AppTokens.surface.base) @theme(apply: light) {{
+        {popup} delay: 0ms, show_arrow: {arrow})
+    }}
+}}
+"#
+                    );
+                    let mut ui = SceneBuilder::new(&source, [220, 240])
+                        .direction(direction)
+                        .font_scale(2.0)
+                        .mount();
+                    ui.hover(&Finder::Key("tooltip_trigger"), true).unwrap();
+                    ui.pump(Duration::from_millis(160)).unwrap();
+                    let content = package_fixtures::part(&ui, "content");
+                    assert!(ui.tree.layers().contains(content));
+                    let panel = required_bounds(&ui, content);
+                    inside(panel, Rect::new(0.0, 0.0, 220.0, 240.0));
+                    assert!(
+                        (200.0..=204.0).contains(&panel.width) && panel.height <= 224.0,
+                        "{panel:?}"
+                    );
+                    if !interactive && !arrow {
+                        assert!(ui.tree.text_content(content).is_some());
+                        continue;
+                    }
+                    let scroll = ui
+                        .tree
+                        .children(content)
+                        .iter()
+                        .copied()
+                        .find(|&id| ui.tree.scroll_viewport_rect(id).is_some())
+                        .unwrap();
+                    let viewport = required_bounds(&ui, scroll);
+                    inside(viewport, panel);
+                    let [x, y] = ui.tree.scroll_limit(scroll);
+                    assert!(x <= 0.01 && y > 0.0, "scroll range {x}, {y}");
+                    for &child in ui.tree.children(scroll) {
+                        let text = ui.tree.visual_bounds(child).unwrap();
+                        assert!(
+                            text.x >= viewport.x - 0.01
+                                && text.x + text.width <= viewport.x + viewport.width + 0.01,
+                            "{text:?} vs {viewport:?}"
+                        );
+                    }
+                    // Passive tooltips intentionally pass pointer input through to the trigger.
+                    if !interactive {
+                        continue;
+                    }
+                    if !arrow && capture_dir().is_some() {
+                        frames.push(capture(&mut ui));
+                    }
+                    let tail = *ui.tree.children(scroll).last().unwrap();
+                    ui.dispatch(InputEvent::Wheel {
+                        id: PointerId::Mouse,
+                        point: center(viewport),
+                        delta: [0.0, y + 10.0],
+                        modifiers: Modifiers::default(),
+                    });
+                    ui.pump(Duration::ZERO).unwrap();
+                    assert!(ui.tree.scroll_offset(scroll)[1] > 0.0);
+                    let _ = ui.tree.set_scroll_offset(scroll, [0.0, y]);
+                    ui.pump(Duration::ZERO).unwrap();
+                    let last = required_bounds(&ui, tail);
+                    assert!(
+                        (last.y + last.height - viewport.y - viewport.height).abs() < 1.0,
+                        "{last:?} vs {viewport:?}"
+                    );
+                }
+            }
+        }
+        save_frames("tooltip-hovercard-220x240-2x.png", &frames);
+    }
+
+    const THEMES: [&str; 3] = ["light", "dark", "high_contrast"];
+
+    fn themed(theme: &str, controls: &str, height: u32) -> FretTester {
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, {theme}, Input, TextArea, SearchInput, Checkbox, RadioGroup, Switch, Carousel, FileDropzone }} from "@fret_ui/app"
+export component Scene() {{
+    state page: Int = 1
+    state value: String = "Project settings"
+    col(key: "paper", w: 100vw, h: 100vh, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: {theme}) {{
+        {controls}
+        frame(key: "raised", size: 0dp, bg: $AppTokens.surface.raised)
+        frame(key: "hover", size: 0dp, bg: $AppTokens.surface.hover)
+    }}
+}}
+"#
+        );
+        SceneBuilder::new(&source, [400, height])
+            .high_contrast(theme == "high_contrast")
+            .mount()
+    }
+
+    // Color is linear sRGB. Blend before taking WCAG relative luminance, as in Core paint.
+    #[track_caller]
+    fn contrast(ink: Color, surface: Color, minimum: f32, context: &str) {
+        assert_eq!(surface.a, 1.0);
+        let ratio = craft_harness::contrast_over(ink, surface);
+        assert!(
+            ratio >= minimum,
+            "{context}: {ink:?} on {surface:?} = {ratio:.5}:1"
+        );
+    }
+
+    fn background(ui: &FretTester, key: &str) -> Color {
+        ui.tree.style(keyed(ui, key)).unwrap().background
+    }
+
+    const EDITORS: &str = r#"
+        Input(label: "Workspace", value <=> value)
+        TextArea(value <=> value, height: 56)
+        SearchInput(query <=> value)
+    "#;
+
+    #[test]
+    fn editor_selection_separates_the_surface_and_preserves_glyph_contrast() {
+        for theme in THEMES {
+            let mut ui = themed(theme, EDITORS, 244);
+            for (editor, frame) in [
+                ("input", "input_frame"),
+                ("text_area", "text_area_frame"),
+                ("search_input", "search_frame"),
+            ] {
+                let id = keyed(&ui, editor);
+                assert!(ui.tree.set_focus_in(ui.root(), id));
+                assert!(ui.tree.set_text_selection_utf16(id, [0, 7]));
+                ui.pump(Duration::ZERO).unwrap();
+                let fill = background(&ui, frame);
+                let selection = ui.tree.text_style(id).unwrap().selection_color.unwrap();
+                let selected = craft_harness::composite_over(selection, fill);
+                let context = format!("{theme}/{editor}");
+                contrast(selection, fill, 3.0, &context);
+                // Selection is behind glyphs. The editor keeps its normal foreground.
+                contrast(
+                    ui.tree.style(id).unwrap().text_color,
+                    selected,
+                    4.5,
+                    &context,
+                );
+                let bounds = required_bounds(&ui, id);
+                let image = capture(&mut ui);
+                let selected_pixels = (bounds.y as u32..(bounds.y + bounds.height) as u32)
+                    .flat_map(|y| {
+                        (bounds.x as u32..(bounds.x + bounds.width) as u32).map(move |x| (x, y))
+                    })
+                    .filter(|&(x, y)| {
+                        let pixel = image.pixel(x, y).unwrap();
+                        (pixel_luminance(pixel) - craft_harness::luminance(selected)).abs() < 0.001
+                    })
+                    .count();
+                assert!(
+                    selected_pixels > 100,
+                    "{context}: selection missing from CPU paint"
+                );
+            }
+        }
+    }
+
+    fn choice_row(
+        ui: &FretTester,
+        row: NodeId,
+        indicator: NodeId,
+        label: &str,
+        checked: bool,
+        context: &str,
+    ) {
+        let flags = ui.tree.pseudo_state(row);
+        assert_eq!(flags.contains(PseudoState::CHECKED), checked, "{context}");
+        let style = ui.tree.style(row).unwrap();
+        let base = background(ui, "paper");
+        let surface = craft_harness::composite_over(style.background, base);
+        let mark = ui.tree.style(indicator).unwrap();
+        assert!(mark.border_width > 0.0);
+        contrast(mark.border_color, surface, 3.0, context);
+        contrast(
+            ui.tree.node_foreground(required_text(ui, label)),
+            surface,
+            4.5,
+            context,
+        );
+        if flags.contains(PseudoState::FOCUS_VISIBLE) {
+            contrast(style.border_color, base, 3.0, context);
+            contrast(style.border_color, surface, 3.0, context);
+        }
+        if checked {
+            let ink = match label {
+                "Checkbox" => ui.tree.node_foreground(keyed(ui, "checkbox_glyph")),
+                "Radio" => background(ui, "radio_dot"),
+                "Switch" => background(ui, "switch_thumb"),
+                _ => unreachable!(),
+            };
+            contrast(ink, mark.background, 4.5, context);
+        } else {
+            contrast(mark.border_color, mark.background, 3.0, context);
+        }
+    }
+
+    fn choice_controls(checked: bool) -> String {
+        let selected = if checked { "1u64" } else { "null" };
+        format!(
+            r#"
+            Checkbox(checked: {checked}, label: "Checkbox")
+            RadioGroup(label: "Selection", selected: {selected}, items: [{{id: 1u64, label: "Radio"}}])
+            Switch(checked: {checked}, label: "Switch")
+        "#
+        )
+    }
+
+    const CHOICES: [(&str, &str, &str); 3] = [
+        ("checkbox", "checkbox_mark", "Checkbox"),
+        ("radio_option", "radio_indicator", "Radio"),
+        ("switch", "switch_track", "Switch"),
+    ];
+
+    #[test]
+    fn choice_indicators_and_text_contrast_in_combined_states() {
+        use fret_core::{PointerButton, input::PointerPhase};
+        for theme in THEMES {
+            for checked in [false, true] {
+                let mut ui = themed(theme, &choice_controls(checked), 180);
+                for (key, indicator, label) in CHOICES {
+                    let row = keyed(&ui, key);
+                    let mark = keyed(&ui, indicator);
+                    let point = center(required_bounds(&ui, row));
+                    for (state, phase) in [
+                        ("rest", None),
+                        ("hover", Some(PointerPhase::Move([0.0; 2]))),
+                        ("pressed", Some(PointerPhase::Down(PointerButton::Primary))),
+                    ] {
+                        if let Some(phase) = phase {
+                            ui.dispatch(phase.at(PointerId::Mouse, point));
+                        }
+                        ui.pump(Duration::from_millis(120)).unwrap();
+                        let flags = ui.tree.pseudo_state(row);
+                        let context = format!("{theme}/{key}/{checked}/{state}");
+                        assert_eq!(
+                            flags.contains(PseudoState::HOVERED),
+                            state != "rest",
+                            "{context}"
+                        );
+                        assert_eq!(
+                            flags.contains(PseudoState::ACTIVE),
+                            state == "pressed",
+                            "{context}"
+                        );
+                        choice_row(&ui, row, mark, label, checked, &context);
+                    }
+                    ui.dispatch(
+                        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [1.0; 2]),
+                    );
+                }
+                key_down(&mut ui, KeyCode::Tab);
+                for (key, indicator, label) in CHOICES {
+                    let row = keyed(&ui, key);
+                    let mark = keyed(&ui, indicator);
+                    assert!(
+                        ui.tree
+                            .navigate_focus_for_seat(ui.root(), SeatId::PRIMARY, row)
+                    );
+                    ui.pump(Duration::from_millis(120)).unwrap();
+                    assert!(
+                        ui.tree
+                            .pseudo_state(row)
+                            .contains(PseudoState::FOCUS_VISIBLE)
+                    );
+                    choice_row(&ui, row, mark, label, checked, theme);
+                }
+            }
+        }
+    }
+
+    const INDICATORS: &str = r#"
+        Carousel(page <=> page, slides: [{id: 1u64, label: "Overview"}, {id: 2u64, label: "History"}])
+        FileDropzone(label: "Drop files here")
+    "#;
+
+    fn drag_over(ui: &mut FretTester) {
+        let target = keyed(ui, "file_dropzone");
+        ui.dispatch(InputEvent::ExternalFileHover {
+            point: center(required_bounds(ui, target)),
+            paths: vec!["image.png".into()],
+        });
+        ui.pump(Duration::from_millis(120)).unwrap();
+        assert!(
+            ui.tree
+                .pseudo_state(target)
+                .contains(PseudoState::DRAG_OVER)
+        );
+    }
+
+    #[test]
+    fn current_page_and_file_hover_edges_contrast_on_both_sides() {
+        for theme in THEMES {
+            let mut ui = themed(theme, INDICATORS, 224);
+            drag_over(&mut ui);
+            let dot = only(&ui, Finder::Label("Page 1"));
+            for (node, text) in [(dot, "1"), (keyed(&ui, "file_dropzone"), "Drop files here")] {
+                let style = ui.tree.style(node).unwrap();
+                assert!(style.border_width > 0.0);
+                let context = format!("{theme}/{text}");
+                for surface in [
+                    style.background,
+                    background(&ui, "paper"),
+                    background(&ui, "raised"),
+                    background(&ui, "hover"),
+                ] {
+                    contrast(style.border_color, surface, 3.0, &context);
+                }
+                contrast(
+                    ui.tree.node_foreground(required_text(&ui, text)),
+                    style.background,
+                    4.5,
+                    &context,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dark_selection_and_interaction_capture() {
+        if capture_dir().is_none() {
+            return;
+        }
+        let mut ui = themed("dark", r#"Input(label: "Workspace", value <=> value)"#, 88);
+        let editor = keyed(&ui, "input");
+        assert!(ui.tree.set_focus_in(ui.root(), editor));
+        assert!(ui.tree.set_text_selection_utf16(editor, [0, 7]));
+        ui.pump(Duration::ZERO).unwrap();
+        let mut frames = vec![capture(&mut ui)];
+        for pressed in [false, true] {
+            let mut ui = themed("dark", &choice_controls(true), 180);
+            for (row, _, _) in CHOICES {
+                let rect = required_bounds(&ui, keyed(&ui, row));
+                ui.hover(&Finder::Key(row), true).unwrap();
+                if pressed {
+                    ui.dispatch(InputEvent::PointerDown {
+                        id: PointerId::Mouse,
+                        point: center(rect),
+                        button: fret_core::PointerButton::Primary,
+                    });
+                }
+                ui.pump(Duration::from_millis(120)).unwrap();
+                let frame = capture(&mut ui);
+                let [w, _] = frame.size();
+                let start = rect.y as u32 - 4;
+                let end = (rect.y + rect.height).ceil() as u32 + 4;
+                let rows = &frame.bytes()[(start * w * 4) as usize..(end * w * 4) as usize];
+                frames.push(RgbaImage::from_rgba8([w, end - start], rows.to_vec()).unwrap());
+                if pressed {
+                    ui.dispatch(InputEvent::PointerUp {
+                        id: PointerId::Mouse,
+                        point: [1.0; 2],
+                        button: fret_core::PointerButton::Primary,
+                    });
+                }
+            }
+        }
+        let mut ui = themed("dark", INDICATORS, 224);
+        drag_over(&mut ui);
+        frames.push(capture(&mut ui));
+        save_frames("dark-selection-and-borders.png", &frames);
+    }
+}
