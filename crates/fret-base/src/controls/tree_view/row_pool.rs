@@ -931,38 +931,75 @@ fn row_eligibility(flags: SemanticsFlags) -> ItemEligibility {
 impl RowHost {
     pub(super) fn resolved_height(tree: &UiTree, viewport: NodeId) -> Option<AxisSizing> {
         let style = tree.style(viewport)?;
-        let height = style
+        let raw = style
             .h
             .or_else(|| (style.height != Length::Auto).then_some(AxisSizing::Fixed(style.height)));
-        let Some(AxisSizing::Percent(percent)) = height else {
-            return height;
+        let percent_of = |sizing: Option<AxisSizing>| match sizing {
+            Some(AxisSizing::Percent(p) | AxisSizing::Fixed(Length::Percent(p)))
+                if p.is_finite() && p > 0.0 =>
+            {
+                Some(p)
+            }
+            _ => None,
         };
-        if !percent.is_finite() || percent <= 0.0 {
-            return height;
-        }
-        let parent = tree
-            .parent(viewport)
-            .and_then(|parent| tree.style(parent))?;
-        let parent_height = match parent.h {
+        let definite_px = |s: &fret_core::NodeStyle| match s.h {
             Some(AxisSizing::Fixed(Length::Px(px)) | AxisSizing::Length(Length::Px(px)))
                 if px.is_finite() && px > 0.0 =>
             {
-                px
+                Some(px)
             }
-            None => match parent.height {
-                Length::Px(px) if px.is_finite() && px > 0.0 => px,
-                _ => return height,
+            None => match s.height {
+                Length::Px(px) if px.is_finite() && px > 0.0 => Some(px),
+                _ => None,
             },
-            _ => return height,
+            _ => None,
+        };
+        let Some(mut child_percent) = percent_of(raw) else {
+            return raw;
+        };
+        let mut chain = [(viewport, 0.0f32); 16];
+        let mut len = 0usize;
+        let mut cursor = viewport;
+        let base_px = loop {
+            if len == chain.len() {
+                return raw;
+            }
+            let Some(parent_id) = tree.parent(cursor) else {
+                return raw;
+            };
+            let Some(parent_style) = tree.style(parent_id) else {
+                return raw;
+            };
+            chain[len] = (parent_id, child_percent);
+            len += 1;
+            if let Some(px) = definite_px(&parent_style) {
+                break px;
+            }
+            let parent_raw = parent_style.h.or_else(|| {
+                (parent_style.height != Length::Auto)
+                    .then_some(AxisSizing::Fixed(parent_style.height))
+            });
+            let Some(next_percent) = percent_of(parent_raw) else {
+                return raw;
+            };
+            cursor = parent_id;
+            child_percent = next_percent;
         };
         let inset = |len: Length| match len {
             Length::Px(px) if px.is_finite() => px.max(0.0),
             _ => 0.0,
         };
-        let border = parent.border_width.max(0.0) * 2.0;
-        let padding = inset(parent.padding.top) + inset(parent.padding.bottom);
-        let inner = (parent_height - border - padding).max(0.0);
-        Some(AxisSizing::Fixed(Length::Px(inner * (percent / 100.0))))
+        let mut resolved = base_px;
+        for &(ancestor_id, percent) in chain[..len].iter().rev() {
+            let Some(ancestor) = tree.style(ancestor_id) else {
+                return raw;
+            };
+            let border = ancestor.border_width.max(0.0) * 2.0;
+            let padding = inset(ancestor.padding.top) + inset(ancestor.padding.bottom);
+            let inner = (resolved - border - padding).max(0.0);
+            resolved = inner * (percent / 100.0);
+        }
+        Some(AxisSizing::Fixed(Length::Px(resolved)))
     }
 
     pub(super) fn extent(

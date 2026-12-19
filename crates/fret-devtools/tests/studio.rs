@@ -39,14 +39,25 @@ fn package_files(workspace: &Path, directory: &Path, files: &mut Vec<(String, Ve
         if entry.file_type().unwrap().is_dir() {
             package_files(workspace, &path, files);
         } else if path.file_name().is_some_and(|name| name == "fret.toml")
-            || path
-                .extension()
-                .is_some_and(|ext| matches!(ext.to_str(), Some("fret" | "svg" | "ftl" | "wav")))
+            || path.extension().is_some_and(|ext| {
+                matches!(ext.to_str(), Some("fret" | "svg" | "ftl" | "wav" | "ttf"))
+            })
         {
             let relative = path.strip_prefix(workspace).unwrap().to_str().unwrap();
             files.push((relative.replace('\\', "/"), fs::read(path).unwrap()));
         }
     }
+}
+
+fn add_studio_packages(workspace: &Path, files: &mut Vec<(String, Vec<u8>)>) {
+    for package in [
+        "registries/fret-ui-studio",
+        "registries/fret-ui-app",
+        "registries/fret-ui-icons",
+    ] {
+        package_files(workspace, &workspace.join(package), files);
+    }
+    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
 }
 
 #[test]
@@ -69,10 +80,7 @@ entry = "src/main.fret"
             .to_vec(),
         ),
     ];
-    for package in ["registries/fret-ui-studio", "registries/fret-ui-icons"] {
-        package_files(workspace, &workspace.join(package), &mut files);
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    add_studio_packages(workspace, &mut files);
 
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -210,10 +218,7 @@ entry = "src/main.fret"
             .to_vec(),
         ),
     ];
-    for package in ["registries/fret-ui-studio", "registries/fret-ui-icons"] {
-        package_files(workspace, &workspace.join(package), &mut files);
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    add_studio_packages(workspace, &mut files);
 
     let tags = [DevToolsParts::TAGS, fret_base::CONTROL_TAGS].concat();
     let module = UiBlueprint::from_package_files("panel", files)
@@ -321,10 +326,7 @@ entry = "src/main.fret"
             .to_vec(),
         ),
     ];
-    for package in ["registries/fret-ui-studio", "registries/fret-ui-icons"] {
-        package_files(workspace, &workspace.join(package), &mut files);
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    add_studio_packages(workspace, &mut files);
 
     let tags = [DevToolsParts::TAGS, fret_base::CONTROL_TAGS].concat();
     let module = UiBlueprint::from_package_files("panel", files)

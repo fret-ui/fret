@@ -100,15 +100,19 @@ fn studio_blueprint() -> UiBlueprint {
 }
 
 fn studio_blueprint_with_source(imports: &str, body: &str) -> UiBlueprint {
-    fn collect(workspace: &Path, dir: &str, extension: &str, files: &mut Vec<(String, Vec<u8>)>) {
+    fn collect_package(workspace: &Path, dir: &str, files: &mut Vec<(String, Vec<u8>)>) {
         let entries = fs::read_dir(workspace.join(dir)).unwrap();
         for entry in entries {
             let entry = entry.unwrap();
             let path = entry.path();
             let name = format!("{dir}/{}", entry.file_name().to_str().unwrap());
             if entry.file_type().unwrap().is_dir() {
-                collect(workspace, &name, extension, files);
-            } else if path.extension().is_some_and(|ext| ext == extension) {
+                collect_package(workspace, &name, files);
+            } else if path.file_name().is_some_and(|file| file == "fret.toml")
+                || path.extension().is_some_and(|ext| {
+                    matches!(ext.to_str(), Some("fret" | "svg" | "ftl" | "wav" | "ttf"))
+                })
+            {
                 files.push((name, fs::read(path).unwrap()));
             }
         }
@@ -124,26 +128,13 @@ fn studio_blueprint_with_source(imports: &str, body: &str) -> UiBlueprint {
         ("app/src/main.fret".into(), source.into_bytes()),
     ];
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for package in ["registries/fret-ui-studio", "registries/fret-ui-icons"] {
-        let manifest = format!("{package}/fret.toml");
-        files.push((
-            manifest.clone(),
-            fs::read(workspace.join(manifest)).unwrap(),
-        ));
-        collect(&workspace, &format!("{package}/src"), "fret", &mut files);
+    for package in [
+        "registries/fret-ui-studio",
+        "registries/fret-ui-app",
+        "registries/fret-ui-icons",
+    ] {
+        collect_package(&workspace, package, &mut files);
     }
-    collect(
-        &workspace,
-        "registries/fret-ui-studio/locales",
-        "ftl",
-        &mut files,
-    );
-    collect(
-        &workspace,
-        "registries/fret-ui-icons/assets/icons",
-        "svg",
-        &mut files,
-    );
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     UiBlueprint::from_package_files_with_tags(
         "app",

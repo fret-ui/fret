@@ -48,15 +48,38 @@ const DAMAGE: DamageNumberEvent = DamageNumberEvent {
 const FORWARD: [f32; 3] = [0.0, 0.0, -1.0];
 
 fn fixture() -> UiBlueprint {
-    let mut assets = MemoryAssetProvider::default();
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "app/fret.toml".into(),
+            br#"
+[package]
+name = "play_in_editor_fixture"
+version = "1.0.0"
+role = "app"
+entry = "src/play_in_editor.fret"
+
+[fonts.families]
+"Inter Variable" = { files = ["fonts/InterVariable.ttf"], fallback = ["Inter", "Noto Sans", "system-ui", "sans-serif"] }
+"#
+            .to_vec(),
+        ),
+        (
+            "app/fonts/InterVariable.ttf".into(),
+            include_bytes!("../../../registries/fret-ui-studio/fonts/InterVariable.ttf").to_vec(),
+        ),
+        (
+            "app/src/play_in_editor.fret".into(),
+            include_bytes!("fixtures/play_in_editor.fret").to_vec(),
+        ),
+    ];
     macro_rules! registry_sources {
         ($package:literal, $alias:literal, $($file:literal),+ $(,)?) => {
-            $(assets.insert(
-                concat!($alias, "/", $file),
-                AssetBytes::Static(include_bytes!(
+            $(files.push((
+                concat!("app/src/", $alias, "/", $file).into(),
+                include_bytes!(
                     concat!("../../../registries/", $package, "/src/", $file)
-                )),
-            ).unwrap();)+
+                ).to_vec(),
+            ));)+
         };
     }
     registry_sources!(
@@ -78,24 +101,8 @@ fn fixture() -> UiBlueprint {
         "themes/tv.fret",
         "themes/high_contrast.fret",
     );
-    assets
-        .insert(
-            "play_in_editor.fret",
-            AssetBytes::Static(include_bytes!("fixtures/play_in_editor.fret")),
-        )
-        .unwrap();
-    let uri = assets
-        .package_roots()
-        .resolve("play_in_editor.fret")
-        .unwrap();
-    let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut Default::default())
-        .with_custom_tags(GAME_TAGS)
-        .load(&uri)
-        .unwrap()
-    else {
-        panic!("fixture sources are available synchronously");
-    };
-    blueprint
+    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    UiBlueprint::from_package_files_with_tags("app", files, GAME_TAGS).unwrap()
 }
 
 fn hud(bar: &ResourceBar) -> (FretTester, ResourceBarPaths) {

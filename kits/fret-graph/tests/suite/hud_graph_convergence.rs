@@ -120,7 +120,12 @@ fn blueprint() -> UiBlueprint {
         ),
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registries");
-    for package in ["fret-ui-game", "fret-ui-studio", "fret-ui-icons"] {
+    for package in [
+        "fret-ui-game",
+        "fret-ui-studio",
+        "fret-ui-app",
+        "fret-ui-icons",
+    ] {
         collect_registry_files(&root, &root.join(package), &mut files);
     }
     files.sort_unstable_by(|left, right| left.0.cmp(&right.0));

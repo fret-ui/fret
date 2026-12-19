@@ -854,7 +854,12 @@ export component Scene() {
         );
         let rect = required_bounds(&ui, select);
         let ring = ui.tree.style(select).unwrap().decoration.unwrap();
-        assert_eq!((ring.ring_width, ring.ring_offset), (2.0, -2.0));
+        let expected = if palette == "studio_high_contrast" {
+            3.0
+        } else {
+            2.0
+        };
+        assert_eq!((ring.ring_width, ring.ring_offset), (expected, -expected));
         let image = renderer.capture(&ui).unwrap().image;
         let x = (rect.x + rect.width * 0.8) as u32;
         for y in [rect.y as u32, (rect.y + rect.height) as u32 - 2] {

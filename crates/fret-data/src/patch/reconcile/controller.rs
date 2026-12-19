@@ -486,37 +486,78 @@ impl<'a> ControllerCandidate<'a> {
         _mount: &'a MountedBlueprint,
         _store: &mut DataStore,
     ) -> Option<(Option<NodeId>, Option<fret_core::layout::AxisSizing>)> {
-        let resolve_percent =
-            |height: Option<fret_core::layout::AxisSizing>, parent: Option<&NodeStyle>| {
-                use fret_core::layout::{AxisSizing, Length};
-                let Some(AxisSizing::Percent(percent)) = height else {
-                    return height;
-                };
-                if !percent.is_finite() || percent <= 0.0 {
-                    return height;
+        let resolve_percent = |tree: &UiTree, viewport: NodeId| {
+            use fret_core::layout::{AxisSizing, Length};
+            let style = tree.style(viewport)?;
+            let raw = style.h.or_else(|| {
+                (style.height != Length::Auto).then_some(AxisSizing::Fixed(style.height))
+            });
+            let percent_of = |sizing: Option<AxisSizing>| match sizing {
+                Some(AxisSizing::Percent(p) | AxisSizing::Fixed(Length::Percent(p)))
+                    if p.is_finite() && p > 0.0 =>
+                {
+                    Some(p)
                 }
-                let Some(parent) = parent else {
-                    return height;
-                };
-                let parent_height = match parent.h {
+                _ => None,
+            };
+            let definite_px =
+                |s: &NodeStyle| match s.h {
                     Some(
                         AxisSizing::Fixed(Length::Px(px)) | AxisSizing::Length(Length::Px(px)),
-                    ) if px.is_finite() && px > 0.0 => px,
-                    None => match parent.height {
-                        Length::Px(px) if px.is_finite() && px > 0.0 => px,
-                        _ => return height,
+                    ) if px.is_finite() && px > 0.0 => Some(px),
+                    None => match s.height {
+                        Length::Px(px) if px.is_finite() && px > 0.0 => Some(px),
+                        _ => None,
                     },
-                    _ => return height,
+                    _ => None,
                 };
-                let inset = |len: Length| match len {
-                    Length::Px(px) if px.is_finite() => px.max(0.0),
-                    _ => 0.0,
-                };
-                let border = parent.border_width.max(0.0) * 2.0;
-                let padding = inset(parent.padding.top) + inset(parent.padding.bottom);
-                let inner = (parent_height - border - padding).max(0.0);
-                Some(AxisSizing::Fixed(Length::Px(inner * (percent / 100.0))))
+            let Some(mut child_percent) = percent_of(raw) else {
+                return raw;
             };
+            let mut chain = [(viewport, 0.0f32); 16];
+            let mut len = 0usize;
+            let mut cursor = viewport;
+            let base_px = loop {
+                if len == chain.len() {
+                    return raw;
+                }
+                let Some(parent_id) = tree.parent(cursor) else {
+                    return raw;
+                };
+                let Some(parent_style) = tree.style(parent_id) else {
+                    return raw;
+                };
+                chain[len] = (parent_id, child_percent);
+                len += 1;
+                if let Some(px) = definite_px(&parent_style) {
+                    break px;
+                }
+                let parent_raw = parent_style.h.or_else(|| {
+                    (parent_style.height != Length::Auto)
+                        .then_some(AxisSizing::Fixed(parent_style.height))
+                });
+                let Some(next_percent) = percent_of(parent_raw) else {
+                    return raw;
+                };
+                cursor = parent_id;
+                child_percent = next_percent;
+            };
+            let inset = |len: Length| match len {
+                Length::Px(px) if px.is_finite() => px.max(0.0),
+                _ => 0.0,
+            };
+            let mut resolved = base_px;
+            for &(ancestor_id, percent) in chain[..len].iter().rev() {
+                let Some(ancestor) = tree.style(ancestor_id) else {
+                    return raw;
+                };
+                let border = ancestor.border_width.max(0.0) * 2.0;
+                let padding = inset(ancestor.padding.top) + inset(ancestor.padding.bottom);
+                let inner = (resolved - border - padding).max(0.0);
+                resolved = inner * (percent / 100.0);
+            }
+            Some(AxisSizing::Fixed(Length::Px(resolved)))
+        };
         let bundle = self.bundle;
         let root = self.id;
         std::iter::successors(Some(part.id), |&id| {
@@ -524,17 +565,8 @@ impl<'a> ControllerCandidate<'a> {
         })
         .find_map(|id| {
             let style = bundle.tree().style(id)?;
-            (style.overflow_y == fret_core::layout::Overflow::Scroll).then(|| {
-                let parent = bundle
-                    .tree()
-                    .parent(id)
-                    .and_then(|p| bundle.tree().style(p));
-                let raw = style.h.or_else(|| {
-                    (style.height != fret_core::layout::Length::Auto)
-                        .then_some(fret_core::layout::AxisSizing::Fixed(style.height))
-                });
-                (bundle.previous(id), resolve_percent(raw, parent.as_ref()))
-            })
+            (style.overflow_y == fret_core::layout::Overflow::Scroll)
+                .then(|| (bundle.previous(id), resolve_percent(bundle.tree(), id)))
         })
     }
 

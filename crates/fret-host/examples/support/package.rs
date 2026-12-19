@@ -114,6 +114,10 @@ pub(super) fn compile<'a>(
         "stories",
     ] {
         if directory == "fret-ui-icons"
+            || (directory == "fret-ui-app"
+                && registries
+                    .iter()
+                    .any(|(_, dependency)| *dependency == "fret-ui-studio"))
             || registries
                 .iter()
                 .any(|(_, dependency)| *dependency == "stories" || *dependency == directory)
