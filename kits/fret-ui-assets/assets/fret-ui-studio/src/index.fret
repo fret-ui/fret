@@ -3,6 +3,8 @@ export import "./components/asset_grid.fret"
 
 export import "./components/asset_picker_popover.fret"
 
+export import "./components/asset_reference_field.fret"
+
 export import "./components/breadcrumb.fret"
 
 export import "./components/canvas_editors.fret"
@@ -19,6 +21,10 @@ export import "./components/devtools.fret"
 
 export import "./components/dock_tab_bar.fret"
 
+export import "./components/dopesheet_editor.fret"
+
+export import "./components/entity_reference_field.fret"
+
 export import "./components/icon_button.fret"
 
 export import "./components/inspector_section.fret"
@@ -31,7 +37,12 @@ export import "./components/node_graph.fret"
 
 export import "./components/outliner_row.fret"
 
-export import "./components/property_row.fret"
+export {
+    KeyframeState,
+    PropertyGroup,
+    PropertyRow,
+    ColorField,
+} from "./components/property_row.fret"
 
 export import "./components/scrub_number.fret"
 

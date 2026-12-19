@@ -44,6 +44,8 @@ mod palette;
 mod selection;
 #[path = "registries/studio_controls.rs"]
 mod studio_controls;
+#[path = "registries/studio_editors.rs"]
+mod studio_editors;
 #[path = "registries/studio_tokens.rs"]
 mod studio_tokens;
 #[path = "registries/style_scope.rs"]

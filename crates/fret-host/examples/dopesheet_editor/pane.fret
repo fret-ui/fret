@@ -1,0 +1,112 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import {
+    IconButton,
+    DopesheetEditor,
+    DopesheetSelectedKey,
+    DopesheetTrackRow,
+    studio_dark,
+} from "@fret_ui/studio"
+
+extern readonly clock: String = "ds.playhead_readout"
+
+extern readonly playing: Bool = "ds.playing"
+
+extern readonly looping: Bool = "ds.loop_enabled"
+
+extern readonly snapping: Bool = "ds.snap"
+
+extern readonly mode: String = "ds.view_mode"
+
+extern readonly fps: Number = "ds.fps"
+
+extern readonly can_undo: Bool = "ds.can_undo"
+
+extern readonly can_redo: Bool = "ds.can_redo"
+
+extern readonly tracks: List<DopesheetTrackRow> = "ds.tracks"
+
+extern readonly count: Int = "ds.selection_count"
+
+extern readonly selected: DopesheetSelectedKey? = "ds.selected_key"
+
+action command(String) = "sheet.command"
+
+action track_select(String) = "sheet.select"
+
+action collapse(String) = "sheet.collapse"
+
+action mute(String) = "sheet.mute"
+
+action lock(String) = "sheet.lock"
+
+action visibility(String) = "sheet.visibility"
+
+action value_change(Number) = "sheet.value"
+
+action interpolation(String) = "sheet.interpolation"
+
+action tangent(String) = "sheet.tangent"
+
+export component Pane() {
+    DopesheetEditor(
+        w: 100vw,
+        h: 100vh,
+        playhead_readout: clock,
+        fps: fps,
+        playing: playing,
+        loop_enabled: looping,
+        snap_enabled: snapping,
+        mode: mode == "curve" ? .Curves : mode == "split" ? .Split : .DopeSheet,
+        tracks: tracks,
+        selection_count: count,
+        selected_key: selected,
+        can_undo: can_undo,
+        can_redo: can_redo,
+    ) @theme(apply: studio_dark) {
+        on play_pause => emit command("play")
+        on stop => emit command("stop")
+        on loop_change(enabled) => emit command(enabled ? "loop" : "once")
+        on snap_change(enabled) => emit command(enabled ? "snap" : "free")
+        on undo => emit command("undo")
+        on redo => emit command("redo")
+        on frame_all => emit command("all")
+        on frame_selection => emit command("selection")
+        on mode_change(next) => emit command(
+            next == .DopeSheet ? "sheet" : next == .Curves ? "curve" : "split",
+        )
+        on select_track(id) => emit track_select(id)
+        on toggle_collapse(id) => emit collapse(id)
+        on toggle_mute(id) => emit mute(id)
+        on toggle_lock(id) => emit lock(id)
+        on toggle_visibility(id) => emit visibility(id)
+        on edit_key_value(value) => emit value_change(value)
+        on edit_key_interpolation(value) => emit interpolation(value)
+        on edit_key_tangent(value) => emit tangent(value)
+        fill actions {
+            IconButton(
+                key: "ds_quantize",
+                label: "Quantize to frames",
+                icon: $Icons.keyframe,
+                disabled: count == 0,
+            ) {
+                on activate => emit command("quantize")
+            }
+            IconButton(label: "Show all tracks", icon: $Icons.layers) {
+                on activate => emit command("show_all")
+            }
+        }
+        fill canvas {
+            dopesheet &canvas(
+                w: 1fr,
+                h: 1fr,
+                key: "animation",
+                focusable: true,
+                hit: .opaque,
+                cursor: .crosshair,
+                a11y_label: "Animation keys",
+            )
+        }
+    }
+}

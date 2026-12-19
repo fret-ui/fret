@@ -391,8 +391,10 @@ const STORIES: [Story; 24] = [
             "TreeOutlinerRow",
             "WorkbenchOutlinerRow",
             "DataTable",
+            "EntityReferenceField",
+            "DopesheetEditor",
         ],
-        viewport: [720, 820],
+        viewport: [720, 1140],
         fixture: None,
     },
     Story {

@@ -31,6 +31,11 @@ system-fonts = ["fret-core/system-fonts", "dep:fontique", "dep:fonttide"]
 vello = ["backend-wgpu", "fret-wgpu/vello", "fret-driver/vello"]
 
 [[example]]
+name = "dopesheet_editor"
+required-features = ["backend-wgpu"]
+test = true
+
+[[example]]
 name = "editor"
 required-features = ["backend-wgpu", "devtools"]
 test = true
@@ -147,6 +152,7 @@ fret-canvas = { workspace = true }
 fret-cpu = { workspace = true }
 fret-datetime = { path = "../../kits/fret-datetime" }
 fret-devtools = { workspace = true }
+fret-dopesheet = { path = "../../kits/fret-dopesheet" }
 fret-grid = { path = "../../kits/fret-grid" }
 fret-inspector = { workspace = true }
 fret-loader = { workspace = true }

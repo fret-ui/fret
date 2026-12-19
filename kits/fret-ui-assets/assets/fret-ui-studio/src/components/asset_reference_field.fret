@@ -1,0 +1,214 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens } from "../themes/density.fret"
+
+import { IconButton, StudioAction } from "./icon_button.fret"
+
+export enum ReferenceFieldStatus { Empty, Assigned, Missing, Incompatible, Pending }
+
+export enum ReferenceDragState { Idle, Accepting, Rejecting }
+
+skin ReferenceSurface(invalid: Bool, accepting: Bool) {
+    w: 1fr
+    h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
+    pad: $StudioTokens.space.xs
+    gap: $StudioTokens.space.xs
+    align_y: .center
+    text_style: $StudioTokens.font.body
+    bg: $StudioTokens.surface.input
+    radius: $StudioTokens.radius.sm
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    when invalid {
+        bg: $StudioTokens.status.danger_tint
+        border_color: $StudioTokens.status.danger
+    }
+    when accepting {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.primary
+    }
+}
+
+component ReferencePicker(label: String, description: String, disabled: Bool) wraps headless::Button {
+    event activate()
+    row(
+        w: 1fr,
+        h: clamp($StudioDensityTokens.density.input, .fit, .unbounded),
+        pad_x: $StudioTokens.space.sm,
+        align_y: .center,
+        gap: $StudioTokens.control.padding_x,
+        disabled: disabled,
+        a11y_label: label,
+        a11y_description: description,
+        grid_col: 1,
+        grid_row: 1,
+    ) as export part picker: Skin<Paint> {
+        when container.w < 240dp { col_span: 2 }
+        @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+        when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+        when .pressed && !.disabled {
+            bg: $StudioTokens.surface.pressed
+            @transition(prop: .bg, duration: 0ms, curve: .linear)
+        }
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        on press => emit self::activate()
+        slot
+    }
+}
+
+// Omitted status preserves the original reference/placeholder binding.
+export component AssetReferenceField(
+    label: String = "Asset",
+    reference: String = "",
+    placeholder: String = "None (Mesh)",
+    status: ReferenceFieldStatus? = null,
+    subtitle: String = "",
+    reason: String = "",
+    pending_label: String = "Importing...",
+    drag_state: ReferenceDragState = .Idle,
+    read_only: Bool = false,
+    disabled: Bool = false,
+    mixed: Bool = false,
+    can_reveal: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event activate()
+    event pick()
+    event clear()
+    event locate()
+    event reveal()
+    let current = status ?? (reference == "" ? .Empty : .Assigned)
+    let editable = !disabled && !read_only
+    let accepting = editable && drag_state == .Accepting
+    let rejecting = editable && drag_state == .Rejecting
+    let missing = !mixed && current == .Missing
+    let incompatible = !mixed && current == .Incompatible
+    let pending = !mixed && current == .Pending
+    let invalid = rejecting || (!accepting && (missing || incompatible))
+    let caption = mixed ? "Mixed" : current == .Empty ? placeholder : missing ? f"Missing: {reference}" : incompatible ? "Incompatible" : pending ? pending_label : reference
+    let detail = accepting ? "Drop to assign" : rejecting || incompatible ? (
+        reason == "" ? "Incompatible type" : reason
+    ) : mixed || current == .Empty ? "" : reason != "" ? reason : subtitle
+    let show_picker = editable && !pending
+    let show_reveal = !disabled && !mixed && current == .Assigned && can_reveal
+    let hint = disabled ? "Disabled" : read_only ? "Read only" : pending ? "Pending" : "Pick"
+    let ink = disabled || current == .Empty || mixed ? $StudioTokens.text.secondary : $StudioTokens.text.primary
+    grid(cols: [1fr, .fit], skin: ReferenceSurface(invalid: invalid, accepting: accepting), ...root)
+        @container(axis: .inline)
+        as export part surface: Skin<Paint> {
+        ReferencePicker(
+            label: f"{label}: {caption}",
+            description: f"{hint} {label}. {caption} {detail}",
+            disabled: !show_picker,
+        ) as export part picker = picker: Skin<Paint> {
+            on activate => {
+                emit self::pick()
+                emit self::activate()
+            }
+            fill {
+                row(
+                    size: $StudioDensityTokens.density.input,
+                    radius: $StudioTokens.radius.xs,
+                    bg: $StudioTokens.surface.control,
+                    align_x: .center,
+                    align_y: .center,
+                    a11y: .decorative,
+                ) as export part badge: Skin<Paint> {
+                    if invalid || accepting || mixed || pending {
+                        icon(
+                            invalid ? $Icons.warning : accepting ? $Icons.check : pending ? $Icons.refresh : $Icons.minus,
+                            size: $StudioTokens.control.icon_size,
+                            color: invalid ? $StudioTokens.status.danger : $StudioTokens.accent.text,
+                            a11y: .decorative,
+                        )
+                    } else if current == .Empty {
+                        icon(
+                            $Icons.plus,
+                            size: $StudioTokens.control.icon_size,
+                            color: ink,
+                            a11y: .decorative,
+                        )
+                    } else {
+                        slot thumbnail {
+                            icon(
+                                $Icons.mesh,
+                                size: $StudioTokens.control.icon_size,
+                                color: ink,
+                                a11y: .decorative,
+                            )
+                        }
+                    }
+                }
+                col(w: 1fr, h: .fit) {
+                    text(
+                        caption,
+                        w: 1fr,
+                        max_lines: 1,
+                        truncate: true,
+                        color: ink,
+                        selectable: false,
+                    ) as export part caption: Skin<Paint, Typography>
+                    if detail != "" {
+                        text(
+                            detail,
+                            w: 1fr,
+                            max_lines: 1,
+                            truncate: true,
+                            font_size: $StudioTokens.font.size_sm,
+                            color: $StudioTokens.text.secondary,
+                            selectable: false,
+                        ) as export part detail: Skin<Paint, Typography>
+                    }
+                }
+            }
+        }
+        if show_picker || show_reveal {
+            row(grid_col: 2, grid_row: 1, w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+                when container.w < 240dp {
+                    grid_col: 1;
+                    col_span: 2;
+                    grid_row: 2;
+                    self_align_x: .end
+                }
+                if missing && editable {
+                    StudioAction(
+                        label: "Locate",
+                        pad_x: $StudioTokens.space.sm,
+                        border: {
+                            width: $StudioTokens.border.control_width,
+                            color: $StudioTokens.status.danger,
+                        },
+                    ) as export part locate = action: Skin<Paint> {
+                        on activate => emit self::locate()
+                    }
+                }
+                if show_reveal {
+                    IconButton(label: "Reveal", icon: $Icons.external_link) {
+                        on activate => emit self::reveal()
+                    }
+                }
+                if show_picker {
+                    IconButton(label: "Pick", icon: $Icons.folder_open) {
+                        on activate => {
+                            emit self::pick()
+                            emit self::activate()
+                        }
+                    }
+                    if mixed || current != .Empty {
+                        IconButton(label: "Clear", icon: $Icons.close) {
+                            on activate => emit self::clear()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
