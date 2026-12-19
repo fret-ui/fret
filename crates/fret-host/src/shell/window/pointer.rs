@@ -77,7 +77,7 @@ pub struct TitlebarState {
     pub(in crate::session) window: HostWindowId,
     pub(in crate::session) enabled: bool,
     pub(in crate::session) size: [f32; 2],
-    client_resize: bool,
+    platform: TitlebarPlatform,
     maximized: bool,
     fullscreen: bool,
     resizable: bool,
@@ -107,7 +107,7 @@ impl TitlebarState {
             window,
             enabled,
             size,
-            client_resize: TitlebarPlatform::current().supports_client_resize(),
+            platform: TitlebarPlatform::current(),
             maximized: false,
             fullscreen: false,
             resizable,
@@ -121,7 +121,7 @@ impl TitlebarState {
     #[must_use]
     pub fn with_platform(mut self, platform: TitlebarPlatform) -> Self {
         self.reset();
-        self.client_resize = platform.supports_client_resize();
+        self.platform = platform;
         self
     }
 
@@ -174,13 +174,38 @@ impl TitlebarState {
         self.claimed.take_if(|owner| *owner == device).is_some()
     }
 
+    /// Classify a point in native logical coordinates using the current window
+    /// size, platform and maximize eligibility, including fullscreen transitions.
+    pub fn popout_hit_zone(
+        &self,
+        bar: &super::PopoutTitlebar,
+        dpi: f64,
+        point: [f32; 2],
+    ) -> super::TitlebarHitZone {
+        if self.fullscreen {
+            return super::TitlebarHitZone::Client;
+        }
+        let zone = bar.hit_test(self.platform, self.size, dpi, point);
+        if !self.resizable && zone == super::TitlebarHitZone::MaximizeButton {
+            return super::TitlebarHitZone::Client;
+        }
+        zone
+    }
+
+    pub(in crate::session) fn maximize_button(&self) -> Option<HostCommand> {
+        (self.resizable && !self.fullscreen).then_some(HostCommand::SetMaximized {
+            window: self.window,
+            maximized: !self.maximized,
+        })
+    }
+
     pub(in crate::session) fn resize_hit(
         &self,
         point: [f32; 2],
         width: f32,
     ) -> Option<ResizeDirection> {
         if !self.enabled
-            || !self.client_resize
+            || !self.platform.supports_client_resize()
             || !self.resizable
             || self.fullscreen
             || self.maximized

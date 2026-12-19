@@ -26,11 +26,13 @@ use super::super::{HostApp, HostCommand, HostError, HostSession};
 use super::Driver;
 use crate::{HostWindowId, SurfaceId};
 
-fn popout_config(primary: &crate::HostConfig) -> crate::HostConfig {
+fn popout_config(
+    primary: &crate::HostConfig,
+    titlebar: Option<&crate::PopoutTitlebar>,
+) -> crate::HostConfig {
     let mut config = primary.clone();
-    // Only the primary presents the authored caption controls.
-    config.client_titlebar = false;
-    config.decorations = true;
+    config.client_titlebar = titlebar.is_some_and(|bar| bar.height() > 0.);
+    config.decorations = !config.client_titlebar || cfg!(target_os = "macos");
     config.position = None;
     config
 }
@@ -113,7 +115,11 @@ impl<A: HostApp> Driver<A> {
         let work_areas = monitors(host, primary.window.as_ref());
         let target_scale = primary.window.scale_factor();
         let resolved = placement.and_then(|p| resolve_placement(p, &work_areas, target_scale));
-        let mut config = popout_config(&host.config);
+        let titlebar = self
+            .app
+            .popout_titlebar(surface)
+            .filter(|bar| bar.height() > 0.);
+        let mut config = popout_config(&host.config, titlebar.as_ref());
         config.title = title
             .or_else(|| self.app.pane_title(surface))
             .filter(|title| !title.contains('\0'))
@@ -137,6 +143,12 @@ impl<A: HostApp> Driver<A> {
             window.window.set_maximized(true);
         }
         window.pending = Some(surface);
+        #[cfg(target_os = "windows")]
+        if let Some(bar) = &titlebar {
+            self.app
+                .install_popout_hit_test(id, window.window.as_ref(), bar);
+        }
+        window.popout_titlebar = titlebar;
         let (ui, _) = host
             .surfaces
             .get_mut(&surface)
@@ -790,7 +802,7 @@ fn popout_keeps_a_native_frame_when_primary_owns_its_caption() {
         decorations: false,
         ..Default::default()
     };
-    let config = popout_config(&primary);
+    let config = popout_config(&primary, None);
     assert!(window_attributes(&config).decorations);
     let frame = |config: &crate::HostConfig| {
         WindowOptions::from(config).titlebar([800, 600].into(), 2., config.resizable)
@@ -798,6 +810,15 @@ fn popout_keeps_a_native_frame_when_primary_owns_its_caption() {
     assert!(!frame(&config).enabled);
     assert!(frame(&primary).enabled);
     assert_eq!(frame(&config).size, [400., 300.]);
+    let custom = popout_config(&primary, Some(&crate::PopoutTitlebar::new(36.)));
+    assert!(frame(&custom).enabled);
+    assert_eq!(
+        window_attributes(&custom).decorations,
+        cfg!(target_os = "macos")
+    );
+    let collapsed = popout_config(&primary, Some(&crate::PopoutTitlebar::new(f32::NAN)));
+    assert!(!frame(&collapsed).enabled);
+    assert!(window_attributes(&collapsed).decorations);
 }
 
 #[test]

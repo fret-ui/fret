@@ -65,8 +65,8 @@ pub use session::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{
-    ClientTitlebarConfig, TitlebarPlatform, TitlebarSafeInsets, TitlebarState,
-    frameless_resize_direction, resize_direction_cursor,
+    ClientTitlebarConfig, PopoutTitlebar, TitlebarHitZone, TitlebarPlatform, TitlebarSafeInsets,
+    TitlebarState, frameless_resize_direction, resize_direction_cursor,
 };
 #[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
 pub use session::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};

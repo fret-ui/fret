@@ -13,7 +13,7 @@ mod paint;
 mod session;
 mod style;
 
-pub use a11y::DopesheetA11ySummary;
+pub use a11y::{DopesheetA11yEvent, DopesheetA11ySummary};
 pub use input::{DopesheetInput, DopesheetOutcome};
 pub use mount::{DOPESHEET_TAG, DOPESHEET_TAGS, DopesheetMount, DopesheetPanes};
 pub use paint::{DopesheetClipPainter, DopesheetOverlay, DopesheetRenderer};

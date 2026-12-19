@@ -1,5 +1,6 @@
 //! Fret input translated to canvas-local engine gestures.
 
+use crate::a11y::KeyChange;
 use crate::{DopesheetError, DopesheetSession};
 use dopesheet::interaction::{
     CursorHint, HitTarget, InputOutcome, Modifiers as Keys, PointerButton as Button, SelectionSet,
@@ -25,6 +26,11 @@ pub struct DopesheetOutcome {
     pub selection_changed: bool,
     /// The shared playhead moved.
     pub playhead_changed: bool,
+    /// The transport started or paused.
+    pub playback_changed: bool,
+    /// The time scale or vertical value range changed.
+    pub zoom_changed: bool,
+    pub(crate) key_change: Option<KeyChange>,
     /// Ordered seek or frame step to append to the current playback report.
     pub playback_interval: Option<dopesheet::eval::EvalInterval>,
     /// The canvas transform or extent changed.
@@ -170,6 +176,7 @@ impl DopesheetInput {
         let viewport = *session.viewport();
         let head = session.doc().history_head();
         let playhead = session.playhead();
+        let playing = session.is_playing();
         // Avoid copying a large selection on every hover, wheel and live key drag sample.
         let compare_selection = session.marquee().is_some()
             || matches!(
@@ -181,6 +188,12 @@ impl DopesheetInput {
         if compare_selection {
             self.previous.clone_from(session.selection());
         }
+        let primary_revision = self
+            .previous
+            .keys
+            .last()
+            .filter(|_| matches!(event, InputEvent::PointerUp { .. }))
+            .and_then(|&(track, _)| session.doc().track(track).map(|entry| entry.revision()));
         let routed = match access {
             Some(access) => route(session, pane, clip, tree, event, modifiers, access),
             None => blur(session),
@@ -192,10 +205,36 @@ impl DopesheetInput {
                 return Err(error);
             }
         };
+        let document_changed = head != session.doc().history_head();
+        let key_change = if document_changed && compare_selection {
+            let count = self.previous.keys.len();
+            self.previous.keys.last().and_then(|&primary| match event {
+                InputEvent::KeyDown { stroke, .. }
+                    if matches!(stroke.key, KeyCode::Delete | KeyCode::Backspace) =>
+                {
+                    Some(KeyChange::Deleted { primary, count })
+                }
+                InputEvent::PointerUp { .. }
+                    if primary_revision
+                        != session.doc().track(primary.0).map(|entry| entry.revision()) =>
+                {
+                    Some(KeyChange::Edited { primary, count })
+                }
+                _ => None,
+            })
+        } else {
+            None
+        };
+        let view = session.viewport();
         let mut result = DopesheetOutcome {
             consumed: effect.consumed,
             needs_redraw: effect.needs_redraw,
-            document_changed: head != session.doc().history_head(),
+            document_changed,
+            key_change,
+            playback_changed: playing != session.is_playing(),
+            zoom_changed: viewport.time_spanned != view.time_spanned
+                || viewport.value_min != view.value_min
+                || viewport.value_max != view.value_max,
             selection_changed: compare_selection && &self.previous != session.selection(),
             playhead_changed: playhead != session.playhead(),
             playback_interval: effect.playback_interval,
@@ -209,6 +248,7 @@ impl DopesheetInput {
             result.cursor = Some(CursorIcon::Default);
         }
         result.needs_redraw |= result.document_changed
+            || result.playback_changed
             || result.selection_changed
             || result.playhead_changed
             || result.viewport_changed

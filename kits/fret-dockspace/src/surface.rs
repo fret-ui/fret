@@ -10,9 +10,9 @@ use dockspace::{
 };
 use dockspace_chrome::{
     ContentSlotSpec, EdgeStripHit, HeaderActionSlot, PopupMenuConfig, PopupMenuHit,
-    PopupMenuRequest, SolvedContentSlots, SolvedEdgeStrip, SolvedHeader, SolvedPopupMenu,
-    SolvedTabStrip, TabMeasurement, TabStripConfig, TabStripDropHit, TabStripHit, TabStripRequest,
-    reveal_scroll_offset, solve_content_slots,
+    PopupMenuRequest, PopupRowMeasurement, SolvedContentSlots, SolvedEdgeStrip, SolvedHeader,
+    SolvedPopupMenu, SolvedTabStrip, TabMeasurement, TabStripConfig, TabStripDropHit, TabStripHit,
+    TabStripRequest, reveal_scroll_offset, solve_content_slots,
 };
 use fret_core::CursorIcon;
 use fret_render::Rect;
@@ -60,6 +60,13 @@ pub struct SolvedOpenPopup {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum SurfaceHit {
+    /// The trailing close action of an overflow row.
+    PopupClose {
+        /// Group owning the menu.
+        tabs_node: NodeId,
+        /// Member to close without activating it.
+        key: TabKey,
+    },
     /// A selectable overflow entry.
     PopupRow {
         /// Group owning the menu.
@@ -579,11 +586,25 @@ impl DockChromeState {
                     max_height: (bounds.height() * 0.65).max(120.0),
                     ..Default::default()
                 };
+                let strip = self.strip_config.normalized();
                 let mut menu = PopupMenuRequest::new(anchor, bounds, &solved_tabs.members)
                     .config(config)
                     .direction(direction)
                     .scroll_offset(open.scroll_offset)
-                    .solve();
+                    .solve_with(|member| {
+                        let (leading_extent, status_extent) = measurer.slots(member.key);
+                        let closable = tab_is_closable(dock, member);
+                        PopupRowMeasurement {
+                            leading_extent,
+                            status_extent,
+                            trailing_extent: if closable || strip.reserve_close_slot {
+                                strip.close_button_extent
+                            } else {
+                                0.
+                            },
+                            closable,
+                        }
+                    });
                 open.scroll_offset = menu.scroll_offset;
                 if let Some(cursor) = open.cursor {
                     if menu.rows.iter().any(|row| row.key == cursor) {
@@ -974,14 +995,11 @@ impl SolvedSurface {
     pub fn hit_test(&self, point: LogicalPoint) -> Option<SurfaceHit> {
         if let Some(popup) = &self.0.popup {
             if popup.menu.bounds.contains(point) {
-                if let Some(PopupMenuHit::RowBody(key)) = popup.menu.hit_test(point) {
-                    return Some(SurfaceHit::PopupRow {
-                        tabs_node: popup.tabs_node,
-                        key,
-                    });
-                }
-                return Some(SurfaceHit::PopupBody {
-                    tabs_node: popup.tabs_node,
+                let tabs_node = popup.tabs_node;
+                return Some(match popup.menu.hit_test(point) {
+                    Some(PopupMenuHit::RowBody(key)) => SurfaceHit::PopupRow { tabs_node, key },
+                    Some(PopupMenuHit::RowClose(key)) => SurfaceHit::PopupClose { tabs_node, key },
+                    None => SurfaceHit::PopupBody { tabs_node },
                 });
             }
             if self.0.layout.bounds.contains(point) {

@@ -507,6 +507,21 @@ impl DopesheetSession {
         Ok(self.host.redo()?.is_some())
     }
 
+    /// Emit the original typed operations only after the active pane's edit commits.
+    pub fn apply_edit_with_announcement<'a>(
+        &mut self,
+        delta: &'a EditDelta,
+        label: &str,
+        emit: impl FnOnce(crate::DopesheetA11yEvent<'a>),
+    ) -> Result<()> {
+        let head = self.doc().history_head();
+        self.apply_edit(delta, label)?;
+        if self.doc().history_head() != head {
+            emit(crate::DopesheetA11yEvent::Edit(delta));
+        }
+        Ok(())
+    }
+
     /// Publish an edit from the active pane through shared history.
     pub fn apply_edit(&mut self, delta: &EditDelta, label: &str) -> Result<()> {
         self.apply_edit_for_pane(self.active, delta, label)

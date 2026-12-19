@@ -458,22 +458,20 @@ impl<F> Painter<'_, F> {
         }
     }
 
-    fn label(&mut self, member: &TabMemberInfo, bounds: LogicalRect, clip: LogicalRect) {
-        self.label_with_ink(member, bounds, clip, self.theme().ink);
-    }
-
     fn label_with_ink(
         &mut self,
         member: &TabMemberInfo,
         bounds: LogicalRect,
         clip: LogicalRect,
         ink: Color,
+        menu_row: bool,
     ) {
         let ink = sanitize_color(ink);
         let mut style = self.titles.metrics.tab_style(&self.titles.tab_style);
-        if member
-            .item
-            .is_some_and(|item| self.titles.visuals.tabs.contains_key(&item))
+        if menu_row
+            || member
+                .item
+                .is_some_and(|item| self.titles.visuals.tabs.contains_key(&item))
         {
             // Keep mixed-script titles aligned to the icon regardless of paragraph direction.
             style.alignment = match self.titles.metrics.direction {
@@ -509,6 +507,7 @@ impl<F> Painter<'_, F> {
         clip: LogicalRect,
         ink: Color,
         fill: Color,
+        menu_row: bool,
     ) {
         let clip = rect(clip);
         let square = |slot: dockspace::LogicalRect| {
@@ -556,7 +555,7 @@ impl<F> Painter<'_, F> {
             self.list.push(DrawCmd::PopClip);
         }
         if let Some(visible) = slots.text.visible_bounds {
-            self.label_with_ink(member, slots.text.layout_bounds, visible, ink);
+            self.label_with_ink(member, slots.text.layout_bounds, visible, ink, menu_row);
         }
     }
 
@@ -822,7 +821,14 @@ where
         } else {
             self.palette.chrome
         };
-        self.tab_label(title.member(), title.slots(), clip, self.palette.ink, fill);
+        self.tab_label(
+            title.member(),
+            title.slots(),
+            clip,
+            self.palette.ink,
+            fill,
+            false,
+        );
         let header = title.header();
         self.list
             .push(DrawCmd::PushClip(ClipShape::rect(rect(clip))));
@@ -912,7 +918,7 @@ where
                 inactive_tab_ink
             };
             if let Some(member) = tabs.members.get(tab.ordinal) {
-                self.tab_label(member, &tab.slots, tab.visible_bounds, tab_ink, fill);
+                self.tab_label(member, &tab.slots, tab.visible_bounds, tab_ink, fill, false);
             }
             if let Some(close) = tab.close_bounds() {
                 self.tab_control(tabs.node, TabStripHit::TabClose(tab.key), close, false);
@@ -1042,17 +1048,23 @@ where
         self.fill_framed(popup.menu.bounds, palette.chrome, palette.guide_border);
         for row in &popup.menu.rows {
             if let Some(clip) = row.visible_bounds {
-                if self
+                let highlight = self
                     .titles
                     .highlight
-                    .map_or(row.selected, |key| key == row.key)
-                {
+                    .map_or(row.selected, |key| key == row.key);
+                if highlight {
                     self.fill(clip, palette.selected);
                 }
-                if let Some(member) = popup.members.get(row.member_ordinal)
-                    && let Some(text) = row.slots.text.visible_bounds
-                {
-                    self.label(member, row.slots.text.layout_bounds, text);
+                if let Some(member) = popup.members.get(row.member_ordinal) {
+                    let fill = if highlight {
+                        palette.selected
+                    } else {
+                        palette.chrome
+                    };
+                    self.tab_label(member, &row.slots, clip, palette.ink, fill, true);
+                    if let Some(close) = row.close_bounds() {
+                        self.control(close, &CLOSE);
+                    }
                 }
             }
         }
@@ -1153,6 +1165,135 @@ pub(super) fn compose_pane(
         destination.append_remapped(source, Some((transform, SnapMode::Pixel)), place_slot);
     destination.push(DrawCmd::PopClip);
     result.map_err(|_| HostError::InvalidDockDrawList)
+}
+
+#[test]
+fn dock_overflow_renders_decorations_and_close_on_both_edges() {
+    use super::super::DockTabDecoration;
+    use dockspace::{DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_dockspace::{DockChromeState, StaticMetrics};
+    let item = ItemId::const_new::<1>();
+    let surface = SurfaceId::const_new::<1>();
+    let dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::tabs((1..=5).map(|i| ItemId::try_new(i).unwrap()))),
+        DockPolicy::default(),
+    )
+    .unwrap();
+    let mut titles = DockTitles::default();
+    for (index, label) in ["Scene", "Materials", "Inspector", "History", "Timeline"]
+        .into_iter()
+        .enumerate()
+    {
+        titles
+            .nodes
+            .set_title(ItemId::try_new(index as u64 + 1).unwrap(), label);
+    }
+    std::sync::Arc::make_mut(&mut titles.visuals).tabs.insert(
+        item,
+        DockTabDecoration::default()
+            .with_icon(Some(line_icon("M4 4H20V20H4Z")))
+            .with_dirty(true),
+    );
+    titles.nodes.set_tab_slots(item, 16., 6.);
+    let mut text = TextLayoutCache::new();
+    text.register_font_bytes(ttf_noto_sans::REGULAR);
+    let node = dock.item_location(item).unwrap().node;
+    for (direction, mut palette, scale, suffix) in [
+        (LayoutDirection::Ltr, DockPalette::dark(), 1., "dark"),
+        (LayoutDirection::Rtl, DockPalette::light(), 2., "rtl"),
+        (
+            LayoutDirection::Ltr,
+            DockPalette::studio_high_contrast(),
+            1.,
+            "contrast",
+        ),
+    ] {
+        titles.metrics.direction = direction;
+        palette.dirty_indicator = Some(Color::from_srgb8(255, 0, 127, 255));
+        let mut chrome = DockChromeState::new();
+        let bounds = LogicalRect::new(0., 0., 260., 232.).unwrap();
+        chrome.open_popup(node, bounds);
+        let frame = chrome
+            .solve(
+                &dock,
+                surface,
+                bounds,
+                direction,
+                &StaticMetrics::default(),
+                &mut TabLabelMeasurer::new(
+                    &mut text,
+                    &mut titles.nodes,
+                    titles.metrics.style(),
+                    scale,
+                ),
+            )
+            .unwrap();
+        let popup = frame.popup().unwrap();
+        let row = &popup.menu.rows[0];
+        let mut list = DrawList::new();
+        Painter {
+            list: &mut list,
+            text: &mut text,
+            titles: &mut titles,
+            strips: frame.strips(),
+            layout: None,
+            scale,
+            palette,
+            pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+            #[cfg(feature = "backend-cpu")]
+            chrome: None,
+        }
+        .paint_popup(surface, popup)
+        .unwrap();
+        let width = (260. * scale) as u32;
+        let height = (232. * scale) as u32;
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        CpuUiRenderer::new()
+            .render(
+                &list,
+                CpuTarget {
+                    pixels: &mut pixels,
+                    width,
+                    height,
+                    stride: width as usize * 4,
+                    format: CpuPixelFormat::Rgba8Srgb,
+                    scale_factor: scale,
+                },
+                fret_render::DamageRegion::FULL,
+                &text,
+            )
+            .unwrap();
+        let px = |v: f64| (v * f64::from(scale)) as usize;
+        let pixel = |x: usize, y: usize| &pixels[(y * width as usize + x) * 4..][..4];
+        let plain = popup.menu.rows[1].slots.text.layout_bounds;
+        let start = match direction {
+            LayoutDirection::Ltr => plain.x(),
+            LayoutDirection::Rtl => plain.x() + plain.width() - 20.,
+        };
+        let y = px(plain.center().y());
+        let background = pixel(px(plain.center().x()), y);
+        assert!((px(start)..px(start + 20.)).any(|x| pixel(x, y) != background));
+        let dot = row.slots.status.unwrap().layout_bounds.center();
+        assert_eq!(pixel(px(dot.x()), px(dot.y())), [255, 0, 127, 255]);
+        for slot in [
+            row.slots.leading.unwrap().layout_bounds,
+            row.close_bounds().unwrap(),
+        ] {
+            let y = px(slot.center().y());
+            let bg = pixel(px(row.bounds.x() + 1.), y);
+            assert!((px(slot.x())..px(slot.x() + slot.width())).any(|x| pixel(x, y) != bg));
+        }
+        if let Some(dir) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
+            let path = std::path::PathBuf::from(dir).join(format!("dock-overflow-{suffix}.png"));
+            let mut png = png::Encoder::new(std::fs::File::create(path).unwrap(), width, height);
+            png.set_color(png::ColorType::Rgba);
+            png.write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
+    }
 }
 
 #[test]

@@ -24,6 +24,7 @@ pub enum DockReorderEdge {
 pub struct DockTabBarTab {
     id: RowKey,
     label: String,
+    icon: Option<String>,
     dirty: bool,
     closable: bool,
     disabled: bool,
@@ -37,12 +38,20 @@ impl DockTabBarTab {
         Self {
             id,
             label: label.into(),
+            icon: None,
             dirty: false,
             closable: true,
             disabled: false,
             close_label: None,
             reorder_target: None,
         }
+    }
+
+    /// Set the NamedIcon key shared by the strip and its overflow list.
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
     }
 
     /// Sets the dirty indicator.
@@ -113,6 +122,7 @@ pub enum DockTabBarProjectionError {
 #[derive(Clone, Debug, PartialEq)]
 struct RoutedTab {
     key: TabKey,
+    icon: Option<String>,
     dirty: bool,
     closable: bool,
     disabled: bool,
@@ -159,6 +169,7 @@ impl DockTabBarProjection {
             tab.closable &= crate::surface::tab_is_closable(dock, member);
             let route = RoutedTab {
                 key: member.key,
+                icon: tab.icon.take(),
                 dirty: tab.dirty,
                 closable: tab.closable,
                 disabled: tab.disabled,
@@ -224,6 +235,34 @@ impl DockTabBarProjection {
     /// Returns the authored `List<DockTab>` payload.
     pub const fn tabs(&self) -> &UiValue {
         &self.tabs
+    }
+
+    /// Project rows for a menu in strip order. Route each row's id through
+    /// apply_change or apply_close. The original seven-field DockTab stays ABI stable.
+    pub fn overflow_items(&self) -> UiValue {
+        let UiValue::List(tabs) = &self.tabs else {
+            unreachable!()
+        };
+        let active = self.active_value();
+        let items = tabs
+            .iter()
+            .map(|tab| {
+                let UiValue::Object(fields) = tab else {
+                    unreachable!()
+                };
+                let mut fields = (**fields).clone();
+                let id = &fields["id"];
+                let icon = RowKey::from_value(id)
+                    .and_then(|key| self.routed_tabs.get(&key))
+                    .and_then(|tab| tab.icon.as_deref())
+                    .map_or(UiValue::Null, UiValue::from);
+                let selected = *id == active;
+                fields.insert("icon".into(), icon);
+                fields.insert("active".into(), UiValue::Bool(selected));
+                UiValue::Object(fields.into())
+            })
+            .collect::<Vec<_>>();
+        UiValue::List(items.into())
     }
 
     /// Returns the three values bound by DockTabBar.
@@ -369,6 +408,35 @@ mod tests {
             panic!("expected object");
         };
         fields.get(name).unwrap_or_else(|| panic!("missing {name}"))
+    }
+
+    #[test]
+    fn overflow_keeps_named_icons_and_close_policy_on_the_original_key() {
+        let (mut dock, node, first, second) = dock();
+        let projection = DockTabBarProjection::from_group(&dock, node, true, |member| {
+            let item = member.item.unwrap();
+            DockTabBarTab::new(item.get().into(), "Duplicate")
+                .with_icon(if item == first { "folder" } else { "file" })
+                .with_dirty(item == second)
+                .with_closable(item == second)
+        })
+        .unwrap();
+        let UiValue::List(rows) = projection.overflow_items() else {
+            panic!()
+        };
+        assert_eq!(field(&rows[0], "active"), &UiValue::Bool(true));
+        assert_eq!(field(&rows[0], "closable"), &UiValue::Bool(false));
+        assert_eq!(field(&rows[1], "active"), &UiValue::Bool(false));
+        assert_eq!(field(&rows[1], "icon"), &UiValue::from("file"));
+        assert_eq!(field(&rows[1], "dirty"), &UiValue::Bool(true));
+        let key = second.get().into();
+        assert!(matches!(
+            projection.apply_close(&mut dock, &key).unwrap(),
+            DockTabBarAction::DirtyCloseConfirmationRequired { .. }
+        ));
+        projection.apply_confirmed_close(&mut dock, &key).unwrap();
+        assert!(dock.item_location(second).is_none());
+        assert!(dock.item_location(first).is_some());
     }
 
     #[test]

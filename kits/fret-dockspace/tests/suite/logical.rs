@@ -1261,6 +1261,65 @@ fn removed_floating_drag_failure_clears_active_button() {
 }
 
 #[test]
+fn overflow_close_uses_the_decorated_row_without_selecting_it() {
+    let mut dock = make_dock([]);
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let mut titles = TabTextNodes::new();
+    let mut text = TextLayoutCache::new();
+    let target = ItemId::const_new::<3>();
+    titles.set_tab_slots(target, 16., 6.);
+    let initial = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
+    let node = initial.layout().all_tabs().next().unwrap().node;
+    chrome.open_popup(node, initial.strip(node).unwrap().overflow_menu.unwrap());
+    let frame = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
+    let popup = frame.popup().unwrap();
+    let row = &popup.menu.rows[2];
+    assert_eq!(row.key, TabKey::Item(target));
+    assert!(row.closable && !row.selected);
+    assert_eq!(row.slots.leading.unwrap().layout_bounds.width(), 16.);
+    assert_eq!(row.slots.status.unwrap().layout_bounds.width(), 6.);
+    let close = center(row.close_bounds().unwrap());
+    assert!(
+        matches!(frame.hit_test(close), Some(SurfaceHit::PopupClose { key, .. }) if key == row.key)
+    );
+    for end in [
+        row.bounds.center(),
+        center(popup.menu.rows[1].close_bounds().unwrap()),
+        close,
+    ] {
+        let (_, press) = input
+            .pointer_down(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                close,
+                PointerButton::Primary,
+                CLEAR,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert!(press.manipulating && press.close_outcome.is_none());
+        let up = input
+            .pointer_up(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                end,
+                PointerButton::Primary,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert_eq!(up.close_outcome.is_some(), end == close);
+        assert_eq!(chrome.has_open_popup(), end != close);
+        assert_eq!(dock.item_location(target).is_none(), end == close);
+    }
+    let after = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
+    assert!(after.placement(MAIN).is_some());
+    assert!(after.popup().is_none());
+}
+
+#[test]
 fn primary_close_requires_release_on_the_same_close_button() {
     let mut dock = make_dock([]);
     let mut chrome = DockChromeState::new();
