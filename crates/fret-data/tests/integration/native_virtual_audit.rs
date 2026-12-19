@@ -355,8 +355,7 @@ export component Main() {
         .insert("rows", window(1, 1, 0..3, 0..3, vec![], vec![]))
         .unwrap();
     let viewport = ViewportMetrics::new([100.0, 30.0]);
-    let environment =
-        |density| SurfaceEnvironment::new(viewport, 96.0, 1.0).with_hud_scale(density);
+    let environment = |density| SurfaceEnvironment::new(viewport, 1.0, 1.0).with_hud_scale(density);
     let mut mount = bundle
         .mount(
             "Main",
@@ -443,7 +442,7 @@ export component Main() {
     for font_size in [None, Some(32.0)] {
         if let Some(font_size) = font_size {
             viewport.root_font_size = font_size;
-            mount.set_surface_environment(SurfaceEnvironment::new(viewport, 96.0, 1.0));
+            mount.set_surface_environment(SurfaceEnvironment::new(viewport, 1.0, 1.0));
         }
         mount.flush(&mut tree, &mut store).unwrap();
         tree.layout(LayoutPass::new(viewport));
@@ -786,7 +785,7 @@ export component Main() {
         )
         .unwrap();
     let environment = |view_width, density| {
-        SurfaceEnvironment::new(ViewportMetrics::new([view_width, 100.0]), 96.0, 1.0)
+        SurfaceEnvironment::new(ViewportMetrics::new([view_width, 100.0]), 1.0, 1.0)
             .with_hud_scale(density)
     };
     let mut mount = bundle
@@ -1703,7 +1702,7 @@ export component Main() {
     adapters.insert("rows", window).unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let environment = |width, scale| {
-        SurfaceEnvironment::new(ViewportMetrics::new([width, 100.0]), 96.0, 1.0)
+        SurfaceEnvironment::new(ViewportMetrics::new([width, 100.0]), 1.0, 1.0)
             .with_font_scale(scale)
     };
     let mut mount = bundle

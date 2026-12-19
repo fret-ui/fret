@@ -27,6 +27,7 @@ which mount and tooling paths have adopted those APIs.
    (`(0, 0)` at top left) to the physical content rectangle. `UiScalePolicy`
    resolves the mapping and `ViewportMetrics::from(mapping)` takes its layout
    projection. World-space `raster_scale` independently sets text raster density.
+   In `SurfaceEnvironment`, `dpi` is the display factor, `scale` maps logical to physical pixels, `hud_scale` controls `dp`, and `font_scale` scales the root font for `rem`.
    `Color` stores linear RGBA with explicit `from_srgb8`, `from_srgb`, and
    `from_linear` constructors. `with_hdr_calibration` sets linear units per SDR
    white and the peak relative to that white (both default to `1.0`).

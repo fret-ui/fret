@@ -266,7 +266,7 @@ export component Main() {
     let mut tree = UiTree::new();
     tree.set_reduced_motion(true);
     let mut store = DataStore::new();
-    let env = SurfaceEnvironment::new(ViewportMetrics::new([640.0, 480.0]), 96.0, 1.0);
+    let env = SurfaceEnvironment::new(ViewportMetrics::new([640.0, 480.0]), 1.0, 1.0);
     let mut mounted = bundle
         .mount(
             "Main",

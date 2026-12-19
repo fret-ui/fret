@@ -537,7 +537,7 @@ export component Main() { col {
     let viewport = mount.named_node("viewport").unwrap();
     mount.set_surface_environment(SurfaceEnvironment::new(
         ViewportMetrics::new([800.0, 600.0]),
-        96.0,
+        1.0,
         1.0,
     ));
     mount.flush(&mut tree, &mut store).unwrap();
@@ -561,7 +561,7 @@ export component Main() { frame &glass(skin: Glass) }
         .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
         .unwrap();
     let glass = mount.named_node("glass").unwrap();
-    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 96.0, 1.0);
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, 1.0);
     for (reduced, blur) in [(false, 6.0), (true, 0.0), (false, 6.0)] {
         environment.reduced_transparency = reduced;
         mount.set_surface_environment(environment);
@@ -591,7 +591,7 @@ export component Main() {
     assert_eq!(text(&tree, condition), "yes");
     mount.set_surface_environment(SurfaceEnvironment::new(
         ViewportMetrics::new([0.0, 600.0]),
-        96.0,
+        1.0,
         1.0,
     ));
     mount.flush(&mut tree, &mut store).unwrap();
@@ -620,7 +620,7 @@ fn viewport_flush_skips_wide_fixed_pixel_bindings() {
         )
         .unwrap();
     let environment =
-        |width| SurfaceEnvironment::new(ViewportMetrics::new([width, 600.0]), 96.0, 1.0);
+        |width| SurfaceEnvironment::new(ViewportMetrics::new([width, 600.0]), 1.0, 1.0);
     mount.set_surface_environment(environment(400.0));
     mount.flush(&mut tree, &mut store).unwrap();
     for width in [800.0, 600.0] {

@@ -1945,7 +1945,7 @@ fn click_node(
     node: fret_core::NodeId,
     screen: UiSurface,
 ) -> Result<(Vec<HostCommand>, String)> {
-    let input = headless_frame_input(ui.root, screen);
+    let (input, _) = headless_frame_input(ui.root, screen, gallery.text_scale);
     let press = PointerPhase::Down(PointerButton::Primary);
     ui.prepare_input_layout(
         id,
@@ -1995,14 +1995,16 @@ fn dispatch_gallery_event(
     (response, commands)
 }
 
-fn headless_frame_input(root: NodeId, screen: UiSurface) -> SurfaceFrameInput {
-    SurfaceFrameInput::new(
-        root,
-        fret_core::layout::ViewportMetrics::new(screen.logical_size().into()),
-        screen.scale_factor(),
-        0.0,
-    )
-    .for_surface(screen)
+fn headless_frame_input(
+    root: NodeId,
+    screen: UiSurface,
+    text_scale: f32,
+) -> (SurfaceFrameInput, SurfaceEnvironment) {
+    let viewport = fret_core::layout::ViewportMetrics::new(screen.logical_size().into());
+    let scale = screen.scale_factor();
+    let environment = SurfaceEnvironment::new(viewport, scale, scale).with_font_scale(text_scale);
+    let input = SurfaceFrameInput::new(root, environment.viewport, scale, 0.0).for_surface(screen);
+    (input, environment)
 }
 
 fn prepare_headless_frame(
@@ -2010,17 +2012,12 @@ fn prepare_headless_frame(
     id: SurfaceId,
     ui: &mut HostedSurface,
     input: SurfaceFrameInput,
-    text_scale: f32,
+    mut environment: SurfaceEnvironment,
 ) {
     let scheme = match app.theme.system_theme() {
         Theme::Dark => ColorScheme::Dark,
         Theme::Light => ColorScheme::Light,
     };
-    let scale = input.render_surface().scale_factor();
-    let mut viewport = input.viewport;
-    viewport.root_font_size /= text_scale;
-    let mut environment =
-        SurfaceEnvironment::new(viewport, scale, scale).with_font_scale(text_scale);
     environment.color_scheme = Some(scheme);
     environment.high_contrast = app.theme == GalleryTheme::HighContrast;
     ui.store
@@ -2043,15 +2040,14 @@ fn step_headless(
     ui: &mut HostedSurface,
     screen: UiSurface,
 ) -> Result<()> {
-    let mut input = headless_frame_input(ui.root, screen);
-    input.viewport.root_font_size *= gallery.text_scale;
+    let (mut input, environment) = headless_frame_input(ui.root, screen, gallery.text_scale);
     // The first frame places overlays. The next advances their motion and dwell together.
     for elapsed in [Duration::ZERO, Duration::from_millis(200)] {
         let now = gallery.frame_times.entry(id).or_insert_with(Instant::now);
         *now += elapsed;
         let now = *now;
         input.delta_seconds = elapsed.as_secs_f32();
-        prepare_headless_frame(&mut gallery.app, id, ui, input, gallery.text_scale);
+        prepare_headless_frame(&mut gallery.app, id, ui, input, environment);
         if ui.store.has_pending_publication(&ui.tree) {
             let mut response = InputResponse::default();
             gallery.settle_input(id, ui, None, &mut response);
@@ -3463,9 +3459,10 @@ mod tests {
         let redraw =
             |host: &mut HostSession, gallery: &mut HeadlessGallery, id, now| -> Result<Color> {
                 let ui = host.surface_mut(id).ok_or("Gallery surface missing")?;
-                let mut input = headless_frame_input(ui.root, SCREEN);
+                let (mut input, environment) =
+                    headless_frame_input(ui.root, SCREEN, gallery.text_scale);
                 input.delta_seconds = interval.as_secs_f32();
-                prepare_headless_frame(&mut gallery.app, id, ui, input, gallery.text_scale);
+                prepare_headless_frame(&mut gallery.app, id, ui, input, environment);
                 let frame = ui.step_with_app_at(
                     id,
                     input,

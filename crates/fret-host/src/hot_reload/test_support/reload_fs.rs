@@ -1120,8 +1120,9 @@ fn package_mounts_remap_cached_uris_and_watch_external_roots() {
 #[test]
 fn background_package_remount_publishes_pending_and_replacement_revisions() {
     let root = tempfile::tempdir().unwrap();
-    let original = root.path().join("original");
-    let replacement = root.path().join("replacement");
+    let canonical = root.path().canonicalize().unwrap();
+    let original = canonical.join("original");
+    let replacement = canonical.join("replacement");
     fs::create_dir(&original).unwrap();
     fs::create_dir(&replacement).unwrap();
     let old_path = original.join("asset.fret");
@@ -1150,7 +1151,12 @@ fn background_package_remount_publishes_pending_and_replacement_revisions() {
         .send(Ok(Event::new(EventKind::Any).add_path(old_path)))
         .unwrap();
     assert!(assets.poll_changes_since(&mut cursor).changed.is_empty());
-    // The previous read occupies the refresh slot until the first poll after remount.
+    // Hold the old result in flight without blocking the loader that resolves the new root.
+    let (release, held) = mpsc::channel();
+    let old_read = assets
+        .inflight
+        .replace(held)
+        .expect("queued original refresh");
     assets.mount_package("@pkg/main", &replacement).unwrap();
     assert!(matches!(assets.fetch(name), AssetStatus::Pending));
     assert_eq!(assets.revision(name), Some(original_revision + 1));
@@ -1162,6 +1168,9 @@ fn background_package_remount_publishes_pending_and_replacement_revisions() {
     assert_eq!(cursor.epoch(), original_epoch + 1);
     assert!(matches!(assets.fetch(name), AssetStatus::Pending));
 
+    release
+        .send(old_read.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
     let changes = poll_until(
         || assets.poll_changes_since(&mut cursor),
         None,

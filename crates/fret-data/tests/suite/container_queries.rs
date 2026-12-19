@@ -692,7 +692,7 @@ export component Main() {
         (2.0, 2.0, [20.0, 20.0]),
         (1.0, 1.0, [40.0, 40.0]),
     ] {
-        let env = SurfaceEnvironment::new(viewport, 96.0, 1.0)
+        let env = SurfaceEnvironment::new(viewport, 1.0, 1.0)
             .with_hud_scale(density)
             .with_font_scale(font_scale);
         mount.set_surface_environment(env);
