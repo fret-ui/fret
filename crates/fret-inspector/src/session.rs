@@ -5,8 +5,9 @@ use fret_data::{
 };
 
 use crate::{
-    ColorEditTarget, DocumentEdit, EditHistory, HistorySink, InspectorAction, InspectorController,
-    InspectorParts, InspectorSkinError, InspectorTargets, ReflectedSink, transaction::rejection,
+    ColorEditTarget, DocumentEdit, EditHistory, InspectorAction, InspectorController,
+    InspectorDocument, InspectorParts, InspectorSkinError, InspectorTargets, ReflectedDocument,
+    document::DocumentSink, transaction::rejection,
 };
 
 /// A mounted reflection inspector with projected write settlement and document history.
@@ -74,6 +75,29 @@ impl InspectorSession {
         self.controller.refresh(targets);
         self.controller
             .sync_command_context(tree, self.parts.root(), targets);
+    }
+
+    /// Refreshes the read projection, command context and optional asset inventory.
+    pub fn sync_document(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        document: &dyn InspectorDocument,
+    ) -> Result<(), InspectorSkinError> {
+        self.sync_reflection(tree, document.targets());
+        self.publish_document(tree, store, document)
+    }
+
+    fn publish_document(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        document: &dyn InspectorDocument,
+    ) -> Result<(), InspectorSkinError> {
+        match document.asset_catalog() {
+            Some(catalog) => self.publish_with_catalog(tree, store, catalog),
+            None => self.publish(tree, store),
+        }
     }
 
     /// Last inventory version supplied to this session.
@@ -164,6 +188,25 @@ impl InspectorSession {
         targets: &mut dyn InspectorTargets,
         history: &mut EditHistory<T>,
     ) -> Result<Option<InspectorAction>, InspectorSkinError> {
+        self.handle_action_with_document(
+            tree,
+            store,
+            controls,
+            published,
+            &mut ReflectedDocument::new(targets, history),
+        )
+    }
+
+    /// Routes a published action through the host document and settles projected
+    /// control receipts after publishing accepted values or retryable drafts.
+    pub fn handle_action_with_document(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        controls: &mut BaseRuntime,
+        published: &PublishedAction,
+        document: &mut dyn InspectorDocument,
+    ) -> Result<Option<InspectorAction>, InspectorSkinError> {
         self.pending_axes.retain(|(key, _)| {
             controls
                 .state(key.control)
@@ -192,7 +235,7 @@ impl InspectorSession {
             store,
             &self.mount,
             published,
-            &mut HistorySink::new(history, &mut ReflectedSink(targets)),
+            &mut DocumentSink(document),
         );
         if let Some(receipt) = receipt {
             self.pending_axes.push(receipt);
@@ -203,10 +246,10 @@ impl InspectorSession {
             return Ok(Some(result));
         }
         if matches!(result, InspectorAction::Applied(_)) {
-            self.sync_reflection(tree, targets);
+            self.sync_reflection(tree, document.targets());
         }
         // Project the canonical values or rejected drafts before acknowledging the controls.
-        self.publish(tree, store)?;
+        self.publish_document(tree, store, document)?;
         if let UiAction::SetPath {
             seat,
             tx,

@@ -33,6 +33,13 @@ impl Clone for SecretSlot {
 }
 
 impl SecretSlot {
+    pub(super) fn dynamic_mut(&mut self) -> Option<&mut UiValue> {
+        match &mut self.0 {
+            SecretPayload::Value(value) => Some(value),
+            SecretPayload::Text { .. } => None,
+        }
+    }
+
     pub(crate) fn from_str(text: &str) -> Self {
         Self(SecretPayload::Text {
             bytes: Zeroizing::new(text.to_owned()),

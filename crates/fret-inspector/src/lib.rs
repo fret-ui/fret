@@ -16,6 +16,7 @@
 pub mod asset;
 mod collections;
 pub mod color;
+mod document;
 mod inspector;
 mod model;
 mod session;
@@ -27,6 +28,7 @@ mod widgets;
 pub use asset::AssetRefStatus;
 pub use collections::{DraftId, ListEdit, MapKeyDraft};
 pub use color::ColorPickerSession;
+pub use document::{InspectorDocument, ReflectedDocument};
 pub use fret_base::WriteRejection;
 pub use inspector::{
     AssetResolution, AssetSummary, ColorEditTarget, InspectorController, InspectorPin,

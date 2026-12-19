@@ -24,6 +24,7 @@ use fret_inspector::{
 };
 use fret_render::Color;
 
+mod document;
 mod model;
 
 const DOCUMENT: DocumentId = DocumentId(5);
@@ -2231,6 +2232,71 @@ mod drag_history {
     }
 
     #[test]
+    fn partially_clamped_samples_restore_every_moving_target() {
+        for (samples, expected) in [
+            (
+                [[(A, 10, 11), (B, 10, 11)], [(A, 11, 11), (B, 11, 12)]],
+                vec![(A, 10, 11), (B, 10, 12)],
+            ),
+            (
+                [[(A, 10, 10), (B, 10, 11)], [(A, 10, 8), (B, 11, 9)]],
+                vec![(B, 10, 9), (A, 10, 8)],
+            ),
+            (
+                [[(A, 10, 11), (B, 10, 11)], [(A, 11, 10), (B, 11, 10)]],
+                vec![],
+            ),
+        ] {
+            let mut entries = Entries(BTreeMap::from([
+                (target(A), Entry::new()),
+                (target(B), Entry::new()),
+            ]));
+            let mut history = EditHistory::default();
+            {
+                let mut drag = GestureEditCoalescer::new(&mut history);
+                for step in samples {
+                    let receipt = ReflectedSink(&mut entries).apply(change(&step)).unwrap();
+                    drag.push(1, 42, receipt);
+                }
+            }
+            assert_eq!(history.undo_len(), usize::from(!expected.is_empty()));
+            if !expected.is_empty() {
+                assert_eq!(
+                    history.undo_entry().unwrap().commands(),
+                    [change(&expected)]
+                );
+                assert!(undo(&mut history, &mut entries).unwrap());
+            }
+            for id in [A, B] {
+                assert_eq!(
+                    entries.0[&target(id)].get_field("items[0]"),
+                    Some(10_i64.into())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn discard_pending_history_leaves_the_applied_document_alone() {
+        let mut entries = Entries(BTreeMap::from([(target(A), Entry::new())]));
+        let mut record = |_| panic!("discarded history reached the sink");
+        let mut drag = GestureEditCoalescer::with_sink(&mut record);
+        drag.push(
+            1,
+            42,
+            ReflectedSink(&mut entries)
+                .apply(change(&[(A, 10, 11)]))
+                .unwrap(),
+        );
+        drag.discard_pending_history();
+        drop(drag);
+        assert_eq!(
+            entries.0[&target(A)].get_field("items[0]"),
+            Some(11_i64.into())
+        );
+    }
+
+    #[test]
     fn malformed_custom_receipts_never_enter_history() {
         use fret_inspector::EditReceipt;
         struct Custom;
@@ -2295,7 +2361,7 @@ mod drag_history {
             (2, 1, next.clone()),
             (1, 2, next.clone()),
             (1, 1, change(&[(A, 1, 2), (B, 8, 9)])),
-            (1, 1, change(&[(A, 1, 2)])),
+            (2, 1, change(&[(A, 1, 2)])),
             (1, 1, other_document),
             (
                 1,
