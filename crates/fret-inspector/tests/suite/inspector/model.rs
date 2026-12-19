@@ -2126,7 +2126,7 @@ export component Main() {
     entry.values.insert("tint", tint_color.into());
     entry.weight_kind = Some(FieldKind::Rgb);
     entry.local = Some(accent_color.into());
-    let entries = Entries(BTreeMap::from([(target(A), entry)]));
+    let mut entries = Entries(BTreeMap::from([(target(A), entry)]));
     let mut session =
         InspectorSession::attach(&tree, &mut store, mount, panel, controller).unwrap();
     session.sync_reflection(&mut tree, &entries);
@@ -2211,6 +2211,15 @@ export component Main() {
         UiValue::Null
     );
 
+    exercise_document_popup(
+        &mut session,
+        &mut color_session,
+        &mut tree,
+        &mut store,
+        &mut base,
+        &mut entries,
+    );
+
     // Switch session to the second color field (weight, Rgb).
     let (accent_trigger, _accent_panel, accent_popover) =
         popover_for(&tree, &store, &session, &base, accent_id);
@@ -2272,4 +2281,104 @@ export component Main() {
     assert_eq!(field_by_path(&store, "tint")["picker_view"], UiValue::Null);
     session.publish(&mut tree, &mut store).unwrap();
     assert_eq!(field_by_path(&store, "tint")["picker_view"], UiValue::Null);
+}
+
+fn exercise_document_popup(
+    inspector: &mut fret_inspector::InspectorSession,
+    popup: &mut fret_inspector::ColorPickerSession<fret_inspector::ColorEditTarget>,
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    controls: &mut BaseRuntime,
+    entries: &mut Entries,
+) {
+    use fret_inspector::{
+        ColorEditTarget, EditReceipt, InspectorDocument, ReflectedDocument, WriteRejection,
+    };
+
+    struct Document<'a> {
+        entries: &'a mut Entries,
+        history: EditHistory<DocumentEdit>,
+        preview: Option<Color>,
+    }
+    impl InspectorDocument for Document<'_> {
+        fn targets(&self) -> &dyn InspectorTargets {
+            self.entries
+        }
+        fn apply_edit(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
+            ReflectedDocument::new(self.entries, &mut self.history).apply_edit(edit)
+        }
+        fn color_preview(&mut self, target: &ColorEditTarget, preview: Option<Color>) {
+            assert_eq!(target.path(), "tint");
+            self.preview = preview;
+        }
+    }
+    let mut document = Document {
+        entries,
+        history: EditHistory::default(),
+        preview: None,
+    };
+    let baseline = inspector.controller().selected_color("tint").unwrap();
+    let surface = inspector.mount().root();
+    let layout = || LayoutPass::new(ViewportMetrics::new([1000.0, 1000.0]));
+    tree.layout(layout());
+    controls.flush(tree, store, inspector.mount_mut()).unwrap();
+    tree.layout(layout());
+    let plane = popup.part(tree, inspector.mount(), "plane").unwrap();
+    let rect = tree.visual_bounds(plane).unwrap();
+    let start = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+    let end = [start[0] + 10., start[1] + 12.];
+    for commit in [false, true] {
+        let mut dispatch = |event: InputEvent, document: &mut Document<'_>| {
+            let mut response =
+                controls.dispatch(tree, store, surface, event.clone(), Default::default());
+            popup
+                .handle_input(tree, store, surface, &event, &mut response, |_, _, _| None)
+                .unwrap();
+            popup
+                .settle_inspector_with_document(tree, store, inspector, document)
+                .unwrap()
+        };
+        for event in [
+            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start),
+            PointerPhase::Move([10., 12.]).at(PointerId::Mouse, end),
+        ] {
+            let result = dispatch(event, &mut document);
+            assert!(result.refresh && !result.changed, "{result:?}");
+            assert_ne!(document.preview.unwrap(), baseline);
+            assert_eq!(document.history.undo_len(), 0);
+            assert_eq!(
+                document.entries.0[&target(A)].values["tint"],
+                baseline.into()
+            );
+        }
+        let draft = document.preview.unwrap();
+        let terminal = if commit {
+            PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end)
+        } else {
+            InputEvent::PointerCancel {
+                id: PointerId::Mouse,
+            }
+        };
+        assert_eq!(dispatch(terminal, &mut document).changed, commit);
+        assert_eq!(document.preview, None);
+        assert_eq!(document.history.undo_len(), usize::from(commit));
+        assert_eq!(
+            document.entries.0[&target(A)].values["tint"],
+            UiValue::Color(if commit { draft } else { baseline })
+        );
+    }
+    assert!(
+        document
+            .history
+            .try_undo(|edits| ReflectedSink(document.entries)
+                .apply(edits[0].reversed())
+                .map(drop))
+            .unwrap()
+    );
+    assert_eq!(
+        document.entries.0[&target(A)].values["tint"],
+        baseline.into()
+    );
+    inspector.sync_document(tree, store, &document).unwrap();
+    popup.sync_inspector(tree, store, inspector).unwrap();
 }

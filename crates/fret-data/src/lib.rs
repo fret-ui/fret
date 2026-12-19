@@ -70,7 +70,7 @@ pub use sandbox::{
     ValidationKind,
 };
 pub use schema::sha256::digest_bytes as sha256_digest;
-pub use store::{DataSnapshot, DataStore, SharedReadStore};
+pub use store::{DataSnapshot, DataStore, SharedReadStore, ValueStep};
 pub use value::{
     MountId, PathId, PathInterner, PathKey, PathOrigin, PathPrivacy, UiValue, UiValueCodec,
     ValueKey, ValueKeyError, ValueKind,

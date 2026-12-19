@@ -3,8 +3,8 @@ use fret_data::frame::PublishedAction;
 
 use super::*;
 use crate::{
-    ColorEditTarget, DocumentEdit, EditHistory, HistorySink, InspectorSession, InspectorTargets,
-    ReflectedSink,
+    ColorEditTarget, DocumentEdit, EditHistory, InspectorDocument, InspectorSession,
+    InspectorTargets, ReflectedDocument, document::DocumentSink,
 };
 
 /// The nodes and open-state binding of an authored color popover.
@@ -567,7 +567,42 @@ impl ColorPickerSession<ColorEditTarget> {
         targets: &mut dyn InspectorTargets,
         history: &mut EditHistory<T>,
     ) -> Result<ColorSettlement, ColorSkinError> {
-        if self.retire_closed_inspector(tree, store, inspector) {
+        self.settle_inspector_with_document(
+            tree,
+            store,
+            inspector,
+            &mut ReflectedDocument::new(targets, history),
+        )
+    }
+
+    /// Clears a host preview before explicitly closing or switching an inspector popup.
+    pub fn close_inspector_with_document(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+        document: &mut dyn InspectorDocument,
+    ) -> bool {
+        if let Some(active) = &self.active
+            && active.belongs_to(tree, store)
+        {
+            document.color_preview(&active.target, None);
+        }
+        self.close_inspector(tree, store, inspector)
+    }
+
+    /// Settle popup events after input and text commits. Only commits reach
+    /// [`InspectorDocument::apply_edit`]. Publish the inspector on refresh or close.
+    pub fn settle_inspector_with_document(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+        document: &mut dyn InspectorDocument,
+    ) -> Result<ColorSettlement, ColorSkinError> {
+        if !self.is_current(tree, store, inspector)
+            && self.close_inspector_with_document(tree, store, inspector, document)
+        {
             return Ok(ColorSettlement {
                 closed: true,
                 ..Default::default()
@@ -580,15 +615,21 @@ impl ColorPickerSession<ColorEditTarget> {
             return Ok(ColorSettlement::default());
         }
         let (controller, mount) = inspector.controller_and_mount();
-        controller.refresh(targets);
+        controller.refresh(document.targets());
         let result = active.controller.settle_inspector_edits(
             tree,
             store,
             mount,
             controller,
             &active.target,
-            &mut HistorySink::new(history, &mut ReflectedSink(targets)),
+            &mut DocumentSink(document),
         );
+        let preview = (result
+            .as_ref()
+            .is_ok_and(|settled| !settled.closed && settled.issue.is_none())
+            && active.controller.is_previewing())
+        .then(|| active.controller.picker().linear());
+        document.color_preview(&active.target, preview);
         self.release_retired_sampling(tree);
         result
     }

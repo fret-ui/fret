@@ -398,6 +398,21 @@ impl DataStore {
         }
     }
 
+    pub(super) fn row_key_fields(&self, list: PathId) -> impl Iterator<Item = &SmolStr> {
+        let projected = self
+            .state
+            .rows
+            .get(&list)
+            .into_iter()
+            .flat_map(|rows| rows.keys());
+        let watched = self
+            .row_watches
+            .get(&list)
+            .into_iter()
+            .flat_map(|owners| owners.values().flatten());
+        projected.chain(watched)
+    }
+
     pub(super) fn set_row_field(
         &mut self,
         mut path: PathId,
@@ -432,14 +447,8 @@ impl DataStore {
                 continue;
             }
             let list = projection.list;
-            let projected_keys = self.state.rows[&list].keys();
-            let watched_keys = self
-                .row_watches
-                .get(&list)
-                .into_iter()
-                .flat_map(|owners| owners.values().flatten());
-            let rekeyed = projected_keys
-                .chain(watched_keys)
+            let rekeyed = self
+                .row_key_fields(list)
                 .any(|field| row_key(row, field) != row_key(&edited, field));
             let Some(slot) = self.state.interner.index(list) else {
                 return false;

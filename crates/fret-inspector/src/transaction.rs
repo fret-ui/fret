@@ -224,7 +224,8 @@ impl<'a> GestureEditCoalescer<'a> {
     }
 }
 impl<S: ?Sized> GestureEditCoalescer<'_, S> {
-    /// A changed identity, field, target set or value chain starts a separate entry.
+    /// A changed identity, field or broken value chain starts a separate entry.
+    /// A sample may omit any targets that clamped or did not move.
     /// Invalid receipts from custom sinks end the gesture and are discarded.
     pub fn push(&mut self, selection_epoch: u64, gesture: u64, receipt: EditReceipt) {
         let key = (selection_epoch, gesture);
@@ -235,7 +236,7 @@ impl<S: ?Sized> GestureEditCoalescer<'_, S> {
         }
         if let Some((previous, edit)) = &mut self.pending
             && *previous == key
-            && edit.extend_contiguous(&mut next, &self.positions)
+            && edit.extend_contiguous(&mut next, &mut self.positions)
         {
             return;
         }
@@ -259,9 +260,15 @@ impl<S: ?Sized> GestureEditCoalescer<'_, S> {
         (!edit.changes.is_empty()).then_some(edit)
     }
 
-    /// Cancels history recording. The caller owns rollback of already applied values.
-    pub fn cancel(&mut self) {
+    /// Drops only the pending history entry, without notifying the sink.
+    /// The caller owns rollback of any already-applied document mutations.
+    pub fn discard_pending_history(&mut self) {
         self.pending = None;
+    }
+
+    /// Alias for [`Self::discard_pending_history`]. Applied values stay in the document.
+    pub fn cancel(&mut self) {
+        self.discard_pending_history();
     }
 }
 
@@ -275,7 +282,7 @@ impl DocumentEdit {
     fn extend_contiguous(
         &mut self,
         next: &mut Self,
-        positions: &HashMap<TargetRef, usize>,
+        positions: &mut HashMap<TargetRef, usize>,
     ) -> bool {
         if self.path != next.path {
             return false;
@@ -284,21 +291,33 @@ impl DocumentEdit {
         if next.changes.is_empty() {
             return true;
         }
-        if self.changes.len() != next.changes.len() {
-            return false;
-        }
-        // TargetRef includes the document. Check the entire set before updating any
-        // endpoint, even when the selection was enumerated in a different order.
-        if !self.changes.iter().all(|change| {
-            positions
-                .get(&change.target)
-                .is_some_and(|&i| next.changes[i].before == change.after)
+        // Validate every overlap before moving either endpoint. A failed merge
+        // must leave both the old history entry and the new sample intact.
+        if self.changes.iter().any(|change| {
+            positions.get(&change.target).is_some_and(|&i| {
+                let incoming = &next.changes[i];
+                change.after != incoming.before || !change.after.same_location(&incoming.after)
+            })
         }) {
             return false;
         }
+        let document = self.changes[0].target.document;
+        if self.changes.iter().all(|c| c.target.document == document)
+            && next.changes.iter().all(|c| c.target.document != document)
+        {
+            return false;
+        }
         for change in &mut self.changes {
-            let i = positions[&change.target];
-            std::mem::swap(&mut change.after, &mut next.changes[i].after);
+            if let Some(i) = positions.remove(&change.target) {
+                std::mem::swap(&mut change.after, &mut next.changes[i].after);
+            }
+        }
+        if !positions.is_empty() {
+            self.changes.extend(
+                next.changes
+                    .drain(..)
+                    .filter(|change| positions.contains_key(&change.target)),
+            );
         }
         true
     }

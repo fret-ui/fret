@@ -14,6 +14,7 @@ mod ingress;
 mod inputs;
 mod journal;
 mod mounts;
+mod patch_value;
 mod projections;
 mod snapshot;
 mod subscriptions;
@@ -27,6 +28,7 @@ pub(crate) use columns::ValueColumns;
 pub use diagnostics::{BindingSubscriber, InspectedValue, InspectionWriteError, PathInspection};
 pub use fallback::SharedReadStore;
 pub use ingress::StoreIngressQueue;
+pub use patch_value::ValueStep;
 pub use snapshot::DataSnapshot;
 
 pub use eval::EvaluationFaultCounts;

@@ -1,5 +1,7 @@
 use super::*;
 
+mod patch_value;
+
 #[test]
 fn float_and_color_columns_preserve_signed_zero_and_reject_nan() {
     let mut store = DataStore::new();

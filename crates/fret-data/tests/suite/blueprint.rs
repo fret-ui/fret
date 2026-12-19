@@ -298,6 +298,27 @@ export component Main() {
         "'first' Ada default"
     );
     assert_eq!(tree.text_content(field).unwrap().as_str(), "Draft");
+    let name_path = [
+        fret_data::ValueStep::Index(0),
+        fret_data::ValueStep::Index(1),
+    ];
+    let revision = store.value_revision();
+    assert!(!store.update_in_place(rows, &name_path, true.into()));
+    assert!(!store.set_list_item(rows, 0, UiValue::List([1.into()].into())));
+    assert_eq!(store.value_revision(), revision);
+    assert_eq!(
+        store.get(rows).unwrap().as_list().unwrap()[0]
+            .as_list()
+            .unwrap()[1],
+        "first".into()
+    );
+    assert!(store.update_in_place(rows, &name_path, "second".into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.text_content(caption).unwrap().as_str(),
+        "'second' Ada default"
+    );
+    assert!(store.update_in_place(rows, &name_path, "first".into()));
     assert!(store.set(name, "Lin".into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.children(body), [caption, field]);

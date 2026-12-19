@@ -365,6 +365,53 @@ impl ExternType {
             value,
         )
     }
+
+    /// Check an existing scalar leaf in an admitted container. A change to the
+    /// aggregate shape or an enum discriminator needs full budget and variant checks.
+    pub(crate) fn accepts_scalar_patch(
+        &self,
+        steps: &[crate::ValueStep<'_>],
+        old: &UiValue,
+        value: &UiValue,
+    ) -> Option<bool> {
+        use crate::ValueStep;
+        use fret_loader::{NULLABLE_TYPE_BIT, NominalTypeKind};
+
+        if [old, value]
+            .iter()
+            .any(|leaf| matches!(leaf, UiValue::List(_) | UiValue::Object(_)))
+        {
+            return None;
+        }
+        let mut ty = self.ty;
+        for step in steps {
+            let mut parent = ty & !NULLABLE_TYPE_BIT;
+            if self.bundle.nominal_kind(parent) == Some(NominalTypeKind::SecretWrap) {
+                parent = self.bundle.child_type(parent, 0)? & !NULLABLE_TYPE_BIT;
+            }
+            let ordinal = match (self.bundle.nominal_kind(parent)?, step) {
+                (NominalTypeKind::List, ValueStep::Index(_)) => 0,
+                (NominalTypeKind::Struct | NominalTypeKind::Tuple, ValueStep::Index(index)) => {
+                    *index
+                }
+                (NominalTypeKind::Struct | NominalTypeKind::Tuple, ValueStep::Field(name)) => self
+                    .record_fields
+                    .get(&parent)?
+                    .iter()
+                    .position(|key| key.as_str() == *name)?,
+                _ => return None,
+            };
+            ty = self
+                .bundle
+                .child_type(parent, u16::try_from(ordinal).ok()?)?;
+        }
+        Some(vm::accepts_ui(
+            &self.bundle,
+            &events::RecordFields(&self.record_fields),
+            ty,
+            value,
+        ))
+    }
 }
 
 #[derive(Debug, Default)]
