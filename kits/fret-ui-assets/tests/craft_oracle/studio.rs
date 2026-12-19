@@ -672,6 +672,321 @@ export component Scene() {
     }
 }
 
+fn save_studio_capture(image: &fret_test::golden::RgbaImage, name: &str) {
+    if let Some(dir) = std::env::var_os("FRET_CAPTURE_P46_W2_PNG_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        craft_harness::save_capture(image, &std::path::Path::new(&dir).join(name));
+    }
+}
+
+#[test]
+fn studio_narrow_inspector_keeps_channels_copy_and_list_actions_disjoint() {
+    const SOURCE: &str = r#"@fret(1)
+import { WorkbenchInspector, touch } from "@fret_ui/studio"
+action copied()
+action added()
+action removed()
+action moved()
+export component Scene() {
+    col(w: 100vw, h: 100vh) DENSITY {
+        WorkbenchInspector(filter_label: "Filter", model: { targets: [1u64], groups: [{
+            id: 1u64, label: "Layout", fields: [
+                { id: 1u64, label: "Offset", status: { read_only: true, can_copy: true },
+                  channels: [{ id: 1u64, label: "X", axis: .X, value: 1.25 },
+                             { id: 2u64, label: "Y", axis: .Y, value: 2.5 }] },
+                { id: 2u64, label: "Tags", path: "tags", value: .Collection, kind: .List, count: 3 },
+            ],
+        }] }) {
+            on copy(field, path) => emit copied()
+            on collection_add(path) => emit added()
+            on collection_remove(path, index) => emit removed()
+            on collection_move(path, from, to) => emit moved()
+        }
+    }
+}
+"#;
+    let cases = CraftMatrix::product(
+        &[[200, 400]],
+        &[Direction::Ltr, Direction::Rtl],
+        &[1.0, 2.0],
+    );
+    CraftMatrix::new(&cases).layout(LayoutCheck::Clean).run(
+        &[("default", false), ("touch", true)],
+        |_, &touch| SOURCE.replace("DENSITY", if touch { "@theme(apply: touch)" } else { "" }),
+        |&touch, case, mut ui, context| {
+            let actions = [
+                ("Copy Offset", "copied"),
+                ("Add to Tags", "added"),
+                ("Remove from Tags", "removed"),
+                ("Move item up in Tags", "moved"),
+                ("Move item down in Tags", "moved"),
+            ];
+            let mut occupied = Vec::new();
+            for label in ["Offset X", "Offset Y"]
+                .into_iter()
+                .chain(actions.map(|(label, _)| label))
+            {
+                let node = only(&ui, Finder::Label(label));
+                let rect = if label.starts_with("Offset ") {
+                    // Include the axis handle in the channel bounds.
+                    let frame = std::iter::successors(Some(node), |n| ui.tree.parent(*n))
+                        .find(|n| ui.tree.key(*n) == Some("scrub-frame"))
+                        .unwrap();
+                    required_bounds(&ui, frame)
+                } else {
+                    let rect = required_bounds(&ui, node);
+                    if touch {
+                        assert!(
+                            rect.width >= 44.0 && rect.height >= 44.0,
+                            "{context} {label} {rect:?}"
+                        );
+                    }
+                    rect
+                };
+                assert!(
+                    rect.x >= 0.0
+                        && rect.x + rect.width <= case.viewport[0] as f32
+                        && rect.y >= 0.0
+                        && rect.y + rect.height <= case.viewport[1] as f32,
+                    "{context} {label} {rect:?}"
+                );
+                for (other, bounds) in &occupied {
+                    assert!(
+                        !rects_overlap(rect, *bounds, 0.0),
+                        "{context} {label} {rect:?} overlaps {other} {bounds:?}"
+                    );
+                }
+                occupied.push((label, rect));
+            }
+            ui.pump(Duration::ZERO).unwrap();
+            if touch && case.text_scale == 2.0 && case.direction == Direction::Ltr {
+                save_studio_capture(
+                    &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+                    "inspector-narrow-200dp-2x-touch.png",
+                );
+            }
+            for (label, action) in actions {
+                ui.click(&Finder::Label(label), true).unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+                assert_action(&mut ui, action, None);
+            }
+        },
+    );
+}
+
+const STUDIO_PALETTES: [&str; 3] = ["studio_dark", "studio_light", "studio_high_contrast"];
+
+#[test]
+fn studio_devtools_pool_row_tab_paints_two_pixel_inset_focus() {
+    use fret_data::patch::{EnvironmentScope, MountOptions};
+    let source = r#"@fret(1)
+import { DevTools, StudioTokens, studio_dark, studio_light, studio_high_contrast } from "@fret_ui/studio"
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 8dp, gap: 4dp, bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary, text_style: $StudioTokens.font.body) @theme(apply: PALETTE) {
+        row(h: 20dp, align_y: .center) { text("Elements") }
+        DevTools(display: .none)
+        col(key: "pool", w: 100%, h: 24dp) {}
+    }
+}
+"#;
+    for palette in STUDIO_PALETTES {
+        let mut ui = SceneBuilder::new(&source.replace("PALETTE", palette), [320, 68])
+            .high_contrast(palette == "studio_high_contrast")
+            .mount();
+        let module = Arc::clone(ui.mounted().unwrap().module());
+        let options = MountOptions {
+            environment: EnvironmentScope::Shared(ui.root()),
+            ..Default::default()
+        };
+        let mut row = module
+            .mount_row_template(
+                &mut ui.tree,
+                &mut ui.store,
+                "@fret_ui/studio::DevToolsElementPoolRow",
+                options,
+            )
+            .unwrap();
+        let pool = keyed(&ui, "pool");
+        ui.tree.append_child(pool, row.root()).unwrap();
+        ui.tree
+            .node_mut(row.root())
+            .unwrap()
+            .edit_style(|style| {
+                style.width = fret_core::layout::Length::Percent(100.0);
+            })
+            .unwrap();
+        for (name, value) in [
+            ("label", UiValue::from("box #workspace")),
+            ("branch", true.into()),
+            ("selected", true.into()),
+        ] {
+            assert!(ui.store.set(row.state_path(None, name).unwrap(), value));
+        }
+        row.set_themes(&mut ui.tree, &mut ui.store, [palette.into()])
+            .unwrap();
+        row.flush(&mut ui.tree, &mut ui.store).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        let select = ui
+            .tree
+            .parent(required_text(&ui, "box #workspace"))
+            .unwrap();
+        let toggle = row.named_node("branch_toggle").unwrap();
+        assert!(ui.tree.set_focus_in(ui.root(), toggle));
+        ui.pump(Duration::ZERO).unwrap();
+        let mut renderer = CpuGoldenRenderer::default();
+        assert!(
+            ui.tree
+                .style(select)
+                .unwrap()
+                .decoration
+                .is_none_or(|d| d.ring_width == 0.0)
+        );
+        let before = renderer.capture(&ui).unwrap().image;
+        key_down(&mut ui, KeyCode::Tab);
+        row.flush(&mut ui.tree, &mut ui.store).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.focused(), Some(select));
+        assert!(
+            ui.tree
+                .pseudo_state(select)
+                .contains(PseudoState::FOCUS_VISIBLE)
+        );
+        let rect = required_bounds(&ui, select);
+        let ring = ui.tree.style(select).unwrap().decoration.unwrap();
+        assert_eq!((ring.ring_width, ring.ring_offset), (2.0, -2.0));
+        let image = renderer.capture(&ui).unwrap().image;
+        let x = (rect.x + rect.width * 0.8) as u32;
+        for y in [rect.y as u32, (rect.y + rect.height) as u32 - 2] {
+            for y in y..y + 2 {
+                let contrast = contrast_ratio(
+                    pixel_luminance(before.pixel(x, y).unwrap()),
+                    pixel_luminance(image.pixel(x, y).unwrap()),
+                );
+                assert!(contrast >= 3.0, "{palette} {rect:?} ({x}, {y}) {contrast}");
+            }
+        }
+        if palette == "studio_dark" {
+            save_studio_capture(&image, "devtools-row-focus-ring.png");
+        }
+    }
+}
+
+#[test]
+fn studio_inspector_selected_active_choice_contrasts_in_each_palette() {
+    let source = r#"@fret(1)
+import { WorkbenchInspector, PALETTE } from "@fret_ui/studio"
+export component Scene() {
+    col(w: 100vw, h: 100vh) @theme(apply: PALETTE) {
+        WorkbenchInspector(model: { targets: [1u64], groups: [{
+            id: 1u64, label: "Rendering", fields: [
+                { id: 1u64, label: "Blend", kind: .Choice, value: .Choice(2u64), choices: [
+                    { id: 1u64, label: "Normal" }, { id: 2u64, label: "Multiply" },
+                    { id: 3u64, label: "Screen" }] },
+            ],
+        }] })
+    }
+}
+"#;
+    for palette in STUDIO_PALETTES {
+        let mut ui = SceneBuilder::new(&source.replace("PALETTE", palette), [360, 224])
+            .high_contrast(palette == "studio_high_contrast")
+            .mount();
+        ui.click(
+            &Finder::Label("Blend").and(Finder::Role(SemanticsRole::ComboBox)),
+            true,
+        )
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        let option = only(
+            &ui,
+            Finder::Label("Multiply").and(Finder::Role(SemanticsRole::Option)),
+        );
+        let rect = required_bounds(&ui, option);
+        let point = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+        for (pressed, event) in [
+            (
+                false,
+                InputEvent::PointerMove {
+                    id: PointerId::Mouse,
+                    point,
+                    delta: [0.0; 2],
+                },
+            ),
+            (
+                true,
+                InputEvent::PointerDown {
+                    id: PointerId::Mouse,
+                    point,
+                    button: fret_core::PointerButton::Primary,
+                },
+            ),
+        ] {
+            ui.dispatch(event);
+            ui.pump(Duration::ZERO).unwrap();
+            let state = ui.tree.pseudo_state(option);
+            assert!(state.contains(PseudoState::SELECTED));
+            assert_eq!(ui.tree.state_attr(option, "data-active"), Some("true"));
+            assert_eq!(state.contains(PseudoState::ACTIVE), pressed);
+            let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+            // Sample the top inset stroke and the fill below it away from the label and start border.
+            let x = (rect.x + rect.width * 0.75) as u32;
+            let y = rect.y.round() as u32;
+            let background = pixel_luminance(image.pixel(x, y + 6).unwrap());
+            let indicator = pixel_luminance(image.pixel(x, y + 1).unwrap());
+            let label = ui.tree.children(option)[0];
+            let text = craft_harness::luminance(ui.tree.style(label).unwrap().text_color);
+            let mark_ratio = contrast_ratio(indicator, background);
+            let text_ratio = contrast_ratio(text, background);
+            assert!(
+                mark_ratio >= 3.0 && text_ratio >= 4.5,
+                "{palette} pressed={pressed} mark={mark_ratio} text={text_ratio}"
+            );
+            if palette == "studio_dark" && !pressed {
+                save_studio_capture(&image, "inspector-dark-enum-active.png");
+            }
+        }
+    }
+}
+
+#[test]
+fn studio_checked_toggle_edges_contrast_on_hover() {
+    let source = r#"@fret(1)
+import { DevTools, ToggleButton, PALETTE } from "@fret_ui/studio"
+import { Icons } from "@fret_ui/icons"
+export component Scene() {
+    col(w: 100vw, h: 100vh) @theme(apply: PALETTE) {
+        ToggleButton(label: "Pinned", icon: $Icons.pin, checked: true)
+        DevTools(overlays: [true, false, false, false])
+    }
+}
+"#;
+    for palette in STUDIO_PALETTES {
+        let mut ui = SceneBuilder::new(&source.replace("PALETTE", palette), [640, 400]).mount();
+        for label in ["Pinned", "Box model"] {
+            let node = only(
+                &ui,
+                Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+            );
+            let rect = required_bounds(&ui, node);
+            ui.dispatch(InputEvent::PointerMove {
+                id: PointerId::Mouse,
+                point: [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0],
+                delta: [0.0; 2],
+            });
+            ui.pump_until_settled().unwrap();
+            assert!(
+                ui.tree
+                    .pseudo_state(node)
+                    .contains(PseudoState::CHECKED | PseudoState::HOVERED)
+            );
+            let style = ui.tree.style(node).unwrap();
+            let ratio = craft_harness::contrast_over(style.border_color, style.background);
+            assert!(ratio >= 3.0, "{palette} {label} {ratio}");
+        }
+    }
+}
+
 #[test]
 fn workbench_inspector_projects_mixed_values_and_reset_capability_independently() {
     let source = r#"@fret(1)

@@ -1,7 +1,7 @@
 use fret_base::{BaseRuntime, CONTROL_TAGS, ControlId, PartId, WriteIssue};
 use fret_core::{
-    ActiveInputDevice, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NavDirection,
-    NodeId, PointerButton, PointerId, SeatId, UiAction, UiTree, UiValue,
+    ActiveInputDevice, InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers,
+    NavDirection, NodeId, PointerButton, PointerId, SeatId, UiAction, UiTree, UiValue,
     layout::{LayoutPass, ViewportMetrics},
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole},
     text::TextLayoutCache,
@@ -461,6 +461,68 @@ fn independent_skin_quick_pick_preserves_missing_reference_and_rejected_draft() 
     assert_eq!(ui.model("status").as_str(), Some("resolved"));
     assert_eq!(ui.model("reference").as_str(), Some("models/stage"));
     assert_eq!(ui.tree.focused(), Some(input));
+}
+
+#[test]
+fn asset_browser_uses_the_pointer_seats_range_and_toggle_modifiers() {
+    let mut ui = Cabinet::new(inventory(), "", true);
+    let seat = SeatId(2);
+    let surface = ui.mount.presenting_surface();
+    let mouse = InputDeviceId::DEFAULT;
+    ui.tree.set_pointer_device_seat(mouse, seat);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    for (id, modifiers, primary, expected) in [
+        (CHAIR, Modifiers::default(), ctrl, &[CHAIR][..]),
+        (STAGE, shift, ctrl, &[CHAIR, TABLE, STAGE]),
+        (TABLE, ctrl, shift, &[CHAIR, STAGE]),
+    ] {
+        ui.tree.set_input_modifiers(primary);
+        ui.tree
+            .set_input_modifiers_for_device(surface, mouse, modifiers);
+        let point = ui.center(ui.row(id));
+        ui.down(point);
+        assert_eq!(
+            ui.tree.focused_for_seat(seat),
+            Some(ui.picker.parts().results)
+        );
+        ui.up(point);
+        assert_eq!(ui.selection(), expected);
+    }
+}
+
+#[test]
+fn asset_browser_cancel_only_drops_the_owning_seats_press() {
+    for (event, activated) in [
+        (
+            InputEvent::Cancel {
+                seat: SeatId(1),
+                device: ActiveInputDevice::Gamepad,
+            },
+            true,
+        ),
+        (
+            InputEvent::Cancel {
+                seat: SeatId::PRIMARY,
+                device: ActiveInputDevice::Gamepad,
+            },
+            false,
+        ),
+        (InputEvent::WindowFocus(false), false),
+    ] {
+        let mut ui = Cabinet::new(inventory(), "", true);
+        let point = ui.center(ui.row(CHAIR));
+        ui.down(point);
+        ui.send(event);
+        ui.up(point);
+        assert_eq!(ui.selection().contains(&CHAIR), activated);
+    }
 }
 
 #[test]
