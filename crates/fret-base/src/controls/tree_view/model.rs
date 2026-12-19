@@ -28,8 +28,6 @@ pub(super) fn row_height(value: Option<&UiValue>) -> f32 {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Visible {
     pub(super) index: usize,
-    position: usize,
-    size: usize,
     pub(super) end: usize,
 }
 
@@ -40,6 +38,7 @@ pub(super) struct Entry {
     pub(super) name_revision: u64,
     pub(super) identity_generation: u64,
     pub(super) kept_children: usize,
+    kept_before: usize,
     pinned: bool,
     pub(super) parent: Option<usize>,
     pub(super) children: Vec<usize>,
@@ -58,6 +57,7 @@ pub(super) struct Model {
     pub(super) entries: Vec<Entry>,
     pub(super) indices: FxHashMap<RowKey, usize>,
     pub(super) roots: Vec<usize>,
+    kept_roots: usize,
     preorder: Vec<usize>,
     free: Vec<usize>,
     draft_pin: Option<usize>,
@@ -96,6 +96,7 @@ impl Model {
                 name_revision: 0,
                 identity_generation: 0,
                 kept_children: 0,
+                kept_before: 0,
                 pinned: false,
                 parent: None,
                 children: Vec::new(),
@@ -172,6 +173,16 @@ impl Model {
         self.rebuild();
     }
 
+    fn count_sibling(&mut self, index: usize) {
+        let count = match self.entries[index].parent {
+            Some(parent) => &mut self.entries[parent].kept_children,
+            None => &mut self.kept_roots,
+        };
+        let before = *count;
+        *count += 1;
+        self.entries[index].kept_before = before;
+    }
+
     fn rebuild(&mut self) {
         let filtering = !self.query.is_empty();
         self.visible.clear();
@@ -203,28 +214,25 @@ impl Model {
                 }
             }
         }
-        for &i in &self.preorder {
-            if self.entries[i].kept
-                && let Some(parent) = self.entries[i].parent
-            {
-                self.entries[parent].kept_children += 1;
+        self.kept_roots = 0;
+        for offset in 0..self.preorder.len() {
+            let index = self.preorder[offset];
+            if !self.entries[index].kept {
+                continue;
             }
-        }
-        let mut pending = Vec::new();
-        push_siblings(&mut pending, &self.entries, &self.roots);
-        while let Some((index, position, size)) = pending.pop() {
+            self.count_sibling(index);
+            if self.entries[index]
+                .parent
+                .is_some_and(|parent| self.entries[parent].visible.is_none() || !self.open(parent))
+            {
+                continue;
+            }
             let visible = self.visible.len();
             self.visible.push(index);
             self.entries[index].visible = Some(Visible {
                 index: visible,
-                position,
-                size,
                 end: visible + 1,
             });
-            let entry = &self.entries[index];
-            if filtering || entry.row.expanded || (entry.pinned && self.draft_pin != Some(index)) {
-                push_siblings(&mut pending, &self.entries, &entry.children);
-            }
         }
         for &index in self.visible.iter().rev() {
             if let Some(parent) = self.entries[index].parent
@@ -437,22 +445,6 @@ impl<'model> NavDelegate<RowKey> for TreeNavigation<'model> {
     }
 }
 
-fn push_siblings(pending: &mut Vec<(usize, usize, usize)>, entries: &[Entry], siblings: &[usize]) {
-    let size = siblings
-        .iter()
-        .filter(|&&index| entries[index].kept)
-        .count();
-    pending.extend(
-        siblings
-            .iter()
-            .rev()
-            .copied()
-            .filter(|&index| entries[index].kept)
-            .enumerate()
-            .map(|(index, entry)| (entry, size - index, size)),
-    );
-}
-
 pub(super) enum TreeAxis {
     Uniform(VirtualAxis),
     Measured(Arc<VirtualAxis>),
@@ -593,8 +585,10 @@ impl TreeView {
             row: &entry.row,
             depth: entry.depth,
             index: visible.index,
-            position_in_set: visible.position,
-            size_of_set: visible.size,
+            position_in_set: entry.kept_before + 1,
+            size_of_set: entry.parent.map_or(self.model.kept_roots, |parent| {
+                self.model.entries[parent].kept_children
+            }),
             expanded: visible.end > visible.index + 1,
             matched: entry.matched.as_ref(),
         })
@@ -607,8 +601,7 @@ impl TreeView {
         let mut guides = IndentGuides::default();
         let mut nearest = true;
         while let Some(parent) = entry.parent.map(|index| &self.model.entries[index]) {
-            let visible = entry.visible?;
-            let continues = visible.position < visible.size;
+            let continues = entry.kept_before + 1 < parent.kept_children;
             if continues || nearest {
                 guides.spans.push(IndentGuideSpan {
                     ancestor: parent.row.key.clone(),

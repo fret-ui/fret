@@ -35,6 +35,7 @@ export component WorkbenchOutlinerRow(
 
     OutlinerRow(
         label: item.label,
+        label_suffix: item.label_suffix,
         row_key: item.id,
         compact: true,
         indent: item.indent,
@@ -57,7 +58,7 @@ export component WorkbenchOutlinerRow(
             OutlinerActionToggle(
                 key: "visibility",
                 pressed: visible,
-                label: visible ? f"Hide {item.label}" : f"Show {item.label}",
+                label: visible ? f"Hide {item.label}{item.label_suffix}" : f"Show {item.label}{item.label_suffix}",
                 glyph: visible ? $Icons.eye : $Icons.eye_off,
                 available: actions.can_toggle_visibility,
                 disabled: item.disabled,
@@ -68,7 +69,7 @@ export component WorkbenchOutlinerRow(
             OutlinerActionToggle(
                 key: "lock",
                 pressed: locked,
-                label: locked ? f"Unlock {item.label}" : f"Lock {item.label}",
+                label: locked ? f"Unlock {item.label}{item.label_suffix}" : f"Lock {item.label}{item.label_suffix}",
                 ink: locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                 glyph: locked ? $Icons.lock : $Icons.unlock,
                 available: actions.can_toggle_lock,
@@ -78,7 +79,7 @@ export component WorkbenchOutlinerRow(
             }
             OutlinerActionButton(
                 key: "layer",
-                label: f"Change layer for {item.label}",
+                label: f"Change layer for {item.label}{item.label_suffix}",
                 glyph: $Icons.layers,
                 available: actions.can_change_layer,
                 disabled: item.disabled,

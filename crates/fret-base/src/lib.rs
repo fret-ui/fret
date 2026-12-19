@@ -5,6 +5,7 @@
 mod controls;
 mod fuzzy;
 pub(crate) mod hover;
+mod label;
 use fret_core::layout::logical_axis;
 mod mounted_parts;
 mod overlay;
@@ -36,6 +37,7 @@ pub use fret_core::{
 pub use fret_data::WriterAuthority;
 pub use fret_data::schema::{ControlAttachError, ControlAttachErrorKind};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
+pub use label::split_label_suffix;
 pub use mounted_parts::MountedParts;
 pub use overlay::{
     AnchorSource, DismissAttempt, DismissReason, OverlayExitCompleted, OverlayExitObserver,

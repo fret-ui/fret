@@ -10,6 +10,7 @@ import { StudioInputSkin } from "./scrub_number.fret"
 export struct OutlinerItem {
     id: RowKey
     label: String
+    label_suffix: String = ""
     glyph: AssetRef<Icon>? = null
     indent: Length = 0dp
     branch: Bool = false
@@ -127,6 +128,7 @@ component RenameEditor(label: String, disabled: Bool) {
     }
 }
 
+/// Supply the stem as label and the protected ending as label_suffix.
 export component OutlinerRow(
     label: String = "Object",
     row_key: RowKey = 0u64,
@@ -138,11 +140,13 @@ export component OutlinerRow(
     disabled: Bool = false,
     editing: Bool = false,
     glyph: AssetRef<Icon>? = null,
+    label_suffix: String = "",
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event expand(key: RowKey)
     event rename(key: RowKey, label: String)
     event cancel_rename(key: RowKey)
+    let full_label = f"{label}{label_suffix}"
 
     row(
         w: 1fr,
@@ -152,7 +156,7 @@ export component OutlinerRow(
         hit: .opaque,
         ...root,
         item_key: row_key,
-        a11y_label: label,
+        a11y_label: full_label,
         disabled: disabled,
     ) as export part item: Skin<Paint> {
         row(w: indent, h: 1fr, hit: .none, a11y: .decorative) as export part indent: Skin<Paint> {
@@ -175,18 +179,33 @@ export component OutlinerRow(
             )
         }
         stack(w: 1fr, h: .fit) {
-            text(
-                label,
-                w: 1fr,
-                display: editing ? .none : .auto,
-                truncate: true,
-                max_lines: 1,
-                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                selectable: false,
-            ) as export part label: Skin<Paint, Typography>
+            if label_suffix == "" {
+                text(
+                    label,
+                    w: 1fr,
+                    display: editing ? .none : .auto,
+                    truncate: true,
+                    max_lines: 1,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                    selectable: false,
+                ) as export part label: Skin<Paint, Typography>
+            } else {
+                row(
+                    w: 1fr,
+                    display: editing ? .none : .auto,
+                    direction: .ltr,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    text(label, w: flex_fit(0), truncate: true, max_lines: 1, selectable: false)
+                        as export part label: Skin<Paint, Typography>
+                    text(label_suffix, w: .fit, max_lines: 1, selectable: false)
+                }
+            }
             if editing {
                 for identity in [row_key] key identity {
-                    for accepted in [label] key accepted {
+                    for accepted in [full_label] key accepted {
                         RenameEditor(label: accepted, disabled: disabled)
                             as export part input = input: Skin<Paint, Typography> {
                             on rename(next) => emit self::rename(identity, next)
@@ -207,6 +226,8 @@ export(package) fn outliner_pool_row_height(text_scale: Number, coarse: Bool) ->
 
 export(package) component OutlinerPoolRow(
     label: String = "Object",
+    label_stem: String = "",
+    label_suffix: String = "",
     row_key: String = "",
     compact: Bool = false,
     drop_zone: String = "",
@@ -255,16 +276,22 @@ export(package) component OutlinerPoolRow(
             }
         }
         stack(w: 1fr, h: .fit) {
-            text(
-                label,
-                key: "label",
+            row(
                 w: 1fr,
-                truncate: true,
-                max_lines: 1,
+                direction: label_suffix == "" && $view.is_rtl ? .rtl : .ltr,
                 color: $StudioTokens.text.primary,
-                selectable: false,
-            ) @visual_from(&item, .disabled) as export part label: Skin<Paint, Typography> {
+                a11y: .decorative,
+            ) @visual_from(&item, .disabled) {
                 when .disabled { color: $StudioTokens.text.disabled }
+                text(
+                    label_suffix == "" ? label : label_stem,
+                    key: "label",
+                    w: flex_fit(0),
+                    truncate: true,
+                    max_lines: 1,
+                    selectable: false,
+                ) as export part label: Skin<Paint, Typography>
+                text(label_suffix, w: .fit, max_lines: 1, selectable: false)
             }
             text_input(
                 w: 1fr,

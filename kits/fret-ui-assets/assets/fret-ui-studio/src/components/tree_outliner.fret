@@ -31,6 +31,7 @@ export component TreeOutlinerRow(
     OutlinerRow(
         row_key: item.id,
         label: item.label,
+        label_suffix: item.label_suffix,
         branch: item.branch,
         expanded: item.expanded,
         selected: item.selected,
@@ -52,10 +53,17 @@ export component TreeOutlinerRow(
 export(package) component TreeOutlinerPoolRow() {
     state row_key: String = ""
     state label: String = ""
+    state label_stem: String = ""
+    state label_suffix: String = ""
     state drop_zone: String = ""
 
-    OutlinerPoolRow(row_key: row_key, label: label, drop_zone: drop_zone)
-        as export part item = item: Skin<Paint> {
+    OutlinerPoolRow(
+        row_key: row_key,
+        label: label,
+        label_stem: label_stem,
+        label_suffix: label_suffix,
+        drop_zone: drop_zone,
+    ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
         export part trigger = trigger: Skin<Paint>
         export part input = input: Skin<Paint, Typography>
@@ -234,13 +242,21 @@ component OutlinerPoolActions(
 export(package) component WorkbenchOutlinerPoolRow() {
     state row_key: String = ""
     state label: String = ""
+    state label_stem: String = ""
+    state label_suffix: String = ""
     state drop_zone: String = ""
     state projection: WorkbenchOutlinerRowProjection? = null
     let current = projection?.key == row_key ? projection : null
     let actions: OutlinerActions = current?.actions ?? {}
 
-    OutlinerPoolRow(row_key: row_key, label: label, compact: true, drop_zone: drop_zone)
-        as export part item = item: Skin<Paint> {
+    OutlinerPoolRow(
+        row_key: row_key,
+        label: label,
+        label_stem: label_stem,
+        label_suffix: label_suffix,
+        compact: true,
+        drop_zone: drop_zone,
+    ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
         export part trigger = trigger: Skin<Paint>
         export part input = input: Skin<Paint, Typography>
@@ -262,13 +278,21 @@ export(package) component WorkbenchOutlinerPoolRow() {
 export(package) component WorkbenchOutlinerSwipePoolRow() {
     state row_key: String = ""
     state label: String = ""
+    state label_stem: String = ""
+    state label_suffix: String = ""
     state drop_zone: String = ""
     state projection: WorkbenchOutlinerRowProjection? = null
     let current = projection?.key == row_key ? projection : null
     let actions: OutlinerActions = current?.actions ?? {}
 
-    OutlinerPoolRow(row_key: row_key, label: label, compact: true, drop_zone: drop_zone)
-        as export part item = item: Skin<Paint> {
+    OutlinerPoolRow(
+        row_key: row_key,
+        label: label,
+        label_stem: label_stem,
+        label_suffix: label_suffix,
+        compact: true,
+        drop_zone: drop_zone,
+    ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
         export part trigger = trigger: Skin<Paint>
         export part input = input: Skin<Paint, Typography>
@@ -301,6 +325,10 @@ component OutlinerInlineRows(label: String, inout selection: List<RowKey> = []) 
     }
 }
 
+export enum TreeOutlinerMode { Virtual, Inline }
+
+/// Virtual uses the host's tree_view pool even with items or a rows fill.
+/// Inline renders the keyed list or rows fill. Omit mode for legacy inline_rows inference.
 export component TreeOutliner(
     label: String = "Outliner",
     items: List<OutlinerItem>? = null,
@@ -321,6 +349,7 @@ export component TreeOutliner(
     loading: Bool = false,
     loading_label: String = "Loading objects…",
     inline_rows: Bool = items != null,
+    mode: TreeOutlinerMode = inline_rows ? .Inline : .Virtual,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(keys: List<RowKey>)
@@ -367,7 +396,7 @@ export component TreeOutliner(
             ) as export part title: Skin<Paint, Typography>
             slot tools
         }
-        if inline_rows && !suspended {
+        if mode == .Inline && !suspended {
             StudioScrollArea(w: 1fr, h: view_height, label: label) {
                 fill viewport {
                     scroll_view(

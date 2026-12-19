@@ -8,6 +8,7 @@ import { StudioDensityTokens } from "../themes/density.fret"
 export struct AssetItem {
     id: RowKey
     label: String
+    caption_suffix: String = ""
     kind_label: String = "Asset"
     icon: AssetRef<Icon> = $Icons.mesh
     disabled: Bool = false
@@ -71,6 +72,7 @@ skin AssetCaptionSkin(truncate_caption: Bool = false) {
 component AssetTileBody(
     disabled: Bool,
     label: String,
+    caption_suffix: String,
     kind_label: String,
     glyph: AssetRef<Icon>,
     truncate_caption: Bool = false,
@@ -92,17 +94,28 @@ component AssetTileBody(
     row(
         w: 1fr,
         h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+        direction: caption_suffix == "" && $view.is_rtl ? .rtl : .ltr,
         pad_x: $StudioTokens.space.sm,
         pad_y: 2dp,
         align_y: .center,
     ) {
         text(
             label,
-            w: 1fr,
-            skin: AssetCaptionSkin(truncate_caption: truncate_caption),
+            w: caption_suffix == "" ? 1fr : flex_fit(0),
+            skin: AssetCaptionSkin(truncate_caption: truncate_caption || caption_suffix != ""),
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             selectable: false,
         ) as export part caption: Skin<Paint, Typography>
+        if caption_suffix != "" {
+            text(
+                caption_suffix,
+                w: .fit,
+                max_lines: 1,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                selectable: false,
+                a11y: .decorative,
+            )
+        }
     }
 }
 
@@ -121,6 +134,7 @@ component AssetThumbnail(disabled: Bool, kind_label: String, glyph: AssetRef<Ico
     )
 }
 
+/// Supply the stem as label and the protected ending as caption_suffix.
 export component AssetTile(
     asset_key: RowKey = 0u64,
     label: String = "Untitled",
@@ -134,6 +148,7 @@ export component AssetTile(
     drag_preview: String? = null,
     drop_rejected: Bool = false,
     truncate_caption: Bool = false,
+    caption_suffix: String = "",
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
@@ -150,7 +165,7 @@ export component AssetTile(
         selected: selected,
         focusable: true,
         a11y_role: .button,
-        a11y_label: label,
+        a11y_label: f"{label}{caption_suffix}",
         disabled: disabled,
         draggable: draggable,
         drag_kind: drag_kind,
@@ -164,6 +179,7 @@ export component AssetTile(
         AssetTileBody(
             disabled: disabled,
             label: label,
+            caption_suffix: caption_suffix,
             kind_label: kind_label,
             glyph: glyph,
             truncate_caption: truncate_caption,
@@ -202,12 +218,13 @@ component AssetGridTiles(
             skin: AssetTileSkin(),
             item_key: asset.id,
             key: asset.id,
-            a11y_label: asset.label,
+            a11y_label: f"{asset.label}{asset.caption_suffix}",
             disabled: asset.disabled,
         ) as part option {
             AssetTileBody(
                 disabled: asset.disabled,
                 label: asset.label,
+                caption_suffix: asset.caption_suffix,
                 kind_label: asset.kind_label,
                 glyph: asset.icon,
                 truncate_caption: truncate_caption,
