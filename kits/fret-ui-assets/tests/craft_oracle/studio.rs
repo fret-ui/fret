@@ -374,7 +374,7 @@ export component Scene() {
     col(w: 100%, h: 100%, gap: 8dp) {
         DataTable(loading: loading, empty: empty, viewport_height: 64dp,
             rows: [{ id: 1u64, cells: [{ id: 1u64, label: "Stale file" }] }])
-        WorkbenchOutliner(loading: loading, empty: empty, h: 128dp, projected_items: [
+        WorkbenchOutliner(mode: .Inline, loading: loading, empty: empty, h: 128dp, projected_items: [
             { item: { id: 2u64, label: "Stale mesh" }, actions: { visible: false, locked: true, can_change_layer: false } },
         ]) {
             on visibility(id) => emit visibility(id)
@@ -582,7 +582,7 @@ action lock(RowKey)
 action layer(RowKey)
 
 export component Scene() {
-    WorkbenchOutliner(w: 360dp, h: 180dp, selection <=> selected, projected_items: [
+    WorkbenchOutliner(mode: .Inline, w: 360dp, h: 180dp, selection <=> selected, projected_items: [
         { item: { id: 17u64, label: "Mesh" } },
         { item: { id: 23u64, label: "Camera" } },
         { item: { id: 91u64, label: "Light" } },
@@ -1118,20 +1118,47 @@ export component Scene() {{
 
 #[test]
 fn studio_outliner_mode_controls_the_data_source() {
-    for (args, pooled) in [
+    for (component, args, pooled) in [
         (
-            r#"mode: .Virtual, inline_rows: true, items: [{ id: 1u64, label: "A" }]"#,
+            "TreeOutliner",
+            r#"mode: .Virtual, items: [{ id: 1u64, label: "A" }]"#,
             true,
         ),
-        ("mode: .Inline", false),
-        (r#"items: [{ id: 1u64, label: "A" }]"#, false),
-        ("", true),
+        ("TreeOutliner", r#"items: [{ id: 1u64, label: "A" }]"#, true),
+        (
+            "TreeOutliner",
+            r#"mode: .Inline, items: [{ id: 1u64, label: "A" }]"#,
+            false,
+        ),
+        ("TreeOutliner", "mode: .Inline", false),
+        ("TreeOutliner", "", true),
+        (
+            "WorkbenchOutliner",
+            r#"items: [{ id: 1u64, label: "A" }]"#,
+            true,
+        ),
+        (
+            "WorkbenchOutliner",
+            r#"projected_items: [{ item: { id: 1u64, label: "A" } }]"#,
+            true,
+        ),
+        (
+            "WorkbenchOutliner",
+            r#"mode: .Inline, items: [{ id: 1u64, label: "A" }]"#,
+            false,
+        ),
+        (
+            "WorkbenchOutliner",
+            r#"mode: .Inline, projected_items: [{ item: { id: 1u64, label: "A" } }]"#,
+            false,
+        ),
+        ("WorkbenchOutliner", "", true),
     ] {
         let source = format!(
             r#"@fret(1)
-import {{ TreeOutliner }} from "@fret_ui/studio"
+import {{ TreeOutliner, WorkbenchOutliner }} from "@fret_ui/studio"
 export component Scene() {{
-    col(w: 100%, h: 100%) {{ TreeOutliner({args}) }}
+    col(w: 100%, h: 100%) {{ {component}({args}) }}
 }}
 "#
         );
@@ -1139,12 +1166,102 @@ export component Scene() {{
         assert_eq!(
             ui.tree.find_by_key(ui.root(), "outline").is_some(),
             pooled,
-            "{args}"
+            "{component}({args})"
         );
         assert_eq!(
             ui.tree.find_by_key(ui.root(), "outline-inline").is_some(),
             !pooled,
-            "{args}"
+            "{component}({args})"
+        );
+    }
+}
+
+#[test]
+fn studio_asset_item_and_outliner_item_preserve_legacy_host_record_abi() {
+    use std::collections::BTreeMap;
+
+    use fret_core::layout::Length;
+
+    let source = r#"@fret(1)
+import { AssetGrid, AssetItem, OutlinerItem, TreeOutliner } from "@fret_ui/studio"
+extern readonly assets: List<AssetItem>
+extern readonly rows: List<OutlinerItem>
+export component Scene() {
+    col(w: 100%, h: 100%, gap: 8dp) {
+        AssetGrid(assets: assets, view_height: 120dp)
+        TreeOutliner(mode: .Inline, items: rows, view_height: 120dp)
+    }
+}
+"#;
+    let compiled = craft_harness::compile_scene(source, "Scene");
+    let bundle = compiled.bundle().expect("compiled studio bundle");
+    let icon_id = (0u32..)
+        .map_while(|id| bundle.asset(id).map(|asset| (id, asset)))
+        .find_map(|(id, asset)| (asset.kind == 1).then_some(u64::from(id)))
+        .expect("compiled studio icon asset");
+
+    let object_asset = UiValue::from(BTreeMap::from([
+        ("id".into(), UiValue::U64(1)),
+        ("label".into(), UiValue::from("HeroMesh")),
+        ("kind_label".into(), UiValue::from("Mesh")),
+        ("icon".into(), UiValue::U64(icon_id)),
+        ("disabled".into(), UiValue::Bool(false)),
+    ]));
+    let positional_asset = UiValue::List(
+        vec![
+            UiValue::U64(1),
+            UiValue::from("HeroMesh"),
+            UiValue::from("Mesh"),
+            UiValue::U64(icon_id),
+            UiValue::Bool(false),
+        ]
+        .into(),
+    );
+
+    let object_row = UiValue::from(BTreeMap::from([
+        ("id".into(), UiValue::U64(10)),
+        ("label".into(), UiValue::from("CameraRig")),
+        ("glyph".into(), UiValue::Null),
+        ("indent".into(), UiValue::Length(Length::Px(0.0))),
+        ("branch".into(), UiValue::Bool(true)),
+        ("expanded".into(), UiValue::Bool(true)),
+        ("selected".into(), UiValue::Bool(false)),
+        ("disabled".into(), UiValue::Bool(false)),
+        ("editing".into(), UiValue::Bool(false)),
+    ]));
+    let positional_row = UiValue::List(
+        vec![
+            UiValue::U64(10),
+            UiValue::from("CameraRig"),
+            UiValue::Null,
+            UiValue::Length(Length::Px(0.0)),
+            UiValue::Bool(true),
+            UiValue::Bool(true),
+            UiValue::Bool(false),
+            UiValue::Bool(false),
+            UiValue::Bool(false),
+        ]
+        .into(),
+    );
+
+    for (kind, asset, row) in [
+        ("object", object_asset, object_row),
+        ("positional", positional_asset, positional_row),
+    ] {
+        let mut store = DataStore::new();
+        let assets = store.path("assets");
+        let rows = store.path("rows");
+        assert!(store.set(assets, UiValue::List(vec![asset].into())));
+        assert!(store.set(rows, UiValue::List(vec![row].into())));
+        let ui = SceneBuilder::from_compiled(Arc::clone(&compiled), [360, 280])
+            .store(store)
+            .mount();
+        required_text(&ui, "HeroMesh");
+        required_text(&ui, "Mesh");
+        required_text(&ui, "CameraRig");
+        assert!(
+            ui.tree.find_by_key(ui.root(), "outline-inline").is_some(),
+            "{kind} representation should mount inline outliner rows"
         );
     }
 }
@@ -1217,6 +1334,46 @@ export component Scene() {
         stem.x + stem.width <= suffix.x + 0.5 && suffix.x + suffix.width <= 128.5,
         "{stem:?} {suffix:?}"
     );
+}
+
+#[test]
+fn studio_asset_tile_is_fixed_structure_for_virtual_row_pools() {
+    use fret_data::patch::VirtualRowPool;
+
+    let source = r#"@fret(1)
+import { AssetTile } from "@fret_ui/studio"
+export component PooledAssetTile() {
+    state asset_key: u64 = 0u64
+    state label: String = ""
+    state caption_suffix: String = ""
+    AssetTile(asset_key: asset_key, label: label, caption_suffix: caption_suffix, w: 120dp)
+}
+export component Scene() {
+    host_slot(key: "slot", w: 120dp, h: 120dp)
+}
+"#;
+    let compiled = craft_harness::compile_scene(source, "PooledAssetTile");
+    let mut ui = SceneBuilder::from_compiled(Arc::clone(&compiled), [160, 160]).mount();
+    let slot = keyed(&ui, "slot");
+    let mut pool = VirtualRowPool::new(
+        compiled,
+        "PooledAssetTile",
+        4,
+        ["asset_key", "label", "caption_suffix"],
+    );
+    let values = [
+        UiValue::U64(1),
+        UiValue::from("vault-lighting"),
+        UiValue::from(".scene.ron"),
+    ];
+    ui.with_mount(|tree, store, _, _| {
+        pool.reconcile(tree, store, slot, [(1u64, values.as_slice())])
+    })
+    .unwrap()
+    .expect("AssetTile must remain fixed-structure for virtual row pools");
+    ui.pump(Duration::ZERO).unwrap();
+    required_text(&ui, "vault-lighting");
+    required_text(&ui, ".scene.ron");
 }
 
 #[test]

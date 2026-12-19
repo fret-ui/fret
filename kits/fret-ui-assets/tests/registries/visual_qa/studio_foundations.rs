@@ -475,7 +475,7 @@ fn pane_scroll_owners_receive_wheel_input() {
         ),
         (
             "TreeOutliner",
-            "view_height: 96dp, items",
+            "mode: .Inline, view_height: 96dp, items",
             r#"{id: $u64, label: "Node $"}"#,
         ),
         (

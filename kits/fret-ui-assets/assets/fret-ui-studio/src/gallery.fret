@@ -353,6 +353,7 @@ export component Gallery(
                 ) {
                     fill first {
                         WorkbenchOutliner(
+                            mode: .Inline,
                             items: scene_objects,
                             selection <=> selected_objects,
                             h: 1fr,

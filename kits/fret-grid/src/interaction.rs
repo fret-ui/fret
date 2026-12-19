@@ -13,10 +13,9 @@ use fret_base::{
     VirtualFocusRequest,
 };
 use fret_core::{
-    DragEffect, DragPreview, DragPreviewContent, FocusMode, ItemEligibility, Modifiers,
-    NavDirection, NodeEligibility, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter,
-    PointerId, PseudoState, SeatId, SpringLoad, SpringLoadEvent, TreeError, TreeId, UiAction,
-    UiTree,
+    DragEffect, DragPreview, DragPreviewContent, FocusMode, ItemEligibility, NavDirection,
+    NodeEligibility, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter, PointerId,
+    PseudoState, SeatId, SpringLoad, SpringLoadEvent, TreeError, TreeId, UiAction, UiTree,
     behaviors::{Interaction, SelectionMode},
     input::{ControlKeys, DragKindId, DragPayload, DragSession, DropTarget, DropZone, DropZones},
     layout::{EdgeInsets, Length, Position},
@@ -25,7 +24,7 @@ use fret_core::{
 
 use crate::{
     Cell, Data, Grid, GridError, GridItem, GridPlan, GridSlot, GridTile, ItemLocation, Place,
-    PoolChange, RowKey,
+    PoolChange, RowKey, selection::SelectionPress,
 };
 
 pub const GRID_ITEM_DRAG: DragKindId = DragKindId(u32::from_be_bytes(*b"FGRD"));
@@ -57,7 +56,7 @@ pub(crate) struct Slots {
     rows: HashMap<usize, NodeId>,
     targets: HashMap<NodeId, ResidentSlot>,
     pub(super) cached_eligibility: CachedEligibility<RowKey>,
-    pub(super) selection_presses: HashMap<PointerId, (OccupantId, Modifiers)>,
+    pub(super) selection_presses: HashMap<PointerId, SelectionPress>,
     drag_mapper: Option<DragPayloadMapper>,
     eligibility_revision: u64,
     group_payload: CachedGroupPayload,
@@ -320,15 +319,25 @@ impl Grid {
     }
 
     /// Requests one content refresh for a resident key. Offscreen items
-    /// bind fresh content on entry. Returns false for unknown keys.
+    /// bind fresh content on entry and evict stale cached eligibility.
+    /// Returns false for unknown keys.
     pub fn invalidate_item(&mut self, key: &RowKey) -> bool {
         if !self.locations.contains_key(key) {
             return false;
         }
         if let Some(node) = self.node(&GridSlot::Item(key.clone())) {
             self.slots.dirty_items.insert(node);
+        } else {
+            self.evict_offscreen_eligibility(key);
         }
         true
+    }
+
+    pub(super) fn evict_offscreen_eligibility(&mut self, key: &RowKey) {
+        if self.slots.cached_eligibility.remove(key) {
+            self.slots.eligibility_revision = self.slots.eligibility_revision.wrapping_add(1);
+            self.slots.group_payload.members.take();
+        }
     }
 
     pub fn node(&self, slot: &GridSlot) -> Option<NodeId> {
@@ -922,6 +931,13 @@ impl Grid {
             if let GridSlot::Item(key) = &resident.tile.slot
                 && let Some(location) = self.locations.get(key)
             {
+                if self.slots.dirty_items.contains(&node) {
+                    if self.slots.cached_eligibility.remove(key) {
+                        self.slots.eligibility_revision =
+                            self.slots.eligibility_revision.wrapping_add(1);
+                    }
+                    continue;
+                }
                 let semantics = tree.semantic_flags(node);
                 let previous = self
                     .slots
@@ -2324,5 +2340,39 @@ mod tests {
         assert!(grid.drag_keys(&before).is_none());
         let after = grid.payload_for(&first).unwrap();
         assert_eq!(grid.drag_keys(&after).unwrap(), (vec![first, third], 0));
+    }
+
+    #[test]
+    fn offscreen_invalidate_evicts_cached_eligibility_and_invalidates_drag_group() {
+        let mut grid = flow(&["a", "b", "c", "d", "e", "f"]);
+        grid.set_options(crate::GridOptions::default().with_overscan(0));
+        let [a, e] = ["a", "e"].map(RowKey::from);
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        let node_a = grid.node(&GridSlot::Item(a.clone())).unwrap();
+        tree.set_pseudo_state(node_a, PseudoState::DISABLED, true);
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+
+        // Scroll `a` offscreen so its disabled flag is cached.
+        grid.scroll_to([0.0, 40.0]);
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        assert!(grid.node(&GridSlot::Item(a.clone())).is_none());
+
+        assert!(grid.set_selection_expr(&crate::GridSelectionExpr::all_except(1, [])));
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        let before = grid.payload_for(&e).unwrap();
+        let (before_keys, _) = grid.drag_keys(&before).unwrap();
+        assert!(!before_keys.contains(&a));
+
+        // Re-enable offscreen `a` via update_item: cached eligibility & drag group invalidate immediately.
+        assert!(grid.update_item(&a, UiValue::Bool(true)));
+        assert!(grid.selected_view().contains(&a));
+        assert!(grid.drag_keys(&before).is_none());
+
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        let after = grid.payload_for(&e).unwrap();
+        let (after_keys, _) = grid.drag_keys(&after).unwrap();
+        assert!(after_keys.contains(&a));
     }
 }

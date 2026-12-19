@@ -22,6 +22,7 @@ import {
 
 export component TreeOutlinerRow(
     item: OutlinerItem = { id: 0u64, label: "Object" },
+    label_suffix: String = "",
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event rename(key: RowKey, label: String)
@@ -31,7 +32,7 @@ export component TreeOutlinerRow(
     OutlinerRow(
         row_key: item.id,
         label: item.label,
-        label_suffix: item.label_suffix,
+        label_suffix: label_suffix,
         branch: item.branch,
         expanded: item.expanded,
         selected: item.selected,
@@ -328,7 +329,7 @@ component OutlinerInlineRows(label: String, inout selection: List<RowKey> = []) 
 export enum TreeOutlinerMode { Virtual, Inline }
 
 /// Virtual uses the host's tree_view pool even with items or a rows fill.
-/// Inline renders the keyed list or rows fill. Omit mode for legacy inline_rows inference.
+/// Pass mode: .Inline explicitly to render the keyed list or rows fill.
 export component TreeOutliner(
     label: String = "Outliner",
     items: List<OutlinerItem>? = null,
@@ -348,8 +349,7 @@ export component TreeOutliner(
     content_key: String = "outliner-content",
     loading: Bool = false,
     loading_label: String = "Loading objects…",
-    inline_rows: Bool = items != null,
-    mode: TreeOutlinerMode = inline_rows ? .Inline : .Virtual,
+    mode: TreeOutlinerMode = .Virtual,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(keys: List<RowKey>)

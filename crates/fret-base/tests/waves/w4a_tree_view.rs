@@ -1542,3 +1542,62 @@ fn alternating_sibling_ranks_visit_only_bounded_blocks_and_keep_tail() {
     s.refresh();
     assert_eq!(s.tree.scroll_offset(s.viewport)[1], 23900.);
 }
+
+#[test]
+fn update_row_label_projects_split_label_parts_in_the_same_flush() {
+    use fret_core::text::TextContent;
+
+    const SPLIT_ROW: &str = r#"
+@fret(1)
+export component Row() {
+    state row_key: String = ""
+    state label: String = ""
+    state label_stem: String = ""
+    state label_suffix: String = ""
+    row(w: 200px, h: 20px) as export part item {
+        text(label_suffix == "" ? label : label_stem, key: "stem")
+        text(label_suffix, key: "suffix")
+        text("", w: 80px, h: 20px) as export part input
+    }
+}
+"#;
+    let mut s = Scene::with_template(
+        SPLIT_ROW,
+        100.0,
+        Some(4),
+        None,
+        [TreeRow::new_typed("a", "alpha.png")],
+    );
+    let node = s.view().row_node("a").unwrap();
+    let stem = s.tree.find_by_key(node, "stem").unwrap();
+    let suffix = s.tree.find_by_key(node, "suffix").unwrap();
+    fn plain(tree: &UiTree, id: NodeId) -> Option<&str> {
+        match tree.text_content(id) {
+            Some(TextContent::Plain(text)) => Some(text),
+            _ => None,
+        }
+    }
+    assert_eq!(plain(&s.tree, stem), Some("alpha"));
+    assert_eq!(plain(&s.tree, suffix), Some(".png"));
+
+    let stats = s
+        .runtime
+        .update_row_label(&mut s.tree, &mut s.store, s.id, "a", "beta.jpg")
+        .unwrap();
+    assert_eq!((stats.touched(), stats.projected()), (1, 1));
+    assert_eq!(stats.slot_validations(), 1);
+    assert_eq!(plain(&s.tree, stem), Some("beta"));
+    assert_eq!(plain(&s.tree, suffix), Some(".jpg"));
+    assert_eq!(
+        s.tree.control_semantics(node).unwrap().label.as_deref(),
+        Some("beta.jpg")
+    );
+
+    let stats = s
+        .runtime
+        .update_row_label(&mut s.tree, &mut s.store, s.id, "a", "plain")
+        .unwrap();
+    assert_eq!((stats.touched(), stats.projected()), (1, 1));
+    assert_eq!(plain(&s.tree, stem), Some("plain"));
+    assert_eq!(plain(&s.tree, suffix), Some(""));
+}

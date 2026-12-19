@@ -17,6 +17,7 @@ const NATIVE_SCROLL_SPAN: f64 = 65_536.0;
 #[derive(Debug)]
 pub(super) struct MarqueeDrag {
     owner: OccupantId,
+    scope: Option<u64>,
     start: [f64; 2],
     point: [f32; 2],
     additive: bool,
@@ -94,6 +95,7 @@ impl Grid {
                     .unwrap_or_else(|| tree.input_modifiers_for_seat(surface, response.seat));
                 self.marquee_drag = Some(MarqueeDrag {
                     owner: lease.owner(),
+                    scope: self.selection_scope(),
                     start,
                     point,
                     additive: modifiers.ctrl || modifiers.meta || modifiers.shift,
@@ -116,6 +118,7 @@ impl Grid {
             && matches!(event, InputEvent::PointerUp { button, .. } if *button == lease.button());
         let cancel = !drag.is_live(tree)
             || drag.owner.node != parent
+            || drag.scope != self.selection_scope()
             || lease.matches_cancel(route)
             || active && !released && !lease.has_capture(tree);
         if cancel {
@@ -245,7 +248,10 @@ impl Grid {
         let Some(mut drag) = self.marquee_drag.take() else {
             return;
         };
-        if !drag.is_live(tree) || drag.is_active() && !drag.lease().has_capture(tree) {
+        if !drag.is_live(tree)
+            || drag.scope != self.selection_scope()
+            || drag.is_active() && !drag.lease().has_capture(tree)
+        {
             self.release_marquee(tree, drag);
             return;
         }
@@ -354,7 +360,11 @@ impl Grid {
 
     pub(super) fn marquee_selected(&self, tree: &UiTree, key: &RowKey) -> bool {
         let selected = self.selected().contains(key);
-        let Some(drag) = self.marquee_drag.as_ref().filter(|drag| drag.is_active()) else {
+        let Some(drag) = self
+            .marquee_drag
+            .as_ref()
+            .filter(|drag| drag.is_active() && drag.scope == self.selection_scope())
+        else {
             return selected;
         };
         (drag.additive && selected)
@@ -367,6 +377,16 @@ impl Grid {
                     })
                 }) && self.item_eligible(tree, drag.lease().seat(), None, key)
             }
+    }
+
+    pub(super) fn release_stale_marquee(&mut self, tree: &mut UiTree) {
+        if self
+            .marquee_drag
+            .as_ref()
+            .is_some_and(|drag| drag.scope != self.selection_scope())
+        {
+            self.reset_marquee_drag(tree);
+        }
     }
 
     pub(super) fn reset_marquee_drag(&mut self, tree: &mut UiTree) {

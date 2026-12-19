@@ -761,17 +761,24 @@ impl TreeView {
         let Some(rows) = &mut self.rows else {
             return Ok(0);
         };
-        let live = rows.live.get(&e.key);
+        let live = rows.live.get(&e.key).copied();
         if let Some(parts) = live {
-            rows.pool.publish_row_field(
+            let previous_parts = rows
+                .pool
+                .row_mount(&e.key)
+                .map(|mount| row_pool::project_label_parts(mount, store, &e.row.label))
+                .unwrap_or_default();
+            if let Err(error) = rows.pool.publish_row_field(
                 tree,
                 store,
                 &e.key,
                 1,
                 UiValue::from(e.row.label.as_str()),
-            )?;
-            if let Some(mount) = rows.pool.row_mount(&e.key) {
-                row_pool::project_label_parts(mount, store, &e.row.label);
+            ) {
+                for (path, old) in previous_parts {
+                    let _ = store.set(path, old);
+                }
+                return Err(error.into());
             }
             if let Some(mut semantics) = tree.control_semantics(parts.item).cloned() {
                 semantics.label = Some(e.row.label.clone());

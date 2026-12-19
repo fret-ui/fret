@@ -120,7 +120,7 @@ export component Story() {
         )
         studio::PreviewInspector()
         studio::PreviewAssetRow()
-        studio::WorkbenchOutliner(items: scene, query <=> query)
+        studio::WorkbenchOutliner(mode: .Inline, items: scene, query <=> query)
         SceneRows()
         studio::DataTable(
             label: "Scene stats",

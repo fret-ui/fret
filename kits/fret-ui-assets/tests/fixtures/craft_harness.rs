@@ -119,7 +119,7 @@ impl SceneBuilder {
         Self::from_compiled(compile_scene(source, "Scene"), viewport)
     }
 
-    fn from_compiled(module: Arc<CompiledModule>, viewport: [u32; 2]) -> Self {
+    pub fn from_compiled(module: Arc<CompiledModule>, viewport: [u32; 2]) -> Self {
         Self {
             module,
             environment: SurfaceEnvironment::new(
@@ -218,7 +218,7 @@ impl SceneBuilder {
 }
 
 #[track_caller]
-fn compile_scene(source: &str, context: &str) -> Arc<CompiledModule> {
+pub fn compile_scene(source: &str, context: &str) -> Arc<CompiledModule> {
     crate::package_fixtures::fixture(source)
         .compile(crate::package_fixtures::standard_tags())
         .unwrap_or_else(|err| panic!("{context}: {err:?}"))

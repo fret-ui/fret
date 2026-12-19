@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use fret_core::{
@@ -18,17 +18,26 @@ use crate::{
     interaction::Slots,
 };
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SelectionPress {
+    pub(super) occupant: OccupantId,
+    pub(super) modifiers: Modifiers,
+    pub(super) scope: Option<u64>,
+}
+
 #[derive(Debug)]
 pub(super) struct GridSelection {
     core: SelectionCore<RowKey>,
     scope: Option<u64>,
     delta: SelectionDelta<RowKey>,
     pub(super) revision: u64,
+    intent_revision: u64,
     active: HashMap<SeatId, ActiveItem>,
+    cursor_seats: HashSet<SeatId>,
     // A replacement commit must replay other previews, including keys that
     // were already permanent when those previews started.
     marquees: HashMap<SeatId, Vec<RowKey>>,
-    device_presses: HashMap<(InputDeviceId, PointerId), (OccupantId, Modifiers)>,
+    device_presses: HashMap<(InputDeviceId, PointerId), SelectionPress>,
     intended: bool,
     bound: bool,
     mounted: bool,
@@ -48,7 +57,9 @@ impl Default for GridSelection {
             scope: None,
             delta: SelectionDelta::default(),
             revision: 0,
+            intent_revision: 0,
             active: HashMap::new(),
+            cursor_seats: HashSet::new(),
             marquees: HashMap::new(),
             device_presses: HashMap::new(),
             intended: false,
@@ -73,12 +84,42 @@ impl GridSelection {
 
     pub(super) fn retain(&mut self, previous: &Items<'_>, current: &Items<'_>) {
         if !self.bound {
-            self.update(|core, delta| {
-                core.retain_with_topology(previous, current, delta, |_, _| true);
-            });
+            if self.scope.is_none() {
+                self.update(|core, delta| {
+                    core.retain_with_topology(previous, current, delta, |_, _| true);
+                });
+            } else {
+                self.cursor_seats.retain(|&seat| {
+                    if let Some(cursor) = self.core.reanchor_with_topology(seat, previous, current)
+                    {
+                        self.core.set_cursor(seat, cursor);
+                    }
+                    self.core.cursor(seat).is_some()
+                });
+            }
         }
-        for keys in self.marquees.values_mut() {
+        if self.bound || self.scope.is_none() {
+            self.cursor_seats
+                .retain(|&seat| self.core.cursor(seat).is_some());
+        }
+        let seats: Vec<_> = self.marquees.keys().copied().collect();
+        for seat in seats {
+            let Some(keys) = self.marquees.get_mut(&seat) else {
+                continue;
+            };
+            let before = keys.len();
             keys.retain(|key| current.eligibility(key).contains(ItemEligibility::EXISTS));
+            if !self.bound && self.scope.is_some() && keys.len() != before {
+                let retained = keys.clone();
+                self.update(|core, delta| {
+                    core.apply_range_contribution(
+                        seat,
+                        &retained,
+                        &SelectionKeys(&retained),
+                        delta,
+                    );
+                });
+            }
         }
         self.active.retain(|_, active| {
             current
@@ -486,24 +527,40 @@ impl Grid {
             let local = (!bound && !self.selection.bound && !self.selection.core.is_all_except())
                 .then(|| self.selection_value());
             self.selection.core = SelectionCore::new(mode);
+            self.selection.cursor_seats.clear();
             self.selection.revision = self.selection.revision.wrapping_add(1);
             self.selection.marquees.clear();
             if let Some(value) = local {
                 self.read_selection(&value);
             }
         }
-        if !bound || !multiple {
-            self.selection.scope = None;
+        if (!bound || !multiple) && self.selection.scope.take().is_some() {
+            self.slots.selection_presses.clear();
+            self.selection.device_presses.clear();
         }
         self.selection.bound = bound;
         self.selection.mounted = true;
     }
 
+    pub(super) fn selection_scope(&self) -> Option<u64> {
+        self.selection.scope
+    }
+
+    pub(super) fn reset_selection_scope(&mut self) {
+        self.set_selection_scope(None);
+    }
+
+    pub(super) fn read_selection_expr(&mut self, expr: &GridSelectionExpr) -> bool {
+        self.selected().mode() == SelectionMode::Multiple && self.apply_expression(expr)
+    }
+
     pub(super) fn read_selection(&mut self, value: &UiValue) {
-        let expr = GridSelectionExpr::from_value(value)
-            .filter(|_| self.selected().mode() == SelectionMode::Multiple);
-        if let Some(expr) = expr {
-            self.apply_expression(&expr);
+        if matches!(value, UiValue::Object(_)) {
+            if let Some(expr) = GridSelectionExpr::from_value(value)
+                .filter(|_| self.selected().mode() == SelectionMode::Multiple)
+            {
+                self.apply_expression(&expr);
+            }
             return;
         }
         self.set_selection_scope(None);
@@ -534,7 +591,10 @@ impl Grid {
         if self.selection.scope != scope {
             self.selection.update(SelectionCore::clear);
             self.selection.active.clear();
+            self.selection.cursor_seats.clear();
             self.selection.marquees.clear();
+            self.slots.selection_presses.clear();
+            self.selection.device_presses.clear();
             self.selection.scope = scope;
         }
     }
@@ -630,6 +690,31 @@ impl Grid {
         }) == Some(self.selected_view().len())
     }
 
+    pub(super) fn valid_selection_outcome(
+        &self,
+        outcome: &fret_base::WriteOutcome,
+        proposal: &UiValue,
+    ) -> bool {
+        match outcome {
+            fret_base::WriteOutcome::Accepted { canonical, .. } => {
+                self.valid_selection_value(canonical, proposal)
+            }
+            fret_base::WriteOutcome::Conflict { current, .. } => {
+                if let Some(proposed) = GridSelectionExpr::from_value(proposal) {
+                    return GridSelectionExpr::from_value(current).is_some_and(|actual| {
+                        actual.scope() >= proposed.scope()
+                            && self
+                                .selection
+                                .scope
+                                .is_some_and(|scope| actual.scope() >= scope)
+                    });
+                }
+                self.valid_selection_value(current, proposal)
+            }
+            fret_base::WriteOutcome::Rejected(_) => true,
+        }
+    }
+
     pub(super) fn valid_selection_value(&self, value: &UiValue, proposal: &UiValue) -> bool {
         if !self.current_scope(proposal) {
             return false;
@@ -682,11 +767,17 @@ impl Grid {
         cursor: SeatSelectionCursor<RowKey>,
     ) {
         self.selection.core.set_cursor(seat, cursor);
+        if self.selection.core.cursor(seat).is_some() {
+            self.selection.cursor_seats.insert(seat);
+        } else {
+            self.selection.cursor_seats.remove(&seat);
+        }
     }
 
     pub(super) fn reset_selection_intent(&mut self) {
         self.selection.delta.clear();
         self.selection.intended = false;
+        self.selection.intent_revision = self.selection.revision;
     }
 
     pub(super) fn selection_intended(&self) -> bool {
@@ -694,7 +785,9 @@ impl Grid {
     }
 
     pub(super) fn selection_changed(&self) -> bool {
-        self.selection.core.is_all_except() || !self.selection.delta.is_empty()
+        self.selection.revision != self.selection.intent_revision
+            || self.selection.core.is_all_except()
+            || !self.selection.delta.is_empty()
     }
 
     /// Borrows the selection model, including exceptions and per-seat cursors.
@@ -739,7 +832,7 @@ impl Grid {
             self.selection.revision = self.selection.revision.wrapping_add(1);
         }
         self.selection.intended = true;
-        self.selection.core.set_cursor(
+        self.set_selection_anchor(
             seat,
             SeatSelectionCursor {
                 anchor: key.clone(),
@@ -763,6 +856,7 @@ impl Grid {
         }
         self.selection.update(SelectionCore::clear);
         self.selection.active.clear();
+        self.selection.cursor_seats.clear();
         self.selection.marquees.clear();
     }
 
@@ -891,8 +985,15 @@ impl Grid {
             let Some(node) = tree.input_activation() else {
                 return false;
             };
-            let Some((pressed, modifiers)) =
-                captured.filter(|(pressed, _)| pressed.node == node && pressed.is_live_in(tree))
+            let Some(SelectionPress {
+                occupant: pressed,
+                modifiers,
+                ..
+            }) = captured.filter(|press| {
+                press.scope == self.selection.scope
+                    && press.occupant.node == node
+                    && press.occupant.is_live_in(tree)
+            })
             else {
                 return false;
             };
@@ -927,14 +1028,15 @@ impl Grid {
                         .unwrap_or_else(|| {
                             tree.input_modifiers_for_seat(tree.interaction_root(parent), seat)
                         });
+                    let press = SelectionPress {
+                        occupant,
+                        modifiers,
+                        scope: self.selection.scope,
+                    };
                     if device == InputDeviceId::DEFAULT {
-                        self.slots
-                            .selection_presses
-                            .insert(*id, (occupant, modifiers));
+                        self.slots.selection_presses.insert(*id, press);
                     } else {
-                        self.selection
-                            .device_presses
-                            .insert((device, *id), (occupant, modifiers));
+                        self.selection.device_presses.insert((device, *id), press);
                     }
                 }
                 return false;
@@ -1221,6 +1323,11 @@ impl Grid {
             }
         }
         selection.update(|core, delta| core.select(seat, key, op, &items, delta));
+        if selection.core.cursor(seat).is_some() {
+            selection.cursor_seats.insert(seat);
+        } else {
+            selection.cursor_seats.remove(&seat);
+        }
         selection.intended = true;
         self.set_active(seat, key.clone(), column);
         true
@@ -1581,7 +1688,7 @@ impl Grid {
         &mut self,
         device: InputDeviceId,
         pointer: PointerId,
-    ) -> Option<(OccupantId, Modifiers)> {
+    ) -> Option<SelectionPress> {
         if device == InputDeviceId::DEFAULT {
             self.slots.selection_presses.remove(&pointer)
         } else {

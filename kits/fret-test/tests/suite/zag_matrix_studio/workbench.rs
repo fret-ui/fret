@@ -668,7 +668,7 @@ fn compact_locale_matrix_reaches_the_clipped_dock_action_by_keyboard() {
                     DockTabBar(active <=> active, w:100%, h:52dp, tabs:[{{id:1u64,label:"{first}"}},{{id:3u64,label:"{search}"}},{{id:4u64,label:"{title}"}},{{id:2u64,label:"{last}",closable:true,close_label:"{close}"}}]) {{
                         on close(key:key) => emit close_tab(key)
                     }}
-                    WorkbenchOutliner(label:"{first}",search_label:"{search}",items:[{{id:1u64,label:"{title}"}}],h:90dp)
+                    WorkbenchOutliner(mode:.Inline,label:"{first}",search_label:"{search}",items:[{{id:1u64,label:"{title}"}}],h:90dp)
                 }}"#
                 );
                 let mut ui = mount(
