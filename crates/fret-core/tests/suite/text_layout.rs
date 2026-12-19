@@ -8,6 +8,137 @@ use fret_render::{DrawCmd, DrawList, FontResolver};
 use skrifa::FontRef;
 const INTER: &[u8] = include_bytes!("../../../../registries/fret-ui-app/fonts/InterVariable.ttf");
 
+const JETBRAINS_MONO: &[u8] =
+    include_bytes!("../../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf");
+
+#[test]
+fn fractional_fit_labels_only_wrap_or_elide_when_constrained() {
+    use fret_core::{
+        layout::{AlignItems, AxisSizing, FlexDirection},
+        runtime::TextLeafPayload,
+        text::{Alignment, RichText, TextDirection, TextSpan},
+    };
+    use skrifa::MetadataProvider;
+    use std::{num::NonZeroU32, sync::Arc};
+
+    let mut cache = TextLayoutCache::new();
+    assert_eq!(cache.register_font_bytes(JETBRAINS_MONO), 1);
+    let ellipsis = FontRef::new(JETBRAINS_MONO)
+        .unwrap()
+        .charmap()
+        .map('…')
+        .unwrap()
+        .to_u32();
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        for text in ["JPEG · 960 × 540", "PNG · 1920 × 1080"] {
+            for case in [
+                "plain", "padded", "rtl", "center", "rich", "limited", "truncate",
+            ] {
+                let mut tree = UiTree::new();
+                let col = tree.spawn(
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.flex_direction = FlexDirection::Column;
+                        s.align_items = AlignItems::START;
+                        s.width = Length::Px(360.0);
+                    }),
+                );
+                let kind = if case == "rich" {
+                    NodeKind::RichText(Arc::new(RichText {
+                        text: text.into(),
+                        spans: vec![TextSpan {
+                            range: 0..3,
+                            size: Some(15.0),
+                            ..Default::default()
+                        }],
+                        inline_boxes: Vec::new(),
+                    }))
+                } else {
+                    NodeKind::Text(text.into())
+                };
+                let leaf = tree
+                    .spawn_child(
+                        col,
+                        kind,
+                        NodeStyle::default().with(|s| {
+                            s.w = Some(AxisSizing::Fit);
+                            s.h = Some(AxisSizing::Fit);
+                            if case != "plain" {
+                                s.padding.start = Length::Px(14.7);
+                                s.padding.end = Length::Px(14.7);
+                                s.border_width = 1.0;
+                            }
+                        }),
+                    )
+                    .unwrap();
+                tree.node_mut(leaf)
+                    .unwrap()
+                    .set_text_style(Some(TextStyle::default().with(|s| {
+                        s.font_family = "JetBrains Mono".into();
+                        s.font_size = Length::Px(14.0);
+                        match case {
+                            "rtl" => s.direction = TextDirection::Rtl,
+                            "center" => s.alignment = Alignment::Center,
+                            "limited" => s.max_lines = NonZeroU32::new(1),
+                            _ => {}
+                        }
+                    })))
+                    .unwrap();
+                if case == "truncate" {
+                    tree.set_node_text_leaf_options(
+                        leaf,
+                        TextLeafPayload {
+                            truncate: true,
+                            max_lines: std::num::NonZeroU16::new(1),
+                            ..Default::default()
+                        },
+                    );
+                }
+                tree.layout(
+                    LayoutPass::new(ViewportMetrics::new([360.0, 160.0]))
+                        .for_root(col, Default::default())
+                        .with_text(&mut cache, scale),
+                );
+                let mut outer = tree.bounds(leaf).unwrap();
+                let mut draw = DrawList::new();
+                for constrained in [false, true] {
+                    if constrained {
+                        outer.width -= 4.0;
+                        tree.node_mut(leaf).unwrap().set_bounds(outer).unwrap();
+                    }
+                    extract_draw_list(
+                        &tree,
+                        col,
+                        &mut cache,
+                        &mut PaintCache::new(),
+                        scale,
+                        &mut draw,
+                    );
+                    let metrics = cache.full_text_metrics(&tree, leaf).unwrap();
+                    let clipped = draw
+                        .commands()
+                        .iter()
+                        .any(|cmd| matches!(cmd, DrawCmd::PushClip(_)));
+                    let elided = draw
+                        .glyphs()
+                        .iter()
+                        .any(|glyph| u32::from(glyph.key.glyph_id) == ellipsis);
+                    let context = (case, text, scale, outer);
+                    assert!(!draw.glyphs().is_empty(), "{context:?}");
+                    if !constrained {
+                        assert_eq!(metrics.lines, 1, "{context:?}");
+                        assert!(!elided && !clipped, "{context:?}");
+                    } else if case == "truncate" {
+                        assert!(elided && clipped, "{context:?}");
+                    } else {
+                        assert!(metrics.lines > 1, "{context:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn registered_fonts_shape_ui_and_monospace_stacks_without_system_fonts() {
     let mut cache = TextLayoutCache::new();
@@ -358,8 +489,6 @@ fn stylistic_features_stop_at_the_resolved_family_boundary() {
     use fret_core::text::{RichText, TextSpan};
     use fret_render::Rect;
 
-    const JETBRAINS_MONO: &[u8] =
-        include_bytes!("../../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf");
     let mut cache = TextLayoutCache::new();
     assert_eq!(cache.register_font_bytes(INTER), 1);
     assert_eq!(cache.register_font_bytes(JETBRAINS_MONO), 1);

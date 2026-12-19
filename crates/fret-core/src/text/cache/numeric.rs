@@ -32,7 +32,8 @@ impl NumericLine {
             AvailableSpace::MinContent => !style.wraps(),
             AvailableSpace::Definite(width) => {
                 (!style.wraps() && !style.text_overflow.is_ellipsis())
-                    || (width * self.scale).max(0.0) >= self.advance
+                    || (width * self.scale).max(0.0) + super::LAYOUT_WIDTH_FLOAT_TOLERANCE
+                        >= self.advance
             }
         }
     }
@@ -107,7 +108,7 @@ impl TextShaper {
         let glyphs = || text.bytes().map(|byte| profile.table[usize::from(byte)]);
         let mut line = profile.line;
         line.advance = glyphs().map(|glyph| glyph.advance).sum();
-        line.measured.size.0 = line.advance / line.scale;
+        line.measured.size.0 = super::logical_measure_width(line.advance, line.scale);
         if !line.fits(style, width) {
             return None;
         }

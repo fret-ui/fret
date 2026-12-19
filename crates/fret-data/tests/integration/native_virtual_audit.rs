@@ -355,7 +355,8 @@ export component Main() {
         .insert("rows", window(1, 1, 0..3, 0..3, vec![], vec![]))
         .unwrap();
     let viewport = ViewportMetrics::new([100.0, 30.0]);
-    let environment = |density| SurfaceEnvironment::new(viewport, 96.0, density);
+    let environment =
+        |density| SurfaceEnvironment::new(viewport, 96.0, 1.0).with_hud_scale(density);
     let mut mount = bundle
         .mount(
             "Main",
@@ -370,7 +371,12 @@ export component Main() {
     let list = mount.named_node("list").unwrap();
     let initial = rows(&tree, list);
     let last = initial[2].1;
-    for (base, density, extent) in [(20.0, 1.0, 24.0), (28.0, 1.0, 32.0), (28.0, 2.0, 36.0)] {
+    for (base, density, extent) in [
+        (20.0, 1.0, 24.0),
+        (28.0, 1.0, 32.0),
+        (28.0, 1.5, 34.0),
+        (28.0, 2.0, 36.0),
+    ] {
         let _ = store.set(height, Length::Px(base).into());
         mount.set_surface_environment(environment(density));
         mount.flush(&mut tree, &mut store).unwrap();
@@ -780,7 +786,8 @@ export component Main() {
         )
         .unwrap();
     let environment = |view_width, density| {
-        SurfaceEnvironment::new(ViewportMetrics::new([view_width, 100.0]), 96.0, density)
+        SurfaceEnvironment::new(ViewportMetrics::new([view_width, 100.0]), 96.0, 1.0)
+            .with_hud_scale(density)
     };
     let mut mount = bundle
         .mount(

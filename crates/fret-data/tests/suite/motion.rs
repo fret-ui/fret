@@ -228,6 +228,30 @@ export component Main() {
 }
 
 #[test]
+fn keyframe_lengths_follow_live_hud_density_only() {
+    let source = r#"@fret(1)
+keyframes slide { from { x: 16dp } to { x: 16dp } }
+export component Main() {
+    row &target @animation(track: "slide", frames: slide, duration: 1s, curve: .linear, fill: .both)
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mounted = mount(source, &mut tree, &mut store);
+    let node = mounted.named_node("target").unwrap();
+    let viewport = ViewportMetrics::new([240.0, 160.0]);
+    for (dpi, density) in [(1.0, 1.0), (2.0, 1.0), (2.0, 1.5), (1.25, 1.5), (1.25, 1.0)] {
+        store.set_surface_environment(
+            &tree,
+            mounted.root(),
+            SurfaceEnvironment::new(viewport, dpi, dpi).with_hud_scale(density),
+        );
+        mounted.flush(&mut tree, &mut store).unwrap();
+        let _ = tree.tick_animations(0.1);
+        assert_eq!(tree.transform(node).unwrap().translate[0], 16.0 * density);
+    }
+}
+
+#[test]
 fn transitions_retarget_both_axes_and_honor_reduced_motion() {
     let source = r#"@fret(1)
 export component Main() {

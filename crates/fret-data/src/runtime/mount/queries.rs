@@ -1208,7 +1208,7 @@ pub(super) fn query_units(
     environment: Option<crate::SurfaceEnvironment>,
 ) -> (ViewportMetrics, f32) {
     environment.map_or((ViewportMetrics::new([0.0; 2]), 1.0), |env| {
-        (env.viewport, env.scale)
+        (env.viewport, env.effective_hud_scale())
     })
 }
 

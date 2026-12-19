@@ -200,6 +200,11 @@ fn environment_partitions_units_and_tokens() {
         .entry((0, 1))
         .or_default()
         .push(517);
+    readers
+        .environment_tokens
+        .entry((0, 6))
+        .or_default()
+        .push(518);
     let before = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 96.0, 1.0);
     let mut after = before;
     after.viewport.size[0] = 300.0;
@@ -215,6 +220,16 @@ fn environment_partitions_units_and_tokens() {
         work.extend_from_slice(targets)
     });
     assert_eq!(work, [514]);
+    work.clear();
+    let mapped = SurfaceEnvironment::new(before.viewport, 144.0, 1.5);
+    readers.environment_changed(Some(before), Some(mapped), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert!(work.is_empty());
+    readers.environment_changed(Some(mapped), Some(mapped.with_hud_scale(1.5)), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert_eq!(work, [515, 518]);
     let zero = Some(SurfaceEnvironment::new(
         ViewportMetrics::new([0.0; 2]),
         96.0,

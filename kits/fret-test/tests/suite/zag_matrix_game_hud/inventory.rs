@@ -727,7 +727,9 @@ export component Scene() {
             (480., 730.),
             Default::default(),
         );
-        ui.set_environment(fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 2.));
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 1.).with_hud_scale(2.),
+        );
         present(&mut ui);
         let trigger = labelled_role(&ui, "Hold to extract", SemanticsRole::Button);
         let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);

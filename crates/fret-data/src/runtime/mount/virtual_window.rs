@@ -524,7 +524,7 @@ fn resolve_extent(
         return Ok(None);
     };
     let has_known_viewport = environment.is_some() || size != [0.0; 2];
-    let density = environment.map_or(1.0, |env| env.scale);
+    let density = environment.map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale);
     let known_viewport = environment
         .map(|env| env.viewport)
         .or_else(|| (size != [0.0; 2]).then(|| fret_core::layout::ViewportMetrics::new(size)));
@@ -1312,7 +1312,11 @@ impl MountedBundle {
                 let constraints = Constraints {
                     cross,
                     scale: environment.map_or([1.0, 1.0, 16.0], |env| {
-                        [env.scale, env.font_scale, env.viewport.root_font_size]
+                        [
+                            env.effective_hud_scale(),
+                            env.font_scale,
+                            env.viewport.root_font_size,
+                        ]
                     }),
                     estimate,
                     locale,

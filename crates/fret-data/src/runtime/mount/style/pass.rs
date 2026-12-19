@@ -1746,7 +1746,9 @@ impl<'a> Projection<'a> {
             staged_text: None,
             typography_reset: tree.portal_host(node.node).is_some(),
             units: PixelUnits {
-                density: mount.environment.map_or(1.0, |env| env.scale),
+                density: mount
+                    .environment
+                    .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale),
                 view: mount.environment.map_or_else(
                     || {
                         let size = tree

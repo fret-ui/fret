@@ -44,7 +44,7 @@ impl TextShaper {
         );
         layout.break_all_lines(None);
         let height = layout.height() / scale;
-        let width = layout.width() / scale;
+        let width = super::logical_measure_width(layout.width(), scale);
         let mut glyphs = Vec::new();
         for item in layout.lines().flat_map(|line| line.items()) {
             if let PositionedLayoutItem::GlyphRun(run) = item {

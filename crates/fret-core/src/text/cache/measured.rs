@@ -92,7 +92,9 @@ impl Metrics {
                 let width = width * scale;
                 (match fit {
                     SingleLineFit::Unwrapped => true,
-                    SingleLineFit::AtLeast(min) => !width.is_finite() || width >= min,
+                    SingleLineFit::AtLeast(min) => {
+                        !width.is_finite() || width + super::LAYOUT_WIDTH_FLOAT_TOLERANCE >= min
+                    }
                 })
                 .then_some(size)
             }

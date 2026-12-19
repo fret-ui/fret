@@ -1579,6 +1579,6 @@ fn preview_browser_row_height(ui: &HostedSurface) -> f32 {
             .unwrap_or(fallback)
     };
     let text_scale = read("$env.font-scale", 1.0);
-    let hud_scale = read("$env.scale", 1.0);
+    let hud_scale = ui.store.surface_hud_scale(ui.tree.id(), ui.root);
     24.0 * text_scale * hud_scale
 }

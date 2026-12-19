@@ -299,11 +299,10 @@ fn fixed_pixel_mod_outline_tracks_density_clamp_both_ways() {
     host.mount_mod(&decoration, &mut tree, &mut store).unwrap();
     let card = host.named_node("card").unwrap();
     for (scale, width) in [(1.0, 8.0), (0.5, 4.0), (1.0, 8.0)] {
-        host.set_surface_environment(SurfaceEnvironment::new(
-            ViewportMetrics::new([800.0, 600.0]),
-            96.0,
-            scale,
-        ));
+        host.set_surface_environment(
+            SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 96.0, 1.0)
+                .with_hud_scale(scale),
+        );
         host.flush(&mut tree, &mut store).unwrap();
         assert_eq!(
             tree.style(card).unwrap().decoration.unwrap().ring_width,

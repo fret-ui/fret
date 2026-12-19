@@ -10,6 +10,60 @@ use fret_data::{
 use fret_render::Color;
 
 #[test]
+fn mapped_dpi_and_surface_metrics_are_independent_of_hud_density() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    col {
+        frame &sample(w: 16dp, h: 1rem)
+        frame &token(w: 1px * $view.hud_scale, h: 1px)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let root = mount.root();
+    let sample = mount.named_node("sample").unwrap();
+    let token = mount.named_node("token").unwrap();
+    for dpi in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let mapping = UiScalePolicy::NativeDpi.resolve(
+            [1220.0 * dpi, 860.0 * dpi],
+            dpi,
+            1.0,
+            UiScaleSnap::Continuous,
+            Default::default(),
+        );
+        let env = SurfaceEnvironment::for_mapping(mapping);
+        assert_eq!(env.viewport.size, [1220.0, 860.0]);
+        assert_eq!([env.hud_scale, env.scale, env.dpi], [1.0, dpi, dpi]);
+        for density in [1.0, 1.5] {
+            store.set_surface_environment(&tree, root, env.with_hud_scale(density));
+            mount.flush(&mut tree, &mut store).unwrap();
+            tree.layout(LayoutPass::new(env.viewport));
+            let bounds = tree.bounds(sample).unwrap();
+            assert_eq!([bounds.width, bounds.height], [16.0 * density, 16.0]);
+            assert_eq!(tree.bounds(token).unwrap().width, density);
+            for key in ["$env.scale", "$env.dpi"] {
+                let path = store
+                    .surface_environment_path(tree.id(), root, key)
+                    .unwrap();
+                assert_eq!(store.public_value(path), Some(&UiValue::F64(dpi.into())));
+            }
+        }
+        let resized = SurfaceEnvironment::new(ViewportMetrics::new([640.0, 480.0]), 2.5, 2.5);
+        store.set_surface_metrics(&tree, root, resized);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(resized.viewport));
+        assert_eq!(tree.bounds(sample).unwrap().width, 24.0);
+        assert_eq!(tree.bounds(token).unwrap().width, 1.5);
+    }
+}
+
+#[test]
 fn a_static_skin_switches_theme_tokens_with_live_surface_preferences() {
     let compiled = parse_blueprint(
         r##"@fret(1)
@@ -309,9 +363,9 @@ fn presenting_surface_without_environment_restores_the_hosts_geometry_and_motion
 
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let viewport = ViewportMetrics::new([160.0, 80.0]);
-    let mut host = SurfaceEnvironment::new(viewport, 1.5, 1.5);
+    let mut host = SurfaceEnvironment::new(viewport, 1.5, 1.5).with_hud_scale(1.5);
     host.reduced_motion = Some(false);
-    let mut peer_environment = SurfaceEnvironment::new(viewport, 2.0, 2.0);
+    let mut peer_environment = SurfaceEnvironment::new(viewport, 2.0, 2.0).with_hud_scale(2.0);
     peer_environment.reduced_motion = Some(true);
     let peer = tree.spawn(NodeKind::Box, Default::default());
     let bare = tree.spawn(NodeKind::Box, Default::default());

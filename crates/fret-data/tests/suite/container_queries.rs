@@ -686,13 +686,20 @@ export component Main() {
         .unwrap();
     let leaf = mount.named_node("leaf").unwrap();
     let viewport = ViewportMetrics::new([240.0, 180.0]);
-    for (density, font_scale, size) in [(1.0, 1.0, 40.0), (2.0, 2.0, 20.0), (1.0, 1.0, 40.0)] {
-        let env = SurfaceEnvironment::new(viewport, 96.0, density).with_font_scale(font_scale);
+    for (density, font_scale, expected) in [
+        (1.0, 1.0, [40.0, 40.0]),
+        (1.5, 1.0, [20.0, 40.0]),
+        (2.0, 2.0, [20.0, 20.0]),
+        (1.0, 1.0, [40.0, 40.0]),
+    ] {
+        let env = SurfaceEnvironment::new(viewport, 96.0, 1.0)
+            .with_hud_scale(density)
+            .with_font_scale(font_scale);
         mount.set_surface_environment(env);
         mount.flush(&mut tree, &mut store).unwrap();
         tree.layout(LayoutPass::new(env.viewport));
         let bounds = tree.bounds(leaf).unwrap();
-        assert_eq!([bounds.width, bounds.height], [size, size]);
+        assert_eq!([bounds.width, bounds.height], expected);
     }
 }
 

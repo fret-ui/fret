@@ -60,6 +60,9 @@ pub struct SurfaceEnvironment {
     pub dpi: f32,
     /// Physical pixels per logical unit for the presenting surface.
     pub scale: f32,
+    /// Logical density for `dp` and `$view.hud_scale`. Defaults to 1.0 independently
+    /// of monitor DPI and the surface raster scale, including for mapped surfaces.
+    pub hud_scale: f32,
     /// Occlusion measured upward from the viewport's bottom edge in logical pixels.
     pub keyboard_inset_bottom: f32,
     /// Whether the host reports a coarse primary pointing device on this surface.
@@ -120,6 +123,7 @@ impl SurfaceEnvironment {
             viewport,
             dpi,
             scale,
+            hud_scale: 1.0,
             keyboard_inset_bottom: 0.0,
             pointer_coarse: false,
             color_scheme: None,
@@ -150,6 +154,23 @@ impl SurfaceEnvironment {
     pub fn with_breakpoints(mut self, breakpoints: Breakpoints) -> Self {
         self.breakpoints = breakpoints;
         self
+    }
+
+    /// Sets the logical density for `dp` without changing raster or text scaling.
+    #[must_use]
+    pub fn with_hud_scale(mut self, scale: f32) -> Self {
+        if scale.is_finite() && scale > 0.0 {
+            self.hud_scale = scale;
+        }
+        self
+    }
+
+    pub(crate) fn effective_hud_scale(self) -> f32 {
+        if self.hud_scale.is_finite() && self.hud_scale > 0.0 {
+            self.hud_scale
+        } else {
+            1.0
+        }
     }
 
     /// Applies a text size multiplier to this environment's initial root font size.
@@ -236,7 +257,7 @@ pub(crate) fn builtin_token(
         (0, 3) => length(safe.bottom),
         (0, 4) => length(if rtl { safe.right } else { safe.left }),
         (0, 5) => length(if rtl { safe.left } else { safe.right }),
-        (0, 6) => number(env.map_or(1.0, |env| env.scale)),
+        (0, 6) => number(env.map_or(1.0, SurfaceEnvironment::effective_hud_scale)),
         (0, 7) => number(env.map_or(1.0, |env| env.font_scale)),
         (0, 8) => u64::from(rtl),
         (1, 0) => number(env.map_or(1.0, |env| env.hdr_headroom)),
@@ -256,4 +277,19 @@ pub(crate) fn builtin_token(
         },
         _ => return None,
     })
+}
+
+#[test]
+fn invalid_density_is_ignored_or_resolves_to_the_desktop_default() {
+    let env =
+        SurfaceEnvironment::new(ViewportMetrics::new([640.0, 480.0]), 2.0, 2.0).with_hud_scale(1.5);
+    for invalid in [0.0, -1.0, f32::INFINITY, f32::NAN] {
+        assert_eq!(env.with_hud_scale(invalid).hud_scale, 1.5);
+        let edited = env.with(|env| env.hud_scale = invalid);
+        assert_eq!(edited.effective_hud_scale(), 1.0);
+        assert_eq!(
+            builtin_token(Some(edited), 0, 6, false, false),
+            Some(1.0f64.to_bits())
+        );
+    }
 }

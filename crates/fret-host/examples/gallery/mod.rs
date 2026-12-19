@@ -2679,6 +2679,85 @@ mod tests {
     }
 
     #[test]
+    fn multi_dpi_preserves_logical_layout_and_prevents_fractional_wrap() -> Result<()> {
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        assert_eq!(id, APP_SURFACE);
+        gallery.app.theme = GalleryTheme::Dark;
+        let mut capture = if let Some(dir) = std::env::var_os("FRET_CAPTURE_P46_DPI_PNG_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)?;
+            let instance = wgpu::Instance::default();
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+            let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+            let renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
+            Some((dir, device, queue, renderer))
+        } else {
+            None
+        };
+        let mut baseline = BTreeMap::new();
+        for scale_factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let screen = UiSurface::Offscreen {
+                width: WINDOW_SIZE[0] as f32,
+                height: WINDOW_SIZE[1] as f32,
+                scale_factor,
+            };
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            let parent = |node| ui.tree.parent(node).ok_or("missing workspace parent");
+            let mut check = |name, node| {
+                let bounds = ui.tree.bounds(node).expect("workspace layout");
+                assert!(
+                    bounds.width > 0.0 && bounds.height > 0.0,
+                    "{name}: {bounds:?}"
+                );
+                let actual = [bounds.x, bounds.y, bounds.width, bounds.height];
+                let expected = *baseline.entry(name).or_insert(actual);
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(a, b)| (a - b).abs() <= 1.0),
+                    "{name} at {scale_factor}x: {actual:?} vs {expected:?}"
+                );
+            };
+            for key in ["showcase_bar", "workspace_page", "card"] {
+                check(key, verification::required(&ui, key)?);
+            }
+            for (detail, badge) in [
+                ("PNG · 1920 × 1080", "Ready"),
+                ("JPEG · 960 × 540", "Saved"),
+            ] {
+                let text = verification::text_node(&ui, detail)?;
+                let metrics = gallery
+                    .text_cache
+                    .full_text_metrics(&ui.tree, text)
+                    .ok_or("missing export metrics")?;
+                assert_eq!(metrics.lines, 1, "{detail} at {scale_factor}x");
+                let row = parent(parent(text)?)?;
+                check(detail, row);
+                check(badge, parent(verification::text_node(&ui, badge)?)?);
+                let card = parent(parent(row)?)?;
+                check("recent exports", card);
+                check("workspace sidebar", parent(card)?);
+            }
+            if let Some((dir, device, queue, renderer)) = &mut capture
+                && matches!(scale_factor, 1.0 | 1.5 | 2.0)
+            {
+                let path = dir.join(format!("gallery-app-dark-{scale_factor}x.png"));
+                render_png(
+                    device,
+                    queue,
+                    renderer,
+                    &ui,
+                    &gallery.text_cache,
+                    screen,
+                    &path,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn app_host_bootstrap_registers_gallery_surfaces() -> Result<()> {
         std::thread::Builder::new()
             .stack_size(STACK_BYTES)

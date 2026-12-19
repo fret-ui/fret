@@ -714,12 +714,12 @@ export component Main() {
         );
         tree.set_pseudo_state(indicator, pseudo, false);
     }
-    let environment = SurfaceEnvironment::new(ViewportMetrics::new([900.0, 600.0]), 1.5, 2.0).with(
-        |environment| {
+    let environment = SurfaceEnvironment::new(ViewportMetrics::new([900.0, 600.0]), 1.5, 1.5)
+        .with_hud_scale(2.0)
+        .with(|environment| {
             environment.high_contrast = true;
             environment.font_scale = 1.5;
-        },
-    );
+        });
     store.set_surface_environment(&tree, root, environment);
     store.set_system_locale(Some("ar"), fret_core::Direction::Rtl);
     mount.flush(&mut tree, &mut store).unwrap();

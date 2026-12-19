@@ -648,7 +648,8 @@ extern picked: RowKey?
                 (564., 180.),
                 |env| env.high_contrast = theme == "high_contrast",
             );
-            let mut env = fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 2.);
+            let mut env =
+                fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 1.).with_hud_scale(2.);
             env.high_contrast = theme == "high_contrast";
             if tag == "tabs" {
                 let marker = part(&ui, tag, "indicator");

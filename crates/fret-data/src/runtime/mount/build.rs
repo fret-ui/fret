@@ -3256,7 +3256,7 @@ fn validate_virtual_extent_length(
             || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size,
             |env| env.viewport.root_font_size,
         ));
-        let density = environment.map_or(1.0, |env| env.scale);
+        let density = environment.map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale);
         let pixels = length
             .pixels_with(viewport, root_font_size, density)
             .map_err(|_| {
