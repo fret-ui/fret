@@ -1,6 +1,6 @@
 # Plan 44: Component Craft Zero-Bug Sweep & Systemic Ratchets
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Tier A (`P44-W1` || `P44-W2`) -> Tier B (`P44-W3` || `P44-W4`) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [`@fret(1)` Language Spec](../fret-language-spec.md), [AGENTS.md](../../AGENTS.md)
@@ -39,3 +39,8 @@ Resolve all 16 verified remaining defects (`6 P1 + 10 P2`) discovered in the rep
 - All modified files under `registries/` mirrored byte-for-byte into `kits/fret-ui-assets/assets/` passing `fret-ui-assets --test parity` and canonical `fret fmt` formatting.
 - Visual PNG captures for dark choice checkmarks (`Select`/`Menu`), `VitalBar` high-contrast/default, and `CompassBar` narrow width inspected via `read_file`.
 - Adversarial Codex P0/P1/P2 audit and full CI-parity verification green.
+
+## Completion Summary
+
+- **Merged Waves**: `P44-W1` (`bef6734dcc`), `P44-W2` (`2fe870c61f`), `P44-W4` (`7fa44a13cb`), `P44-W3` (`277d01b721`), adversarial audit fix wave `p44-fix` (`190dedbe41`, covering authored `aria_hidden` rebind restoration, `MenuRadio` & `Rating` dark selection-mark contrast, and `TypeAlias` unwrapping in `duplicate_or_shadowed_key`), and `HoldAction` `!ready` confirmation flash scoping (`8cf5108ea0`).
+- **Verification**: Root fast nextest `5,708/5,708`, `editor` `126/126`, `gallery` `37/37`, all 10 real-GPU `fret-wgpu` suites, `kits` workspace nextest `2,234/2,234` (including `parity` `25/25`), `fret-ui-assets` `gpu_goldens` `62/62`, `fuzz` corpus `32/32`, Clippy `-D warnings` & `cargo fmt --check` across all 3 workspaces, `rustdoc -D warnings`, `wasm32-unknown-unknown` checks, pure `opt-level = 0` 1 MiB stack gate (`editor` `1/1` + `deep_blueprint` `4/4`), `check_boundaries.py` (`86/86`), and `check_docs.py`.
