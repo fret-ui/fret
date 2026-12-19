@@ -419,7 +419,7 @@ impl DataStore {
         mut value: UiValue,
         source: Option<(WriteSource, Option<TransactionId>)>,
     ) -> bool {
-        if !self.is_writable(path) || !value_is_finite(&value) {
+        if !self.is_writable(path) || !value_is_finite(&value) || !valid_host_value(&value) {
             return false;
         }
         loop {
@@ -453,11 +453,33 @@ impl DataStore {
             let Some(slot) = self.state.interner.index(list) else {
                 return false;
             };
-            self.touch(list);
-            let Some(UiValue::List(rows)) = self.state.values.dynamic_mut(slot) else {
+            if !valid_host_value(&edited) {
                 return false;
+            }
+            let validated = if self.state.paths[slot].extern_refs.is_some() {
+                let mut candidate = rows.clone();
+                Arc::make_mut(&mut candidate)[index] = edited;
+                let candidate = UiValue::List(candidate);
+                if !self.accepts_value(list, &candidate) {
+                    return false;
+                }
+                Ok(candidate)
+            } else {
+                Err(edited)
             };
-            Arc::make_mut(rows)[index] = edited;
+            self.touch(list);
+            match validated {
+                Ok(candidate) => {
+                    self.state.values.replace(slot, candidate);
+                }
+                Err(edited) => {
+                    let Some(UiValue::List(rows)) = self.state.values.dynamic_mut(slot) else {
+                        return false;
+                    };
+                    Arc::make_mut(rows)[index] = edited;
+                }
+            }
+            self.state.paths[slot].initialized = true;
             self.state.paths[slot].revision = self.state.paths[slot].revision.wrapping_add(1);
             let cause = self.source_write_attribution(list, source);
             self.value_changed_from(list, None, (!rekeyed).then_some(index), cause);

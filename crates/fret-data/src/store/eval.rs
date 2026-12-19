@@ -383,7 +383,17 @@ impl DataStore {
         old: Option<&UiValue>,
         row_index: Option<usize>,
     ) {
-        self.value_changed_from(path, old, row_index, None);
+        self.value_changed_with_kind(path, old, row_index, PublicWriteKind::Store);
+    }
+
+    pub(super) fn value_changed_with_kind(
+        &mut self,
+        path: PathId,
+        old: Option<&UiValue>,
+        row_index: Option<usize>,
+        kind: PublicWriteKind,
+    ) {
+        self.value_changed_from_with_kind(path, old, row_index, None, kind);
     }
 
     pub(super) fn value_changed_from(
@@ -392,6 +402,17 @@ impl DataStore {
         old: Option<&UiValue>,
         row_index: Option<usize>,
         cause: Option<WriteAttribution>,
+    ) {
+        self.value_changed_from_with_kind(path, old, row_index, cause, PublicWriteKind::Store);
+    }
+
+    fn value_changed_from_with_kind(
+        &mut self,
+        path: PathId,
+        old: Option<&UiValue>,
+        row_index: Option<usize>,
+        cause: Option<WriteAttribution>,
+        kind: PublicWriteKind,
     ) {
         let cause = cause.or_else(|| {
             self.attributions.as_ref()?;
@@ -404,7 +425,7 @@ impl DataStore {
             ))
         });
         let mut pending = mem::take(&mut self.projection_work);
-        self.enqueue_value_change(path, old, row_index, cause, &mut pending);
+        self.enqueue_value_change(path, old, row_index, cause, kind, &mut pending);
         while let Some((path, value, parent)) = pending.pop() {
             if let Some(Some(old)) = self.replace_value(path, value) {
                 self.enqueue_value_change(
@@ -412,6 +433,7 @@ impl DataStore {
                     Some(&old),
                     None,
                     cause.map(|cause| cause.through(parent)),
+                    PublicWriteKind::Store,
                     &mut pending,
                 );
             }
@@ -425,10 +447,12 @@ impl DataStore {
         old: Option<&UiValue>,
         row_index: Option<usize>,
         cause: Option<WriteAttribution>,
+        kind: PublicWriteKind,
         pending: &mut ProjectionUpdates,
     ) {
         self.value_revision = self.value_revision.wrapping_add(1);
         self.mark_bundle_change(path);
+        self.record_public_write(path, kind);
         if self.journal.is_none() {
             self.notify(path, old, row_index.is_none());
         }
@@ -510,18 +534,43 @@ impl StoreState {
     }
 
     pub(super) fn is_redacted(&self, path: PathId) -> bool {
+        let Some(index) = self.interner.index(path) else {
+            return true;
+        };
+        if self.paths[index].secret.is_some() {
+            return true;
+        }
+        if self.paths[index].computed.is_none() && self.projection_parent(path).is_none() {
+            return false;
+        }
         let mut pending = SmallVec::<[PathId; 8]>::from_slice(&[path]);
-        let mut visited = FxHashSet::default();
-        while let Some(path) = pending.pop() {
-            let Some(index) = self.interner.index(path) else {
+        let mut small_visited = SmallVec::<[PathId; 16]>::new();
+        let mut large_visited: Option<FxHashSet<PathId>> = None;
+        while let Some(current) = pending.pop() {
+            let Some(index) = self.interner.index(current) else {
                 return true;
             };
             if self.paths[index].secret.is_some() {
                 return true;
             }
-            let mut deps = self.privacy_dependencies(path).peekable();
-            if deps.peek().is_some() && visited.insert(path) {
-                pending.extend(deps);
+            let mut deps = self.privacy_dependencies(current).peekable();
+            if deps.peek().is_some() {
+                let inserted = if let Some(visited) = &mut large_visited {
+                    visited.insert(current)
+                } else if small_visited.contains(&current) {
+                    false
+                } else if small_visited.len() < 16 {
+                    small_visited.push(current);
+                    true
+                } else {
+                    let mut set: FxHashSet<PathId> = small_visited.iter().copied().collect();
+                    let inserted = set.insert(current);
+                    large_visited = Some(set);
+                    inserted
+                };
+                if inserted {
+                    pending.extend(deps);
+                }
             }
         }
         false
@@ -558,6 +607,89 @@ impl StoreState {
 }
 
 impl DataStore {
+    pub(super) fn has_pending_derived_work(&self, tree: &UiTree) -> bool {
+        let mut next = 0;
+        while let Some((bit, path)) = self.state.derived_work.next(next) {
+            next = bit + 1;
+            if !self.only_parked_readers_ro(tree, path) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn only_parked_readers_ro(&self, tree: &UiTree, path: PathId) -> bool {
+        if self
+            .slot(path)
+            .and_then(|slot| slot.computed.as_ref())
+            .is_none_or(|computed| !computed.authored)
+        {
+            return false;
+        }
+        let mut work = SmallVec::<[PathId; 8]>::from_slice(&[path]);
+        let mut small_seen = SmallVec::<[PathId; 16]>::new();
+        let mut large_seen: Option<FxHashSet<PathId>> = None;
+        let mut parked = false;
+        while let Some(path) = work.pop() {
+            let inserted = if let Some(seen) = &mut large_seen {
+                seen.insert(path)
+            } else if small_seen.contains(&path) {
+                false
+            } else if small_seen.len() < 16 {
+                small_seen.push(path);
+                true
+            } else {
+                let mut set: FxHashSet<PathId> = small_seen.iter().copied().collect();
+                let inserted = set.insert(path);
+                large_seen = Some(set);
+                inserted
+            };
+            if !inserted {
+                continue;
+            }
+            if self.watches.contains_key(&path) || self.row_watches.contains_key(&path) {
+                return false;
+            }
+            for (&tree_id, partition) in &self.trees {
+                let Some(readers) = partition.subs.paths.get(&path) else {
+                    continue;
+                };
+                if tree_id != tree.id() {
+                    return false;
+                }
+                for &(id, _) in readers.iter() {
+                    let binding = &partition.subs.bindings[id];
+                    if tree.kind(binding.node).is_none() {
+                        continue;
+                    }
+                    if binding_can_run(tree, binding, &self.mounts) {
+                        return false;
+                    }
+                    parked = true;
+                }
+            }
+            for reader in self
+                .state
+                .topology
+                .get(&path)
+                .into_iter()
+                .flat_map(DependentList::iter)
+            {
+                if self
+                    .state
+                    .interner
+                    .index(reader)
+                    .and_then(|index| self.state.paths[index].computed.as_ref())
+                    .is_some_and(|computed| !computed.authored)
+                {
+                    return false;
+                }
+                work.push(reader);
+            }
+        }
+        parked
+    }
+
     fn only_parked_readers(&mut self, tree: &UiTree, path: PathId) -> bool {
         if self
             .slot(path)

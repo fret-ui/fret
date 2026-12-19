@@ -1122,6 +1122,8 @@ pub(super) struct DockContainer {
     pub(super) native: native_dock::NativeDock,
     #[cfg(feature = "backend-wgpu")]
     pub(super) slot_placements: Vec<(SurfaceId, u32)>,
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) staged_panes: super::scheduling::StagedDockPanes,
 }
 
 pub(super) struct DockPresentation {
@@ -1205,6 +1207,8 @@ impl DockContainer {
             native: native_dock::NativeDock::default(),
             #[cfg(feature = "backend-wgpu")]
             slot_placements: Vec::new(),
+            #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+            staged_panes: Default::default(),
         })
     }
 

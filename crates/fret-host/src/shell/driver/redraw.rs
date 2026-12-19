@@ -294,6 +294,146 @@ impl HostSession {
         Ok(super::super::DockComposite { size, rgba })
     }
 
+    /// Advances every visible pane of the primary dock through the production
+    /// `PaneScheduling`, `PaneWakeStats`, and display-list composition path
+    /// without opening a native window.
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub fn step_dock_frame(
+        &mut self,
+        app: &mut impl HostApp,
+        coordinates: super::super::SurfaceCoordinates,
+    ) -> Result<(), HostError> {
+        self.step_dock_frame_with_dt(app, coordinates, 0.)
+    }
+
+    /// Like [`Self::step_dock_frame`], advancing the headless monotonic clock by `dt_seconds`
+    /// so timers and caret blink deadlines settle deterministically without sleeping.
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub fn step_dock_frame_with_dt(
+        &mut self,
+        app: &mut impl HostApp,
+        coordinates: super::super::SurfaceCoordinates,
+        dt_seconds: f32,
+    ) -> Result<(), HostError> {
+        let dt = if dt_seconds.is_finite() && dt_seconds > 0. {
+            dt_seconds
+        } else {
+            0.
+        };
+        let now = match self.headless_clock.as_mut() {
+            Some(clock) => {
+                if dt > 0. {
+                    *clock += Duration::from_secs_f32(dt);
+                }
+                *clock
+            }
+            None => *self.headless_clock.insert(Instant::now()),
+        };
+        self.step_dock_frame_inner(app, coordinates, now, dt, |_, _, _, _, _| {
+            Ok(FrameRequests::default())
+        })
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn step_dock_frame_inner<A: HostApp>(
+        &mut self,
+        app: &mut A,
+        coordinates: super::super::SurfaceCoordinates,
+        now: Instant,
+        dt: f32,
+        before: impl FnMut(
+            &mut A,
+            SurfaceId,
+            &mut HostedSurface,
+            SurfaceFrameInput,
+            &mut TextLayoutCache,
+        ) -> Result<FrameRequests, HostError>,
+    ) -> Result<(), HostError> {
+        let mapping = coordinates.mapping();
+        let environment = super::super::HostEnvironment {
+            theme: self.config.theme,
+            ..Default::default()
+        };
+        app.dock_environment(&environment);
+        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        let palette = dock.chrome_theme(app, &environment);
+        let solved = dock
+            .prepare_with_theme(
+                app,
+                &mut self.text,
+                mapping.logical_size(),
+                mapping.scale(),
+                palette,
+            )
+            .inspect_err(|_| dock.titles.clear(&mut self.text))?;
+        let mut commands = Vec::new();
+        let mut pending_siblings = Vec::new();
+        let mut actions = RedrawActions {
+            profiler: &mut self.profiler,
+            services: (
+                &mut self.clipboard,
+                &mut self.on_action,
+                &mut self.rendering.uploads,
+            )
+                .into(),
+            commands: &mut commands,
+        };
+        let composed = compose_dock_panes(
+            (
+                dock,
+                &solved,
+                DockComposeFrame {
+                    mapping,
+                    now,
+                    palette,
+                    #[cfg(feature = "backend-cpu")]
+                    track_damage: false,
+                    #[cfg(feature = "backend-cpu")]
+                    mapping_matches: false,
+                },
+            ),
+            (&mut self.surfaces, app),
+            (&mut self.text, &mut actions, &mut pending_siblings),
+            |pane, surface, ui, app| {
+                if dt > 0. && !ui.virtual_clock_active() && ui.tree.window_has_focus(ui.root) {
+                    ui.tree.tick_caret(dt);
+                }
+                let mut input = super::super::window::pane_frame_input(pane, ui, dt, mapping);
+                environment.sync(surface, ui, app, &mut input, coordinates);
+                input
+            },
+            || {},
+            before,
+        );
+        let composed = match composed {
+            Ok(composed) => composed,
+            Err(err) => {
+                retain_undelivered_siblings(&mut self.surfaces, pending_siblings);
+                return Err(err);
+            }
+        };
+        if let Err(err) = dock.admit_presentation(&solved) {
+            composed.abort(&mut dock.staged_panes);
+            retain_undelivered_siblings(&mut self.surfaces, pending_siblings);
+            return Err(err);
+        }
+        dock.commit_presentation(solved, mapping);
+        composed.commit(&mut self.surfaces, &mut dock.staged_panes);
+        for sibling in pending_siblings {
+            if let Some((ui, _)) = self.surfaces.get_mut(&sibling) {
+                ui.pane.sibling();
+            }
+        }
+        for command in commands {
+            if let HostCommand::Redraw(target) = command
+                && let Some((ui, _)) = self.surfaces.get_mut(&target)
+            {
+                ui.pane.redraw();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn wake_texture_consumers(&mut self) {
         let uploads = &self.rendering.uploads;
         let revision = uploads.revision();
@@ -396,8 +536,60 @@ struct PaneFrame {
 struct PaneOutput {
     next: bool,
     siblings: Vec<SurfaceId>,
+    commit: Option<super::super::scheduling::StagedPaneCommit>,
     #[cfg(feature = "backend-cpu")]
     damage: DamageRegion,
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+pub(super) struct ComposedDock {
+    panes: super::super::scheduling::StagedDockPanes,
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+impl ComposedDock {
+    pub(super) fn commit(
+        mut self,
+        surfaces: &mut Surfaces,
+        pool: &mut super::super::scheduling::StagedDockPanes,
+    ) {
+        for surface in self.panes.reused.drain(..) {
+            if let Some((ui, _)) = surfaces.get_mut(&surface) {
+                ui.commit_pane(None);
+            }
+        }
+        for (surface, commit) in self.panes.redrawn.drain(..) {
+            if let Some((ui, _)) = surfaces.get_mut(&surface) {
+                ui.commit_pane(Some(commit));
+            }
+        }
+        *pool = self.panes;
+    }
+
+    pub(super) fn abort(mut self, pool: &mut super::super::scheduling::StagedDockPanes) {
+        self.panes.clear();
+        *pool = self.panes;
+    }
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+fn retain_undelivered_siblings(surfaces: &mut Surfaces, siblings: Vec<SurfaceId>) {
+    for sibling in siblings {
+        if let Some((ui, _)) = surfaces.get_mut(&sibling) {
+            ui.pane.sibling();
+        }
+    }
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+struct DockComposeFrame {
+    mapping: fret_render::SurfaceMapping,
+    now: Instant,
+    palette: super::super::DockChromeTheme,
+    #[cfg(feature = "backend-cpu")]
+    track_damage: bool,
+    #[cfg(feature = "backend-cpu")]
+    mapping_matches: bool,
 }
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -430,6 +622,7 @@ impl PaneFrame {
             return Ok(PaneOutput {
                 next: false,
                 siblings: Vec::new(),
+                commit: None,
                 #[cfg(feature = "backend-cpu")]
                 damage: DamageRegion::EMPTY,
             });
@@ -481,10 +674,11 @@ impl PaneFrame {
         };
 
         let next = redraw_after_frame(ui, requests.redraw, frame);
-        ui.finish_pane(update, next, frame.repainted);
+        let commit = Some(ui.stage_pane(update, next, frame.repainted));
         Ok(PaneOutput {
             next,
             siblings: requests.siblings,
+            commit,
             #[cfg(feature = "backend-cpu")]
             damage,
         })
@@ -492,13 +686,21 @@ impl PaneFrame {
 }
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
-fn compose_dock<A: HostApp>(
-    dock: &mut DockContainer,
-    surface: &SolvedWindow,
-    window: &mut NativeWindow,
+fn compose_dock_panes<A: HostApp>(
+    (dock, surface, frame): (&mut DockContainer, &SolvedWindow, DockComposeFrame),
     (surfaces, app): (&mut Surfaces, &mut A),
-    text: &mut TextLayoutCache,
-    actions: &mut RedrawActions<'_>,
+    (text, actions, siblings): (
+        &mut TextLayoutCache,
+        &mut RedrawActions<'_>,
+        &mut Vec<SurfaceId>,
+    ),
+    mut prepare_pane: impl FnMut(
+        fret_dockspace::PanePlacement,
+        SurfaceId,
+        &mut HostedSurface,
+        &mut A,
+    ) -> SurfaceFrameInput,
+    mut on_request_redraw: impl FnMut(),
     mut before: impl FnMut(
         &mut A,
         SurfaceId,
@@ -506,27 +708,26 @@ fn compose_dock<A: HostApp>(
         SurfaceFrameInput,
         &mut TextLayoutCache,
     ) -> Result<FrameRequests, HostError>,
-) -> Result<Vec<SurfaceId>, HostError> {
-    let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());
+) -> Result<ComposedDock, HostError> {
     let mut list = std::mem::take(&mut dock.list);
     let mut titles = std::mem::take(&mut dock.titles);
+    let mut staged = std::mem::take(&mut dock.staged_panes);
+    staged.clear();
     #[cfg(feature = "backend-wgpu")]
     let mut slots = std::mem::take(&mut dock.slot_placements);
     #[cfg(feature = "backend-wgpu")]
     slots.clear();
     list.clear();
     list.set_font_scope(text.font_scope());
-    let mapping = window.coordinates.mapping();
+    let mapping = frame.mapping;
     #[cfg(feature = "backend-cpu")]
-    let track_damage = window.cpu.is_some();
+    let track_damage = frame.track_damage;
     #[cfg(feature = "backend-cpu")]
     let mut chrome = track_damage.then(|| {
         dock.cpu_damage
-            .begin(window.dock_mapping == Some(mapping), list.font_scope());
+            .begin(frame.mapping_matches, list.font_scope());
         std::mem::take(dock.cpu_damage.chrome())
     });
-    let mut siblings = Vec::new();
-    let palette = dock.chrome_theme(app, &window.environment);
     let result = compose_surface(&mut list, mapping, |list| {
         paint_dock_window(
             surface,
@@ -537,7 +738,7 @@ fn compose_dock<A: HostApp>(
                 strips: surface.strips(),
                 layout: Some(surface.layout()),
                 scale: mapping.scale(),
-                palette,
+                palette: frame.palette,
                 #[cfg(feature = "backend-cpu")]
                 chrome: chrome.as_mut(),
                 pane: |pane: fret_dockspace::PanePlacement,
@@ -547,11 +748,7 @@ fn compose_dock<A: HostApp>(
                     let (ui, _) = surfaces
                         .get_mut(&surface)
                         .ok_or(HostError::MissingSurface(surface))?;
-                    if window.active == Some(surface) && !ui.virtual_clock_active() {
-                        window.caret_clock.tick(ui, now);
-                    }
-                    let mut input = window.pane_input(pane, ui, dt, mapping);
-                    window.sync_surface_environment(surface, ui, app, &mut input);
+                    let input = prepare_pane(pane, surface, ui, app);
                     #[cfg(feature = "backend-cpu")]
                     let previous_revision = ui.list.revision();
                     let output = PaneFrame {
@@ -559,14 +756,18 @@ fn compose_dock<A: HostApp>(
                         pane,
                         mapping,
                         input,
-                        now,
+                        now: frame.now,
                         #[cfg(feature = "backend-cpu")]
                         track_damage,
                     }
                     .redraw(ui, app, text, actions, &mut before)?;
                     siblings.extend(output.siblings.into_iter().filter(|id| *id != surface));
                     if output.next {
-                        window.request_redraw();
+                        on_request_redraw();
+                    }
+                    match output.commit {
+                        Some(commit) => staged.redrawn.push((surface, commit)),
+                        None => staged.reused.push(surface),
                     }
                     #[cfg(feature = "backend-cpu")]
                     if track_damage {
@@ -612,7 +813,70 @@ fn compose_dock<A: HostApp>(
     {
         dock.slot_placements = slots;
     }
-    result.map(|()| siblings)
+    match result {
+        Ok(()) => Ok(ComposedDock { panes: staged }),
+        Err(err) => {
+            staged.clear();
+            dock.staged_panes = staged;
+            Err(err)
+        }
+    }
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+fn compose_dock<A: HostApp>(
+    dock: &mut DockContainer,
+    surface: &SolvedWindow,
+    window: &mut NativeWindow,
+    (surfaces, app): (&mut Surfaces, &mut A),
+    (text, actions, siblings): (
+        &mut TextLayoutCache,
+        &mut RedrawActions<'_>,
+        &mut Vec<SurfaceId>,
+    ),
+    before: impl FnMut(
+        &mut A,
+        SurfaceId,
+        &mut HostedSurface,
+        SurfaceFrameInput,
+        &mut TextLayoutCache,
+    ) -> Result<FrameRequests, HostError>,
+) -> Result<ComposedDock, HostError> {
+    let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());
+    let mapping = window.coordinates.mapping();
+    let palette = dock.chrome_theme(app, &window.environment);
+    let mut request_redraw = false;
+    let composed = compose_dock_panes(
+        (
+            dock,
+            surface,
+            DockComposeFrame {
+                mapping,
+                now,
+                palette,
+                #[cfg(feature = "backend-cpu")]
+                track_damage: window.cpu.is_some(),
+                #[cfg(feature = "backend-cpu")]
+                mapping_matches: window.dock_mapping == Some(mapping),
+            },
+        ),
+        (surfaces, app),
+        (text, actions, siblings),
+        |pane, surface, ui, app| {
+            if window.active == Some(surface) && !ui.virtual_clock_active() {
+                window.caret_clock.tick(ui, now);
+            }
+            let mut input = window.pane_input(pane, ui, dt, mapping);
+            window.sync_surface_environment(surface, ui, app, &mut input);
+            input
+        },
+        || request_redraw = true,
+        before,
+    )?;
+    if request_redraw {
+        window.request_redraw();
+    }
+    Ok(composed)
 }
 
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -1928,7 +2192,7 @@ impl<A: HostApp> Driver<A> {
         commands: &mut Vec<HostCommand>,
         #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
-        self.redraw_dock(event_loop, |host, app, display| {
+        self.redraw_dock(event_loop, |host, app, display, siblings| {
             let window = host
                 .windows
                 .get_mut(&HostWindowId::PRIMARY)
@@ -1941,22 +2205,25 @@ impl<A: HostApp> Driver<A> {
                 .ok_or(HostError::BackendUnavailable)?;
             window.sim_frame_at = None;
             let mut continuous = false;
-            let siblings = compose_dock(
+            let composed = compose_dock(
                 dock,
                 display,
                 window,
                 (&mut host.surfaces, app),
-                &mut host.text,
-                &mut RedrawActions {
-                    profiler: &mut host.profiler,
-                    services: (
-                        &mut host.clipboard,
-                        &mut host.on_action,
-                        &mut host.rendering.uploads,
-                    )
-                        .into(),
-                    commands,
-                },
+                (
+                    &mut host.text,
+                    &mut RedrawActions {
+                        profiler: &mut host.profiler,
+                        services: (
+                            &mut host.clipboard,
+                            &mut host.on_action,
+                            &mut host.rendering.uploads,
+                        )
+                            .into(),
+                        commands,
+                    },
+                    siblings,
+                ),
                 |app, surface, ui, input, text| {
                     continuous |=
                         host.driver
@@ -2020,7 +2287,7 @@ impl<A: HostApp> Driver<A> {
                     }
                 }
             }
-            Ok(Some((PresentedFrame::Cpu(stats), siblings)))
+            Ok(Some((PresentedFrame::Cpu(stats), composed)))
         })
     }
 
@@ -2033,7 +2300,7 @@ impl<A: HostApp> Driver<A> {
         commands: &mut Vec<HostCommand>,
         #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
-        self.redraw_dock(event_loop, |host, app, display| {
+        self.redraw_dock(event_loop, |host, app, display, siblings| {
             let window = host
                 .windows
                 .get_mut(&HostWindowId::PRIMARY)
@@ -2059,22 +2326,25 @@ impl<A: HostApp> Driver<A> {
                 .get_or_insert_with(|| fret_wgpu::VelloLayerRenderer::new(&gpu.device, &gpu.queue))
                 .begin_prepass();
             let mut continuous = false;
-            let siblings = compose_dock(
+            let composed = compose_dock(
                 dock,
                 display,
                 window,
                 (&mut host.surfaces, app),
-                &mut host.text,
-                &mut RedrawActions {
-                    profiler: &mut host.profiler,
-                    services: (
-                        &mut host.clipboard,
-                        &mut host.on_action,
-                        &mut host.rendering.uploads,
-                    )
-                        .into(),
-                    commands,
-                },
+                (
+                    &mut host.text,
+                    &mut RedrawActions {
+                        profiler: &mut host.profiler,
+                        services: (
+                            &mut host.clipboard,
+                            &mut host.on_action,
+                            &mut host.rendering.uploads,
+                        )
+                            .into(),
+                        commands,
+                    },
+                    siblings,
+                ),
                 |app, surface, ui, input, text| {
                     continuous |=
                         host.driver
@@ -2197,7 +2467,7 @@ impl<A: HostApp> Driver<A> {
             if continuous {
                 window.request_redraw();
             }
-            Ok(Some((PresentedFrame::Wgpu(stats), siblings)))
+            Ok(Some((PresentedFrame::Wgpu(stats), composed)))
         })
     }
 
@@ -2209,7 +2479,8 @@ impl<A: HostApp> Driver<A> {
             &mut super::super::HostSession,
             &mut A,
             &SolvedWindow,
-        ) -> Result<Option<(PresentedFrame, Vec<SurfaceId>)>, HostError>,
+            &mut Vec<SurfaceId>,
+        ) -> Result<Option<(PresentedFrame, ComposedDock)>, HostError>,
     ) -> Result<(), HostError> {
         let id = HostWindowId::PRIMARY;
         let previous_document = self.session.active_document_context();
@@ -2234,7 +2505,8 @@ impl<A: HostApp> Driver<A> {
             mapping.scale(),
             palette,
         )?;
-        let result = render(host, &mut self.app, &solved);
+        let mut siblings = Vec::new();
+        let result = render(host, &mut self.app, &solved, &mut siblings);
         #[cfg(feature = "devtools")]
         if let Some(dock) = &host.dock {
             for pane in solved.all_panes() {
@@ -2243,13 +2515,28 @@ impl<A: HostApp> Driver<A> {
                 }
             }
         }
-        let Some((stats, siblings)) = result? else {
-            return Ok(());
+        let (stats, composed) = match result {
+            Ok(Some(presented)) => presented,
+            Ok(None) => {
+                retain_undelivered_siblings(&mut self.session.surfaces, siblings);
+                return Ok(());
+            }
+            Err(err) => {
+                retain_undelivered_siblings(&mut self.session.surfaces, siblings);
+                return Err(err);
+            }
         };
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
         // All fallible admission is complete before retiring old input routes.
         // Dispatch terminal events while the old keyed bindings still resolve.
-        let retired = dock.admit_presentation(&solved)?;
+        let retired = match dock.admit_presentation(&solved) {
+            Ok(retired) => retired,
+            Err(err) => {
+                composed.abort(&mut dock.staged_panes);
+                retain_undelivered_siblings(&mut self.session.surfaces, siblings);
+                return Err(err);
+            }
+        };
         for surface in retired.into_iter().flatten() {
             self.cancel_pane_captures(event_loop, surface);
             self.settle_surface_drag(event_loop, surface);
@@ -2260,6 +2547,7 @@ impl<A: HostApp> Driver<A> {
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
         let next_overlay = solved.overlay_surface().zip(solved.overlay);
         dock.commit_presentation(solved, mapping);
+        composed.commit(&mut self.session.surfaces, &mut dock.staged_panes);
         let closing: Vec<_> = dock.closing.iter().copied().collect();
         #[cfg(feature = "backend-cpu")]
         self.session.capture_mismatched_layouts.clear();

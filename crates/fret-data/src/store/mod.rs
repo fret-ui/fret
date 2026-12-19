@@ -25,7 +25,10 @@ mod tests;
 
 pub use attribution::{WriteAttribution, WriteSource};
 pub(crate) use columns::ValueColumns;
-pub use diagnostics::{BindingSubscriber, InspectedValue, InspectionWriteError, PathInspection};
+pub use diagnostics::{
+    BindingSubscriber, InspectedValue, InspectionWriteError, PathInspection, PublicWrite,
+    PublicWriteCursor, PublicWriteKind,
+};
 pub use fallback::SharedReadStore;
 pub use ingress::StoreIngressQueue;
 pub use patch_value::ValueStep;
@@ -55,6 +58,7 @@ use subscriptions::{BindingId, TreeSubscriptions};
 use attribution::{AttributionUndo, Attributions};
 use columns::SavedValue;
 use computed::{DependentList, RankedWork};
+use diagnostics::PublicWriteLog;
 use format::BufferedFormat;
 use ingress::Ingress;
 
@@ -173,6 +177,7 @@ pub struct DataStore {
     fallback: Option<Box<fallback::Fallback>>,
     ingress: Option<Ingress>,
     attributions: Option<Attributions>,
+    public_writes: PublicWriteLog,
     journal: Option<Journal>,
     touched_path_buffers: Vec<TouchedPaths>,
     bundle_change_buffers: Vec<FxHashSet<PathId>>,
@@ -191,7 +196,7 @@ impl Default for DataStore {
     accessors! {
         fn default() -> Self = Self {
             id: StoreId(next_id()), value_revision: 0, privacy_generation: 0, evaluation_faults: EvaluationFaultCounts::default(), trees: FxHashMap::default(), surface_env: BTreeMap::new(), surface_removals: FxHashMap::default(), scratch: EvalScratch::default(),
-            formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), fallback: None, ingress: None, attributions: None, bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(), icon_registry: Default::default(),
+            formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), fallback: None, ingress: None, attributions: None, public_writes: PublicWriteLog::default(), bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(), icon_registry: Default::default(),
             journal: None, batch: None, retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
             row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(), value_lenses: FxHashMap::default(), nested_vector_readers: FxHashMap::default(),
             retiring_projections: FxHashMap::default(), events: FxHashMap::default(),
@@ -412,6 +417,7 @@ impl DataStore {
                     let slot = &mut self.state.paths[index];
                     slot.revision = slot.revision.wrapping_add(1);
                     self.value_revision = self.value_revision.wrapping_add(1);
+                    self.record_public_write(path, PublicWriteKind::Store);
                 }
             }
             _ => return false,
@@ -712,6 +718,7 @@ impl DataStore {
                             slot.revision = slot.revision.wrapping_add(1);
                             self.value_changed(path, old.as_ref(), None);
                         }
+                        self.mark_fallback_shadowed(path);
                     }
                     None => {
                         if let Some(path) = self.find_path(name)
@@ -885,13 +892,19 @@ impl DataStore {
         if self.state.values.shared(index).is_some() && self.state.value_equals_at(index, &value) {
             self.touch(path);
             self.state.values.replace(index, value);
+            self.mark_fallback_shadowed(path);
             return false;
         }
-        if !self.state.paths[index].initialized {
+        let claimed = !self.state.paths[index].initialized;
+        if claimed {
             self.touch(path);
             self.state.paths[index].initialized = true;
         }
-        self.write_from(path, value, cause)
+        let changed = self.write_from(path, value, cause);
+        if claimed {
+            self.mark_fallback_shadowed(path);
+        }
+        changed
     }
 
     fn write(&mut self, path: PathId, value: UiValue) -> bool {

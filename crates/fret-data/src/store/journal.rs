@@ -33,6 +33,8 @@ pub(super) struct Journal {
     pub(super) surface_updates: SmallVec<[((TreeId, NodeId), PublishedSurfaceEnvironment); 1]>,
     pub(super) local_edits: FxHashMap<LocalAddress, Option<LocalEdit>>,
     bundle_changes: FxHashSet<PathId>,
+    pub(super) fallback_claims: SmallVec<[PathId; 2]>,
+    pub(super) public_writes: SmallVec<[(PathId, PublicWriteKind); 4]>,
     value_revision: u64,
     privacy_generation: u64,
     evaluation_faults: EvaluationFaultCounts,
@@ -614,6 +616,24 @@ impl DataStore {
             })
     }
 
+    /// Whether the next sync or publication for `tree` has pending input, fallback,
+    /// localizer, derived computed, material paint, or binding work.
+    pub fn has_pending_sync(&self, tree: &UiTree) -> bool {
+        let locale_revision = self.state.localizer.as_deref().map(Localizer::revision);
+        let material_revision = self.materials.revision();
+        self.has_pending_publication(tree)
+            || self.state.environment.locale_revision != Some(locale_revision)
+            || self.has_pending_derived_work(tree)
+            || (material_revision != 0
+                && self
+                    .material_paint_revisions
+                    .get(&tree.id())
+                    .copied()
+                    .unwrap_or(0)
+                    != material_revision)
+            || self.has_pending_bindings(tree)
+    }
+
     pub(crate) fn staged_revision(&self) -> u64 {
         self.batch.as_ref().map_or(0, |batch| batch.revision)
     }
@@ -826,6 +846,8 @@ impl DataStore {
             surface_updates: SmallVec::new(),
             local_edits: FxHashMap::default(),
             bundle_changes: self.bundle_change_buffers.pop().unwrap_or_default(),
+            fallback_claims: SmallVec::new(),
+            public_writes: SmallVec::new(),
             value_revision: self.value_revision,
             privacy_generation: self.privacy_generation,
             evaluation_faults: self.evaluation_faults,
@@ -875,6 +897,12 @@ impl DataStore {
             parent
                 .bundle_changes
                 .extend(checkpoint.bundle_changes.iter().copied());
+            for path in checkpoint.fallback_claims {
+                if !parent.fallback_claims.contains(&path) {
+                    parent.fallback_claims.push(path);
+                }
+            }
+            parent.public_writes.extend(checkpoint.public_writes);
             self.recycle_bundle_changes(checkpoint.bundle_changes);
             self.recycle_touched_paths(checkpoint.touched);
         } else {
@@ -924,6 +952,8 @@ impl DataStore {
                 || !journal.surface_updates.is_empty()
                 || !journal.local_edits.is_empty()
                 || !journal.bundle_changes.is_empty()
+                || !journal.fallback_claims.is_empty()
+                || !journal.public_writes.is_empty()
                 || journal.actions != self.state.actions.checkpoint()
                 || !journal.attributions.is_empty()
                 || journal.evaluation_faults != self.evaluation_faults
@@ -963,6 +993,14 @@ impl DataStore {
     fn commit_checkpoint(&mut self, journal: Journal) {
         for &path in &journal.bundle_changes {
             self.bundle_changes.changed(path);
+        }
+        for path in journal.fallback_claims {
+            self.sync_fallback_shadowed(path);
+        }
+        for (path, kind) in journal.public_writes {
+            if self.state.interner.resolve(path).is_some() {
+                self.public_writes.record(path, kind);
+            }
         }
         self.recycle_bundle_changes(journal.bundle_changes);
         self.recycle_touched_paths(journal.touched);
@@ -1023,6 +1061,17 @@ impl DataStore {
             journal.bundle_changes.insert(path);
         } else {
             self.bundle_changes.changed(path);
+        }
+    }
+
+    pub(super) fn record_public_write(&mut self, path: PathId, kind: PublicWriteKind) {
+        if self.state.interner.resolve(path).is_none() {
+            return;
+        }
+        if let Some(journal) = &mut self.journal {
+            journal.public_writes.push((path, kind));
+        } else {
+            self.public_writes.record(path, kind);
         }
     }
 }

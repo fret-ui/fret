@@ -26,6 +26,7 @@ pub enum PaneScheduling {
 #[derive(Debug, Default)]
 pub(super) struct PaneState {
     painted: Option<PaintedPane>,
+    uncommitted: bool,
     input: bool,
     explicit: bool,
     sibling: bool,
@@ -33,7 +34,7 @@ pub(super) struct PaneState {
     #[cfg(feature = "devtools")]
     stats: PaneWakeStats,
     #[cfg(feature = "devtools")]
-    revisions: Vec<(fret_data::PathId, u64)>,
+    write_cursor: fret_data::PublicWriteCursor,
 }
 
 #[derive(Debug)]
@@ -48,6 +49,7 @@ struct PaintedPane {
     list: u64,
     store: fret_data::store::StoreId,
     revision: u64,
+    material_revision: u64,
 }
 
 impl PaneState {
@@ -62,34 +64,6 @@ impl PaneState {
     pub(super) fn sibling(&mut self) {
         self.sibling = true;
     }
-
-    #[cfg(feature = "devtools")]
-    fn observe_writes(&mut self, store: &fret_data::DataStore) -> Option<fret_data::PathId> {
-        // The publisher's inbox is private. Compare public path revisions only
-        // on a store change, without copying values or retaining their names.
-        let mut changed = None;
-        let mut count = 0;
-        for (key, _, _) in store.inspect_paths(usize::MAX) {
-            if store.is_diagnostic_redacted(key) {
-                continue;
-            }
-            let revision = store.revision(key).unwrap_or_default();
-            let entry = (key, revision);
-            if self.revisions.get(count) != Some(&entry) {
-                if revision != 0 || self.revisions.get(count).is_some_and(|old| old.0 == key) {
-                    changed.get_or_insert(key);
-                }
-                if count == self.revisions.len() {
-                    self.revisions.push(entry);
-                } else {
-                    self.revisions[count] = entry;
-                }
-            }
-            count += 1;
-        }
-        self.revisions.truncate(count);
-        changed
-    }
 }
 
 pub(super) struct PaneUpdate {
@@ -99,6 +73,33 @@ pub(super) struct PaneUpdate {
     reason: PaneWakeReason,
     #[cfg(feature = "devtools")]
     fallback: bool,
+    #[cfg(feature = "devtools")]
+    after_begin_cursor: fret_data::PublicWriteCursor,
+}
+
+#[derive(Debug)]
+pub(super) struct StagedPaneCommit {
+    painted: PaintedPane,
+    next_frame: bool,
+    #[cfg(feature = "devtools")]
+    reason: PaneWakeReason,
+    #[cfg(feature = "devtools")]
+    rebuilt: usize,
+    #[cfg(feature = "devtools")]
+    end_cursor: fret_data::PublicWriteCursor,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct StagedDockPanes {
+    pub(super) reused: Vec<SurfaceId>,
+    pub(super) redrawn: Vec<(SurfaceId, StagedPaneCommit)>,
+}
+
+impl StagedDockPanes {
+    pub(super) fn clear(&mut self) {
+        self.reused.clear();
+        self.redrawn.clear();
+    }
 }
 
 impl HostedSurface {
@@ -125,16 +126,18 @@ impl HostedSurface {
                 || self.list.font_scope() != fonts
         });
         let written = last.is_some_and(|old| old.revision != self.store.value_revision());
+        let material_changed = last
+            .is_some_and(|old| old.material_revision != self.store.material_registry().revision());
         let nanos = self.control_clock_ns(now);
         let demand = self.wake_demand(nanos).demand;
         let animation = self.pane.next_frame
             || self.tree.has_anim_frame_request()
             || self.tree.has_active_animations()
-            || self.tree.caret_redraw_after(self.root).is_some()
             || demand == WakeDemand::ContinuousFrame
             || demand.deadline_ns().is_some_and(|due| due <= nanos)
             || self.shortcut_deadline().is_some_and(|due| due <= now);
-        let pending = self.store.has_pending_publication(&self.tree)
+        let pending = self.store.has_pending_sync(&self.tree)
+            || material_changed
             || self.tree.has_dirty_surface_visuals(self.root)
             || self.tree.active_frame_epoch().is_some()
             || !self.delivered_edits.is_empty();
@@ -142,49 +145,74 @@ impl HostedSurface {
         let dynamic = on_dirty && (app.sim_clock_active(id) || app.pane_has_pending_work(id));
         #[cfg(feature = "devtools")]
         let pending = pending || self.inspector.is_open();
-        if on_dirty
-            && !(geometry
-                || written
-                || animation
-                || pending
-                || dynamic
-                || self.pane.input
-                || self.pane.explicit
-                || self.pane.sibling)
-            && !self.has_mount_feedback(id, app)
-        {
-            self.pending_environment = None;
-            #[cfg(feature = "devtools")]
-            self.pane.stats.record_reuse();
+        let uncommitted = self.pane.uncommitted;
+        let dirty_before_mounts = geometry
+            || uncommitted
+            || written
+            || animation
+            || pending
+            || dynamic
+            || self.pane.input
+            || self.pane.explicit
+            || self.pane.sibling;
+        let mount_feedback = (!dirty_before_mounts && (on_dirty || cfg!(feature = "devtools")))
+            && self.has_mount_feedback(id, app);
+        if on_dirty && !dirty_before_mounts && !mount_feedback {
             return None;
         }
 
         #[cfg(feature = "devtools")]
-        let reason = if last.is_none() {
-            PaneWakeReason::InitialMount
-        } else if written && let Some(key) = self.pane.observe_writes(&self.store) {
-            PaneWakeReason::StoreWrite { key }
-        } else if self.pane.input {
-            PaneWakeReason::Input
-        } else if self.pane.sibling {
-            PaneWakeReason::SiblingRedraw
-        } else if self.pane.explicit {
-            PaneWakeReason::ExplicitRedraw
-        } else if geometry {
-            PaneWakeReason::GeometryOrEnvironment
-        } else if animation {
-            PaneWakeReason::AnimationOrTimer
-        } else if pending || dynamic || written {
-            PaneWakeReason::PendingWork
-        } else {
-            PaneWakeReason::AlwaysBeforeFrame
+        let (reason, after_begin_cursor) = {
+            let store_switched = last.is_none_or(|old| old.store != self.store.id());
+            let mut cursor = if store_switched {
+                self.store.public_write_cursor()
+            } else {
+                self.pane.write_cursor
+            };
+            let mut store_key = None;
+            let mut fallback_key = None;
+            if written && !store_switched {
+                self.store
+                    .visit_public_writes(&mut cursor, |event| match event.kind {
+                        fret_data::PublicWriteKind::SharedFallback => {
+                            fallback_key.get_or_insert(event.path);
+                        }
+                        _ => {
+                            store_key.get_or_insert(event.path);
+                        }
+                    });
+            } else {
+                cursor = self.store.public_write_cursor();
+            }
+            let reason = if last.is_none() {
+                PaneWakeReason::InitialMount
+            } else if let Some(key) = fallback_key {
+                PaneWakeReason::SharedFallback { key }
+            } else if let Some(key) = store_key {
+                PaneWakeReason::StoreWrite { key }
+            } else if self.pane.input {
+                PaneWakeReason::Input
+            } else if self.pane.sibling {
+                PaneWakeReason::SiblingRedraw
+            } else if self.pane.explicit {
+                PaneWakeReason::ExplicitRedraw
+            } else if geometry {
+                PaneWakeReason::GeometryOrEnvironment
+            } else if animation {
+                PaneWakeReason::AnimationOrTimer
+            } else if pending || dynamic || mount_feedback || uncommitted || written {
+                PaneWakeReason::PendingWork
+            } else {
+                PaneWakeReason::AlwaysBeforeFrame
+            };
+            (reason, cursor)
         };
-        // A failed callback or extraction must never make a partial list reusable.
-        let previous = self.pane.painted.take();
+        // A failed callback, extraction, or window commit must never make a partial frame reusable.
+        self.pane.uncommitted = true;
         let environment = if geometry {
             self.pending_environment.clone()
         } else {
-            previous.and_then(|old| old.environment)
+            last.and_then(|old| old.environment.clone())
         };
         Some(PaneUpdate {
             painted: PaintedPane {
@@ -198,12 +226,15 @@ impl HostedSurface {
                 list: self.list.revision(),
                 store: self.store.id(),
                 revision: self.store.value_revision(),
+                material_revision: self.store.material_registry().revision(),
             },
-            force_extract: geometry && on_dirty,
+            force_extract: (geometry || uncommitted) && on_dirty,
             #[cfg(feature = "devtools")]
             reason,
             #[cfg(feature = "devtools")]
             fallback: self.store.has_pending_fallback(),
+            #[cfg(feature = "devtools")]
+            after_begin_cursor,
         })
     }
 
@@ -213,43 +244,75 @@ impl HostedSurface {
             || bundles.any(|bundle| bundle.has_pending_container_feedback(&self.tree, self.root))
     }
 
-    pub(super) fn finish_pane(
-        &mut self,
+    pub(super) fn stage_pane(
+        &self,
         mut update: PaneUpdate,
         next_frame: bool,
         repainted: bool,
-    ) {
+    ) -> StagedPaneCommit {
         #[cfg(feature = "devtools")]
-        {
+        let (reason, rebuilt, end_cursor) = {
             let mut reason = update.reason;
-            if reason == PaneWakeReason::InitialMount
-                || update.painted.revision != self.store.value_revision()
-            {
-                let key = self.pane.observe_writes(&self.store);
-                if update.fallback
-                    && reason != PaneWakeReason::InitialMount
-                    && let Some(key) = key
-                {
+            let mut cursor = update.after_begin_cursor;
+            let mut fallback_key = None;
+            if update.fallback && reason != PaneWakeReason::InitialMount {
+                self.store.visit_public_writes(&mut cursor, |event| {
+                    if event.kind == fret_data::PublicWriteKind::SharedFallback {
+                        fallback_key.get_or_insert(event.path);
+                    }
+                });
+                if let Some(key) = fallback_key {
                     reason = PaneWakeReason::SharedFallback { key };
                 }
+            } else {
+                cursor = self.store.public_write_cursor();
             }
             let rebuilt = if repainted {
                 self.paint_cache.last_stats().visited_nodes()
             } else {
                 0
             };
-            self.pane.stats.record_wake(reason, rebuilt);
-        }
+            (reason, rebuilt, cursor)
+        };
         #[cfg(not(feature = "devtools"))]
         let _ = repainted;
         update.painted.layout = self.tree.settled_layout_revision();
         update.painted.list = self.list.revision();
         update.painted.revision = self.store.value_revision();
-        self.pane.painted = Some(update.painted);
-        self.pane.next_frame = next_frame;
-        self.pane.input = false;
-        self.pane.explicit = false;
-        self.pane.sibling = false;
+        update.painted.material_revision = self.store.material_registry().revision();
+        StagedPaneCommit {
+            painted: update.painted,
+            next_frame,
+            #[cfg(feature = "devtools")]
+            reason,
+            #[cfg(feature = "devtools")]
+            rebuilt,
+            #[cfg(feature = "devtools")]
+            end_cursor,
+        }
+    }
+
+    pub(super) fn commit_pane(&mut self, commit: Option<StagedPaneCommit>) {
+        match commit {
+            None => {
+                self.pending_environment = None;
+                #[cfg(feature = "devtools")]
+                self.pane.stats.record_reuse();
+            }
+            Some(staged) => {
+                #[cfg(feature = "devtools")]
+                {
+                    self.pane.write_cursor = staged.end_cursor;
+                    self.pane.stats.record_wake(staged.reason, staged.rebuilt);
+                }
+                self.pane.painted = Some(staged.painted);
+                self.pane.uncommitted = false;
+                self.pane.next_frame = staged.next_frame;
+                self.pane.input = false;
+                self.pane.explicit = false;
+                self.pane.sibling = false;
+            }
+        }
     }
 }
 

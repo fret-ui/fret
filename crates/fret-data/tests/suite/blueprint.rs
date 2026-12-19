@@ -333,6 +333,67 @@ export component Main() {
 }
 
 #[test]
+fn projected_row_writes_enforce_source_list_extern_contract() {
+    use std::collections::BTreeMap;
+
+    let source = r#"@fret(1)
+struct Pos {
+    x: Int,
+    y: Int,
+}
+struct Item {
+    id: Int,
+    pos: Pos,
+}
+extern items: List<Item> = "scene.items"
+export component Main() {
+    box()
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let items = store.path("scene.items");
+    let initial_row = UiValue::from(BTreeMap::from([
+        ("id".into(), UiValue::I64(1)),
+        (
+            "pos".into(),
+            UiValue::from(BTreeMap::from([
+                ("x".into(), UiValue::I64(10)),
+                ("y".into(), UiValue::I64(20)),
+            ])),
+        ),
+    ]));
+    assert!(store.set(items, UiValue::from(vec![initial_row.clone()])));
+    let _mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+
+    let projected_pos = store
+        .project_row(items, "id", &fret_data::ValueKey::I64(1), 0, "pos")
+        .unwrap();
+    let projected_x = store
+        .project_row(items, "id", &fret_data::ValueKey::I64(1), 0, "pos.x")
+        .unwrap();
+    let before_rev = (store.value_revision(), store.revision(items));
+
+    // Type-mismatched nested write via set_object_field on a row projection must be rejected.
+    assert!(!store.set_object_field(projected_pos, "x", UiValue::Bool(true)));
+    // Type-mismatched direct set on a row projection must also be rejected.
+    assert!(!store.set(projected_x, UiValue::Bool(true)));
+    assert_eq!((store.value_revision(), store.revision(items)), before_rev);
+    assert_eq!(store.get(items), Some(&UiValue::from(vec![initial_row])));
+
+    // A contract-conforming nested write succeeds and propagates cleanly.
+    assert!(store.set_object_field(projected_pos, "x", UiValue::I64(99)));
+    assert_eq!(store.get(projected_x), Some(&UiValue::I64(99)));
+}
+
+#[test]
 fn required_inout_parameters_route_edits_to_the_calling_path() {
     let source = r#"@fret(1)
 extern name: String = "player.name"

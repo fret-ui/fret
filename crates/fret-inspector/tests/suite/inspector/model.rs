@@ -2382,3 +2382,402 @@ fn exercise_document_popup(
     inspector.sync_document(tree, store, &document).unwrap();
     popup.sync_inspector(tree, store, inspector).unwrap();
 }
+
+#[test]
+fn open_switch_and_mid_drag_target_deletion_clear_document_color_preview() {
+    use fret_inspector::{
+        ColorEditTarget, ColorPickerSession, EditReceipt, InspectorDocument, InspectorSession,
+        ReflectedDocument, WriteRejection,
+        color::{ColorPickerParts, ColorPickerPopover},
+    };
+
+    struct RecordingDocument<'a> {
+        entries: &'a mut Entries,
+        history: EditHistory<DocumentEdit>,
+        previews: Vec<(String, Option<Color>)>,
+    }
+
+    impl InspectorDocument for RecordingDocument<'_> {
+        fn targets(&self) -> &dyn InspectorTargets {
+            self.entries
+        }
+        fn apply_edit(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
+            ReflectedDocument::new(self.entries, &mut self.history).apply_edit(edit)
+        }
+        fn color_preview(&mut self, target: &ColorEditTarget, preview: Option<Color>) {
+            self.previews.push((target.path().to_owned(), preview));
+        }
+    }
+
+    let blueprint = studio_blueprint_with_source(
+        r#"import { PropertyInspector, InspectorModel as StudioModel, studio_dark, compact } from "@fret_ui/studio""#,
+        r#"
+struct InspectorFieldRow {
+    id: String
+    role: String
+    label: String
+    in_favorites: Bool
+    editor: String
+    kind: String? = null
+    path: String? = null
+    depth: Int? = null
+    state: String? = null
+    value: String? = null
+    number_value: Number? = null
+    int_value: Int? = null
+    uint_value: u64? = null
+    bool_value: Bool? = null
+    color_value: Color? = null
+    vec2_value: List<Number>? = null
+    vec3_value: List<Number>? = null
+    vec4_value: List<Number>? = null
+    count: Int? = null
+    optional: Bool? = null
+    present: Bool? = null
+    presence_state: String? = null
+    keyframe: String? = null
+    override_state: String? = null
+    read_only: Bool? = null
+    driven: Bool? = null
+    favorite: Bool? = null
+    read_only_reason: String? = null
+    reason: String? = null
+    error_code: String? = null
+    error: String? = null
+    list_item: Bool? = null
+    widget: String? = null
+    options: List<String>? = null
+    unit: String? = null
+    tooltip: String? = null
+    precision: Int? = null
+    step: Number? = null
+    expanded: Bool? = null
+}
+
+extern readonly selection: InspectorModel
+extern readonly rows: List<InspectorRow>
+extern editors: List<InspectorFieldRow>
+extern readonly studio_model: StudioModel
+
+export component Main() {
+    state query: String = ""
+    reflection_inspector &panel(model: selection, rows: rows, editors: editors, studio_model: studio_model) {
+        PropertyInspector(model: studio_model, query <=> query, w: 800dp, h: 800dp)
+            @theme(apply: [studio_dark, compact])
+    }
+}
+"#,
+    );
+    let mut tags = CONTROL_TAGS.to_vec();
+    tags.extend([InspectorParts::TAG_SPEC, ColorPickerParts::STUDIO_TAG]);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let model = InspectorModel {
+        document: DOCUMENT,
+        targets: vec![A],
+    };
+    let selection = store.path("selection");
+    assert!(store.set(selection, model.to_value()));
+    initialize_rows(&mut store);
+    let editors = store.path("editors");
+    assert!(store.set(editors, UiValue::List([].into())));
+    let studio = store.path("studio_model");
+    assert!(store.set(studio, model.initial_studio_value()));
+    let mount = blueprint
+        .compile(&tags)
+        .unwrap()
+        .mount(&mut tree, &mut store, "Main", tracked_mount())
+        .unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let mut controller = InspectorController::default();
+    controller.set_selection(DOCUMENT, [A]);
+    let mut entry = Entry::new();
+    let tint_color = Color::from_linear(0.25, 0.5, 0.75, 1.0);
+    let accent_color = Color::from_linear(0.9, 0.2, 0.1, 1.0);
+    entry.values.insert("tint", tint_color.into());
+    entry.weight_kind = Some(FieldKind::Rgb);
+    entry.local = Some(accent_color.into());
+    let mut entries = Entries(BTreeMap::from([(target(A), entry)]));
+    let mut session =
+        InspectorSession::attach(&tree, &mut store, mount, panel, controller).unwrap();
+    session.sync_reflection(&mut tree, &entries);
+    session.publish(&mut tree, &mut store).unwrap();
+
+    let mut base = BaseRuntime::default();
+    base.attach(&mut tree, &mut store, session.mount()).unwrap();
+
+    let field_by_path = |store: &DataStore, path: &str| {
+        store.public_value(studio).unwrap().as_object().unwrap()["groups"]
+            .as_list()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g.as_object().unwrap()["fields"].as_list().unwrap())
+            .map(|f| f.as_object().unwrap())
+            .find(|f| {
+                f["address"]
+                    .as_str()
+                    .is_some_and(|addr| addr.ends_with(&format!("field/{path}")))
+            })
+            .unwrap()
+            .clone()
+    };
+    let popover_for = |tree: &UiTree,
+                       store: &DataStore,
+                       session: &InspectorSession,
+                       base: &BaseRuntime,
+                       row_id: u64| {
+        let controls = session
+            .mount()
+            .live_nodes()
+            .find(|&node| {
+                session.mount().tag(node) == Some(ColorPickerParts::STUDIO_TAG.tag)
+                    && session.mount().authored_row_key(store, node) == Some(row_id)
+            })
+            .unwrap();
+        let popover_node = std::iter::successors(tree.parent(controls), |&n| tree.parent(n))
+            .find(|&n| session.mount().tag(n) == Some("popover"))
+            .unwrap();
+        let control_state = base.state(base.control(popover_node).unwrap()).unwrap();
+        let trigger = control_state.part(PartId("trigger")).unwrap();
+        ColorPickerPopover::studio(tree, session.mount(), trigger).unwrap()
+    };
+
+    let tint = field_by_path(&store, "tint");
+    let tint_id = tint["id"].as_u64().unwrap();
+    let tint_addr = tint["address"].as_str().unwrap().to_owned();
+    let accent = field_by_path(&store, "weight");
+    let accent_id = accent["id"].as_u64().unwrap();
+    let accent_addr = accent["address"].as_str().unwrap().to_owned();
+
+    let mut color_session = ColorPickerSession::<ColorEditTarget>::default();
+    let tint_popover = popover_for(&tree, &store, &session, &base, tint_id);
+    let tint_target = session
+        .color_edit_target(&tree, tint_popover.trigger(), &tint_addr)
+        .unwrap();
+    let mut document = RecordingDocument {
+        entries: &mut entries,
+        history: EditHistory::default(),
+        previews: Vec::new(),
+    };
+    color_session
+        .open_inspector_with_document(
+            &mut tree,
+            &mut store,
+            &mut session,
+            tint_popover,
+            tint_target,
+            &mut document,
+        )
+        .unwrap();
+    session.publish(&mut tree, &mut store).unwrap();
+
+    let surface = session.mount().root();
+    let layout = || LayoutPass::new(ViewportMetrics::new([1000.0, 1000.0]));
+    tree.layout(layout());
+    base.flush(&mut tree, &mut store, session.mount_mut())
+        .unwrap();
+    tree.layout(layout());
+    let plane = color_session.part(&tree, session.mount(), "plane").unwrap();
+    let rect = tree.visual_bounds(plane).unwrap();
+    let start = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+    let drag = [start[0] + 10., start[1] + 12.];
+    for event in [
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start),
+        PointerPhase::Move([10., 12.]).at(PointerId::Mouse, drag),
+    ] {
+        let mut response = base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            event.clone(),
+            Default::default(),
+        );
+        color_session
+            .handle_input(
+                &mut tree,
+                &mut store,
+                surface,
+                &event,
+                &mut response,
+                |_, _, _| None,
+            )
+            .unwrap();
+        let settled = color_session
+            .settle_inspector_with_document(&mut tree, &mut store, &mut session, &mut document)
+            .unwrap();
+        assert!(!settled.closed);
+    }
+    assert!(
+        document
+            .previews
+            .last()
+            .is_some_and(|(path, preview)| path == "tint" && preview.is_some())
+    );
+    document.previews.clear();
+
+    // P2-6: Switching directly from target A ("tint") to target B ("weight") via
+    // open_inspector_with_document must clear A's preview via color_preview(A, None).
+    let accent_popover = popover_for(&tree, &store, &session, &base, accent_id);
+    let accent_target = session
+        .color_edit_target(&tree, accent_popover.trigger(), &accent_addr)
+        .unwrap();
+    color_session
+        .open_inspector_with_document(
+            &mut tree,
+            &mut store,
+            &mut session,
+            accent_popover,
+            accent_target,
+            &mut document,
+        )
+        .unwrap();
+    assert_eq!(document.previews, vec![("tint".to_owned(), None)]);
+    session.publish(&mut tree, &mut store).unwrap();
+    tree.layout(layout());
+    base.flush(&mut tree, &mut store, session.mount_mut())
+        .unwrap();
+    tree.layout(layout());
+
+    // Start dragging target B ("weight") so it has an active live preview.
+    let plane = color_session.part(&tree, session.mount(), "plane").unwrap();
+    let rect = tree.visual_bounds(plane).unwrap();
+    let start = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+    let drag1 = [start[0] + 8., start[1] + 8.];
+    let drag2 = [start[0] + 16., start[1] + 16.];
+    for event in [
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start),
+        PointerPhase::Move([8., 8.]).at(PointerId::Mouse, drag1),
+    ] {
+        let mut response = base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            event.clone(),
+            Default::default(),
+        );
+        color_session
+            .handle_input(
+                &mut tree,
+                &mut store,
+                surface,
+                &event,
+                &mut response,
+                |_, _, _| None,
+            )
+            .unwrap();
+        color_session
+            .settle_inspector_with_document(&mut tree, &mut store, &mut session, &mut document)
+            .unwrap();
+    }
+    assert!(
+        document
+            .previews
+            .last()
+            .is_some_and(|(path, preview)| path == "weight" && preview.is_some())
+    );
+    document.previews.clear();
+
+    // P2-6 open-error path: failing to open an invalid popover while target B has an active
+    // preview must still clear target B's preview via color_preview(B, None).
+    let broken_popover = ColorPickerPopover::new(
+        tint_popover.trigger(),
+        tint_popover.panel(),
+        panel, // not a color-picker-controls node
+        store.path("broken_open"),
+    );
+    let tint_target_retry = session
+        .color_edit_target(&tree, tint_popover.trigger(), &tint_addr)
+        .unwrap();
+    assert!(
+        color_session
+            .open_inspector_with_document(
+                &mut tree,
+                &mut store,
+                &mut session,
+                broken_popover,
+                tint_target_retry,
+                &mut document,
+            )
+            .is_err()
+    );
+    assert_eq!(document.previews, vec![("weight".to_owned(), None)]);
+    assert!(color_session.controller().is_none());
+
+    // Reopen "weight" and start a drag, then delete the sole reflected target mid-drag BEFORE
+    // settle_inspector_with_document runs refresh(document.targets()).
+    let accent_target2 = session
+        .color_edit_target(&tree, accent_popover.trigger(), &accent_addr)
+        .unwrap();
+    color_session
+        .open_inspector_with_document(
+            &mut tree,
+            &mut store,
+            &mut session,
+            accent_popover,
+            accent_target2,
+            &mut document,
+        )
+        .unwrap();
+    session.publish(&mut tree, &mut store).unwrap();
+    tree.layout(layout());
+    base.flush(&mut tree, &mut store, session.mount_mut())
+        .unwrap();
+    tree.layout(layout());
+    let plane = color_session.part(&tree, session.mount(), "plane").unwrap();
+    let rect = tree.visual_bounds(plane).unwrap();
+    let start = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+    for event in [
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start),
+        PointerPhase::Move([8., 8.]).at(PointerId::Mouse, drag1),
+    ] {
+        let mut response = base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            event.clone(),
+            Default::default(),
+        );
+        color_session
+            .handle_input(
+                &mut tree,
+                &mut store,
+                surface,
+                &event,
+                &mut response,
+                |_, _, _| None,
+            )
+            .unwrap();
+        color_session
+            .settle_inspector_with_document(&mut tree, &mut store, &mut session, &mut document)
+            .unwrap();
+    }
+    document.previews.clear();
+
+    // Delete the sole reflected target mid-drag, then queue another drag move and settle.
+    document.entries.0.clear();
+    let next_move = PointerPhase::Move([8., 8.]).at(PointerId::Mouse, drag2);
+    let mut response = base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        next_move.clone(),
+        Default::default(),
+    );
+    color_session
+        .handle_input(
+            &mut tree,
+            &mut store,
+            surface,
+            &next_move,
+            &mut response,
+            |_, _, _| None,
+        )
+        .unwrap();
+    // P2-7: settle_inspector_with_document must detect the target disappeared after refresh,
+    // immediately close the gesture, and emit ONLY color_preview(old, None) — never Some(...).
+    let settled = color_session
+        .settle_inspector_with_document(&mut tree, &mut store, &mut session, &mut document)
+        .unwrap();
+    assert!(settled.closed);
+    assert!(color_session.controller().is_none());
+    assert_eq!(document.previews, vec![("weight".to_owned(), None)]);
+}
