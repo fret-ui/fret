@@ -1063,6 +1063,15 @@ where
                     };
                     self.tab_label(member, &row.slots, clip, palette.ink, fill, true);
                     if let Some(close) = row.close_bounds() {
+                        let target = self.titles.popup_id.map(|id| (id, row.key));
+                        if target.is_some() && self.titles.popup_hover == target {
+                            let fill = if self.titles.popup_pressed == target {
+                                palette.pressed
+                            } else {
+                                palette.hover
+                            };
+                            self.fill(close, fill);
+                        }
                         self.control(close, &CLOSE);
                     }
                 }
@@ -1231,6 +1240,9 @@ fn dock_overflow_renders_decorations_and_close_on_both_edges() {
             .unwrap();
         let popup = frame.popup().unwrap();
         let row = &popup.menu.rows[0];
+        titles.popup_id = frame.popup_id();
+        let target = (frame.popup_id().unwrap(), row.key);
+        titles.update_popup_close(Some(target), Some(direction == LayoutDirection::Rtl));
         let mut list = DrawList::new();
         Painter {
             list: &mut list,
@@ -1266,6 +1278,9 @@ fn dock_overflow_renders_decorations_and_close_on_both_edges() {
             .unwrap();
         let px = |v: f64| (v * f64::from(scale)) as usize;
         let pixel = |x: usize, y: usize| &pixels[(y * width as usize + x) * 4..][..4];
+        let close = row.close_bounds().unwrap();
+        let edge = pixel(px(close.x() + 1.), px(close.y() + 1.));
+        assert_ne!(edge, pixel(px(row.bounds.x() + 1.), px(close.y() + 1.)));
         let plain = popup.menu.rows[1].slots.text.layout_bounds;
         let start = match direction {
             LayoutDirection::Ltr => plain.x(),

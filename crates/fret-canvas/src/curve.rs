@@ -422,12 +422,7 @@ impl BezierCurve {
 
     /// Edits the authored offset of a manual handle. Linking preserves the opposite handle's
     /// length when possible. Auto and Linear handles are derived from adjacent keys.
-    pub fn drag_tangent(
-        &mut self,
-        id: CurveKeyId,
-        side: TangentSide,
-        mut offset: [f64; 2],
-    ) -> bool {
+    pub fn drag_tangent(&mut self, id: CurveKeyId, side: TangentSide, offset: [f64; 2]) -> bool {
         let Some(index) = self.key_index(id) else {
             return false;
         };
@@ -439,9 +434,13 @@ impl BezierCurve {
         {
             return false;
         }
-        let key = &mut self.edit.current_mut().keys[index];
         let limit = 2.0 * f64::from(f32::MAX);
-        offset = offset.map(|coord| coord.clamp(-limit, limit));
+        self.apply_tangent(index, side, offset.map(|coord| coord.clamp(-limit, limit)));
+        true
+    }
+
+    fn apply_tangent(&mut self, index: usize, side: TangentSide, mut offset: [f64; 2]) {
+        let key = &mut self.edit.current_mut().keys[index];
         let (handle, opposite) = match side {
             TangentSide::In => {
                 offset[0] = offset[0].min(0.0);
@@ -456,7 +455,6 @@ impl BezierCurve {
         if key.mode == TangentMode::Linked {
             *opposite = mirrored(offset, *opposite);
         }
-        true
     }
 
     /// Effective control points of the segment starting at the supplied key.
@@ -610,15 +608,46 @@ impl BezierCurve {
         ) as f32
     }
 
-    fn segment_points(&self, left: usize) -> [[f64; 2]; 4] {
+    fn segment_handles(&self, left: usize) -> ([f64; 2], [f64; 2], f64) {
         let right = left + 1;
-        let start = self.keys()[left].position_f64();
-        let end = self.keys()[right].position_f64();
         let out = self.handle(left, right);
         let incoming = self.handle(right, left);
-        let span = end[0] - start[0];
+        let span = self.keys()[right].x() - self.keys()[left].x();
         let reach = out[0] - incoming[0];
         let scale = if reach > span { span / reach } else { 1.0 };
+        (out, incoming, scale)
+    }
+
+    pub(crate) fn move_vertical(&mut self, index: usize, side: TangentSide, y: f64) -> bool {
+        let left = match side {
+            TangentSide::In if index > 0 => index - 1,
+            TangentSide::Out if index + 1 < self.keys().len() => index,
+            _ => return false,
+        };
+        let (out, incoming, scale) = self.segment_handles(left);
+        let raw = match side {
+            TangentSide::In => incoming,
+            TangentSide::Out => out,
+        };
+        let key = self.keys()[index];
+        let dy = (y - key.position_f64()[1]) / scale;
+        if !dy.is_finite() {
+            return false;
+        }
+        if matches!(key.mode, TangentMode::Auto | TangentMode::Linear) {
+            self.set_tangent_mode(key.id, TangentMode::Broken);
+        }
+        if raw[1] != dy {
+            // A derived horizontal reach can exceed the f32 drag input range.
+            self.apply_tangent(index, side, [raw[0], dy]);
+        }
+        true
+    }
+
+    fn segment_points(&self, left: usize) -> [[f64; 2]; 4] {
+        let start = self.keys()[left].position_f64();
+        let end = self.keys()[left + 1].position_f64();
+        let (out, incoming, scale) = self.segment_handles(left);
         let mut first = std::array::from_fn(|axis| start[axis] + out[axis] * scale);
         let mut second = std::array::from_fn(|axis| end[axis] + incoming[axis] * scale);
         first[0] = first[0].clamp(start[0], end[0]);

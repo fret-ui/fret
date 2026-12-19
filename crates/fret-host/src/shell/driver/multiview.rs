@@ -131,7 +131,31 @@ impl<A: HostApp> Driver<A> {
         }
         let id = HostWindowId(host.next_window);
         host.next_window += 1;
-        host.open(event_loop, id, attributes, WindowOptions::from(&config))?;
+        host.open_with_setup(
+            event_loop,
+            id,
+            attributes,
+            WindowOptions::from(&config),
+            |window| {
+                if let Some(bar) = titlebar {
+                    let live = crate::session::LivePopoutTitlebar::default();
+                    live.publish(
+                        Some(bar),
+                        window.coordinates.pixels,
+                        window.coordinates.dpi(),
+                    );
+                    #[cfg(target_os = "windows")]
+                    match self
+                        .app
+                        .install_popout_hit_test(id, window.window.as_ref(), live.clone())
+                    {
+                        Ok(registration) => window.popout_hook = registration,
+                        Err(error) => self.app.on_error(id, &error),
+                    }
+                    window.popout_titlebar = Some(live);
+                }
+            },
+        )?;
         let window = host
             .windows
             .get_mut(&id)
@@ -143,12 +167,6 @@ impl<A: HostApp> Driver<A> {
             window.window.set_maximized(true);
         }
         window.pending = Some(surface);
-        #[cfg(target_os = "windows")]
-        if let Some(bar) = &titlebar {
-            self.app
-                .install_popout_hit_test(id, window.window.as_ref(), bar);
-        }
-        window.popout_titlebar = titlebar;
         let (ui, _) = host
             .surfaces
             .get_mut(&surface)
@@ -299,12 +317,12 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn window_destroyed(&mut self, event_loop: &dyn ActiveEventLoop, id: HostWindowId) {
-        if self
-            .session
-            .windows
-            .get(&id)
-            .is_none_or(|window| window.retiring)
-        {
+        let Some(window) = self.session.windows.get_mut(&id) else {
+            return;
+        };
+        window.invalidate_popout();
+        window.popout_hook = None;
+        if window.retiring {
             return;
         }
         self.session.revoke_window_close(id);

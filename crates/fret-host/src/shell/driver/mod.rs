@@ -1010,6 +1010,7 @@ impl<A: HostApp> Driver<A> {
                     && factor.is_finite()
                     && window.coordinates.zoom() != factor.clamp(0.25, 4.0)
                 {
+                    window.invalidate_popout();
                     window.coordinates.set_zoom(factor.clamp(0.25, 4.0));
                     window.extracted = None;
                     window.request_redraw();

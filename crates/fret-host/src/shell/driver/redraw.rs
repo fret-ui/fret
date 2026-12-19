@@ -936,6 +936,9 @@ fn begin_window_frame(
     window.sync_surface_environment(surface, ui, app, &mut input);
     let clock = actions.admit(surface, ui, app, text, input, now)?;
     input.force_extract = window.extracted != Some(ui.paint_identity(surface));
+    if input.force_extract {
+        window.invalidate_popout();
+    }
     if input.force_extract && window.popup.is_none() {
         layout_for_redraw(
             ui,
@@ -967,7 +970,17 @@ fn step_window_frame(
         text,
         frame,
         profiler,
-    )?;
+    )
+    .inspect_err(|_| window.invalidate_popout())?;
+    if let Some(live) = &window.popout_titlebar {
+        let next = app
+            .layout_popout_titlebar(surface, ui, window.coordinates)
+            .filter(|bar| bar.height() > 0.);
+        if live.current() != next {
+            window.titlebar.reset();
+        }
+        live.publish(next, window.coordinates.pixels, window.coordinates.dpi());
+    }
     window.set_ui_cursor(ui.cursor_with_app(surface, app));
     Ok(result)
 }

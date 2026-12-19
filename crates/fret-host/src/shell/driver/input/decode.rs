@@ -555,7 +555,8 @@ impl<A: HostApp> Driver<A> {
                 let contact = (device, PointerId::Mouse);
                 let dock_drag = id == HostWindowId::PRIMARY
                     && self.session.dock.as_ref().is_some_and(|dock| {
-                        dock.dock_presses.contains(&contact) && dock.has_active_manipulation()
+                        dock.dock_presses.contains(&contact)
+                            && dock.input.needs_desktop_drag(&dock.dock)
                     });
                 let cancel_dock = dock_drag
                     && !crate::session::window::supports_desktop_hit(window.window.as_ref());
@@ -648,6 +649,7 @@ impl<A: HostApp> Driver<A> {
         let Some((mut id, mut owner)) = self.session.pointer_lock.locked_window() else {
             if let Some(dock) = &mut self.session.dock
                 && dock.dock_presses.contains(&(device, PointerId::Mouse))
+                && dock.input.needs_desktop_drag(&dock.dock)
                 && self
                     .session
                     .drag

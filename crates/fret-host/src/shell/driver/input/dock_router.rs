@@ -181,7 +181,7 @@ impl<A: HostApp> Driver<A> {
         let clear_mouse = only.is_none() || only.is_some_and(|(_, p)| p == PointerId::Mouse);
         let hover_changed = clear_mouse && dock.titles.clear_hover();
         if clear_mouse {
-            dock.titles.pressed = None;
+            dock.titles.cancel_buttons();
         }
         let matching_presses: Vec<_> = dock
             .dock_presses
@@ -334,6 +334,9 @@ impl<A: HostApp> Driver<A> {
             dock.forget_middle_press(contact);
         }
         if dock_press && dock.input.cancel_pointer(&mut dock.dock, owner) {
+            if source == PointerId::Mouse {
+                dock.titles.cancel_buttons();
+            }
             if self.session.drag.is_empty() && !dock.has_active_manipulation() {
                 event_loop.listen_device_events(DeviceEvents::WhenFocused);
             }

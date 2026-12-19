@@ -920,6 +920,9 @@ pub(super) struct DockTitles {
     pub(super) visuals: Arc<DockVisuals>,
     pub(super) card_bounds: HashMap<ItemId, LogicalRect>,
     pub(super) metrics: DockMetrics,
+    pub(super) popup_id: Option<u64>,
+    pub(super) popup_hover: Option<(u64, TabKey)>,
+    pub(super) popup_pressed: Option<(u64, TabKey)>,
     pub(super) hover: Option<ChromeHit>,
     pub(super) pressed: Option<ChromeHit>,
     pub(super) focus: Option<ChromeHit>,
@@ -943,6 +946,9 @@ impl Default for DockTitles {
             visuals: Arc::clone(&EMPTY),
             card_bounds: HashMap::new(),
             metrics: DockMetrics::default(),
+            popup_id: None,
+            popup_hover: None,
+            popup_pressed: None,
             hover: None,
             pressed: None,
             focus: None,
@@ -990,8 +996,27 @@ impl DockTitles {
         std::mem::take(&mut self.tooltip_visible)
     }
 
+    pub(super) fn update_popup_close(
+        &mut self,
+        hover: Option<(u64, TabKey)>,
+        pressed: Option<bool>,
+    ) -> bool {
+        let changed = self.popup_hover != hover;
+        self.popup_hover = hover;
+        if let Some(down) = pressed {
+            self.popup_pressed = if down { hover } else { None };
+        }
+        changed || pressed.is_some()
+    }
+
+    pub(super) fn cancel_buttons(&mut self) {
+        self.popup_pressed = None;
+        self.pressed = None;
+    }
+
     pub(super) fn clear_hover(&mut self) -> bool {
-        let changed = self.hover.take().is_some();
+        let popup = self.popup_hover.take().is_some();
+        let changed = self.hover.take().is_some() || popup;
         let splitter = self.splitter_hover.take().is_some();
         self.dismiss_tooltip() || changed || splitter
     }
@@ -1238,6 +1263,9 @@ impl DockContainer {
         self.chrome.close_popup();
         self.popup_highlight = None;
         self.reveal_popup_highlight = false;
+        self.titles.popup_hover = None;
+        self.titles.popup_pressed = None;
+        self.titles.popup_id = None;
         self.titles.popup = None;
         self.titles.highlight = None;
         // Keyboard preview never moved the pane focus or the active selection.
@@ -1805,6 +1833,7 @@ impl DockContainer {
         if self.dock.has_active_gesture() || self.chrome.has_open_popup() {
             self.titles.dismiss_tooltip();
         }
+        self.titles.popup_id = self.chrome.popup_id();
         self.titles.popup = self.chrome.open_popup_node();
         self.titles.highlight = self.popup_highlight;
         let fallback = dock_metrics().pane_sizing;
@@ -2779,8 +2808,18 @@ impl DockAccessibility {
                     };
                     let tab_id = dock_chrome_node_id(2, solved_tabs.node, Some(member.key));
                     let visible_tab = strip.tabs.iter().find(|entry| entry.key == member.key);
-                    let bounds = visible_tab
-                        .map(|entry| entry.visible_bounds)
+                    let popup_row =
+                        dock_surface
+                            .popup()
+                            .filter(|popup| popup.tabs_node == solved_tabs.node)
+                            .and_then(|popup| {
+                                popup.menu.rows.iter().find(|row| {
+                                    row.key == member.key && row.visible_bounds.is_some()
+                                })
+                            });
+                    let bounds = popup_row
+                        .and_then(|row| row.visible_bounds)
+                        .or_else(|| visible_tab.map(|entry| entry.visible_bounds))
                         .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
                         .or(strip.overflow_menu)
                         .unwrap_or(header);
@@ -2810,8 +2849,11 @@ impl DockAccessibility {
                     };
                     if closable {
                         let close_id = dock_chrome_node_id(3, solved_tabs.node, Some(member.key));
-                        let close_bounds = visible_tab
-                            .and_then(|entry| entry.close_bounds())
+                        let close_bounds = popup_row
+                            .map_or_else(
+                                || visible_tab.and_then(|entry| entry.close_bounds()),
+                                |row| row.close_bounds(),
+                            )
                             .unwrap_or(bounds);
                         let mut close = Node::new(Role::Button);
                         close.set_label(format!("Close {title}"));
@@ -3331,6 +3373,114 @@ mod chrome_tests {
                 Action::SetValue,
             ] {
                 assert!(node.supports_action(action));
+            }
+        }
+    }
+
+    #[test]
+    fn overflow_close_feedback_tracks_leave_reentry_cancel_and_reopen() {
+        let mut titles = DockTitles::default();
+        let key = TabKey::Item(ItemId::const_new::<1>());
+        let close = Some((1, key));
+        assert!(titles.update_popup_close(close, Some(true)));
+        assert!(titles.clear_hover());
+        assert_eq!(titles.popup_hover, None);
+        assert_eq!(titles.popup_pressed, close);
+        assert!(titles.update_popup_close(close, None));
+        assert_eq!(titles.popup_hover, titles.popup_pressed);
+        assert!(titles.update_popup_close(Some((2, key)), None));
+        assert_ne!(titles.popup_hover, titles.popup_pressed);
+        titles.cancel_buttons();
+        assert_eq!(titles.popup_pressed, None);
+        assert!(titles.clear_hover());
+        assert_eq!(titles.popup_hover, None);
+    }
+
+    #[test]
+    fn overflow_accessibility_tracks_the_presented_row_then_restores_the_strip() {
+        use super::super::SurfaceCoordinates;
+        let item = ItemId::const_new::<1>();
+        let items = [
+            item,
+            ItemId::const_new::<2>(),
+            ItemId::const_new::<3>(),
+            ItemId::const_new::<4>(),
+        ];
+        let mut dock = DockContainer::new(
+            Dockspace::from_layout(DockLayout::single(DockNode::tabs(items)), policy()).unwrap(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let group = dock.dock.item_location(item).unwrap().node;
+        let mut text = TextLayoutCache::new();
+        let mapping = SurfaceCoordinates::new([180, 240], 1., 1.).mapping();
+        dock.a11y.set_active(true);
+        for opened in [false, true, false] {
+            if opened {
+                let anchor = dock
+                    .presented
+                    .as_ref()
+                    .unwrap()
+                    .surface
+                    .strip(group)
+                    .unwrap()
+                    .overflow_menu
+                    .unwrap();
+                dock.chrome.open_popup(group, anchor);
+            } else {
+                dock.dismiss_overflow();
+            }
+            let frame = dock
+                .prepare(&(), &mut text, mapping.logical_size(), 1.)
+                .unwrap();
+            dock.present_for_test(frame, mapping).unwrap();
+            let frame = &dock.presented.as_ref().unwrap().surface;
+            let key = TabKey::Item(item);
+            let (bounds, close) = if opened {
+                let row = frame
+                    .popup()
+                    .unwrap()
+                    .menu
+                    .rows
+                    .iter()
+                    .find(|row| row.key == key)
+                    .unwrap();
+                (row.visible_bounds.unwrap(), row.close_bounds().unwrap())
+            } else {
+                let tab = frame
+                    .strip(group)
+                    .unwrap()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.key == key)
+                    .unwrap();
+                (
+                    tab.visible_bounds,
+                    tab.close_bounds().unwrap_or(tab.visible_bounds),
+                )
+            };
+            let mut nodes = Vec::new();
+            dock.a11y.publish_with_chrome(
+                (
+                    &[],
+                    Some(DockA11yChrome {
+                        surface: frame,
+                        dock: &dock.dock,
+                        bindings: &dock.bindings,
+                    }),
+                    |_| true,
+                ),
+                None,
+                mapping,
+                (&mut Surfaces::default(), &mut text, &mut ()),
+                Instant::now(),
+                |update| nodes.extend(update.nodes),
+            );
+            for (role, expected) in [(2, bounds), (3, close)] {
+                let id = dock_chrome_node_id(role, group, Some(key));
+                let node = nodes.iter().find(|entry| entry.0 == id).unwrap();
+                assert_eq!(node.1.bounds(), Some(dock_rect(expected, mapping)));
             }
         }
     }

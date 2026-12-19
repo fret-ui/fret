@@ -274,6 +274,11 @@ impl DockInputController {
         self.primary_press.is_some() || dock.has_active_gesture()
     }
 
+    /// Only pending tear-outs and active drags need desktop coordinates.
+    pub fn needs_desktop_drag(&self, dock: &Dockspace) -> bool {
+        self.pending_drag.is_some() || dock.is_dragging()
+    }
+
     /// A consumed click need not own a continuation (for example, strip scrolling).
     pub fn owns_press(&self, press: impl Into<DockPress>) -> bool {
         let press = press.into();
@@ -373,11 +378,15 @@ impl DockInputController {
         }
         let routed: Result<_, DockError> = match hit {
             SurfaceHit::PopupClose { tabs_node, key } => {
-                self.pressed_close = Some((
-                    sid,
-                    TabPress { tabs_node, key },
-                    Some(surface.geometry_version()),
-                ));
+                let Some(id) = chrome.popup_id().filter(|&id| {
+                    surface.popup_id() == Some(id)
+                        && chrome.open_popup_node() == Some(tabs_node)
+                        && surface.geometry_version() == dock.geometry_version()
+                }) else {
+                    return Ok((PointerRoute::Blocked, outcome));
+                };
+                chrome.press_popup_close(surface.geometry_version(), key);
+                self.pressed_close = Some((sid, TabPress { tabs_node, key }, Some(id)));
                 outcome.manipulating = true;
                 Ok((PointerRoute::Dock, outcome))
             }
@@ -811,12 +820,14 @@ impl DockInputController {
             }
             return Ok(outcome);
         }
-        if let Some((sid, pressed, popup_version)) = self.pressed_close.take() {
+        if let Some((sid, pressed, popup_id)) = self.pressed_close.take() {
+            let target = popup_id.and_then(|id| chrome.take_popup_close(id));
             let released = match surface.hit_test(point) {
                 Some(SurfaceHit::PopupClose { tabs_node, key })
                     if chrome.open_popup_node() == Some(tabs_node)
-                        && popup_version == Some(surface.geometry_version())
-                        && popup_version == Some(dock.geometry_version()) =>
+                        && popup_id == surface.popup_id()
+                        && target == Some((surface.geometry_version(), key))
+                        && surface.geometry_version() == dock.geometry_version() =>
                 {
                     Some(TabPress { tabs_node, key })
                 }
@@ -824,7 +835,7 @@ impl DockInputController {
                     tabs_node,
                     hit: TabStripHit::TabClose(key),
                     ..
-                }) if popup_version.is_none() => Some(TabPress { tabs_node, key }),
+                }) if popup_id.is_none() => Some(TabPress { tabs_node, key }),
                 _ => None,
             };
             if sid == surface.surface() && released == Some(pressed) {

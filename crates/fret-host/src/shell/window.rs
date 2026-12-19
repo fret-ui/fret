@@ -41,7 +41,10 @@ mod presenter;
 mod window_seam;
 
 pub use pointer::{TitlebarState, frameless_resize_direction, resize_direction_cursor};
-pub use popout::{PopoutTitlebar, TitlebarHitZone};
+pub use popout::{
+    LivePopoutTitlebar, PopoutHitTestRegistration, PopoutTitlebar, PopoutWindowState,
+    TitlebarHitZone,
+};
 
 /// Input policy and logical-pixel reservations for integrated top chrome.
 /// Invalid dimensions (negative or non-finite) are normalized to zero.
@@ -152,6 +155,7 @@ impl std::ops::DerefMut for WindowOptions {
 
 records! {
     pub(super) struct NativeWindow {
+        pub(super) popout_hook: Option<PopoutHitTestRegistration>,
         pub(super) accesskit: Adapter,
         pub(super) window: Arc<dyn Window>, inner_size: PhysicalSize<u32>,
         #[cfg(feature = "backend-wgpu")]
@@ -200,7 +204,7 @@ records! {
         ui_cursor: CursorIcon,
         pub(super) dock_cursor: Option<CursorIcon>,
         pub(super) titlebar: TitlebarState,
-        pub(super) popout_titlebar: Option<PopoutTitlebar>,
+        pub(super) popout_titlebar: Option<LivePopoutTitlebar>,
         lock_cursor_visible: bool,
         pub(super) continuous_grab: ContinuousGrab,
         pub(super) touches: TouchPositions,
@@ -265,6 +269,7 @@ impl NativeWindow {
                 dock_cursor: None,
                 titlebar,
                 popout_titlebar: None,
+                popout_hook: None,
                 lock_cursor_visible: true,
                 continuous_grab: ContinuousGrab::new(),
                 touches: TouchPositions::default(),
@@ -420,6 +425,7 @@ impl NativeWindow {
             )
             .any()
         {
+            self.invalidate_popout();
             self.extracted = None;
             self.request_redraw();
         }
@@ -620,8 +626,22 @@ impl NativeWindow {
         self.sync_cursor(previous);
     }
 
+    pub(super) fn invalidate_popout(&mut self) {
+        if let Some(live) = &self.popout_titlebar {
+            live.invalidate();
+            self.titlebar.reset();
+        }
+    }
+
     pub(super) fn sync_titlebar_geometry(&mut self, event: &winit::event::WindowEvent) {
         let previous = self.effective_cursor();
+        if matches!(
+            event,
+            winit::event::WindowEvent::SurfaceResized(_)
+                | winit::event::WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            self.invalidate_popout();
+        }
         self.titlebar.observe_geometry(event);
         self.sync_cursor(previous);
     }

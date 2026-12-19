@@ -122,7 +122,6 @@ pub enum DockTabBarProjectionError {
 #[derive(Clone, Debug, PartialEq)]
 struct RoutedTab {
     key: TabKey,
-    icon: Option<String>,
     dirty: bool,
     closable: bool,
     disabled: bool,
@@ -136,6 +135,8 @@ pub struct DockTabBarProjection {
     group_focused: bool,
     active: Option<RowKey>,
     tabs: UiValue,
+    icon_names: UiValue,
+    overflow: UiValue,
     routed_tabs: HashMap<RowKey, RoutedTab>,
     member_count: usize,
     visible_ordinals: Vec<usize>,
@@ -155,6 +156,7 @@ impl DockTabBarProjection {
             .ok_or(DockTabBarProjectionError::UnknownTabsNode(tabs_node))?;
         let mut active = None;
         let mut first_enabled = None;
+        let mut icon_names = Vec::with_capacity(members.len());
         let mut tabs = Vec::with_capacity(members.len());
         let mut routed_tabs = HashMap::with_capacity(members.len());
 
@@ -167,9 +169,9 @@ impl DockTabBarProjection {
             visible_ordinals.push(ordinal);
             let mut tab = project_tab(member);
             tab.closable &= crate::surface::tab_is_closable(dock, member);
+            icon_names.push(tab.icon.take().map_or(UiValue::Null, UiValue::from));
             let route = RoutedTab {
                 key: member.key,
-                icon: tab.icon.take(),
                 dirty: tab.dirty,
                 closable: tab.closable,
                 disabled: tab.disabled,
@@ -189,7 +191,24 @@ impl DockTabBarProjection {
             active = first_enabled;
         }
 
+        let active_value = active.as_ref().map_or(UiValue::Null, RowKey::to_value);
+        let overflow = tabs
+            .iter()
+            .zip(&icon_names)
+            .map(|(tab, icon)| {
+                let UiValue::Object(fields) = tab else {
+                    unreachable!()
+                };
+                let mut fields = (**fields).clone();
+                let selected = fields["id"] == active_value;
+                fields.insert("icon".into(), icon.clone());
+                fields.insert("active".into(), UiValue::Bool(selected));
+                UiValue::Object(fields.into())
+            })
+            .collect();
         Ok(Self {
+            icon_names: UiValue::List(icon_names.into()),
+            overflow: UiValue::List(overflow),
             tabs_node,
             geometry_version: dock.geometry_version(),
             group_focused,
@@ -240,38 +259,17 @@ impl DockTabBarProjection {
     /// Project rows for a menu in strip order. Route each row's id through
     /// apply_change or apply_close. The original seven-field DockTab stays ABI stable.
     pub fn overflow_items(&self) -> UiValue {
-        let UiValue::List(tabs) = &self.tabs else {
-            unreachable!()
-        };
-        let active = self.active_value();
-        let items = tabs
-            .iter()
-            .map(|tab| {
-                let UiValue::Object(fields) = tab else {
-                    unreachable!()
-                };
-                let mut fields = (**fields).clone();
-                let id = &fields["id"];
-                let icon = RowKey::from_value(id)
-                    .and_then(|key| self.routed_tabs.get(&key))
-                    .and_then(|tab| tab.icon.as_deref())
-                    .map_or(UiValue::Null, UiValue::from);
-                let selected = *id == active;
-                fields.insert("icon".into(), icon);
-                fields.insert("active".into(), UiValue::Bool(selected));
-                UiValue::Object(fields.into())
-            })
-            .collect::<Vec<_>>();
-        UiValue::List(items.into())
+        self.overflow.clone()
     }
 
-    /// Returns the three values bound by DockTabBar.
+    /// Returns the values bound by DockTabBar, including one icon slot per visible tab.
     pub fn to_ui_value(&self) -> UiValue {
         UiValue::Object(
             BTreeMap::from([
                 ("active".into(), self.active_value()),
                 ("group_focused".into(), UiValue::Bool(self.group_focused)),
                 ("tabs".into(), self.tabs.clone()),
+                ("icon_names".into(), self.icon_names.clone()),
             ])
             .into(),
         )
@@ -424,6 +422,22 @@ mod tests {
         let UiValue::List(rows) = projection.overflow_items() else {
             panic!()
         };
+        let UiValue::List(again) = projection.overflow_items() else {
+            panic!()
+        };
+        assert!(std::ptr::eq(&rows[0], &again[0]));
+        let view = projection.to_ui_value();
+        let UiValue::List(icons) = field(&view, "icon_names") else {
+            panic!()
+        };
+        assert_eq!(&**icons, &[UiValue::from("folder"), UiValue::from("file")]);
+        let UiValue::List(tabs) = projection.tabs() else {
+            panic!()
+        };
+        assert!(
+            tabs.iter()
+                .all(|tab| matches!(tab, UiValue::Object(fields) if fields.len()==7))
+        );
         assert_eq!(field(&rows[0], "active"), &UiValue::Bool(true));
         assert_eq!(field(&rows[0], "closable"), &UiValue::Bool(false));
         assert_eq!(field(&rows[1], "active"), &UiValue::Bool(false));

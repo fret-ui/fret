@@ -655,6 +655,17 @@ fn marquee_restores_baseline_and_mixed_delete_is_atomic() {
     assert_eq!(e.s.selection().clips, [e.clip]);
     let deleted = e.key(KeyCode::Delete);
     assert!(deleted.document_changed && deleted.selection_changed);
+    let mut order = Vec::new();
+    DopesheetA11ySummary::emit_input(&e.s, &deleted, |event| {
+        use fret_dopesheet::DopesheetA11yEvent::*;
+        match event {
+            KeysDeleted { count: 2, .. } => order.push("keys"),
+            ClipsDeleted { primary, count: 1 } if primary == e.clip => order.push("clip"),
+            Selection(_) => order.push("selection"),
+            _ => panic!("unexpected deletion {event:?}"),
+        }
+    });
+    assert_eq!(order, ["keys", "clip", "selection"]);
     assert!(e.times().is_empty());
     assert!(e.s.doc().clip(e.clip).is_none());
     assert_eq!(e.s.history().undo_len(), 1);
@@ -685,6 +696,15 @@ fn keyboard_transport_content_bounds_and_framing() {
     assert_eq!(e.s.viewport().time_spanned, 137.5);
 }
 
+fn assert_clip_edit(e: &Editor, outcome: &DopesheetOutcome) {
+    assert!(outcome.document_changed);
+    let mut seen = false;
+    DopesheetA11ySummary::emit_input(&e.s, outcome, |event| {
+        seen |= matches!(event, fret_dopesheet::DopesheetA11yEvent::ClipsEdited { primary, count: 1 } if primary == e.clip);
+    });
+    assert!(seen);
+}
+
 #[test]
 fn clip_ghost_trim_slip_and_split_use_history() {
     let mut e = Editor::new(true);
@@ -692,10 +712,12 @@ fn clip_ghost_trim_slip_and_split_use_history() {
     e.drag(170., 64.);
     assert_eq!(e.s.rebuild_snapshot().unwrap().ripple_ghosts_px[0].x0, 130.);
     assert_eq!(e.s.doc().clip(e.clip).unwrap().start, Tick(110));
-    assert!(e.up(170., 64.).document_changed);
+    let moved = e.up(170., 64.);
+    assert_clip_edit(&e, &moved);
     assert_eq!(e.s.doc().clip(e.clip).unwrap().start, Tick(130));
     e.down(130., 64.);
-    assert!(e.up(140., 64.).document_changed);
+    let trim = e.up(140., 64.);
+    assert_clip_edit(&e, &trim);
     assert_eq!(e.s.doc().clip(e.clip).unwrap().duration, Tick(90));
     let source = e.s.doc().clip(e.clip).unwrap().source_in;
     e.s.slip_clip(e.clip, 5).unwrap();
@@ -708,6 +730,70 @@ fn clip_ghost_trim_slip_and_split_use_history() {
     assert_eq!(e.s.history().undo_len(), 4);
     assert!(e.s.undo().unwrap());
     assert_eq!(e.s.doc().clip(e.clip).unwrap().duration, Tick(90));
+}
+
+#[test]
+fn tangent_drag_reports_only_the_grabbed_key_across_multi_selections() {
+    for (cross_track, locked) in [(false, false), (true, false), (true, true)] {
+        let mut e = Editor::new(false);
+        if cross_track {
+            let (mut doc, _, _) = document();
+            let mut curve = CurveTrack::default();
+            curve
+                .insert_key(CurveKey::new(Tick(200), -0.5, Default::default()))
+                .unwrap();
+            let other = doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+            if locked {
+                doc.set_track_properties(
+                    other,
+                    TrackProperties {
+                        flags: dopesheet::model::TrackFlags::LOCKED,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            e.s.reload(doc).unwrap();
+        }
+        e.down(100., 40.);
+        e.up(100., 40.);
+        let row = if cross_track { 88. } else { 40. };
+        e.send(
+            down(200., row),
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        e.up(200., row);
+        assert_eq!(e.s.selection().keys.len(), 2);
+        let first = e.s.selection().keys[0];
+        assert_eq!(first.0 != e.s.selection().keys[1].0, cross_track);
+        e.s.set_view_mode(ViewMode::GraphEditor {
+            y_mode: YAxisMode::Raw,
+        })
+        .unwrap();
+        let handle =
+            e.s.rebuild_snapshot()
+                .unwrap()
+                .tangent_handles
+                .iter()
+                .find(|h| (h.track_id, h.key_id) == first && h.handle_px[0] > h.knot_px[0])
+                .copied()
+                .unwrap();
+        let [x, y] = handle.handle_px;
+        e.down(x, y);
+        e.drag(x + 10., y - 8.);
+        let outcome = e.up(x + 10., y - 8.);
+        assert!(outcome.document_changed);
+        let mut edits = Vec::new();
+        DopesheetA11ySummary::emit_input(&e.s, &outcome, |event| {
+            if let fret_dopesheet::DopesheetA11yEvent::KeysEdited { primary, count } = event {
+                edits.push((primary, count));
+            }
+        });
+        assert_eq!(edits, [(first, 1)]);
+    }
 }
 
 #[test]
@@ -737,7 +823,13 @@ fn tangent_handle_drag_uses_preview_and_undo() {
     e.down(x, y);
     e.drag(x + 12., y - 10.);
     assert!(e.s.doc().preview().active_lease().is_some());
-    assert!(e.up(x + 12., y - 10.).document_changed);
+    let result = e.up(x + 12., y - 10.);
+    assert!(result.document_changed);
+    let mut seen = false;
+    DopesheetA11ySummary::emit_input(&e.s, &result, |event| {
+        seen |= matches!(event, fret_dopesheet::DopesheetA11yEvent::KeysEdited { primary, count: 1 } if primary == (e.track, handle.key_id));
+    });
+    assert!(seen);
     let edited =
         e.s.doc()
             .curve_track(e.track)
@@ -755,6 +847,51 @@ fn tangent_handle_drag_uses_preview_and_undo() {
             .unwrap(),
         original
     );
+}
+
+#[test]
+fn keyboard_history_announces_direction_before_selection() {
+    use fret_dopesheet::DopesheetA11yEvent as Event;
+    let mut e = Editor::new(false);
+    e.down(100., 40.);
+    e.up(120., 40.);
+    for (key, shift, undo) in [
+        ("z", false, true),
+        ("z", true, false),
+        ("z", false, true),
+        ("y", false, false),
+    ] {
+        let outcome = e.shortcut(key, shift);
+        let mut announced = false;
+        DopesheetA11ySummary::emit_input(&e.s, &outcome, |event| match event {
+            Event::Undo("Edit keys") if undo => announced = true,
+            Event::Redo("Edit keys") if !undo => announced = true,
+            Event::Selection(_) => assert!(announced),
+            _ => panic!("unexpected history {event:?}"),
+        });
+        assert!(announced);
+    }
+}
+
+#[test]
+fn graph_zoom_reports_the_axis_painted_for_normalized_values() {
+    let mut e = Editor::new(false);
+    e.s.set_view_mode(ViewMode::GraphEditor {
+        y_mode: YAxisMode::Normalized,
+    })
+    .unwrap();
+    let snapshot = e.s.rebuild_snapshot().unwrap();
+    let expected = [
+        snapshot.y_axis_info.min_label,
+        snapshot.y_axis_info.max_label,
+    ];
+    assert_eq!(expected, [-1., 1.]);
+    let fret_dopesheet::DopesheetA11yEvent::Zoom { min, max, .. } =
+        DopesheetA11ySummary::zoom(&e.s)
+    else {
+        panic!()
+    };
+    assert_eq!([min, max], expected);
 }
 
 #[test]
@@ -812,7 +949,7 @@ fn status_summarizes_focus_selection_jumps_and_transactions() {
     e.s.set_playhead(Tick(FLICKS_PER_SECOND));
     e.down(100., 40.);
     e.up(120., 40.);
-    let a = DopesheetA11ySummary::new(&e.s, Some(e.track));
+    let a = DopesheetA11ySummary::new(&e.s, fret_dopesheet::TrackFocus::capture(&e.s, e.track));
     assert_eq!(a.track(), Some("Track Height"));
     assert_eq!(a.selection(), "1 item selected");
     assert_eq!(a.playhead(), "Playhead 00:00:01.000");
@@ -1077,13 +1214,24 @@ fn nle_shortcuts_slip_and_slide_by_one_display_frame() {
             },
         ));
         assert!(change.document_changed);
+        let mut seen = false;
+        DopesheetA11ySummary::emit_input(&e.s, &change, |event| {
+            seen |= matches!(event, fret_dopesheet::DopesheetA11yEvent::ClipsEdited { primary, count: 1 } if primary == middle);
+        });
+        assert!(seen);
     }
     let doc = e.s.doc();
     assert_eq!(doc.clip(middle).unwrap().source_in, Tick(second + frame));
     assert_eq!(doc.clip(middle).unwrap().start, Tick(second + frame));
     assert_eq!(doc.clip(left).unwrap().duration, Tick(second + frame));
     assert_eq!(doc.clip(right).unwrap().start, Tick(2 * second + frame));
-    assert!(e.key(KeyCode::Backspace).document_changed);
+    let deleted = e.key(KeyCode::Backspace);
+    assert!(deleted.document_changed);
+    let mut removed = false;
+    DopesheetA11ySummary::emit_input(&e.s, &deleted, |event| {
+        removed |= matches!(event, fret_dopesheet::DopesheetA11yEvent::ClipsDeleted { primary, count: 1 } if primary == middle);
+    });
+    assert!(removed);
     assert!(e.s.doc().clip(middle).is_none());
     assert!(e.s.undo().unwrap());
     assert!(e.s.doc().clip(middle).is_some());

@@ -145,8 +145,9 @@ pub use popup_bridge::{
     MenuPopupPresentation,
 };
 pub use window::{
-    ClientTitlebarConfig, PopoutTitlebar, TitlebarHitZone, TitlebarPlatform, TitlebarSafeInsets,
-    TitlebarState, frameless_resize_direction, resize_direction_cursor,
+    ClientTitlebarConfig, LivePopoutTitlebar, PopoutHitTestRegistration, PopoutTitlebar,
+    PopoutWindowState, TitlebarHitZone, TitlebarPlatform, TitlebarSafeInsets, TitlebarState,
+    frameless_resize_direction, resize_direction_cursor,
 };
 pub use window::{ContinuousGrab, ContinuousGrabMode, CursorGrab, SurfaceCoordinates};
 pub use winit::icon::Icon;
@@ -1571,17 +1572,29 @@ pub trait HostApp {
         None
     }
 
-    /// Install a native WM_NCHITTEST adapter before the pop-out is shown.
-    /// The embedding window procedure can retain the policy and call
-    /// PopoutTitlebar::windows_hit_test with current client pixels and DPI.
-    /// Winit's message queue hook cannot reply to synchronous window messages.
+    /// Recompute native logical hit regions after layout, including changes to
+    /// scale, direction and the pane tree. Return None while geometry is unavailable.
+    fn layout_popout_titlebar(
+        &self,
+        surface: SurfaceId,
+        ui: &HostedSurface,
+        _coordinates: SurfaceCoordinates,
+    ) -> Option<PopoutTitlebar> {
+        self.popout_titlebar(surface)
+            .map(|bar| bar.with_direction(ui.tree.resolved_layout_direction(ui.root)))
+    }
+
+    /// Install the native adapter while the window is still hidden. Return
+    /// Ok(None) for client-only handling or an owned teardown on success.
+    /// The adapter must consult the live geometry for each WM_NCHITTEST.
     #[cfg(target_os = "windows")]
     fn install_popout_hit_test(
         &mut self,
         _id: HostWindowId,
         _window: &dyn winit::window::Window,
-        _titlebar: &PopoutTitlebar,
-    ) {
+        _titlebar: LivePopoutTitlebar,
+    ) -> Result<Option<PopoutHitTestRegistration>, String> {
+        Ok(None)
     }
 
     #[cfg(feature = "external-driver")]
@@ -2477,6 +2490,18 @@ fn profiler_recording_and_chart_interaction_reuse_storage() {
         }
     });
     assert_eq!(stats.count_total, 0);
+    let chart = FrameHistoryBarChart::new(&history, series, &budgets);
+    black_box(chart.studio_view());
+    black_box(graph.studio_view());
+    black_box(graph.studio_view_with_stage_ids());
+    let publish = allocation_counter::measure(|| {
+        for _ in 0..128 {
+            black_box(chart.studio_view());
+            black_box(graph.studio_view());
+            black_box(graph.studio_view_with_stage_ids());
+        }
+    });
+    assert_eq!(publish.count_total, 0);
 }
 
 #[cfg(test)]

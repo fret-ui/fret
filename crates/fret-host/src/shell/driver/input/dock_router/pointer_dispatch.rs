@@ -136,7 +136,7 @@ impl<A: HostApp> Driver<A> {
         let mut desktop = (source == PointerId::Mouse
             && matches!(phase, Mouse::Move(_) | Mouse::Up(PointerButton::Primary))
             && dock.dock_presses.contains(&contact)
-            && dock.has_active_manipulation())
+            && dock.input.needs_desktop_drag(&dock.dock))
         .then(|| self.session.dock_desktop_drag())
         .flatten();
         let dock = self.session.dock.as_mut()?;
@@ -606,6 +606,24 @@ impl<A: HostApp> Driver<A> {
             let hit = position
                 .filter(|_| overlay.is_none())
                 .and_then(|pos| frame.surface.hit_test(pos));
+            let popup_hover = match hit {
+                Some(SurfaceHit::PopupClose { key, .. })
+                    if !chrome_blocked && route == PointerRoute::Dock =>
+                {
+                    frame
+                        .surface
+                        .popup_id()
+                        .filter(|&id| dock.chrome.popup_id() == Some(id))
+                        .map(|id| (id, key))
+                }
+                _ => None,
+            };
+            let button = match phase {
+                Mouse::Down(PointerButton::Primary) => Some(true),
+                Mouse::Up(PointerButton::Primary) => Some(false),
+                _ => None,
+            };
+            outcome.repaint |= dock.titles.update_popup_close(popup_hover, button);
             let splitter = match hit {
                 Some(SurfaceHit::Splitter { id, .. })
                     if route == PointerRoute::Dock

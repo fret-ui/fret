@@ -301,7 +301,10 @@ fn shared_sheet_and_curve_render_one_clock_and_unit_labels() {
         .unwrap();
     session.set_loop_mode(ws.playback().loop_mode);
     session.set_playhead(ms(5220));
-    let summary = DopesheetA11ySummary::new(&session, Some(tracks[0]));
+    let summary = DopesheetA11ySummary::new(
+        &session,
+        fret_dopesheet::TrackFocus::capture(&session, tracks[0]),
+    );
     assert_eq!(summary.track(), Some("Unnamed track, deg"));
     let mut list = DrawList::new();
     let mut renderers = [DopesheetRenderer::default(), DopesheetRenderer::default()];

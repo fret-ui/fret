@@ -440,11 +440,21 @@ impl DockContainer {
 }
 
 impl HostSession {
+    /// Whether the embedding platform installed a native non-client adapter.
+    pub fn popout_hit_test_installed(&self, window: HostWindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|w| w.popout_hook.is_some())
+    }
+
     /// Return logical padding for the committed primary top bar or a detached
     /// pane's client titlebar. Before primary presentation use the staged height.
     pub fn window_titlebar_safe_insets(&self, window: HostWindowId) -> TitlebarSafeInsets {
         if let Some(native) = self.windows.get(&window)
-            && let Some(bar) = &native.popout_titlebar
+            && let Some(bar) = native
+                .popout_titlebar
+                .as_ref()
+                .and_then(|live| live.current())
         {
             return bar.safe_insets(
                 TitlebarPlatform::current(),

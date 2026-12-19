@@ -5,6 +5,103 @@ use fret_core::Direction;
 use fret_render::Rect;
 use std::sync::Arc;
 
+/// Current window flags for a synchronous native hit test.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct PopoutWindowState {
+    /// Exclusive or borderless fullscreen.
+    pub fullscreen: bool,
+    /// Maximized windows have no active resize edges.
+    pub maximized: bool,
+    /// Whether the window supports resizing and maximizing.
+    pub resizable: bool,
+    /// Logical edge width, defaulting to the titlebar policy.
+    pub resize_border: Option<f32>,
+}
+
+impl From<bool> for PopoutWindowState {
+    fn from(resizable: bool) -> Self {
+        Self {
+            resizable,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PublishedTitlebar {
+    bar: PopoutTitlebar,
+    pixels: [u32; 2],
+    dpi: f64,
+}
+
+/// Shared by the native adapter and client router. Invalid geometry routes to the client.
+#[derive(Clone, Debug, Default)]
+pub struct LivePopoutTitlebar(Arc<std::sync::RwLock<Option<PublishedTitlebar>>>);
+
+impl LivePopoutTitlebar {
+    pub(in crate::session) fn publish(
+        &self,
+        bar: Option<PopoutTitlebar>,
+        pixels: [u32; 2],
+        dpi: f64,
+    ) {
+        *self.0.write().expect("titlebar write") =
+            bar.map(|bar| PublishedTitlebar { bar, pixels, dpi });
+    }
+
+    pub(in crate::session) fn invalidate(&self) {
+        self.0.write().expect("titlebar write").take();
+    }
+
+    pub(in crate::session) fn current(&self) -> Option<PopoutTitlebar> {
+        self.0.read().ok()?.as_ref().map(|v| v.bar.clone())
+    }
+
+    /// Convert signed client pixels using the layout published for this exact client.
+    pub fn windows_hit_test(
+        &self,
+        pixels: [u32; 2],
+        dpi: f64,
+        client: [i32; 2],
+        state: PopoutWindowState,
+    ) -> isize {
+        let snapshot = self.0.read().expect("titlebar read");
+        snapshot
+            .as_ref()
+            .filter(|v| v.pixels == pixels && v.dpi == dpi)
+            .map_or(TitlebarHitZone::Client.windows_code(), |v| {
+                v.bar.windows_hit_test(pixels, dpi, client, state)
+            })
+    }
+}
+
+/// A platform hook owned by the native window. Uninstalls before releasing the window.
+#[must_use]
+pub struct PopoutHitTestRegistration(Option<Box<dyn FnOnce()>>);
+
+impl std::fmt::Debug for PopoutHitTestRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PopoutHitTestRegistration")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PopoutHitTestRegistration {
+    /// Supply the platform adapter's teardown callback after successful installation.
+    pub fn new(uninstall: impl FnOnce() + 'static) -> Self {
+        Self(Some(Box::new(uninstall)))
+    }
+}
+
+impl Drop for PopoutHitTestRegistration {
+    fn drop(&mut self) {
+        if let Some(uninstall) = self.0.take() {
+            uninstall();
+        }
+    }
+}
+
 /// The portion of the client titlebar under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -159,6 +256,17 @@ impl PopoutTitlebar {
         dpi: f64,
         point: [f32; 2],
     ) -> TitlebarHitZone {
+        self.classify(platform, size, dpi, point, true)
+    }
+
+    fn classify(
+        &self,
+        platform: TitlebarPlatform,
+        size: [f32; 2],
+        dpi: f64,
+        point: [f32; 2],
+        reserve_top: bool,
+    ) -> TitlebarHitZone {
         use TitlebarHitZone::{Caption, Client, MaximizeButton};
         let Self {
             height: _,
@@ -183,7 +291,7 @@ impl PopoutTitlebar {
         if maximize.is_some_and(|rect| contains(rect, point)) {
             return MaximizeButton;
         }
-        if point[1] < safe.top
+        if reserve_top && point[1] < safe.top
             || (!policy.drag_empty_top_chrome() && !policy.double_click_maximize())
         {
             return Client;
@@ -195,6 +303,32 @@ impl PopoutTitlebar {
         }
     }
 
+    pub(super) fn window_zone(
+        &self,
+        platform: TitlebarPlatform,
+        size: [f32; 2],
+        dpi: f64,
+        point: [f32; 2],
+        state: PopoutWindowState,
+    ) -> TitlebarHitZone {
+        let border = state
+            .resize_border
+            .unwrap_or(self.policy.resize_border_width());
+        if state.fullscreen
+            || (state.resizable
+                && !state.maximized
+                && platform.supports_client_resize()
+                && super::frameless_resize_direction(point, size, border).is_some())
+        {
+            return TitlebarHitZone::Client;
+        }
+        let zone = self.classify(platform, size, dpi, point, false);
+        if zone == TitlebarHitZone::MaximizeButton && !state.resizable {
+            return TitlebarHitZone::Client;
+        }
+        zone
+    }
+
     /// Resolve WM_NCHITTEST after the native procedure converts the signed
     /// screen point to client pixels. Query current geometry on every message.
     pub fn windows_hit_test(
@@ -202,15 +336,13 @@ impl PopoutTitlebar {
         pixels: [u32; 2],
         dpi: f64,
         client: [i32; 2],
-        resizable: bool,
+        state: impl Into<PopoutWindowState>,
     ) -> isize {
         let logical = |value: f64| (value / dpi) as f32;
         let size = pixels.map(|v| logical(f64::from(v)));
         let point = client.map(|v| logical(f64::from(v)));
-        let zone = self.hit_test(TitlebarPlatform::Windows, size, dpi, point);
-        if zone == TitlebarHitZone::MaximizeButton && !resizable
-            || zone == TitlebarHitZone::Caption && !self.policy.drag_empty_top_chrome()
-        {
+        let zone = self.window_zone(TitlebarPlatform::Windows, size, dpi, point, state.into());
+        if zone == TitlebarHitZone::Caption && !self.policy.drag_empty_top_chrome() {
             return TitlebarHitZone::Client.windows_code();
         }
         zone.windows_code()
@@ -221,6 +353,53 @@ impl PopoutTitlebar {
 mod tests {
     use super::*;
     use TitlebarHitZone::{Caption, Client, MaximizeButton};
+
+    #[test]
+    fn native_adapter_follows_layout_resize_scale_direction_and_teardown() {
+        let live = LivePopoutTitlebar::default();
+        let native = live.clone();
+        let state = PopoutWindowState::from(true);
+        let old = PopoutTitlebar::default().with_maximize_button(Rect::new(350., 0., 50., 32.));
+        live.publish(Some(old), [400, 200], 1.);
+        assert_eq!(native.windows_hit_test([400, 200], 1., [370, 16], state), 9);
+        assert_eq!(native.windows_hit_test([500, 200], 1., [370, 16], state), 1);
+        assert_eq!(native.windows_hit_test([400, 200], 2., [370, 16], state), 1);
+        live.invalidate();
+        assert!(native.current().is_none());
+        assert_eq!(native.windows_hit_test([400, 200], 1., [370, 16], state), 1);
+        let rebuilt = PopoutTitlebar::default()
+            .with_direction(Direction::Rtl)
+            .with_maximize_button(Rect::new(0., 0., 50., 32.));
+        live.publish(Some(rebuilt), [1000, 400], 2.);
+        assert_eq!(native.windows_hit_test([1000, 400], 2., [40, 32], state), 9);
+        assert_ne!(
+            native.windows_hit_test([1000, 400], 2., [740, 32], state),
+            9
+        );
+        let registration = PopoutHitTestRegistration::new(move || live.invalidate());
+        drop(registration);
+        assert!(native.current().is_none());
+    }
+
+    #[test]
+    fn resize_edges_precede_snap_only_when_active() {
+        let bar = PopoutTitlebar::default().with_maximize_button(Rect::new(350., 0., 50., 32.));
+        let mut flags = PopoutWindowState {
+            resizable: true,
+            resize_border: Some(10.),
+            ..Default::default()
+        };
+        let hit = |x, y, flags| bar.windows_hit_test([400, 200], 1., [x, y], flags);
+        assert_eq!(hit(391, 16, flags), 1);
+        assert_eq!(hit(370, 8, flags), 1);
+        assert_eq!(hit(8, 16, flags), 1);
+        flags.maximized = true;
+        assert_eq!(hit(391, 16, flags), 9);
+        assert_eq!(hit(8, 2, flags), 2);
+        flags.fullscreen = true;
+        assert_eq!(hit(370, 16, flags), 1);
+        assert_eq!(hit(50, 16, flags), 1);
+    }
 
     #[test]
     fn traffic_lights_stay_left_and_clip_to_the_physical_client() {

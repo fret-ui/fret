@@ -68,12 +68,35 @@ pub(super) fn ruler(
     }
 }
 
+// Use the resolved paint mode for heterogeneous grouped units. Explicit modes
+// must work before the first paint and immediately after a viewport change.
+pub(crate) fn value_bounds(session: &crate::DopesheetSession) -> [f64; 2] {
+    use dopesheet::view::{ViewMode, YAxisMode};
+    let view = session.viewport();
+    let mode = match view.mode {
+        ViewMode::GraphEditor { y_mode } | ViewMode::Split { y_mode, .. } => y_mode,
+        _ => YAxisMode::Raw,
+    };
+    let axis = &session.snapshot().y_axis_info;
+    if mode == YAxisMode::Normalized {
+        [-1., 1.]
+    } else if mode == YAxisMode::GroupedByUnit && axis.effective_mode == YAxisMode::Normalized {
+        painted_bounds(session.snapshot())
+    } else {
+        [view.value_min, view.value_max]
+    }
+}
+
+fn painted_bounds(s: &TimelineViewSnapshot) -> [f64; 2] {
+    [s.y_axis_info.min_label, s.y_axis_info.max_label]
+}
+
 fn value_ticks(s: &TimelineViewSnapshot, area: Rect) -> impl Iterator<Item = (f64, f32)> {
-    let axis = &s.y_axis_info;
+    let [min, max] = painted_bounds(s);
     let count = ((area.height / 100.0).round() as usize).clamp(1, 128) * 2;
     (1..count).map(move |i| {
         let part = i as f64 / count as f64;
-        let value = axis.max_label * (1.0 - part) + axis.min_label * part;
+        let value = max * (1.0 - part) + min * part;
         let y = (area.y + area.height * part as f32).round();
         (value, y)
     })

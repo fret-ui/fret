@@ -37,6 +37,7 @@ pub struct PresentedTab {
 /// Active overflow tab-list popup state persisted across frames by [`DockChromeState`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct OpenPopup {
+    pressed_close: Option<(u64, TabKey)>,
     tabs_node: NodeId,
     anchor: LogicalRect,
     scroll_offset: f64,
@@ -206,6 +207,7 @@ pub struct DockChromeState {
     tab_strips: BTreeMap<NodeId, TabStripState>,
     header_actions: BTreeMap<NodeId, HeaderActions>,
     open_popup: Option<OpenPopup>,
+    popup_id: u64,
     /// Tab widths, action spacing and overflow sizing for this surface.
     pub strip_config: TabStripConfig,
 }
@@ -304,12 +306,37 @@ impl DockChromeState {
 
     /// Opens a fresh overflow menu at the supplied anchor.
     pub fn open_popup(&mut self, tabs_node: NodeId, anchor: LogicalRect) {
+        self.popup_id = self
+            .popup_id
+            .checked_add(1)
+            .expect("popup identity exhausted");
         self.open_popup = Some(OpenPopup {
+            pressed_close: None,
             tabs_node,
             anchor,
             scroll_offset: 0.0,
             cursor: None,
         });
+    }
+
+    /// Current opening, independent of dock layout revisions.
+    pub fn popup_id(&self) -> Option<u64> {
+        self.open_popup.map(|_| self.popup_id)
+    }
+
+    // The logical press lives on the opening. Dismissing it drops the target
+    // immediately, even if the host must still swallow a physical release.
+    pub(crate) fn press_popup_close(&mut self, version: u64, key: TabKey) {
+        if let Some(open) = &mut self.open_popup {
+            open.pressed_close = Some((version, key));
+        }
+    }
+
+    pub(crate) fn take_popup_close(&mut self, id: u64) -> Option<(u64, TabKey)> {
+        if self.popup_id != id {
+            return None;
+        }
+        self.open_popup.as_mut()?.pressed_close.take()
     }
 
     /// Highlighted keyboard target, independent of the committed active tab.
@@ -687,6 +714,7 @@ impl DockChromeState {
             layout,
             strips,
             headers,
+            popup_id: self.popup_id(),
             popup,
             panes,
             tabs,
@@ -759,6 +787,7 @@ struct SurfaceSnapshot {
     layout: SurfaceLayout,
     strips: BTreeMap<NodeId, SolvedTabStrip>,
     headers: BTreeMap<FloatingId, FloatingHeader>,
+    popup_id: Option<u64>,
     popup: Option<SolvedOpenPopup>,
     panes: Vec<PanePlacement>,
     tabs: Vec<PresentedTab>,
@@ -946,6 +975,11 @@ impl SolvedSurface {
             24.,
             2.,
         ))
+    }
+
+    /// Identity of the opening that supplied these hit rectangles.
+    pub fn popup_id(&self) -> Option<u64> {
+        self.0.popup_id
     }
 
     /// Solved overflow menu, if open.

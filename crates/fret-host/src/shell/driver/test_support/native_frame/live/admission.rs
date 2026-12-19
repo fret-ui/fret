@@ -88,6 +88,8 @@ pub(super) fn same_window_modal_revokes_engine_pointer_lock(
                 let session = Driver::<App>::native_test_session(button());
                 let mut driver =
                     Driver::open_native_test_window(session, App::default(), events, proxy);
+                // The root becomes the active input surface on its first presentation.
+                driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
                 driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
                 driver
             };
