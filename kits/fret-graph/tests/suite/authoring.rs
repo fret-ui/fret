@@ -569,6 +569,81 @@ fn keyboard_nudges_and_submits_one_removal_with_incident_edges() {
 }
 
 #[test]
+fn cancelled_nudge_ignores_held_arrows_until_each_release() {
+    use EditPhase::{Begin, Cancel, Commit, Live};
+    let right = KeyCode::Arrow(NavDirection::Right);
+    let down = KeyCode::Arrow(NavDirection::Down);
+    for chord in [false, true] {
+        let mut graph = wiring(false);
+        let mut host = Host::default();
+        select(&mut graph, &mut host, [44.0, 56.0]);
+        send(&mut graph, &mut host, key(right.clone(), false, true));
+        assert_eq!(graph.snapshot().node(A).unwrap().position, [30.0, 40.0]);
+        if chord {
+            send(&mut graph, &mut host, key(down.clone(), false, true));
+            assert_eq!(graph.snapshot().node(A).unwrap().position, [30.0, 50.0]);
+        }
+        send(&mut graph, &mut host, key(KeyCode::Escape, false, true));
+        release_key(&mut graph, &mut host, KeyCode::Escape);
+        assert_eq!(graph.snapshot().node(A).unwrap().position, [20.0, 40.0]);
+        // Repeats and duplicate downs have the same GraphInput representation.
+        for arrow in std::iter::once(&right).chain(chord.then_some(&down)) {
+            assert!(
+                !graph
+                    .handle_input_for_device(
+                        InputDeviceId(7),
+                        key(arrow.clone(), false, false),
+                        &Wires,
+                        &mut host
+                    )
+                    .unwrap()
+            );
+            for _ in 0..2 {
+                assert!(
+                    !graph
+                        .handle_input(key(arrow.clone(), false, true), &Wires, &mut host)
+                        .unwrap()
+                );
+            }
+            release_key(&mut graph, &mut host, arrow.clone());
+        }
+        assert_phases(
+            &host,
+            if chord {
+                &[Begin, Live, Live, Cancel]
+            } else {
+                &[Begin, Live, Cancel]
+            },
+        );
+        assert_eq!(graph.snapshot().node(A).unwrap().position, [20.0, 40.0]);
+
+        host.phases.clear();
+        send(&mut graph, &mut host, key(right.clone(), false, true));
+        send(&mut graph, &mut host, key(right.clone(), false, false));
+        assert_eq!(graph.snapshot().node(A).unwrap().position, [30.0, 40.0]);
+        assert_phases(&host, &[Begin, Live, Commit]);
+    }
+}
+
+#[test]
+fn focus_reset_forgets_cancelled_arrows_even_without_key_up() {
+    let mut graph = wiring(false);
+    let mut host = Host::default();
+    select(&mut graph, &mut host, [44.0, 56.0]);
+    let right = KeyCode::Arrow(NavDirection::Right);
+    send(&mut graph, &mut host, key(right.clone(), false, true));
+    send(&mut graph, &mut host, key(KeyCode::Escape, false, true));
+    graph.cancel_gesture(&mut host).unwrap();
+    host.phases.clear();
+    send(&mut graph, &mut host, key(right.clone(), false, true));
+    send(&mut graph, &mut host, key(right, false, false));
+    assert_phases(
+        &host,
+        &[EditPhase::Begin, EditPhase::Live, EditPhase::Commit],
+    );
+}
+
+#[test]
 fn another_keyboard_cannot_release_or_cancel_a_nudge_owner() {
     let mut graph = wiring(true);
     let mut host = Host::default();
@@ -755,6 +830,53 @@ fn release_key(graph: &mut GraphController, host: &mut Host, button: KeyCode) {
             .handle_input(key(button, false, false), &Wires, host)
             .unwrap()
     );
+}
+
+#[test]
+fn keyboard_wiring_skips_a_deselected_range_head() {
+    let mut nodes = [card(A, [20.0, 40.0]), card(B, [270.0, 40.0])];
+    for node in &mut nodes {
+        add_port(node, PortSide::Right);
+    }
+    let mut graph = graph(
+        GraphSnapshot::new(nodes, [], []).unwrap(),
+        GraphConfig::default(),
+    );
+    let mut host = Host::default();
+    let toggle = |graph: &mut GraphController, host: &mut Host, position| {
+        let mut input = press(position, SelectionTool::Marquee);
+        if let GraphInput::Press { modifiers, .. } = &mut input {
+            modifiers.shift = true;
+        }
+        send(graph, host, input);
+        send(graph, host, release(position));
+    };
+    select(&mut graph, &mut host, [44.0, 56.0]);
+    toggle(&mut graph, &mut host, [294.0, 56.0]);
+    assert_eq!(graph.selection().len(), 2);
+    toggle(&mut graph, &mut host, [294.0, 56.0]);
+    assert_eq!(graph.selection().len(), 1);
+    assert!(graph.selection().contains(GraphSelectId::Node(A)));
+    let cycle = key(KeyCode::Character("]".into()), false, true);
+    send(&mut graph, &mut host, cycle.clone());
+    assert_eq!(graph.focused_port(), Some(PortRef::new(A, OUT)));
+    send(&mut graph, &mut host, key(KeyCode::Enter, false, true));
+    assert_eq!(
+        graph.connection_preview().unwrap().fixed,
+        PortRef::new(A, OUT)
+    );
+    release_key(&mut graph, &mut host, KeyCode::Enter);
+    send(&mut graph, &mut host, key(KeyCode::Escape, false, true));
+    release_key(&mut graph, &mut host, KeyCode::Escape);
+
+    toggle(&mut graph, &mut host, [44.0, 56.0]);
+    assert!(graph.selection().is_empty());
+    for input in [cycle, key(KeyCode::Enter, false, true)] {
+        assert!(!graph.handle_input(input, &Wires, &mut host).unwrap());
+    }
+    assert!(graph.focused_port().is_none());
+    assert!(graph.connection_preview().is_none());
+    assert_phases(&host, &[EditPhase::Begin, EditPhase::Cancel]);
 }
 
 #[test]

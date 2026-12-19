@@ -494,7 +494,7 @@ pub struct GraphController {
     routed_capture: Option<RoutedCapture>,
     keyboard: Option<KeyboardEdit>,
     keyboard_ports: FxHashMap<SeatId, PortRef>,
-    held_command_keys: FxHashSet<(KeyboardOwner, KeyCode)>,
+    blocked_until_release: FxHashSet<(KeyboardOwner, KeyCode)>,
 }
 
 impl GraphController {
@@ -531,7 +531,7 @@ impl GraphController {
             routed_capture: None,
             keyboard: None,
             keyboard_ports: FxHashMap::default(),
-            held_command_keys: FxHashSet::default(),
+            blocked_until_release: FxHashSet::default(),
         })
     }
 
@@ -779,8 +779,9 @@ impl GraphController {
         &mut self,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
-        self.held_command_keys.clear();
-        self.cancel(None, sink)
+        let outcome = self.cancel(None, sink);
+        self.blocked_until_release.clear();
+        outcome
     }
 
     /// Publishes an authoritative snapshot after topology edits or external document changes.

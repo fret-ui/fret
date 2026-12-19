@@ -10,8 +10,8 @@ use dopesheet::{
 };
 use fret_base::BaseRuntime;
 use fret_core::{
-    InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, PointerButton, PointerId, UiTree,
-    UiValue,
+    InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, OccupantId, PointerButton, PointerId,
+    PseudoState, UiTree, UiValue,
 };
 use fret_data::{
     DataStore, blueprint::parse_blueprint_with_tags, patch::mount_blueprint_with_tags,
@@ -111,6 +111,12 @@ impl Editor {
 
     fn event(&mut self, event: InputEvent) -> DopesheetOutcome {
         self.send(event, Modifiers::default())
+    }
+
+    fn routed(&mut self, tree: &UiTree, pane: OccupantId, event: InputEvent) -> DopesheetOutcome {
+        self.input
+            .handle_tree_event(&mut self.s, tree, pane, &event)
+            .unwrap()
     }
 
     fn down(&mut self, x: f32, y: f32) -> DopesheetOutcome {
@@ -1254,22 +1260,152 @@ fn unchanged_row_metadata_survives_continuous_scroll_and_curve_edits() {
     ));
 }
 
-#[test]
-fn transformed_canvas_maps_click_drag_zoom_and_cancels_on_transform_change() {
-    use fret_core::{NodeKind, NodeStyle, Transform2d};
-    let mut e = Editor::new(false);
+fn routed_canvas() -> (UiTree, OccupantId) {
+    use fret_core::{NodeKind, NodeStyle};
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let target = tree.occupant_id(node).unwrap();
+    tree.node_mut(node)
+        .unwrap()
+        .set_bounds(Rect::new(10., 20., 400., 160.))
+        .unwrap();
+    let pane = tree.occupant_id(node).unwrap();
+    (tree, pane)
+}
+
+#[test]
+fn routed_key_drag_requires_edit_eligibility_through_release() {
+    let preview = || {
+        let mut e = Editor::new(false);
+        let (tree, pane) = routed_canvas();
+        assert!(e.routed(&tree, pane, down(100., 40.)).capture_requested);
+        e.routed(&tree, pane, motion(130., 40.));
+        assert_eq!(
+            e.s.rebuild_snapshot().unwrap().dopesheet_keys[0].tick,
+            Tick(130)
+        );
+        (e, tree, pane)
+    };
+    let (mut e, tree, pane) = preview();
+    let committed = e.routed(&tree, pane, up(130., 40.));
+    assert!(committed.capture_released && committed.document_changed);
+    assert_eq!(e.times()[0], Tick(130));
+    assert_eq!(e.s.history().undo_len(), 1);
+
+    for state in [PseudoState::READ_ONLY, PseudoState::DISABLED] {
+        for next in [up(130., 40.), motion(135., 40.)] {
+            let (mut e, mut tree, pane) = preview();
+            tree.set_pseudo_state(pane.node, state, true);
+            let cancelled = e.routed(&tree, pane, next);
+            assert!(cancelled.capture_released && !cancelled.document_changed);
+            assert!(e.input.captured_pointer(&e.s).is_none());
+            assert!(e.s.doc().preview().active_lease().is_none());
+            assert_eq!(
+                e.s.rebuild_snapshot().unwrap().dopesheet_keys[0].tick,
+                Tick(100)
+            );
+            tree.set_pseudo_state(pane.node, state, false);
+            assert!(!e.routed(&tree, pane, up(135., 40.)).document_changed);
+            assert_eq!(e.times()[0], Tick(100));
+            assert_eq!(e.s.history().undo_len(), 0);
+        }
+    }
+}
+
+#[test]
+fn read_only_canvas_cancels_clip_preview_and_blocks_clip_shortcuts() {
+    let mut e = Editor::new(true);
+    let (mut tree, pane) = routed_canvas();
+    assert!(e.routed(&tree, pane, down(150., 64.)).capture_requested);
+    e.routed(&tree, pane, motion(170., 64.));
+    assert_eq!(e.s.rebuild_snapshot().unwrap().ripple_ghosts_px[0].x0, 130.);
+    tree.set_pseudo_state(pane.node, PseudoState::READ_ONLY, true);
+    let cancelled = e.routed(&tree, pane, up(170., 64.));
+    assert!(cancelled.capture_released && !cancelled.document_changed);
+    assert!(e.s.rebuild_snapshot().unwrap().ripple_ghosts_px.is_empty());
+    assert!(!e.routed(&tree, pane, down(150., 64.)).capture_requested);
+    assert_eq!(e.s.selection().clips, [e.clip]);
+    e.s.set_playhead(Tick(180));
+    for event in [
+        press(KeyCode::Character("s".into()), Modifiers::default()),
+        press(
+            KeyCode::Arrow(NavDirection::Right),
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert!(!e.routed(&tree, pane, event).document_changed);
+    }
+    assert_eq!(e.s.doc().clip(e.clip).unwrap().start, Tick(110));
+    assert_eq!(e.s.history().undo_len(), 0);
+}
+
+#[test]
+fn read_only_canvas_allows_inspection_without_editing_or_undoing() {
+    let mut e = Editor::new(false);
+    let (mut tree, pane) = routed_canvas();
+    // Seed undo history so that an accidentally routed Ctrl+Z would change the document.
+    e.s.slip_clip(e.clip, 5).unwrap();
+    let head = e.s.doc().history_head();
+    tree.set_pseudo_state(pane.node, PseudoState::READ_ONLY, true);
+    let mut send = |event| e.routed(&tree, pane, event);
+    let hit = send(down(100., 40.));
+    assert!(hit.selection_changed && !hit.capture_requested);
+    assert!(!send(motion(130., 40.)).document_changed);
+    assert!(!send(up(130., 40.)).document_changed);
+    for (key, mods) in [
+        (KeyCode::Delete, Modifiers::default()),
+        (KeyCode::Character("i".into()), Modifiers::default()),
+        (KeyCode::Character("v".into()), Modifiers::PRIMARY),
+        (KeyCode::Character("z".into()), Modifiers::PRIMARY),
+    ] {
+        assert!(!send(press(key, mods)).document_changed);
+    }
+    assert!(send(down(60., 10.)).playhead_changed);
+    assert!(send(up(80., 10.)).capture_released);
+    assert!(
+        send(InputEvent::PointerDown {
+            id: PointerId::Mouse,
+            point: point(200., 90.),
+            button: PointerButton::Middle,
+        })
+        .capture_requested
+    );
+    assert!(send(motion(240., 90.)).viewport_changed);
+    assert!(
+        send(InputEvent::PointerUp {
+            id: PointerId::Mouse,
+            point: point(240., 90.),
+            button: PointerButton::Middle,
+        })
+        .capture_released
+    );
+    assert!(
+        send(InputEvent::Wheel {
+            id: PointerId::Mouse,
+            point: point(120., 50.),
+            delta: [0., 40.],
+            modifiers: Modifiers::default(),
+        })
+        .viewport_changed
+    );
+    assert_eq!(e.s.doc().history_head(), head);
+    assert_eq!(e.times(), &[Tick(100), Tick(200)]);
+    assert!(e.s.doc().preview().active_lease().is_none());
+}
+
+#[test]
+fn transformed_canvas_maps_click_drag_zoom_and_cancels_on_transform_change() {
+    use fret_core::Transform2d;
+    let mut e = Editor::new(false);
+    let (mut tree, target) = routed_canvas();
+    let node = target.node;
     let transform = Transform2d {
         scale: [2.; 2],
         origin: [0.; 2],
         ..Default::default()
     };
-    tree.node_mut(node)
-        .unwrap()
-        .set_bounds(Rect::new(10., 20., 400., 160.))
-        .unwrap();
     tree.node_mut(node)
         .unwrap()
         .set_transform(transform)
