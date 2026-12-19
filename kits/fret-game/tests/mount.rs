@@ -1047,6 +1047,45 @@ fn recipe_mount(ui: &mut FretTester, key: &str) -> GameHudMount {
         .unwrap()
 }
 
+fn assert_rendered_arrow(ui: &FretTester, pin: NodeId, center: [f32; 2], [dx, dy]: [f32; 2]) {
+    let rect = ui.tree.bounds(pin).unwrap();
+    let origin = [rect.x + rect.width / 2., rect.y + rect.height / 2.];
+    let draw = ui.draw_list();
+    // Compose nested transforms so a due-east arrow with identity rotation
+    // is checked at its draw site just like the other three directions.
+    let mut pose = fret_render::Affine2d::IDENTITY;
+    let mut stack = Vec::new();
+    let mut outward = false;
+    for command in draw.commands() {
+        match *command {
+            fret_render::DrawCmd::PushTransform(id) => {
+                stack.push(pose);
+                let m = draw.transform(id).unwrap();
+                let column = |i: usize| [m[i][0], m[i][1]];
+                pose = pose.compose(fret_render::Affine2d::from_cols(
+                    column(0),
+                    column(1),
+                    column(3),
+                ));
+            }
+            fret_render::DrawCmd::PopTransform => pose = stack.pop().unwrap(),
+            fret_render::DrawCmd::GlyphRun { .. } => {
+                let [x, y] = pose.point(origin);
+                let [a, b, ..] = pose.to_cols_array();
+                outward |= (a - dx).abs() < 1e-5
+                    && (b - dy).abs() < 1e-5
+                    && (x - center[0]).abs() < 0.01
+                    && (y - center[1]).abs() < 0.01;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        outward,
+        "the rendered glyph's positive X axis must point outward at {center:?} toward [{dx}, {dy}]"
+    );
+}
+
 #[test]
 fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond() {
     use fret_game::spatial::{WorldMarker, WorldMarkerPlacement, WorldMarkerProjection};
@@ -1081,40 +1120,7 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
         ui.pump(Duration::ZERO).unwrap();
         assert_eq!(text(&ui, glyph), "→");
         let bounds = ui.tree.paint_bounds(pin).unwrap();
-        let draw = ui.draw_list();
-        // Compose nested transforms so a due-east arrow with identity rotation
-        // is checked at its draw site just like the other three directions.
-        let mut pose = fret_render::Affine2d::IDENTITY;
-        let mut stack = Vec::new();
-        let mut outward = false;
-        for command in draw.commands() {
-            match *command {
-                fret_render::DrawCmd::PushTransform(id) => {
-                    stack.push(pose);
-                    let m = draw.transform(id).unwrap();
-                    let column = |i: usize| [m[i][0], m[i][1]];
-                    pose = pose.compose(fret_render::Affine2d::from_cols(
-                        column(0),
-                        column(1),
-                        column(3),
-                    ));
-                }
-                fret_render::DrawCmd::PopTransform => pose = stack.pop().unwrap(),
-                fret_render::DrawCmd::GlyphRun { .. } => {
-                    let [x, y] = pose.point([14., 14.]);
-                    let [a, b, ..] = pose.to_cols_array();
-                    outward |= (a - dx).abs() < 1e-5
-                        && (b - dy).abs() < 1e-5
-                        && (x - edge.position[0]).abs() < 0.01
-                        && (y - edge.position[1]).abs() < 0.01;
-                }
-                _ => {}
-            }
-        }
-        assert!(
-            outward,
-            "the rendered glyph's positive X axis must point outward at {edge:?}"
-        );
+        assert_rendered_arrow(&ui, pin, edge.position, [dx, dy]);
         assert!(
             (bounds.x + 14. - edge.position[0]).abs() < 0.01
                 && (bounds.y + 14. - edge.position[1]).abs() < 0.01,
@@ -1222,6 +1228,7 @@ fn live_recipe_with_wrapper(entry: &str, wrapper: &str) -> FretTester {
     }
     let source = match entry {
         "ResourceBar" => include_str!("../../../registries/recipes/hud/src/resource_bar.fret"),
+        "WorldMarkerPool" => include_str!("../../../registries/recipes/hud/src/world_markers.fret"),
         "CompassBar" => include_str!("../../../registries/recipes/hud/src/compass_bar.fret"),
         "ThreatRing" => include_str!("../../../registries/recipes/hud/src/threat_ring.fret"),
         "DamageNumberPool" => {
@@ -1266,6 +1273,91 @@ fn live_recipe_with_wrapper(entry: &str, wrapper: &str) -> FretTester {
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();
     ui
+}
+
+#[test]
+fn local_marker_arrows_keep_their_pose_through_projection_and_detach() {
+    use fret_game::spatial::{WorldMarker, WorldMarkerPlacement};
+    use fret_render::Rect;
+
+    let wrapper = r#"@fret(1)
+import { WorldMarkerPool } from "./recipe.fret"
+export component Main() {
+    col(size: .fill, pad: 32dp) {
+        WorldMarkerPool(w: 200dp, h: 180dp, markers: [
+            {id: 1u64, x: 180, y: 90, label: "East", offscreen: true},
+            {id: 2u64, x: 20, y: 90, label: "West", offscreen: true},
+            {id: 3u64, x: 100, y: 20, label: "North", offscreen: true},
+            {id: 4u64, x: 100, y: 160, label: "South", offscreen: true},
+        ])
+    }
+}"#;
+    let matrix = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+    for scale in [1., 1.5] {
+        let mut ui = live_recipe_with_wrapper("WorldMarkerPool", wrapper);
+        ui.set_environment(SurfaceEnvironment::new(
+            ViewportMetrics::new(SIZE.into()),
+            96.,
+            scale,
+        ));
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        let root = ui.tree.find_by_key(ui.root(), "hud-world-markers").unwrap();
+        let pool = ui.tree.paint_bounds(root).unwrap();
+        assert!(pool.x > 0. && pool.y > 0.);
+        assert_eq!([pool.width, pool.height], [200. * scale, 180. * scale]);
+        let viewport = Rect::new(0., 0., pool.width, pool.height);
+        let safe = Rect::new(20. * scale, 20. * scale, 160. * scale, 140. * scale);
+        let samples = [(1, 2., 0.), (2, -2., 0.), (3, 0., 2.), (4, 0., -2.)].map(|(id, x, y)| {
+            WorldMarker {
+                id,
+                position: [x, y, 0.5],
+            }
+            .project(&matrix, viewport, safe, None)
+        });
+        let check = |ui: &FretTester| {
+            samples.map(|sample| {
+                let sample = sample.unwrap();
+                let WorldMarkerPlacement::Offscreen(edge) = sample.placement else {
+                    panic!("expected edge")
+                };
+                let pin = ui
+                    .tree
+                    .find_by_key(root, &format!("hud-marker-{}", sample.id - 1))
+                    .unwrap();
+                let [glyph, label]: [_; 2] = ui.tree.children(pin).try_into().unwrap();
+                let center = [pool.x + edge.position[0], pool.y + edge.position[1]];
+                assert_eq!(text(ui, glyph), "→");
+                assert_rendered_arrow(
+                    ui,
+                    pin,
+                    center,
+                    [edge.angle_rad.cos(), edge.angle_rad.sin()],
+                );
+                let rect = ui.tree.paint_bounds(label).unwrap();
+                assert!(
+                    pool.contains(rect.x, rect.y)
+                        && pool.contains(rect.x + rect.width, rect.y + rect.height),
+                    "{rect:?} outside {pool:?}"
+                );
+                rect
+            })
+        };
+        let original = check(&ui);
+        let mut mount = recipe_mount(&mut ui, "hud-world-markers");
+        assert!(mount.project_world_markers(&mut ui.tree, &samples));
+        ui.pump(Duration::ZERO).unwrap();
+        check(&ui);
+        assert!(mount.project_world_markers(&mut ui.tree, &[]));
+        mount.detach(&mut ui.tree);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(check(&ui), original);
+    }
 }
 
 #[test]

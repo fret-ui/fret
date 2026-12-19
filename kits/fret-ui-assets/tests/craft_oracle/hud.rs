@@ -1119,6 +1119,194 @@ export component Scene() {
     assert_action(&mut ui, "close_chat", None);
 }
 
+fn capture_local_hud(ui: &FretTester, name: &str) {
+    if let Some(dir) = std::env::var_os("FRET_CAPTURE_P46_HUD_PNG_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        craft_harness::save_capture(&image, &std::path::Path::new(&dir).join(name));
+    }
+}
+
+#[track_caller]
+fn assert_hud_contains(host: fret_render::Rect, rect: fret_render::Rect) {
+    assert!(
+        rect.width > 0.
+            && rect.height > 0.
+            && rect.x >= host.x - 0.01
+            && rect.y >= host.y - 0.01
+            && rect.x + rect.width <= host.x + host.width + 0.01
+            && rect.y + rect.height <= host.y + host.height + 0.01,
+        "{rect:?} outside {host:?}"
+    );
+}
+
+#[test]
+fn hud_local_markers_use_the_offset_pool_center_at_both_densities() {
+    let source = r#"@fret(1)
+import { WorldMarkerPool } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: $view.w, h: $view.h, align_x: .center, align_y: .center, bg: #101925) {
+        stack(w: 200dp, h: 180dp, bg: #294358) {
+            WorldMarkerPool(markers: [
+                {id: 1u64, x: 180, y: 90, label: "East", offscreen: true},
+                {id: 2u64, x: 20, y: 90, label: "West", offscreen: true},
+                {id: 3u64, x: 100, y: 20, label: "North", offscreen: true},
+                {id: 4u64, x: 100, y: 160, label: "South", offscreen: true},
+            ])
+        }
+    }
+}"#;
+    for scale in [1., 1.5] {
+        let size = [640. * scale, 400. * scale];
+        let mut ui = SceneBuilder::new(source, size.map(|v| v as u32)).mount();
+        ui.set_environment(fret_data::SurfaceEnvironment::new(
+            ViewportMetrics::new(size),
+            96.,
+            scale,
+        ));
+        ui.pump(Duration::ZERO).unwrap();
+        for dir in [Direction::Ltr, Direction::Rtl] {
+            craft_harness::set_fixture_locale(&mut ui.store, dir);
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.store.evaluation_faults(), Default::default());
+            let pool = required_bounds(&ui, keyed(&ui, "hud-world-markers"));
+            assert_eq!(
+                [pool.x, pool.y, pool.width, pool.height],
+                [220., 110., 200., 180.].map(|v| v * scale)
+            );
+            let mut labels = Vec::new();
+            for (index, (x, y, dx, dy)) in [
+                (180., 90., 1., 0.),
+                (20., 90., -1., 0.),
+                (100., 20., 0., -1.),
+                (100., 160., 0., 1.),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let pin = keyed(&ui, &format!("hud-marker-{index}"));
+                let bounds = ui.tree.paint_bounds(pin).unwrap();
+                assert!((bounds.x + bounds.width / 2. - pool.x - x * scale).abs() < 0.01);
+                assert!((bounds.y + bounds.height / 2. - pool.y - y * scale).abs() < 0.01);
+                let [glyph, label]: [_; 2] = ui.tree.children(pin).try_into().unwrap();
+                let angle = ui.tree.transform(glyph).unwrap_or_default().rotation;
+                assert!(
+                    (angle.cos() - dx).abs() < 1e-5 && (angle.sin() - dy).abs() < 1e-5,
+                    "{dir:?} {scale}x marker {index}: {angle}"
+                );
+                assert_eq!(ui.tree.resolved_layout_direction(label), dir);
+                let label = ui.tree.paint_bounds(label).unwrap();
+                assert_hud_contains(pool, label);
+                assert_eq!(label.y < bounds.y, y > 90.);
+                assert!(
+                    labels
+                        .iter()
+                        .all(|&other| !rects_overlap(other, label, 0.01)),
+                    "{label:?} overlaps {labels:?}"
+                );
+                labels.push(label);
+            }
+            if scale == 1. && dir == Direction::Ltr {
+                capture_local_hud(&ui, "world-markers-local-200x180.png");
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_local_cross_hotbar_keeps_both_banks_and_physical_hit_targets_inside() {
+    let source = r#"@fret(1)
+import { CrossHotbar, CrossTrigger } from "@fret_ui/hud_recipes"
+import { PROFILE } from "@fret_ui/game/themes"
+action left_action(RowKey)
+action right_action(RowKey)
+export component Scene() {
+    col(size: .fill, bg: #101925, pad: 16dp) @theme(apply: PROFILE) {
+        col(key: "host", w: WIDTHdp, bg: #294358) {
+            CrossHotbar(active: .Left,
+                left: {north: {id: 1u64, label: "Heal"}, west: {id: 2u64, label: "Ward"}, east: {id: 3u64, label: "Roll"}, south: {id: 4u64, label: "Aim"}},
+                right: {north: {id: 5u64, label: "Arc"}, west: {id: 6u64, label: "Bolt"}, east: {id: 7u64, label: "Zap"}, south: {id: 8u64, label: "Run"}},
+            ) {
+                on activate(trigger, ability) => {
+                    if trigger == CrossTrigger::Left { emit left_action(ability) }
+                    else { emit right_action(ability) }
+                }
+            }
+        }
+    }
+}"#;
+    for (profile, scale) in [("desktop", 1.), ("handheld", 1.25), ("tv", 1.5)] {
+        for width in [180, 220, 640] {
+            let scene = source
+                .replace("PROFILE", profile)
+                .replace("WIDTH", &width.to_string());
+            for dir in [Direction::Ltr, Direction::Rtl] {
+                let mut ui = SceneBuilder::new(
+                    &scene,
+                    if profile == "desktop" && width == 180 {
+                        [212, 470]
+                    } else {
+                        [672, 700]
+                    },
+                )
+                .direction(dir)
+                .mount();
+                let host = required_bounds(&ui, keyed(&ui, "host"));
+                assert_eq!(host.width, width as f32);
+                if profile == "desktop" && width == 180 && dir == Direction::Ltr {
+                    capture_local_hud(&ui, "cross-hotbar-narrow-180dp.png");
+                }
+                let [left, right] = [
+                    ("LT", "left_action", 1u64, ["Heal", "Ward", "Roll", "Aim"]),
+                    ("RT", "right_action", 5u64, ["Arc", "Bolt", "Zap", "Run"]),
+                ]
+                .map(|(trigger, action, first, names)| {
+                    let bank = required_bounds(
+                        &ui,
+                        only(
+                            &ui,
+                            Finder::Label(trigger).and(Finder::Role(SemanticsRole::Group)),
+                        ),
+                    );
+                    assert_hud_contains(host, bank);
+                    assert!(
+                        (bank.width - host.width.min(190. * scale)).abs() < 0.01,
+                        "{profile} {width} {bank:?}"
+                    );
+                    let [north, west, east, south] = std::array::from_fn(|i| {
+                        let label = format!("{}, {trigger}, {}", ["Y", "X", "B", "A"][i], names[i]);
+                        let id = only(
+                            &ui,
+                            Finder::Label(&label).and(Finder::Role(SemanticsRole::Button)),
+                        );
+                        let rect = ui.tree.paint_bounds(id).unwrap();
+                        assert_hud_contains(bank, rect);
+                        assert_eq!(
+                            ui.tree.hit_test(
+                                ui.root(),
+                                [rect.x + rect.width / 2., rect.y + rect.height / 2.]
+                            ),
+                            Some(id),
+                            "{label}"
+                        );
+                        ui.click(&Finder::Id(id), true).unwrap();
+                        assert_action(&mut ui, action, Some((first + i as u64).into()));
+                        rect
+                    });
+                    assert!(west.x < north.x && north.x < east.x && north.x == south.x);
+                    assert!(north.y < west.y && west.y < south.y && west.y == east.y);
+                    bank
+                });
+                if width == 640 {
+                    assert!(left.x + left.width <= right.x);
+                } else {
+                    assert!(left.y + left.height <= right.y);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn hud_markers_project_four_edges_at_device_scale_and_follow_live_locale() {
     let source = r#"@fret(1)
