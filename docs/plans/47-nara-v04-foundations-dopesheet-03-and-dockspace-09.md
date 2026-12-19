@@ -1,6 +1,6 @@
 # Plan 47: Unified Studio Tokens, `dopesheet 0.3.0`, `dockspace 0.9.0`, Reference Fields & Studio Hardening
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Tier A (`P47-W1` || `P47-W2`) -> Tier B (`P47-W3` || `P47-W4`) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md), [`@fret(1)` Language Spec](../fret-language-spec.md), [AGENTS.md](../../AGENTS.md)
