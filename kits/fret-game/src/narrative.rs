@@ -1,6 +1,9 @@
 //! Caller-timed quick-time inputs and localized dialogue reveal.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::{seconds, unit};
 
@@ -139,6 +142,9 @@ pub struct DialogBox {
     visible_bytes: usize,
     seconds_per_character: f64,
     until_next_character: f64,
+    // Both presentation APIs take &self. Latch a completed reveal for this line
+    // without losing Sync. The flag publishes no other state.
+    revealed_for_motion: AtomicBool,
     advance_requested: bool,
 }
 
@@ -157,6 +163,7 @@ impl DialogBox {
             visible_bytes: 0,
             seconds_per_character: delay,
             until_next_character: delay,
+            revealed_for_motion: AtomicBool::new(false),
             advance_requested: false,
         })
     }
@@ -168,6 +175,7 @@ impl DialogBox {
         self.visible_chars = 0;
         self.visible_bytes = 0;
         self.until_next_character = self.seconds_per_character;
+        *self.revealed_for_motion.get_mut() = false;
         self.advance_requested = false;
     }
 
@@ -183,24 +191,32 @@ impl DialogBox {
 
     /// Number of extended Unicode grapheme clusters currently revealed (for `TextStyle::visible_chars`).
     pub fn visible_chars(&self) -> usize {
-        self.visible_chars
-    }
-
-    /// Returns the full character count immediately when `reduced_motion` is active.
-    pub fn visible_chars_for_motion(&self, reduced_motion: bool) -> usize {
-        if reduced_motion {
+        if self.is_complete() {
             self.total_chars
         } else {
             self.visible_chars
         }
     }
 
+    /// Presenting with reduced motion completes this line until [`Self::set_line`],
+    /// even if motion is re-enabled before the next press.
+    pub fn visible_chars_for_motion(&self, reduced_motion: bool) -> usize {
+        if reduced_motion {
+            self.revealed_for_motion.store(true, Ordering::Relaxed);
+        }
+        self.visible_chars()
+    }
+
     pub fn visible_text(&self) -> &str {
-        &self.line[..self.visible_bytes]
+        if self.is_complete() {
+            &self.line
+        } else {
+            &self.line[..self.visible_bytes]
+        }
     }
 
     pub fn is_complete(&self) -> bool {
-        self.visible_bytes == self.line.len()
+        self.visible_bytes == self.line.len() || self.revealed_for_motion.load(Ordering::Relaxed)
     }
 
     /// Synchronizes a `UiTree` text node using post-shaping `visible_chars` reveal.
@@ -224,10 +240,11 @@ impl DialogBox {
         {
             return false;
         }
-        let target_visible = if reduced_motion || self.is_complete() {
+        let visible = self.visible_chars_for_motion(reduced_motion);
+        let target_visible = if visible == self.total_chars {
             None
         } else {
-            Some(u32::try_from(self.visible_chars).unwrap_or(u32::MAX))
+            Some(u32::try_from(visible).unwrap_or(u32::MAX))
         };
         if tree.text_style(text_node).and_then(|s| s.visible_chars) != target_visible
             && let Ok(mut node) = tree.node_mut(text_node)
@@ -244,6 +261,9 @@ impl DialogBox {
 
     /// Reveals any extended grapheme clusters due this frame, carrying fractional time between ticks.
     pub fn tick(&mut self, dt: f32) -> bool {
+        if self.is_complete() {
+            return false;
+        }
         let mut remaining = f64::from(seconds(dt));
         let before = self.visible_bytes;
         while let Some(grapheme) =

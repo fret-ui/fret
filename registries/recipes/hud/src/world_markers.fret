@@ -3,6 +3,15 @@ import { GameTokens, GameViewportTokens } from "@fret_ui/game/themes"
 
 const marker_slots: List<Int> = [0, 1, 2, 3, 4, 5, 6, 7]
 
+// Keep opposite edge labels in separate halves of a narrow pool.
+fn label_half_width(width: Number) -> Number {
+    min(width / 4.0, 96.0 * $GameViewportTokens.scale)
+}
+
+fn label_offset(x: Number, width: Number) -> Length {
+    (clamp(label_half_width(width), x, width - label_half_width(width)) - x) * 1dp
+}
+
 export enum MarkerFaction { Friendly, Hostile, Neutral }
 
 export struct WorldMarker {
@@ -23,9 +32,6 @@ export component WorldMarkerPool(
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::GameWorldMarkers {
     let surface_rtl = $view.is_rtl
-    // Positions are in dp. Viewport token lengths carry px even at unit density.
-    let view_width = $view.w / 1px / $view.hud_scale
-    let view_height = $view.h / 1px / $view.hud_scale
     stack &markers(
         high_contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
         key: "hud-world-markers",
@@ -37,7 +43,7 @@ export component WorldMarkerPool(
         a11y_label: label,
         ...root,
         direction: .ltr,
-    ) as export part root: Skin<Paint> {
+    ) @container(axis: .size) as export part root: Skin<Paint> {
         for index in marker_slots key index {
             let marker: WorldMarker? = index < len(markers) ? markers[index] : null
             let offscreen = marker?.offscreen ?? false
@@ -79,19 +85,24 @@ export component WorldMarkerPool(
                     font_size: 16dp * $GameViewportTokens.scale,
                     color: $GameTokens.ink,
                     transform: {
-                        rotate: offscreen ? atan2(y - view_height / 2.0, x - view_width / 2.0) : 0rad,
+                        rotate: offscreen ? atan2(
+                            y - container.h / 1px / $view.hud_scale / 2.0,
+                            x - container.w / 1px / $view.hud_scale / 2.0,
+                        ) : 0rad,
                     },
                     selectable: false,
                     a11y: .decorative,
                 ) as export part glyph: Skin<Paint, Typography, Motion>
                 if caption != "" || distance != "" {
-                    let half_width = min(view_width / 2.0, 96.0 * $GameViewportTokens.scale)
-                    let center = clamp(half_width, x, view_width - half_width)
                     row(
-                        w: clamp(0dp, .fit, 2dp * half_width),
+                        w: clamp(
+                            0dp,
+                            .fit,
+                            2dp * label_half_width(container.w / 1px / $view.hud_scale),
+                        ),
                         anchor: .center,
-                        offset_x: (center - x) * 1dp,
-                        offset_y: y > view_height / 2.0 ? -30dp * $GameViewportTokens.scale : 30dp * $GameViewportTokens.scale,
+                        offset_x: label_offset(x, container.w / 1px / $view.hud_scale),
+                        offset_y: y > container.h / 1px / $view.hud_scale / 2.0 ? -30dp * $GameViewportTokens.scale : 30dp * $GameViewportTokens.scale,
                         bg: $GameTokens.panel,
                         pad_x: $GameTokens.space_xs,
                         gap: $GameTokens.space_xs,

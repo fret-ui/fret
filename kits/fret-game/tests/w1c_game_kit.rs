@@ -27,7 +27,7 @@ use fret_game::{
         GAME_MATERIAL_RECIPES, MaskedReticleParams, RadialSweepParams, SegmentedGaugeParams,
     },
     mount::{GAME_TAGS, GameHudMount},
-    narrative::DialogBox,
+    narrative::{DialogAdvance, DialogBox},
     spatial::{MarkerRayDepth, WorldMarker, WorldMarkerPlacement},
     stack::{ActivatableStack, CancelOutcome, InputRoutePolicy, PromptDevice},
 };
@@ -579,6 +579,35 @@ fn per_seat_activatable_stack_routes_real_core_dispatch_verdicts_independently()
 }
 
 #[test]
+fn reduced_motion_finishes_each_dialog_line_and_advances_once() {
+    let mut dialog = DialogBox::new("Hello", 1.0).unwrap();
+    for elapsed in [0., 2.] {
+        assert!(!dialog.is_complete());
+        assert_eq!(dialog.tick(elapsed), elapsed > 0.);
+        assert_eq!(dialog.visible_chars_for_motion(false), elapsed as usize);
+        assert_eq!(dialog.visible_chars_for_motion(true), 5);
+        assert!(dialog.is_complete());
+        assert_eq!(dialog.visible_text(), "Hello");
+        assert_eq!(dialog.visible_chars_for_motion(false), 5);
+        assert!(!dialog.tick(1.));
+        assert_eq!(
+            dialog.press_advance(),
+            Some(DialogAdvance::AdvanceRequested)
+        );
+        assert_eq!(dialog.press_advance(), None);
+        dialog.set_line("Hello");
+    }
+    assert_eq!(dialog.visible_chars_for_motion(false), 0);
+    assert!(dialog.tick(1.));
+    assert_eq!(dialog.visible_text(), "H");
+    assert_eq!(dialog.press_advance(), Some(DialogAdvance::CompletedLine));
+    assert_eq!(
+        dialog.press_advance(),
+        Some(DialogAdvance::AdvanceRequested)
+    );
+}
+
+#[test]
 fn dialog_box_apply_to_tree_uses_after_shaping_visible_chars_without_relayout() {
     let mut tree = UiTree::new();
     let root = tree.spawn(
@@ -642,6 +671,20 @@ fn dialog_box_apply_to_tree_uses_after_shaping_visible_chars_without_relayout() 
         tree.text_style(text_node).and_then(|s| s.visible_chars),
         None
     );
+    assert_eq!(
+        dialog.press_advance(),
+        Some(DialogAdvance::AdvanceRequested)
+    );
+    dialog.set_line("Welcome back, commander!");
+    assert!(!dialog.apply_to_tree(&mut tree, text_node, true));
+    assert_eq!(
+        dialog.press_advance(),
+        Some(DialogAdvance::AdvanceRequested)
+    );
+    dialog.set_line("Welcome back, commander!");
+    assert!(dialog.apply_to_tree(&mut tree, text_node, false));
+    assert_eq!(tree.text_style(text_node).unwrap().visible_chars, Some(0));
+    assert_eq!(dialog.press_advance(), Some(DialogAdvance::CompletedLine));
 }
 
 #[test]

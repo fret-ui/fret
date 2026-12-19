@@ -165,7 +165,7 @@ export component CrossHotbar(
         role: .group,
         a11y_label: label,
         ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
+    ) @container(axis: .inline) as export part root: Skin<Paint, Typography, Motion> {
         for bank in [0, 1] key bank {
             let lhs = bank == 0
             let trigger = lhs ? CrossTrigger::Left : CrossTrigger::Right
@@ -186,6 +186,8 @@ export component CrossHotbar(
                 a11y_label: title,
                 aria_current: current,
             ) {
+                // Below the widest bank (TV), cap the preferred width to the local flow.
+                when container.w < 285dp { w: clamp(0dp, 190dp * $GameViewportTokens.scale, 100%) }
                 HudLabel(
                     label: title,
                     color: current ? $GameTokens.accent : $GameTokens.muted,
@@ -200,6 +202,10 @@ export component CrossHotbar(
                     ],
                     gap: $GameTokens.space_xs * $GameViewportTokens.scale,
                 ) {
+                    when container.w < 285dp {
+                        w: .fill
+                        cols: [minmax(0dp, 1fr), minmax(0dp, 1fr), minmax(0dp, 1fr)]
+                    }
                     frame(grid_row: 1, grid_col: 2, w: .fill) {
                         FaceAction(
                             ability: actions?.north,
