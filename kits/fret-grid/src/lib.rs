@@ -2,6 +2,7 @@
 //! Headless grid geometry, keyed inventory, and retained nodes for `.fret` skins.
 
 mod axis;
+mod expression;
 mod interaction;
 mod marquee;
 mod mount;
@@ -22,6 +23,7 @@ use crate::{
     selection::{GridSelection, Items},
 };
 
+pub use expression::GridSelectionExpr;
 pub use fret_base::{PoolChange, RowKey, ScrollAnchor};
 pub use fret_core::SelectionCore;
 pub use interaction::GRID_ITEM_DRAG;
@@ -348,6 +350,28 @@ impl Grid {
     /// Refreshes skin content for resident slots at the next synchronization without rebinding.
     pub fn invalidate_content(&mut self) {
         self.content_revision = self.content_revision.wrapping_add(1);
+    }
+
+    /// Replaces a single payload without changing the key, geometry or occupancy.
+    /// Returns false for absent keys and unchanged values.
+    pub fn update_item(&mut self, key: &RowKey, value: UiValue) -> bool {
+        let Some(location) = self.locations.get(key) else {
+            return false;
+        };
+        let item = match (&mut self.data, location.place) {
+            (Data::Flow { sections, .. }, Place::Flow { section, index }) => {
+                &mut sections[section].items[index]
+            }
+            (Data::Matrix(cells), Place::Matrix(cell)) => {
+                cells.get_mut(&cell).expect("indexed cell")
+            }
+            _ => unreachable!("location matches grid layout"),
+        };
+        if item.value == value {
+            return false;
+        }
+        item.value = value;
+        self.invalidate_item(key)
     }
 
     /// Fits whole tiles across the viewport in responsive mode, with at least one column.

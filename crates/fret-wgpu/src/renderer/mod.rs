@@ -52,6 +52,7 @@ pub use presentation::SdrPresentationAlpha;
 use presentation::SdrSurface;
 use record::{PassPinPool, RenderSlotEntry};
 pub use record::{RecordStats, RenderSlotCall, UiRenderPass};
+pub use registry::ExternalTextureHandle;
 use registry::TextureRegistry;
 pub(crate) use resources::texture_binding;
 pub use resources::{ExternalTextureDesc, TextureLease, TextureSamplerDesc};
@@ -154,6 +155,9 @@ pub enum RenderError {
     /// A draw references an unregistered texture ID.
     #[error("texture {0:?} is not registered")]
     MissingTexture(TextureId),
+    /// A viewport belongs to another renderer or its registration was retired.
+    #[error("stale external texture registration for {0:?}")]
+    StaleExternalTexture(TextureId),
     /// An external texture's properties are incompatible with sampling by the renderer.
     #[error("external texture {id:?}: {reason}")]
     InvalidExternalTexture {

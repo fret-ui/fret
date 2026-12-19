@@ -577,6 +577,132 @@ fn external_texture_registration_rejects_views_from_another_device() {
 }
 
 #[test]
+fn viewport_handles_isolate_updates_and_preserve_prepared_frames() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let solid = |rgba: [u8; 4]| {
+        let image = texture(
+            &device,
+            1,
+            1,
+            FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        put(&queue, &image, &rgba);
+        texture_desc(&image)
+    };
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let mut list = DrawList::new();
+    let [left, right, preview] = [(1, red), (2, green), (3, blue)].map(|(id, color)| {
+        let handle = renderer
+            .register_external_texture_handle(TextureId(id), solid(color))
+            .unwrap();
+        let current = handle.resolve(&renderer).unwrap();
+        list.push(external(
+            current.0,
+            Rect::new((id - 1) as f32 * 16., 0., 16., 16.),
+            Color::WHITE,
+        ));
+        handle
+    });
+    let mut state = renderer.create_pass_state();
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    let pixels = |renderer: &WgpuUiRenderer| {
+        render_pixels(
+            &device,
+            &queue,
+            renderer,
+            &state,
+            [projection()],
+            (TARGET, None),
+        )
+    };
+    let check = |renderer: &WgpuUiRenderer, expected| {
+        let frame = pixels(renderer);
+        assert_eq!([8, 24, 40].map(|x| at(&frame, x, 8)), expected);
+    };
+    check(&renderer, [red, green, blue]);
+    super::gpu_harness::capture_artifact("viewport-handles.png", [SIDE; 2], &pixels(&renderer));
+    left.update(&mut renderer, solid(blue)).unwrap();
+    assert!(preview.unregister(&mut renderer));
+    assert!(!preview.unregister(&mut renderer));
+    assert!(right.mark_updated(&renderer));
+    check(&renderer, [blue, green, blue]);
+    let replacement = renderer
+        .register_external_texture_handle(TextureId(1), solid(green))
+        .unwrap();
+    assert!(left.update(&mut renderer, solid(red)).is_err());
+    assert!(!left.unregister(&mut renderer));
+    assert!(!left.mark_updated(&renderer));
+    check(&renderer, [blue, green, blue]);
+    assert_eq!(replacement.resolve(&renderer).unwrap(), TextureId(1));
+    assert_eq!(right.resolve(&renderer).unwrap(), TextureId(2));
+    assert_eq!(renderer.external_texture_count(), 2);
+    {
+        let mut transaction = renderer.texture_transaction();
+        transaction.stage(TextureId(2), Some(solid(red))).unwrap();
+    }
+    assert_eq!(right.resolve(&renderer).unwrap(), TextureId(2));
+    let mut transaction = renderer.texture_transaction();
+    transaction.stage(TextureId(2), Some(solid(red))).unwrap();
+    transaction.commit().unwrap();
+    assert!(!right.unregister(&mut renderer));
+    renderer
+        .register_external_texture(TextureId(1), solid(red))
+        .unwrap();
+    assert!(!replacement.unregister(&mut renderer));
+}
+
+#[test]
+fn device_rebuild_rejects_stale_viewport_and_queued_descriptors_before_binding() {
+    let [(adapter, device, _), (next_adapter, next_device, _)] = isolated_gpu_pair();
+    let mut first = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let id = TextureId(27);
+    let image = |device| texture(device, 1, 1, FORMAT, wgpu::TextureUsages::TEXTURE_BINDING);
+    let old_image = image(&device);
+    let queued = texture_desc(&old_image).for_renderer(&first);
+    let stale = first
+        .register_external_texture_handle(id, queued.clone())
+        .unwrap();
+    drop(first);
+    let mut next = WgpuUiRenderer::new(&next_device, &next_adapter).unwrap();
+    let current_image = image(&next_device);
+    let current = next
+        .register_external_texture_handle(id, texture_desc(&current_image))
+        .unwrap();
+    assert!(
+        matches!(stale.resolve(&next), Err(RenderError::StaleExternalTexture(found)) if found == id)
+    );
+    assert!(
+        stale
+            .update(&mut next, texture_desc(&current_image))
+            .is_err()
+    );
+    assert!(!stale.unregister(&mut next));
+    assert!(!stale.mark_updated(&next));
+    assert!(matches!(
+        next.register_external_texture(id, queued.clone()),
+        Err(RenderError::StaleExternalTexture(_))
+    ));
+    assert!(matches!(
+        next.update_external_texture(id, queued.clone()),
+        Err(RenderError::StaleExternalTexture(_))
+    ));
+    assert!(next.texture_transaction().stage(id, Some(queued)).is_err());
+    assert!(matches!(
+        current.update(&mut next, texture_desc(&old_image)),
+        Err(RenderError::ExternalTextureBinding { .. })
+    ));
+    assert_eq!(current.resolve(&next).unwrap(), id);
+    assert!(current.unregister(&mut next));
+    assert_eq!(next.external_texture_count(), 0);
+}
+
+#[test]
 fn texture_transaction_reuses_instances_and_isolates_producer_views() {
     use wgpu::TextureUsages as Usage;
 

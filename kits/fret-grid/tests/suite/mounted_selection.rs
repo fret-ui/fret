@@ -30,13 +30,16 @@ impl MountedGrid {
     }
 
     fn with_content(props: &str, picked: UiValue, content: &str) -> Self {
-        let selection_type = if matches!(picked, UiValue::List(_)) {
+        let selection_type = if matches!(picked, UiValue::Object(_)) {
+            "SelectionExpr"
+        } else if matches!(picked, UiValue::List(_)) {
             "List<RowKey>?"
         } else {
             "RowKey?"
         };
         let source = format!(
             r#"@fret(1)
+struct SelectionExpr {{ scope: u64; all: Bool; keys: List<RowKey> }}
 extern picked: {selection_type}
 extern readonly allow_many: Bool
 action choice() = "choice"
@@ -320,9 +323,7 @@ fn local_select_all_projects_eligible_items_and_toggles_exceptions() {
     );
 }
 
-#[test]
-fn mounted_select_all_and_exception_sync_stay_bounded_at_100k() {
-    let mut fixture = MountedGrid::new("multiple: true", UiValue::Null);
+fn populate_large_grid(fixture: &mut MountedGrid) {
     let grid = fixture.grids.get_mut(fixture.node).unwrap();
     grid.set_sections(vec![GridSection {
         items: (1..=100_000)
@@ -339,6 +340,12 @@ fn mounted_select_all_and_exception_sync_stay_bounded_at_100k() {
     fixture
         .tree
         .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+}
+
+#[test]
+fn mounted_select_all_and_exception_sync_stay_bounded_at_100k() {
+    let mut fixture = MountedGrid::new("multiple: true", UiValue::Null);
+    populate_large_grid(&mut fixture);
     fixture.click(RowKey::Uint(1), Modifiers::default());
     let primary = fixture.tree.shortcut_platform().primary_modifiers();
     for pass in 0..4 {
@@ -457,6 +464,104 @@ fn bound_select_all_proposes_presentation_order_and_waits_for_readback() {
         EditMode::Absolute(expected.clone())
     );
     fixture.update(expected);
+    fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)]);
+}
+
+#[test]
+fn controlled_expression_proposes_only_exceptions_and_waits_for_readback() {
+    use fret_grid::GridSelectionExpr;
+    let mut expr = GridSelectionExpr::explicit(9, []);
+    let mut fixture = MountedGrid::new("multiple: true, selection: picked", expr.to_value());
+    populate_large_grid(&mut fixture);
+    fixture.tree.set_focus(Some(fixture.node));
+    let cost = allocation_counter::measure(|| fixture.select_all());
+    assert!(cost.bytes_total < 64 * 1024, "expanded 100k keys: {cost:?}");
+    assert!(
+        fixture
+            .grids
+            .get(fixture.node)
+            .unwrap()
+            .selected_view()
+            .is_empty()
+    );
+    expr.select_all();
+    for key in [1, 2, 3] {
+        let actions = fixture.publish();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            actions[0].edit.as_ref().unwrap().mode,
+            EditMode::Absolute(expr.to_value())
+        );
+        fixture.update(expr.to_value());
+        assert!(
+            fixture
+                .grids
+                .get(fixture.node)
+                .unwrap()
+                .selected_view()
+                .contains(&RowKey::Uint(key))
+        );
+        fixture.click(RowKey::Uint(key), Modifiers::PRIMARY);
+        expr.toggle(RowKey::Uint(key));
+    }
+    assert_eq!(
+        fixture.publish()[0].edit.as_ref().unwrap().mode,
+        EditMode::Absolute(expr.to_value())
+    );
+    fixture.update(expr.to_value());
+    let grid = fixture.grids.get(fixture.node).unwrap();
+    assert_eq!(grid.selection_expr(9), expr);
+    assert_eq!(expr.selected_count(100_000), 99_997);
+    assert!(grid.selected_view().contains(&RowKey::Uint(100_000)));
+    expr.reconcile(10, []);
+    fixture.update(expr.to_value());
+    assert!(
+        !fixture
+            .grids
+            .get(fixture.node)
+            .unwrap()
+            .selected()
+            .is_all_except()
+    );
+}
+
+#[test]
+fn two_way_expression_requires_a_receipt_in_the_proposed_scope() {
+    use fret_grid::GridSelectionExpr;
+    let mut expr = GridSelectionExpr::explicit(9, []);
+    let mut fixture = MountedGrid::new("multiple: true, selection <=> picked", expr.to_value());
+    fixture.tree.set_focus(Some(fixture.node));
+    fixture.select_all();
+    let events = fixture.publish();
+    let [_, commit] = events.as_slice() else {
+        panic!("{events:?}")
+    };
+    let key = fixture.grids.selection_edit_key(&commit.action).unwrap();
+    expr.select_all();
+    assert!(
+        matches!(&commit.action, UiAction::SetPath { mode: EditMode::Absolute(value), .. } if value == &expr.to_value())
+    );
+    fixture.update(expr.to_value());
+    fixture.assert_selection(&[]);
+    let revision = fixture.store.revision(fixture.picked).unwrap();
+    for (canonical, accepted) in [
+        (GridSelectionExpr::explicit(8, []).to_value(), false),
+        (UiValue::List([].into()), false),
+        (expr.to_value(), true),
+    ] {
+        assert_eq!(
+            fixture.grids.acknowledge_selection_write(
+                &mut fixture.tree,
+                fixture.node,
+                key,
+                WriteOutcome::Accepted {
+                    canonical,
+                    revision
+                },
+            ),
+            accepted
+        );
+    }
     fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)]);
 }
 

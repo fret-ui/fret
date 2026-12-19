@@ -22,7 +22,7 @@ WORKLOADS = tuple(f"B{i}" for i in range(1, 8))
 MATCHED = ("PageSwitchCold", "Retained10k", "List10k", "Wires1000")
 A11Y = ("A11yIdleOff", "A11yIdleOn", "A11yScroll100kOff", "A11yScroll100kOn")
 MATRIX = {
-    "fret": MATCHED + A11Y + ("FixedFoldCold", "ScalarDirect", "Scalar2PC"),
+    "fret": MATCHED + A11Y + ("FixedFoldCold", "ScalarDirect", "Scalar2PC", "Interactive10k"),
     "egui": MATCHED + A11Y,
     "bevy_ui": MATCHED,
 }

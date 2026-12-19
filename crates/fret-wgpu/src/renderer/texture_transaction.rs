@@ -129,7 +129,7 @@ impl TextureTransaction<'_> {
                 .original
                 .iter()
                 .chain(previous.iter())
-                .find(|slot| slot.flags == flags)
+                .find(|slot| slot.registration.is_none() && slot.flags == flags)
                 .map_or_else(
                     || self.renderer.next_registration(),
                     |slot| slot.geometry_revision,

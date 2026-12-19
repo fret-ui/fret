@@ -22,6 +22,8 @@ use fret_render::{Color, DrawList};
 
 #[path = "../fret/gpu.rs"]
 mod gpu;
+#[path = "../fret/interactive.rs"]
+mod interactive;
 #[path = "../fret/matrix.rs"]
 mod matrix;
 #[path = "../fret/virtual_scroll.rs"]
