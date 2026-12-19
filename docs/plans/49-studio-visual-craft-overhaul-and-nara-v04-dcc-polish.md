@@ -1,8 +1,8 @@
 # Plan 49: Data-First Studio Visual Craft Overhaul & v0.4 DCC Editor Component Polish
 
-- **Status**: Planned
+- **Status**: In Progress
 - **Priority**: P0
-- **Execution Mode**: Tier A (`P49-W1` || `P49-W2`) -> Tier B (`P49-W3` || `P49-W4`) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
+- **Execution Mode**: Tier A (`P49-W1` || `P49-W4A` Host/Dock/Dopesheet/DevTools Core) -> Tier B (`P49-W2` || `P49-W3` + Profiler Charts) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md), [`@fret(1)` Language Spec](../fret-language-spec.md), [AGENTS.md](../../AGENTS.md)
 
 ## Goal

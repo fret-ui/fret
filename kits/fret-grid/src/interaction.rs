@@ -693,6 +693,13 @@ impl Grid {
                         previous,
                     } if *previous != Some(*key) => {
                         self.slots.payloads.remove(node);
+                        if previous.is_some() {
+                            tree.set_pseudo_state(
+                                *node,
+                                PseudoState::DISABLED | PseudoState::READ_ONLY,
+                                false,
+                            );
+                        }
                         tree.set_spring_load(*node, None);
                         let item = matches!(&key.slot, GridSlot::Item(_));
                         if let GridSlot::Item(key) = &key.slot {
