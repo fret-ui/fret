@@ -10,6 +10,7 @@ struct Workspace {
     app: Editor,
     views: [Box<HostedSurface>; 2],
     text: TextLayoutCache,
+    consumed: PlaybackIntervals,
 }
 
 impl Workspace {
@@ -19,24 +20,31 @@ impl Workspace {
             app,
             views,
             text: fonts(),
+            consumed: PlaybackIntervals::default(),
         };
         workspace.frame(0.)?;
         workspace.frame(0.)?;
         Ok(workspace)
     }
     fn frame(&mut self, dt: f64) -> Result<()> {
+        self.frame_at_size(dt, [WIDTH as f32, HEIGHT as f32], 16.)
+    }
+    fn frame_at_size(&mut self, dt: f64, size: [f32; 2], root_font_size: f32) -> Result<()> {
         let now = Instant::now();
         for (id, ui) in [SurfaceId::ROOT, CURVES].into_iter().zip(&mut self.views) {
             self.app.advance(id, dt)?;
-            let size = [WIDTH as f32, HEIGHT as f32];
-            let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new(size), 1., dt as f32)
-                .for_surface(UiSurface::Offscreen {
+            let mut metrics = ViewportMetrics::new(size);
+            metrics.root_font_size = root_font_size;
+            let input = SurfaceFrameInput::new(ui.root, metrics, 1., dt as f32).for_surface(
+                UiSurface::Offscreen {
                     width: size[0],
                     height: size[1],
                     scale_factor: 1.,
-                });
+                },
+            );
             ui.step_with_app_at(id, input, now, &mut self.text, &mut self.app)?;
         }
+        self.consumed = self.app.finish_presentation();
         Ok(())
     }
     fn value(&self, i: usize, path: &str) -> &UiValue {
@@ -112,7 +120,8 @@ impl Workspace {
             .position_px
     }
     fn send(&mut self, event: InputEvent) -> Result<()> {
-        self.app.route(0, &mut self.views[0], &event)?;
+        self.app
+            .route(0, &mut self.views[0], InputDeviceId::DEFAULT, &event)?;
         Ok(())
     }
     fn drag(&mut self, delta: f32) -> Result<[f32; 2]> {
@@ -223,7 +232,7 @@ fn playback_advances_once_for_two_presentations() -> Result<()> {
     w.click("ds_play")?;
     assert!(w.app.session.is_playing());
     w.frame(0.25)?;
-    assert_eq!(w.app.intervals.len(), 1);
+    assert_eq!(w.consumed.len(), 1);
     for i in 0..2 {
         assert_eq!(
             w.value(i, "ds.playhead_tick").as_i64(),
@@ -359,5 +368,362 @@ fn header_identity_survives_disclosure_and_shared_visibility_changes() -> Result
         .action(1, &w.views[1], "sheet.command", &"show_all".into())?;
     w.frame(0.)?;
     assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), 9);
+    Ok(())
+}
+
+#[test]
+fn rig_lock_prevents_every_dolly_inspector_edit_and_history_entry() -> Result<()> {
+    let mut w = Workspace::new()?;
+    let point = w.drag(0.)?;
+    w.release(point)?;
+    let group = w.value(0, "ds.tracks").as_list().unwrap()[0]
+        .as_object()
+        .unwrap()["id"]
+        .clone();
+    w.app.action(0, &w.views[0], "sheet.lock", &group)?;
+    w.frame(0.)?;
+    let rows = w.value(0, "ds.tracks").as_list().unwrap();
+    let dolly = rows[1].as_object().unwrap();
+    assert_eq!(dolly["name"].as_str(), Some("Dolly"));
+    assert_eq!(dolly["locked"], UiValue::Bool(false));
+    assert_eq!(dolly["effective_locked"], UiValue::Bool(true));
+    let selected = w.value(0, "ds.selected_key").clone();
+    assert_eq!(
+        selected.as_object().unwrap()["effective_locked"],
+        UiValue::Bool(true)
+    );
+    let head = w.app.session.doc().history_head();
+    w.click("ds_increase")?;
+    for (action, payload) in [
+        ("sheet.value", 0.75.into()),
+        ("sheet.interpolation", "linear".into()),
+        ("sheet.tangent", "free".into()),
+    ] {
+        w.app.action(0, &w.views[0], action, &payload)?;
+    }
+    w.frame(0.)?;
+    assert_eq!(w.value(0, "ds.selected_key"), &selected);
+    assert_eq!(w.app.session.doc().history_head(), head);
+    assert!(w.app.session.undo()?);
+    assert!(!w.app.session.can_undo());
+    Ok(())
+}
+
+#[test]
+fn second_mouse_cannot_move_cancel_or_commit_the_owners_drag() -> Result<()> {
+    let mut w = Workspace::new()?;
+    let point = w.point();
+    let start = w.peer();
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let first = InputDeviceId(11);
+    let other = InputDeviceId(12);
+    let seat = SeatId(2);
+    let ui = &mut w.views[0];
+    ui.tree.set_pointer_device_seat(first, seat);
+    ui.tree.set_pointer_device_seat(other, seat);
+    assert!(w.app.intercept_input_for_device(
+        SurfaceId::ROOT,
+        ui,
+        first,
+        &InputEvent::PointerDown { id, button, point }
+    ));
+    let token = ui
+        .tree
+        .controller_capture_token_for_device(first, id)
+        .unwrap();
+    assert_eq!(
+        ui.tree.focused_for_seat(seat),
+        Some(w.app.panes[0].target.node)
+    );
+    assert_ne!(ui.tree.focused(), ui.tree.focused_for_seat(seat));
+    let point = [point[0] + 40., point[1]];
+    let motion = InputEvent::PointerMove {
+        id,
+        point,
+        delta: [40., 0.],
+    };
+    let release = InputEvent::PointerUp { id, button, point };
+    for event in [
+        &motion,
+        &release,
+        &InputEvent::PointerCancel { id },
+        &InputEvent::PointerDown { id, point, button },
+    ] {
+        assert!(
+            !w.app
+                .intercept_input_for_device(SurfaceId::ROOT, ui, other, event)
+        );
+        assert_eq!(
+            ui.tree.controller_capture_token_for_device(first, id),
+            Some(token)
+        );
+    }
+    assert_eq!(w.peer(), start);
+    w.frame(0.)?;
+    assert!(
+        w.app
+            .intercept_input_for_device(SurfaceId::ROOT, &mut w.views[0], first, &motion)
+    );
+    assert_ne!(w.peer(), start);
+    assert!(
+        w.app
+            .intercept_input_for_device(SurfaceId::ROOT, &mut w.views[0], first, &release)
+    );
+    assert!(
+        w.views[0]
+            .tree
+            .pointer_capture_for_device(first, id)
+            .is_none()
+    );
+    assert!(w.app.session.can_undo());
+    Ok(())
+}
+
+#[test]
+fn shift_extends_selection_and_canvas_exit_clears_hover() -> Result<()> {
+    let mut w = Workspace::new()?;
+    let point = w.drag(0.)?;
+    w.release(point)?;
+    let pane = &w.app.panes[0];
+    let bounds = w.views[0].tree.bounds(pane.target.node).unwrap();
+    let other = w
+        .app
+        .session
+        .pane_projection(pane.id)?
+        .snapshot
+        .dopesheet_keys[1];
+    let point = [bounds.x + other.x_px, bounds.y + other.row_y_px];
+    let id = PointerId::Mouse;
+    let root = w.views[0].root;
+    w.views[0].tree.set_input_modifiers_for_device(
+        root,
+        InputDeviceId::DEFAULT,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    w.send(InputEvent::PointerDown {
+        id,
+        point,
+        button: PointerButton::Primary,
+    })?;
+    w.release(point)?;
+    assert_eq!(w.app.session.selection().keys.len(), 2);
+    for exit in [
+        InputEvent::PointerLeave { id },
+        InputEvent::WindowFocus(false),
+        InputEvent::PointerMove {
+            id,
+            point: [1., 1.],
+            delta: [0., 0.],
+        },
+    ] {
+        w.send(InputEvent::PointerMove {
+            id,
+            point,
+            delta: [0., 0.],
+        })?;
+        assert!(
+            w.app
+                .session
+                .snapshot()
+                .dopesheet_keys
+                .iter()
+                .any(|k| k.hovered)
+        );
+        w.send(exit)?;
+        assert!(
+            !w.app
+                .session
+                .snapshot()
+                .dopesheet_keys
+                .iter()
+                .any(|k| k.hovered)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn curves_alone_and_reordered_dock_presentations_share_one_clock() -> Result<()> {
+    let mut w = Workspace::new()?;
+    w.app.session.play();
+    for (frame, visible) in [
+        &[CURVES][..],
+        &[CURVES],
+        &[CURVES, SurfaceId::ROOT],
+        &[SurfaceId::ROOT, CURVES],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for &id in visible {
+            let input = SurfaceFrameInput::new(
+                w.views[index(id)].root,
+                ViewportMetrics::new([760., 420.]),
+                1.,
+                0.25,
+            )
+            .with_frame_epoch(frame as u64 + if id == CURVES { 10 } else { 1 });
+            assert_eq!(
+                w.app.prepare_frame(id, input).redraw,
+                RedrawPolicy::Continuous
+            );
+        }
+        assert_eq!(w.app.finish_presentation().len(), 1);
+        assert_eq!(
+            w.app.session.playhead().round_tick(),
+            Some(Tick(SECOND * (6 + frame as i64) / 4))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn presentation_drains_scrub_advance_and_stop_in_order() -> Result<()> {
+    use fret_dopesheet::dopesheet::eval::TraversalMode::{Advance, Seek};
+    let mut w = Workspace::new()?;
+    w.app.session.play();
+    w.frame(0.25)?;
+    assert_eq!(w.consumed[0].mode, Advance);
+    let rect = w.views[0].tree.bounds(w.app.panes[0].target.node).unwrap();
+    let point = [rect.x + 60., rect.y + 8.];
+    w.send(InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        button: PointerButton::Primary,
+        point,
+    })?;
+    w.release(point)?;
+    w.app.session.play();
+    w.frame(0.125)?;
+    assert_eq!(
+        w.consumed.iter().map(|i| i.mode).collect::<Vec<_>>(),
+        [Seek, Advance]
+    );
+    w.app
+        .action(0, &w.views[0], "sheet.command", &"stop".into())?;
+    w.frame(0.125)?;
+    assert_eq!(w.consumed.len(), 1);
+    assert_eq!(w.consumed[0].mode, Seek);
+    assert_eq!(w.app.session.playhead().round_tick(), Some(Tick(0)));
+    w.frame(0.125)?;
+    assert!(w.consumed.is_empty());
+    Ok(())
+}
+
+#[test]
+fn fps_preset_updates_both_panes_and_frame_quantization() -> Result<()> {
+    let mut w = Workspace::new()?;
+    let point = w.drag(0.)?;
+    w.release(point)?;
+    w.frame(0.)?;
+    w.click("ds_fps")?;
+    for i in 0..2 {
+        assert_eq!(w.value(i, "ds.fps_num").as_i64(), Some(24000));
+        assert_eq!(w.value(i, "ds.fps_den").as_i64(), Some(1001));
+    }
+    w.click("ds_quantize")?;
+    let expected = FrameRate::NTSC_23_976.frame_to_tick(6, SECOND)?;
+    assert_ne!(expected, Tick(SECOND / 4));
+    assert_eq!(
+        w.value(0, "ds.selected_key").as_object().unwrap()["tick"].as_i64(),
+        Some(expected.as_i64())
+    );
+    Ok(())
+}
+
+#[test]
+fn header_scroll_and_clip_match_engine_rows_in_every_mode() -> Result<()> {
+    let mut w = Workspace::new()?;
+    for (i, mode, scale) in [(0, "sheet", 16.), (0, "split", 16.), (1, "curve", 32.)] {
+        w.app
+            .action(i, &w.views[i], "sheet.command", &mode.into())?;
+        let frame = |w: &mut Workspace| w.frame_at_size(0., [WIDTH as f32, 265.], scale);
+        frame(&mut w)?;
+        frame(&mut w)?;
+        let header = |ui: &HostedSurface| {
+            ui.tree
+                .visual_bounds(ui.tree.find_by_key(ui.root, "ds_headers").unwrap())
+                .unwrap()
+        };
+        let before = w
+            .app
+            .session
+            .pane_projection(w.app.panes[i].id)?
+            .viewport
+            .scroll_y_px;
+        let clip = header(&w.views[i]);
+        let point = [clip.x + 15., clip.y + 8.];
+        let id = PointerId::Mouse;
+        let modifiers = Modifiers::default();
+        for event in [
+            InputEvent::Wheel {
+                id,
+                point,
+                modifiers,
+                delta: [0., 13.],
+            },
+            InputEvent::TrackpadScroll {
+                id,
+                point,
+                modifiers,
+                delta: [0., 7.5],
+                phase: fret_core::ScrollPhase::Moved,
+            },
+        ] {
+            assert!(
+                w.app
+                    .route(i, &mut w.views[i], InputDeviceId::DEFAULT, &event)?
+            );
+            frame(&mut w)?;
+        }
+        let pane = &w.app.panes[i];
+        let ui = &w.views[i];
+        let canvas = ui.tree.visual_bounds(pane.target.node).unwrap();
+        let sheet = w.app.session.pane_projection(pane.id)?;
+        let viewport = sheet.viewport;
+        let (top, bottom) = viewport
+            .pane_y_ranges()
+            .dopesheet
+            .unwrap_or((viewport.layout.ruler_height_px, canvas.height));
+        assert_eq!(viewport.scroll_y_px, before + 20.5);
+        assert!(
+            (clip.y - canvas.y - top).abs() < 0.1,
+            "{mode} {clip:?} {canvas:?}"
+        );
+        assert!(
+            (clip.height - (bottom - top)).abs() < 0.1,
+            "{mode} {clip:?} {canvas:?}"
+        );
+        let mut graph = Vec::new();
+        let rows = if mode == "curve" {
+            fret_dopesheet::dopesheet::view::project_track_rows(
+                sheet.doc,
+                viewport,
+                &w.app.session.view().overlay_input(),
+                &mut graph,
+            )?;
+            &graph
+        } else {
+            &sheet.snapshot.visible_rows
+        };
+        assert!(!rows.is_empty());
+        assert_eq!(rows.len(), w.value(i, "ds.tracks").as_list().unwrap().len());
+        for row in rows {
+            let id = row.track_id;
+            let key = format!("ds_row_{}:{}", id.index(), id.generation());
+            let bounds = ui
+                .tree
+                .bounds(ui.tree.find_by_key(ui.root, &key).unwrap())
+                .unwrap();
+            assert!(
+                (bounds.y - canvas.y - row.row_y_px).abs() < 0.1,
+                "{mode} {bounds:?} {row:?}"
+            );
+            assert_eq!(bounds.height, row.height_px);
+        }
+    }
     Ok(())
 }

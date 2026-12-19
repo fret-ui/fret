@@ -283,6 +283,18 @@ impl DopesheetSession {
         self.view_mut().snap_config = config;
     }
 
+    /// Toggle a group, clamp scrolling and update the retime cage.
+    pub fn toggle_collapsed(&mut self, track: dopesheet::TrackId) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.toggle_collapsed(self.active, track)?)
+    }
+
+    /// Scroll the active pane's track headers and sheet together in logical pixels.
+    pub fn scroll_tracks(&mut self, delta_px: f32) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.scroll_tracks(self.active, delta_px)?)
+    }
+
     /// Stable handles selected in this pane.
     pub fn selection(&self) -> &SelectionSet {
         &self.view().selection

@@ -17,8 +17,11 @@ external preview leases. Constructors, reload and viewport changes return `Resul
 
 1. Set the full logical canvas size with `set_viewport_size` during layout. A smaller destination
    pane crops the drawing at its origin. It leaves the projection scale and split height intact.
-2. Route surface input through `handle_tree_event` for live tree occupants. For pre-mapped layout
-   points use `handle_event` or `handle_clipped_event` with the same origin and scissor as paint.
+2. Route surface input through `handle_tree_event` for live tree occupants. For native devices,
+   use `UiTree::with_input_origin` with the routed seat and pass its keyboard state to
+   `handle_tree_event_with_modifiers`. Retain the device and controller capture token until
+   release. For pre-mapped layout points use `handle_event` or `handle_clipped_event` with the
+   same origin and scissor as paint.
    A moved or transformed pane cancels capture. F frames all content and Shift+F frames the selection.
 3. Advance shared playback once per frame with `step_playback`. Its `PlaybackIntervals` report
    holds an advance and a subsequent seek inline. Append later input `playback_interval` values
@@ -46,7 +49,7 @@ follow successful writes to earlier fields. Correct the contract and retry. Duri
 
 ```fret
 struct SelectedKey {
-    kind: String, tick: Int, scalar: Number?, payload_id: Int?,
+    kind: String, tick: Int, effective_locked: Bool, scalar: Number?, payload_id: Int?,
     quaternion_x: Number?, quaternion_y: Number?, quaternion_z: Number?, quaternion_w: Number?,
     interpolation: String?, tangent_mode: String?,
 }
@@ -55,3 +58,9 @@ extern readonly selected_key: SelectedKey? = "ds.selected_key"
 
 A single selected key supplies `curve`, `discrete` or `quat` in `kind`. Unused fields are null.
 Discrete payload IDs outside the signed 64-bit `Int` range produce an explicit error.
+
+Track headers use logical pixels. Place a clipped header viewport below `ruler_height_px`
+with height `sheet_height_px`. Inside it, position each visible row at `top_px - scroll_y_px`
+with height `height_px`. The full filtered extent is `content_height_px`. Forward vertical
+input to `scroll_tracks` and use `activate_header` or `track_id_for` against the publishing
+pane. Both rows and the selected key expose `effective_locked`, including ancestor locks.

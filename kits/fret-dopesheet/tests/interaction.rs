@@ -826,12 +826,12 @@ fn otio_clip_round_trip() {
 const STUDIO: &str = r#"@fret(1)
 struct TrackHeader {
  id: String, name: String, kind: String, muted: Bool, locked: Bool, solo: Bool,
- expanded: Bool, selected: Bool, depth: Int,
+ expanded: Bool, selected: Bool, depth: Int, effective_locked: Bool, top_px: Number, height_px: Number,
 }
 struct SelectedKey {
  kind: String, tick: Int, scalar: Number?, payload_id: Int?,
  quaternion_x: Number?, quaternion_y: Number?, quaternion_z: Number?, quaternion_w: Number?,
- interpolation: String?, tangent_mode: String?,
+ interpolation: String?, tangent_mode: String?, effective_locked: Bool,
 }
 extern readonly selected_key: SelectedKey? = "ds.selected_key"
 extern readonly readout: String = "ds.playhead_readout"
@@ -1378,7 +1378,7 @@ fn unchanged_row_metadata_survives_continuous_scroll_and_curve_edits() {
         })
         .unwrap();
         e.s.rebuild_snapshot().unwrap();
-        assert!(!mount.try_publish(&e.s, &mut store).unwrap());
+        assert!(mount.try_publish(&e.s, &mut store).unwrap());
     }
     let measured = allocation_counter::measure(|| {
         for i in 1..32 {
@@ -1388,7 +1388,7 @@ fn unchanged_row_metadata_survives_continuous_scroll_and_curve_edits() {
             })
             .unwrap();
             e.s.rebuild_snapshot().unwrap();
-            assert!(!mount.try_publish(&e.s, &mut store).unwrap());
+            assert!(mount.try_publish(&e.s, &mut store).unwrap());
         }
     });
     assert_eq!(measured.bytes_total, 0);
@@ -1871,4 +1871,100 @@ fn zero_nle_deltas_validate_without_changing_history_or_redo() {
         assert!(e.s.slip_clip(clip, 0).is_err());
         assert!(e.s.slide_clip(clip, 0).is_err());
     }
+}
+
+#[test]
+fn primary_modifier_toggles_hovered_tangent_once() {
+    for modifiers in [
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+        Modifiers {
+            meta: true,
+            ..Default::default()
+        },
+    ] {
+        let mut e = Editor::new(false);
+        e.down(100., 40.);
+        e.up(100., 40.);
+        let a = e.s.selection().keys[0];
+        e.s.set_view_mode(ViewMode::GraphEditor {
+            y_mode: YAxisMode::Raw,
+        })
+        .unwrap();
+        let b =
+            e.s.rebuild_snapshot()
+                .unwrap()
+                .graph_keys
+                .iter()
+                .find(|k| k.key_id != a.1)
+                .copied()
+                .unwrap();
+        let [x, y] = b.position_px;
+        e.drag(x, y);
+        let [x, y] =
+            e.s.rebuild_snapshot()
+                .unwrap()
+                .tangent_handles
+                .iter()
+                .find(|h| h.key_id == b.key_id && h.handle_px[0] < x)
+                .unwrap()
+                .handle_px;
+        e.send(down(x, y), modifiers);
+        e.up(x, y);
+        assert_eq!(e.s.selection().keys, [a, (e.track, b.key_id)]);
+    }
+}
+
+#[test]
+fn header_credentials_expire_on_pane_switch_and_document_replacement() {
+    let mut e = Editor::new(true);
+    let original = e.s.active_pane();
+    let peer = e.s.add_pane(viewport()).unwrap();
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    e.s.rebuild_all_panes().unwrap();
+    mount.try_publish(&e.s, &mut store).unwrap();
+    let id = format!("{}:{}", e.track.index(), e.track.generation());
+    assert_eq!(mount.track_id_for(&e.s, &id), Some(e.track));
+    e.s.activate_pane(peer).unwrap();
+    assert!(!mount.activate_header(&mut e.s, &id, false));
+    e.s.activate_pane(original).unwrap();
+    let (doc, track, _) = document();
+    assert_eq!(track, e.track);
+    e.s.reload(doc).unwrap();
+    assert!(!mount.activate_header(&mut e.s, &id, false));
+    assert_eq!(e.s.selection_count(), 0);
+    e.s.rebuild_all_panes().unwrap();
+    mount.try_publish(&e.s, &mut store).unwrap();
+    assert!(mount.activate_header(&mut e.s, &id, false));
+}
+
+#[test]
+fn collapsing_a_scrolled_group_clamps_the_header_and_sheet_together() {
+    let mut doc = TimelineDoc::new(DocId(1));
+    let group = doc.add_track(None, TrackKind::Group).unwrap();
+    for _ in 0..40 {
+        doc.add_track(Some(group), TrackKind::Group).unwrap();
+    }
+    let mut s = DopesheetSession::from_doc(doc, viewport()).unwrap();
+    let mut store = DataStore::new();
+    let mut mount = DopesheetMount::new(&mut store, "ds");
+    s.rebuild_snapshot().unwrap();
+    mount.try_publish(&s, &mut store).unwrap();
+    let id = format!("{}:{}", group.index(), group.generation());
+    assert!(s.scroll_tracks(1000.).unwrap());
+    assert!(s.viewport().scroll_y_px > 800.);
+    assert!(mount.activate_header(&mut s, &id, true));
+    assert_eq!(s.viewport().scroll_y_px, 0.);
+    assert_eq!(s.rebuild_snapshot().unwrap().visible_rows.len(), 1);
+    mount.try_publish(&s, &mut store).unwrap();
+    assert_eq!(
+        store
+            .get(store.find_path("ds.content_height_px").unwrap())
+            .unwrap()
+            .as_f64(),
+        Some(24.)
+    );
 }
