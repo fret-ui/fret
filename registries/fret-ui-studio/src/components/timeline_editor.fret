@@ -81,7 +81,7 @@ skin TimelineReadoutSkin(primary: Bool = false) {
     when primary {
         color: $StudioTokens.text.primary
         bg: $StudioTokens.surface.input
-        border: { width: 1px, color: $StudioTokens.border.separator }
+        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator }
         radius: $StudioTokens.radius.xs
     }
 }
@@ -103,7 +103,7 @@ component TimelineRuler(
         h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
         align_y: .center,
         bg: $StudioTokens.surface.section,
-        border_bottom_width: 1px,
+        border_bottom_width: $StudioTokens.border.divider_width,
         border_bottom_color: $StudioTokens.border.separator,
     ) {
         text(
@@ -177,7 +177,7 @@ component TimelineRuler(
             }
             for tick in ticks key tick.id {
                 frame(
-                    w: 1px,
+                    w: $StudioTokens.border.hairline_width,
                     h: tick.major ? 7dp : 4dp,
                     anchor: .bottom_start,
                     offset_x: tick.x,
@@ -217,7 +217,11 @@ component TimelineRuler(
                     cursor: .grab,
                 ) {
                     when .focus_visible {
-                        outline: { width: 2px, offset: 1px, color: $StudioTokens.border.focus }
+                        outline: {
+                            width: $StudioTokens.focus.width,
+                            offset: $StudioTokens.focus.offset,
+                            color: $StudioTokens.focus.color,
+                        }
                     }
                     on click => {
                         emit self::select_marker(marker.id)
@@ -277,12 +281,16 @@ component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout,
         when .hover { bg: $StudioTokens.surface.hover }
         when .pressed { bg: $StudioTokens.surface.pressed }
         when .focus_visible {
-            outline: { width: 2px, offset: 1px, color: $StudioTokens.border.focus }
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: $StudioTokens.focus.offset,
+                color: $StudioTokens.focus.color,
+            }
         }
         on press => emit self::activate()
         icon(
             collapsed ? $Icons.chevron_right : $Icons.chevron_down,
-            size: 12dp,
+            size: $StudioTokens.control.icon_size_small,
             mirror_rtl: collapsed,
             a11y: .decorative,
         )
@@ -334,7 +342,7 @@ export component DopeSheet(
                 w: track_width,
                 h: 1fr,
                 overflow: .clip,
-                border_end_width: 1px,
+                border_end_width: $StudioTokens.border.divider_width,
                 border_end_color: $StudioTokens.border.separator,
             ) as export part tracks: Skin<Paint> {
                 let action_size = studio_target($env.pointer_coarse, 20dp)
@@ -351,7 +359,7 @@ export component DopeSheet(
                         h: track.height,
                         anchor: .top_start,
                         offset_y: track.top,
-                        border_bottom_width: 1px,
+                        border_bottom_width: $StudioTokens.border.divider_width,
                         border_bottom_color: $StudioTokens.border.hairline,
                         bg: row_bg,
                     ) {
@@ -366,9 +374,9 @@ export component DopeSheet(
                         ) {
                             when .focus_visible {
                                 outline: {
-                                    width: 2px,
-                                    offset: -2px,
-                                    color: $StudioTokens.border.focus,
+                                    width: $StudioTokens.focus.width,
+                                    offset: -$StudioTokens.focus.width,
+                                    color: $StudioTokens.focus.color,
                                 }
                             }
                             on click => emit self::track_select(track.id)
@@ -483,7 +491,7 @@ export component CurveEditor(
                 w: track_width,
                 h: 1fr,
                 pad_start: $StudioTokens.space.lg,
-                border_end_width: 1px,
+                border_end_width: $StudioTokens.border.divider_width,
                 border_end_color: $StudioTokens.border.separator,
             ) as export part channels: Skin<Paint> {
                 slot channels {
@@ -516,7 +524,11 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
         when .hover { bg: $StudioTokens.surface.hover }
         when .pressed { bg: $StudioTokens.surface.pressed }
         when .focus_visible {
-            outline: { width: 2px, offset: 0px, color: $StudioTokens.border.focus }
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: 0px,
+                color: $StudioTokens.focus.color,
+            }
         }
         on change(next) => emit self::change(next)
         text(
@@ -593,7 +605,7 @@ component TimelineSplitPanel(
         }
         frame(
             w: 1fr,
-            h: 1px,
+            h: $StudioTokens.border.divider_width,
             display: split ? .auto : .none,
             hit_slop: 3.5dp,
             cursor: .row_resize,
@@ -601,9 +613,13 @@ component TimelineSplitPanel(
             a11y_label: resize_label,
         ) as export part handle: Skin<Paint> {
             when .hover { bg: $StudioTokens.accent.text }
-            when .pressed || .active { bg: $StudioTokens.border.focus }
+            when .pressed || .active { bg: $StudioTokens.focus.color }
             when .focus_visible {
-                outline: { width: 2px, offset: 1px, color: $StudioTokens.border.focus }
+                outline: {
+                    width: $StudioTokens.focus.width,
+                    offset: $StudioTokens.focus.offset,
+                    color: $StudioTokens.focus.color,
+                }
             }
         }
         col(
@@ -671,7 +687,7 @@ export component TimelineEditor(
         bg: $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
-        border: { width: 1px, color: $StudioTokens.border.separator },
+        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator },
         a11y_description: transport_gesture != "" ? transport_gesture : null,
         ...root,
     ) as export part timeline: Skin<Paint> {
@@ -682,7 +698,7 @@ export component TimelineEditor(
             axis: .x,
             focusable: false,
             overscroll: .contain,
-            border_bottom_width: 1px,
+            border_bottom_width: $StudioTokens.border.divider_width,
             border_bottom_color: $StudioTokens.border.separator,
         ) @container(axis: .inline) as export part transport: Skin<Paint> {
             grid(

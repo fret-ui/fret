@@ -11,18 +11,24 @@ export(package) skin StudioButtonSkin {
     pad_end: $StudioTokens.space.lg
     gap: $StudioTokens.space.sm
     radius: $StudioTokens.radius.sm
-    border: { width: 1px, color: $StudioTokens.border.control }
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     bg: $StudioTokens.surface.control
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
 
-    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
@@ -81,7 +87,7 @@ export(package) component StudioAction(
         if let glyph = icon {
             Icon(
                 glyph: glyph,
-                size: 14dp,
+                size: $StudioTokens.control.icon_size,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 a11y: .decorative,
             )
@@ -101,7 +107,7 @@ export(package) skin StudioSelectionSkin(selected: Bool = false) {
     gap: $StudioTokens.space.sm
     radius: $StudioTokens.radius.xs
     color: $StudioTokens.text.primary
-    border: { width: 1px, color: #0000 }
+    border: { width: $StudioTokens.border.control_width, color: #0000 }
 
     when .hover && !.disabled && !.selected && !.checked && !selected {
         bg: $StudioTokens.surface.hover
@@ -111,11 +117,19 @@ export(package) skin StudioSelectionSkin(selected: Bool = false) {
         color: $StudioTokens.accent.text
     }
     when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
 export(package) skin StudioOptionSkin {
     ...StudioSelectionSkin
-    when .active && !.disabled { border: { width: 1px, color: $StudioTokens.border.strong } }
+    when .active && !.disabled {
+        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.strong }
+    }
 }

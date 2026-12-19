@@ -13,10 +13,14 @@ const APP_PACKAGE: &str = "registries/fret-ui-app";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 const ICON_DIR: &str = "assets/icons";
 const ICON_COUNT: usize = 75;
+const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
+const INTER: &str = "fonts/InterVariable.ttf";
 const APP_FONTS: [(&str, &str); 2] = [
-    ("Inter Variable", "fonts/InterVariable.ttf"),
+    ("Inter Variable", INTER),
     ("JetBrains Mono", "fonts/JetBrainsMonoVariable.ttf"),
 ];
+// The two packages register their own family. The asset pool deduplicates Inter by digest.
+const FONT_COUNT: usize = APP_FONTS.len() + 1;
 const APP_CUES: [&str; 1] = ["cues/click.wav"];
 
 const REGISTRIES: &[(&str, &[&str])] = &[
@@ -41,8 +45,9 @@ const REGISTRIES: &[(&str, &[&str])] = &[
     ),
     (ICONS_PACKAGE, &["src/index.fret"]),
     (
-        "registries/fret-ui-studio",
+        STUDIO_PACKAGE,
         &[
+            "src/themes/app_bridge.fret",
             "src/themes/dark.fret",
             "src/themes/density.fret",
             "src/themes/high_contrast.fret",
@@ -85,6 +90,10 @@ import { Icons, Icon } from "@fret_ui/icons"
 
 import {
     StudioTokens,
+    studio_app_dark,
+    studio_app_slate_dark,
+    studio_app_light,
+    studio_app_high_contrast,
     studio_dark,
     StudioDensityTokens,
     compact,
@@ -176,6 +185,7 @@ fn registry_fs() -> MemoryPackageFs {
             );
         }
     }
+    insert_file(&mut package_fs, root, format!("{STUDIO_PACKAGE}/{INTER}"));
     for (_, path) in APP_FONTS {
         insert_file(&mut package_fs, root, format!("{APP_PACKAGE}/{path}"));
     }
@@ -258,7 +268,7 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        345,
+        375,
         "expected all 7 foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
@@ -277,6 +287,15 @@ fn linked_registry_app_emits_resources_and_tokens() {
         ("AppDensityTokens.control.height", 1),
         ("StudioTokens.surface.panel", 0),
         ("StudioTokens.font.xs", 1),
+        ("StudioTokens.font.body", 12),
+        ("StudioTokens.focus.width", 1),
+        ("StudioTokens.focus.invalid_color", 0),
+        ("StudioTokens.border.divider_width", 1),
+        ("StudioTokens.control.minimum_hit_extent", 1),
+        ("StudioTokens.scrollbar.min_thumb_length", 1),
+        ("StudioTokens.scrollbar.thumb_dragging", 0),
+        ("StudioTokens.elevation.popover", 9),
+        ("StudioTokens.motion.tooltip_delay", 7),
         ("StudioTokens.scrub.range", 0),
         ("StudioTokens.border.choice_focus_width", 1),
         ("StudioTokens.control.disabled_opacity", 4),
@@ -337,7 +356,7 @@ fn verify_resources(
         asset_count as usize,
         ICON_COUNT + APP_FONTS.len() + APP_CUES.len()
     );
-    assert_eq!(raw.u32_le(4), Some(APP_FONTS.len() as u32));
+    assert_eq!(raw.u32_le(4), Some(FONT_COUNT as u32));
     let mut icon_ids = BTreeSet::new();
     let mut paths = Vec::new();
     let mut offset = 16;
@@ -370,8 +389,8 @@ fn verify_resources(
     }
     assert_eq!(icon_ids.len(), ICON_COUNT);
 
-    offset += APP_FONTS.len() * 16;
-    for (family, file) in APP_FONTS {
+    offset += FONT_COUNT * 16;
+    for (family, file) in APP_FONTS.into_iter().chain([("Inter Variable", INTER)]) {
         assert_eq!(strings[raw.u32_le(offset).unwrap() as usize], family);
         assert_eq!(raw.u32_le(offset + 4), Some(1), "{family} font asset count");
         assert_eq!(paths[raw.u32_le(offset + 12).unwrap() as usize], file);
@@ -397,6 +416,10 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
         "hud_high_contrast",
         "light",
         "slate_dark",
+        "studio_app_dark",
+        "studio_app_slate_dark",
+        "studio_app_light",
+        "studio_app_high_contrast",
         "studio_comfortable",
         "studio_dark",
         "studio_high_contrast",
@@ -458,7 +481,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
                     if value.u32_le(0).unwrap() & 1 == 0 {
                         inherited_text_styles += 1;
                     } else {
-                        assert!((value.u32_le(4).unwrap() as usize) < APP_FONTS.len());
+                        assert!((value.u32_le(4).unwrap() as usize) < FONT_COUNT);
                         bound_text_styles += 1;
                     }
                 }
@@ -467,8 +490,8 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     }
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
-    assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
-    assert_eq!(base_slots, 360);
+    assert_eq!((bound_text_styles, inherited_text_styles), (3, 2));
+    assert_eq!(base_slots, 390);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());
 }

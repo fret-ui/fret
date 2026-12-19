@@ -21,7 +21,7 @@ skin StatusBarSkin(tone: StatusTone = .Neutral) {
     pad_start: $StudioTokens.space.md
     pad_end: $StudioTokens.space.md
     bg: $StudioTokens.surface.frame
-    border_top_width: 1px
+    border_top_width: $StudioTokens.border.divider_width
     border_color: $StudioTokens.border.hairline
     color: status_ink(tone)
     text_style: $StudioTokens.font.body

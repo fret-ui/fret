@@ -10,11 +10,12 @@ import { IconButton, StudioButtonSkin, StudioOptionSkin } from "./icon_button.fr
 import { StudioInputSkin } from "./scrub_number.fret"
 
 export(package) skin StudioPopupSkin {
+    box_shadow: { offset_y: 6dp, blur: 16dp, color: $StudioTokens.shadow.overlay }
     bg: $StudioTokens.surface.overlay
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
     radius: $StudioTokens.radius.lg
-    border: { width: 1px, color: $StudioTokens.border.control }
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     pad: $StudioTokens.space.sm
     gap: $StudioTokens.space.sm
 }
@@ -37,7 +38,11 @@ skin AssetTriggerIconSkin {
 skin AssetPickerOptionSkin {
     ...StudioOptionSkin
     when .active && !.disabled {
-        box_shadow: { inset: true, spread: 2px, color: $StudioTokens.border.focus }
+        box_shadow: {
+            inset: true,
+            spread: $StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
     }
     when .drop_target && !.disabled && !.pressed {
         bg: $StudioTokens.status.success_tint
@@ -130,7 +135,11 @@ component AssetPickerResults(
         a11y_label: matches_label,
     ) {
         when .focus_visible {
-            outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
         }
         scroll_view(
             w: 1fr,
@@ -170,7 +179,11 @@ component InlinePickerResults(
             }
         }
         when .focus_visible {
-            outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
         }
         scroll_view(
             w: 1fr,
@@ -242,7 +255,7 @@ export component AssetPickerPopover(
                 slot trigger {
                     Icon(
                         glyph: $Icons.folder,
-                        size: 14dp,
+                        size: $StudioTokens.control.icon_size,
                         color: null,
                         skin: AssetTriggerIconSkin,
                         a11y: .decorative,

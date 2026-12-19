@@ -77,7 +77,7 @@ export component NodeGraph(
         bg: $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
-        border: { width: 1px, color: $StudioTokens.border.separator },
+        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator },
         ...root,
     ) as export part graph: Skin<Paint> {
         flow(
@@ -87,7 +87,7 @@ export component NodeGraph(
             gap: $StudioTokens.space.sm,
             pad_x: $StudioTokens.space.lg,
             align_y: .center,
-            border_bottom_width: 1px,
+            border_bottom_width: $StudioTokens.border.divider_width,
             border_bottom_color: $StudioTokens.border.separator,
         ) as export part toolbar: Skin<Paint> {
             text(

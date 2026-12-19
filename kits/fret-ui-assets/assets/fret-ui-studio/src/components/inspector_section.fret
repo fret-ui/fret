@@ -10,14 +10,20 @@ skin DisclosureSkin {
     gap: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section
     color: $StudioTokens.text.primary
-    border: { width: 1px, color: $StudioTokens.surface.section }
-    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.surface.section }
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
 }
 
 export component InspectorSection(
@@ -50,7 +56,7 @@ export component InspectorSection(
             bg: $StudioTokens.surface.section,
         ) @visual_from(&trigger, .open) {
             when !.open {
-                border_bottom_width: 1px
+                border_bottom_width: $StudioTokens.border.divider_width
                 border_color: $StudioTokens.border.default
             }
             row &trigger(
@@ -61,13 +67,21 @@ export component InspectorSection(
                 a11y_label: label,
             ) as export part trigger: Skin<Layout, Paint> {
                 stack(w: 14dp, h: 14dp, hit: .none, a11y: .decorative) {
-                    icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
-                        @visual_from(&trigger, .open, .disabled) {
+                    icon(
+                        $Icons.chevron_right,
+                        size: $StudioTokens.control.icon_size,
+                        mirror_rtl: true,
+                        a11y: .decorative,
+                    ) @visual_from(&trigger, .open, .disabled) {
                         when .open { opacity: 0.0 }
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
-                    icon($Icons.chevron_down, size: 14dp, opacity: 0.0, a11y: .decorative)
-                        @visual_from(&trigger, .open, .disabled) {
+                    icon(
+                        $Icons.chevron_down,
+                        size: $StudioTokens.control.icon_size,
+                        opacity: 0.0,
+                        a11y: .decorative,
+                    ) @visual_from(&trigger, .open, .disabled) {
                         when .open { opacity: 1.0 }
                         when .disabled { color: $StudioTokens.text.disabled }
                     }

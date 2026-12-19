@@ -3,6 +3,8 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
+import { StudioScrollViewportSkin } from "./scroll_area.fret"
+
 import { StudioDensityTokens } from "../themes/density.fret"
 
 import { StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
@@ -92,7 +94,7 @@ component MenuCaption(
         if let icon = glyph {
             Icon(
                 glyph: icon,
-                size: 14dp,
+                size: $StudioTokens.control.icon_size,
                 color: disabled ? $StudioTokens.text.disabled : destructive ? $StudioTokens.status.danger : $StudioTokens.text.primary,
                 a11y: .decorative,
             )
@@ -117,7 +119,12 @@ component MenuCaption(
             ) as export part shortcut: Skin<Paint, Typography>
         }
         if nested {
-            icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
+            icon(
+                $Icons.chevron_right,
+                size: $StudioTokens.control.icon_size,
+                mirror_rtl: true,
+                a11y: .decorative,
+            )
         }
     }
 }
@@ -154,7 +161,12 @@ component CheckMenuOption(
                 emit self::select(item.id)
             }
         }
-        icon($Icons.check, size: 14dp, skin: MenuCheckSkin, a11y: .decorative) as part indicator
+        icon(
+            $Icons.check,
+            size: $StudioTokens.control.icon_size,
+            skin: MenuCheckSkin,
+            a11y: .decorative,
+        ) as part indicator
         MenuCaption(
             label: item.label,
             disabled: item.disabled,
@@ -198,7 +210,7 @@ component RadioMenuOption(
             view_box: (0.0, 0.0, 24.0, 24.0),
             stroke_width: 0px,
             color: $StudioTokens.accent.text,
-            size: 14dp,
+            size: $StudioTokens.control.icon_size,
             skin: MenuCheckSkin,
             a11y: .decorative,
         ) as part indicator
@@ -271,7 +283,7 @@ component MenuLeaf(item: MenuOption, close_on_select: Bool? = null) {
     if item.separator {
         frame(
             w: 1fr,
-            h: 1px,
+            h: $StudioTokens.border.divider_width,
             margin_y: $StudioTokens.space.xs,
             bg: $StudioTokens.border.separator,
             a11y_role: .separator,
@@ -458,6 +470,12 @@ export component Submenu(
     }
 }
 
+skin StudioMenuViewportSkin {
+    ...StudioPopupSkin
+    ...StudioScrollViewportSkin
+    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+}
+
 export component ContextMenu(
     label: String = "Context menu",
     show_trigger: Bool = true,
@@ -509,7 +527,7 @@ export component ContextMenu(
             axis: .y,
             overscroll: .contain,
             focusable: false,
-            skin: StudioPopupSkin,
+            skin: StudioMenuViewportSkin,
             a11y_label: label,
         )
             as export part content: Skin<Paint>

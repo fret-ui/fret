@@ -1,0 +1,258 @@
+@fret(1)
+import { AppTokens } from "@fret_ui/app/core"
+
+import { StudioTokens } from "./dark.fret"
+
+// Theme expressions are evaluated against schema defaults. Palette variants
+// override the source colors below. App aliases follow those overrides.
+export theme studio_app_dark for AppTokens {
+    surface {
+        base = $StudioTokens.surface.frame
+        raised = $StudioTokens.surface.panel
+        elevated = $StudioTokens.surface.section
+        overlay = $StudioTokens.surface.overlay
+        input = $StudioTokens.surface.input
+        hover = $StudioTokens.surface.hover
+        pressed = $StudioTokens.surface.pressed
+        track = $StudioTokens.surface.track
+        placeholder = $StudioTokens.border.strong
+    }
+    slider {
+        track = $StudioTokens.border.control
+    }
+    text {
+        primary = $StudioTokens.text.primary
+        secondary = $StudioTokens.text.secondary
+        muted = $StudioTokens.text.muted
+        disabled = $StudioTokens.text.disabled
+        on_accent = $StudioTokens.text.on_accent
+        on_track = $AppTokens.text.primary
+        selection = $AppTokens.accent.primary
+        on_selection = $AppTokens.text.on_accent
+    }
+    accent {
+        primary = $StudioTokens.accent.primary
+        hover = $StudioTokens.accent.hover
+        active = $StudioTokens.accent.active
+        subtle = $StudioTokens.accent.subtle
+        selection = $AppTokens.accent.primary
+        selection_hover = $AppTokens.accent.hover
+        selection_active = $AppTokens.accent.active
+        selection_subtle = $AppTokens.accent.subtle
+        selection_mark = $StudioTokens.accent.text
+        selection_on_solid = $AppTokens.text.on_accent
+    }
+    border {
+        subtle = $StudioTokens.border.subtle
+        default = $StudioTokens.border.control
+        strong = $StudioTokens.border.strong
+        focus = $StudioTokens.border.focus
+    }
+    focus {
+        halo_width = $StudioTokens.focus.width
+        halo_alpha = 1.0
+        button_offset = $StudioTokens.focus.offset
+    }
+    status {
+        info = $StudioTokens.status.info
+        info_tint = $StudioTokens.status.info_tint
+        info_solid = $AppTokens.status.info
+        info_on_solid = $AppTokens.surface.input
+        info_border = $AppTokens.status.info
+        success = $StudioTokens.status.success
+        success_tint = $StudioTokens.status.success_tint
+        success_solid = $AppTokens.status.success
+        success_on_solid = $AppTokens.surface.input
+        success_border = $AppTokens.status.success
+        warning = $StudioTokens.status.warning
+        warning_tint = $StudioTokens.status.warning_tint
+        warning_solid = $AppTokens.status.warning
+        warning_on_solid = $AppTokens.surface.input
+        warning_border = $AppTokens.status.warning
+        danger = $StudioTokens.status.danger
+        danger_tint = $StudioTokens.status.danger_tint
+        danger_solid = $AppTokens.status.danger
+        danger_on_solid = $AppTokens.surface.input
+        danger_border = $AppTokens.status.danger
+        danger_solid_selected = $AppTokens.status.danger
+    }
+    rim {
+        highlight = $StudioTokens.rim.highlight
+    }
+    shadow {
+        overlay = $StudioTokens.shadow.overlay
+        control = $StudioTokens.elevation.control
+        solid = $StudioTokens.elevation.control
+        overlay_recipe = $StudioTokens.elevation.popover
+        pressed = $StudioTokens.elevation.control
+    }
+    scrim {
+        modal = $StudioTokens.scrim.modal
+    }
+    control {
+        scroll_track_hover = $AppTokens.surface.overlay
+    }
+    radius {
+        xs = $StudioTokens.radius.xs
+        sm = $StudioTokens.radius.sm
+        md = $StudioTokens.radius.md
+        lg = $StudioTokens.radius.lg
+        xl = 8dp
+        "2xl" = 8dp
+    }
+    font {
+        ui = $StudioTokens.font.ui
+        mono = "JetBrains Mono"
+        size_2xs = $StudioTokens.font.size_2xs
+        size_xs = $StudioTokens.font.xs
+        size_sm = $StudioTokens.font.size_sm
+        size_md = $StudioTokens.font.size_md
+        size_lg = $StudioTokens.font.size_lg
+        line_height = $StudioTokens.font.line_height
+    }
+}
+
+export theme studio_app_slate_dark for AppTokens extends studio_app_dark {
+    surface {
+        base = #1B1B1E
+        raised = #212125
+        elevated = #27272B
+        overlay = #303035
+        input = #171719
+        hover = #38383D
+        pressed = #29292E
+        track = #141416
+        placeholder = #A8A8B4
+    }
+    slider {
+        track = #94949F
+    }
+    text {
+        primary = #ECECF0
+        secondary = #B2B4BE
+        muted = #ADAFBA
+        disabled = #A5A7B1
+    }
+    border {
+        subtle = #868692
+        default = #94949F
+        strong = #A8A8B4
+    }
+}
+
+export theme studio_app_light for AppTokens extends studio_app_dark {
+    surface {
+        base = #DFDFE3
+        raised = #ECECEF
+        elevated = #F4F4F6
+        overlay = #FBFBFD
+        input = #FFFFFF
+        hover = #E2E2E7
+        pressed = #D5D5DC
+        track = #E4E4E8
+        placeholder = #545460
+    }
+    slider {
+        track = #666672
+    }
+    text {
+        primary = #1B1B1E
+        secondary = #52525B
+        muted = #54545D
+        disabled = #56565F
+        on_accent = #FFFFFF
+    }
+    accent {
+        primary = #2563D1
+        hover = #1C52B8
+        active = #194AA7
+        subtle = #DCE7F5
+        selection_mark = #194AA7
+    }
+    border {
+        subtle = #73737D
+        default = #666672
+        strong = #545460
+        focus = #1F6FEB
+    }
+    status {
+        info = #194AA7
+        info_tint = #DFEAF8
+        success = #166534
+        success_tint = #E4F0E5
+        warning = #7D3509
+        warning_tint = #F4ECDD
+        danger = #98212A
+        danger_tint = #F7E9E9
+    }
+    rim {
+        highlight = #FFFFFFCC
+    }
+    shadow {
+        overlay = #09090B29
+        control = "0 1 2 #00000010"
+        solid = "0 1 2 #00000010"
+        overlay_recipe = "0 6 16 #00000024"
+        pressed = "0 1 2 #00000010"
+    }
+}
+
+export theme studio_app_high_contrast for AppTokens extends studio_app_dark {
+    surface {
+        base = #050506
+        raised = #111114
+        elevated = #18181D
+        overlay = #141418
+        input = #0A0A0D
+        hover = #2A2A34
+        pressed = #14141A
+        track = #08080A
+        placeholder = #DCDCE8
+    }
+    slider {
+        track = #B4B4C4
+    }
+    text {
+        primary = #FFFFFF
+        secondary = #D8D8E0
+        muted = #B7B7C4
+        disabled = #A6A6B4
+        on_accent = #000000
+    }
+    accent {
+        primary = #66B2FF
+        hover = #8AC5FF
+        active = #529CE8
+        subtle = #1B2938
+        selection_mark = #8AC5FF
+    }
+    border {
+        subtle = #8A8A98
+        default = #B4B4C4
+        strong = #DCDCE8
+        focus = #FFD43B
+    }
+    focus {
+        halo_width = 3px
+    }
+    status {
+        info = #B4DDFF
+        info_tint = #182B3D
+        success = #ABF2BD
+        success_tint = #182820
+        warning = #FFE092
+        warning_tint = #2D2516
+        danger = #FFBDC3
+        danger_tint = #301C23
+    }
+    rim {
+        highlight = #FFFFFF29
+    }
+    shadow {
+        overlay = #00000000
+        control = "0 1 2 #00000000"
+        solid = "0 1 2 #00000000"
+        overlay_recipe = "0 6 16 #00000000"
+        pressed = "0 1 2 #00000000"
+    }
+}

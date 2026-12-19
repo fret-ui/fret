@@ -85,7 +85,10 @@ export component WorkbenchColorPicker(
                     h: 14dp,
                     bg: color ?? $StudioTokens.accent.primary,
                     radius: $StudioTokens.radius.xs,
-                    border: { width: 1px, color: $StudioTokens.border.control },
+                    border: {
+                        width: $StudioTokens.border.control_width,
+                        color: $StudioTokens.border.control,
+                    },
                     hit: .none,
                     a11y: .decorative,
                 ) {}

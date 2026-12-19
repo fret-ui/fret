@@ -10,7 +10,13 @@ import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 import { ScrubNumber } from "./scrub_number.fret"
 
 export(package) skin CanvasFocusSkin {
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
 }
 
 export(package) enum CanvasCursor { Auto, Crosshair, ColResize }
@@ -111,7 +117,7 @@ export component CanvasEditors(
         bg: $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
-        border_top_width: 1px,
+        border_top_width: $StudioTokens.border.divider_width,
         border_top_color: $StudioTokens.border.hairline,
         ...root,
     ) as export part editors: Skin<Paint> {
@@ -283,7 +289,10 @@ export component CanvasEditors(
                                 h: 14dp,
                                 bg: stop_color,
                                 radius: $StudioTokens.radius.xs,
-                                border: { width: 1px, color: $StudioTokens.border.control },
+                                border: {
+                                    width: $StudioTokens.border.control_width,
+                                    color: $StudioTokens.border.control,
+                                },
                                 a11y: .decorative,
                             ) {}
                         }

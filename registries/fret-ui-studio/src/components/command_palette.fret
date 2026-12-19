@@ -1,6 +1,8 @@
 @fret(1)
 import { StudioTokens } from "../themes/dark.fret"
 
+import { StudioScrollViewportSkin } from "./scroll_area.fret"
+
 import { StudioButtonSkin, StudioOptionSkin } from "./icon_button.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
@@ -17,7 +19,11 @@ export struct CommandItem {
 skin CommandOptionSkin {
     ...StudioOptionSkin
     when .selected && !.disabled {
-        box_shadow: { inset: true, spread: 2px, color: $StudioTokens.border.focus }
+        box_shadow: {
+            inset: true,
+            spread: $StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
     }
     when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
@@ -84,14 +90,14 @@ export component CommandPalette(
             as export part content: Skin<Paint>
             @animation(
                 frames: command_palette_enter,
-                duration: 100ms,
+                duration: $StudioTokens.motion.popup_duration,
                 track: "studio.command_palette.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: command_palette_exit,
-                duration: 100ms,
+                duration: $StudioTokens.motion.popup_duration,
                 track: "studio.command_palette.exit",
                 curve: .ease_in,
                 phase: .exit,
@@ -108,8 +114,9 @@ export component CommandPalette(
                 on submit => emit self::submit()
             }
             scroll_view(
+                skin: StudioScrollViewportSkin,
                 w: 1fr,
-                h: clamp(24dp, .fit, 176dp),
+                h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 176dp),
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,

@@ -35,6 +35,8 @@ export import "./components/property_row.fret"
 
 export import "./components/scrub_number.fret"
 
+export import "./components/scroll_area.fret"
+
 export import "./components/split_panel.fret"
 
 export import "./components/status_bar.fret"

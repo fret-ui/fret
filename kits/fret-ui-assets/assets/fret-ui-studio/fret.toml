@@ -4,12 +4,16 @@ version = "1.0.0"
 role = "library"
 
 [dependencies]
+"@fret_ui/app" = { path = "../fret-ui-app" }
 "@fret_ui/icons" = { path = "../fret-ui-icons" }
 
 [exports]
 "." = "src/index.fret"
 "./themes" = "src/themes.fret"
 "./gallery" = "src/gallery.fret"
+
+[fonts.families]
+"Inter Variable" = { files = ["fonts/InterVariable.ttf"], fallback = ["Inter", "Noto Sans", "system-ui", "sans-serif"] }
 
 [i18n]
 canonical = "locales/en.ftl"

@@ -34,7 +34,7 @@ export component MenuBar(
         bg: $StudioTokens.surface.frame,
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
-        border_bottom_width: 1px,
+        border_bottom_width: $StudioTokens.border.divider_width,
         border_bottom_color: $StudioTokens.border.subtle,
         ...root,
         a11y_label: label,

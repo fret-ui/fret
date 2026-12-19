@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 38] = [
+const STUDIO_MODULES: [&str; 40] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/breadcrumb.fret",
@@ -31,6 +31,7 @@ const STUDIO_MODULES: [&str; 38] = [
     "src/components/node_graph.fret",
     "src/components/outliner_row.fret",
     "src/components/property_row.fret",
+    "src/components/scroll_area.fret",
     "src/components/scrub_number.fret",
     "src/components/split_panel.fret",
     "src/components/status_bar.fret",
@@ -47,6 +48,7 @@ const STUDIO_MODULES: [&str; 38] = [
     "src/gallery.fret",
     "src/index.fret",
     "src/themes.fret",
+    "src/themes/app_bridge.fret",
     "src/themes/dark.fret",
     "src/themes/density.fret",
     "src/themes/high_contrast.fret",
@@ -75,7 +77,7 @@ import {
     CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, Gallery, GalleryDensity, GalleryPalette,
     IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
-    Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
+    StudioScrollArea, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
     Vec4Row, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
     StudioTokens, compact, slate_dark, studio_comfortable, studio_dark, studio_high_contrast, studio_light, touch,
 } from "@fret_ui/studio"
@@ -100,6 +102,7 @@ export component RegistryStudio() {
         col(w: 1fr, h: .fit, gap: 8dp) {
             Gallery(w: 1fr, h: 740dp, palette <=> palette, density <=> density)
             GalleryTint()
+            StudioScrollArea(h: 80dp) { fill { frame(h: 160dp) } }
             MenuBar(menus: [{ id: 1u64, label: "File", items: [{ id: 2u64, label: "Open scene" }] }])
             Breadcrumb(items: [{ id: 1u64, label: "Scenes" }, { id: 2u64, label: "Observatory" }])
             DockTabBar(tabs: [{ id: 1u64, label: "Viewport", closable: true, dirty: true }])
@@ -244,6 +247,12 @@ fn registry_fs() -> MemoryPackageFs {
     if studio_locales.is_dir() {
         collect_files(repo_root(), &studio_locales, "ftl", &mut files);
     }
+    let app = "registries/fret-ui-app";
+    files.insert(format!("{app}/{MANIFEST_FILENAME}"));
+    for extension in ["fret", "ttf", "wav", "ftl"] {
+        collect_files(repo_root(), &repo_root().join(app), extension, &mut files);
+    }
+    files.insert(format!("{STUDIO_PACKAGE}/fonts/InterVariable.ttf"));
     let icons = repo_root().join(ICONS_PACKAGE);
     collect_files(repo_root(), &icons.join("src"), "fret", &mut files);
     collect_files(repo_root(), &icons.join("assets"), "svg", &mut files);
@@ -344,6 +353,7 @@ fn linked_studio_app_compiles_and_verifies() {
         "headless::GraphCanvas",
         "headless::DataGrid",
         "headless::Slider",
+        "headless::ScrollArea",
         "headless::TimelineCurveEditor",
         "headless::TimelineDopeSheet",
         "headless::TreeView",
