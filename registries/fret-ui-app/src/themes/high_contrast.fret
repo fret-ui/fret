@@ -36,6 +36,7 @@ export theme high_contrast for AppTokens {
         selection_active = #5EB4FF
         selection_subtle = #10243A
         selection_mark = $AppTokens.accent.selection
+        selection_on_solid = #416FAC
     }
     border {
         subtle = #8C8C8C
@@ -67,6 +68,7 @@ export theme high_contrast for AppTokens {
         danger = #FFB6B6
         danger_tint = #301616
         danger_solid = $AppTokens.status.danger
+        danger_solid_selected = $AppTokens.status.danger_solid
         danger_on_solid = #000000
         danger_border = $AppTokens.status.danger
     }

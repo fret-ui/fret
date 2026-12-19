@@ -482,8 +482,11 @@ impl AssetPicker {
         self.check_mount(tree, store, runtime, mount)?;
         let captured = self.browser.has_capture(tree);
         let drop_allowed = |tree: &UiTree, source, target, payload: &DragPayload, zone| {
+            let seat = payload
+                .transfer_identity()
+                .map_or_else(|| tree.event_seat(), |drag| drag.seat);
             (self.parts.drop_target != Some(target)
-                || self.allows_drop(tree, catalog, target, payload, zone))
+                || self.allows_drop_for_seat(tree, seat, catalog, target, payload, zone))
                 && options
                     .drop_allowed
                     .is_none_or(|allow| allow(tree, source, target, payload, zone))
@@ -576,10 +579,23 @@ impl AssetPicker {
         payload: &DragPayload,
         zone: DropZone,
     ) -> bool {
+        self.allows_drop_for_seat(tree, SeatId::PRIMARY, catalog, target, payload, zone)
+    }
+
+    /// Checks the asset and target against the dragging seat's interaction scope.
+    pub fn allows_drop_for_seat(
+        &self,
+        tree: &UiTree,
+        seat: SeatId,
+        catalog: &AssetCatalog,
+        target: NodeId,
+        payload: &DragPayload,
+        zone: DropZone,
+    ) -> bool {
         self.surface.tree == tree.id()
             && self.parts.drop_target == Some(target)
             && zone == DropZone::Inside
-            && tree.can_interact_in(self.surface.root, target, Interaction::Edit)
+            && tree.can_interact_for_seat(self.surface.root, seat, target, Interaction::Edit)
             && AssetId::from_drag_payload(payload).is_some_and(|id| self.accepts(catalog, id))
     }
 
@@ -641,8 +657,9 @@ impl AssetPicker {
                 ..
             } if *surface == self.surface && self.parts.drop_target == Some(*target) => (
                 *target,
-                // DragDrop carries no seat. Match the drop target's admission check.
-                SeatId::PRIMARY,
+                payload
+                    .transfer_identity()
+                    .map_or(SeatId::PRIMARY, |drag| drag.seat),
                 AssetAssignment::Set(AssetId::from_drag_payload(payload)?),
                 None,
             ),

@@ -218,8 +218,13 @@ impl TreeView {
                 projection.semantics.actions.set(
                     SemanticsActions::ACTIVATE,
                     control.actions.contains_key(&("toggle", control.root))
-                        && crate::controls::semantic_seats(tree)
-                            .any(|seat| self.toggle_target(tree, surface, seat, key).is_some()),
+                        && self.bound_toggle(tree, key) == Some(toggle)
+                        && crate::controls::semantic_available(
+                            tree,
+                            surface,
+                            toggle,
+                            Interaction::Edit,
+                        ),
                 );
                 projector.project(tree, control.spec, toggle, Some(TOGGLE), projection);
             }

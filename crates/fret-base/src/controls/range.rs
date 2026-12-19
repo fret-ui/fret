@@ -1425,10 +1425,14 @@ impl Range {
                 let mut centers = [None; 2];
                 for (index, thumb) in slider.thumbs.iter().copied().enumerate() {
                     let numeric = slider.numeric(&numeric_values, index, |peer| {
-                        crate::controls::semantic_seats(tree).any(|seat| {
-                            let editable = thumb_editable(tree, root, seat);
-                            editable(thumb) && editable(peer)
-                        })
+                        let surface = tree.interaction_root(root);
+                        crate::controls::semantic_available(tree, surface, thumb, Interaction::Edit)
+                            && crate::controls::semantic_available(
+                                tree,
+                                surface,
+                                peer,
+                                Interaction::Edit,
+                            )
                     });
                     self.project_part(
                         projector,
@@ -1601,8 +1605,12 @@ impl Range {
         if adjustable
             && (!slider
                 || !control.waiting_for_receipt()
-                    && crate::controls::semantic_seats(tree)
-                        .any(|seat| thumb_editable(tree, control.root, seat)(part)))
+                    && crate::controls::semantic_available(
+                        tree,
+                        tree.interaction_root(control.root),
+                        part,
+                        Interaction::Edit,
+                    ))
         {
             projection.semantics.actions = NUMERIC_ACTIONS;
         }

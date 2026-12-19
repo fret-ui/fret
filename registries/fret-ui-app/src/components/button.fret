@@ -233,12 +233,24 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
 }
 
 export skin ButtonSkin(variant: ButtonVariant = .Solid) {
+    let selected_border = variant == .Solid || variant == .DestructiveSolid ? $AppTokens.accent.selection_on_solid : $AppTokens.accent.selection_mark
     ...ButtonSurfaceSkin(variant: variant)
+    // Keep enough separation on both sides of the selection stroke.
     when .selected && !.hover && !.pressed && !.disabled && !.focus_visible {
-        border_color: $AppTokens.accent.selection_mark
+        border_color: selected_border
+        when variant == .DestructiveSolid { bg: $AppTokens.status.danger_solid_selected }
     }
     when .selected && .hover && !.pressed && !.disabled && !.focus_visible {
-        border_color: $AppTokens.accent.hover
+        border_color: selected_border
+        when variant == .DestructiveSolid {
+            bg: mix_color($AppTokens.status.danger_solid_selected, $AppTokens.text.primary, 0.1)
+        }
+    }
+    when .selected && .pressed && !.disabled && !.focus_visible {
+        border_color: selected_border
+        when variant == .DestructiveSolid {
+            bg: mix_color($AppTokens.status.danger_solid_selected, $AppTokens.text.primary, 0.2)
+        }
     }
     ...ButtonValidationSkin(variant: variant)
 }

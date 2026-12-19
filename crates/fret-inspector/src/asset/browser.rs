@@ -35,6 +35,7 @@ pub(super) struct Browser {
     revision: Option<VirtualRevision>,
     window: Option<BrowserWindow>,
     rows: Vec<(OccupantId, AssetId)>,
+    cursor_stamps: HashMap<SeatId, SeatStamp>,
     active: HashMap<SeatStamp, AssetId>,
     pressed: HashMap<(InputDeviceId, PointerId), (SeatStamp, OccupantId)>,
     drag: Option<Marquee>,
@@ -49,7 +50,7 @@ pub(super) struct BrowserWindow {
 #[derive(Debug, Clone, Copy)]
 struct Marquee {
     pointer: PointerId,
-    seat: SeatId,
+    stamp: SeatStamp,
     start: [f32; 2],
     start_scroll_y: f32,
     point: [f32; 2],
@@ -187,6 +188,7 @@ impl Browser {
             revision: None,
             window: None,
             rows: Vec::new(),
+            cursor_stamps: HashMap::new(),
             active: HashMap::new(),
             pressed: HashMap::new(),
             drag: None,
@@ -403,6 +405,13 @@ impl Browser {
         self.active.retain(|stamp, id| {
             tree.is_seat_stamp_live(*stamp) && self.visible.indices.contains_key(id)
         });
+        self.cursor_stamps.retain(|&seat, stamp| {
+            if !tree.is_seat_stamp_live(*stamp) {
+                self.selection.set_cursor(seat, Default::default());
+                return false;
+            }
+            true
+        });
         self.selection.retain_with_topology(
             &Assets {
                 order: previous.as_deref().unwrap_or(&self.visible),
@@ -417,7 +426,16 @@ impl Browser {
         );
     }
 
-    pub(super) fn click(&mut self, id: AssetId, seat: SeatId, modifiers: Modifiers) {
+    fn prepare_cursor(&mut self, stamp: SeatStamp) {
+        if self.cursor_stamps.insert(stamp.seat, stamp) != Some(stamp) {
+            // The selection is shared, but a new device must start its own range.
+            self.selection.set_cursor(stamp.seat, Default::default());
+        }
+    }
+
+    fn click(&mut self, id: AssetId, stamp: SeatStamp, modifiers: Modifiers) {
+        self.prepare_cursor(stamp);
+        let seat = stamp.seat;
         let visible = Assets {
             order: &self.visible,
             exists: None,
@@ -496,7 +514,7 @@ impl Browser {
                     && target == Some(occupant.node)
                     && let Some(id) = self.activate(tree, surface, seat, occupant.node)
                 {
-                    self.click(id, seat, tree.input_modifiers_for_seat(surface, seat));
+                    self.click(id, stamp, tree.input_modifiers_for_seat(surface, seat));
                 }
                 pressed.is_some()
             }
@@ -575,7 +593,7 @@ impl Browser {
                 let id = self.visible.keys[index];
                 self.active.insert(stamp, id);
                 if modifiers.shift {
-                    self.click(id, seat, modifiers);
+                    self.click(id, stamp, modifiers);
                 }
                 let [x, y] = tree.scroll_offset(self.root);
                 if let Some(offset) = self.axis().scroll_to_index(
@@ -677,7 +695,7 @@ impl Browser {
         let _ = tree.set_focus_for_seat(surface, seat, self.root);
         self.drag = Some(Marquee {
             pointer: id,
-            seat,
+            stamp: tree.seat_stamp(seat),
             start: point,
             start_scroll_y: tree.scroll_offset(self.root)[1],
             point,
@@ -704,11 +722,14 @@ impl Browser {
     }
 
     fn finish_marquee(&mut self, tree: &UiTree, surface: NodeId, drag: Marquee) {
-        if !tree.can_interact_for_seat(surface, drag.seat, self.root, Interaction::Pointer)
+        let seat = drag.stamp.seat;
+        if !tree.is_seat_stamp_live(drag.stamp)
+            || !tree.can_interact_for_seat(surface, seat, self.root, Interaction::Pointer)
             || !drag.point.into_iter().all(f32::is_finite)
         {
             return;
         }
+        self.prepare_cursor(drag.stamp);
         if !drag.toggle {
             self.selection.clear(&mut self.delta);
         }
@@ -737,20 +758,15 @@ impl Browser {
             .min(self.count());
         for &id in &self.visible.keys[start..end] {
             if let Some(node) = self.row(tree, id)
-                && (!tree.can_interact_for_seat(surface, drag.seat, node, Interaction::Pointer)
+                && (!tree.can_interact_for_seat(surface, seat, node, Interaction::Pointer)
                     || tree.visual_bounds(node).is_some_and(|row| {
                         row.x + row.width <= bounds.x || row.x >= bounds.x + bounds.width
                     }))
             {
                 continue;
             }
-            self.selection.select(
-                drag.seat,
-                &id,
-                SelectionOp::Toggle,
-                &visible,
-                &mut self.delta,
-            );
+            self.selection
+                .select(seat, &id, SelectionOp::Toggle, &visible, &mut self.delta);
         }
     }
 
@@ -836,6 +852,7 @@ mod tests {
             revision: None,
             window: None,
             rows: Vec::new(),
+            cursor_stamps: HashMap::new(),
             active: HashMap::new(),
             pressed: HashMap::new(),
             drag: None,
@@ -854,16 +871,16 @@ mod tests {
                 .into(),
             |_| true,
         );
-        browser.click(removed, primary, Modifiers::default());
+        browser.click(removed, tree.seat_stamp(primary), Modifiers::default());
         browser.click(
             after,
-            other,
+            tree.seat_stamp(other),
             Modifiers {
                 ctrl: true,
                 ..Default::default()
             },
         );
-        browser.click(before, primary, shift);
+        browser.click(before, tree.seat_stamp(primary), shift);
         assert_eq!(browser.selection.len(), 2);
         assert!(browser.selection.contains(&before));
         assert!(browser.selection.contains(&removed));
@@ -883,7 +900,7 @@ mod tests {
         assert!(browser.selection.contains(&before));
         assert!(!browser.selection.contains(&removed));
         assert!(!browser.selection.contains(&after));
-        browser.click(first, primary, shift);
+        browser.click(first, tree.seat_stamp(primary), shift);
         assert_eq!(browser.selection.len(), 3);
     }
 }
