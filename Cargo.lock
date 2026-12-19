@@ -871,6 +871,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dopesheet"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8f7821fd0bbb8d831a9be957326560d46910bc2ffcd9b9f49dbd77d7ceb1e14"
+dependencies = [
+ "dopesheet-core",
+ "libm",
+]
+
+[[package]]
+name = "dopesheet-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5145d58da7d2c2ba02f0cae27cfcb628b883d541b7080a7728279821687beac"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1308,6 +1327,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-dopesheet"
+version = "0.1.0"
+dependencies = [
+ "dopesheet",
+ "fret-base",
+ "fret-canvas",
+ "fret-core",
+ "fret-data",
+ "fret-render",
+ "rustc-hash 2.1.4",
+ "smallvec",
+ "smol_str",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fret-driver"
 version = "0.1.0"
 dependencies = [
@@ -1358,6 +1393,7 @@ dependencies = [
  "fret-datetime",
  "fret-devtools",
  "fret-dockspace",
+ "fret-dopesheet",
  "fret-driver",
  "fret-grid",
  "fret-inspector",

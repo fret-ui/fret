@@ -73,6 +73,7 @@ pub struct DopesheetMount {
     tracks: PathId,
     selected_key: PathId,
     rows: Vec<CachedRow>,
+    graph_rows: Vec<VisibleTrackRow>,
     row_revision: Option<u64>,
     inspector: Option<(Option<KeyInfo>, u64)>,
 }
@@ -100,8 +101,51 @@ impl DopesheetMount {
             tracks: path("tracks"),
             selected_key: path("selected_key"),
             rows: Vec::new(),
+            graph_rows: Vec::new(),
             row_revision: None,
             inspector: None,
+        }
+    }
+
+    /// Resolve a header event against the current generation-qualified row cache.
+    pub fn track_id(&self, id: &str) -> Option<dopesheet::TrackId> {
+        self.rows.iter().find_map(|row| {
+            (row.value.as_object()?.get("id")?.as_str()? == id).then_some(row.fields.id)
+        })
+    }
+
+    /// Apply a pane-local disclosure or selection without bypassing a live gesture.
+    pub fn activate_header(
+        &self,
+        session: &mut DopesheetSession,
+        id: &str,
+        disclosure: bool,
+    ) -> bool {
+        let Some(track) = self.track_id(id) else {
+            return false;
+        };
+        if session.capture.is_some() || session.doc().track(track).is_none() {
+            return false;
+        }
+        if disclosure {
+            if !matches!(
+                session.doc().track(track).map(|t| t.kind()),
+                Some(TrackKind::Group)
+            ) {
+                return false;
+            }
+            let collapsed = &mut session.view_mut().collapsed_tracks;
+            if collapsed.contains(&track) {
+                collapsed.retain(|&t| t != track);
+            } else {
+                collapsed.push(track);
+            }
+            true
+        } else {
+            session
+                .view_mut()
+                .selection
+                .select_track(track, dopesheet::interaction::SelectionIntent::Replace)
         }
     }
 
@@ -205,7 +249,20 @@ impl DopesheetMount {
     ) -> Result<bool, BlueprintError> {
         // Cache only fields that reach the store. A scroll offset or key edit is
         // invisible to the outliner. Reuse unchanged objects when another row changes.
-        let rows = &s.snapshot().visible_rows;
+        // A graph-only snapshot omits the sheet lane. Its outliner still uses the
+        // engine's pane-local filter, selection, disclosure and scroll projection.
+        let rows = if matches!(s.view_mode(), ViewMode::GraphEditor { .. }) {
+            dopesheet::view::project_track_rows(
+                s.doc(),
+                s.viewport(),
+                &s.view().overlay_input(),
+                &mut self.graph_rows,
+            )
+            .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?;
+            &self.graph_rows
+        } else {
+            &s.snapshot().visible_rows
+        };
         let mut dirty = self.row_revision.is_none()
             || self.row_revision != store.revision(self.tracks)
             || self.rows.len() != rows.len();

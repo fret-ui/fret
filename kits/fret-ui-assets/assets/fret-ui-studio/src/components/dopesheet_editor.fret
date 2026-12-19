@@ -1,0 +1,384 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens } from "../themes/density.fret"
+
+import { StudioCanvas } from "./canvas_editors.fret"
+
+import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
+
+import { StudioScrollArea } from "./scroll_area.fret"
+
+export enum DopesheetViewMode { DopeSheet, Curves, Split }
+
+export type DopesheetTrackRow = TrackProjection
+
+export type DopesheetSelectedKey = SelectedKeyProjection
+
+// DopesheetMount publishes generation-qualified IDs and the inverse of collapsed.
+struct TrackProjection {
+    id: String
+    name: String
+    kind: String
+    muted: Bool = false
+    locked: Bool = false
+    solo: Bool = false
+    expanded: Bool = true
+    selected: Bool = false
+    depth: Int = 0
+}
+
+struct SelectedKeyProjection {
+    kind: String
+    tick: Int
+    scalar: Number? = null
+    payload_id: Int? = null
+    quaternion_x: Number? = null
+    quaternion_y: Number? = null
+    quaternion_z: Number? = null
+    quaternion_w: Number? = null
+    interpolation: String? = null
+    tangent_mode: String? = null
+}
+
+component SheetButton(
+    label: String,
+    active: Bool = false,
+    channel: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Button {
+    event activate()
+    row(
+        skin: StudioSelectionSkin(selected: active),
+        align_y: .center,
+        ...root,
+        disabled: disabled,
+        a11y_label: label,
+    ) as part trigger {
+        when active { border_color: $StudioTokens.accent.primary }
+        when channel && container.w < 380dp { w: 80dp }
+        on press => emit self::activate()
+        text(
+            label,
+            max_lines: 1,
+            truncate: true,
+            selectable: false,
+            color: disabled ? $StudioTokens.text.disabled : active ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+        )
+    }
+}
+
+export component DopesheetEditor(
+    playhead_readout: String = "00:00:00.000",
+    fps: Number = 24.0,
+    playing: Bool = false,
+    loop_enabled: Bool = false,
+    snap_enabled: Bool = true,
+    can_undo: Bool = false,
+    can_redo: Bool = false,
+    mode: DopesheetViewMode = .DopeSheet,
+    tracks: List<DopesheetTrackRow> = [],
+    track_width: Length = 190dp,
+    selection_count: Int = 0,
+    selected_key: DopesheetSelectedKey? = null,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event play_pause()
+    event stop()
+    event loop_change(enabled: Bool)
+    event snap_change(enabled: Bool)
+    event undo()
+    event redo()
+    event frame_all()
+    event frame_selection()
+    event mode_change(next: DopesheetViewMode)
+    event select_track(id: String)
+    event toggle_collapse(id: String)
+    event toggle_mute(id: String)
+    event toggle_lock(id: String)
+    event toggle_visibility(id: String)
+    event edit_key_value(value: Number)
+    event edit_key_interpolation(value: String)
+    event edit_key_tangent(value: String)
+
+    let blocked = read_only || disabled
+    let bar_height = max($StudioDensityTokens.density.chrome + 8dp, 2rem + 8dp)
+    col(
+        w: 1fr,
+        h: 1fr,
+        bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        overflow: .clip,
+        ...root,
+    ) @container(axis: .inline) as export part editor: Skin<Paint> {
+        scroll_view(
+            w: 1fr,
+            h: bar_height,
+            axis: .x,
+            overscroll: .contain,
+            bg: $StudioTokens.surface.section,
+        ) as export part transport: Skin<Paint> {
+            row(
+                w: .fit,
+                h: 1fr,
+                align_y: .center,
+                gap: $StudioTokens.space.sm,
+                pad_x: $StudioTokens.space.sm,
+            ) {
+                IconButton(
+                    key: "ds_play",
+                    label: playing ? "Pause" : "Play",
+                    icon: playing ? $Icons.pause : $Icons.play,
+                    disabled: disabled,
+                ) {
+                    on activate => emit self::play_pause()
+                }
+                text(
+                    playhead_readout,
+                    key: "ds_clock",
+                    pad_x: $StudioTokens.space.sm,
+                    font_family: $StudioTokens.font.mono,
+                    font_numeric: .tabular,
+                    direction: .ltr,
+                    selectable: false,
+                    color: $StudioTokens.accent.text,
+                ) as export part playhead: Skin<Paint, Typography> {
+                    when container.w < 240dp { pad_x: 0dp; font_size: $StudioTokens.font.size_sm }
+                }
+                IconButton(label: "Stop and rewind", icon: $Icons.stop, disabled: disabled) {
+                    on activate => emit self::stop()
+                }
+                SheetButton(label: "Loop", active: loop_enabled, disabled: disabled) {
+                    on activate => emit self::loop_change(!loop_enabled)
+                }
+                text(
+                    fps == round(fps) ? f"{fps:.0} fps" : f"{fps:.2} fps",
+                    direction: .ltr,
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                )
+                SheetButton(label: "Snap", active: snap_enabled, disabled: blocked) {
+                    on activate => emit self::snap_change(!snap_enabled)
+                }
+                IconButton(label: "Undo", icon: $Icons.undo, disabled: blocked || !can_undo) {
+                    on activate => emit self::undo()
+                }
+                IconButton(label: "Redo", icon: $Icons.redo, disabled: blocked || !can_redo) {
+                    on activate => emit self::redo()
+                }
+                IconButton(label: "Frame all", icon: $Icons.scale_tool, disabled: disabled) {
+                    on activate => emit self::frame_all()
+                }
+                IconButton(
+                    label: "Frame selection",
+                    icon: $Icons.select,
+                    disabled: disabled || selection_count == 0,
+                ) {
+                    on activate => emit self::frame_selection()
+                }
+                SheetButton(label: "Dope Sheet", active: mode == .DopeSheet, disabled: disabled) {
+                    on activate => emit self::mode_change(.DopeSheet)
+                }
+                SheetButton(label: "Curves", active: mode == .Curves, disabled: disabled) {
+                    on activate => emit self::mode_change(.Curves)
+                }
+                SheetButton(label: "Split", active: mode == .Split, disabled: disabled) {
+                    on activate => emit self::mode_change(.Split)
+                }
+                slot actions
+            }
+        }
+        row(w: 1fr, h: 1fr) {
+            col(
+                w: track_width,
+                h: 1fr,
+                border_end_width: $StudioTokens.border.divider_width,
+                border_end_color: $StudioTokens.border.separator,
+            ) as export part headers: Skin<Paint> {
+                when container.w < 380dp { w: 92dp }
+                StudioScrollArea(h: 1fr, label: "Animation tracks", orientation: .Both) {
+                    fill {
+                        col(w: track_width, h: .fit) {
+                            row(
+                                w: 1fr,
+                                h: clamp(28dp, .fit, .unbounded),
+                                align_y: .center,
+                                pad_start: $StudioTokens.space.md,
+                                bg: $StudioTokens.surface.control,
+                            ) {
+                                when container.w < 380dp { w: 92dp }
+                                text(
+                                    "Channels",
+                                    w: 1fr,
+                                    truncate: true,
+                                    max_lines: 1,
+                                    color: $StudioTokens.text.secondary,
+                                    selectable: false,
+                                )
+                            }
+                            for track in tracks key track.id {
+                                row(
+                                    w: 1fr,
+                                    h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                                    align_y: .center,
+                                    pad_start: min(24dp, track.depth * 8dp),
+                                    bg: track.selected ? $StudioTokens.accent.subtle : $StudioTokens.surface.panel,
+                                ) {
+                                    if track.kind == "group" {
+                                        IconButton(
+                                            border_width: 0dp,
+                                            bg: #0000,
+                                            label: track.expanded ? f"Collapse {track.name}" : f"Expand {track.name}",
+                                            icon: track.expanded ? $Icons.chevron_down : $Icons.chevron_right,
+                                            mirror_rtl: !track.expanded,
+                                            disabled: disabled,
+                                        ) {
+                                            on activate => emit self::toggle_collapse(track.id)
+                                        }
+                                    }
+                                    SheetButton(
+                                        w: 1fr,
+                                        label: track.name,
+                                        channel: true,
+                                        active: track.selected,
+                                        disabled: disabled,
+                                    ) {
+                                        on activate => emit self::select_track(track.id)
+                                    }
+                                    IconButton(
+                                        border_width: 0dp,
+                                        bg: #0000,
+                                        label: track.muted ? f"Unmute {track.name}" : f"Mute {track.name}",
+                                        icon: $Icons.volume_off,
+                                        icon_color: track.muted ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
+                                        disabled: blocked,
+                                    ) {
+                                        on activate => emit self::toggle_mute(track.id)
+                                    }
+                                    IconButton(
+                                        border_width: 0dp,
+                                        bg: #0000,
+                                        label: track.locked ? f"Unlock {track.name}" : f"Lock {track.name}",
+                                        icon: track.locked ? $Icons.lock : $Icons.unlock,
+                                        disabled: blocked,
+                                    ) {
+                                        on activate => emit self::toggle_lock(track.id)
+                                    }
+                                    IconButton(
+                                        border_width: 0dp,
+                                        bg: #0000,
+                                        label: f"Hide {track.name}",
+                                        icon: $Icons.eye,
+                                        disabled: blocked,
+                                    ) {
+                                        on activate => emit self::toggle_visibility(track.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            StudioCanvas(
+                label: "Animation canvas",
+                focusable: !disabled,
+                direction: .ltr,
+                disabled: disabled,
+                readonly: read_only,
+            ) as export part canvas = surface: Skin<Paint> {
+                fill render(relay: true) {
+                    slot canvas {
+                        render_slot(
+                            w: 1fr,
+                            h: 1fr,
+                            key: "dopesheet_canvas",
+                            hit: disabled ? .none : .opaque,
+                            focusable: !disabled,
+                            a11y_label: "Animation canvas",
+                        )
+                    }
+                }
+            }
+        }
+        scroll_view(
+            w: 1fr,
+            h: bar_height,
+            axis: .x,
+            overscroll: .contain,
+            bg: $StudioTokens.surface.section,
+        ) as export part inspector: Skin<Paint> {
+            row(
+                w: .fit,
+                h: 1fr,
+                align_y: .center,
+                gap: $StudioTokens.space.sm,
+                pad_x: $StudioTokens.space.md,
+            ) {
+                when container.w < 240dp { font_size: $StudioTokens.font.size_sm }
+                text(
+                    f"{selection_count} selected",
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                )
+                if let item = selected_key {
+                    text(
+                        f"Tick {item.tick}",
+                        direction: .ltr,
+                        font_numeric: .tabular,
+                        selectable: false,
+                    )
+                    if let scalar = item.scalar {
+                        IconButton(label: "Decrease value", icon: $Icons.minus, disabled: blocked) {
+                            on activate => emit self::edit_key_value(scalar - 0.1)
+                        }
+                        text(
+                            f"{scalar:.3}",
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: false,
+                        )
+                        IconButton(
+                            key: "ds_increase",
+                            label: "Increase value",
+                            icon: $Icons.plus,
+                            disabled: blocked,
+                        ) {
+                            on activate => emit self::edit_key_value(scalar + 0.1)
+                        }
+                    } else if let payload = item.payload_id {
+                        text(f"Payload {payload}", selectable: true)
+                    } else {
+                        text(
+                            f"Quat {item.quaternion_x ?? 0.0:.2}  {item.quaternion_y ?? 0.0:.2}  {item.quaternion_z ?? 0.0:.2}  {item.quaternion_w ?? 1.0:.2}",
+                            direction: .ltr,
+                            selectable: false,
+                        )
+                    }
+                    if let interp = item.interpolation {
+                        SheetButton(
+                            label: interp == "cubic_bezier" ? "Interpolation  Cubic" : f"Interpolation  {interp}",
+                            disabled: blocked || item.kind == "discrete",
+                        ) {
+                            on activate => emit self::edit_key_interpolation(
+                                interp == "constant" ? (item.kind == "quat" ? "slerp" : "linear") : interp == "linear" ? "cubic_bezier" : "constant",
+                            )
+                        }
+                    }
+                    if let tangent = item.tangent_mode {
+                        SheetButton(label: f"Tangent  {tangent}", disabled: blocked) {
+                            on activate => emit self::edit_key_tangent(
+                                tangent == "auto" ? "vector" : tangent == "vector" ? "free" : "auto",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

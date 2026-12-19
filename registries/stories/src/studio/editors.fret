@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Studio asset and property editors", "symbols": ["AssetPickerPopover", "AssetPickerRow", "ColorPickerPopover", "ColorPickerPalette", "WorkbenchColorPicker", "PropertyGroup", "PropertyInspector", "WorkbenchInspector", "PreviewInspector", "PreviewAssetRow", "WorkbenchOutliner", "OutlinerRow", "TreeOutlinerRow", "WorkbenchOutlinerRow", "DataTable"], "viewport": [720, 820]}
+// fret-story {"schema": 1, "title": "Studio asset and property editors", "symbols": ["AssetPickerPopover", "AssetPickerRow", "ColorPickerPopover", "ColorPickerPalette", "WorkbenchColorPicker", "PropertyGroup", "PropertyInspector", "WorkbenchInspector", "PreviewInspector", "PreviewAssetRow", "WorkbenchOutliner", "OutlinerRow", "TreeOutlinerRow", "WorkbenchOutlinerRow", "DataTable", "EntityReferenceField", "DopesheetEditor"], "viewport": [720, 1140]}
 @fret(1)
 @story("studio.editors")
 
@@ -77,6 +77,33 @@ export component Story() {
             }
         }
         studio::PropertyGroup(label: "Material")
+        row(w: 1fr, gap: 8dp) {
+            studio::AssetReferenceField(status: .Missing, reference: "Hero.mesh")
+            studio::EntityReferenceField(
+                reference: "Camera rig",
+                subtitle: "World / Cameras",
+                can_reveal: true,
+            )
+        }
+        studio::DopesheetEditor(
+            h: 224dp,
+            playhead_readout: "00:00:01.250",
+            tracks: [
+                { id: "1:0", name: "Camera", kind: "group" },
+                { id: "2:0", name: "Tilt", kind: "curve", depth: 1, selected: true },
+            ],
+        ) {
+            fill canvas {
+                frame(w: 1fr, h: 1fr, bg: $studio::StudioTokens.surface.input) {
+                    text(
+                        "Animation canvas",
+                        anchor: .center,
+                        color: $studio::StudioTokens.text.secondary,
+                        selectable: false,
+                    )
+                }
+            }
+        }
         studio::PropertyInspector()
         studio::WorkbenchInspector(
             h: 156dp,

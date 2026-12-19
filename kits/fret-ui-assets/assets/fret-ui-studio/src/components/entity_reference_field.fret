@@ -1,0 +1,68 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import {
+    AssetReferenceField,
+    ReferenceDragState,
+    ReferenceFieldStatus,
+} from "./asset_reference_field.fret"
+
+export component EntityReferenceField(
+    label: String = "Entity",
+    reference: String = "",
+    placeholder: String = "None (Entity)",
+    status: ReferenceFieldStatus? = null,
+    subtitle: String = "",
+    reason: String = "",
+    pending_label: String = "Resolving...",
+    drag_state: ReferenceDragState = .Idle,
+    read_only: Bool = false,
+    disabled: Bool = false,
+    mixed: Bool = false,
+    can_reveal: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event activate()
+    event pick()
+    event clear()
+    event locate()
+    event reveal()
+    AssetReferenceField(
+        label: label,
+        reference: reference,
+        status: status,
+        placeholder: placeholder,
+        subtitle: subtitle,
+        reason: reason,
+        pending_label: pending_label,
+        drag_state: drag_state,
+        read_only: read_only,
+        disabled: disabled,
+        mixed: mixed,
+        can_reveal: can_reveal,
+        ...root,
+    ) as export part surface = surface: Skin<Paint> {
+        export part picker = picker: Skin<Paint>
+        export part caption = caption: Skin<Paint, Typography>
+        export part badge = badge: Skin<Paint>
+        export part detail = detail: Skin<Paint, Typography>
+        export part locate = locate: Skin<Paint>
+        on activate => emit self::activate()
+        on pick => emit self::pick()
+        on clear => emit self::clear()
+        on locate => emit self::locate()
+        on reveal => emit self::reveal()
+        fill thumbnail {
+            slot thumbnail {
+                icon(
+                    $Icons.prefab,
+                    size: $StudioTokens.control.icon_size,
+                    color: $StudioTokens.text.primary,
+                    a11y: .decorative,
+                )
+            }
+        }
+    }
+}

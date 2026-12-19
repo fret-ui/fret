@@ -13,9 +13,10 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 40] = [
+const STUDIO_MODULES: [&str; 43] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
+    "src/components/asset_reference_field.fret",
     "src/components/breadcrumb.fret",
     "src/components/canvas_editors.fret",
     "src/components/color_picker_popover.fret",
@@ -24,6 +25,8 @@ const STUDIO_MODULES: [&str; 40] = [
     "src/components/data_table.fret",
     "src/components/devtools.fret",
     "src/components/dock_tab_bar.fret",
+    "src/components/dopesheet_editor.fret",
+    "src/components/entity_reference_field.fret",
     "src/components/icon_button.fret",
     "src/components/inspector_section.fret",
     "src/components/log_console.fret",
@@ -74,7 +77,7 @@ import { GalleryTint } from "@fret_ui/studio/gallery"
 import {
     AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandPalette, ContextMenu,
-    CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, Gallery, GalleryDensity, GalleryPalette,
+    CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryPalette,
     IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
     StudioScrollArea, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
@@ -185,6 +188,8 @@ export component RegistryStudio() {
             CanvasEditors()
             NodeGraph(h: 160dp, show_minimap_toggle: true, projection: { zoom: 1.25, selection_count: 2u64 })
             TimelineEditor(h: 256dp, mode <=> timeline_mode, snap_enabled: true, fps: 29.97, playhead: 2.0)
+            EntityReferenceField(status: .Missing, reference: "Rig")
+            DopesheetEditor(h: 280dp)
             DopeSheet(h: 140dp, rows: [{ id: "1", label: "Rotation", top: 0dp, height: 24dp, selected: true }])
             CurveEditor(h: 140dp, ruler: [{ id: "1", x: 32dp, major: true, label: "24" }])
             DataTable(columns: [{ id: 1u64, label: "Asset", sortable: true }, { id: 2u64, label: "Size", numeric: true }],
