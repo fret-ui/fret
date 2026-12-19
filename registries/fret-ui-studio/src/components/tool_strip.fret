@@ -3,6 +3,12 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
+import { Icons } from "@fret_ui/icons"
+
+import { StudioIconButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+
+import { StudioPopupSkin } from "./asset_picker_popover.fret"
+
 export struct ToolItem {
     id: RowKey
     label: String
@@ -21,12 +27,11 @@ skin ToolItemSkin(selected: Bool = false) {
     pad_start: $StudioTokens.space.md
     pad_end: $StudioTokens.space.md
     gap: $StudioTokens.space.md
-    radius: $StudioTokens.radius.xs
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.default }
-    bg: $StudioTokens.surface.frame
+    radius: $StudioTokens.radius.md
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
+    bg: $StudioTokens.action.idle
     color: $StudioTokens.text.secondary
     when selected {
-        border_color: $StudioTokens.accent.text
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
     }
@@ -169,7 +174,7 @@ component ToolHint(item: ToolItem) wraps headless::Tooltip {
                     text(
                         shortcut,
                         direction: .ltr,
-                        color: $StudioTokens.accent.text,
+                        color: $StudioTokens.text.secondary,
                         selectable: false,
                     )
                 }
@@ -282,6 +287,65 @@ component ToolGroupItem(
     }
 }
 
+component OverflowTool(item: ToolItem, selected: Bool, ...root: Props<Layout, Paint, A11y>) wraps headless::MenuItem {
+    event activate()
+    row(
+        w: 1fr,
+        skin: StudioSelectionSkin(selected: selected),
+        align_y: .center,
+        ...root,
+        item_key: item.id,
+        disabled: item.disabled,
+        a11y_label: item.label,
+        a11y_keyshortcuts: item.shortcut,
+    ) {
+        on select => emit self::activate()
+        ToolCaption(item: item, selected: selected, compact: false)
+    }
+}
+
+component ToolOverflow(
+    label: String,
+    tools: List<ToolItem>,
+    first: Int,
+    exclusive: Bool,
+    active_key: RowKey?,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Menu {
+    event activate(RowKey)
+    col(w: .fit, ...root) {
+        row(
+            skin: StudioIconButtonSkin,
+            w: studio_target($env.pointer_coarse, 32dp),
+            h: studio_target($env.pointer_coarse, 32dp),
+            align_x: .center,
+            align_y: .center,
+            a11y_label: label,
+        ) as part trigger {
+            icon($Icons.more_horizontal, size: 18dp, a11y: .decorative)
+        }
+        scroll_view(
+            w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
+            h: clamp(0dp, .fit, 296dp),
+            axis: .y,
+            overscroll: .contain,
+            skin: StudioPopupSkin,
+            a11y_label: label,
+        ) as part content {
+            for item, index in tools key item.id {
+                if index >= first {
+                    OverflowTool(
+                        item: item,
+                        selected: exclusive ? item.id == active_key : item.checked == true,
+                    ) as part entry {
+                        on activate => emit self::activate(item.id)
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component ToolStrip(
     label: String = "Viewport tools",
     tools: List<ToolItem> = [],
@@ -289,6 +353,9 @@ export component ToolStrip(
     exclusive: Bool = false,
     vertical: Bool = false,
     compact: Bool = false,
+    // Tools are in priority order. A nonnegative count pins the leading group.
+    priority_count: Int = -1,
+    overflow_label: String = "More tools",
     // Keep group boundaries separate from the host's ToolItem record schema.
     separator_before: List<RowKey> = [],
     ...root: Props<Layout, Paint, A11y>,
@@ -323,19 +390,40 @@ export component ToolStrip(
             slot trailing
         } else {
             row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm) {
+                let overflow = priority_count >= 0 && priority_count < len(tools)
                 flow(w: 1fr, h: .fit, dir: .row, wrap: true, gap: $StudioTokens.space.sm)
-                    as export part tools: Skin<Layout> {
+                    as export part tools: Skin<Layout>
+                    @container(axis: .inline) {
                     for item, index in tools key item.id {
-                        ToolGroupItem(
-                            item: item,
-                            selected: item.id == active_key,
-                            exclusive: exclusive,
-                            compact: compact,
-                            vertical: vertical,
-                            separator_before: separator_before,
-                            first: index == 0,
-                        ) as part item {
-                            on activate => emit self::activate(item.id)
+                        row(w: .fit) {
+                            when overflow && index >= priority_count {
+                                when container.w < 320dp { display: .none }
+                            }
+                            ToolGroupItem(
+                                item: item,
+                                selected: item.id == active_key,
+                                exclusive: exclusive,
+                                compact: compact,
+                                vertical: false,
+                                separator_before: separator_before,
+                                first: index == 0,
+                            ) as part item {
+                                on activate => emit self::activate(item.id)
+                            }
+                        }
+                    }
+                    if overflow {
+                        row(w: .fit) {
+                            when container.w >= 320dp { display: .none }
+                            ToolOverflow(
+                                label: overflow_label,
+                                tools: tools,
+                                first: priority_count,
+                                exclusive: exclusive,
+                                active_key: active_key,
+                            ) as part item {
+                                on activate(key) => emit self::activate(key)
+                            }
                         }
                     }
                 }

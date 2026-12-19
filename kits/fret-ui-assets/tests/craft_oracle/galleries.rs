@@ -142,11 +142,11 @@ export component Scene() {{
                 }
             }
 
-            let keyed = required_bounds(&ui, required_text(&ui, "Keyed"));
+            let keyed = required_bounds(&ui, only(&ui, Finder::Key("keyframe-diamond")));
             let focal = required_bounds(&ui, required_text(&ui, "Focal length"));
             assert!(
                 keyed.y + keyed.height <= focal.y + 0.25,
-                "{label}: 'Keyed' ({keyed:?}) overlaps 'Focal length' ({focal:?})"
+                "{label}: keyframe diamond ({keyed:?}) overlaps 'Focal length' ({focal:?})"
             );
             if *capture_narrow && scale == 2.0 {
                 ui.pump(Duration::ZERO).unwrap();
@@ -597,4 +597,47 @@ export component Scene() {
         (mid_y(local_rect) - mid_y(strip_select)).abs() <= 4.0,
         "Horizontal ToolStrip trailing ({local_rect:?}) must stay inline with tools ({strip_select:?})"
     );
+}
+
+#[test]
+fn studio_gallery_density_and_palette_matrix() {
+    for (name, palette, density, direction, scale) in [
+        ("dark", "Dark", "", Direction::Ltr, 1.0),
+        ("narrow", "Light", "", Direction::Ltr, 1.0),
+        ("light", "Light", "density: .Standard,", Direction::Ltr, 1.0),
+        (
+            "contrast",
+            "HighContrast",
+            "density: .Compact,",
+            Direction::Ltr,
+            1.0,
+        ),
+        ("touch", "Dark", "density: .Touch,", Direction::Ltr, 1.0),
+        (
+            "rtl-2x",
+            "Slate",
+            "density: .Comfortable,",
+            Direction::Rtl,
+            2.0,
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ Gallery }} from "@fret_ui/studio/gallery"
+export component Scene() {{ Gallery(w: 100vw, h: 100vh, palette: .{palette}, {density}) }}"#
+        );
+        let viewport = match name {
+            "narrow" => [295, 1200],
+            "rtl-2x" => [1600, 1080],
+            _ => [1280, 860],
+        };
+        let mut ui = SceneBuilder::new(&source, viewport)
+            .direction(direction)
+            .font_scale(scale)
+            .mount();
+        for label in ["Standard", "Compact", "Comfortable", "Touch"] {
+            required_bounds(&ui, required_text(&ui, label));
+        }
+        capture_fixture(&mut ui, &format!("gallery-{name}.png"));
+    }
 }

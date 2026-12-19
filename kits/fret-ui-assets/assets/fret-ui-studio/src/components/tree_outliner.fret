@@ -196,6 +196,10 @@ component OutlinerPoolActionButton(
 }
 
 component OutlinerPoolActions(
+    row_key: String,
+    label_stem: String,
+    label_suffix: String,
+    drop_zone: String,
     label: String,
     actions: OutlinerActions,
     disabled: Bool,
@@ -205,38 +209,58 @@ component OutlinerPoolActions(
     event lock()
     event layer()
 
-    OutlinerPoolActionButton(
-        key: "visibility",
-        label: actions.visible ? f"Hide {label}" : f"Show {label}",
-        glyph: actions.visible ? $Icons.eye : $Icons.eye_off,
-        available: actions.can_toggle_visibility,
-        disabled: disabled,
-        pressed: swipe_toggle ? null : actions.visible,
-        checked: swipe_toggle ? actions.visible : null,
-        emit_click: !swipe_toggle,
-        ink: actions.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
-    ) as export part visibility = accessory: Skin<Paint> {
-        on activate => emit self::visibility()
-    }
-    OutlinerPoolActionButton(
-        key: "lock",
-        label: actions.locked ? f"Unlock {label}" : f"Lock {label}",
-        glyph: actions.locked ? $Icons.lock : $Icons.unlock,
-        available: actions.can_toggle_lock,
-        pressed: actions.locked,
-        ink: actions.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
-        disabled: disabled,
-    ) {
-        on activate => emit self::lock()
-    }
-    OutlinerPoolActionButton(
-        key: "layer",
-        label: f"Change layer for {label}",
-        glyph: $Icons.layers,
-        available: actions.can_change_layer,
-        disabled: disabled,
-    ) as export part layer = accessory: Skin<Paint> {
-        on activate => emit self::layer()
+    OutlinerPoolRow(
+        row_key: row_key,
+        lock_visible: actions.locked,
+        label: label,
+        label_stem: label_stem,
+        label_suffix: label_suffix,
+        compact: true,
+        drop_zone: drop_zone,
+    ) as export part item = item: Skin<Paint> {
+        export part indent = indent: Skin<Paint>
+        export part trigger = trigger: Skin<Paint>
+        export part input = input: Skin<Paint, Typography>
+        export part label = label: Skin<Paint, Typography>
+        fill accessories {
+            OutlinerPoolActionButton(
+                key: "visibility",
+                label: actions.visible ? f"Hide {label}" : f"Show {label}",
+                glyph: actions.visible ? $Icons.eye : $Icons.eye_off,
+                available: actions.can_toggle_visibility,
+                disabled: disabled,
+                pressed: swipe_toggle ? null : actions.visible,
+                checked: swipe_toggle ? actions.visible : null,
+                emit_click: !swipe_toggle,
+                ink: actions.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
+            ) as export part visibility = accessory: Skin<Paint> {
+                on activate => emit self::visibility()
+            }
+        }
+        fill lock_action {
+            OutlinerPoolActionButton(
+                key: "lock",
+                label: actions.locked ? f"Unlock {label}" : f"Lock {label}",
+                glyph: actions.locked ? $Icons.lock : $Icons.unlock,
+                available: actions.can_toggle_lock,
+                pressed: actions.locked,
+                ink: actions.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
+                disabled: disabled,
+            ) {
+                on activate => emit self::lock()
+            }
+        }
+        fill layer_action {
+            OutlinerPoolActionButton(
+                key: "layer",
+                label: f"Change layer for {label}",
+                glyph: $Icons.layers,
+                available: actions.can_change_layer,
+                disabled: disabled,
+            ) as export part layer = accessory: Skin<Paint> {
+                on activate => emit self::layer()
+            }
+        }
     }
 }
 
@@ -250,29 +274,24 @@ export(package) component WorkbenchOutlinerPoolRow() {
     let current = projection?.key == row_key ? projection : null
     let actions: OutlinerActions = current?.actions ?? {}
 
-    OutlinerPoolRow(
+    OutlinerPoolActions(
         row_key: row_key,
         label: label,
         label_stem: label_stem,
         label_suffix: label_suffix,
-        compact: true,
         drop_zone: drop_zone,
+        actions: actions,
+        disabled: current?.disabled ?? false,
+        swipe_toggle: false,
     ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
         export part trigger = trigger: Skin<Paint>
         export part input = input: Skin<Paint, Typography>
         export part label = label: Skin<Paint, Typography>
-        fill accessories {
-            OutlinerPoolActions(
-                label: label,
-                actions: actions,
-                disabled: current?.disabled ?? false,
-            ) as export part layer = layer: Skin<Paint> {
-                on visibility => emit outliner_visibility(row_key)
-                on lock => emit outliner_lock(row_key)
-                on layer => emit outliner_layer(row_key)
-            }
-        }
+        export part layer = layer: Skin<Paint>
+        on visibility => emit outliner_visibility(row_key)
+        on lock => emit outliner_lock(row_key)
+        on layer => emit outliner_layer(row_key)
     }
 }
 
@@ -286,30 +305,24 @@ export(package) component WorkbenchOutlinerSwipePoolRow() {
     let current = projection?.key == row_key ? projection : null
     let actions: OutlinerActions = current?.actions ?? {}
 
-    OutlinerPoolRow(
+    OutlinerPoolActions(
         row_key: row_key,
         label: label,
         label_stem: label_stem,
         label_suffix: label_suffix,
-        compact: true,
         drop_zone: drop_zone,
+        actions: actions,
+        disabled: current?.disabled ?? false,
+        swipe_toggle: true,
     ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
         export part trigger = trigger: Skin<Paint>
         export part input = input: Skin<Paint, Typography>
         export part label = label: Skin<Paint, Typography>
-        fill accessories {
-            OutlinerPoolActions(
-                label: label,
-                actions: actions,
-                disabled: current?.disabled ?? false,
-                swipe_toggle: true,
-            ) as export part layer = layer: Skin<Paint> {
-                export part toggle = visibility: Skin<Paint>
-                on lock => emit outliner_lock(row_key)
-                on layer => emit outliner_layer(row_key)
-            }
-        }
+        export part layer = layer: Skin<Paint>
+        export part toggle = visibility: Skin<Paint>
+        on lock => emit outliner_lock(row_key)
+        on layer => emit outliner_layer(row_key)
     }
 }
 

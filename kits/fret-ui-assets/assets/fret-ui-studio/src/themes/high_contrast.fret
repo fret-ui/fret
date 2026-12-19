@@ -2,6 +2,9 @@
 import { StudioTokens } from "./dark.fret"
 
 export theme studio_high_contrast for StudioTokens {
+    action {
+        idle = #00000000
+    }
     surface {
         viewport = #000000
         track = #08080A
@@ -42,6 +45,8 @@ export theme studio_high_contrast for StudioTokens {
         separator = #767686
         default = #828294
         control = #A8A8BA
+        field_edge = #A8A8BA
+        quiet_edge = #A8A8BA
         strong = #DCDCE8
         focus = #FFD43B
         choice_focus_width = 4dp

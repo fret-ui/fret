@@ -33,11 +33,30 @@ export(package) skin StudioInputSkin {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
+skin ScrubPillSkin(joined: Bool) {
+    when joined {
+        bg: $StudioTokens.surface.input
+        border: {
+            width: $StudioTokens.border.control_width,
+            color: $StudioTokens.border.field_edge,
+        }
+        radius: $StudioTokens.radius.md
+        when .invalid { border_color: $StudioTokens.status.danger }
+        when .hover && !.disabled && !.invalid { border_color: $StudioTokens.border.strong }
+    }
+}
+
 skin ScrubInputSkin(compact: Bool = false) {
     ...StudioInputSkin
     h: clamp($StudioDensityTokens.density.input, .fit, 60dp)
     font_size: $StudioTokens.font.size_sm
-    when compact { pad_x: $StudioTokens.space.xs }
+    text_align: .end
+    when compact {
+        pad_x: $StudioTokens.space.xs
+        border_color: #0000
+        radius: 0px
+        when .invalid { border_color: $StudioTokens.status.danger }
+    }
     when .dragging { bg: $StudioTokens.scrub.fill }
 }
 
@@ -77,7 +96,7 @@ skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
     font_size: $StudioTokens.font.size_sm
     font_weight: 600
     color: axis_ink(axis)
-    bg: $StudioTokens.surface.control
+    bg: $StudioTokens.action.idle
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when (.pressed || .dragging) && !.disabled { bg: $StudioTokens.surface.pressed }
     when .disabled { color: $StudioTokens.text.disabled }
@@ -110,16 +129,6 @@ export(package) struct ScrubSettings {
     default_value: Number? = null
     scrub_group: String? = null
     unit: String? = null
-}
-
-fn axis_stripe(axis: ScrubAxis) -> Color {
-    match axis {
-        .None => #0000,
-        .X => $StudioTokens.axis.x.base,
-        .Y => $StudioTokens.axis.y.base,
-        .Z => $StudioTokens.axis.z.base,
-        .W => $StudioTokens.axis.w.base,
-    }
 }
 
 export(package) component ScrubField<Value>(
@@ -164,8 +173,13 @@ export(package) component ScrubField<Value>(
         font_numeric: .tabular,
     ) {
         when settings.default_value != null { default_value: settings.default_value }
-        stack(w: 1fr, key: "scrub-frame") {
-            row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
+        stack(
+            w: 1fr,
+            key: "scrub-frame",
+            skin: ScrubPillSkin(joined: settings.compact || label != ""),
+            direction: .ltr,
+        ) @visual_from(&scrub, .invalid) {
+            row(w: 1fr, align_y: .center) {
                 if label != "" {
                     row(
                         align_x: .center,
@@ -188,7 +202,7 @@ export(package) component ScrubField<Value>(
                     slot editor(part: input) {
                         text_input(
                             w: 1fr,
-                            skin: ScrubInputSkin(compact: settings.compact),
+                            skin: ScrubInputSkin(compact: settings.compact || label != ""),
                             direction: .ltr,
                             font_numeric: .tabular,
                             a11y_label: accessible_name,
@@ -206,17 +220,6 @@ export(package) component ScrubField<Value>(
                         ) as part fill {}
                     }
                 }
-            }
-            if axis != .None {
-                frame(
-                    key: "axis-stripe",
-                    w: 2px,
-                    h: 1fr,
-                    anchor: .top_start,
-                    bg: axis_stripe(axis),
-                    hit: .none,
-                    a11y: .decorative,
-                ) {}
             }
         }
         text(

@@ -2,6 +2,9 @@
 import { StudioTokens } from "./dark.fret"
 
 export theme studio_light for StudioTokens {
+    action {
+        idle = #00000000
+    }
     surface {
         viewport = #D4D4D8
         track = #E4E4E8
@@ -39,6 +42,8 @@ export theme studio_light for StudioTokens {
         separator = #CDCDD6
         default = #C2C2CC
         control = #868692
+        field_edge = #C2C2CC
+        quiet_edge = #00000000
         strong = #666672
         focus = #1F6FEB
     }

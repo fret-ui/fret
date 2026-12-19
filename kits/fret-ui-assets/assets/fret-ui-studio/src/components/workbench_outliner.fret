@@ -37,6 +37,8 @@ export component WorkbenchOutlinerRow(
     let full_label = f"{item.label}{label_suffix}"
 
     OutlinerRow(
+        lock_visible: locked || item.selected,
+        layer_visible: item.selected,
         label: item.label,
         label_suffix: label_suffix,
         row_key: item.id,
@@ -69,6 +71,8 @@ export component WorkbenchOutlinerRow(
             ) {
                 on activate => emit self::visibility(item.id)
             }
+        }
+        fill lock_action {
             OutlinerActionToggle(
                 key: "lock",
                 pressed: locked,
@@ -80,6 +84,8 @@ export component WorkbenchOutlinerRow(
             ) {
                 on activate => emit self::lock(item.id)
             }
+        }
+        fill layer_action {
             OutlinerActionButton(
                 key: "layer",
                 label: f"Change layer for {full_label}",

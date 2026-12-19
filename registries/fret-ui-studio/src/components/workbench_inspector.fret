@@ -20,7 +20,12 @@ import {
     ColorReadout,
 } from "./color_picker_popover.fret"
 
-import { AssetReferenceField, PropertyRow, studio_aligned_labels } from "./property_row.fret"
+import {
+    AssetReferenceField,
+    PropertyRow,
+    studio_aligned_labels,
+    studio_label_ratio,
+} from "./property_row.fret"
 
 import { ScrubAxis, ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
@@ -577,10 +582,16 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
             }
         }
         if len(field.channels) > 0 {
-            flow(w: 100%, wrap: true, direction: .ltr, gap: $StudioTokens.space.xs) {
+            flow(
+                w: 100%,
+                wrap: len(field.channels) != 3,
+                direction: .ltr,
+                gap: $StudioTokens.space.xs,
+            ) {
                 for channel in field.channels key channel.id {
                     InspectorChannelField(
                         channel: channel,
+                        triple: len(field.channels) == 3,
                         field_label: field.label,
                         numeric: field.numeric,
                         group: field.address,
@@ -599,6 +610,7 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
 
 component InspectorChannelField(
     channel: InspectorChannel,
+    triple: Bool,
     field_label: String,
     numeric: InspectorNumeric,
     group: String,
@@ -633,7 +645,7 @@ component InspectorChannelField(
             scrub_group: group == "" ? field_label : group,
             compact: true,
         },
-        w: clamp(max(54dp, 3.375rem), 1fr, .unbounded),
+        w: triple ? 1fr : clamp(max(54dp, 3.375rem), 1fr, .unbounded),
     ) {
         on change(value) => emit self::change(value)
     }
@@ -724,6 +736,7 @@ export component WorkbenchInspector(
                 },
             ) as export part sections: Skin<Paint> {
                 provide studio_aligned_labels: true
+                provide studio_label_ratio: label_ratio
                 if len(model.groups) == 0 {
                     text(
                         len(model.targets) == 0 ? "No selection" : "No matching properties",
@@ -744,6 +757,7 @@ export component WorkbenchInspector(
                             for field in group.fields key field.id {
                                 PropertyRow(
                                     key: "property",
+                                    channels: len(field.channels),
                                     label: field.label,
                                     label_indent: min(field.depth, 3) * 8dp,
                                     overridden: field.status.overridden,

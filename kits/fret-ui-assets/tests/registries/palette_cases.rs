@@ -30,10 +30,8 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
             .find(|&id| tester.mounted().unwrap().part(id) == Some("property"))
             .unwrap();
     let studio_row_height = tester.tree.bounds(studio_row).unwrap().height;
-    assert!(
-        studio_row_height > 24.0,
-        "the status line needs room below the editor"
-    );
+    assert_eq!(studio_row_height, 24.0, "keyed exposure stays on one line");
+    assert!(tester.tree.find_by_key(studio_row, "keyframe-diamond").is_some());
     let frame = tester.tree.parent(project).unwrap();
     for (dark, app_rgb, studio_rgb) in [
         (true, [34, 34, 34], [27, 27, 27]),

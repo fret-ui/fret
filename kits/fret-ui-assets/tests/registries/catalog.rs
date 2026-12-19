@@ -164,7 +164,7 @@ fn catalogs_parse_every_file_and_include_the_canonical_tokens() {
                 }
             }
             if file == "themes/density.fret" {
-                assert_eq!(module.themes().count(), 3);
+                assert_eq!(module.themes().count(), 4);
             }
             if file.starts_with("components/") {
                 for token in module

@@ -237,7 +237,10 @@ impl StudioInspector {
         let _ = ui.tree.scroll_into_view(ui.mount.root(), ui.handle);
         ui.layout();
         let rect = ui.tree.visual_bounds(ui.handle).unwrap();
-        ui.start = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+        ui.start = [
+            (rect.x + rect.width / 2.0).round(),
+            rect.y + rect.height / 2.0,
+        ];
         assert_eq!(
             ui.tree.hit_test(ui.mount.root(), ui.start),
             Some(ui.handle),
