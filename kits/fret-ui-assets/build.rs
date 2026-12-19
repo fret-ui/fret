@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     fmt::Write,
     fs, io,
@@ -96,6 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         packages.push((package, directory));
     }
     let mut payload = Vec::new();
+    let mut payload_offsets: BTreeMap<([u8; 32], usize), usize> = BTreeMap::new();
     let mut bundles = Vec::new();
     let mut cues = BTreeSet::new();
     for (package, directory) in packages {
@@ -118,13 +119,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 classification::record_document_cues(&bytes, &uri, &roots, &mut cues)
                     .map_err(|error| format!("{uri}: {error}"))?;
             }
+            let digest = sha256::digest(&bytes);
+            let offset = match payload_offsets.get(&(digest, bytes.len())) {
+                Some(&existing)
+                    if &payload[existing..existing + bytes.len()] == bytes.as_slice() =>
+                {
+                    existing
+                }
+                _ => {
+                    let offset = payload.len();
+                    payload.extend_from_slice(&bytes);
+                    payload_offsets.insert((digest, bytes.len()), offset);
+                    offset
+                }
+            };
             entries.push(Asset {
                 uri,
-                offset: payload.len(),
+                offset,
                 length: bytes.len(),
-                digest: sha256::digest(&bytes),
+                digest,
             });
-            payload.extend_from_slice(&bytes);
         }
         bundles.push((package, entries));
     }
