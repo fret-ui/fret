@@ -191,7 +191,7 @@ skin InspectorOptionSkin(high_contrast: Bool) {
     ...StudioSelectionSkin
     border: { width: 0px, color: #0000 }
     border_start_width: high_contrast ? 4dp : $StudioTokens.border.choice_focus_width
-    when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.primary } }
+    when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.text } }
     when .active && !.pressed {
         bg: $StudioTokens.surface.hover
         border_color: $StudioTokens.border.focus
@@ -472,10 +472,11 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                         .Optional => field.count > 0 ? "some" : "none",
                         _ => f"record ({field.count})",
                     }
-                    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
+                    flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                         text(
                             collection_caption,
-                            w: 1fr,
+                            w: clamp(3rem, 1fr, 100%),
+                            overflow_wrap: .anywhere,
                             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                             selectable: false,
                         )

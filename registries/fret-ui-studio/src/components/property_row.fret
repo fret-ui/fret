@@ -177,34 +177,51 @@ export component PropertyRow(
                         ) as export part label: Skin<Paint, Typography>
                     }
                 }
-                PropertyEditor(described_by: reason != "" ? &property_reason : null)
-                    as export part control: Skin<Paint> {
-                    slot control(
-                        field_label: label,
-                        field_reason: reason,
-                        field_disabled: disabled,
-                        field_readonly: read_only,
-                    )
-                }
-                if read_only {
-                    if can_copy {
-                        IconButton(
-                            key: "copy",
-                            w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
-                            h: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
-                            label: f"Copy {label}",
-                            icon: $Icons.copy,
-                            disabled: disabled,
-                        ) as export part copy = trigger: Skin<Paint> {
-                            on activate => emit self::copy()
-                        }
-                    } else {
-                        Icon(
-                            glyph: $Icons.lock,
-                            size: 13dp,
-                            color: $StudioTokens.text.muted,
-                            a11y_label: read_only_label,
+                // Wrap the accessory below the editor when a single channel needs the full column.
+                flow(
+                    w: 1fr,
+                    wrap: read_only,
+                    align_x: .end,
+                    align_y: .center,
+                    gap: $StudioTokens.space.sm,
+                ) {
+                    PropertyEditor(
+                        w: read_only ? clamp(max(54dp, 3.375rem), 1fr, .unbounded) : 1fr,
+                        described_by: reason != "" ? &property_reason : null,
+                    ) as export part control: Skin<Paint> {
+                        slot control(
+                            field_label: label,
+                            field_reason: reason,
+                            field_disabled: disabled,
+                            field_readonly: read_only,
                         )
+                    }
+                    if read_only {
+                        if can_copy {
+                            IconButton(
+                                key: "copy",
+                                w: studio_target(
+                                    $env.pointer_coarse,
+                                    $StudioDensityTokens.density.row,
+                                ),
+                                h: studio_target(
+                                    $env.pointer_coarse,
+                                    $StudioDensityTokens.density.row,
+                                ),
+                                label: f"Copy {label}",
+                                icon: $Icons.copy,
+                                disabled: disabled,
+                            ) as export part copy = trigger: Skin<Paint> {
+                                on activate => emit self::copy()
+                            }
+                        } else {
+                            Icon(
+                                glyph: $Icons.lock,
+                                size: 13dp,
+                                color: $StudioTokens.text.muted,
+                                a11y_label: read_only_label,
+                            )
+                        }
                     }
                 }
                 if !can_keyframe && keyed {

@@ -496,7 +496,7 @@ impl Browser {
                     && target == Some(occupant.node)
                     && let Some(id) = self.activate(tree, surface, seat, occupant.node)
                 {
-                    self.click(id, seat, tree.input_modifiers());
+                    self.click(id, seat, tree.input_modifiers_for_seat(surface, seat));
                 }
                 pressed.is_some()
             }
@@ -504,8 +504,12 @@ impl Browser {
                 .pressed
                 .remove(&(response.pointer_device, *id))
                 .is_some(),
-            InputEvent::WindowFocus(false) | InputEvent::Cancel { .. } => {
+            InputEvent::WindowFocus(false) => {
                 self.pressed.clear();
+                false
+            }
+            InputEvent::Cancel { .. } => {
+                self.pressed.retain(|_, (owner, _)| *owner != stamp);
                 false
             }
             _ if !response.ime_owned
@@ -677,7 +681,7 @@ impl Browser {
             start: point,
             start_scroll_y: tree.scroll_offset(self.root)[1],
             point,
-            toggle: toggle_modifier(tree.input_modifiers()),
+            toggle: toggle_modifier(tree.input_modifiers_for_seat(surface, seat)),
         });
         true
     }

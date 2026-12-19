@@ -134,7 +134,12 @@ export component DevToolsElement(
     }
 }
 
+skin DevToolsElementFocusSkin {
+    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+}
+
 skin DevToolsElementChevronSkin {
+    ...DevToolsElementFocusSkin
     radius: $StudioTokens.radius.xs
     color: $StudioTokens.text.secondary
     border: { width: 1px, color: #0000 }
@@ -146,7 +151,6 @@ skin DevToolsElementChevronSkin {
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled { color: $StudioTokens.text.disabled }
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
 }
 
 export(package) component DevToolsElementPoolRow() wraps headless::DevToolsElement {
@@ -195,6 +199,8 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                 w: 1fr,
                 h: 1fr,
                 align_y: .center,
+                pad_x: $StudioTokens.space.sm,
+                skin: DevToolsElementFocusSkin,
                 focusable: true,
                 hit: .opaque,
                 a11y_label: label,
@@ -241,7 +247,7 @@ component DevToolsToggle(label: String, inout checked: Bool = false, disabled: B
         when .checked && !.pressed {
             bg: $StudioTokens.accent.subtle
             when .hover { bg: $StudioTokens.surface.selected_secondary }
-            border_color: $StudioTokens.accent.primary
+            border_color: $StudioTokens.accent.text
             color: $StudioTokens.accent.text
         }
         on click => emit self::activate()
