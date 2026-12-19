@@ -20,7 +20,9 @@ Turn recurring real-world application and DCC editor defects into automatic comp
 
 - **`P50-W1` (First-Class `fret-bindgen` Workflow, Host Contract Lints & Module Dead-Code Lints)**:
   - Polish `kits/fret-bindgen` code generation (typed `DataStore` setters/getters, typed `Action` enums, deterministic output, `--check` CI drift mode) and add runnable `build.rs` + modular multi-file `.fret` decomposition recipes to documentation and examples.
-  - Add compiler lints in `crates/fret-compiler` for `unused_extern`, `dead_action`, `unused_import`, `dead_skin`, and `dead_component` (respecting public exports and `fret.toml` entrypoints).
+  - Add compiler lints in `crates/fret-compiler` for `unused_extern`, `dead_action`, `unused_import`, `dead_skin`, `dead_component`, and shadowed-slot fills (e.g., filling both an outer `face` slot and a shadowed inner default `content` slot), respecting public exports and `fret.toml` entrypoints.
+  - Upgrade compiler diagnostics `E412` and `E410`: replace raw hex bitmasks in `E412` (`style capabilities 0x01 exceed the granted set 0x2a`) with human-readable part name, offending property, required capability, granted capability names, and a `related_spans` jump to the `export part` declaration; upgrade `E410` to print the target slot parameter signature and suggest named binder syntax when unambiguous.
+  - Fix `docs/fret-language-spec.md` §6 examples (replacing invalid sub-path imports with real package exports and cleanly separating App vs Mod packages) and lock them into an automated compiler test in CI; add an `fret-lsp` code action generating explicit prop and `export part` forwarding declarations for wrapper components without altering frozen `@fret(1)` grammar.
   - Add an opt-in / debug runtime diagnostic in `crates/fret-data` / `crates/fret-host` reporting `unseeded_extern` keys referenced by mounted templates when missing from the host `DataStore` at mount/validate time.
 
 - **`P50-W2` (`fret audit-layout`, Sibling Truncation Collision Oracle, Narrow Single-Line Text Lint & `overlay_in_pane_surface` Lint)**:
