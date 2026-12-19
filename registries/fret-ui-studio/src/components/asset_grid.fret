@@ -8,7 +8,6 @@ import { StudioDensityTokens } from "../themes/density.fret"
 export struct AssetItem {
     id: RowKey
     label: String
-    caption_suffix: String = ""
     kind_label: String = "Asset"
     icon: AssetRef<Icon> = $Icons.mesh
     disabled: Bool = false
@@ -106,16 +105,15 @@ component AssetTileBody(
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             selectable: false,
         ) as export part caption: Skin<Paint, Typography>
-        if caption_suffix != "" {
-            text(
-                caption_suffix,
-                w: .fit,
-                max_lines: 1,
-                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                selectable: false,
-                a11y: .decorative,
-            )
-        }
+        text(
+            caption_suffix,
+            display: caption_suffix == "" ? .none : .auto,
+            w: .fit,
+            max_lines: 1,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+            a11y: .decorative,
+        )
     }
 }
 
@@ -218,13 +216,13 @@ component AssetGridTiles(
             skin: AssetTileSkin(),
             item_key: asset.id,
             key: asset.id,
-            a11y_label: f"{asset.label}{asset.caption_suffix}",
+            a11y_label: asset.label,
             disabled: asset.disabled,
         ) as part option {
             AssetTileBody(
                 disabled: asset.disabled,
                 label: asset.label,
-                caption_suffix: asset.caption_suffix,
+                caption_suffix: "",
                 kind_label: asset.kind_label,
                 glyph: asset.icon,
                 truncate_caption: truncate_caption,

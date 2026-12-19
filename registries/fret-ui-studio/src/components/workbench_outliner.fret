@@ -12,6 +12,7 @@ import {
     OutlinerActionToggle,
     OutlinerActions,
     TreeOutliner,
+    TreeOutlinerMode,
 } from "./tree_outliner.fret"
 
 export struct WorkbenchOutlinerItem {
@@ -24,6 +25,7 @@ export component WorkbenchOutlinerRow(
     actions: OutlinerActions = {},
     visible: Bool = actions.visible,
     locked: Bool = actions.locked,
+    label_suffix: String = "",
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event rename(key: RowKey, label: String)
@@ -32,10 +34,11 @@ export component WorkbenchOutlinerRow(
     event visibility(key: RowKey)
     event lock(key: RowKey)
     event layer(key: RowKey)
+    let full_label = f"{item.label}{label_suffix}"
 
     OutlinerRow(
         label: item.label,
-        label_suffix: item.label_suffix,
+        label_suffix: label_suffix,
         row_key: item.id,
         compact: true,
         indent: item.indent,
@@ -58,7 +61,7 @@ export component WorkbenchOutlinerRow(
             OutlinerActionToggle(
                 key: "visibility",
                 pressed: visible,
-                label: visible ? f"Hide {item.label}{item.label_suffix}" : f"Show {item.label}{item.label_suffix}",
+                label: visible ? f"Hide {full_label}" : f"Show {full_label}",
                 glyph: visible ? $Icons.eye : $Icons.eye_off,
                 available: actions.can_toggle_visibility,
                 disabled: item.disabled,
@@ -69,7 +72,7 @@ export component WorkbenchOutlinerRow(
             OutlinerActionToggle(
                 key: "lock",
                 pressed: locked,
-                label: locked ? f"Unlock {item.label}{item.label_suffix}" : f"Lock {item.label}{item.label_suffix}",
+                label: locked ? f"Unlock {full_label}" : f"Lock {full_label}",
                 ink: locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                 glyph: locked ? $Icons.lock : $Icons.unlock,
                 available: actions.can_toggle_lock,
@@ -79,7 +82,7 @@ export component WorkbenchOutlinerRow(
             }
             OutlinerActionButton(
                 key: "layer",
-                label: f"Change layer for {item.label}{item.label_suffix}",
+                label: f"Change layer for {full_label}",
                 glyph: $Icons.layers,
                 available: actions.can_change_layer,
                 disabled: item.disabled,
@@ -93,7 +96,7 @@ export component WorkbenchOutlinerRow(
 /// For virtual rows, publish `WorkbenchOutlinerRowProjection` to the live row mount's
 /// `projection` state. Use the row's `focus_key()` for both the projection key and
 /// the `studio.outliner.*` action payloads.
-/// Use `projected_items` for inline rows with live action state.
+/// Pass `mode: .Inline` with `items` or `projected_items` for inline rows.
 export component WorkbenchOutliner(
     label: String = "Outliner",
     search_label: String = "Search objects",
@@ -104,6 +107,7 @@ export component WorkbenchOutliner(
     empty: Bool = false,
     loading: Bool = false,
     projected_items: List<WorkbenchOutlinerItem>? = null,
+    mode: TreeOutlinerMode = .Virtual,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event search(query: String)
@@ -121,7 +125,7 @@ export component WorkbenchOutliner(
     TreeOutliner(
         label: label,
         items: items,
-        inline_rows: projected_items != null || items != null,
+        mode: mode,
         selection <=>? selection,
         swipe_toggle: swipe_toggle,
         empty: empty,

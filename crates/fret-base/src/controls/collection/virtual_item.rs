@@ -97,6 +97,11 @@ impl<K: Eq + Hash> CachedEligibility<K> {
         }
     }
 
+    /// Evicts the cached observation for one key, returning whether an entry existed.
+    pub fn remove(&mut self, key: &K) -> bool {
+        self.entries.remove(key).is_some()
+    }
+
     /// Evicts observations for removed items and superseded generations.
     pub fn retain_current(&mut self, mut generation_of: impl FnMut(&K) -> Option<u64>) {
         self.entries
@@ -143,6 +148,10 @@ mod tests {
         assert_eq!(cache.get(&"other", 1), None);
         cache.record(&"row", 2, ItemEligibility::all(), true);
         assert_eq!(cache.get(&"row", 2), Some((ItemEligibility::all(), true)));
+        assert!(cache.remove(&"row"));
+        assert!(!cache.remove(&"row"));
+        assert_eq!(cache.get(&"row", 2), None);
+        cache.record(&"row", 2, ItemEligibility::all(), true);
         cache.record(&"row", 2, ItemEligibility::all(), false);
         assert_eq!(cache.get(&"row", 2), None);
     }

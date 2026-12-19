@@ -934,7 +934,7 @@ action select_row(List<RowKey>)
 state chosen: List<RowKey> = [19u64]
 action add_key()"#,
         r#"
-TreeOutliner(selection <=> chosen, items: [{id: 17u64, branch: true, label: "Parent"}, {id: 19u64, label: "Other"}]) {
+TreeOutliner(mode: .Inline, selection <=> chosen, items: [{id: 17u64, branch: true, label: "Parent"}, {id: 19u64, label: "Other"}]) {
     on select(keys) => emit select_row(keys)
     on expand(key) => emit expand_branch(key)
 }
@@ -1223,7 +1223,7 @@ state chosen: List<RowKey> = [2u64]
 action select_row(List<RowKey>)
 action renamed(String)"#,
         r#"
-TreeOutliner(selection <=> chosen, items: [
+TreeOutliner(mode: .Inline, selection <=> chosen, items: [
     {id: 1u64, label: "Cube", editing: true}, {id: 2u64, label: "Light"},
 ]) {
     on select(keys) => emit select_row(keys)
@@ -1808,7 +1808,7 @@ fn studio_tree_outliner_empty_items_stays_inline_and_preview_inspector_windowed_
         r#"import "@fret_ui/studio"
 state open: Bool = true"#,
         r#"
-TreeOutliner(items: [])
+TreeOutliner(mode: .Inline, items: [])
 PreviewInspector(
     open <=> open,
     windowed: true,

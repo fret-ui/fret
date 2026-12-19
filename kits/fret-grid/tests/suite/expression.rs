@@ -180,3 +180,156 @@ fn matrix_replacement_and_global_refresh_supersede_pending_keyed_work() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[test]
+fn standalone_scoped_expression_preserves_off_page_keys_across_paging_until_reconcile() {
+    let page = |keys: &[u64]| {
+        vec![GridSection {
+            items: keys
+                .iter()
+                .map(|&id| GridItem {
+                    key: RowKey::Uint(id),
+                    value: UiValue::U64(id),
+                })
+                .collect(),
+            ..Default::default()
+        }]
+    };
+    let a = RowKey::Uint(1);
+    let b = RowKey::Uint(2);
+    for is_all_except in [true, false] {
+        let mut grid = Grid::new(GridLayout::Responsive {
+            tile_width: 40.,
+            tile_height: 20.,
+            header_height: 20.,
+        })
+        .unwrap();
+        grid.set_viewport([80., 40.]).unwrap();
+        grid.set_sections(page(&[1, 2])).unwrap();
+        let mut expr = if is_all_except {
+            GridSelectionExpr::all_except(9, [a.clone()])
+        } else {
+            GridSelectionExpr::explicit(9, [a.clone()])
+        };
+        assert!(grid.set_selection_expr(&expr));
+        assert_eq!(grid.selected_view().contains(&a), !is_all_except);
+        assert_eq!(grid.selected_view().contains(&b), is_all_except);
+
+        // Switch to page containing only B and C (A is off-page).
+        grid.set_sections(page(&[2, 3])).unwrap();
+        assert_eq!(grid.selection_expr(9), expr);
+        assert!(grid.selection_cursor().is_none());
+
+        // Switch back to page containing A and B: off-page membership/exclusion survived.
+        grid.set_sections(page(&[1, 2])).unwrap();
+        assert_eq!(grid.selection_expr(9), expr);
+        assert_eq!(grid.selected_view().contains(&a), !is_all_except);
+        assert_eq!(grid.selected_view().contains(&b), is_all_except);
+
+        // Permanent deletion prunes only through reconcile.
+        assert!(expr.reconcile(9, [a.clone()]));
+        assert!(grid.set_selection_expr(&expr));
+        assert_eq!(grid.selection_expr(9), expr);
+        assert!(expr.stored_keys().is_empty());
+        assert_eq!(grid.selected_view().contains(&a), is_all_except);
+    }
+}
+
+#[test]
+fn offscreen_item_update_and_invalidate_evict_stale_disabled_eligibility() {
+    use fret_core::{
+        InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, PseudoState,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+    use fret_grid::GridOptions;
+
+    let mut grid = Grid::new(GridLayout::Responsive {
+        tile_width: 100.,
+        tile_height: 20.,
+        header_height: 20.,
+    })
+    .unwrap();
+    grid.set_options(GridOptions::default().with_overscan(0));
+    grid.set_viewport([100., 40.]).unwrap();
+    grid.set_sections(vec![GridSection {
+        items: (0..10u64)
+            .map(|id| GridItem {
+                key: RowKey::Uint(id),
+                value: UiValue::Bool(id >= 2),
+            })
+            .collect(),
+        ..Default::default()
+    }])
+    .unwrap();
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, Default::default());
+    fn bind(grid_values: &[bool]) -> impl FnMut(&mut UiTree, PoolChange<'_, GridSlot>) + '_ {
+        move |tree, change| {
+            if let PoolChange::Bind {
+                key: GridSlot::Item(RowKey::Uint(id)),
+                node,
+                ..
+            } = change
+            {
+                let enabled = grid_values[*id as usize];
+                tree.set_pseudo_state(node, PseudoState::DISABLED, !enabled);
+            }
+        }
+    }
+    let mut enabled = vec![true; 10];
+    enabled[0] = false;
+    enabled[1] = false;
+    grid.sync_nodes(&mut tree, root, &[], bind(&enabled))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([100., 40.])));
+
+    // Scroll items 0 and 1 offscreen so their disabled eligibility is retained in cache.
+    grid.scroll_to([0., 120.]);
+    grid.sync_nodes(&mut tree, root, &[], bind(&enabled))
+        .unwrap();
+    assert!(grid.node(&GridSlot::Item(RowKey::Uint(0))).is_none());
+    assert!(grid.node(&GridSlot::Item(RowKey::Uint(1))).is_none());
+
+    assert!(grid.set_selection_expr(&GridSelectionExpr::all_except(1, [])));
+    assert!(!grid.selected_view().contains(&RowKey::Uint(0)));
+    assert!(!grid.selected_view().contains(&RowKey::Uint(1)));
+    assert!(grid.selected_view().contains(&RowKey::Uint(6)));
+
+    // Re-enable offscreen item 0 via update_item and item 1 via invalidate_item.
+    enabled[0] = true;
+    enabled[1] = true;
+    assert!(grid.update_item(&RowKey::Uint(0), UiValue::Bool(true)));
+    assert!(grid.invalidate_item(&RowKey::Uint(1)));
+
+    // Immediately eligible in AllExcept while still offscreen.
+    assert!(grid.node(&GridSlot::Item(RowKey::Uint(0))).is_none());
+    assert!(grid.node(&GridSlot::Item(RowKey::Uint(1))).is_none());
+    assert!(grid.selected_view().contains(&RowKey::Uint(0)));
+    assert!(grid.selected_view().contains(&RowKey::Uint(1)));
+
+    // Keyboard navigation reaches item 0 (no longer skipped as disabled).
+    assert!(tree.set_focus_in(root, root));
+    let event = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(
+            KeyCode::Home,
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        ),
+        repeat: false,
+    };
+    let mut response = tree.dispatch(root, event.clone(), Default::default());
+    assert!(grid.handle_selection_input(&mut tree, &event, &mut response));
+    assert_eq!(grid.selection_cursor(), Some(&RowKey::Uint(0)));
+
+    // Navigating down lands on re-enabled item 1 as well.
+    let down = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(KeyCode::Arrow(NavDirection::Down), Modifiers::default()),
+        repeat: false,
+    };
+    let mut response = tree.dispatch(root, down.clone(), Default::default());
+    assert!(grid.handle_selection_input(&mut tree, &down, &mut response));
+    assert_eq!(grid.selection_cursor(), Some(&RowKey::Uint(1)));
+}

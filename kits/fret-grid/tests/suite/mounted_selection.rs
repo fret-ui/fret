@@ -1484,3 +1484,281 @@ fn host_backed_grid_shows_its_empty_part_only_without_resident_data() {
         .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
     assert!(fixture.tree.is_painted(empty));
 }
+
+#[test]
+fn controlled_non_additive_marquee_from_all_except_proposes_subset_and_empty() {
+    use fret_grid::GridSelectionExpr;
+
+    for props in [
+        "multiple: true, selection: picked",
+        "multiple: true, selection <=> picked",
+    ] {
+        let all = GridSelectionExpr::all_except(9, []);
+        let mut fixture = MountedGrid::new(props, all.to_value());
+        fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)]);
+
+        // Non-additive marquee covering already-selected subset [1, 4].
+        assert!(fixture.grids.select_marquee(
+            &mut fixture.tree,
+            &mut fixture.store,
+            fixture.node,
+            [1.0, 1.0],
+            [60.0, 20.0],
+            false,
+        ));
+        let expected_subset =
+            GridSelectionExpr::explicit(9, [RowKey::Uint(1), RowKey::Uint(4)]).to_value();
+        let events = fixture.publish();
+        let last = events.last().expect("expected subset write proposal");
+        let proposed = last.edit.as_ref().map(|e| &e.mode).or(match &last.action {
+            UiAction::SetPath { mode, .. } => Some(mode),
+            _ => None,
+        });
+        assert_eq!(proposed, Some(&EditMode::Absolute(expected_subset)));
+
+        // Fresh grid in AllExcept: non-additive marquee covering empty region.
+        let mut fixture = MountedGrid::new(props, all.to_value());
+        assert!(fixture.grids.select_marquee(
+            &mut fixture.tree,
+            &mut fixture.store,
+            fixture.node,
+            [125.0, 1.0],
+            [135.0, 10.0],
+            false,
+        ));
+        let expected_empty = GridSelectionExpr::explicit(9, []).to_value();
+        let events = fixture.publish();
+        let last = events.last().expect("expected empty write proposal");
+        let proposed = last.edit.as_ref().map(|e| &e.mode).or(match &last.action {
+            UiAction::SetPath { mode, .. } => Some(mode),
+            _ => None,
+        });
+        assert_eq!(proposed, Some(&EditMode::Absolute(expected_empty)));
+    }
+}
+
+#[test]
+fn two_way_newer_scope_conflict_settles_stale_transaction_and_unblocks_next_click() {
+    use fret_grid::GridSelectionExpr;
+
+    let mut fixture = MountedGrid::new(
+        "multiple: true, selection <=> picked",
+        GridSelectionExpr::explicit(9, []).to_value(),
+    );
+    fixture.click(RowKey::Uint(1), Modifiers::default());
+    let events = fixture.publish();
+    let [_, commit] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    let key = fixture.grids.selection_edit_key(&commit.action).unwrap();
+
+    // Queue a second click in stale scope 9 while the first transaction is pending.
+    fixture.click(RowKey::Uint(4), Modifiers::default());
+    assert!(fixture.publish().is_empty());
+
+    // Older-scope or malformed conflicts must still be rejected.
+    let rev = fixture.store.revision(fixture.picked).unwrap();
+    assert!(!fixture.grids.acknowledge_selection_write_with_store(
+        &mut fixture.tree,
+        &mut fixture.store,
+        fixture.node,
+        key,
+        WriteOutcome::Conflict {
+            current: GridSelectionExpr::explicit(8, []).to_value(),
+            revision: rev + 1,
+        },
+    ));
+    assert!(!fixture.grids.acknowledge_selection_write_with_store(
+        &mut fixture.tree,
+        &mut fixture.store,
+        fixture.node,
+        key,
+        WriteOutcome::Conflict {
+            current: UiValue::List([].into()),
+            revision: rev + 1,
+        },
+    ));
+
+    // A valid newer-scope Conflict settles scope 9, adopts scope 10, and drops stale queued intent.
+    let scope10 = GridSelectionExpr::explicit(10, [RowKey::Uint(7)]).to_value();
+    assert!(fixture.grids.acknowledge_selection_write_with_store(
+        &mut fixture.tree,
+        &mut fixture.store,
+        fixture.node,
+        key,
+        WriteOutcome::Conflict {
+            current: scope10.clone(),
+            revision: rev + 1,
+        },
+    ));
+    fixture.assert_selection(&[RowKey::Uint(7)]);
+    assert!(fixture.publish().is_empty());
+
+    // Subsequent click in scope 10 commits immediately without hanging on the stale edit_key.
+    fixture.click(RowKey::Uint(1), Modifiers::default());
+    let events = fixture.publish();
+    let [_, next] = events.as_slice() else {
+        panic!("expected immediate scope 10 commit, got {events:?}");
+    };
+    assert!(matches!(
+        &next.action,
+        UiAction::SetPath {
+            phase: EditPhase::Commit,
+            mode: EditMode::Absolute(value),
+            ..
+        } if *value == GridSelectionExpr::explicit(10, [RowKey::Uint(1)]).to_value()
+    ));
+}
+
+#[test]
+fn late_older_scope_snapshot_cannot_suppress_subsequent_current_scope_commits() {
+    use fret_grid::GridSelectionExpr;
+
+    for props in [
+        "multiple: true, selection: picked",
+        "multiple: true, selection <=> picked",
+    ] {
+        let mut fixture = MountedGrid::new(
+            props,
+            GridSelectionExpr::explicit(10, [RowKey::Uint(1)]).to_value(),
+        );
+        fixture.assert_selection(&[RowKey::Uint(1)]);
+
+        // Late scope-9 snapshot arrives with a newer store revision.
+        fixture.update(GridSelectionExpr::explicit(9, [RowKey::Uint(4)]).to_value());
+        fixture.assert_selection(&[RowKey::Uint(1)]);
+
+        // Next click in scope 10 must restore authoritative [1] and propose scope 10 [7].
+        fixture.click(RowKey::Uint(7), Modifiers::default());
+        fixture.assert_selection(&[RowKey::Uint(1)]);
+        let events = fixture.publish();
+        let last = events
+            .last()
+            .expect("expected scope 10 commit after late scope 9 snapshot");
+        let proposed = last.edit.as_ref().map(|e| &e.mode).or(match &last.action {
+            UiAction::SetPath { mode, .. } => Some(mode),
+            _ => None,
+        });
+        assert_eq!(
+            proposed,
+            Some(&EditMode::Absolute(
+                GridSelectionExpr::explicit(10, [RowKey::Uint(7)]).to_value()
+            )),
+            "{props}"
+        );
+    }
+}
+
+#[test]
+fn scope_change_clears_pointer_presses_and_releases_active_marquee_capture() {
+    use fret_grid::GridSelectionExpr;
+
+    // Default and secondary device pointer presses started in scope 9 must not commit in scope 10.
+    let mut fixture = MountedGrid::new(
+        "multiple: true, selection: picked",
+        GridSelectionExpr::explicit(9, []).to_value(),
+    );
+    let slot1 = fixture
+        .grids
+        .get(fixture.node)
+        .unwrap()
+        .node(&GridSlot::Item(RowKey::Uint(1)))
+        .unwrap();
+    let slot4 = fixture
+        .grids
+        .get(fixture.node)
+        .unwrap()
+        .node(&GridSlot::Item(RowKey::Uint(4)))
+        .unwrap();
+    let p1 = {
+        let b = fixture.tree.visual_bounds(slot1).unwrap();
+        [b.x + b.width / 2.0, b.y + b.height / 2.0]
+    };
+    let p4 = {
+        let b = fixture.tree.visual_bounds(slot4).unwrap();
+        [b.x + b.width / 2.0, b.y + b.height / 2.0]
+    };
+    let other_device = InputDeviceId(2);
+    assert!(!fixture.send_on(
+        InputDeviceId::DEFAULT,
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, p1),
+    ));
+    assert!(!fixture.send_on(
+        other_device,
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, p4),
+    ));
+
+    // Scope advances from 9 -> 10 before pointer release.
+    fixture.update(GridSelectionExpr::explicit(10, []).to_value());
+    assert!(!fixture.send_on(
+        InputDeviceId::DEFAULT,
+        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, p1),
+    ));
+    assert!(!fixture.send_on(
+        other_device,
+        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, p4),
+    ));
+    assert!(fixture.publish().is_empty());
+    fixture.assert_selection(&[]);
+
+    // Active marquee pointer capture started in scope 9 is released on scope 10 sync.
+    let mut fixture = MountedGrid::new(
+        "multiple: true, selection: picked",
+        GridSelectionExpr::explicit(9, []).to_value(),
+    );
+    let grid = fixture.grids.get_mut(fixture.node).unwrap();
+    grid.set_drag_payload_mapper(|_| None);
+    grid.sync_nodes(&mut fixture.tree, fixture.node, &[], |_, _| {})
+        .unwrap();
+    fixture
+        .tree
+        .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    assert!(!fixture.send(PointerPhase::Down(button).at(id, [4.0, 4.0])));
+    assert!(fixture.send(PointerPhase::Move([60.0, 12.0]).at(id, [64.0, 16.0])));
+    assert!(fixture.tree.pointer_capture(id).is_some());
+
+    fixture.update(GridSelectionExpr::explicit(10, []).to_value());
+    assert!(fixture.tree.pointer_capture(id).is_none());
+    assert!(!fixture.send(PointerPhase::Up(button).at(id, [64.0, 16.0])));
+    assert!(fixture.publish().is_empty());
+    fixture.assert_selection(&[]);
+}
+
+#[test]
+fn malformed_selection_object_preserves_scope_and_last_valid_expression() {
+    use fret_grid::GridSelectionExpr;
+    use std::collections::BTreeMap;
+
+    let initial = GridSelectionExpr::all_except(9, [RowKey::Uint(1)]);
+    let mut fixture = MountedGrid::new("multiple: true, selection: picked", initial.to_value());
+    fixture.assert_selection(&[RowKey::Uint(4), RowKey::Uint(7)]);
+
+    // Write a malformed selection object with duplicate keys into the store.
+    let malformed = UiValue::from(BTreeMap::from([
+        ("scope".into(), UiValue::U64(9)),
+        ("all".into(), UiValue::Bool(true)),
+        (
+            "keys".into(),
+            UiValue::List([UiValue::U64(1), UiValue::U64(1)].into()),
+        ),
+    ]));
+    fixture.update(malformed);
+
+    // Scope and last valid AllExcept expression stay intact without downgrading to empty list.
+    fixture.assert_selection(&[RowKey::Uint(4), RowKey::Uint(7)]);
+    let grid = fixture.grids.get(fixture.node).unwrap();
+    assert!(grid.selected().is_all_except());
+    assert_eq!(grid.selection_expr(9), initial);
+
+    // Subsequent toggle still proposes a valid scoped UiValue::Object in scope 9.
+    fixture.click(RowKey::Uint(4), Modifiers::PRIMARY);
+    let expected = GridSelectionExpr::all_except(9, [RowKey::Uint(1), RowKey::Uint(4)]).to_value();
+    let events = fixture.publish();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].edit.as_ref().unwrap().mode,
+        EditMode::Absolute(expected)
+    );
+}

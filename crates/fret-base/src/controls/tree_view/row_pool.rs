@@ -15,19 +15,31 @@ use super::*;
 
 const ROW_FIELDS: [&str; 2] = ["row_key", "label"];
 
-pub(super) fn project_label_parts(mount: &MountedBlueprint, store: &mut DataStore, label: &str) {
+pub(super) fn project_label_parts(
+    mount: &MountedBlueprint,
+    store: &mut DataStore,
+    label: &str,
+) -> SmallVec<[(PathId, UiValue); 2]> {
+    let mut previous = SmallVec::new();
     let Some(stem_path) = mount.state_path(None, "label_stem") else {
-        return;
+        return previous;
     };
     let Some(suffix_path) = mount.state_path(None, "label_suffix") else {
-        return;
+        return previous;
     };
     let (stem, suffix) = crate::split_label_suffix(label);
     for (path, value) in [(stem_path, stem), (suffix_path, suffix)] {
         if store.get(path).and_then(UiValue::as_str) != Some(value) {
-            let _ = store.set(path, UiValue::from(value));
+            let old = store
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| UiValue::from(""));
+            if store.set(path, UiValue::from(value)) {
+                previous.push((path, old));
+            }
         }
     }
+    previous
 }
 
 pub(super) fn plan_tree_window(

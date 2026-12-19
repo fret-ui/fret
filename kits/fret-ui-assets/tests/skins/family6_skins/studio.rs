@@ -76,7 +76,7 @@ export component Main() {
     col(w: 300px) {
         DataTable(empty: empty, empty_label: "No files", viewport_height: 60px,
             rows: [{ id: 1u64, cells: [{ id: 1u64, label: "Stale file" }] }])
-        TreeOutliner(empty: empty, empty_label: "No objects", view_height: 60px,
+        TreeOutliner(mode: .Inline, empty: empty, empty_label: "No objects", view_height: 60px,
             items: [{ id: 2u64, label: "Stale object" }])
     }
 }

@@ -17,7 +17,9 @@ use fret_data::{
     value::ValueKind,
 };
 
-use crate::{Grid, GridError, GridLayout, GridOptions, PoolChange, RowKey, ScrollAnchor};
+use crate::{
+    Grid, GridError, GridLayout, GridOptions, GridSelectionExpr, PoolChange, RowKey, ScrollAnchor,
+};
 
 const SELECTION: ControlPortSpec = ControlPortSpec {
     phase: PortPhase::Value,
@@ -71,6 +73,7 @@ struct Entry {
     list_port: bool,
     parts: MountedParts,
     selection: ControlledPort,
+    accepted_expr: Option<GridSelectionExpr>,
     pending: Option<PendingSelection>,
     queued: Option<SelectionIntent>,
 }
@@ -210,7 +213,7 @@ impl Entry {
         delta: &MountDelta,
     ) {
         let projector = ControlProjector::with_channel(tree, "fret.grid");
-        let previous_port = self.queued.is_some().then(|| self.selection.port().clone());
+        let previous_port = self.selection.port().clone();
         let rebound = self.parts.sync(tree, mounted, delta, &projector);
         let placeholder = self
             .parts
@@ -230,8 +233,12 @@ impl Entry {
         if !self.selection.sync(tree, store, mounted, &self.parts) {
             return;
         }
-        if rebound || previous_port.is_some_and(|previous| previous != *self.selection.port()) {
+        if rebound || previous_port != *self.selection.port() {
             self.queued = None;
+            self.pending = None;
+            self.accepted_expr = None;
+            self.grid.reset_selection_scope();
+            self.grid.release_stale_marquee(tree);
         }
         let bound = self.selection.port().mode() != PortMode::Local;
         self.grid.configure_selection(self.multiple, bound);
@@ -240,6 +247,8 @@ impl Entry {
         } else {
             self.pending = None;
             self.queued = None;
+            self.accepted_expr = None;
+            self.grid.release_stale_marquee(tree);
             self.grid.publish_selection(tree, self.parts.root());
         }
     }
@@ -253,7 +262,35 @@ impl Entry {
             self.selection.cancel(tree, ChangeReason::External, true);
         }
         let value = self.selection.view().accepted;
-        self.grid.read_selection(value);
+        if matches!(value, UiValue::Object(_)) {
+            if let Some(expr) = GridSelectionExpr::from_value(value).filter(|_| {
+                self.grid.selected().mode() == fret_core::behaviors::SelectionMode::Multiple
+            }) {
+                if self
+                    .accepted_expr
+                    .as_ref()
+                    .is_none_or(|accepted| expr.scope() >= accepted.scope())
+                {
+                    self.accepted_expr = Some(expr.clone());
+                    self.grid.read_selection_expr(&expr);
+                } else if let Some(accepted) = &self.accepted_expr {
+                    self.grid.read_selection_expr(accepted);
+                }
+            } else if let Some(accepted) = &self.accepted_expr {
+                self.grid.read_selection_expr(accepted);
+            }
+        } else {
+            self.accepted_expr = None;
+            self.grid.read_selection(value);
+        }
+        self.grid.release_stale_marquee(tree);
+        if self
+            .queued
+            .as_ref()
+            .is_some_and(|queued| !self.grid.current_scope(&queued.value))
+        {
+            self.queued = None;
+        }
         if let Some(pending) = self
             .pending
             .take_if(|pending| self.selection.edit_key() != Some(pending.key))
@@ -377,11 +414,7 @@ impl GridMounts {
         let Some(pending) = entry.pending.as_ref().filter(|pending| pending.key == key) else {
             return false;
         };
-        if matches!(&outcome,
-            WriteOutcome::Accepted { canonical: value, .. }
-                | WriteOutcome::Conflict { current: value, .. }
-                if !entry.grid.valid_selection_value(value, &pending.value)
-        ) {
+        if !entry.grid.valid_selection_outcome(&outcome, &pending.value) {
             return false;
         }
         let accepted = matches!(outcome, WriteOutcome::Accepted { .. });
@@ -488,6 +521,8 @@ impl GridMounts {
                     .cancel(tree, ChangeReason::Programmatic, true);
                 entry.pending = None;
                 entry.queued = None;
+                entry.accepted_expr = None;
+                entry.grid.reset_selection_scope();
             }
         }
         let mut errors = Vec::new();
@@ -624,6 +659,7 @@ impl GridMounts {
                     .cancel(tree, ChangeReason::Programmatic, true);
                 entry.pending = None;
                 entry.queued = None;
+                entry.accepted_expr = None;
             }
             entry.list_port = list_port;
             entry.multiple = multiple;
@@ -639,6 +675,7 @@ impl GridMounts {
                 list_port,
                 parts: MountedParts::new(tree, mounted, node, &DATA_GRID_TAG),
                 selection: ControlledPort::new(node, SELECTION, UiValue::Null),
+                accepted_expr: None,
                 pending: None,
                 queued: None,
             };

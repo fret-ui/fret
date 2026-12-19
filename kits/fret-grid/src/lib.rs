@@ -406,6 +406,7 @@ impl Grid {
         }
         let mut locations = HashMap::new();
         let mut categories = HashMap::new();
+        let mut stale_eligibility = Vec::new();
         let generation = self.item_generation + 1;
         for (section, contents) in sections.iter().enumerate() {
             if let Some(category) = &contents.category
@@ -414,12 +415,23 @@ impl Grid {
                 return Err(GridError::DuplicateCategory(category.key.clone()));
             }
             for (index, item) in contents.items.iter().enumerate() {
+                let existing = self.locations.get(&item.key);
+                if let Some(old) = existing
+                    && self
+                        .slots
+                        .cached_eligibility
+                        .get(&item.key, old.generation)
+                        .is_some()
+                    && self
+                        .item(&item.key)
+                        .is_some_and(|prev| prev.value != item.value)
+                    && self.node(&GridSlot::Item(item.key.clone())).is_none()
+                {
+                    stale_eligibility.push(item.key.clone());
+                }
                 let location = ItemLocation {
                     place: Place::Flow { section, index },
-                    generation: self
-                        .locations
-                        .get(&item.key)
-                        .map_or(generation, |old| old.generation),
+                    generation: existing.map_or(generation, |old| old.generation),
                 };
                 if locations.insert(item.key.clone(), location).is_some() {
                     return Err(GridError::DuplicateItem(item.key.clone()));
@@ -432,6 +444,9 @@ impl Grid {
             self.viewport[0],
             section_sizes(&sections),
         )?;
+        for key in &stale_eligibility {
+            self.evict_offscreen_eligibility(key);
+        }
         let reading = self.capture_reading_anchor(|slot| match slot {
             GridSlot::Item(key) => locations.contains_key(key),
             GridSlot::Header(key) => categories.contains_key(key),
