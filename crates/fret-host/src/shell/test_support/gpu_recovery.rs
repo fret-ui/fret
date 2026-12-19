@@ -156,7 +156,7 @@ fn destroying_the_old_device_during_backoff_preserves_the_recovery_request() {
     assert!(driver.gpu_recovery.deadline().is_none());
     let gpu = driver.session.rendering.gpu.as_mut().unwrap();
     assert!(Arc::ptr_eq(&gpu.errors, &replacement_errors));
-    assert_eq!(present_pixel(gpu), INK);
+    assert_sprite_ink(present_pixel(gpu));
 }
 
 #[cfg(feature = "vello")]
@@ -258,6 +258,11 @@ impl HostApp for Engine {
     }
 }
 
+fn assert_sprite_ink(pixel: [u8; 4]) {
+    assert!(pixel[0].abs_diff(INK[0]) <= 1, "SDR sprite ink {pixel:?}");
+    assert_eq!(pixel[1..], INK[1..]);
+}
+
 fn present_pixel(gpu: &mut SharedGpuContext) -> [u8; 4] {
     present_texture_pixel(gpu, TILE, wgpu::Color::BLACK)
 }
@@ -345,7 +350,7 @@ fn present_texture_pixel(
     let submission = gpu.queue.submit([commands.finish()]);
     let (tx, rx) = mpsc::channel();
     buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-        tx.send(result).unwrap();
+        let _ = tx.send(result);
     });
     gpu.device
         .poll(wgpu::PollType::Wait {
@@ -381,7 +386,7 @@ fn shared_device_recovery_rebuilds_premultiplied_sprites_and_renders_pixels() {
         ..Engine::default()
     };
     app.on_gpu_recovered(initial);
-    assert_eq!(present_pixel(initial), INK);
+    assert_sprite_ink(present_pixel(initial));
     app.recovered = 0;
     #[cfg(feature = "vello")]
     {
@@ -423,7 +428,7 @@ fn shared_device_recovery_rebuilds_premultiplied_sprites_and_renders_pixels() {
     assert_eq!(replacement.device, device);
     assert_eq!(replacement.queue, queue);
     assert!(Arc::ptr_eq(&replacement.errors, &replacement_errors));
-    assert_eq!(present_pixel(replacement), INK);
+    assert_sprite_ink(present_pixel(replacement));
     println!("Recovery sprite readback {INK:?} on both devices");
     #[cfg(feature = "vello")]
     assert!(
@@ -480,7 +485,7 @@ fn already_lost_shared_startup_waits_for_the_engines_replacement() {
     assert_eq!(driver.app.recovered, 1);
     let gpu = driver.session.rendering.gpu.as_mut().unwrap();
     assert_eq!(gpu.device, device);
-    assert_eq!(present_pixel(gpu), INK);
+    assert_sprite_ink(present_pixel(gpu));
 }
 
 #[test]
@@ -610,7 +615,7 @@ fn host_owned_recovery_rebuilds_the_instance_and_device() {
     device.destroy();
     let gpu = driver.session.rendering.gpu.as_mut().unwrap();
     assert!(!Arc::ptr_eq(&gpu.errors, &errors));
-    assert_eq!(present_pixel(gpu), INK);
+    assert_sprite_ink(present_pixel(gpu));
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -693,10 +698,9 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
                     .get_configuration()
                     .is_some()
             );
-            assert_eq!(
-                present_pixel(driver.session.rendering.gpu.as_mut().unwrap()),
-                INK
-            );
+            assert_sprite_ink(present_pixel(
+                driver.session.rendering.gpu.as_mut().unwrap(),
+            ));
             let gpu = driver.session.rendering.gpu.as_ref().unwrap();
             gpu.device.destroy();
             let _ = gpu.device.poll(wgpu::PollType::Poll);

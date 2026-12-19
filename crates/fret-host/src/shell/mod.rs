@@ -17,8 +17,8 @@ mod environment;
 mod files;
 mod fonts;
 pub use docking::{
-    DockChromeTheme, DockHeaderActionVisual, DockMetrics, DockTabDecoration, UnknownPanePolicy,
-    WindowChromeSlots,
+    DockChromeTheme, DockHeaderActionVisual, DockMetrics, DockTabDecoration,
+    DockTabIndicatorPlacement, UnknownPanePolicy, WindowChromeSlots,
 };
 pub use fonts::FontPolicy;
 #[cfg(feature = "backend-wgpu")]
@@ -1577,6 +1577,12 @@ pub trait HostApp {
     /// Return None for the default 96 by 68 minimum. Include any content zoom here.
     fn pane_sizing(&self, _surface: SurfaceId) -> Option<dockspace::PaneSizing> {
         None
+    }
+
+    /// Called before parking the event loop. Return true to request a workspace snapshot.
+    /// Compare durable counters only within the same installed workspace.
+    fn wants_workspace_snapshot(&mut self, _durable_version: u64) -> bool {
+        false
     }
 
     /// Receives a registered dock header activation from a pointer or assistive technology.

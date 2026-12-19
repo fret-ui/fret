@@ -15,6 +15,11 @@ impl<A: HostApp> Driver<A> {
         let stroke = match event {
             InputEvent::KeyUp { stroke } => return dock.resize_keys.remove(&identity(stroke)),
             InputEvent::KeyDown { stroke, repeat } => {
+                if stroke.key == fret_core::KeyCode::Escape && dock.titles.dismiss_tooltip() {
+                    dock.resize_keys.insert(identity(stroke));
+                    self.request_dock_redraw();
+                    return true;
+                }
                 if *repeat {
                     if !dock.resize_keys.contains(&identity(stroke))
                         && !dock.chrome.has_open_popup()

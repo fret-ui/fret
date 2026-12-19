@@ -465,17 +465,13 @@ impl Studio {
                 ui.tree.keymap(),
                 ui.tree.commands(),
             );
-            for conflict in catalog.conflicts() {
-                if conflict.first().owner() == ShortcutOwner::KeymapBinding
-                    || conflict.second().owner() == ShortcutOwner::KeymapBinding
-                {
-                    eprintln!(
-                        "Editor shortcut overlap between {} and {} on {:?}",
-                        conflict.first().label(),
-                        conflict.second().label(),
-                        conflict.strokes()
-                    );
-                }
+            for conflict in startup_conflicts(&catalog) {
+                eprintln!(
+                    "Editor shortcut overlap between {} and {} on {:?}",
+                    conflict.first().label(),
+                    conflict.second().label(),
+                    conflict.strokes()
+                );
             }
         }
         let mut studio = Self {
@@ -1581,4 +1577,17 @@ fn preview_browser_row_height(ui: &HostedSurface) -> f32 {
     let text_scale = read("$env.font-scale", 1.0);
     let hud_scale = ui.store.surface_hud_scale(ui.tree.id(), ui.root);
     24.0 * text_scale * hud_scale
+}
+
+pub(super) fn startup_conflicts(
+    catalog: &ShortcutCatalog,
+) -> impl Iterator<Item = fret_core::ShortcutConflict<'_>> {
+    catalog.conflicts().into_iter().filter(|conflict| {
+        let (a, b) = (conflict.first(), conflict.second());
+        (a.owner() == ShortcutOwner::KeymapBinding || b.owner() == ShortcutOwner::KeymapBinding)
+            && (a.action().is_none()
+                || a.action() != b.action()
+                || a.binding().and_then(|k| k.args.as_ref())
+                    != b.binding().and_then(|k| k.args.as_ref()))
+    })
 }

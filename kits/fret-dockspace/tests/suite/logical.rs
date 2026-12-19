@@ -2948,3 +2948,114 @@ fn dock_08_restricted_auto_collapse_preserves_open_intent() {
             .open
     );
 }
+
+#[test]
+fn raised_header_keeps_its_first_click_but_reorders_paint_and_hits() {
+    use fret_dockspace::{
+        dockspace::DockEvent,
+        dockspace_chrome::{HeaderActionId as Id, HeaderActionSlot as Slot},
+    };
+    let back = FloatingId::const_new::<1>();
+    let front = FloatingId::const_new::<2>();
+    let mut dock = make_dock([
+        FloatingSpec::new(
+            back,
+            DockRoot::new(RootId::const_new::<2>(), DockNode::pane(FLOAT)),
+            LogicalRect::new(40., 30., 240., 190.).unwrap(),
+        ),
+        FloatingSpec::new(
+            front,
+            DockRoot::new(RootId::const_new::<3>(), DockNode::pane(FRONT)),
+            LogicalRect::new(160., 90., 240., 180.).unwrap(),
+        ),
+    ]);
+    let group = dock.item_location(FLOAT).unwrap().node;
+    let mut chrome = DockChromeState::new();
+    chrome.set_header_actions(group, &[], &[Slot::new(Id::Close, 32., 9)]);
+    let mut titles = TabTextNodes::new();
+    let mut text = TextLayoutCache::new();
+    let frame = solve(&dock, &mut chrome, &mut titles, &mut text, 500.);
+    let point = frame
+        .floating_header(back)
+        .unwrap()
+        .header()
+        .action_bounds(Id::Close)
+        .unwrap()
+        .center();
+    let overlap = LogicalPoint::new(210., 160.).unwrap();
+    assert!(
+        matches!(frame.hit_test(overlap),Some(SurfaceHit::Pane{placement,..}) if placement.item == FRONT)
+    );
+    let before = frame.revision();
+    dock.drain_events();
+    let mut input = DockInputController::new();
+    let (_, down) = input
+        .pointer_down(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            point,
+            PointerButton::Primary,
+            CLEAR,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert!(down.repaint && frame.matches_geometry(&dock) && !frame.matches(&dock));
+    assert_eq!(dock.geometry_version(), before.geometry);
+    assert_eq!(dock.z_order_version(), before.z_order + 1);
+    assert_eq!(dock.durable_version(), before.durable + 1);
+    assert_eq!(
+        dock.drain_events(),
+        [
+            DockEvent::FloatingRaised {
+                surface: SURFACE,
+                floating: back
+            },
+            DockEvent::LayoutChanged {
+                version: before.version + 1
+            }
+        ]
+    );
+    let after = solve(&dock, &mut chrome, &mut titles, &mut text, 500.);
+    assert_eq!(after.layout().contained.last().unwrap().id, back);
+    assert!(
+        matches!(after.hit_test(overlap),Some(SurfaceHit::Pane{placement,..}) if placement.item == FLOAT)
+    );
+    let up = input
+        .pointer_up(
+            &mut dock,
+            &mut chrome,
+            &after,
+            point,
+            PointerButton::Primary,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert_eq!(up.header_action, Some((group, Id::Close)));
+}
+
+#[test]
+fn workspace_persistence_tracks_placement_but_skips_zoom_and_equivalent_rebuilds() {
+    use fret_dockspace::dockspace::{DragSource, PhysicalRect, ViewportPlacement, ZoomTarget};
+    let mut dock = make_dock([]);
+    let saved = dock.durable_version();
+    dock.zoom(SURFACE, ZoomTarget::Item(MAIN)).unwrap();
+    assert_eq!(dock.durable_version(), saved);
+    assert!(dock.unzoom(SURFACE).unwrap());
+    dock.reset_layout(dock.to_layout()).unwrap();
+    assert_eq!(dock.durable_version(), saved);
+    dock.policy_mut().allow_multiview = true;
+    let source = DragSource::Tab {
+        tabs: dock.item_location(MAIN).unwrap().node,
+        key: TabKey::Item(MAIN),
+    };
+    let pop = dock.pop_out(source, None, None).unwrap();
+    let before = dock.revision();
+    dock.record_viewport_placement(
+        pop,
+        ViewportPlacement::physical(PhysicalRect::new(20., 50., 720., 520.).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(dock.durable_version(), before.durable + 1);
+    assert_eq!(dock.version(), before.version);
+}

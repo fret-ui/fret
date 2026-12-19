@@ -184,6 +184,13 @@ impl HostSession {
             theme: self.config.theme,
             ..Default::default()
         };
+        if dock.titles.active_item.is_none() {
+            dock.titles.active_item = self
+                .windows
+                .get(&HostWindowId::PRIMARY)
+                .and_then(|w| w.active)
+                .and_then(|id| dock.bound_item(id));
+        }
         app.dock_environment(&environment);
         let palette = dock.chrome_theme(app, &environment);
         let solved = dock.prepare_with_theme(
@@ -2134,6 +2141,7 @@ impl<A: HostApp> Driver<A> {
         };
         let mapping = window.coordinates.mapping();
         let dock = host.dock.as_mut().ok_or(HostError::Dock)?;
+        dock.titles.active_item = window.active.and_then(|id| dock.bound_item(id));
         self.app.dock_environment(&window.environment);
         let palette = dock.chrome_theme(&self.app, &window.environment);
         let solved = dock.prepare_with_theme(
@@ -2775,9 +2783,10 @@ impl<A: HostApp> Driver<A> {
         self.retire_blocked_scrolls(event_loop, now);
         self.expire_dock_scroll(event_loop, now);
         if let Some(dock) = &mut self.session.dock
-            && dock
-                .input
-                .poll_timers(&mut dock.dock, dock.input_clock.elapsed())
+            && (dock.titles.poll_tooltip(dock.input_clock.elapsed())
+                | dock
+                    .input
+                    .poll_timers(&mut dock.dock, dock.input_clock.elapsed()))
         {
             self.request_dock_redraw();
         }
@@ -2897,6 +2906,9 @@ impl<A: HostApp> Driver<A> {
         let dock_timer = self.session.dock.as_ref().and_then(|dock| {
             dock.dock
                 .next_timer_deadline()
+                .into_iter()
+                .chain(dock.titles.tooltip_deadline)
+                .min()
                 .map(|due| dock.input_clock + due)
         });
         let raw_release_deadline = match raw_release_wait {

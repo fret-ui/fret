@@ -49,7 +49,7 @@ pub(super) struct Hierarchy {
     base: BaseRuntime,
     document: Option<fret_inspector::DocumentId>,
     pub last_delta: TreeDeltaStats,
-    expansion: Vec<Option<bool>>,
+    expansion: std::collections::HashMap<usize, bool>,
     capabilities: fret_core::AttrChannel,
 
     input: Option<ControlInputSnapshot>,
@@ -115,7 +115,7 @@ impl Hierarchy {
             work: Work::default(),
             restore_scroll: document.outliner_scroll,
             last_delta: TreeDeltaStats::default(),
-            expansion: Vec::new(),
+            expansion: Default::default(),
             capabilities: ui.tree.intern_state_attr_channel("outliner-capabilities"),
 
             input: None,
@@ -156,7 +156,6 @@ impl Hierarchy {
         } else if document.changes.is_empty() {
             return Ok(());
         } else {
-            self.expansion.resize(targets.objects.len(), None);
             let (tree, store, control) = (&mut ui.tree, &mut ui.store, self.control);
             self.last_delta = if let [change] = document.changes.as_slice() {
                 match self.delta(change) {
@@ -229,7 +228,7 @@ impl Hierarchy {
             RowChange::Remove(ids) => {
                 for &id in ids {
                     if let Some(row) = self.view().row(&key(id).focus_key()) {
-                        self.expansion[id] = Some(row.expanded);
+                        self.expansion.insert(id, row.expanded);
                     }
                 }
                 TreeDelta::Remove(key(ids[0]))
@@ -243,7 +242,7 @@ impl Hierarchy {
             } => {
                 let mut row = TreeRow::new_typed(key(*id), name.as_str());
                 row.parent = parent.map(key);
-                row.expanded = self.expansion[*id].unwrap_or(*branch);
+                row.expanded = self.expansion.get(id).copied().unwrap_or(*branch);
                 TreeDelta::Insert(row, *index)
             }
         }
@@ -253,7 +252,7 @@ impl Hierarchy {
         let targets = &document.targets;
         self.work.reset_count += 1;
         self.last_delta = TreeDeltaStats::default();
-        self.expansion.resize(targets.objects.len(), None);
+
         let mut rows = Vec::with_capacity(targets.objects.len());
         let mut pending: Vec<_> = targets.roots.iter().rev().copied().collect();
         let mut locked = Vec::new();
@@ -263,7 +262,11 @@ impl Hierarchy {
             if object.locked {
                 locked.push(key.clone());
             }
-            let expanded = self.expansion[id].unwrap_or(!object.children.is_empty());
+            let expanded = self
+                .expansion
+                .get(&id)
+                .copied()
+                .unwrap_or(!object.children.is_empty());
             let mut row = TreeRow::new_typed(key, object.name.as_str());
             row.parent = object.parent.map(|id| RowKey::Uint(id as u64));
             row.expanded = expanded;
@@ -283,10 +286,11 @@ impl Hierarchy {
     pub fn leave_document(&mut self, ui: &mut HostedSurface, document: &mut Document) {
         document.outliner_scroll = Some(ui.tree.scroll_offset(self.panel));
         for (id, object) in document.targets.objects.iter().enumerate() {
-            if !object.children.is_empty()
-                && let Some(row) = self.view().row(&RowKey::Uint(id as u64).focus_key())
+            // An expanded row may be a temporary leaf until undo restores its children.
+            if let Some(row) = self.view().row(&RowKey::Uint(id as u64).focus_key())
+                && (row.expanded || !object.children.is_empty() || self.expansion.contains_key(&id))
             {
-                self.expansion[id] = Some(row.expanded);
+                self.expansion.insert(id, row.expanded);
             }
         }
         document.expansion = std::mem::take(&mut self.expansion);

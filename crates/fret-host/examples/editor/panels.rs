@@ -169,7 +169,7 @@ impl PanelRegistry {
 
     pub fn supports(&self, key: &ExternalKey, state: &PanelState) -> bool {
         match state.kind() {
-            "Inspector" => matches!(key.as_str(), ACTIVE | PINNED) && state.state_version() <= 1,
+            "Inspector" => matches!(key.as_str(), ACTIVE | PINNED) && state.state_version() <= 2,
             kind => self
                 .plugins
                 .get(kind)
@@ -186,20 +186,15 @@ impl PanelRegistry {
         text: &mut TextLayoutCache,
     ) -> Result<(Instance, Box<HostedSurface>)> {
         let supported = self.supports(&key, state);
-        if supported && state.kind() == "Inspector" && !state.opaque_state().is_empty() {
-            return Err("Invalid inspector payload".into());
-        }
+        let mut pinned_target = None;
         let plugin = self.plugins.get(state.kind()).filter(|_| supported);
         let (binding, title, template, blueprint) = match key.as_str() {
             PINNED | ACTIVE if supported && state.kind() == "Inspector" => {
-                let binding = if key.as_str() == PINNED {
-                    DocumentBinding::Pinned(DOCUMENT)
-                } else {
-                    DocumentBinding::FollowActive
-                };
+                let (binding, pin) = decode_inspector(&key, state, docs)?;
+                pinned_target = pin;
                 (
                     binding,
-                    if key.as_str() == PINNED {
+                    if matches!(binding, DocumentBinding::Pinned(_)) {
                         "Pinned inspector"
                     } else {
                         "Active inspector"
@@ -224,21 +219,7 @@ impl PanelRegistry {
                 ),
             },
         };
-        let document = docs
-            .get(binding.resolve(docs.targets.document))
-            .ok_or("Panel document missing")?;
-        let pinned_target = document
-            .selection
-            .first()
-            .copied()
-            .or_else(|| {
-                document
-                    .targets
-                    .roots
-                    .first()
-                    .map(|&id| TargetId(id as u64))
-            })
-            .unwrap_or(TargetId(0));
+        let document = docs.get(binding.resolve(docs.targets.document));
         let mut store = DataStore::new();
         set_label(&mut store, "editor.panel_caption", &title);
         let (mut ui, mount) = mount_surface(blueprint, template, store, text)?;
@@ -250,12 +231,15 @@ impl PanelRegistry {
             && matches!(key.as_str(), PINNED | ACTIVE)
         {
             let slot = find(&ui, "panel-fields")?;
-            let selection = inspector_targets(document, binding, pinned_target);
+            // An unavailable document gets an empty controller until prepare can resolve it.
+            let selection = document
+                .map(|doc| inspector_targets(doc, binding, pinned_target))
+                .unwrap_or_default();
             Content::Inspector(Box::new(WorkbenchInspector::new(
                 &mut ui,
                 slot,
                 sources.inspector.clone(),
-                document,
+                document.unwrap_or(docs),
                 &selection,
             )?))
         } else if let Some(plugin) = plugin {
@@ -282,27 +266,46 @@ impl PanelRegistry {
     }
 }
 
+// v2 is a mode byte, followed for pins by two little-endian u64 stable IDs.
+fn decode_inspector(
+    key: &ExternalKey,
+    state: &PanelState,
+    docs: &DocumentStore,
+) -> Result<(DocumentBinding, Option<TargetId>)> {
+    match (state.state_version(), state.opaque_state()) {
+        (0 | 1, []) if key.as_str() == PINNED => {
+            let pin = docs
+                .get(DOCUMENT)
+                .and_then(|doc| doc.selection.first().copied());
+            Ok((DocumentBinding::Pinned(DOCUMENT), pin))
+        }
+        (0 | 1, []) | (2, [0]) => Ok((DocumentBinding::FollowActive, None)),
+        (2, [1, ids @ ..]) if ids.len() == 16 => {
+            let document = DocumentId(u64::from_le_bytes(ids[..8].try_into()?));
+            let target = TargetId(u64::from_le_bytes(ids[8..].try_into()?));
+            Ok((DocumentBinding::Pinned(document), Some(target)))
+        }
+        (2, [2, doc @ ..]) if doc.len() == 8 => Ok((
+            DocumentBinding::Pinned(DocumentId(u64::from_le_bytes(doc.try_into()?))),
+            None,
+        )),
+        _ => Err("Invalid inspector payload".into()),
+    }
+}
+
 fn inspector_targets(
     document: &Document,
     binding: DocumentBinding,
-    pin: TargetId,
+    pin: Option<TargetId>,
 ) -> Vec<TargetId> {
     match binding {
-        DocumentBinding::Pinned(_) => document.live(pin).then_some(pin).into_iter().collect(),
-        DocumentBinding::FollowActive => {
-            let mut live: Vec<_> = document
-                .selection
-                .iter()
-                .copied()
-                .filter(|&id| document.live(id))
-                .collect();
-            if live.is_empty()
-                && let Some(&id) = document.targets.roots.first()
-            {
-                live.push(TargetId(id as u64));
-            }
-            live
-        }
+        DocumentBinding::Pinned(_) => pin.filter(|&id| document.live(id)).into_iter().collect(),
+        DocumentBinding::FollowActive => document
+            .selection
+            .iter()
+            .copied()
+            .filter(|&id| document.live(id))
+            .collect(),
     }
 }
 
@@ -311,6 +314,7 @@ pub enum Status {
     Ready,
     DocumentUnavailable,
     TargetDeleted,
+    NoSelection,
 }
 
 pub enum Content {
@@ -323,7 +327,7 @@ pub struct Instance {
     pub tree: fret_core::TreeId,
     pub plugin_kind: Option<&'static str>,
     pub status: Status,
-    pinned_target: TargetId,
+    pinned_target: Option<TargetId>,
     pub key: ExternalKey,
     pub title: String,
     pub binding: DocumentBinding,
@@ -348,7 +352,21 @@ impl Instance {
         match &self.content {
             Content::Plugin(plugin) => plugin.save(),
             Content::Placeholder(state) => Ok(state.clone()),
-            Content::Inspector(_) => Ok(PanelState::new("Inspector", 1, Vec::new())?),
+            Content::Inspector(_) => {
+                let bytes = match self.binding {
+                    DocumentBinding::FollowActive => vec![0],
+                    DocumentBinding::Pinned(doc) => {
+                        // A legacy pin opened without a selection has no target to infer.
+                        let mut bytes = vec![if self.pinned_target.is_some() { 1 } else { 2 }];
+                        bytes.extend_from_slice(&doc.0.to_le_bytes());
+                        if let Some(target) = self.pinned_target {
+                            bytes.extend_from_slice(&target.0.to_le_bytes());
+                        }
+                        bytes
+                    }
+                };
+                Ok(PanelState::new("Inspector", 2, bytes)?)
+            }
         }
     }
 
@@ -414,7 +432,10 @@ impl Instance {
                     DocumentBinding::Pinned(_) => "Pinned",
                     DocumentBinding::FollowActive => "Active",
                 };
-                self.status = if targets.is_empty() {
+                self.status = if targets.is_empty() && self.binding == DocumentBinding::FollowActive
+                {
+                    Status::NoSelection
+                } else if targets.is_empty() {
                     Status::TargetDeleted
                 } else {
                     Status::Ready
@@ -429,7 +450,11 @@ impl Instance {
                     set_label(
                         &mut ui.store,
                         "editor.panel_caption",
-                        "Inspected target deleted",
+                        if self.status == Status::NoSelection {
+                            "No selection"
+                        } else {
+                            "Inspected target deleted"
+                        },
                     );
                     inspector.retire(ui, document)?;
                 } else {
@@ -484,6 +509,18 @@ impl Instance {
         let mut changed = false;
         match &mut self.content {
             Content::Inspector(inspector) => {
+                // Reject stale writes even if selection changed between prepare and dispatch.
+                if self.binding == DocumentBinding::FollowActive
+                    && !inspector.target_refs().iter().map(|r| r.target).eq(document
+                        .selection
+                        .iter()
+                        .copied()
+                        .filter(|&id| document.live(id)))
+                {
+                    inspector.retire(ui, document)?;
+                    self.published = None;
+                    return Ok(false);
+                }
                 if let Some(event) = event {
                     inspector.route_input(ui, event, response)?;
                 }

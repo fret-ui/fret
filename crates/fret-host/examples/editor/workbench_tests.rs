@@ -1110,7 +1110,15 @@ fn deleted_target_and_closed_document_retire_pins() -> Result<()> {
             .inspector()
             .unwrap()
             .targets(),
-        [TargetId(10)]
+        Vec::<TargetId>::new()
+    );
+    assert_eq!(
+        ws.panels.instances[&follow].status,
+        panels::Status::NoSelection
+    );
+    assert_eq!(
+        get_str(&surfaces[&follow].store, "editor.panel_caption"),
+        Some("No selection")
     );
     ws.focus(panels::Focus::Inspector(panels::DocumentBinding::Pinned(
         DocumentId(1),
@@ -1593,5 +1601,197 @@ fn dependencies_theme_keyboard_geometry_matrix() -> Result<()> {
         rows[0].as_object().unwrap()["status"].as_str(),
         Some("Missing")
     );
+    Ok(())
+}
+
+#[test]
+fn inspector_archive_restores_pin_and_unpinned_binding_without_retargeting() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    editor
+        .app
+        .workspace
+        .set_selection(&mut scene, vec![TargetId(3)])?;
+    editor.open_panels(&mut scene, None)?;
+    let saved = archive(&editor)?;
+    for deleted in [false, true] {
+        let (mut restored, mut scene, _, _) = HeadlessEditor::new()?;
+        if deleted {
+            restored.app.workspace.document.delete(&[3])?;
+        }
+        let mut surfaces = restored.open_panels(&mut scene, Some(&saved))?;
+        let ws = &mut restored.app.workspace;
+        let pin = ws.panels.id(panels::PINNED).unwrap();
+        let panel = ws.panels.instances.get_mut(&pin).unwrap();
+        assert_eq!(
+            panel.binding,
+            panels::DocumentBinding::Pinned(DocumentId(1))
+        );
+        assert_eq!(panel.save()?.state_version(), 2);
+        if deleted {
+            assert_eq!(panel.status, panels::Status::TargetDeleted);
+            assert!(panel.inspector().unwrap().targets().is_empty());
+            keyed_click(
+                &mut restored,
+                pin,
+                surfaces.get_mut(&pin).unwrap(),
+                "panel-unpin",
+            )?;
+            let next = archive(&restored)?;
+            let (mut reopened, mut scene, _, _) = HeadlessEditor::new()?;
+            reopened.open_panels(&mut scene, Some(&next))?;
+            let panels = &mut reopened.app.workspace.panels;
+            let id = panels.id(panels::PINNED).unwrap();
+            assert_eq!(
+                panels.instances[&id].binding,
+                panels::DocumentBinding::FollowActive
+            );
+            assert_eq!(
+                panels
+                    .instances
+                    .get_mut(&id)
+                    .unwrap()
+                    .inspector()
+                    .unwrap()
+                    .targets(),
+                [TargetId(0)]
+            );
+        } else {
+            assert_eq!(panel.inspector().unwrap().targets(), [TargetId(3)]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn temporary_leaf_keeps_expansion_through_switch_and_undo() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let branch = RowKey::Uint(8);
+    for _ in 0..2 {
+        let trigger = editor
+            .app
+            .workspace
+            .hierarchy
+            .row_part(&branch, "trigger")
+            .unwrap();
+        click(&mut editor, SCENE, &mut scene, trigger)?;
+    }
+    let ws = &mut editor.app.workspace;
+    assert!(
+        ws.hierarchy
+            .view()
+            .row(&branch.focus_key())
+            .unwrap()
+            .expanded
+    );
+    assert!(ws.document.delete(&[9])?);
+    ws.sync_document(&mut scene)?;
+    ws.activate(&mut scene, DocumentId(2))?;
+    ws.activate(&mut scene, DocumentId(1))?;
+    assert!(ws.replay(&mut scene, super::super::HistoryDirection::Undo)?);
+    assert!(
+        ws.hierarchy
+            .view()
+            .row(&branch.focus_key())
+            .unwrap()
+            .expanded
+    );
+    assert!(
+        ws.hierarchy
+            .view()
+            .row(&RowKey::Uint(9).focus_key())
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn startup_shortcuts_report_different_actions_even_with_the_same_label() -> Result<()> {
+    use super::super::studio::startup_conflicts;
+    let (_, mut scene, _, _) = HeadlessEditor::new()?;
+    let catalog = |ui: &HostedSurface| {
+        fret_core::ShortcutCatalog::from_sources(
+            ui.tree.shortcut_platform(),
+            ui.tree.keymap(),
+            ui.tree.commands(),
+        )
+    };
+    let initial = catalog(&scene);
+    assert_eq!(startup_conflicts(&initial).count(), 0);
+    let mut binding = initial
+        .entries()
+        .iter()
+        .find(|entry| entry.label() == "Undo" && entry.binding().is_some())
+        .unwrap()
+        .binding()
+        .unwrap()
+        .clone();
+    binding.action = scene
+        .store
+        .action_interner_mut()
+        .intern("test.another_undo");
+    scene
+        .tree
+        .commands_mut()
+        .register(fret_core::CommandDescriptor::new(binding.action, "Undo"));
+    scene.tree.keymap_mut().bind(binding);
+    assert!(startup_conflicts(&catalog(&scene)).next().is_some());
+    Ok(())
+}
+
+#[test]
+fn empty_follow_active_retires_the_old_checkbox_without_writing_root() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    editor
+        .app
+        .workspace
+        .set_selection(&mut scene, vec![TargetId(3), TargetId(4)])?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let id = editor.app.workspace.panels.id(panels::ACTIVE).unwrap();
+    let ui = surfaces.get_mut(&id).unwrap();
+    let checkbox = field(ui, "Visible", "boolean-field")?;
+    let pos = center(ui, ui.tree.children(checkbox)[0]);
+    point(
+        &mut editor,
+        id,
+        ui,
+        PointerPhase::Down(PointerButton::Primary),
+        pos,
+    )?;
+    editor.app.workspace.document.delete(&[3, 4])?;
+    editor.frame(id, ui, [452, 840], Duration::ZERO)?;
+    for phase in [
+        PointerPhase::Up(PointerButton::Primary),
+        PointerPhase::Down(PointerButton::Primary),
+        PointerPhase::Up(PointerButton::Primary),
+    ] {
+        point(&mut editor, id, ui, phase, pos)?;
+    }
+    let ws = &mut editor.app.workspace;
+    let panel = ws.panels.instances.get_mut(&id).unwrap();
+    assert_eq!(panel.status, panels::Status::NoSelection);
+    assert!(panel.inspector().unwrap().targets().is_empty());
+    assert!(ws.document.targets.objects[0].visible);
+    assert_eq!(ws.document.history.undo_len(), 1);
+    Ok(())
+}
+
+#[test]
+fn workspace_autosave_marks_only_successful_snapshots_clean() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    editor.open_panels(&mut scene, None)?;
+    let layout = editor.app.layout.as_mut().unwrap();
+    let saved = layout.dock.durable_version();
+    editor.app.autosave_version = Some(saved);
+    let json = layout.dock.save_document(&layout.keys, None)?.to_json_bytes()?;
+    let dir = tempfile::tempdir()?;
+    editor.app.archive_path = dir.path().join("missing").join("workspace.json");
+    assert!(!editor.app.wants_workspace_snapshot(saved));
+    assert!(editor.app.wants_workspace_snapshot(saved + 1));
+    editor.app.workspace_snapshot(json.clone());
+    assert!(editor.app.wants_workspace_snapshot(saved + 1));
+    editor.app.archive_path = dir.path().join("workspace.json");
+    editor.app.workspace_snapshot(json);
+    assert!(!editor.app.wants_workspace_snapshot(saved + 1));
+    assert_eq!(std::fs::read(&editor.app.archive_path)?, archive(&editor)?);
     Ok(())
 }
