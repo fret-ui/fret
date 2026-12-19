@@ -1117,6 +1117,109 @@ export component Scene() {{
 }
 
 #[test]
+fn studio_outliner_mode_controls_the_data_source() {
+    for (args, pooled) in [
+        (
+            r#"mode: .Virtual, inline_rows: true, items: [{ id: 1u64, label: "A" }]"#,
+            true,
+        ),
+        ("mode: .Inline", false),
+        (r#"items: [{ id: 1u64, label: "A" }]"#, false),
+        ("", true),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ TreeOutliner }} from "@fret_ui/studio"
+export component Scene() {{
+    col(w: 100%, h: 100%) {{ TreeOutliner({args}) }}
+}}
+"#
+        );
+        let ui = SceneBuilder::new(&source, [200, 200]).mount();
+        assert_eq!(
+            ui.tree.find_by_key(ui.root(), "outline").is_some(),
+            pooled,
+            "{args}"
+        );
+        assert_eq!(
+            ui.tree.find_by_key(ui.root(), "outline-inline").is_some(),
+            !pooled,
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn studio_narrow_asset_and_tree_preserve_caption_suffixes() {
+    let source = r#"@fret(1)
+import { AssetTile, TreeOutliner, StudioTokens, studio_dark } from "@fret_ui/studio"
+export component Scene() {
+    row(w: 100%, h: 100%, pad: 8dp, gap: 8dp, bg: $StudioTokens.surface.panel) @theme(apply: studio_dark) {
+        col(w: 120dp, gap: 6dp, font_size: 0.75rem) {
+            AssetTile(label: "vault-lighting.scene.ron", truncate_caption: true, w: 120dp)
+            AssetTile(label: "vault-lighting", caption_suffix: ".scene.ron", w: 120dp)
+        }
+        TreeOutliner(mode: .Virtual, w: 170dp, view_height: 128dp, items: [{ id: 7u64, label: "Ignored" }])
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(source, [314, 190]).mount();
+    let control = ui.base.control(keyed(&ui, "outline")).unwrap();
+    let mut parent = TreeRow::new_typed("parent", "Power supply");
+    parent.expanded = true;
+    let labels = ["Power cell A", "Power cell B", "Power cell C"];
+    let rows = std::iter::once(parent).chain(labels.map(|label| {
+        let mut row = TreeRow::new_typed(label, label);
+        row.parent = Some("parent".into());
+        row
+    }));
+    ui.with_mount(|tree, store, base, _| {
+        base.set_tree_view_rows_by_key(tree, store, control, rows)
+    })
+    .unwrap()
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    if let Some(dir) = std::env::var_os("FRET_CAPTURE_P48_W3_PNG_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        craft_harness::save_capture(&image, &std::path::Path::new(&dir).join("narrow.png"));
+        #[cfg(feature = "registry-goldens")]
+        {
+            let capture = fret_test::golden::GoldenRenderer::new()
+                .unwrap()
+                .capture(&ui, [314, 190])
+                .unwrap();
+            craft_harness::save_capture(
+                &capture.image,
+                &std::path::Path::new(&dir).join("narrow-gpu.png"),
+            );
+        }
+    }
+    for label in labels {
+        let node = ui.base.tree_view(control).unwrap().row_node(label).unwrap();
+        assert_eq!(
+            ui.tree.control_semantics(node).unwrap().label.as_deref(),
+            Some(label)
+        );
+        let suffix = required_bounds(
+            &ui,
+            required_text(&ui, fret_base::split_label_suffix(label).1),
+        );
+        let row = required_bounds(&ui, node);
+        assert!(
+            suffix.width > 0.0 && suffix.x + suffix.width <= row.x + row.width,
+            "{suffix:?} in {row:?}"
+        );
+    }
+    let stem = required_bounds(&ui, required_text(&ui, "vault-lighting"));
+    let suffix = required_bounds(&ui, required_text(&ui, ".scene.ron"));
+    assert!(
+        stem.x + stem.width <= suffix.x + 0.5 && suffix.x + suffix.width <= 128.5,
+        "{stem:?} {suffix:?}"
+    );
+}
+
+#[test]
 fn tree_outliner_enforces_pre_layout_virtual_row_capacity_for_fixed_view_height() {
     let rows: Vec<_> = (1u64..=6)
         .map(|id| TreeRow::new_typed(id, format!("Object {id}")))

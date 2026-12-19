@@ -15,6 +15,21 @@ use super::*;
 
 const ROW_FIELDS: [&str; 2] = ["row_key", "label"];
 
+pub(super) fn project_label_parts(mount: &MountedBlueprint, store: &mut DataStore, label: &str) {
+    let Some(stem_path) = mount.state_path(None, "label_stem") else {
+        return;
+    };
+    let Some(suffix_path) = mount.state_path(None, "label_suffix") else {
+        return;
+    };
+    let (stem, suffix) = crate::split_label_suffix(label);
+    for (path, value) in [(stem_path, stem), (suffix_path, suffix)] {
+        if store.get(path).and_then(UiValue::as_str) != Some(value) {
+            let _ = store.set(path, UiValue::from(value));
+        }
+    }
+}
+
 pub(super) fn plan_tree_window(
     axis: &VirtualAxis,
     offset: f64,
@@ -696,7 +711,7 @@ impl Rows {
     pub(super) fn bind_window(
         &mut self,
         tree: &mut UiTree,
-        store: &DataStore,
+        store: &mut DataStore,
         model: &Model,
         (axis, scene_origin): (&VirtualAxis, f64),
         indentation: f32,
@@ -713,6 +728,7 @@ impl Rows {
                 .pool
                 .row_mount(key)
                 .ok_or(VirtualRowPoolError::Detached)?;
+            project_label_parts(mount, store, &entry.row.label);
             let root = mount.root();
             if let Some(token) = self.pool.slot_token(key) {
                 self.binding_layout

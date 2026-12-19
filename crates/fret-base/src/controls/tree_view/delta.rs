@@ -75,6 +75,12 @@ enum Undo {
 mod siblings;
 use siblings::Siblings;
 
+#[derive(Debug)]
+enum OriginalSiblings {
+    Tail(usize),
+    Full(Vec<usize>),
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Changes {
     undo: SmallVec<[Undo; 1]>,
@@ -83,7 +89,7 @@ pub(super) struct Changes {
     visibility: FxHashSet<usize>,
     parents: FxHashSet<Option<usize>>,
     ancestors: FxHashMap<usize, usize>,
-    originals: FxHashMap<Option<usize>, Vec<usize>>,
+    originals: FxHashMap<Option<usize>, OriginalSiblings>,
     pending: FxHashMap<Option<usize>, Siblings>,
     stats: TreeDeltaStats,
     flags: bool,
@@ -113,9 +119,14 @@ impl Model {
     fn join_siblings(&mut self, parent: Option<usize>, c: &mut Changes) {
         if let Some(group) = c.pending.remove(&parent) {
             let siblings = self.siblings_mut(parent);
-            let original = std::mem::take(siblings);
+            let mut original = std::mem::take(siblings);
             c.stats.sibling_visits += group.drain(&original, siblings);
-            c.originals.entry(parent).or_insert(original);
+            match c.originals.get(&parent) {
+                Some(OriginalSiblings::Full(_)) => return,
+                Some(OriginalSiblings::Tail(start)) => original.truncate(*start),
+                None => {}
+            }
+            c.originals.insert(parent, OriginalSiblings::Full(original));
         }
     }
     fn changed_subtree(&mut self, i: usize, c: &mut Changes, remove: bool) {
@@ -265,17 +276,29 @@ impl Model {
         parent
     }
     fn attach(&mut self, i: usize, parent: Option<usize>, pos: usize, c: &mut Changes) {
-        c.stats.sibling_visits +=
-            c.pending
+        let append = pos == self.siblings(parent).len() && !c.pending.contains_key(&parent);
+        if append {
+            c.originals
                 .entry(parent)
-                .or_default()
-                .insert(self.siblings(parent), pos, i);
+                .or_insert(OriginalSiblings::Tail(pos));
+            self.siblings_mut(parent).push(i);
+            c.stats.sibling_visits += 1;
+        } else {
+            c.parents.insert(parent);
+            c.stats.sibling_visits +=
+                c.pending
+                    .entry(parent)
+                    .or_default()
+                    .insert(self.siblings(parent), pos, i);
+        }
         let key = parent.map(|p| self.entries[p].row.key.clone());
         let e = &mut self.entries[i];
         e.parent = parent;
         e.row.parent = key;
         let (length, matches) = (e.subtree_len, if e.hidden { 0 } else { e.matches });
-        c.parents.insert(parent);
+        if append && e.kept {
+            self.count_sibling(i);
+        }
         self.adjust(parent, length as isize, matches as isize, c);
     }
     fn release(&mut self, i: usize) {
@@ -329,6 +352,7 @@ impl Model {
                 let e = Entry {
                     identity_generation: self.next_identity,
                     kept_children: 0,
+                    kept_before: 0,
                     pinned: false,
                     row: TreeRow {
                         key: key.focus_key(),
@@ -389,7 +413,10 @@ impl Model {
     }
     fn rollback(&mut self, c: &mut Changes, pin: Option<usize>) {
         for (parent, original) in c.originals.drain() {
-            *self.siblings_mut(parent) = original;
+            match original {
+                OriginalSiblings::Tail(start) => self.siblings_mut(parent).truncate(start),
+                OriginalSiblings::Full(rows) => *self.siblings_mut(parent) = rows,
+            }
         }
         while let Some(undo) = c.undo.pop() {
             match undo {
@@ -451,15 +478,20 @@ impl Model {
             return;
         }
         let mut runs = Vec::new();
-        for &parent in c.originals.keys() {
+        for (&parent, original) in &c.originals {
             if parent.is_some_and(|p| c.relocated.contains(&p)) {
                 continue;
             }
             let depth = parent.map_or(0, |p| self.entries[p].depth + 1);
             let end = parent.map_or(self.preorder.len(), |p| c.ancestors[&p]);
             let mut run = Vec::new();
-            c.stats.sibling_visits += self.siblings(parent).len();
-            for &i in self.siblings(parent) {
+            let start = match original {
+                OriginalSiblings::Tail(start) => *start,
+                OriginalSiblings::Full(_) => 0,
+            };
+            let siblings = &self.siblings(parent)[start..];
+            c.stats.sibling_visits += siblings.len();
+            for &i in siblings {
                 if c.relocated.contains(&i) {
                     let subtree = self.subtree(i);
                     c.stats.sibling_visits += subtree.len() - 1;
@@ -505,7 +537,7 @@ impl Model {
         }
     }
 
-    fn open(&self, i: usize) -> bool {
+    pub(super) fn open(&self, i: usize) -> bool {
         !self.query.is_empty()
             || self.entries[i].row.expanded
             || (self.entries[i].pinned && self.draft_pin != Some(i))
@@ -537,7 +569,9 @@ impl Model {
         if first < self.preorder.len() {
             start = self.visible[..start].partition_point(|&i| self.entries[i].preorder < first);
         }
-        let from = if start == 0 {
+        let from = if start == self.visible.len() {
+            first
+        } else if start == 0 {
             0
         } else {
             self.entries[self.visible[start - 1]].preorder + 1
@@ -555,15 +589,9 @@ impl Model {
                 continue;
             }
             let expanded = self.open(i);
-            if e.visible.is_none() {
-                c.parents.insert(e.parent);
-            }
-            self.entries[i].visible.get_or_insert(Visible {
-                index: 0,
-                end: 1,
-                position: 1,
-                size: 1,
-            });
+            self.entries[i]
+                .visible
+                .get_or_insert(Visible { index: 0, end: 1 });
             self.visible.push(i);
             pos += if expanded {
                 1
@@ -587,37 +615,17 @@ impl Model {
                 self.entries[i].visible = Some(Visible { end, ..v });
             }
         }
-        // Only sibling groups that gained or lost members need new ARIA ordinals.
-        for &p in &c.parents {
-            if let Some(parent) = p {
-                c.stats.sibling_visits += self.entries[parent].children.len();
-                self.entries[parent].kept_children = self.entries[parent]
-                    .children
-                    .iter()
-                    .filter(|&&i| self.entries[i].kept)
-                    .count();
+        for &parent in &c.parents {
+            match parent {
+                Some(index) => self.entries[index].kept_children = 0,
+                None => self.kept_roots = 0,
             }
-            let range = if let Some(parent) = p {
-                let Some(v) = self.entries[parent].visible else {
-                    continue;
-                };
-                v.index + 1..v.end
-            } else {
-                0..self.visible.len()
-            };
-            let mut siblings = Vec::new();
-            let mut pos = range.start;
-            while pos < range.end {
-                let i = self.visible[pos];
-                siblings.push(i);
-                pos = self.entries[i].visible.unwrap().end;
-            }
-            c.stats.sibling_visits += siblings.len();
-            let size = siblings.len();
-            for (position, i) in siblings.into_iter().enumerate() {
-                if let Some(v) = &mut self.entries[i].visible {
-                    v.position = position + 1;
-                    v.size = size;
+            let len = self.siblings(parent).len();
+            c.stats.sibling_visits += len;
+            for offset in 0..len {
+                let index = self.siblings(parent)[offset];
+                if self.entries[index].kept {
+                    self.count_sibling(index);
                 }
             }
         }
@@ -762,6 +770,9 @@ impl TreeView {
                 1,
                 UiValue::from(e.row.label.as_str()),
             )?;
+            if let Some(mount) = rows.pool.row_mount(&e.key) {
+                row_pool::project_label_parts(mount, store, &e.row.label);
+            }
             if let Some(mut semantics) = tree.control_semantics(parts.item).cloned() {
                 semantics.label = Some(e.row.label.clone());
                 tree.set_control_semantics(parts.item, Some(semantics));

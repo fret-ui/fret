@@ -521,6 +521,7 @@ impl BaseRuntime {
                                 && let Some(visible) = entry.visible
                                 && let Some(row) = rows.pool.row_mount(key)
                             {
+                                row_pool::project_label_parts(row, store, &entry.row.label);
                                 let _ = Rows::position_row(
                                     tree,
                                     store,

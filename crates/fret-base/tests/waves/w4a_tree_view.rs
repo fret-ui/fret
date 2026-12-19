@@ -963,6 +963,121 @@ fn child(key: impl Into<RowKey>, parent: &str, label: &str) -> TreeRow<RowKey> {
 }
 
 #[test]
+fn tree_tail_inserts_bound_sibling_work_at_100k() {
+    use fret_base::TreeDelta;
+    let mut root = TreeRow::new_typed("parent", "Parent");
+    root.expanded = true;
+    let mut scene = Scene::new(60., 5, None, [root]);
+    for start in (0..100_000).step_by(500) {
+        let stats = scene
+            .runtime
+            .commit_tree_deltas(
+                &mut scene.tree,
+                &mut scene.store,
+                scene.id,
+                (start..start + 500)
+                    .map(|index| TreeDelta::Insert(child(index as u64, "parent", "Leaf"), index)),
+            )
+            .unwrap();
+        assert!(
+            stats.sibling_visits() <= 1000 && stats.reindexed() <= 1000,
+            "{stats:?}"
+        );
+    }
+    for index in 100_000..100_010 {
+        let stats = scene
+            .runtime
+            .insert_row(
+                &mut scene.tree,
+                &mut scene.store,
+                scene.id,
+                child(index as u64, "parent", "Leaf"),
+                index,
+            )
+            .unwrap();
+        assert!(
+            stats.sibling_visits() <= 2 && stats.reindexed() <= 2,
+            "{stats:?}"
+        );
+    }
+    for index in [0, 49_999, 99_999, 100_009] {
+        let info = scene
+            .view()
+            .row_info_by_key(&RowKey::Uint(index as u64))
+            .unwrap();
+        assert_eq!(
+            (info.index, info.position_in_set, info.size_of_set),
+            (index + 1, index + 1, 100_010)
+        );
+    }
+}
+
+#[test]
+fn tree_tail_ordinals_follow_edits_filter_cycles_and_rollback() {
+    use fret_base::TreeDelta;
+    let mut scene = Scene::new(100., 6, None, [TreeRow::new_typed("a", "Match A")]);
+    let check = |scene: &Scene, keys: &[&str]| {
+        assert_eq!(scene.view().visible_keys().len(), keys.len());
+        for (index, key) in keys.iter().enumerate() {
+            let info = scene.view().row_info(key).unwrap();
+            assert_eq!(
+                (info.index, info.position_in_set, info.size_of_set),
+                (index, index + 1, keys.len())
+            );
+            let node = scene.view().row_node(key).unwrap();
+            let semantics = scene.tree.control_semantics(node).unwrap();
+            assert_eq!(semantics.position_in_set, Some(index + 1));
+            assert_eq!(semantics.size_of_set, Some(keys.len()));
+        }
+    };
+    check(&scene, &["a"]);
+    for (key, label, pos, expected) in [
+        ("c", "Match C", 1, &["a", "c"][..]),
+        ("b", "Other", 1, &["a", "b", "c"][..]),
+    ] {
+        scene
+            .runtime
+            .insert_row(
+                &mut scene.tree,
+                &mut scene.store,
+                scene.id,
+                TreeRow::new_typed(key, label),
+                pos,
+            )
+            .unwrap();
+        check(&scene, expected);
+    }
+    for (filter, expected) in [("match", &["a", "c"][..]), ("", &["a", "b", "c"][..])] {
+        scene
+            .runtime
+            .set_tree_view_filter(&mut scene.tree, &mut scene.store, scene.id, filter)
+            .unwrap();
+        check(&scene, expected);
+    }
+    scene
+        .runtime
+        .remove_subtree(&mut scene.tree, &mut scene.store, scene.id, "a")
+        .unwrap();
+    check(&scene, &["b", "c"]);
+    assert!(
+        scene
+            .runtime
+            .commit_tree_deltas(
+                &mut scene.tree,
+                &mut scene.store,
+                scene.id,
+                [
+                    TreeDelta::Insert(TreeRow::new_typed("d", "D"), 2),
+                    TreeDelta::Insert(TreeRow::new_typed("e", "E"), 1),
+                    TreeDelta::Remove("missing".into()),
+                ]
+            )
+            .is_err()
+    );
+    check(&scene, &["b", "c"]);
+}
+
+#[test]
 fn t05_thousand_siblings_round_trip_in_order_with_stable_selection() {
     use fret_base::TreeDelta;
     let mut root = TreeRow::new_typed("root", "Root");
