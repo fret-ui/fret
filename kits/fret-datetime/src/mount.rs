@@ -1131,7 +1131,25 @@ impl DateTimeMount {
         mount: &MountedBlueprint,
         node: NodeId,
     ) -> Option<CalendarTarget> {
+        self.calendar_target_for_seat(tree, store, mount, node, tree.event_seat())
+    }
+
+    /// Resolves a click after dispatch, using the originating seat's focus scope.
+    pub fn calendar_target_for_seat(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: &MountedBlueprint,
+        node: NodeId,
+        seat: SeatId,
+    ) -> Option<CalendarTarget> {
         if !self.owns_calendar_part(tree, mount, node)
+            || !tree.can_interact_for_seat(
+                tree.interaction_root(node),
+                seat,
+                node,
+                Interaction::Activate,
+            )
             || tree
                 .semantic_flags(node)
                 .intersects(SemanticsFlags::HIDDEN | SemanticsFlags::DISABLED)
@@ -1144,7 +1162,7 @@ impl DateTimeMount {
                 return Some(CalendarTarget::Period(date));
             }
             // Day activation edits the value. Recheck even for clicks queued before projection.
-            tree.can_interact_in(tree.interaction_root(node), node, Interaction::Edit)
+            tree.can_interact_for_seat(tree.interaction_root(node), seat, node, Interaction::Edit)
                 .then_some(CalendarTarget::Day(date))
         } else if self.parts.part(DRILL_UP) == Some(node) {
             Some(CalendarTarget::DrillUp)
@@ -1156,6 +1174,29 @@ impl DateTimeMount {
                         .then_some(CalendarTarget::Page { forward, larger })
                 })
         }
+    }
+
+    /// Checks a mounted calendar key before forwarding it to the headless state.
+    /// Activating a period only drills down. Activating a day edits the selection.
+    pub fn calendar_key_allowed_for_seat(
+        &self,
+        tree: &UiTree,
+        seat: SeatId,
+        view: CalendarView,
+        key: &KeyCode,
+    ) -> bool {
+        let Some(grid) = self.parts.part(GRID) else {
+            return false;
+        };
+        let intent = if view == CalendarView::Day
+            && matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+        {
+            Interaction::Edit
+        } else {
+            Interaction::Activate
+        };
+        self.parts.owns(tree, grid)
+            && tree.can_interact_for_seat(tree.interaction_root(grid), seat, grid, intent)
     }
 
     /// Resolves an activation from the current accessibility snapshot.
@@ -1609,7 +1650,7 @@ impl DateTimeMount {
         PickerUpdate::ignored()
     }
 
-    /// Routes a segment key stroke through the composite's single edit session.
+    /// Routes a segment or calendar key stroke through the composite's single edit session.
     pub fn date_time_picker_key(
         &self,
         tree: &mut UiTree,
@@ -1618,7 +1659,7 @@ impl DateTimeMount {
         stroke: &KeyStroke,
         rtl: bool,
     ) -> PickerUpdate<DateTime> {
-        self.date_time_picker_key_for_seat(tree, state, node, stroke, rtl, SeatId::PRIMARY)
+        self.date_time_picker_key_for_seat(tree, state, node, stroke, rtl, tree.event_seat())
     }
 
     /// Routes a key stroke through the composite edit session of the dispatching seat.
@@ -1631,6 +1672,27 @@ impl DateTimeMount {
         rtl: bool,
         seat: SeatId,
     ) -> PickerUpdate<DateTime> {
+        if self.parts.part(GRID) == Some(node) {
+            if !self.live_binding(tree, DATE_TIME_PICKER_TAG)
+                || tree.focused_for_seat(seat) != Some(node)
+                || state
+                    .edit_binding()
+                    .is_some_and(|binding| binding != self.edit_binding)
+                || !self.calendar_key_allowed_for_seat(
+                    tree,
+                    seat,
+                    state.calendar().view(),
+                    &stroke.key,
+                )
+            {
+                return PickerUpdate::ignored();
+            }
+            return state.handle_calendar_key(
+                &stroke.key,
+                stroke.modifiers,
+                rtl || tree.resolved_layout_direction(node).is_rtl(),
+            );
+        }
         if self.spec.tag != DATE_TIME_PICKER_TAG.tag
             || !self.segment_key_allowed(tree, node, state.edit_binding(), stroke, seat)
         {
@@ -1749,7 +1811,7 @@ impl DateTimeMount {
             A::EDIT_TEXT => self
                 .editor_text(tree)
                 .map_or_else(PickerUpdate::ignored, |text| {
-                    if tree.focused() == Some(request.target) {
+                    if tree.focused_for_seat(tree.event_seat()) == Some(request.target) {
                         state.input(text)
                     } else {
                         state.commit_semantic_text(text)
@@ -1780,7 +1842,7 @@ impl DateTimeMount {
             state,
             segment,
             request,
-            tree.focused() != Some(request.target),
+            tree.focused_for_seat(tree.event_seat()) != Some(request.target),
         )
     }
 
@@ -1802,7 +1864,7 @@ impl DateTimeMount {
             state,
             segment,
             request,
-            tree.focused() != Some(request.target),
+            tree.focused_for_seat(tree.event_seat()) != Some(request.target),
         )
     }
 
@@ -1821,7 +1883,7 @@ impl DateTimeMount {
             return PickerUpdate::ignored();
         }
         let standalone = tree
-            .focused()
+            .focused_for_seat(tree.event_seat())
             .is_none_or(|node| !self.parts.owns(tree, node));
         if let Some(segment) = self.date_segment(tree, request.target) {
             return state.apply_date_segment(
@@ -1848,8 +1910,9 @@ impl DateTimeMount {
     fn valid_action(&self, tree: &UiTree, request: SemanticActionRequest) -> bool {
         self.parts.owns(tree, request.target)
             && tree.semantics_id(request.target) == request.semantics_id
-            && tree.semantic_action_allowed(
+            && tree.semantic_action_allowed_for_seat(
                 tree.interaction_root(request.target),
+                tree.event_seat(),
                 request.target,
                 request.action,
             )

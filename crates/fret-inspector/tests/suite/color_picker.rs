@@ -874,15 +874,14 @@ fn value_commit_requires_color_readback_before_recording_recent() {
     }
 }
 
-#[test]
-fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
+fn studio_pair() -> (UiTree, DataStore, MountedBlueprint) {
     let tags = [ColorPickerParts::STUDIO_TAG];
     let source = r#"@fret(1)
         component Picker() {
             state view: View = {}
             color_picker(picker_view: view) {
                 frame as part plane
-                frame as part hue_track
+                frame(w: 120px, h: 24px) as part hue_track
                 frame as part alpha_track
             }
         }
@@ -899,9 +898,15 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
         .unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mount = program
+    let mount = program
         .mount(&mut tree, &mut store, "Pair", Default::default())
         .unwrap();
+    (tree, store, mount)
+}
+
+#[test]
+fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
+    let (mut tree, mut store, mut mount) = studio_pair();
     let action_name = "shared.channel";
     let action = store.action_interner_mut().intern(action_name);
     let open = store.path("open");
@@ -1035,6 +1040,181 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
         store.get(right_path).and_then(UiValue::as_color).unwrap().a,
         0.75
     );
+}
+
+fn studio_channel() -> (ValueSkin, fret_data::frame::PublishedAction) {
+    let (mut tree, mut store, mut mount) = studio_pair();
+    let action = store.action_interner_mut().intern("ink.channel");
+    let open = store.path("open");
+    let path = store.path("tint");
+    let baseline = Color { a: 0.75, ..HDR };
+    assert!(store.set(open, true.into()));
+    assert!(store.set(path, baseline.into()));
+    let picker = mount.named_node("second").unwrap();
+    let popover = ColorPickerPopover::new(picker, picker, picker, open);
+    let mut session = ColorPickerSession::default();
+    session
+        .open_value(&mut tree, &mut store, &mount, popover, path, baseline)
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([800., 600.])));
+    let alpha = session.part(&tree, &mount, "alpha_track").unwrap();
+    let payload = UiValue::Object(std::sync::Arc::new(
+        [
+            ("channel".into(), "alpha".into()),
+            ("value".into(), 0.5.into()),
+        ]
+        .into(),
+    ));
+    tree.emit_trigger(alpha, action, Some(payload), ChangeSource::Mouse, SeatId(1));
+    let mut batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let mut published = batch.actions.pop().unwrap();
+    let UiAction::Trigger { tx, .. } = published.action else {
+        unreachable!()
+    };
+    published.edit = Some(AuthoredEdit {
+        tx,
+        phase: EditPhase::Live,
+        mode: fret_core::EditMode::Absolute(0.5.into()),
+        reason: ChangeReason::Drag,
+    });
+    (
+        ValueSkin {
+            tree,
+            store,
+            mount,
+            session,
+            path,
+            popover,
+        },
+        published,
+    )
+}
+
+impl ValueSkin {
+    fn deliver_channel(&mut self, action: &fret_data::frame::PublishedAction) -> bool {
+        let handled = self
+            .session
+            .handle_action(
+                &mut self.tree,
+                &mut self.store,
+                &self.mount,
+                action,
+                "ink.channel",
+            )
+            .unwrap();
+        self.session
+            .apply_value_edits(&mut self.tree, &mut self.store)
+            .unwrap();
+        handled
+    }
+
+    fn assert_alpha(&self, a: f32) {
+        let expected = Color { a, ..HDR };
+        assert_eq!(self.picker().picker().linear(), expected);
+        assert_eq!(
+            self.store.get(self.path).and_then(UiValue::as_color),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn studio_channel_rechecks_the_publishing_seat_and_rolls_back_after_a_modal_opens() {
+    for preview in [false, true] {
+        let (mut ui, mut action) = studio_channel();
+        let root = ui.mount.root();
+        if preview {
+            let scope = ui.mount.named_node("first").unwrap();
+            ui.tree.set_focus_scope(
+                scope,
+                Some(FocusScope {
+                    trap: true,
+                    ..Default::default()
+                }),
+            );
+            ui.tree
+                .set_control_focus_mode(scope, Some(fret_core::FocusMode::All));
+            assert!(ui.tree.set_focus_for_seat(root, SeatId::PRIMARY, scope));
+            assert!(ui.deliver_channel(&action));
+            ui.assert_alpha(0.5);
+        }
+        action.edit.as_mut().unwrap().phase = EditPhase::Commit;
+        let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+        ui.tree
+            .open_presentation(OpenPresentation::surface(
+                root,
+                Layer::new(modal, LayerKind::Modal),
+            ))
+            .unwrap();
+        assert_eq!(ui.deliver_channel(&action), preview);
+        ui.assert_alpha(0.75);
+        assert!(!ui.picker().is_previewing());
+        assert!(ui.picker().picker().recent_swatches().is_empty());
+    }
+}
+
+#[test]
+fn live_studio_alpha_excludes_other_seats_rail_edits_until_cancel() {
+    let (mut ui, mut action) = studio_channel();
+    assert!(ui.deliver_channel(&action));
+    ui.assert_alpha(0.5);
+    let root = ui.mount.root();
+    let hue = ui.session.part(&ui.tree, &ui.mount, "hue_track").unwrap();
+    let seat = SeatId(2);
+    let device = InputDeviceId(42);
+    ui.tree.set_pointer_device_seat(device, seat);
+    assert!(ui.tree.set_focus_for_seat(root, seat, hue));
+    let response = ui.input(
+        device,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Arrow(NavDirection::Right), Default::default()),
+            repeat: false,
+        },
+        |_, _, _| None,
+    );
+    assert_eq!(response.seat, seat);
+    assert_eq!(ui.tree.input_control_key(), Some(hue));
+    let request = SemanticActionRequest::new(&ui.tree, hue, A::SET_VALUE, Some(120.));
+    let adjust = |ui: &mut ValueSkin| {
+        ui.tree.with_input_origin(root, seat, |tree| {
+            ui.session
+                .dispatch_semantic(tree, &mut ui.store, root, request)
+                .unwrap()
+        })
+    };
+    assert!(!adjust(&mut ui));
+    let bounds = ui.tree.visual_bounds(hue).unwrap();
+    let point = [bounds.x + 60., bounds.y + 12.];
+    let response = ui.input(
+        device,
+        InputEvent::PointerDown {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            point,
+        },
+        |_, _, _| None,
+    );
+    assert_eq!(response.target, Some(hue));
+    ui.input(
+        device,
+        InputEvent::PointerUp {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            point,
+        },
+        |_, _, _| None,
+    );
+    assert!(!ui.picker().has_pending_events());
+    ui.session
+        .apply_value_edits(&mut ui.tree, &mut ui.store)
+        .unwrap();
+    ui.assert_alpha(0.5);
+    action.edit.as_mut().unwrap().phase = EditPhase::Cancel;
+    assert!(ui.deliver_channel(&action));
+    ui.assert_alpha(0.75);
+    assert!(!ui.picker().is_previewing());
+    assert!(ui.picker().picker().recent_swatches().is_empty());
+    assert!(adjust(&mut ui));
 }
 
 const DOCUMENT: DocumentId = DocumentId(1);
@@ -2098,6 +2278,43 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
                 .settle_text_commits(&mut skin.tree, &mut skin.store, &skin.mount)
                 .unwrap()
         );
+        assert!(skin.events().is_empty());
+    }
+}
+
+#[test]
+fn read_only_saved_and_recent_swatches_cannot_commit_a_color() {
+    let mut skin = Skin::new();
+    skin.click("keep");
+    let request = skin.eyedropper();
+    assert!(
+        skin.picker
+            .resolve_eyedropper(&skin.tree, &mut skin.store, request, Some(Color::BLACK))
+            .unwrap()
+    );
+    let sampled = skin.color();
+    assert!(
+        skin.picker
+            .accept_edit(&mut skin.tree, &mut skin.store, request.id, sampled)
+            .unwrap()
+    );
+    skin.events();
+    let baseline = Color::from_linear(0.2, 0.3, 0.4, 0.75);
+    skin.picker
+        .replace_color(&mut skin.tree, &mut skin.store, baseline)
+        .unwrap();
+    skin.flush();
+    let root = skin.picker.parts().root();
+    skin.tree
+        .set_pseudo_state(root, PseudoState::READ_ONLY, true);
+    for part in ["saved_swatch", "recent_swatch"] {
+        let node = skin
+            .mount
+            .live_nodes()
+            .find(|&node| skin.mount.part(node) == Some(part))
+            .unwrap();
+        skin.click_node(node);
+        assert_eq!(skin.color(), baseline);
         assert!(skin.events().is_empty());
     }
 }

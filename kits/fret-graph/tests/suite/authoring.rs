@@ -860,6 +860,37 @@ fn keyboard_wiring_skips_a_deselected_range_head() {
     let cycle = key(KeyCode::Character("]".into()), false, true);
     send(&mut graph, &mut host, cycle.clone());
     assert_eq!(graph.focused_port(), Some(PortRef::new(A, OUT)));
+    let projection = fret_graph::GraphProjection::read(&graph);
+    assert_eq!(projection.active_node, Some(A));
+    assert_eq!(projection.active_port, Some(PortRef::new(A, OUT)));
+    assert_eq!(projection.active_node_name.as_deref(), Some("1"));
+    assert_eq!(projection.active_port_name.as_deref(), Some("Signal"));
+    let tags = &[fret_graph::GRAPH_CANVAS_TAG];
+    let blueprint = fret_data::blueprint::parse_blueprint_with_tags(
+        r#"@fret(1)
+        export component Canvas() wraps headless::GraphCanvas {
+            render_slot &graph(w: 400px, h: 300px, a11y_label: "Graph")
+        }"#,
+        tags,
+    )
+    .unwrap();
+    let mut store = fret_data::DataStore::new();
+    let path = store.path("editor.graph");
+    assert!(store.set(path, fret_core::UiValue::Object(Default::default())));
+    let mut ui =
+        fret_test::FretTester::mount_with_store(blueprint, "Canvas", (400., 300.), tags, store)
+            .unwrap();
+    ui.with_mount(|tree, store, _, mount| {
+        let node = mount.named_node("graph").unwrap();
+        let binding = fret_graph::GraphMount::bind(tree, store, mount, node, path).unwrap();
+        assert!(binding.publish(&graph, tree, store, mount));
+        assert_eq!(
+            tree.semantic_node(node).unwrap().description.as_deref(),
+            Some("Active node: 1. Active port: Signal")
+        );
+    })
+    .unwrap();
+    assert_eq!(graph.active_node_for_seat(SeatId::PRIMARY).unwrap().id, B);
     send(&mut graph, &mut host, key(KeyCode::Enter, false, true));
     assert_eq!(
         graph.connection_preview().unwrap().fixed,
