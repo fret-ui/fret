@@ -2536,8 +2536,12 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
     }
 }
 
-#[test]
-fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
+fn mounted_composite() -> (
+    FretTester,
+    DateTimeMount,
+    DateTimePickerState,
+    fret_data::PathId,
+) {
     let clock = |minute| Time::new(9, minute, 0, 0).unwrap();
     let baseline = date(20).to_datetime(clock(30));
     let mut state = DateTimePickerState::new(
@@ -2570,7 +2574,7 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
         },
     )
     .unwrap();
-    let mut mounted = tester
+    let mounted = tester
         .with_mount(|tree, _, _, mount| {
             let root = mount
                 .live_nodes()
@@ -2587,6 +2591,159 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
             .count(),
         0
     );
+    tester
+        .with_mount(|tree, store, _, mount| {
+            assert!(mounted.project_date_time_picker(tree, store, mount, &state, &labels));
+        })
+        .unwrap();
+    (tester, mounted, state, path)
+}
+
+#[test]
+fn read_only_calendar_browses_without_staging_or_committing_a_day() {
+    let (mut tester, mounted, mut state, _) = mounted_composite();
+    let grid = mounted.parts().part(PartId("grid")).unwrap();
+    let picker = mounted.parts().root();
+    let baseline = state.value();
+    tester
+        .tree
+        .set_pseudo_state(picker, PseudoState::READ_ONLY, true);
+    assert!(tester.tree.set_focus_in(tester.root(), grid));
+    let key = |tester: &mut FretTester, state: &mut DateTimePickerState, code| {
+        mounted.date_time_picker_key(
+            &mut tester.tree,
+            state,
+            grid,
+            &KeyStroke::logical(code, Modifiers::default()),
+            false,
+        )
+    };
+    assert!(key(&mut tester, &mut state, KeyCode::Arrow(NavDirection::Right)).handled);
+    assert_eq!(state.calendar().focused_date(), date(21));
+    for code in [KeyCode::Enter, KeyCode::Space, KeyCode::NumpadEnter] {
+        let update = key(&mut tester, &mut state, code);
+        assert!(!update.handled);
+        assert_eq!(update.edits().count(), 0);
+    }
+    assert_eq!(state.blur().edits().count(), 0);
+    assert_eq!(state.displayed(), Some(baseline));
+    assert_eq!(
+        state.calendar().selection(),
+        CalendarSelection::Single(date(20))
+    );
+    assert!(state.edit_session().active_tx().is_none());
+    for code in [
+        KeyCode::PageDown,
+        KeyCode::PageUp,
+        KeyCode::Home,
+        KeyCode::End,
+    ] {
+        assert!(key(&mut tester, &mut state, code).handled);
+    }
+    for view in [CalendarView::Month, CalendarView::Year] {
+        CalendarTarget::DrillUp.activate_date_time(&mut state);
+        assert_eq!(state.calendar().view(), view);
+    }
+    for view in [CalendarView::Month, CalendarView::Day] {
+        assert!(key(&mut tester, &mut state, KeyCode::Enter).handled);
+        assert_eq!(state.calendar().view(), view);
+    }
+    assert_eq!(state.blur().edits().count(), 0);
+    tester
+        .tree
+        .set_pseudo_state(picker, PseudoState::READ_ONLY, false);
+    assert!(key(&mut tester, &mut state, KeyCode::Arrow(NavDirection::Right)).handled);
+    let selected = state.calendar().focused_date();
+    let update = key(&mut tester, &mut state, KeyCode::Enter);
+    assert_eq!(
+        update.edits().map(|edit| edit.phase).collect::<Vec<_>>(),
+        [EditPhase::Begin, EditPhase::Live]
+    );
+    let commit = state.blur().edits().next().unwrap();
+    assert_eq!(
+        (commit.phase, commit.value.date()),
+        (EditPhase::Commit, selected)
+    );
+}
+
+#[test]
+fn calendar_activation_uses_the_originating_seat_and_honors_global_modals() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        behaviors::{FocusScope, OpenPresentation},
+        semantics::SemanticsActions,
+    };
+    let (mut tester, mounted, mut state, _) = mounted_composite();
+    let root = tester.root();
+    let seat = SeatId(1);
+    let day = tester
+        .with_mount(|tree, store, _, mount| {
+            mounted
+                .parts()
+                .nodes(PartId("day"))
+                .find(|&node| {
+                    mounted.calendar_target(tree, store, mount, node)
+                        == Some(CalendarTarget::Day(date(21)))
+                })
+                .unwrap()
+        })
+        .unwrap();
+    let request = SemanticActionRequest::new(&tester.tree, day, SemanticsActions::ACTIVATE, None);
+    let scope = tester.tree.spawn(NodeKind::Box, NodeStyle::default());
+    let local = tester.tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| s.focus_mode = fret_core::FocusMode::All),
+    );
+    tester.tree.append_child(root, scope).unwrap();
+    tester.tree.append_child(scope, local).unwrap();
+    tester.tree.set_focus_scope(
+        scope,
+        Some(FocusScope {
+            trap: true,
+            ..Default::default()
+        }),
+    );
+    assert!(tester.tree.set_focus_for_seat(root, SeatId::PRIMARY, local));
+    let activate =
+        |tester: &mut FretTester, state: &mut DateTimePickerState, seat, allowed: bool| {
+            tester
+                .with_mount(|tree, store, _, mount| {
+                    tree.with_input_origin(root, seat, |tree| {
+                        let expected = allowed.then_some(CalendarTarget::Day(date(21)));
+                        assert_eq!(mounted.calendar_target(tree, store, mount, day), expected);
+                        assert_eq!(
+                            mounted.calendar_action(tree, store, mount, request),
+                            expected
+                        );
+                        mounted.date_time_picker_action(tree, store, mount, state, request)
+                    })
+                })
+                .unwrap()
+        };
+    assert!(!activate(&mut tester, &mut state, SeatId::PRIMARY, false).handled);
+    let update = activate(&mut tester, &mut state, seat, true);
+    assert!(
+        update
+            .edits()
+            .any(|edit| edit.phase == EditPhase::Commit && edit.value.date() == date(21))
+    );
+    let modal = tester.tree.spawn(NodeKind::Box, NodeStyle::default());
+    tester
+        .tree
+        .open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
+    assert!(!activate(&mut tester, &mut state, seat, false).handled);
+}
+
+#[test]
+fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
+    let (mut tester, mut mounted, mut state, path) = mounted_composite();
+    let clock = |minute| Time::new(9, minute, 0, 0).unwrap();
+    let baseline = state.value();
+    let labels = CalendarLocaleLabels::default();
     let day = mounted.date_segment_node(DateSegment::Day).unwrap();
     let minute = mounted.time_segment_node(TimeSegment::Minute).unwrap();
     let project =

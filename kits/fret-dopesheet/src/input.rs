@@ -7,7 +7,7 @@ use dopesheet::interaction::{
 };
 use fret_core::{
     CursorIcon, InputEvent, KeyCode, Modifiers, NavDirection, OccupantId, PointerButton, PointerId,
-    UiTree, behaviors::Interaction,
+    SeatId, UiTree, behaviors::Interaction,
 };
 use fret_render::Rect;
 
@@ -37,6 +37,7 @@ pub struct DopesheetOutcome {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Capture {
+    seat: SeatId,
     id: PointerId,
     physical: PointerButton,
     routed: Button,
@@ -80,6 +81,7 @@ impl DopesheetInput {
     /// Route surface events for a live occupant after the host's hit/clip routing.
     /// Invert ancestor and node transforms into the same layout space as overlay paint.
     /// Read-only panes allow selection and navigation. Losing edit eligibility cancels a drag.
+    /// After dispatch, use [UiTree::with_input_origin] to carry the response seat for pointer events.
     pub fn handle_tree_event(
         &mut self,
         session: &mut DopesheetSession,
@@ -149,8 +151,16 @@ impl DopesheetInput {
         modifiers: Modifiers,
     ) -> Result<DopesheetOutcome> {
         let capture = session.capture;
-        if let (Some(c), Some(id)) = (capture, event.pointer_id())
-            && (c.id != id
+        let seat = event
+            .explicit_seat()
+            .unwrap_or_else(|| tree.map_or(SeatId::PRIMARY, |(tree, _)| tree.event_seat()));
+        // A foreign event can be the first notification that the owner lost permission.
+        let owner = capture.map_or(seat, |c| c.seat);
+        let access = pane_access(session, tree, owner);
+        if access.is_some()
+            && let Some(c) = capture
+            && (c.seat != seat && !matches!(event, InputEvent::WindowFocus(false))
+                || event.pointer_id().is_some_and(|id| c.id != id)
                 || matches!(event, InputEvent::PointerDown { button, .. } | InputEvent::PointerUp { button, .. } if *button != c.physical))
         {
             return Ok(DopesheetOutcome::default());
@@ -169,7 +179,11 @@ impl DopesheetInput {
         if compare_selection {
             self.previous.clone_from(session.selection());
         }
-        let effect = match route(session, pane, clip, tree, event, modifiers) {
+        let routed = match access {
+            Some(access) => route(session, pane, clip, tree, event, modifiers, access),
+            None => blur(session),
+        };
+        let effect = match routed {
             Ok(effect) => effect,
             Err(error) => {
                 let _ = blur(session);
@@ -235,6 +249,46 @@ fn local(pane: Rect, [x, y]: [f32; 2]) -> Option<(f32, f32)> {
     .then_some(point)
 }
 
+struct PaneAccess {
+    seat: SeatId,
+    editable: bool,
+}
+
+fn pane_access(
+    s: &DopesheetSession,
+    tree: Option<(&UiTree, OccupantId)>,
+    seat: SeatId,
+) -> Option<PaneAccess> {
+    let Some((tree, id)) = tree else {
+        return Some(PaneAccess {
+            seat,
+            editable: true,
+        });
+    };
+    if !id.is_live_in(tree)
+        || s.capture
+            .and_then(|c| c.layout.transform)
+            .is_some_and(|(owner, _)| owner != id)
+    {
+        return None;
+    }
+    let root = tree.interaction_root(id.node);
+    if tree.can_interact_for_seat(root, seat, id.node, Interaction::Edit) {
+        return Some(PaneAccess {
+            seat,
+            editable: true,
+        });
+    }
+    // Curve edits hold a preview lease. Clip edits keep their draft in the view.
+    (s.doc().preview().active_lease().is_none()
+        && s.view().clip_feasibility().is_none()
+        && tree.can_interact_for_seat(root, seat, id.node, Interaction::Activate))
+    .then_some(PaneAccess {
+        seat,
+        editable: false,
+    })
+}
+
 fn route(
     s: &mut DopesheetSession,
     pane: Rect,
@@ -242,25 +296,8 @@ fn route(
     tree: Option<(&UiTree, OccupantId)>,
     event: &InputEvent,
     m: Modifiers,
+    PaneAccess { seat, editable }: PaneAccess,
 ) -> Result<InputOutcome> {
-    let editable = if let Some((tree, id)) = tree {
-        if !id.is_live_in(tree) {
-            return blur(s);
-        }
-        let root = tree.interaction_root(id.node);
-        let editable = tree.can_interact_in(root, id.node, Interaction::Edit);
-        // Curve edits hold a preview lease. Clip edits keep their draft in the view.
-        if !editable
-            && (s.doc().preview().active_lease().is_some()
-                || s.view().clip_feasibility().is_some()
-                || !tree.can_interact_in(root, id.node, Interaction::Activate))
-        {
-            return blur(s);
-        }
-        editable
-    } else {
-        true
-    };
     // A repeated physical down means the previous up was lost. Reject this down
     // after releasing capture, so the presenter never needs two effects in one event.
     if s.capture.is_some() && matches!(event, InputEvent::PointerDown { .. }) {
@@ -380,6 +417,7 @@ fn route(
             })?;
             if effect.consumed {
                 s.capture = Some(Capture {
+                    seat,
                     id,
                     physical,
                     routed: button,

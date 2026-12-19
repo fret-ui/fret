@@ -403,6 +403,7 @@ impl<T> ColorPickerSession<T> {
             action,
             payload,
             tx,
+            seat,
             ..
         } = &published.action
             && store.action_interner().resolve(*action) == Some(channel_action)
@@ -410,7 +411,7 @@ impl<T> ColorPickerSession<T> {
             if !controller.parts.live(tree, store)
                 || !(controller.parts.owns_channel_source(tree, mount, *source)
                     || published.edit_phase() == Some(EditPhase::Cancel)
-                        && controller.owns_channel_cancel(*source, *tx))
+                        && controller.owns_channel(*source, *seat, *tx))
             {
                 return Ok(false);
             }

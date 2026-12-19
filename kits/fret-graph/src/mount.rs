@@ -42,8 +42,11 @@ pub struct GraphProjection {
 
 impl GraphProjection {
     pub fn read(graph: &GraphController) -> Self {
-        let active_node = graph.active_node();
         let active_port = graph.active_port();
+        // Port focus can skip a deselected range head. Keep the range cursor independent.
+        let active_node = active_port
+            .and_then(|port| graph.snapshot().node(port.node))
+            .or_else(|| graph.active_node());
         Self {
             lod: graph.lod(),
             zoom: graph.view().zoom(),

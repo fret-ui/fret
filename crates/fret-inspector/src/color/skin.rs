@@ -557,6 +557,7 @@ struct Gesture {
 
 #[derive(Debug, Clone, Copy)]
 struct ChannelGesture {
+    seat: SeatId,
     source: NodeId,
     tx: TransactionId,
     field: ColorNumber,
@@ -677,7 +678,18 @@ impl ColorPickerController {
 
     /// True while a continuous edit owns a working color.
     pub fn is_previewing(&self) -> bool {
-        self.gesture.is_some() || self.channel.is_some() || self.sample.is_some()
+        self.has_active_edit() || self.sample.is_some()
+    }
+
+    fn has_active_edit(&self) -> bool {
+        self.gesture.is_some() || self.channel.is_some()
+    }
+
+    fn can_edit(&self, tree: &UiTree, surface: NodeId, seat: SeatId, source: NodeId) -> bool {
+        // Studio may forward a channel action from an ancestor of the picker.
+        self.parts.read_only != Some(true)
+            && tree.can_interact_for_seat(surface, seat, self.parts.root, Interaction::Edit)
+            && tree.can_interact_for_seat(surface, seat, source, Interaction::Edit)
     }
 
     /// Consume pending edits for an inspector-bound picker. Refresh the controller's
@@ -1017,6 +1029,8 @@ impl ColorPickerController {
     ) -> Result<bool, ColorSkinError> {
         let UiAction::Trigger {
             source,
+            seat,
+            surface,
             tx,
             payload: Some(payload),
             ..
@@ -1029,15 +1043,15 @@ impl ColorPickerController {
             || !self.parts.live(tree, store)
             || !published.is_deliverable_in(tree)
             || tx.0 <= self.action_floor
-            || self.parts.read_only == Some(true)
             || self.gesture.is_some()
             || self.sample.is_some()
         {
             return Ok(false);
         }
         let phase = published.edit_phase().unwrap_or(EditPhase::Commit);
-        if phase == EditPhase::Cancel {
-            if self.owns_channel_cancel(*source, *tx) {
+        let owns_channel = self.owns_channel(*source, *seat, *tx);
+        if phase == EditPhase::Cancel || !self.can_edit(tree, surface.root, *seat, *source) {
+            if owns_channel {
                 self.cancel_channel();
                 self.publish(tree, store)?;
                 return Ok(true);
@@ -1051,7 +1065,7 @@ impl ColorPickerController {
             return Ok(false);
         };
         let before = match self.channel {
-            Some(gesture) if gesture.tx == *tx && gesture.field == field => gesture.before,
+            Some(gesture) if owns_channel && gesture.field == field => gesture.before,
             None => self.picker.working,
             _ => return Ok(false),
         };
@@ -1059,6 +1073,7 @@ impl ColorPickerController {
         self.picker.working = before;
         if session && self.channel.is_none() {
             self.channel = Some(ChannelGesture {
+                seat: *seat,
                 source: *source,
                 tx: *tx,
                 field,
@@ -1091,9 +1106,10 @@ impl ColorPickerController {
     }
 
     /// A cancel can arrive after its source part unmounts.
-    fn owns_channel_cancel(&self, source: NodeId, tx: TransactionId) -> bool {
-        self.channel
-            .is_some_and(|gesture| gesture.tx == tx && gesture.source == source)
+    fn owns_channel(&self, source: NodeId, seat: SeatId, tx: TransactionId) -> bool {
+        self.channel.is_some_and(|gesture| {
+            gesture.tx == tx && gesture.source == source && gesture.seat == seat
+        })
     }
 
     fn cancel_channel(&mut self) {
@@ -1144,7 +1160,7 @@ impl ColorPickerController {
             return Ok(false);
         }
         validate_color(canonical)?;
-        if self.gesture.is_none() && self.picker.linear() != canonical {
+        if !self.has_active_edit() && self.picker.linear() != canonical {
             self.picker.replace_color(canonical)?;
             self.publish(tree, store)?;
         }
@@ -1240,7 +1256,7 @@ impl ColorPickerController {
     ) -> Result<bool, ColorSkinError> {
         if !self.open
             || !self.parts.live(tree, store)
-            || self.gesture.is_some()
+            || self.has_active_edit()
             || surface != tree.interaction_root(self.parts.root)
             || request.semantics_id != tree.semantics_id(request.target)
             || !matches!(request.action, A::INCREMENT | A::DECREMENT | A::SET_VALUE)
@@ -1448,7 +1464,7 @@ impl ColorPickerController {
             let SettlementOutcome::Applied { revision } = receipt.outcome else {
                 continue;
             };
-            if self.gesture.is_some()
+            if self.has_active_edit()
                 || !commit.editor.is_live_in(tree)
                 || !commit.surface.is_live_in(tree)
                 || commit
@@ -1554,7 +1570,7 @@ impl ColorPickerController {
                             self.publish(tree, store)?;
                         }
                     } else if *phase == EditPhase::Commit
-                        && self.gesture.is_none()
+                        && !self.has_active_edit()
                         && port.matches_binding(mount)
                         && tree.can_interact_for_seat(
                             surface.root,
@@ -1589,12 +1605,21 @@ impl ColorPickerController {
                 }
                 if self.open
                     && tx.0 > self.action_floor
-                    && tree.can_interact_for_seat(
-                        surface.root,
-                        *seat,
-                        *source,
-                        Interaction::Activate,
-                    )
+                    && match command {
+                        Command::Swatch(_) | Command::Sample => {
+                            self.can_edit(tree, surface.root, *seat, *source)
+                        }
+                        Command::Close
+                        | Command::CancelSample
+                        | Command::Plane(_)
+                        | Command::Readout(_)
+                        | Command::Save => tree.can_interact_for_seat(
+                            surface.root,
+                            *seat,
+                            *source,
+                            Interaction::Activate,
+                        ),
+                    }
                 {
                     if matches!(command, Command::Sample) {
                         self.start_sample(tree, store, mount, surface, *seat)?;
@@ -1673,7 +1698,7 @@ impl ColorPickerController {
             }
             return Ok(());
         }
-        if surface != tree.interaction_root(self.parts.root) {
+        if self.has_active_edit() || surface != tree.interaction_root(self.parts.root) {
             return Ok(());
         }
         self.queue_unchanged_alpha_commit(tree, store, surface, event, response);
@@ -1838,7 +1863,7 @@ impl ColorPickerController {
         match command {
             Command::Close => return self.close(tree, store),
             Command::CancelSample => self.cancel_sample(),
-            _ if self.gesture.is_some() => return Ok(()),
+            _ if self.has_active_edit() => return Ok(()),
             Command::Plane(plane) => {
                 self.cancel_text(tree);
                 self.picker.set_plane(plane);
@@ -1881,7 +1906,7 @@ impl ColorPickerController {
         surface: SurfaceOrigin,
         seat: SeatId,
     ) -> Result<(), ColorSkinError> {
-        if self.sample.is_some() || self.gesture.is_some() {
+        if self.is_previewing() {
             return Ok(());
         }
         let Some(plane) = self

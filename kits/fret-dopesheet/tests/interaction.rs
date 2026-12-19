@@ -1292,7 +1292,20 @@ fn routed_key_drag_requires_edit_eligibility_through_release() {
     assert_eq!(e.s.history().undo_len(), 1);
 
     for state in [PseudoState::READ_ONLY, PseudoState::DISABLED] {
-        for next in [up(130., 40.), motion(135., 40.)] {
+        for next in [
+            up(130., 40.),
+            motion(135., 40.),
+            InputEvent::PointerMove {
+                id: PointerId::Touch(1),
+                point: point(140., 40.),
+                delta: [0., 0.],
+            },
+            InputEvent::PointerUp {
+                id: PointerId::Mouse,
+                point: point(130., 40.),
+                button: PointerButton::Middle,
+            },
+        ] {
             let (mut e, mut tree, pane) = preview();
             tree.set_pseudo_state(pane.node, state, true);
             let cancelled = e.routed(&tree, pane, next);
@@ -1309,6 +1322,66 @@ fn routed_key_drag_requires_edit_eligibility_through_release() {
             assert_eq!(e.s.history().undo_len(), 0);
         }
     }
+}
+
+#[test]
+fn drag_permissions_follow_the_capture_owner_across_local_traps_and_modals() {
+    use fret_core::{
+        FocusMode, NodeKind, NodeStyle, SeatId,
+        behaviors::{FocusScope, Layer, LayerKind, OpenPresentation},
+    };
+    let (mut tree, pane) = routed_canvas();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let scope = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let local = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+    );
+    tree.append_child(root, pane.node).unwrap();
+    tree.append_child(root, scope).unwrap();
+    tree.append_child(scope, local).unwrap();
+    tree.set_focus_scope(
+        scope,
+        Some(FocusScope {
+            trap: true,
+            ..Default::default()
+        }),
+    );
+    let mut e = Editor::new(false);
+    let send = |tree: &mut UiTree, e: &mut Editor, event| {
+        tree.with_input_origin(root, SeatId(1), |tree| e.routed(tree, pane, event))
+    };
+    assert!(send(&mut tree, &mut e, down(100., 40.)).capture_requested);
+    assert!(tree.set_focus_for_seat(root, SeatId::PRIMARY, local));
+    send(&mut tree, &mut e, motion(130., 40.));
+    // The same pointer ID on the trapped seat cannot finish or cancel this preview.
+    assert_eq!(
+        e.routed(&tree, pane, up(150., 40.)),
+        DopesheetOutcome::default()
+    );
+    assert_eq!(
+        e.s.rebuild_snapshot().unwrap().dopesheet_keys[0].tick,
+        Tick(130)
+    );
+    assert!(send(&mut tree, &mut e, up(130., 40.)).document_changed);
+    assert_eq!(e.times()[0], Tick(130));
+    assert!(send(&mut tree, &mut e, down(130., 40.)).capture_requested);
+    send(&mut tree, &mut e, motion(160., 40.));
+    assert_eq!(
+        e.s.rebuild_snapshot().unwrap().dopesheet_keys[0].tick,
+        Tick(160)
+    );
+    let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.open_presentation(OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
+    let cancelled = send(&mut tree, &mut e, up(160., 40.));
+    assert!(cancelled.capture_released && !cancelled.document_changed);
+    assert!(e.s.doc().preview().active_lease().is_none());
+    assert_eq!(e.times()[0], Tick(130));
+    assert_eq!(e.s.history().undo_len(), 1);
 }
 
 #[test]

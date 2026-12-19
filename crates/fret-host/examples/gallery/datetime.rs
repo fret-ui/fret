@@ -172,17 +172,21 @@ impl ScheduleMount {
         mount: &MountedBlueprint,
         node: NodeId,
         keyboard: bool,
+        seat: SeatId,
     ) -> bool {
         if let Some(target) = self
             .calendar
-            .calendar_target(&ui.tree, &ui.store, mount, node)
+            .calendar_target_for_seat(&ui.tree, &ui.store, mount, node, seat)
         {
             target.activate(&mut self.state.calendar);
-        } else if let Some(target) = self.popup.calendar_target(&ui.tree, &ui.store, mount, node) {
+        } else if let Some(target) = self
+            .popup
+            .calendar_target_for_seat(&ui.tree, &ui.store, mount, node, seat)
+        {
             target.activate_picker(&mut self.state.date);
         } else if let Some(target) = self
             .composite
-            .calendar_target(&ui.tree, &ui.store, mount, node)
+            .calendar_target_for_seat(&ui.tree, &ui.store, mount, node, seat)
         {
             target.activate_date_time(&mut self.state.composite);
         } else if self
@@ -312,7 +316,7 @@ impl ScheduleMount {
                     ui.tree
                         .occupant_id(node)
                         .is_some_and(|hit| owner == Some((seat, hit)))
-                        && self.activate(ui, mount, node, false)
+                        && self.activate(ui, mount, node, false, seat)
                 })
             }
             InputEvent::KeyDown { stroke, repeat } if !response.ime_owned => {
@@ -328,7 +332,7 @@ impl ScheduleMount {
                     } else if !repeat
                         && !stroke.modifiers.shortcut()
                         && matches!(stroke.key, KeyCode::Enter | KeyCode::Space)
-                        && self.activate(ui, mount, node, true)
+                        && self.activate(ui, mount, node, true, seat)
                     {
                         true
                     } else {
@@ -357,7 +361,9 @@ impl ScheduleMount {
         let target_grid = |control: &DateTimeMount, view: CalendarView| {
             let grid = control.parts().part(PartId("grid"))?;
             if grid == node {
-                return Some(grid);
+                return control
+                    .calendar_key_allowed_for_seat(&ui.tree, seat, view, &stroke.key)
+                    .then_some(grid);
             }
             if stroke.key != KeyCode::Escape || view == CalendarView::Day {
                 return None;
@@ -372,7 +378,7 @@ impl ScheduleMount {
                     } else {
                         part == grid
                             || control
-                                .calendar_target(&ui.tree, &ui.store, mount, part)
+                                .calendar_target_for_seat(&ui.tree, &ui.store, mount, part, seat)
                                 .is_some()
                     }
                 })
@@ -633,6 +639,41 @@ mod tests {
             assert_eq!(date.edit_session().active_tx(), Some(tx));
             assert_eq!(ui.tree.text_edit(input).unwrap().draft(), draft);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn calendar_grid_browses_but_cannot_select_a_day_while_read_only() -> Result<()> {
+        let (mut gallery, id, mut ui) = schedule()?;
+        let schedule = &gallery.app.date_times[&id];
+        let root = schedule.calendar.parts().root();
+        let grid = schedule.calendar.parts().part(PartId("grid")).unwrap();
+        let baseline = schedule.state.calendar.selection();
+        ui.tree
+            .set_pseudo_state(root, fret_core::PseudoState::READ_ONLY, true);
+        assert!(ui.tree.set_focus_in(ui.root, grid));
+        for key in [
+            KeyCode::Arrow(fret_core::NavDirection::Right),
+            KeyCode::Enter,
+            KeyCode::Space,
+            KeyCode::NumpadEnter,
+        ] {
+            dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(key));
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            assert_eq!(
+                gallery.app.date_times[&id].state.calendar.selection(),
+                baseline
+            );
+        }
+        let focused = gallery.app.date_times[&id].state.calendar.focused_date();
+        assert_eq!(focused, Date::new(2026, 2, 15)?);
+        ui.tree
+            .set_pseudo_state(root, fret_core::PseudoState::READ_ONLY, false);
+        dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(KeyCode::Enter));
+        assert_eq!(
+            gallery.app.date_times[&id].state.calendar.selection(),
+            fret_datetime::CalendarSelection::Single(focused)
+        );
         Ok(())
     }
 
