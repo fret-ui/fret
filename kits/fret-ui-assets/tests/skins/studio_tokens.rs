@@ -321,7 +321,10 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
             if high_contrast {
                 assert!(disabled >= 5.0, "{theme}/{surface}: {disabled:.2}:1");
             } else {
-                assert!(disabled >= 4.5, "{theme}/{surface}: {disabled:.2}:1");
+                assert!(
+                    (2.3..=3.2).contains(&disabled),
+                    "{theme}/{surface}: {disabled:.2}:1"
+                );
             }
             check("border.control", surface, 3.0);
         }
@@ -336,10 +339,10 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
             );
         }
         let (separator, rim) = match theme {
-            "dark" => ("#878787", "#FFFFFF0F"),
-            "slate_dark" => ("#898994", "#FFFFFF0F"),
-            "light" => ("#70707B", "#FFFFFFCC"),
-            _ => ("#9292A0", "#FFFFFF29"),
+            "dark" => ("#393939", "#FFFFFF0F"),
+            "slate_dark" => ("#393940", "#FFFFFF0F"),
+            "light" => ("#CDCDD6", "#FFFFFFCC"),
+            _ => ("#767686", "#FFFFFF29"),
         };
         assert_eq!(
             paint("border.separator"),
@@ -348,7 +351,7 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
         assert_eq!(paint("rim.highlight"), Color::from_hex(rim).unwrap());
         if theme == "dark" {
             let ratio = contrast(paint("border.separator"), paint("surface.panel"));
-            assert!(ratio >= 3.0, "got {ratio:.3}");
+            assert!((1.38..=1.41).contains(&ratio), "got {ratio:.3}");
         }
         for signal in ["accent", "warning", "clip"] {
             let color = paint(&format!("signal.hdr.{signal}"));

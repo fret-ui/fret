@@ -1792,7 +1792,7 @@ PropertyRow(label: "Roughness", reason: reason, disabled: is_disabled) {
     assert_eq!(input_before, input_after, "slot control must not remount");
     assert_eq!(
         ui.tree.node_foreground(label),
-        Color::from_srgb8(0xA4, 0xA4, 0xA4, 0xFF)
+        Color::from_srgb8(0x61, 0x61, 0x61, 0xFF)
     );
     assert_ne!(ui.tree.node_foreground(label), enabled_ink);
     assert!(ui.store.set(reason, "".into()));

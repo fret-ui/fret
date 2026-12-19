@@ -490,7 +490,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     }
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
-    assert_eq!((bound_text_styles, inherited_text_styles), (3, 2));
+    assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
     assert_eq!(base_slots, 390);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());

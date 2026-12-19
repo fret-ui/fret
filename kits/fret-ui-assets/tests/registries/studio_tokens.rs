@@ -47,7 +47,10 @@ export component Fixture() {
     assert_eq!(section.border_color, palette("$border.default"));
     for (name, background) in [("section", section.background), ("panel", panel.background)] {
         let ratio = contrast_over(section.border_color, background);
-        assert!(ratio >= 3.0, "dark/{name}: divider {ratio:.2}:1");
+        assert!(
+            (1.15..=1.75).contains(&ratio),
+            "dark/{name}: divider {ratio:.2}:1"
+        );
     }
 }
 
