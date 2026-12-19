@@ -753,6 +753,9 @@ export component WorkbenchInspector(
                         disabled: disabled,
                     ) {
                         on toggle(expanded) => emit self::toggle_section(group.id, expanded)
+                        fill actions {
+                            slot section_actions(group: group)
+                        }
                         fill {
                             for field in group.fields key field.id {
                                 PropertyRow(
@@ -770,6 +773,9 @@ export component WorkbenchInspector(
                                     reason: field.status.reason ?? "",
                                     keyframe_state: field.status.driven ? .Driven : field.status.keyframed ? .Keyed : field.status.animated_unkeyed ? .Animated : .None,
                                 ) {
+                                    fill override_marker {
+                                        slot override_marker(field: field)
+                                    }
                                     on keyframe => emit self::keyframe(field.address)
                                     on copy => emit self::copy(field.id, field.path)
                                     on reset => {
@@ -935,6 +941,12 @@ export component PropertyInspector(
         export part filter = filter: Skin<Paint, Typography>
         export part sections = sections: Skin<Paint>
         export part feedback = feedback: Skin<Paint, Typography>
+        fill section_actions(group: group, relay: true) {
+            slot section_actions(group: group)
+        }
+        fill override_marker(field: field, relay: true) {
+            slot override_marker(field: field)
+        }
         fill editor(field: field, relay: true) {
             slot editor(field: field)
         }

@@ -231,6 +231,7 @@ export component TagInput(
             label: label,
             description: description,
             error: error,
+            retry_label: retry_label,
             placeholder: placeholder,
             results_height: results_height,
             open <=>? open,
@@ -246,8 +247,11 @@ export component TagInput(
             local_filter: local_filter,
             close_on_select: close_on_select,
         ) as part input = host {
+            on retry => emit self::retry()
             on dismiss => emit self::dismiss()
             on create(query) => emit self::create(query)
+            export part error_banner = error_banner
+            export part error_retry = error_retry
             export part frame = frame
             export part chip = chip
             export part chip_remove = chip_remove
@@ -308,6 +312,7 @@ component TagEditor(
     label: String = "Tags",
     description: String = "",
     error: String = "",
+    retry_label: String,
     placeholder: String = "Find tags",
     selected_items: List<SelectedItem> = [],
     loading: Bool = false,
@@ -321,6 +326,7 @@ component TagEditor(
     local_filter: Bool = true,
     close_on_select: Bool = false,
 ) wraps headless::Combobox {
+    event retry()
     event dismiss()
     event create(String)
     let results_limit = choice_results_limit(results_height ?? 240dp)
@@ -487,15 +493,39 @@ component TagEditor(
             }
         }
         if error != "" {
-            text &tag_error(
-                error,
-                role: .alert,
-                font_size: $AppTokens.font.size_sm,
-                line_height: 1.2x,
-                color: $AppTokens.status.danger_ink,
-                overflow_wrap: .anywhere,
-                selectable: true,
-            )
+            flow(
+                dir: .row,
+                w: 100%,
+                wrap: true,
+                gap: $AppTokens.space.xs,
+                align_y: .center,
+                pad: $AppTokens.space.sm,
+                bg: $AppTokens.status.danger_tint,
+                radius: $AppTokens.radius.sm,
+            ) as export part error_banner: Skin<Paint> {
+                text &tag_error(
+                    error,
+                    w: clamp(50%, 1fr, 100%),
+                    role: .alert,
+                    font_size: $AppTokens.font.size_sm,
+                    line_height: 1.2x,
+                    color: $AppTokens.status.danger_ink,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                )
+                if retry_label != "" {
+                    button(
+                        a11y_label: retry_label,
+                        skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                        w: clamp(0dp, .fit, 100%),
+                        h: clamp(32dp, .fit, .unbounded),
+                        disabled: disabled,
+                    ) as export part error_retry: Skin<Paint> {
+                        on click => emit self::retry()
+                        text(retry_label, overflow_wrap: .anywhere, selectable: false)
+                    }
+                }
+            }
         }
         col(w: clamp(0dp, 272dp, 100vw), skin: TagInputPopupSkin, pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>

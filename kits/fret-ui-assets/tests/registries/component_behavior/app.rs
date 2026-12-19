@@ -2026,3 +2026,92 @@ extern disabled: Bool = "disabled""#,
     ui.pump_until_settled().unwrap();
     assert_eq!(parts(&ui, "disabled_reason").count(), 0);
 }
+
+#[test]
+fn p49_rating_readout_tracks_hover_without_committing_and_keyboard_steps() {
+    use crate::craft_harness::{SceneBuilder, capture_fixture, required_bounds, required_text};
+    let source = r#"@fret(1)
+import { AppTokens, Rating, light } from "@fret_ui/app"
+export component Scene() {
+    state score: Number = 2.0
+    col(w: 100vw, h: 100vh, pad: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        Rating(value <=> score, show_value: true, allow_half: true)
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [280, 60]).mount();
+    let root = only(&ui, Finder::Role(SemanticsRole::Slider));
+    let readout = required_text(&ui, "2 / 5");
+    let initial = required_bounds(&ui, readout);
+    let bounds = required_bounds(&ui, root);
+    let hover = |ui: &mut FretTester, x| {
+        ui.dispatch(InputEvent::PointerMove {
+            id: PointerId::Mouse,
+            point: [x, bounds.y + 16.0],
+            delta: [1.0, 0.0],
+        });
+        ui.pump(Duration::ZERO).unwrap();
+    };
+    hover(&mut ui, bounds.x + 104.0);
+    assert_eq!(required_text(&ui, "3.5 / 5"), readout);
+    assert_eq!(required_bounds(&ui, readout), initial);
+    assert!(ui.take_output().actions.is_empty());
+    capture_fixture(&mut ui, "rating-half.png");
+    hover(&mut ui, 1.0);
+    assert_eq!(required_text(&ui, "2 / 5"), readout);
+    assert!(ui.tree.set_focus_in(ui.root(), root));
+    key(
+        &mut ui,
+        KeyCode::Arrow(fret_core::input::NavDirection::Right),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(required_text(&ui, "2.5 / 5"), readout);
+}
+
+#[test]
+fn p49_tag_error_reflows_and_retry_dispatches_once() {
+    use crate::craft_harness::{SceneBuilder, capture_fixture, required_bounds, required_text};
+    let source = r#"@fret(1)
+import { AppTokens, TagInput, light } from "@fret_ui/app"
+action retry_tags()
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        TagInput(label: "Project tags", items: [], error: "Tags could not be saved. Check your connection.", retry_label: "Retry") {
+            on retry => emit retry_tags()
+        }
+    }
+}"#;
+    for (width, height, scale) in [(204, 230, 1.0), (295, 420, 2.0), (490, 200, 1.0)] {
+        let mut ui = SceneBuilder::new(source, [width, height])
+            .font_scale(scale)
+            .mount();
+        let message = required_text(&ui, "Tags could not be saved. Check your connection.");
+        let retry = only(
+            &ui,
+            Finder::Label("Retry").and(Finder::Role(SemanticsRole::Button)),
+        );
+        let error = required_bounds(&ui, message);
+        let button = required_bounds(&ui, retry);
+        assert!(error.intersection(button).is_none());
+        for rect in [error, button] {
+            assert!(
+                rect.x >= 0.
+                    && rect.x + rect.width <= width as f32
+                    && rect.y + rect.height <= height as f32,
+                "{rect:?}"
+            );
+        }
+        assert_eq!(
+            ui.tree
+                .semantic_error_message_target(crate::package_fixtures::field_editor(&ui)),
+            Some(message)
+        );
+        if width == 204 {
+            capture_fixture(&mut ui, "tag-retry.png");
+        }
+        ui.click(&Finder::Id(retry), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(
+            matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger { action, .. }] if ui.store.action_interner().resolve(*action) == Some("retry_tags"))
+        );
+    }
+}

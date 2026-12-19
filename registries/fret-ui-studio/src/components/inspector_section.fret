@@ -1,5 +1,7 @@
 @fret(1)
-import { Icons } from "@fret_ui/icons"
+import { IconButton } from "./icon_button.fret"
+
+import { Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -28,6 +30,8 @@ skin DisclosureSkin {
 
 export component InspectorSection(
     label: String = "Inspector",
+    icon: String = "",
+    can_reset: Bool = false,
     default_expanded: Bool = true,
     inout expanded: Bool,
     reveal_duration: Duration = 0ms,
@@ -35,6 +39,7 @@ export component InspectorSection(
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Collapsible {
     event toggle(expanded: Bool)
+    event reset()
 
     col &section(
         w: 1fr,
@@ -86,6 +91,17 @@ export component InspectorSection(
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }
+                slot leading {
+                    if icon != "" {
+                        NamedIcon(
+                            name: icon,
+                            size: $StudioTokens.control.icon_size,
+                            color: null,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
+                    }
+                }
                 text(
                     label,
                     w: 1fr,
@@ -98,6 +114,14 @@ export component InspectorSection(
                 }
             }
             slot tools
+            slot reset {
+                if can_reset {
+                    IconButton(label: f"Reset {label}", icon: $Icons.reset, disabled: disabled) {
+                        on activate => emit self::reset()
+                    }
+                }
+            }
+            slot actions
         }
         col(w: 1fr, gap: $StudioTokens.space.xs) as export part content: Skin<Layout, Paint> {
             slot

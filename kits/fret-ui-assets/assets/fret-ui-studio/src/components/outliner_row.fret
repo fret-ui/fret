@@ -135,6 +135,29 @@ component RenameEditor(label: String, disabled: Bool) {
     }
 }
 
+// The pool sets the indent width on each bind. Each column takes up to one
+// indentation step and collapses to zero when there is no corresponding ancestor.
+component GuideStroke(offset: Length) {
+    frame(
+        w: clamp(0dp, 100% - offset, 16dp),
+        h: 1fr,
+        align_x: .center,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        frame(w: clamp(0dp, 100%, 1px), h: 1fr, bg: $StudioTokens.border.strong)
+    }
+}
+
+component OutlinerGuides(visible: Bool = true) {
+    row(w: 100%, h: 1fr, hit: .none, opacity: visible ? 1.0 : 0.0, a11y: .decorative) {
+        GuideStroke(offset: 0dp)
+        GuideStroke(offset: 16dp)
+        GuideStroke(offset: 32dp)
+        GuideStroke(offset: 48dp)
+    }
+}
+
 /// Supply the stem as label and the protected ending as label_suffix.
 export component OutlinerRow(
     lock_visible: Bool = false,
@@ -150,6 +173,8 @@ export component OutlinerRow(
     editing: Bool = false,
     glyph: AssetRef<Icon>? = null,
     label_suffix: String = "",
+    drop_zone: String = "",
+    show_guides: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event expand(key: RowKey)
@@ -168,8 +193,24 @@ export component OutlinerRow(
         a11y_label: full_label,
         disabled: disabled,
     ) as export part item: Skin<Paint> {
-        row(w: indent, h: 1fr, hit: .none, a11y: .decorative) as export part indent: Skin<Paint> {
-            slot guides
+        when drop_zone == "before" {
+            box_shadow: { inset: true, offset_y: 1px, color: $StudioTokens.focus.color }
+        }
+        when drop_zone == "after" {
+            box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.focus.color }
+        }
+        when drop_zone == "inside" {
+            box_shadow: {
+                inset: true,
+                spread: $StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        row(key: "indent-guides", w: indent, h: 1fr, hit: .none, a11y: .decorative)
+            as export part indent: Skin<Paint> {
+            slot guides {
+                OutlinerGuides(visible: show_guides)
+            }
         }
         if branch {
             OutlinerDisclosure(expanded: expanded, compact: compact, disabled: disabled)
@@ -192,7 +233,7 @@ export component OutlinerRow(
                 text(
                     label,
                     w: 1fr,
-                    text_align: .start,
+                    text_align: show_guides && $view.is_rtl ? .end : .start,
                     display: editing ? .none : .auto,
                     truncate: true,
                     max_lines: 1,
@@ -261,6 +302,7 @@ export(package) component OutlinerPoolRow(
     row_key: String = "",
     compact: Bool = false,
     drop_zone: String = "",
+    show_guides: Bool = false,
 ) {
     row &item(
         w: 1fr,
@@ -278,7 +320,16 @@ export(package) component OutlinerPoolRow(
         when .drop_target && drop_zone == "after" {
             box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.focus.color }
         }
-        host_slot(key: "indent-guides", h: 1fr, hit: .none) as export part indent: Skin<Paint>
+        when .drop_target && drop_zone == "inside" {
+            box_shadow: {
+                inset: true,
+                spread: $StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        row(key: "indent-guides", h: 1fr, hit: .none) as export part indent: Skin<Paint> {
+            OutlinerGuides(visible: show_guides)
+        }
         frame(
             w: studio_target($env.pointer_coarse, compact ? 16dp : 20dp),
             h: 1fr,

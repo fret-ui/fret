@@ -82,6 +82,10 @@ export(package) component VectorRow(
     default_value: Number? = null,
     unit: String? = null,
     inout proportional: Bool = false,
+    inout linked: Bool = false,
+    show_steppers: Bool = false,
+    error: String = "",
+    invalid: Bool = false,
     show_link: Bool = false,
     wrap_around: Bool = false,
     overridden: Bool = false,
@@ -101,7 +105,7 @@ export(package) component VectorRow(
     event copy()
     event toggle_proportional()
 
-    let effective_proportional = proportional && !wrap_around
+    let effective_proportional = (is_provided(linked) ? linked : proportional) && !wrap_around
     let link_disabled = disabled || read_only || wrap_around
     let settings: ScrubSettings = {
         label: label,
@@ -125,6 +129,8 @@ export(package) component VectorRow(
         default_value: default_value,
         unit: unit,
         proportional: effective_proportional,
+        show_steppers: show_steppers,
+        invalid: invalid || error != "",
         wrap_around: wrap_around,
     }
 
@@ -146,6 +152,29 @@ export(package) component VectorRow(
         on reset => emit self::reset()
         on keyframe => emit self::keyframe()
         on copy => emit self::copy()
+        fill override_marker {
+            if show_link {
+                ToggleButton(
+                    label: f"Link {label} axes",
+                    icon: effective_proportional ? $Icons.lock : $Icons.unlock,
+                    checked: effective_proportional,
+                    disabled: link_disabled,
+                    opacity: link_disabled && !$env.prefers_high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
+                        1.0,
+                    ),
+                    border_style: link_disabled && $env.prefers_high_contrast ? .dashed : .solid,
+                ) {
+                    on change(value) => {
+                        if is_provided(linked) {
+                            emit write_intent(linked, value)
+                        } else {
+                            emit write_intent(proportional, value)
+                        }
+                    }
+                    on activate => emit self::toggle_proportional()
+                }
+            }
+        }
         fill reason {
             text &vector_reason(
                 reason,
@@ -190,6 +219,8 @@ export(package) component VectorRow(
                                 reason: reason,
                                 placeholder: settings.placeholder,
                                 compact: settings.compact,
+                                invalid: settings.invalid,
+                                aria_errormessage: error != "" ? &vector_error : null,
                                 described_by: reason != "" ? &vector_reason : null,
                             )
                         }
@@ -207,6 +238,8 @@ export(package) component VectorRow(
                                 reason: reason,
                                 placeholder: settings.placeholder,
                                 compact: settings.compact,
+                                invalid: settings.invalid,
+                                aria_errormessage: error != "" ? &vector_error : null,
                                 described_by: reason != "" ? &vector_reason : null,
                             )
                         }
@@ -232,6 +265,8 @@ export(package) component VectorRow(
                                     reason: reason,
                                     placeholder: settings.placeholder,
                                     compact: settings.compact,
+                                    invalid: settings.invalid,
+                                    aria_errormessage: error != "" ? &vector_error : null,
                                     described_by: reason != "" ? &vector_reason : null,
                                 )
                             }
@@ -251,27 +286,24 @@ export(package) component VectorRow(
                                     reason: reason,
                                     placeholder: settings.placeholder,
                                     compact: settings.compact,
+                                    invalid: settings.invalid,
+                                    aria_errormessage: error != "" ? &vector_error : null,
                                     described_by: reason != "" ? &vector_reason : null,
                                 )
                             }
                         }
                     }
                 }
-                if show_link {
-                    ToggleButton(
-                        label: f"Link {label} axes",
-                        icon: $Icons.sliders,
-                        checked: effective_proportional,
-                        disabled: link_disabled,
-                        self_align_x: .end,
-                        opacity: link_disabled && !$env.prefers_high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
-                            1.0,
-                        ),
-                        border_style: link_disabled && $env.prefers_high_contrast ? .dashed : .solid,
-                    ) {
-                        on change(value) => emit write_intent(proportional, value)
-                        on activate => emit self::toggle_proportional()
-                    }
+                if error != "" {
+                    text &vector_error(
+                        error,
+                        w: 1fr,
+                        role: .alert,
+                        font_size: $StudioTokens.font.size_md,
+                        color: $StudioTokens.status.danger,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    )
                 }
             }
         }
@@ -300,6 +332,10 @@ export component Vec3Row(
     default_value: Number? = null,
     unit: String? = null,
     inout proportional: Bool = false,
+    inout linked: Bool = false,
+    show_steppers: Bool = false,
+    error: String = "",
+    invalid: Bool = false,
     show_link: Bool = false,
     wrap_around: Bool = false,
     overridden: Bool = false,
@@ -318,6 +354,7 @@ export component Vec3Row(
     event keyframe()
     event copy()
     event toggle_proportional()
+    event toggle_link()
 
     state coordinates: Vec3 = {}
 
@@ -346,6 +383,10 @@ export component Vec3Row(
         default_value: default_value,
         unit: unit,
         proportional <=>? proportional,
+        linked <=>? linked,
+        show_steppers: show_steppers,
+        error: error,
+        invalid: invalid,
         show_link: show_link,
         wrap_around: wrap_around,
         overridden: overridden,
@@ -364,6 +405,9 @@ export component Vec3Row(
         on reset => emit self::reset()
         on keyframe => emit self::keyframe()
         on copy => emit self::copy()
-        on toggle_proportional => emit self::toggle_proportional()
+        on toggle_proportional => {
+            emit self::toggle_proportional()
+            emit self::toggle_link()
+        }
     }
 }

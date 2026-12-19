@@ -25,7 +25,11 @@ use crate::{
 };
 
 const VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::Number);
-const PARTS: [ControlPartSpec; 1] = [ControlPartSpec::new(ITEM.0, PartCardinality::OneOrMore)];
+const READOUT: crate::PartId = crate::PartId("readout");
+const PARTS: [ControlPartSpec; 2] = [
+    ControlPartSpec::new(ITEM.0, PartCardinality::OneOrMore),
+    ControlPartSpec::new(READOUT.0, PartCardinality::ZeroOrOne),
+];
 const ITEM_STATE: P = P::CHECKED
     .union(P::INDETERMINATE)
     .union(P::SELECTED)
@@ -80,7 +84,12 @@ impl RatingDomain {
         point: [f32; 2],
     ) -> Option<f64> {
         let rtl = is_rtl(tree, root);
-        for (index, part) in parts.iter().take(usize::from(self.count)).enumerate() {
+        for (index, part) in parts
+            .iter()
+            .filter(|part| part.owner.part == ITEM)
+            .take(usize::from(self.count))
+            .enumerate()
+        {
             let (Some(point), Some(bounds)) =
                 (tree.layout_point(part.node, point), tree.bounds(part.node))
             else {
@@ -263,7 +272,24 @@ impl Rating {
         tree.set_control_keys(root, keys);
         tree.set_strict_pointer_tap(root, true);
         projector.project(tree, control.spec, root, None, projection);
-        for (index, item) in control.parts().iter().enumerate() {
+        // Keep the transient preview separate from the slider’s accepted semantic value.
+        if let Some(node) = control.part(READOUT) {
+            let caption = smol_str::format_smolstr!("{shown} / {}", self.domain.count);
+            if tree
+                .text_content(node)
+                .is_none_or(|text| text.as_str() != caption)
+            {
+                let _ = tree
+                    .node_mut(node)
+                    .and_then(|mut node| node.set_text(caption));
+            }
+        }
+        for (index, item) in control
+            .parts()
+            .iter()
+            .filter(|part| part.owner.part == ITEM)
+            .enumerate()
+        {
             let end = index as f64 + 1.;
             let full = shown >= end;
             let half = shown == end - 0.5;

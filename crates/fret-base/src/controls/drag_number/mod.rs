@@ -1058,6 +1058,14 @@ impl DragNumber {
             };
             activation(tree, input, FocusMode::All, keys);
             let mut projection = number_projection(pseudo, state, scrubbing);
+            // The control owns INVALID, so merge external validation with draft and receipt errors.
+            if tree.authored_semantics(input).is_some_and(|semantics| {
+                semantics
+                    .flags
+                    .contains(fret_core::semantics::SemanticsFlags::INVALID)
+            }) {
+                projection.pseudo.insert(PseudoState::INVALID);
+            }
             if control.waiting_for_receipt() {
                 projection.pseudo.insert(PseudoState::READ_ONLY);
             }
