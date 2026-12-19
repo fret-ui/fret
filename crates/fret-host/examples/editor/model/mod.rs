@@ -77,7 +77,7 @@ pub(super) struct Document {
     pub gradient_revision: u64,
     pub selection: Vec<TargetId>,
     pub selection_revision: u64,
-    pub expansion: Vec<Option<bool>>,
+    pub expansion: std::collections::HashMap<usize, bool>,
     pub outliner_scroll: Option<[f32; 2]>,
 }
 
@@ -108,7 +108,7 @@ impl Document {
             gradient_revision: 0,
             selection: vec![TargetId(0)],
             selection_revision: 0,
-            expansion: Vec::new(),
+            expansion: Default::default(),
             outliner_scroll: None,
         }
     }

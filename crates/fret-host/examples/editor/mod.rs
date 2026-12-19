@@ -1285,6 +1285,8 @@ struct Editor {
     dock_items: Option<docking::PaneItems>,
     layout: Option<Box<docking::DockWorkspace>>,
     archive_path: PathBuf,
+    autosave_version: Option<u64>,
+    pending_autosave: Option<u64>,
     proxy: Option<HostEventProxy>,
     pending_close: Option<ClosePlan>,
     #[cfg(test)]
@@ -1361,6 +1363,8 @@ impl Editor {
             dock_items: None,
             layout: None,
             archive_path: "editor-workspace.json".into(),
+            autosave_version: None,
+            pending_autosave: None,
             proxy: None,
             pending_close: None,
             #[cfg(test)]
@@ -1696,11 +1700,34 @@ impl HostApp for Editor {
         Some(self.dock_metrics)
     }
 
+    fn wants_workspace_snapshot(&mut self, version: u64) -> bool {
+        self.pending_autosave = self
+            .autosave_version
+            .filter(|&last| last != version)
+            .map(|_| version);
+        self.pending_autosave.is_some()
+    }
+
     fn workspace_snapshot(&mut self, json: Vec<u8>) {
         if let Some(layout) = &self.layout
             && let Some(data) = report(layout.save_committed(&json, &self.workspace.panels))
         {
-            report(std::fs::write(&self.archive_path, data));
+            let save = || -> std::io::Result<()> {
+                use std::io::Write;
+                let parent = self
+                    .archive_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                let mut file = tempfile::NamedTempFile::new_in(parent)?;
+                file.write_all(&data)?;
+                file.persist(&self.archive_path)?;
+                Ok(())
+            };
+            if report(save()).is_some()
+                && let Some(version) = self.pending_autosave.take()
+            {
+                self.autosave_version = Some(version);
+            }
         }
     }
 
@@ -2922,8 +2949,8 @@ pub(super) fn run() -> Result<()> {
     }
     let mut text = editor_fonts(true);
     let (mut editor, mut primary, mut console, preview) = Editor::new(&mut text)?;
-    if let Some(path) = archive_path {
-        editor.archive_path = path;
+    if let Some(path) = &archive_path {
+        editor.archive_path.clone_from(path);
     }
     if !without_plugins {
         plugins::register(&mut editor.workspace.panels)?;
@@ -2945,6 +2972,9 @@ pub(super) fn run() -> Result<()> {
         host = host.with_tab(id, ui, KeepLifecycle::Keep);
     }
     let (host, items) = layout.install(host, &editor.workspace.panels)?;
+    if archive_path.is_some() {
+        editor.autosave_version = Some(layout.dock.durable_version());
+    }
     editor.layout = Some(layout);
     editor.dock_items = Some(items);
     let smoke = mode.map(|mode| SmokeRun::new(mode, console_root, popup_fallback));

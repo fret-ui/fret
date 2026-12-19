@@ -2124,6 +2124,15 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.refresh_popup_work_areas(event_loop, Instant::now());
         let gamepad_poll = self.poll_gamepads(event_loop);
+        // Native viewport placement can change without invalidating the presented frame.
+        if let Some(version) = self.session.dock_durable_version()
+            && self.app.wants_workspace_snapshot(version)
+        {
+            match self.session.snapshot_workspace() {
+                Ok(json) => self.app.workspace_snapshot(json),
+                Err(error) => self.app.on_error(HostWindowId::PRIMARY, &error.to_string()),
+            }
+        }
         self.wait(event_loop);
         if self
             .session

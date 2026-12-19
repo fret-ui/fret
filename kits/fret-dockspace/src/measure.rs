@@ -150,6 +150,7 @@ impl LayoutMetrics for FrameMetrics<'_> {
 #[derive(Debug, Default)]
 pub struct TabTextNodes {
     tree: UiTree,
+    tooltip: Option<NodeId>,
     nodes: HashMap<TabKey, NodeId>,
     titles: HashMap<ItemId, String>,
     adornments: HashMap<ItemId, f64>,
@@ -219,9 +220,22 @@ impl TabTextNodes {
         }
     }
 
+    /// Retained shaping key for the single header tooltip, independent of tab labels.
+    pub fn tooltip_node(&mut self) -> (TreeId, NodeId) {
+        let id = self.tooltip.get_or_insert_with(|| {
+            let node = self.tree.spawn(NodeKind::Box, Default::default());
+            self.tree.clear_dirty();
+            node
+        });
+        (self.tree.id(), *id)
+    }
+
     /// Releases all tab nodes when replacing the entire layout or text registry.
     pub fn clear(&mut self, text: &mut TextLayoutCache) {
         let tree = self.tree.id();
+        if let Some(node) = self.tooltip {
+            text.remove((tree, node));
+        }
         for node in self.nodes.values() {
             text.remove((tree, *node));
         }

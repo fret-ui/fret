@@ -112,8 +112,7 @@ impl PendingDrag {
 #[derive(Debug)]
 struct HeaderPress {
     target: (SurfaceId, NodeId, HeaderActionId),
-    presented: u64,
-    raised: u64,
+    geometry_version: u64,
 }
 
 /// Hostless pointer/gesture state machine driving [`Dockspace`] and [`DockChromeState`].
@@ -121,7 +120,7 @@ struct HeaderPress {
 pub struct DockInputController {
     pending_drag: Option<PendingDrag>,
     primary_press: Option<(SeatId, DockPointerButton)>,
-    pressed_mode: Option<(SurfaceId, dockspace::DockSide)>,
+    pressed_mode: Option<(SurfaceId, dockspace::DockSide, u64)>,
     pressed_action: Option<HeaderPress>,
     pressed_close: Option<(SurfaceId, TabPress)>,
     splitter_click: Option<SplitterClick>,
@@ -355,14 +354,14 @@ impl DockInputController {
             self.keyboard = None;
             self.geometry = None;
         }
-        // Only a raise originating from a current frame can bridge two revisions.
+        // A raise changes stacking order without moving the pressed button.
         if matches!(
             hit,
             SurfaceHit::TabStrip {
                 hit: TabStripHit::Action(_),
                 ..
             }
-        ) && !surface.matches(dock)
+        ) && !surface.matches_geometry(dock)
         {
             return Ok((PointerRoute::Blocked, outcome));
         }
@@ -453,7 +452,7 @@ impl DockInputController {
                 Ok((PointerRoute::Dock, outcome))
             }
             SurfaceHit::EdgeDockMode { side } => {
-                self.pressed_mode = Some((sid, side));
+                self.pressed_mode = Some((sid, side, surface.geometry_version()));
                 outcome.manipulating = true;
                 Ok((PointerRoute::Dock, outcome))
             }
@@ -543,8 +542,7 @@ impl DockInputController {
                 TabStripHit::Action(id) => {
                     self.pressed_action = Some(HeaderPress {
                         target: (sid, tabs_node, id),
-                        presented: surface.version(),
-                        raised: dock.version(),
+                        geometry_version: surface.geometry_version(),
                     });
                     outcome.manipulating = true;
                     Ok((PointerRoute::Dock, outcome))
@@ -775,9 +773,12 @@ impl DockInputController {
             return Ok(outcome);
         }
         self.primary_press = None;
-        if let Some((sid, side)) = self.pressed_mode.take() {
+        if let Some((sid, side, geometry)) = self.pressed_mode.take() {
+            if geometry != surface.geometry_version() {
+                return Ok(outcome);
+            }
             if sid == surface.surface()
-                && surface.matches(dock)
+                && surface.matches_geometry(dock)
                 && surface.hit_test(point) == Some(SurfaceHit::EdgeDockMode { side })
                 && dock.can_change_edge_dock_mode(sid, side)
             {
@@ -793,9 +794,8 @@ impl DockInputController {
                 ..
             }) = surface.hit_test(point)
                 && pressed.target == (surface.surface(), tabs_node, id)
-                && dock.version() == pressed.raised
-                && (surface.version() == pressed.presented || surface.version() == pressed.raised)
-                && surface.config_matches(dock)
+                && surface.geometry_version() == pressed.geometry_version
+                && surface.matches_geometry(dock)
                 && chrome.has_header_action(tabs_node, id)
             {
                 outcome.header_action = Some((tabs_node, id));

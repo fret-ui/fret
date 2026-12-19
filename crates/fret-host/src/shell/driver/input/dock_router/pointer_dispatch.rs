@@ -30,6 +30,22 @@ impl<A: HostApp> Driver<A> {
         let sample = dock_sample(self.dock_input_tree(), contact, button, now);
         let leaving = matches!(event, InputEvent::PointerLeave { .. })
             .then(|| dock_sample(self.dock_input_tree(), contact, PointerButton::Middle, now));
+        if matches!(
+            event,
+            InputEvent::PointerDown { .. }
+                | InputEvent::PointerCancel { .. }
+                | InputEvent::PointerLeave { .. }
+        ) {
+            let titles = &mut self.session.dock.as_mut()?.titles;
+            let repaint = if source == PointerId::Mouse {
+                titles.clear_hover()
+            } else {
+                titles.dismiss_tooltip()
+            };
+            if repaint {
+                self.request_dock_redraw();
+            }
+        }
         let dock = self.session.dock.as_mut()?;
         if button == PointerButton::Primary
             && dock.dock_presses.contains(&contact)
@@ -587,10 +603,20 @@ impl<A: HostApp> Driver<A> {
             && matches!(phase, Mouse::Move(_) | Mouse::Down(_) | Mouse::Up(_))
         {
             let frame = dock.presented.as_ref()?;
-            let hover = match position
+            let hit = position
                 .filter(|_| overlay.is_none())
-                .and_then(|pos| frame.surface.hit_test(pos))
-            {
+                .and_then(|pos| frame.surface.hit_test(pos));
+            let splitter = match hit {
+                Some(SurfaceHit::Splitter { id, .. })
+                    if route == PointerRoute::Dock
+                        && !chrome_blocked
+                        && clearance == PointerClearance::Unobstructed =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            };
+            let hover = match hit {
                 Some(SurfaceHit::TabStrip { tabs_node, hit, .. })
                     if route == PointerRoute::Dock
                         || !chrome_blocked
@@ -605,8 +631,13 @@ impl<A: HostApp> Driver<A> {
                 }
                 _ => None,
             };
-            outcome.repaint |= dock.titles.hover != hover;
-            dock.titles.hover = hover;
+            let can_show = matches!(phase, Mouse::Move(_))
+                && !dock_press
+                && dock.titles.pressed.is_none()
+                && !dock.has_active_manipulation()
+                && !dock.chrome.has_open_popup()
+                && !chrome_blocked;
+            outcome.repaint |= dock.titles.update_hover(hover, splitter, now, can_show);
             if matches!(phase, Mouse::Down(_) | Mouse::Up(_)) {
                 dock.titles.pressed = if matches!(phase, Mouse::Down(_)) {
                     hover
@@ -620,7 +651,7 @@ impl<A: HostApp> Driver<A> {
                 PointerRoute::Dock if dock_press && !ending => window.dock_cursor,
                 PointerRoute::Dock
                     if clearance == PointerClearance::Unobstructed
-                        && frame.surface.matches(&dock.dock) =>
+                        && frame.surface.matches_geometry(&dock.dock) =>
                 {
                     Some(
                         position

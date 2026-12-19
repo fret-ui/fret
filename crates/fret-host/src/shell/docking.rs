@@ -285,6 +285,15 @@ fn derive_splitter(chrome: Color, active_ink: Color) -> Color {
     }
 }
 
+/// Edge of the selected tab that carries its accent bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DockTabIndicatorPlacement {
+    #[default]
+    Top,
+    Bottom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DockChromeTheme {
@@ -300,7 +309,20 @@ pub struct DockChromeTheme {
     pub inactive_tab_ink: Option<Color>,
     /// Optional override for unfocused dock splitters. Derived from `chrome` with at least 3:1 contrast when `None`.
     pub splitter: Option<Color>,
-    /// Optional override for the active tab top indicator bar. Inherits `focus` when `None`.
+    /// Pointer hover and resize overrides, with contrasting defaults.
+    pub splitter_hover: Option<Color>,
+    pub splitter_dragging: Option<Color>,
+    pub group_shadow: Option<Color>,
+    pub active_group_border: Option<Color>,
+    pub active_tab_indicator_placement: DockTabIndicatorPlacement,
+    /// Logical diameter before clipping to the header, from 0 to 24.
+    pub dirty_indicator_size: f32,
+    /// Logical pixels before applying the system text scale.
+    pub tab_font_size: Option<f32>,
+    pub tab_font_weight: Option<u16>,
+    /// CSS family list. Static strings keep theme snapshots copyable.
+    pub tab_font_family: Option<&'static str>,
+    /// Optional override for the active tab indicator bar. Inherits `focus` when `None`.
     pub active_tab_indicator: Option<Color>,
     pub active_tab_indicator_height: f32,
     pub preview: Color,
@@ -363,6 +385,30 @@ impl DockChromeTheme {
             return sanitize_color(color);
         }
         derive_splitter(sanitize_color(self.chrome), self.resolved_active_tab_ink())
+    }
+
+    pub(super) fn splitter_highlight(&self, dragging: bool) -> Color {
+        let custom = if dragging {
+            self.splitter_dragging
+        } else {
+            self.splitter_hover
+        };
+        if let Some(color) = custom {
+            return sanitize_color(color);
+        }
+        let background = sanitize_color(self.canvas_backdrop.unwrap_or(self.chrome));
+        let focus = sanitize_color(self.focus);
+        let ink = self.resolved_active_tab_ink();
+        let preferred = if dragging { ink } else { focus };
+        if preferred.a == 1. && contrast_ratio(preferred, background) >= 3. {
+            preferred
+        } else if contrast_ratio(Color::WHITE, background)
+            > contrast_ratio(Color::BLACK, background)
+        {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        }
     }
 
     /// Returns the effective active tab indicator color, falling back to `focus` when unset.
@@ -462,6 +508,15 @@ impl DockChromeTheme {
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
+            splitter_hover: None,
+            splitter_dragging: None,
+            group_shadow: None,
+            active_group_border: None,
+            active_tab_indicator_placement: DockTabIndicatorPlacement::Top,
+            dirty_indicator_size: 6.,
+            tab_font_size: None,
+            tab_font_weight: None,
+            tab_font_family: None,
             active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_linear(0.065, 0.28, 0.66, 0.35),
@@ -493,6 +548,15 @@ impl DockChromeTheme {
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
+            splitter_hover: None,
+            splitter_dragging: None,
+            group_shadow: None,
+            active_group_border: None,
+            active_tab_indicator_placement: DockTabIndicatorPlacement::Top,
+            dirty_indicator_size: 6.,
+            tab_font_size: None,
+            tab_font_weight: None,
+            tab_font_family: None,
             active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_srgb8(37, 99, 209, 64),
@@ -524,6 +588,15 @@ impl DockChromeTheme {
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
+            splitter_hover: None,
+            splitter_dragging: None,
+            group_shadow: None,
+            active_group_border: None,
+            active_tab_indicator_placement: DockTabIndicatorPlacement::Top,
+            dirty_indicator_size: 6.,
+            tab_font_size: None,
+            tab_font_weight: None,
+            tab_font_family: None,
             active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_srgb8(56, 189, 248, 96),
@@ -555,6 +628,15 @@ impl DockChromeTheme {
             active_tab_ink: None,
             inactive_tab_ink: None,
             splitter: None,
+            splitter_hover: None,
+            splitter_dragging: None,
+            group_shadow: None,
+            active_group_border: None,
+            active_tab_indicator_placement: DockTabIndicatorPlacement::Top,
+            dirty_indicator_size: 6.,
+            tab_font_size: None,
+            tab_font_weight: None,
+            tab_font_family: None,
             active_tab_indicator: None,
             active_tab_indicator_height: 2.0,
             preview: Color::from_srgb8(0, 59, 153, 72),
@@ -610,16 +692,19 @@ impl DockMetrics {
     pub(super) fn factor(self) -> f32 {
         (self.root_font_size / 16. * self.font_scale).clamp(0.5, 8.)
     }
-    pub(super) fn style(self) -> ResolvedTextStyle<'static> {
-        static STYLE: std::sync::LazyLock<fret_core::text::TextStyle> =
-            std::sync::LazyLock::new(Default::default);
+    pub(super) fn tab_style(self, style: &fret_core::text::TextStyle) -> ResolvedTextStyle<'_> {
         let direction = match self.direction {
             LayoutDirection::Ltr => fret_core::layout::Direction::Ltr,
             LayoutDirection::Rtl => fret_core::layout::Direction::Rtl,
         };
+        style.resolve(direction, None, 16. * self.factor())
+    }
+    pub(super) fn style(self) -> ResolvedTextStyle<'static> {
+        static STYLE: std::sync::LazyLock<fret_core::text::TextStyle> =
+            std::sync::LazyLock::new(Default::default);
         ResolvedTextStyle {
             font_size: 13. * self.factor(),
-            ..STYLE.resolve(direction, None, 16. * self.factor())
+            ..self.tab_style(&STYLE)
         }
     }
 }
@@ -780,6 +865,12 @@ pub(super) struct DockTitles {
     pub(super) pressed: Option<ChromeHit>,
     pub(super) focus: Option<ChromeHit>,
     pub(super) splitter_focus: Option<dockspace::SplitterId>,
+    pub(super) splitter_hover: Option<dockspace::SplitterId>,
+    pub(super) splitter_dragging: Option<dockspace::SplitterId>,
+    pub(super) active_item: Option<ItemId>,
+    pub(super) tooltip_deadline: Option<std::time::Duration>,
+    pub(super) tooltip_visible: bool,
+    pub(super) tab_style: fret_core::text::TextStyle,
     pub(super) popup: Option<dockspace::NodeId>,
     pub(super) highlight: Option<TabKey>,
 }
@@ -797,9 +888,90 @@ impl Default for DockTitles {
             pressed: None,
             focus: None,
             splitter_focus: None,
+            splitter_hover: None,
+            splitter_dragging: None,
+            active_item: None,
+            tooltip_deadline: None,
+            tooltip_visible: false,
+            tab_style: fret_core::text::TextStyle::default()
+                .with(|s| s.font_size = fret_core::layout::Length::Px(13.)),
             popup: None,
             highlight: None,
         }
+    }
+}
+
+impl DockTitles {
+    fn update_typography(&mut self, palette: DockChromeTheme) -> bool {
+        let family = palette
+            .tab_font_family
+            .filter(|f| !f.is_empty())
+            .unwrap_or("sans-serif");
+        let size = palette
+            .tab_font_size
+            .filter(|size| size.is_finite())
+            .unwrap_or(13.)
+            .clamp(6., 96.);
+        let weight = fret_core::text::FontWeight::new(f32::from(
+            palette.tab_font_weight.unwrap_or(400).clamp(1, 1000),
+        ));
+        let style = &mut self.tab_style;
+        let size = fret_core::layout::Length::Px(size * self.metrics.factor());
+        if style.font_size == size && style.font_weight == weight && style.font_family == family {
+            return false;
+        }
+        style.font_size = size;
+        style.font_weight = weight;
+        style.font_family = family.into();
+        true
+    }
+
+    pub(super) fn dismiss_tooltip(&mut self) -> bool {
+        self.tooltip_deadline = None;
+        std::mem::take(&mut self.tooltip_visible)
+    }
+
+    pub(super) fn clear_hover(&mut self) -> bool {
+        let changed = self.hover.take().is_some();
+        let splitter = self.splitter_hover.take().is_some();
+        self.dismiss_tooltip() || changed || splitter
+    }
+
+    pub(super) fn update_hover(
+        &mut self,
+        hover: Option<ChromeHit>,
+        splitter: Option<dockspace::SplitterId>,
+        now: std::time::Duration,
+        can_show: bool,
+    ) -> bool {
+        let changed = self.hover != hover;
+        let repaint = changed || self.splitter_hover != splitter;
+        self.splitter_hover = splitter;
+        self.hover = hover;
+        if changed || !can_show {
+            let hidden = self.dismiss_tooltip();
+            if can_show
+                && let Some((node, fret_dockspace::dockspace_chrome::TabStripHit::Action(id))) =
+                    hover
+                && self
+                    .visuals
+                    .action(node, id)
+                    .and_then(|v| v.tooltip())
+                    .is_some_and(|s| !s.is_empty())
+            {
+                self.tooltip_deadline = Some(now + std::time::Duration::from_millis(500));
+            }
+            return repaint || hidden;
+        }
+        repaint
+    }
+
+    pub(super) fn poll_tooltip(&mut self, now: std::time::Duration) -> bool {
+        if self.tooltip_deadline.take_if(|due| *due <= now).is_some() {
+            self.tooltip_visible = true;
+            return true;
+        }
+        false
     }
 }
 
@@ -984,6 +1156,10 @@ impl DockContainer {
         copy.pending_slots = self.pending_slots;
         copy.chrome = self.chrome.clone();
         copy.titles.metrics = self.titles.metrics;
+        copy.titles.active_item = self.titles.active_item;
+        copy.titles.hover = self.titles.hover;
+        copy.titles.splitter_hover = self.titles.splitter_hover;
+        copy.titles.tooltip_visible = self.titles.tooltip_visible;
         copy.titles.visuals = Arc::clone(&self.titles.visuals);
         copy.metrics = self.metrics;
         copy.theme = self.theme;
@@ -1083,6 +1259,7 @@ impl DockContainer {
         &self,
         node: accesskit::NodeId,
     ) -> Option<DockChromeAction> {
+        // A published semantic node can become occluded after a pure raise.
         if !self.presented.as_ref()?.surface.matches(&self.dock) {
             return None;
         }
@@ -1100,24 +1277,10 @@ impl DockContainer {
             return false;
         };
         let surface = &frame.surface;
-        let Some(bounds) = surface
-            .strip(group)
-            .and_then(|strip| strip.action_bounds(action))
-            .or_else(|| {
-                surface.layout().contained.iter().find_map(|frame| {
-                    let title = surface.floating_header(frame.id)?;
-                    if title.node() != group {
-                        return None;
-                    }
-                    title
-                        .header()
-                        .visible_action_bounds(action, frame.clip_bounds)
-                })
-            })
-        else {
+        let Some(bounds) = surface.header_action_bounds(group, action) else {
             return false;
         };
-        // Pointer release validates the exact press/raise revisions. AccessKit
+        // Pointer release validates the pressed geometry. AccessKit
         // validates the published revision in published_chrome_action.
         !self.a11y.modal_scope.blocks(None)
             && self.chrome.has_header_action(group, action)
@@ -1148,7 +1311,7 @@ impl DockContainer {
         else {
             return Ok(false);
         };
-        if !surface.matches(&self.dock)
+        if !surface.matches_geometry(&self.dock)
             || !self.dock.policy().allow_resizing
             || self.chrome.has_open_popup()
             || self.middle_press.is_some()
@@ -1568,6 +1731,16 @@ impl DockContainer {
             self.popup_highlight = None;
             self.reveal_popup_highlight = false;
         }
+        if self.titles.update_typography(palette) {
+            self.solve_cache.solved = None;
+        }
+        self.titles.splitter_dragging = match self.dock.active_resize_target() {
+            Some(dockspace::ActiveResizeTarget::Splitter(id)) => Some(id),
+            _ => None,
+        };
+        if self.dock.has_active_gesture() || self.chrome.has_open_popup() {
+            self.titles.dismiss_tooltip();
+        }
         self.titles.popup = self.chrome.open_popup_node();
         self.titles.highlight = self.popup_highlight;
         let fallback = dock_metrics().pane_sizing;
@@ -1599,7 +1772,7 @@ impl DockContainer {
                 0.
             };
             let dot = if tab.is_some_and(|v| v.dirty) {
-                6.0_f64.min(height)
+                f64::from(finite_extent(palette.dirty_indicator_size).min(24.)).min(height)
             } else {
                 0.
             };
@@ -1630,8 +1803,12 @@ impl DockContainer {
             });
         }
         self.solve_cache.solved = None;
-        let mut measurer =
-            TabLabelMeasurer::new(text, &mut self.titles, environment.style(), scale);
+        let mut measurer = TabLabelMeasurer::new(
+            text,
+            &mut self.titles.nodes,
+            environment.tab_style(&self.titles.tab_style),
+            scale,
+        );
         let mut solved = self.chrome.solve_panes(
             &self.dock,
             DOCK_SURFACE,
@@ -2068,6 +2245,11 @@ impl HostSession {
         }
         self.dock = Some(Box::new(dock));
         Ok(())
+    }
+
+    /// Persistent edit counter for this workspace, including native placement and stacking.
+    pub fn dock_durable_version(&self) -> Option<u64> {
+        self.dock.as_ref().map(|dock| dock.dock.durable_version())
     }
 
     /// Saves the upstream layout document, including its stable external pane keys.
@@ -2831,6 +3013,20 @@ mod chrome_tests {
             assert_eq!(dock.dock.item_location(item), Some(original));
             assert_eq!(dock.pending_focus, Some(item));
             assert_eq!(dock.pending_reveal, Some(item));
+        }
+    }
+
+    #[test]
+    fn splitter_state_defaults_contrast_with_each_backdrop() {
+        for theme in [
+            DockChromeTheme::dark(),
+            DockChromeTheme::light(),
+            DockChromeTheme::high_contrast_dark(),
+            DockChromeTheme::high_contrast_light(),
+        ] {
+            for dragging in [false, true] {
+                assert!(contrast_ratio(theme.splitter_highlight(dragging), theme.chrome) >= 3.);
+            }
         }
     }
 

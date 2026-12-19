@@ -122,7 +122,7 @@ struct RoutedTab {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockTabBarProjection {
     tabs_node: NodeId,
-    version: u64,
+    geometry_version: u64,
     group_focused: bool,
     active: Option<RowKey>,
     tabs: UiValue,
@@ -180,7 +180,7 @@ impl DockTabBarProjection {
 
         Ok(Self {
             tabs_node,
-            version: dock.version(),
+            geometry_version: dock.geometry_version(),
             group_focused,
             active,
             tabs: UiValue::List(tabs.into()),
@@ -293,7 +293,7 @@ impl DockTabBarProjection {
 
     fn enabled_tab(&self, dock: &Dockspace, id: &RowKey) -> Option<&RoutedTab> {
         let tab = self.routed_tabs.get(id)?;
-        if tab.disabled || dock.version() != self.version {
+        if tab.disabled || dock.geometry_version() != self.geometry_version {
             return None;
         }
         dock.tabs_members(self.tabs_node)?

@@ -1006,7 +1006,7 @@ fn dropped_chrome_candidate_keeps_modal_fence_until_visibility_commit() {
 }
 
 #[test]
-fn floating_header_click_accepts_only_its_own_raise_and_hides_occluded_actions() {
+fn floating_header_click_survives_stacking_changes_and_hides_occluded_actions() {
     use crate::session::{PointerClearance, docking::dock_metrics};
     use dockspace::{DockRoot, DockSurface, FloatingId, FloatingSpec, LogicalRect, RootId};
     use fret_dockspace::dockspace_chrome::{HeaderActionId, HeaderActionSlot};
@@ -1090,10 +1090,8 @@ fn floating_header_click_accepts_only_its_own_raise_and_hides_occluded_actions()
                 &dock_metrics(),
             )
             .unwrap();
-        assert_eq!(
-            release.header_action,
-            (!external_change).then_some((group, action))
-        );
+        assert!(frame.matches_geometry(&dock.dock));
+        assert_eq!(release.header_action, Some((group, action)));
         if !external_change {
             assert!(dock.header_action_visible(group, action));
         }

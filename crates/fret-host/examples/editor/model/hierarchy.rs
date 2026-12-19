@@ -1,5 +1,5 @@
 use super::{Document, DocumentEdit, GROUP_SIZE, GROUPS, Result, SceneObject, Targets};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum Destination {
@@ -283,7 +283,10 @@ impl Targets {
     fn apply_links(&mut self, links: &[Link], redo: bool) -> Result<()> {
         // Validate and stage only affected sibling lists before changing any object.
         let keys: HashSet<_> = links.iter().map(|l| l.id).collect();
-        let mut staged = HashMap::new();
+        if keys.len() != links.len() {
+            return Err("Duplicate scene link".into());
+        }
+        let mut incoming = HashMap::<_, Vec<(usize, usize)>>::new();
         let mut placements = Vec::with_capacity(links.len());
         for link in links {
             let (from, to) = if redo {
@@ -295,7 +298,10 @@ impl Targets {
                 .objects
                 .get(link.id)
                 .is_none_or(|o| o.alive != from.is_some())
-                || self.placement(link.id) != from
+                || from.is_some_and(|p| {
+                    self.objects[link.id].parent != p.parent
+                        || self.children(p.parent).get(p.index) != Some(&link.id)
+                })
                 || to.and_then(|p| p.parent).is_some_and(|parent| {
                     self.live(parent).is_none()
                         || keys.contains(&parent)
@@ -304,25 +310,35 @@ impl Targets {
             {
                 return Err("Stale scene placement".into());
             }
-            for p in [from, to].into_iter().flatten() {
-                staged
+            if let Some(p) = from {
+                incoming.entry(p.parent).or_default();
+            }
+            if let Some(p) = to {
+                incoming
                     .entry(p.parent)
-                    .or_insert_with(|| self.children(p.parent).to_vec());
+                    .or_default()
+                    .push((p.index, link.id));
             }
             placements.push((link.id, to));
         }
-        for siblings in staged.values_mut() {
-            siblings.retain(|id| !keys.contains(id));
-        }
-        placements.sort_unstable_by_key(|(_, to)| to.map(|p| p.index));
-        for &(id, to) in &placements {
-            if let Some(p) = to {
-                let siblings = staged.get_mut(&p.parent).expect("staged parent");
-                if p.index > siblings.len() {
+        let mut staged = Vec::with_capacity(incoming.len());
+        for (parent, mut additions) in incoming {
+            additions.sort_unstable_by_key(|&(index, _)| index);
+            let siblings = self.children(parent);
+            let mut retained = siblings.iter().copied().filter(|id| !keys.contains(id));
+            let mut merged = Vec::with_capacity(siblings.len() + additions.len());
+            for (index, id) in additions {
+                let count = index
+                    .checked_sub(merged.len())
+                    .ok_or("Duplicate insertion index")?;
+                merged.extend(retained.by_ref().take(count));
+                if merged.len() != index {
                     return Err("Stale insertion index".into());
                 }
-                siblings.insert(p.index, id);
+                merged.push(id);
             }
+            merged.extend(retained);
+            staged.push((parent, merged));
         }
         for (parent, children) in staged {
             *self.children_mut(parent) = children;
@@ -450,16 +466,26 @@ impl Document {
         if !self.can_delete(ids) {
             return Ok(false);
         }
-        let links = self
-            .targets
-            .top_level(ids)
-            .into_iter()
-            .map(|id| Link {
-                id,
-                before: self.targets.placement(id),
-                after: None,
-            })
+        let roots: HashSet<_> = self.targets.top_level(ids).into_iter().collect();
+        let parents: BTreeSet<_> = roots
+            .iter()
+            .map(|&id| self.targets.objects[id].parent)
             .collect();
+        let mut links = Vec::with_capacity(roots.len());
+        for parent in parents {
+            for (index, &id) in self.targets.children(parent).iter().enumerate() {
+                if roots.contains(&id) {
+                    links.push(Link {
+                        id,
+                        before: Some(Placement { parent, index }),
+                        after: None,
+                    });
+                }
+            }
+        }
+        if links.len() != roots.len() {
+            return Err("Stale delete placement".into());
+        }
         self.structure("Delete subtree", Structure::Links(links))
     }
 
@@ -481,6 +507,30 @@ mod tests {
         PREVIEW_OBJECT,
     };
     use super::*;
+
+    #[test]
+    fn batch_delete_merges_ten_thousand_siblings_in_exact_order() -> Result<()> {
+        let mut doc = Document::default();
+        let parent = doc.create(None, 0, "root")?;
+        let start = doc.targets.objects.len();
+        let all: Vec<_> = (start..start + 10_000).collect();
+        for &id in &all {
+            let mut object = SceneObject::new(id);
+            object.parent = Some(parent);
+            doc.targets.objects.push(object);
+        }
+        doc.targets.objects[parent].children.clone_from(&all);
+        let removed: Vec<_> = all.iter().rev().step_by(4).copied().collect();
+        assert!(doc.delete(&removed)?);
+        assert_eq!(doc.targets.objects[parent].children.len(), 7500);
+        assert!(doc.replay(Undo)?);
+        assert_eq!(doc.targets.objects[parent].children, all);
+        assert!(
+            all.iter()
+                .all(|&id| doc.targets.live(id).unwrap().parent == Some(parent))
+        );
+        Ok(())
+    }
 
     #[test]
     fn outliner_reparents_top_level_sources_in_tree_order_and_replays_as_one_edit() -> Result<()> {

@@ -14,7 +14,7 @@ use fret_render::{
     QuadDecoration, QuadDecorationView, QuadPaint, Rect, SnapMode, SurfaceMapping,
 };
 
-use super::super::HostError;
+use super::super::{DockTabIndicatorPlacement, HostError};
 #[cfg(feature = "backend-cpu")]
 use super::dock_damage::{ChromeFrame, ChromePaint};
 
@@ -170,7 +170,18 @@ impl Card {
 
 impl<F> Painter<'_, F> {
     fn cards(&self) -> bool {
-        self.palette.resolved_group_corner_radius() > 0. || self.palette.group_border.is_some()
+        self.palette.resolved_group_corner_radius() > 0.
+            || self.palette.group_border.is_some()
+            || self.palette.active_group_border.is_some()
+            || self.palette.group_shadow.is_some()
+    }
+
+    fn card(&self, bounds: Rect, item: Option<dockspace::ItemId>) -> Card {
+        let mut palette = self.palette;
+        if item.is_some() && item == self.titles.active_item {
+            palette.group_border = palette.active_group_border.or(palette.group_border);
+        }
+        Card::new(bounds, palette)
     }
 
     fn paint_card(&mut self, card: Card) {
@@ -183,7 +194,13 @@ impl<F> Painter<'_, F> {
                 corners: card.corners,
                 decoration: None,
             },
-            None,
+            self.palette.group_shadow.map(|color| BoxShadow {
+                offset: [0., 2.],
+                blur: 6.,
+                spread: 0.,
+                color,
+                inset: false,
+            }),
         );
     }
 
@@ -453,7 +470,7 @@ impl<F> Painter<'_, F> {
         ink: Color,
     ) {
         let ink = sanitize_color(ink);
-        let mut style = self.titles.metrics.style();
+        let mut style = self.titles.metrics.tab_style(&self.titles.tab_style);
         if member
             .item
             .is_some_and(|item| self.titles.visuals.tabs.contains_key(&item))
@@ -472,7 +489,7 @@ impl<F> Painter<'_, F> {
         let glyphs = measurer.glyphs_with_width(member, Some(bounds.width));
         let origin = [
             bounds.x,
-            bounds.y + (bounds.height - 16.0 * self.titles.metrics.factor()).max(0.0) * 0.5,
+            bounds.y + (bounds.height - style.font_size * (16. / 13.)).max(0.0) * 0.5,
         ];
         #[cfg(feature = "backend-cpu")]
         if let Some(chrome) = &mut self.chrome {
@@ -541,6 +558,106 @@ impl<F> Painter<'_, F> {
         if let Some(visible) = slots.text.visible_bounds {
             self.label_with_ink(member, slots.text.layout_bounds, visible, ink);
         }
+    }
+
+    fn paint_tooltip(&mut self, surface: &fret_dockspace::SolvedSurface) {
+        let Some((node, TabStripHit::Action(id))) = self.titles.hover else {
+            return;
+        };
+        let Some(anchor) = surface.header_action_bounds(node, id) else {
+            return;
+        };
+        let Some(fret_dockspace::SurfaceHit::TabStrip { tabs_node, hit, .. }) =
+            surface.hit_test(anchor.center())
+        else {
+            return;
+        };
+        if self.titles.hover != Some((tabs_node, hit)) {
+            return;
+        }
+        let visuals = self.titles.visuals.clone();
+        let Some(label) = visuals
+            .action(node, id)
+            .and_then(|v| v.tooltip())
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let key = self.titles.nodes.tooltip_node();
+        let mut style = self.titles.metrics.style();
+        style.wrap = false;
+        style.text_overflow = fret_core::text::TextOverflow::Ellipsis;
+        let rtl = surface.layout().direction == LayoutDirection::Rtl;
+        style.alignment = if rtl {
+            fret_core::text::Alignment::Right
+        } else {
+            fret_core::text::Alignment::Left
+        };
+        let (width, height) = self.text.measure_intrinsic(
+            key,
+            label,
+            style,
+            fret_core::layout::AvailableSpace::MaxContent,
+            self.scale,
+        );
+        let work = rect(surface.layout().bounds);
+        let anchor = rect(anchor);
+        let w = (width.ceil() + 20.).min(work.width);
+        let h = (height.ceil() + 12.).min(work.height);
+        if w <= 20. || h <= 12. {
+            return;
+        }
+        let trailing = surface
+            .strip(node)
+            .is_some_and(|strip| strip.trailing_actions.iter().any(|action| action.id == id));
+        let x = if trailing != rtl {
+            anchor.x + anchor.width - w
+        } else {
+            anchor.x
+        };
+        let below = anchor.y + anchor.height + 5.;
+        let y = if below + h <= work.y + work.height {
+            below
+        } else {
+            anchor.y - h - 5.
+        };
+        let bounds = Rect::new(
+            work.x + (x - work.x).clamp(0., work.width - w),
+            work.y + (y - work.y).clamp(0., work.height - h),
+            w,
+            h,
+        );
+        self.quad(
+            bounds,
+            self.palette.selected,
+            BorderWidths::all(1.),
+            QuadPaint {
+                border_color: self.palette.guide_border,
+                corners: Corners::all(5.),
+                decoration: None,
+            },
+            Some(BoxShadow {
+                offset: [0., 2.],
+                blur: 5.,
+                spread: 0.,
+                color: self.palette.guide_shadow,
+                inset: false,
+            }),
+        );
+        let ink = sanitize_color(self.palette.ink);
+        let origin = [bounds.x + 10., bounds.y + 6.];
+        let glyphs = self
+            .text
+            .shape_glyph_runs(key, label, style, Some(w - 20.), self.scale);
+        let clip = shrink_rect(bounds, 2.);
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            chrome.label(clip, origin, ink, glyphs);
+        }
+        self.list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
+        self.list
+            .push_glyph_run_at(glyphs, ink, (origin[0], origin[1]));
+        self.list.push(DrawCmd::PopClip);
     }
 
     fn header_control(&mut self, node: NodeId, action: &SolvedHeaderAction) {
@@ -612,9 +729,11 @@ impl<F> Painter<'_, F> {
             return;
         }
         let height = f64::from(height).min(bounds.height() - inset);
-        if let Ok(indicator) =
-            LogicalRect::new(bounds.x(), bounds.y() + inset, bounds.width(), height)
-        {
+        let y = match self.theme().active_tab_indicator_placement {
+            DockTabIndicatorPlacement::Top => bounds.y() + inset,
+            DockTabIndicatorPlacement::Bottom => bounds.max().y() - height,
+        };
+        if let Ok(indicator) = LogicalRect::new(bounds.x(), y, bounds.width(), height) {
             self.fill(indicator, color);
         }
     }
@@ -752,7 +871,9 @@ where
         let palette = self.theme();
         let active_tab_ink = palette.resolved_active_tab_ink();
         let inactive_tab_ink = palette.resolved_inactive_tab_ink();
-        let card = self.cards().then(|| Card::new(rect(tabs.bounds), palette));
+        let card = self
+            .cards()
+            .then(|| self.card(rect(tabs.bounds), tabs.selected.and_then(|key| key.item())));
         if let Some(card) = card {
             self.paint_card(card);
             if let Some(item) = tabs.selected.and_then(|key| key.item()) {
@@ -834,15 +955,26 @@ where
         _surface: SurfaceId,
         splitter: &SolvedSplitter,
     ) -> Result<(), HostError> {
-        let focused = self.titles.splitter_focus == Some(splitter.id) && splitter.operable;
+        let dragging = self.titles.splitter_dragging == Some(splitter.id);
+        let highlight = if !splitter.operable {
+            None
+        } else if dragging {
+            Some(self.palette.splitter_highlight(true))
+        } else if self.titles.splitter_focus == Some(splitter.id) {
+            Some(self.palette.focus)
+        } else if self.titles.splitter_hover == Some(splitter.id) {
+            Some(self.palette.splitter_highlight(false))
+        } else {
+            None
+        };
         if self.cards() || self.palette.canvas_backdrop.is_some() {
             // The hit target can overlap both cards. Only the draw band lies in the gap.
-            if focused {
-                self.fill(splitter.draw_bounds, self.palette.focus);
+            if let Some(color) = highlight {
+                self.fill(splitter.draw_bounds, color);
             } else if self.palette.splitter.is_some() || self.palette.canvas_backdrop.is_none() {
                 self.fill(splitter.draw_bounds, self.palette.resolved_splitter());
             }
-        } else if focused {
+        } else if let Some(color) = highlight {
             let hit = rect(splitter.hit_bounds);
             let mut band = hit;
             match splitter.axis {
@@ -856,13 +988,7 @@ where
                 }
             }
             self.fill(splitter.hit_bounds, self.theme().chrome);
-            self.quad(
-                band,
-                self.theme().focus,
-                Default::default(),
-                QuadPaint::default(),
-                None,
-            );
+            self.quad(band, color, Default::default(), QuadPaint::default(), None);
         } else {
             self.fill(splitter.draw_bounds, self.theme().resolved_splitter());
         }
@@ -874,9 +1000,9 @@ where
             return self.paint_content(placement);
         }
         let card = if let Some(&bounds) = self.titles.card_bounds.get(&placement.item) {
-            Card::new(rect(bounds), self.palette)
+            self.card(rect(bounds), Some(placement.item))
         } else {
-            let card = Card::new(placement.layout_bounds, self.palette);
+            let card = self.card(placement.layout_bounds, Some(placement.item));
             self.paint_card(card);
             card
         };
@@ -978,6 +1104,9 @@ where
             painter.fill(surface.layout().bounds, color);
         }
         let result = fret_dockspace::paint_surface(surface, painter);
+        if result.is_ok() && painter.titles.tooltip_visible {
+            painter.paint_tooltip(surface);
+        }
         if clip {
             painter.list.push(DrawCmd::PopClip);
         }
@@ -1387,25 +1516,20 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
             assert_eq!(at(x + 12, 35), [255, 0, 0, 255], "bottom border");
             assert_eq!(at(x, 22), [255, 0, 0, 255], "side border");
         }
-        for y in 6..12 {
-            for x in 8..32 {
-                if gpu {
+        // GPU quantization can dither SDR color by one code value, never alpha.
+        for (xs, ys, rgb) in [(8..32, 6..12, [36, 54, 95]), (32..56, 12..36, [48, 85, 61])] {
+            for y in ys {
+                for x in xs.clone() {
+                    let pixel = at(x, y);
+                    assert_eq!(pixel[3], 255);
                     assert!(
-                        at(x, y)
+                        pixel[..3]
                             .iter()
-                            .zip([36, 54, 95, 255])
-                            .all(|(a, b)| a.abs_diff(b) <= 1),
-                        "GPU sRGB header at {x},{y}: {:?}",
-                        at(x, y)
+                            .zip(rgb)
+                            .all(|(a, b)| a.abs_diff(b) <= u8::from(gpu)),
+                        "pixel at {x},{y}: {pixel:?} expected {rgb:?}"
                     );
-                } else {
-                    assert_eq!(at(x, y), [36, 54, 95, 255], "header at {x},{y}");
                 }
-            }
-        }
-        for y in 12..36 {
-            for x in 32..56 {
-                assert_eq!(at(x, y), [48, 85, 61, 255], "neighbor at {x},{y}");
             }
         }
         assert_eq!(
@@ -2263,4 +2387,261 @@ fn oversized_active_tab_indicator_never_covers_keyboard_focus_frame() {
         [255, 96, 32, 255],
         "active tab indicator must still paint inside the focus frame"
     );
+}
+
+#[test]
+fn dock_chrome_polish() {
+    use crate::session::{
+        DockHeaderActionVisual, DockTabDecoration, HeaderActionSlot, HostApp, HostSession,
+        HostedSurface,
+    };
+    use dockspace::{DockLayout, DockNode, ItemId};
+    use fret_core::behaviors::KeepLifecycle;
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use std::time::Duration;
+    struct Studio;
+    impl HostApp for Studio {
+        fn pane_title(&self, id: crate::SurfaceId) -> Option<&str> {
+            Some(["Scene", "Materials", "Inspector", "History"][id.0 as usize - 1])
+        }
+    }
+    let pane = || {
+        let mut tree = fret_core::UiTree::new();
+        let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let mut host =
+        HostSession::new_with_fonts(Default::default(), pane(), crate::FontPolicy::BundledOnly);
+    host.text.register_font_bytes(ttf_noto_sans::REGULAR);
+    host.text.register_font_bytes(ttf_noto_sans::BOLD);
+    for i in 2..=4 {
+        assert!(host.add_tab(crate::SurfaceId(i), pane(), KeepLifecycle::Keep));
+    }
+    let [scene, materials, inspector, history] = [1, 2, 3, 4].map(|i| ItemId::try_new(i).unwrap());
+    let root = DockNode::split(
+        dockspace::Axis::Horizontal,
+        [
+            (DockNode::tabs([scene, materials]), 1.2),
+            (DockNode::tabs([inspector, history]), 1.),
+        ],
+    )
+    .unwrap();
+    host.set_dockspace(DockLayout::single(root)).unwrap();
+    let group = host.dock_tabs_node(crate::SurfaceId::ROOT).unwrap();
+    let pin = HeaderActionId::Pin;
+    host.set_dock_header_actions(group, &[], &[HeaderActionSlot::new(pin, 38., 1)])
+        .unwrap();
+    host.set_dock_header_action_visual(
+        pin,
+        DockHeaderActionVisual::default().with_tooltip("Pin scene panel"),
+    );
+    host.set_dock_tab_decoration(
+        crate::SurfaceId::ROOT,
+        DockTabDecoration::default().with_dirty(true),
+    )
+    .unwrap();
+    let mut config = dockspace::LayoutConfig::island();
+    config.surface_padding = dockspace::EdgeInsets::uniform(18.);
+    config.tabs_chrome.header_height = 40.;
+    config.pane_gap = 20.;
+    config.splitter_thickness = 4.;
+    host.set_dock_layout_config(config).unwrap();
+    let teal = Color::from_srgb8(48, 221, 193, 255);
+    let palette = DockPalette {
+        tab_font_family: Some("Noto Sans"),
+        tab_font_weight: Some(700),
+        tab_font_size: Some(16.),
+        active_tab_indicator: Some(teal),
+        active_tab_indicator_height: 3.,
+        active_tab_indicator_placement: DockTabIndicatorPlacement::Bottom,
+        dirty_indicator_size: 10.,
+        dirty_indicator: Some(Color::from_srgb8(255, 184, 76, 255)),
+        active_group_border: Some(Color::from_srgb8(55, 186, 171, 255)),
+        group_border: Some(Color::from_srgb8(91, 104, 121, 255)),
+        group_corner_radius: 9.,
+        group_border_width: 2.,
+        group_shadow: Some(Color::from_srgb8(0, 0, 0, 180)),
+        canvas_backdrop: Some(Color::from_srgb8(35, 43, 55, 255)),
+        splitter_hover: Some(Color::from_srgb8(115, 177, 255, 255)),
+        ..DockPalette::dark()
+    };
+    const WIDTH: u32 = 860;
+    const HEIGHT: u32 = 192;
+    let dock = host.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare_with_theme(
+            &Studio,
+            &mut host.text,
+            [WIDTH as f32, HEIGHT as f32],
+            1.,
+            palette,
+        )
+        .unwrap();
+    let split = frame.layout().all_splitters().next().unwrap();
+    let tab = &frame.strip(group).unwrap().tabs[0];
+    assert_eq!(tab.slots.status.unwrap().layout_bounds.width(), 10.);
+    let anchor = frame.header_action_bounds(group, pin).unwrap();
+    let Some(fret_dockspace::SurfaceHit::TabStrip { tabs_node, hit, .. }) =
+        frame.hit_test(anchor.center())
+    else {
+        panic!("header hit")
+    };
+    let titles = &mut dock.titles;
+    titles.active_item = Some(scene);
+    assert!(titles.update_hover(Some((tabs_node, hit)), None, Duration::ZERO, true));
+    assert!(!titles.poll_tooltip(Duration::from_millis(499)));
+    assert!(titles.poll_tooltip(Duration::from_millis(500)));
+    // Display both independent pointer states together for the visual fixture.
+    titles.splitter_hover = Some(split.id);
+    let mut list = DrawList::new();
+    paint_window(
+        &frame,
+        &mut Painter {
+            list: &mut list,
+            text: &mut host.text,
+            titles,
+            strips: frame.strips(),
+            layout: Some(frame.layout()),
+            scale: 1.,
+            palette,
+            pane: |placement: PanePlacement, list: &mut DrawList, _: &mut TextLayoutCache| {
+                list.push_quad(
+                    placement.layout_bounds,
+                    Color::from_srgb8(28, 34, 44, 255),
+                    Default::default(),
+                    1.,
+                    Default::default(),
+                );
+                Ok(())
+            },
+            #[cfg(feature = "backend-cpu")]
+            chrome: None,
+        },
+    )
+    .unwrap();
+    let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    CpuUiRenderer::new()
+        .render(
+            &list,
+            CpuTarget {
+                pixels: &mut pixels,
+                width: WIDTH,
+                height: HEIGHT,
+                stride: WIDTH as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: 1.,
+            },
+            fret_render::DamageRegion::FULL,
+            &host.text,
+        )
+        .unwrap();
+    if let Some(dir) = std::env::var_os("FRET_P47_PNG_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = std::path::PathBuf::from(dir).join("dock-chrome-p47-polish.png");
+        let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), WIDTH, HEIGHT);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+    }
+    let pixel = |x: f64, y: f64| &pixels[4 * (y as usize * WIDTH as usize + x as usize)..][..4];
+    assert_eq!(
+        pixel(
+            tab.visible_bounds.center().x(),
+            tab.visible_bounds.max().y() - 2.
+        ),
+        [48, 221, 193, 255]
+    );
+    assert_eq!(
+        pixel(split.draw_bounds.center().x(), 130.),
+        [115, 177, 255, 255]
+    );
+    assert!(pixels.as_chunks::<4>().0.contains(&[255, 184, 76, 255]));
+    assert!(((anchor.max().y() as u32 + 6)..100).any(|y| {
+        (anchor.max().x() as u32 - 120..anchor.max().x() as u32)
+            .any(|x| pixel(x.into(), y.into())[0] > 190)
+    }));
+    assert!(titles.clear_hover());
+    assert!(!titles.tooltip_visible && titles.splitter_hover.is_none());
+    let action = Some((tabs_node, hit));
+    assert!(titles.update_hover(action, None, Duration::ZERO, true));
+    assert!(titles.update_hover(None, Some(split.id), Duration::ZERO, true));
+    assert!(!titles.poll_tooltip(Duration::from_secs(1)));
+    assert!(titles.update_hover(action, None, Duration::ZERO, true));
+    assert!(titles.poll_tooltip(Duration::from_secs(1)));
+    assert!(titles.update_hover(action, None, Duration::from_secs(1), false));
+    assert!(!titles.tooltip_visible);
+}
+
+#[cfg(all(test, feature = "backend-cpu"))]
+#[test]
+fn splitter_feedback_damages_only_its_band_and_parks_when_unchanged() {
+    use super::{super::SurfaceCoordinates, dock_damage::DockDamage};
+    use dockspace::{Axis, DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
+    let root = DockNode::equal_split(
+        Axis::Horizontal,
+        [1, 2].map(|id| DockNode::pane(ItemId::try_new(id).unwrap())),
+    )
+    .unwrap();
+    let dock = Dockspace::from_layout(DockLayout::single(root), DockPolicy::default()).unwrap();
+    let mapping = SurfaceCoordinates::new([640, 320], 1., 1.).mapping();
+    let layout = dock
+        .solve(
+            dockspace::MAIN_SURFACE,
+            LogicalRect::new(0., 0., 640., 320.).unwrap(),
+            LayoutDirection::Ltr,
+            &dockspace::DefaultMetrics,
+        )
+        .unwrap();
+    let split = layout.all_splitters().next().unwrap();
+    let mut text = TextLayoutCache::new();
+    let mut titles = DockTitles::default();
+    let mut damage = DockDamage::default();
+    let palette = DockPalette::dark();
+    let mut list = DrawList::new();
+    for (frame, (hovered, dragging)) in [
+        (false, false),
+        (true, false),
+        (true, true),
+        (true, true),
+        (false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        list.clear();
+        damage.begin(true, list.font_scope());
+        titles.splitter_hover = hovered.then_some(split.id);
+        titles.splitter_dragging = dragging.then_some(split.id);
+        Painter {
+            list: &mut list,
+            text: &mut text,
+            titles: &mut titles,
+            strips: &BTreeMap::new(),
+            layout: Some(&layout),
+            scale: 1.,
+            palette,
+            chrome: Some(damage.chrome()),
+            pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+        }
+        .paint_splitter(dockspace::MAIN_SURFACE, split)
+        .unwrap();
+        let region = damage.finish(mapping);
+        match frame {
+            0 => assert!(region.is_full()),
+            3 => assert!(region.is_empty()),
+            _ => {
+                assert!(!region.is_empty() && !region.is_full());
+                assert!(
+                    region
+                        .iter()
+                        .all(|r| r.width <= split.hit_bounds.width() as f32 + 2.)
+                );
+            }
+        }
+        damage.commit();
+    }
 }

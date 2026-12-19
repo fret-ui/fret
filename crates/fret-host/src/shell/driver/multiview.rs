@@ -1,9 +1,9 @@
 use std::time::Instant;
 
 use dockspace::{
-    DesktopDragInput, DockEffect, EdgeInsets, LogicalRect, LogicalSize, PhysicalRect, ScaleFactor,
-    SurfaceId as DockSurfaceId, SurfaceKind, ViewportCoordinateSpace, ViewportPlacement,
-    ViewportSnapshot, ViewportWindowState,
+    DesktopDragInput, DockEffect, DockEvent, EdgeInsets, LogicalRect, LogicalSize, PhysicalRect,
+    ScaleFactor, SurfaceId as DockSurfaceId, SurfaceKind, ViewportCoordinateSpace,
+    ViewportPlacement, ViewportSnapshot, ViewportWindowState,
 };
 use fret_core::InputResponse;
 use fret_dockspace::native::{native_pane, standalone_item};
@@ -334,7 +334,25 @@ impl<A: HostApp> Driver<A> {
         };
         dock.native.effects.extend(effects);
         dock.native.effects.extend(dock.dock.drain_effects());
-        let _ = dock.dock.drain_events();
+        for event in dock.dock.drain_events() {
+            match event {
+                // The presented action rectangles survive a pure stacking change.
+                DockEvent::FloatingRaised {
+                    surface: DOCK_SURFACE,
+                    ..
+                } => {}
+                DockEvent::FloatingUpdated {
+                    surface: DOCK_SURFACE,
+                    ..
+                } => {
+                    dock.titles.clear_hover();
+                }
+                _ => continue,
+            }
+            if let Some(window) = self.session.windows.get(&HostWindowId::PRIMARY) {
+                window.request_redraw();
+            }
+        }
         if dock.native.draining {
             return;
         }

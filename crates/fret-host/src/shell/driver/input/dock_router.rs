@@ -178,8 +178,9 @@ impl<A: HostApp> Driver<A> {
         {
             return false;
         }
-        if only.is_none() || only.is_some_and(|(_, p)| p == PointerId::Mouse) {
-            dock.titles.hover = None;
+        let clear_mouse = only.is_none() || only.is_some_and(|(_, p)| p == PointerId::Mouse);
+        let hover_changed = clear_mouse && dock.titles.clear_hover();
+        if clear_mouse {
             dock.titles.pressed = None;
         }
         let matching_presses: Vec<_> = dock
@@ -226,6 +227,8 @@ impl<A: HostApp> Driver<A> {
                 event_loop.listen_device_events(DeviceEvents::WhenFocused);
             }
             self.sync_splitter_focus();
+        }
+        if cancelled || hover_changed {
             self.request_dock_redraw();
         }
         cancelled

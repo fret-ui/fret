@@ -6,6 +6,7 @@ use dockspace::{
     Axis, ClosePolicy, DockError, DockSide, Dockspace, DragSource, FloatingId, ItemId, JunctionId,
     LayoutDirection, LayoutMetrics, LogicalPoint, LogicalRect, NodeId, ResizeEdge, SolvedTree,
     SplitterId, SurfaceHitOwner, SurfaceId, SurfaceLayout, TabDropSlot, TabKey, TabMemberInfo,
+    WorkspaceRevision,
 };
 use dockspace_chrome::{
     ContentSlotSpec, EdgeStripHit, HeaderActionSlot, PopupMenuConfig, PopupMenuHit,
@@ -660,7 +661,7 @@ impl DockChromeState {
             pane_metrics,
             config: dock.config().clone(),
             surface,
-            version: dock.version(),
+            revision: dock.revision(),
             active_drag_source: dock.active_drag_source(),
             layout,
             strips,
@@ -732,7 +733,7 @@ struct SurfaceSnapshot {
     config: dockspace::LayoutConfig,
     pane_metrics: PaneMetrics,
     surface: SurfaceId,
-    version: u64,
+    revision: WorkspaceRevision,
     active_drag_source: Option<DragSource>,
     layout: SurfaceLayout,
     strips: BTreeMap<NodeId, SolvedTabStrip>,
@@ -795,7 +796,22 @@ impl SolvedSurface {
 
     /// Engine version captured when solving this frame.
     pub fn version(&self) -> u64 {
-        self.0.version
+        self.0.revision.version
+    }
+
+    /// Workspace counters captured together at solve time.
+    pub fn revision(&self) -> WorkspaceRevision {
+        self.0.revision
+    }
+
+    /// Geometry remains valid across a pure floating raise.
+    pub fn geometry_version(&self) -> u64 {
+        self.0.revision.geometry
+    }
+
+    /// Checks rectangle freshness. Paint and stacking order still require [Self::matches].
+    pub fn matches_geometry(&self, dock: &Dockspace) -> bool {
+        dock.geometry_version() == self.geometry_version() && self.config_matches(dock)
     }
 
     /// Source of the drag in this frame, if any.
@@ -805,11 +821,32 @@ impl SolvedSurface {
 
     /// Checks the engine version and geometry configuration against this frame.
     pub fn matches(&self, dock: &Dockspace) -> bool {
-        dock.version() == self.0.version && self.config_matches(dock)
+        dock.version() == self.0.revision.version && self.config_matches(dock)
     }
 
     pub(crate) fn config_matches(&self, dock: &Dockspace) -> bool {
         dock.config() == &self.0.config
+    }
+
+    /// Visible anchor shared by pointer tooltips and semantic header actions.
+    pub fn header_action_bounds(
+        &self,
+        group: NodeId,
+        action: dockspace_chrome::HeaderActionId,
+    ) -> Option<LogicalRect> {
+        self.strip(group)
+            .and_then(|strip| strip.action_bounds(action))
+            .or_else(|| {
+                self.layout().contained.iter().find_map(|frame| {
+                    let title = self.floating_header(frame.id)?;
+                    if title.node() != group {
+                        return None;
+                    }
+                    title
+                        .header()
+                        .visible_action_bounds(action, frame.clip_bounds)
+                })
+            })
     }
 
     /// Engine geometry used for both drawing and hit testing.
