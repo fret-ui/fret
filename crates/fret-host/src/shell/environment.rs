@@ -21,13 +21,13 @@ pub struct HostEnvironment {
     pub breakpoints: Breakpoints,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct NativeSurfaceEnvironment {
     pub surface: SurfaceEnvironment,
     pub locale: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct AppliedWindowEnvironment {
     pub window: WindowId,
     pub generation: u64,

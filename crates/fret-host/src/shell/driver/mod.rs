@@ -1045,6 +1045,9 @@ impl<A: HostApp> Driver<A> {
             #[cfg(feature = "backend-wgpu")]
             ResumeGraphics => host.resume_graphics(&mut self.app)?,
             Redraw(surface) => {
+                if let Some((ui, _)) = host.surfaces.get_mut(&surface) {
+                    ui.pane.redraw();
+                }
                 if let Some(id) = host.window_for_surface(surface)
                     && let Some(window) = live_window(&mut host.windows, id)
                 {

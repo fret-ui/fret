@@ -52,8 +52,8 @@ pub use perf::{
 };
 pub use skin::{DevToolsParts, DevToolsSkin};
 pub use why_not::{
-    InputDiagnostic, LayoutBlame, LayoutIssue, NodeDependencyTrace, ReactiveBinding, ReactiveEdge,
-    ReactiveEdgeDiagnostic, ReactivePath, WakeDiagnostics,
+    InputDiagnostic, LayoutBlame, LayoutIssue, NodeDependencyTrace, PaneWakeReason, PaneWakeStats,
+    ReactiveBinding, ReactiveEdge, ReactiveEdgeDiagnostic, ReactivePath, WakeDiagnostics,
 };
 
 use elements::{ElementRows, Elements, is_subject};

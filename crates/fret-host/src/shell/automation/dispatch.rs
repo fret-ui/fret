@@ -359,6 +359,7 @@ fn headless_commands(
             }
             HostCommand::Redraw(surface) => {
                 let ui = session.surface_mut(surface).ok_or(Error::MissingSurface)?;
+                ui.pane.redraw();
                 ui.tree.request_anim_frame(ui.root);
             }
             HostCommand::FlushSemantics(surface) => {

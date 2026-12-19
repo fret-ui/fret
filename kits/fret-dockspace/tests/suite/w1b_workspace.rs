@@ -621,3 +621,97 @@ fn moved_placeholder_keeps_policy_version_and_shared_payload() {
         Some(42)
     );
 }
+
+#[test]
+fn restored_panels_install_claim_and_retire_in_place() {
+    use fret_dockspace::{PanelRegistry, PanelState};
+    let (dock, slots) = panel_fixture();
+    let archive = slots.snapshot(&dock).unwrap();
+    let (mut dock, slots) = archive
+        .clone()
+        .restore(DockPolicy::default(), |_| false)
+        .unwrap();
+    let item = slots.item(&"b".into()).unwrap();
+    let position = dock.item_location(item).unwrap();
+    let mut registry = PanelRegistry::<String>::new(slots);
+    let build = |key: &fret_dockspace::dockspace::ExternalKey, state: &PanelState| {
+        assert_eq!(state.opaque_state(), &[1, 2]);
+        Ok::<_, ()>(key.as_str().to_owned())
+    };
+    assert!(registry.register_kind("plugin", 2).unwrap());
+    let prepared = registry
+        .prepare(item, |_, _| -> Result<_, ()> { panic!("future version") })
+        .unwrap()
+        .unwrap();
+    assert!(prepared.is_placeholder());
+    prepared.install();
+    assert!(registry.is_placeholder(item));
+    assert_eq!(registry.archive_revision(), 1);
+    assert!(registry.prepare(item, build).unwrap().is_none());
+    assert!(!registry.claim(item, "plugin", build).unwrap());
+    assert!(registry.register_kind("plugin", 3).unwrap());
+    assert!(!registry.register_kind("plugin", 2).unwrap());
+    assert!(!registry.claim(item, "other", build).unwrap());
+    assert!(registry.claim(item, "plugin", |_, _| Err(())).is_err());
+    assert_eq!(registry.slots().snapshot(&dock).unwrap(), archive);
+    assert_eq!(registry.archive_revision(), 1);
+    assert!(registry.claim(item, "plugin", build).unwrap());
+    assert!(!registry.claim(item, "plugin", build).unwrap());
+    assert_eq!(registry.binding(item).map(String::as_str), Some("b"));
+    assert_eq!(registry.slots().placeholder_title(item), None);
+    assert_eq!(dock.item_location(item).unwrap(), position);
+    assert_eq!(registry.archive_revision(), 2);
+    let updated = PanelState::new("plugin", 3, vec![9]).unwrap();
+    assert!(registry.save(item, updated.clone()).unwrap());
+    assert!(!registry.save(item, updated).unwrap());
+    assert_eq!(registry.archive_revision(), 3);
+    assert!(registry.retire(&mut dock, item).unwrap());
+    assert!(!registry.retire(&mut dock, item).unwrap());
+    assert_eq!(registry.archive_revision(), 4);
+    assert!(registry.binding(item).is_none());
+    assert!(registry.slots().item(&"b".into()).is_none());
+    assert!(dock.item_location(item).is_none());
+}
+
+#[test]
+fn panel_registration_cancellation_and_budget_failures_are_atomic() {
+    use fret_dockspace::{
+        PanelArchiveError, PanelArchiveLimits, PanelRegistry, PanelSlots, PanelState,
+    };
+    let mut limits = PanelArchiveLimits::default();
+    limits.max_payload_bytes = 2;
+    let mut registry = PanelRegistry::<u32>::new(PanelSlots::with_limits(limits));
+    let state = PanelState::new("plugin", 1, vec![7]).unwrap();
+    assert!(registry.register_kind(" ", 1).is_err());
+    assert!(registry.register(INSPECTOR, " ", state.clone()).is_err());
+    registry.register(INSPECTOR, "a", state.clone()).unwrap();
+    assert!(registry.register(OUTLINER, "a", state.clone()).is_err());
+    assert!(registry.register(INSPECTOR, "b", state.clone()).is_err());
+    assert!(
+        registry
+            .prepare(INSPECTOR, |_, _| Ok::<_, ()>(1))
+            .unwrap()
+            .unwrap()
+            .is_placeholder()
+    );
+    assert!(registry.register_kind("plugin", 1).unwrap());
+    assert!(registry.prepare(INSPECTOR, |_, _| Err(())).is_err());
+    assert_eq!(registry.archive_revision(), 1);
+    registry
+        .prepare(INSPECTOR, |_, _| Ok::<_, ()>(7))
+        .unwrap()
+        .unwrap()
+        .install();
+    assert_eq!(registry.binding(INSPECTOR), Some(&7));
+    assert_eq!(
+        registry.save(INSPECTOR, PanelState::new("plugin", 1, vec![0; 3]).unwrap()),
+        Err(PanelArchiveError::Payload)
+    );
+    assert!(
+        !registry
+            .save(INSPECTOR, PanelState::new("other", 1, vec![]).unwrap())
+            .unwrap()
+    );
+    assert_eq!(registry.slots().state(INSPECTOR), Some(&state));
+    assert_eq!(registry.archive_revision(), 2);
+}

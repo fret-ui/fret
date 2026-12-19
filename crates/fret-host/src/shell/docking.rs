@@ -302,6 +302,8 @@ pub struct DockChromeTheme {
     pub focus: Color,
     pub chrome: Color,
     pub selected: Color,
+    /// Header action tooltip background. Falls back to the selected tab fill.
+    pub tooltip_fill: Option<Color>,
     pub ink: Color,
     /// Optional override for active tab text and close-icon ink. Inherits `ink` when `None`.
     pub active_tab_ink: Option<Color>,
@@ -349,6 +351,59 @@ pub struct DockChromeTheme {
 }
 
 impl DockChromeTheme {
+    /// Map one Studio token set to tab, card, splitter, tooltip and drag colors.
+    pub fn from_studio_tokens(tokens: fret_dockspace::StudioChromeTokens) -> Self {
+        Self {
+            chrome: tokens.surface_frame,
+            selected: tokens.surface_panel,
+            hover: tokens.surface_hover,
+            pressed: tokens.surface_pressed,
+            focus: tokens.border_focus,
+            ink: tokens.text_primary,
+            inactive_tab_ink: Some(tokens.text_secondary),
+            active_tab_indicator: Some(tokens.accent_text),
+            active_tab_indicator_placement: DockTabIndicatorPlacement::Bottom,
+            splitter: Some(tokens.border_strong),
+            splitter_hover: Some(tokens.border_focus),
+            splitter_dragging: Some(tokens.accent_text),
+            group_shadow: Some(tokens.shadow_overlay),
+            group_border: Some(tokens.border_default),
+            active_group_border: Some(tokens.border_focus),
+            canvas_backdrop: Some(tokens.surface_frame),
+            dirty_indicator: Some(tokens.dirty_indicator),
+            tooltip_fill: Some(tokens.surface_overlay),
+            preview: Color {
+                a: 0.3,
+                ..tokens.accent_primary
+            },
+            preview_border: tokens.border_focus,
+            guide_fill: tokens.surface_overlay,
+            guide_border: tokens.border_strong,
+            guide_active_fill: tokens.accent_primary,
+            guide_active_border: tokens.border_focus,
+            guide_cue: tokens.text_primary,
+            guide_active_cue: tokens.text_on_accent,
+            guide_shadow: tokens.shadow_overlay,
+            ..Self::default()
+        }
+    }
+
+    pub fn studio_dark() -> Self {
+        Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::dark())
+    }
+
+    pub fn studio_slate_dark() -> Self {
+        Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::slate_dark())
+    }
+
+    pub fn studio_light() -> Self {
+        Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::light())
+    }
+
+    pub fn studio_high_contrast() -> Self {
+        Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::high_contrast())
+    }
+
     pub fn from_environment(theme: Option<Theme>, high_contrast: bool) -> Self {
         match (theme, high_contrast) {
             (Some(Theme::Light), false) => Self::light(),
@@ -499,6 +554,7 @@ impl DockChromeTheme {
             chrome: Color::from_linear(0.035, 0.043, 0.053, 1.0),
             selected: Color::from_linear(0.069, 0.091, 0.116, 1.0),
             ink: Color::from_linear(0.88, 0.91, 0.94, 1.0),
+            tooltip_fill: None,
             group_corner_radius: 0.,
             group_border: None,
             group_border_width: 1.,
@@ -539,6 +595,7 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(223, 223, 227, 255),
             selected: Color::from_srgb8(244, 244, 246, 255),
             ink: Color::from_srgb8(27, 27, 30, 255),
+            tooltip_fill: None,
             group_corner_radius: 0.,
             group_border: None,
             group_border_width: 1.,
@@ -579,6 +636,7 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(0, 0, 0, 255),
             selected: Color::from_srgb8(24, 24, 30, 255),
             ink: Color::from_srgb8(255, 255, 255, 255),
+            tooltip_fill: None,
             group_corner_radius: 0.,
             group_border: None,
             group_border_width: 1.,
@@ -619,6 +677,7 @@ impl DockChromeTheme {
             chrome: Color::from_srgb8(255, 255, 255, 255),
             selected: Color::from_srgb8(232, 236, 242, 255),
             ink: Color::from_srgb8(0, 0, 0, 255),
+            tooltip_fill: None,
             group_corner_radius: 0.,
             group_border: None,
             group_border_width: 1.,
@@ -1023,6 +1082,7 @@ pub(super) struct DockContainer {
     solve_cache: DockSolveCache,
     slots: ChromeBindings,
     pending_slots: ChromeBindings,
+    reported_overlay: Option<SurfaceId>,
     pub(super) dock: Dockspace,
     pub(super) chrome: DockChromeState,
     pub(super) input: DockInputController,
@@ -1107,6 +1167,7 @@ impl DockContainer {
             solve_cache: DockSolveCache::default(),
             slots: ChromeBindings::default(),
             pending_slots: ChromeBindings::default(),
+            reported_overlay: None,
             chrome: DockChromeState::new().with_strip_config(strip_config(1.)),
             input: DockInputController::new(),
             middle_input: DockInputController::new(),
@@ -3057,7 +3118,10 @@ mod chrome_tests {
         );
         environment.high_contrast = true;
         assert_eq!(
-            dock.chrome_theme(&App(Some(DockChromeTheme::dark())), &environment),
+            dock.chrome_theme(
+                &App(Some(DockChromeTheme::studio_slate_dark())),
+                &environment
+            ),
             DockChromeTheme::from_environment(Some(Theme::Light), true)
         );
         environment.theme = Some(Theme::Dark);

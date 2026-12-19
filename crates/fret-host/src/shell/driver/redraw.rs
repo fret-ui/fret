@@ -382,6 +382,116 @@ impl RedrawActions<'_> {
 }
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+struct PaneFrame {
+    surface: SurfaceId,
+    pane: fret_dockspace::PanePlacement,
+    mapping: fret_render::SurfaceMapping,
+    input: SurfaceFrameInput,
+    now: Instant,
+    #[cfg(feature = "backend-cpu")]
+    track_damage: bool,
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+struct PaneOutput {
+    next: bool,
+    siblings: Vec<SurfaceId>,
+    #[cfg(feature = "backend-cpu")]
+    damage: DamageRegion,
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+impl PaneFrame {
+    fn redraw<A: HostApp>(
+        self,
+        ui: &mut HostedSurface,
+        app: &mut A,
+        text: &mut TextLayoutCache,
+        actions: &mut RedrawActions<'_>,
+        before: impl FnOnce(
+            &mut A,
+            SurfaceId,
+            &mut HostedSurface,
+            SurfaceFrameInput,
+            &mut TextLayoutCache,
+        ) -> Result<FrameRequests, HostError>,
+    ) -> Result<PaneOutput, HostError> {
+        let Self {
+            surface,
+            pane,
+            mapping,
+            mut input,
+            now,
+            #[cfg(feature = "backend-cpu")]
+            track_damage,
+        } = self;
+        let Some(update) = ui.begin_pane(surface, app, pane, mapping, text.font_scope(), now)
+        else {
+            return Ok(PaneOutput {
+                next: false,
+                siblings: Vec::new(),
+                #[cfg(feature = "backend-cpu")]
+                damage: DamageRegion::EMPTY,
+            });
+        };
+        #[cfg(feature = "backend-cpu")]
+        let previous_revision = ui.list.revision();
+        input.force_extract |= update.force_extract;
+        #[cfg(feature = "devtools")]
+        ui.inspector.clear_batches(&mut ui.tree, ui.root);
+        #[cfg(feature = "backend-cpu")]
+        if track_damage {
+            ui.paint_cache.enable_damage_tracking();
+        }
+        let _ = ui.tree.admit_anim_frame_requests(ui.root);
+        let (frame, requests) = ui.with_redraw_epoch(|ui| {
+            let clock = actions.admit(surface, ui, app, text, input, now)?;
+            layout_for_redraw(
+                ui,
+                surface,
+                input,
+                text,
+                app,
+                profile_sink(actions.profiler),
+            )?;
+            let revision = ui.store.value_revision();
+            let requests = before(app, surface, ui, input, text)?;
+            ui.request_publication_after(revision);
+            let frame = finish_surface_frame(
+                ui,
+                surface,
+                input,
+                clock,
+                text,
+                app,
+                profile_sink(actions.profiler),
+            )?;
+            Ok::<_, HostError>((frame, requests))
+        })?;
+
+        #[cfg(feature = "backend-cpu")]
+        let damage = if track_damage {
+            cpu_frame_damage(
+                ui,
+                frame,
+                input.force_extract || !frame.repainted && ui.list.revision() != previous_revision,
+            )
+        } else {
+            DamageRegion::EMPTY
+        };
+
+        let next = redraw_after_frame(ui, requests.redraw, frame);
+        ui.finish_pane(update, next, frame.repainted);
+        Ok(PaneOutput {
+            next,
+            siblings: requests.siblings,
+            #[cfg(feature = "backend-cpu")]
+            damage,
+        })
+    }
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn compose_dock<A: HostApp>(
     dock: &mut DockContainer,
     surface: &SolvedWindow,
@@ -437,58 +547,35 @@ fn compose_dock<A: HostApp>(
                     let (ui, _) = surfaces
                         .get_mut(&surface)
                         .ok_or(HostError::MissingSurface(surface))?;
-                    #[cfg(feature = "devtools")]
-                    ui.inspector.clear_batches(&mut ui.tree, ui.root);
-                    #[cfg(feature = "backend-cpu")]
-                    let previous_revision = ui.list.revision();
-                    #[cfg(feature = "backend-cpu")]
-                    if track_damage {
-                        ui.paint_cache.enable_damage_tracking();
-                    }
-                    let _ = ui.tree.admit_anim_frame_requests(ui.root);
                     if window.active == Some(surface) && !ui.virtual_clock_active() {
                         window.caret_clock.tick(ui, now);
                     }
                     let mut input = window.pane_input(pane, ui, dt, mapping);
                     window.sync_surface_environment(surface, ui, app, &mut input);
-                    let (frame, requests) = ui.with_redraw_epoch(|ui| {
-                        let clock = actions.admit(surface, ui, app, text, input, now)?;
-                        layout_for_redraw(
-                            ui,
-                            surface,
-                            input,
-                            text,
-                            app,
-                            profile_sink(actions.profiler),
-                        )?;
-                        let revision = ui.store.value_revision();
-                        let requests = before(app, surface, ui, input, text)?;
-                        ui.request_publication_after(revision);
-                        let frame = finish_surface_frame(
-                            ui,
-                            surface,
-                            input,
-                            clock,
-                            text,
-                            app,
-                            profile_sink(actions.profiler),
-                        )?;
-                        Ok::<_, HostError>((frame, requests))
-                    })?;
+                    #[cfg(feature = "backend-cpu")]
+                    let previous_revision = ui.list.revision();
+                    let output = PaneFrame {
+                        surface,
+                        pane,
+                        mapping,
+                        input,
+                        now,
+                        #[cfg(feature = "backend-cpu")]
+                        track_damage,
+                    }
+                    .redraw(ui, app, text, actions, &mut before)?;
+                    siblings.extend(output.siblings.into_iter().filter(|id| *id != surface));
+                    if output.next {
+                        window.request_redraw();
+                    }
                     #[cfg(feature = "backend-cpu")]
                     if track_damage {
-                        let revision = ui.list.revision();
                         dock.cpu_damage.pane(
                             pane,
                             ui.paint_identity(surface),
                             previous_revision,
                             &ui.list,
-                            cpu_frame_damage(
-                                ui,
-                                frame,
-                                input.force_extract
-                                    || !frame.repainted && revision != previous_revision,
-                            ),
+                            output.damage,
                         );
                     }
                     if ui.list.font_scope().namespace == list.font_scope().namespace {
@@ -505,10 +592,6 @@ fn compose_dock<A: HostApp>(
                         #[cfg(not(feature = "backend-wgpu"))]
                         id
                     })?;
-                    siblings.extend(requests.siblings);
-                    if redraw_after_frame(ui, requests.redraw, frame) {
-                        window.request_redraw();
-                    }
                     Ok(())
                 },
             },
@@ -2184,6 +2267,7 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         };
         window.dock_mapping = Some(mapping);
+        self.session.report_overlay_hits(&mut self.app);
         self.validate_presented_splitter();
         self.commit_dock_focus(event_loop)?;
         let Some(window) = live_window(&mut self.session.windows, id) else {
@@ -2592,12 +2676,16 @@ impl<A: HostApp> Driver<A> {
             #[cfg(feature = "backend-cpu")]
             PresentedFrame::Cpu(None) => Vec::new(),
         };
-        commands.extend(
-            siblings
-                .into_iter()
-                .filter(|sibling| *sibling != surface)
-                .map(super::super::HostCommand::Redraw),
-        );
+        for sibling in siblings {
+            // A dock request can target the window's active pane from another pane.
+            if sibling == surface && (id != HostWindowId::PRIMARY || self.session.dock.is_none()) {
+                continue;
+            }
+            if let Some((ui, _)) = self.session.surfaces.get_mut(&sibling) {
+                ui.pane.sibling();
+            }
+            commands.push(HostCommand::Redraw(sibling));
+        }
         self.commands(event_loop, commands);
     }
 
@@ -3195,6 +3283,14 @@ mod native_gpu_submission;
 #[cfg(test)]
 #[path = "test_support/native_frame.rs"]
 mod native_frame;
+
+#[cfg(all(
+    test,
+    feature = "devtools",
+    any(feature = "backend-wgpu", feature = "backend-cpu")
+))]
+#[path = "test_support/pane_scheduling.rs"]
+mod pane_scheduling;
 
 #[cfg(test)]
 mod tests {

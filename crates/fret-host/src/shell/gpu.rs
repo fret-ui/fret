@@ -226,6 +226,9 @@ impl HostSession {
             *startup = None;
         }
         self.install_gpu(gpu);
+        for (ui, _) in self.surfaces.values_mut() {
+            ui.pane.redraw();
+        }
         self.rendering.recovery_observer = None;
         Ok(())
     }
