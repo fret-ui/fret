@@ -1608,6 +1608,134 @@ export component Scene() {{
         ui.tree.style(keyed(ui, key)).unwrap().background
     }
 
+    #[test]
+    fn selected_button_edges_contrast_with_fill_and_surface() {
+        use fret_core::{PointerButton, input::PointerPhase};
+        let variants = [
+            "Solid",
+            "Secondary",
+            "Outline",
+            "Ghost",
+            "Destructive",
+            "DestructiveSolid",
+        ];
+        let buttons = variants
+            .map(|variant| {
+                format!(r#"Button(label: "{variant}", variant: .{variant}, selected: true)"#)
+            })
+            .join("\n");
+        for theme in THEMES {
+            let source = format!(
+                r#"@fret(1)
+import {{ AppTokens, {theme}, Button }} from "@fret_ui/app"
+export component Scene() {{
+    col(key: "paper", w: 100vw, h: 100vh, pad: 16dp, gap: 10dp, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+        {buttons}
+    }}
+}}"#
+            );
+            let mut ui = SceneBuilder::new(&source, [360, 400])
+                .high_contrast(theme == "high_contrast")
+                .mount();
+            let surface = background(&ui, "paper");
+            for variant in variants {
+                let node = only(
+                    &ui,
+                    Finder::Label(variant).and(Finder::Role(SemanticsRole::Button)),
+                );
+                let point = center(required_bounds(&ui, node));
+                for (state, phase) in [
+                    ("rest", None),
+                    ("hover", Some(PointerPhase::Move([0.0; 2]))),
+                    ("pressed", Some(PointerPhase::Down(PointerButton::Primary))),
+                ] {
+                    if let Some(phase) = phase {
+                        ui.dispatch(phase.at(PointerId::Mouse, point));
+                    }
+                    ui.pump(Duration::from_millis(160)).unwrap();
+                    let context = format!("{theme}/{variant}/{state}");
+                    let flags = ui.tree.pseudo_state(node);
+                    assert!(flags.contains(PseudoState::SELECTED), "{context}");
+                    assert_eq!(
+                        flags.contains(PseudoState::HOVERED),
+                        state != "rest",
+                        "{context}"
+                    );
+                    assert_eq!(
+                        flags.contains(PseudoState::ACTIVE),
+                        state == "pressed",
+                        "{context}"
+                    );
+                    let style = ui.tree.style(node).unwrap();
+                    let fill = craft_harness::composite_over(style.background, surface);
+                    contrast(style.border_color, fill, 3.0, &context);
+                    contrast(style.border_color, surface, 3.0, &context);
+                }
+                ui.dispatch(
+                    PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [1.0; 2]),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn full_width_hover_card_aligns_to_the_trigger_in_both_directions() {
+        let source = r#"@fret(1)
+import { AppTokens, Button, HoverCard, dark } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100vw, h: 100vh, gap: 20dp, pad: 24dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: dark) {
+        row(gap: 12dp) {
+            Button(label: "Selected", selected: true)
+            Button(label: "Default")
+            Button(label: "Secondary", variant: .Secondary, selected: true)
+            Button(label: "Delete", variant: .DestructiveSolid, selected: true)
+        }
+        HoverCard(w: .fill, pad_start: 240dp, pad_end: 20dp, align: .End, delay: 0ms,
+            trigger_label: "Project details", title: "Project details", description: "Last updated by the design team.")
+    }
+}
+"#;
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut ui = SceneBuilder::new(source, [680, 264])
+                .direction(direction)
+                .mount();
+            ui.hover(&Finder::Key("tooltip_trigger"), true).unwrap();
+            ui.pump(Duration::from_millis(160)).unwrap();
+            let host = required_bounds(&ui, keyed(&ui, "hover_card"));
+            let trigger = required_bounds(&ui, keyed(&ui, "tooltip_trigger"));
+            let panel = required_bounds(&ui, package_fixtures::part(&ui, "content"));
+            let end = |rect: Rect| {
+                if direction == Direction::Ltr {
+                    rect.x + rect.width
+                } else {
+                    rect.x
+                }
+            };
+            assert!(
+                (end(host) - end(trigger)).abs() > 100.0,
+                "{host:?} {trigger:?}"
+            );
+            assert!(
+                (end(panel) - end(trigger)).abs() < 1.0,
+                "{direction:?} {panel:?} {trigger:?}"
+            );
+            assert!(
+                (panel.y - trigger.y - trigger.height - 8.0).abs() < 1.0,
+                "{panel:?} {trigger:?}"
+            );
+            if let Some(dir) = std::env::var_os("FRET_CAPTURE_P46_FIX_B_PNG_DIR") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let name = if direction == Direction::Ltr {
+                    "dark-solid-button-and-hovercard.png"
+                } else {
+                    "dark-solid-button-and-hovercard-rtl.png"
+                };
+                craft_harness::save_capture(&capture(&mut ui), &dir.join(name));
+            }
+        }
+    }
+
     const EDITORS: &str = r#"
         Input(label: "Workspace", value <=> value)
         TextArea(value <=> value, height: 56)

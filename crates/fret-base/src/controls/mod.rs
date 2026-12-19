@@ -9,7 +9,7 @@ pub(crate) mod rating;
 pub(crate) mod tabs;
 pub(crate) mod toggle;
 
-use fret_core::{NodeId, SeatId, UiTree};
+use fret_core::{NodeId, PseudoState, UiTree, behaviors::Interaction};
 use fret_data::{DataStore, UiValue, WriterAuthority};
 
 pub use fret_core::{CollectionTopology, NavDelegate, SelectionCore};
@@ -23,13 +23,20 @@ use crate::{
     },
 };
 
-// The semantic tree is shared. Keep the single-seat fast path, then check other
-// focused seats before dropping an action. Dispatch rechecks the requesting seat.
-pub(crate) fn semantic_seats(tree: &UiTree) -> impl Iterator<Item = SeatId> + '_ {
-    std::iter::once(SeatId::PRIMARY).chain(
-        tree.focused_seats()
-            .filter_map(|(seat, _)| (seat != SeatId::PRIMARY).then_some(seat)),
-    )
+// Shared actions describe the live target, even when no seat currently has focus
+// outside a local trap. Core checks the requesting seat's trap at dispatch.
+pub(crate) fn semantic_available(
+    tree: &UiTree,
+    surface: NodeId,
+    target: NodeId,
+    intent: Interaction,
+) -> bool {
+    let state = tree.pseudo_state(target);
+    !state.contains(PseudoState::DISABLED)
+        && (intent != Interaction::Edit || !state.contains(PseudoState::READ_ONLY))
+        && tree.is_available(target)
+        && tree.interaction_mount_live(target)
+        && tree.modal_allows(surface, target)
 }
 
 impl ControlState {

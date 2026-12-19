@@ -498,6 +498,34 @@ fn asset_browser_uses_the_pointer_seats_range_and_toggle_modifiers() {
 }
 
 #[test]
+fn reused_seat_starts_a_new_asset_range() {
+    let mut ui = Cabinet::new(inventory(), "", true);
+    let seat = SeatId(2);
+    let mouse = InputDeviceId::DEFAULT;
+    ui.tree.set_pointer_device_seat(mouse, seat);
+    let stamp = ui.tree.seat_stamp(seat);
+    let first = ui.center(ui.row(CHAIR));
+    ui.down(first);
+    ui.up(first);
+    assert_eq!(ui.selection(), [CHAIR]);
+    ui.tree.retire_input_seat(seat);
+    ui.tree.set_pointer_device_seat(mouse, seat);
+    assert_ne!(stamp, ui.tree.seat_stamp(seat));
+    ui.tree.set_input_modifiers_for_device(
+        ui.mount.presenting_surface(),
+        mouse,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    let last = ui.center(ui.row(STAGE));
+    ui.down(last);
+    ui.up(last);
+    assert_eq!(ui.selection(), [STAGE]);
+}
+
+#[test]
 fn asset_browser_cancel_only_drops_the_owning_seats_press() {
     for (event, activated) in [
         (
@@ -797,6 +825,42 @@ fn fractional_scroll_realizes_partial_rows_and_both_overscan_edges() {
     ui.key(KeyCode::End);
     ui.key(KeyCode::Enter);
     assert_eq!(ui.action().1.assignment, AssetAssignment::Set(AssetId(19)));
+}
+
+#[test]
+fn picker_drop_uses_the_dragging_seat_outside_a_local_trap() {
+    use fret_core::{behaviors::FocusScope, input::DropZone};
+
+    let mut ui = Cabinet::new(inventory(), "archive/missing", false);
+    ui.tree.set_focus_scope(
+        ui.picker.parts().search,
+        Some(FocusScope {
+            trap: true,
+            ..Default::default()
+        }),
+    );
+    ui.focus(ui.node("phrase"));
+    let seat = SeatId(2);
+    let target = ui.picker.parts().drop_target.unwrap();
+    let payload = asset_drag_payload(STAGE);
+    assert!(
+        !ui.picker
+            .allows_drop(&ui.tree, &ui.catalog, target, &payload, DropZone::Inside)
+    );
+    assert!(ui.picker.allows_drop_for_seat(
+        &ui.tree,
+        seat,
+        &ui.catalog,
+        target,
+        &payload,
+        DropZone::Inside
+    ));
+    ui.tree
+        .set_pointer_device_seat(InputDeviceId::DEFAULT, seat);
+    ui.drag_asset(STAGE);
+    let (action, pick) = ui.action();
+    assert_eq!(action.transfer_identity().unwrap().seat, seat);
+    assert_eq!(pick.assignment, AssetAssignment::Set(STAGE));
 }
 
 #[test]

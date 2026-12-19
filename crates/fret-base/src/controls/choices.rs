@@ -955,24 +955,9 @@ impl Choices {
                 let mut available = 0;
                 let mut checked_available = 0;
                 for (node, key) in self.items(control) {
-                    let mut editors = crate::controls::semantic_seats(tree)
-                        .filter(|&seat| {
-                            tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
-                        })
-                        .peekable();
-                    let editable = editors.peek().is_some();
+                    let editable =
+                        crate::controls::semantic_available(tree, surface, node, Interaction::Edit);
                     if editable {
-                        // One seat must be able to reach both the trigger and a member.
-                        if !can_select_all && let Some(trigger) = trigger {
-                            can_select_all = editors.any(|seat| {
-                                tree.can_interact_for_seat(
-                                    surface,
-                                    seat,
-                                    trigger,
-                                    Interaction::Edit,
-                                )
-                            });
-                        }
                         members += 1;
                         checked += usize::from(selected.contains(key));
                     }
@@ -981,6 +966,15 @@ impl Choices {
                         checked_available += usize::from(selected.contains(key));
                     }
                 }
+                can_select_all = members != 0
+                    && trigger.is_some_and(|target| {
+                        crate::controls::semantic_available(
+                            tree,
+                            surface,
+                            target,
+                            Interaction::Edit,
+                        )
+                    });
                 let (checked, members) = if members == 0 {
                     (checked_available, available)
                 } else {
@@ -1051,14 +1045,12 @@ impl Choices {
                     && match self.kind {
                         ControlKind::HoldButton | ControlKind::Button => {
                             (standalone || press_target(control, trigger).is_some())
-                                && crate::controls::semantic_seats(tree).any(|seat| {
-                                    tree.can_interact_for_seat(
-                                        surface,
-                                        seat,
-                                        trigger,
-                                        Interaction::Edit,
-                                    )
-                                })
+                                && crate::controls::semantic_available(
+                                    tree,
+                                    surface,
+                                    trigger,
+                                    Interaction::Edit,
+                                )
                         }
                         ControlKind::CheckboxGroup => {
                             can_select_all && control.writable() && !control.waiting_for_receipt()
@@ -1170,9 +1162,7 @@ impl Choices {
                 key.is_some()
                     && control.writable()
                     && !control.waiting_for_receipt()
-                    && crate::controls::semantic_seats(tree).any(|seat| {
-                        tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
-                    }),
+                    && crate::controls::semantic_available(tree, surface, node, Interaction::Edit),
             );
             projection.semantics.aria_disabled = self.duplicates.contains(&node);
             activation(

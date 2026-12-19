@@ -34,6 +34,7 @@ export theme dark for AppTokens {
         selection_active = #1D4ED8
         selection_subtle = #1C2A40
         selection_mark = #93C5FD
+        selection_on_solid = $AppTokens.accent.selection
     }
     border {
         // The mid-gray source keeps both decorative borders soft over the dark surface ladder.
@@ -61,6 +62,7 @@ export theme dark for AppTokens {
         danger = #FF9393
         danger_tint = #3A2425
         danger_solid = #F87171
+        danger_solid_selected = #FFB6B6
         danger_on_solid = #260C0C
         danger_border = #FF93934D
     }

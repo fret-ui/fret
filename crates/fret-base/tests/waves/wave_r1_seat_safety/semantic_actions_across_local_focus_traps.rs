@@ -3,14 +3,14 @@
 use super::Ui;
 use fret_base::{RowKey, SemanticDispatch, TreeRow, WriteOutcome};
 use fret_core::{
-    NodeId, NodeKind, NodeStyle, PseudoState, SeatId,
+    InputDeviceId, NodeId, NodeKind, NodeStyle, PseudoState, SeatId,
     behaviors::{FocusScope, Layer, LayerKind, OpenPresentation},
     semantics::{SemanticActionRequest, SemanticsActions as A},
 };
 use fret_data::{DataStore, UiValue, patch::MountDelta};
 
 const PRIMARY: SeatId = SeatId::PRIMARY;
-const OTHER: SeatId = SeatId(1);
+const OTHER: SeatId = SeatId(2);
 const SCENE: &str = r#"@fret(1)
 extern reading: Number
 extern channels: List<Number>
@@ -63,8 +63,11 @@ export component Row() {
 enum Row {
     Normal,
     Trapped(SeatId),
+    Unfocused,
+    LateFocus,
     Modal,
     Disabled,
+    Hidden,
     ReadOnly,
     Retired,
     Blocked,
@@ -147,14 +150,17 @@ fn dispatch(ui: &mut Ui, seat: SeatId, target: NodeId, action: A) -> SemanticDis
 fn matrix(body: &str, action: A, effect: Effect) {
     for row in [
         Row::Normal,
+        Row::Unfocused,
+        Row::LateFocus,
         Row::Trapped(PRIMARY),
         Row::Trapped(OTHER),
         Row::Modal,
         Row::Disabled,
+        Row::Hidden,
         Row::Retired,
         Row::ReadOnly,
     ] {
-        if row == Row::ReadOnly && action == A::ACTIVATE {
+        if row == Row::ReadOnly && body == TYPEWRITER {
             continue;
         }
         check_row(body, action, &effect, row);
@@ -177,9 +183,18 @@ fn prepare(ui: &mut Ui, target: NodeId, focus: NodeId, effect: &Effect, row: Row
             ..Default::default()
         }),
     );
+    ui.tree
+        .set_pointer_device_seat(InputDeviceId::DEFAULT, OTHER);
     for owner in [PRIMARY, OTHER] {
+        if owner == OTHER && matches!(row, Row::Unfocused | Row::LateFocus) {
+            ui.tree.clear_focus_for_seat(OTHER);
+            continue;
+        }
         let trapped = row == Row::Trapped(owner)
-            || matches!(row, Row::Retired | Row::Blocked) && owner == PRIMARY;
+            || matches!(
+                row,
+                Row::Unfocused | Row::LateFocus | Row::Retired | Row::Blocked
+            ) && owner == PRIMARY;
         let node = if trapped {
             ui.node("anchor")
         } else if row == Row::Blocked {
@@ -201,6 +216,9 @@ fn prepare(ui: &mut Ui, target: NodeId, focus: NodeId, effect: &Effect, row: Row
                     Layer::new(modal, LayerKind::Modal),
                 ))
                 .unwrap();
+        }
+        Row::Hidden => {
+            ui.tree.set_aria_hidden(target, true);
         }
         Row::Disabled => ui
             .tree
@@ -236,13 +254,28 @@ fn check_row(body: &str, action: A, effect: &Effect, row: Row) {
         };
         let detail = format!("{body} {action:?} {row:?} {seat:?}");
         prepare(&mut ui, target, focus, effect, row);
-        let advertised = matches!(row, Row::Normal | Row::Trapped(_));
-        let allowed = advertised && row != Row::Trapped(seat);
+        let advertised = matches!(
+            row,
+            Row::Normal | Row::Trapped(_) | Row::Unfocused | Row::LateFocus | Row::Retired
+        );
+        let allowed = match row {
+            Row::Normal => true,
+            Row::Trapped(owner) => seat != owner,
+            Row::Unfocused | Row::LateFocus => seat == OTHER,
+            _ => false,
+        };
         assert_eq!(
             ui.tree.has_control_semantic_action(target, action),
             advertised,
             "{detail}"
         );
+        if matches!(row, Row::Unfocused | Row::LateFocus) {
+            assert_eq!(ui.tree.focused_for_seat(OTHER), None);
+            if row == Row::LateFocus {
+                // No reconciliation between acquiring focus and dispatch.
+                assert!(ui.tree.set_focus_for_seat(surface, OTHER, focus));
+            }
+        }
         if row == Row::Retired && seat == OTHER {
             // Requests carry a SeatId, not a generation. A reconnected seat must
             // obey its own scope even for the text editor's built-in SET_VALUE.
@@ -295,12 +328,14 @@ fn check_row(body: &str, action: A, effect: &Effect, row: Row) {
 
 #[test]
 fn number_field_and_scrub_number() {
+    let scrub = NUMBER.replace("step: 1", "step: 1, scrub_input: true");
     for (action, value) in [
         (A::INCREMENT, 11.0),
         (A::DECREMENT, 9.0),
         (A::SET_VALUE, 42.0),
     ] {
         matrix(NUMBER, action, Effect::Value(UiValue::F64(value)));
+        matrix(&scrub, action, Effect::Value(UiValue::F64(value)));
     }
 }
 
@@ -416,6 +451,22 @@ fn input_capture() {
 #[test]
 fn tree_toggle() {
     matrix(TREE, A::ACTIVATE, Effect::Trigger("toggled"));
+}
+
+#[test]
+fn single_slider() {
+    let slider = r#"slider(key: "control", default_value: 10, min: 0, max: 100, step: 1) {
+        row(w: 200px, h: 24px) as export part track {
+            row(key: "target") as export part thumb
+        }
+    }"#;
+    for (action, value) in [
+        (A::INCREMENT, 11.0),
+        (A::DECREMENT, 9.0),
+        (A::SET_VALUE, 42.0),
+    ] {
+        matrix(slider, action, Effect::Value(UiValue::F64(value)));
+    }
 }
 
 #[test]

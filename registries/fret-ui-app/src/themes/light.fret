@@ -40,6 +40,7 @@ export tokens AppTokens as app {
         selection_active: Color = #1E40AF
         selection_subtle: Color = #EFF6FF
         selection_mark: Color = $app.accent.selection
+        selection_on_solid: Color = #6588DE
     }
     border {
         subtle: Color = #00000026
@@ -75,6 +76,7 @@ export tokens AppTokens as app {
         danger_ink: Color = $app.status.danger
         danger_tint: Color = #FFF0EF
         danger_solid: Color = #B91C1C
+        danger_solid_selected: Color = #781414
         danger_on_solid: Color = #FFFFFF
         danger_border: Color = #B91C1C45
     }

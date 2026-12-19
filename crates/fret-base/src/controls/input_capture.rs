@@ -323,9 +323,7 @@ impl InputCapture {
             let surface = tree.interaction_root(trigger);
             let writable = control.writable()
                 && !control.waiting_for_receipt()
-                && crate::controls::semantic_seats(tree).any(|seat| {
-                    tree.can_interact_for_seat(surface, seat, trigger, Interaction::Edit)
-                });
+                && crate::controls::semantic_available(tree, surface, trigger, Interaction::Edit);
             trig_proj.semantics.actions = crate::projector::activatable(writable);
             projector.project(tree, &SPEC, trigger, Some(TRIGGER), trig_proj);
             tree.set_control_focus_mode(trigger, Some(FocusMode::All));

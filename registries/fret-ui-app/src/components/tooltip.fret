@@ -223,7 +223,8 @@ export component HoverCard(
     )
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        HoverTrigger(label: trigger_label, attached: attached) as export part trigger = trigger {
+        HoverTrigger &trigger(label: trigger_label, attached: attached)
+            as export part trigger = trigger {
             slot trigger {
                 if !attached {
                     text(trigger_label, selectable: false)
@@ -239,7 +240,7 @@ export component HoverCard(
         )
             as export part content: Skin<Paint, Typography>
             @portal(to: &host)
-            @anchor_to(&host, collision: .flip_shift, size: .fit_available) {
+            @anchor_to(&trigger, collision: .flip_shift, size: .fit_available) {
             scroll_view(
                 w: 100%,
                 h: clamp(0dp, .fit, 1fr),

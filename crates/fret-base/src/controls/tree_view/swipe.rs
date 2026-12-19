@@ -33,11 +33,15 @@ impl TreeView {
         seat: SeatId,
         key: &RowKey,
     ) -> Option<NodeId> {
+        let toggle = self.bound_toggle(tree, key)?;
+        tree.can_interact_for_seat(surface, seat, toggle, Interaction::Edit)
+            .then_some(toggle)
+    }
+
+    pub(super) fn bound_toggle(&self, tree: &UiTree, key: &RowKey) -> Option<NodeId> {
         self.model.focus_index(key)?;
         let toggle = self.rows.as_ref()?.bound_parts(tree, key)?.toggle?;
-        (tree.can_interact_for_seat(surface, seat, toggle, Interaction::Edit)
-            && !tree.semantic_flags(toggle).contains(SemanticsFlags::SECRET))
-        .then_some(toggle)
+        (!tree.semantic_flags(toggle).contains(SemanticsFlags::SECRET)).then_some(toggle)
     }
 
     fn visit_swipe_rows(
