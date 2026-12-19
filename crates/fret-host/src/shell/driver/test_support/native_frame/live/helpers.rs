@@ -118,7 +118,7 @@ impl<A: HostApp> Driver<A> {
         let mut commands = Vec::new();
         self.redraw_dock(events, |host, app, display, siblings| {
             let dock = host.dock.as_mut().unwrap();
-            let composed = compose_dock(
+            let candidate = compose_dock(
                 dock,
                 display,
                 host.windows.get_mut(&PRIMARY).unwrap(),
@@ -134,7 +134,7 @@ impl<A: HostApp> Driver<A> {
                 ),
                 |_, _, _, _, _| Ok(Default::default()),
             )?;
-            composed.abort(&mut dock.staged_panes);
+            candidate.abort(&mut dock.staged_panes);
             // Reject the completed composition at the renderer's presentation boundary.
             composed = Some(
                 display

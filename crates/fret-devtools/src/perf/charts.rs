@@ -3,6 +3,7 @@
 use super::{PerfHistory, TimingDevice, TimingSeries};
 use crate::skin::{count, list, object};
 use fret_data::UiValue;
+use std::sync::OnceLock;
 use std::{num::NonZeroUsize, ops::Range, time::Duration};
 
 /// A frame tooltip and its normalized column bounds. Missing timings leave a gap.
@@ -30,6 +31,7 @@ pub struct FrameHistoryBarChart<'a> {
     series: TimingSeries,
     budgets: &'a [Duration],
     scale: Duration,
+    snapshot: OnceLock<UiValue>,
 }
 
 impl<'a> FrameHistoryBarChart<'a> {
@@ -47,6 +49,7 @@ impl<'a> FrameHistoryBarChart<'a> {
             series,
             budgets,
             scale,
+            snapshot: OnceLock::new(),
         }
     }
 
@@ -80,33 +83,37 @@ impl<'a> FrameHistoryBarChart<'a> {
     /// Snapshot for Studio's FrameHistoryBarChart. Publish only on recording or
     /// budget changes. Explicit x coordinates preserve holes in sparse series.
     pub fn studio_view(&self) -> UiValue {
-        object([
-            (
-                "bars",
-                list(self.bars().map(|bar| {
-                    object([
-                        ("frame", UiValue::U64(bar.frame)),
-                        ("ms", UiValue::F64(bar.duration.as_secs_f64() * 1000.)),
-                        ("start", UiValue::F64(bar.x.start)),
-                        ("width", UiValue::F64(bar.x.end - bar.x.start)),
-                        ("height", UiValue::F64(bar.height)),
-                        (
-                            "over",
-                            UiValue::Bool(self.budgets.iter().any(|&b| bar.duration > b)),
-                        ),
-                    ])
-                })),
-            ),
-            (
-                "lines",
-                list(self.lines().map(|line| {
-                    object([
-                        ("ms", UiValue::F64(line.budget.as_secs_f64() * 1000.)),
-                        ("height", UiValue::F64(line.height)),
-                    ])
-                })),
-            ),
-        ])
+        self.snapshot
+            .get_or_init(|| {
+                object([
+                    (
+                        "bars",
+                        list(self.bars().map(|bar| {
+                            object([
+                                ("frame", UiValue::U64(bar.frame)),
+                                ("ms", UiValue::F64(bar.duration.as_secs_f64() * 1000.)),
+                                ("start", UiValue::F64(bar.x.start)),
+                                ("width", UiValue::F64(bar.x.end - bar.x.start)),
+                                ("height", UiValue::F64(bar.height)),
+                                (
+                                    "over",
+                                    UiValue::Bool(self.budgets.iter().any(|&b| bar.duration > b)),
+                                ),
+                            ])
+                        })),
+                    ),
+                    (
+                        "lines",
+                        list(self.lines().map(|line| {
+                            object([
+                                ("ms", UiValue::F64(line.budget.as_secs_f64() * 1000.)),
+                                ("height", UiValue::F64(line.height)),
+                            ])
+                        })),
+                    ),
+                ])
+            })
+            .clone()
     }
 
     /// Sample the entire column for hover, including short and zero-duration bars.
@@ -114,16 +121,50 @@ impl<'a> FrameHistoryBarChart<'a> {
         if !(0.0..1.0).contains(&x) {
             return None;
         }
-        let index = (x * self.history.frames.len() as f64) as usize;
+        let len = self.history.frames.len();
+        if len == 0 {
+            return None;
+        }
+        let count = len as f64;
+        let mut index = ((x * count) as usize).min(len - 1);
+        // Multiplication can round across either of the published boundaries.
+        if x < index as f64 / count {
+            index -= 1;
+        } else if x >= (index + 1) as f64 / count {
+            index += 1;
+        }
         self.bar(index)
     }
+}
+
+fn stage_id(stage: super::TimingStage) -> UiValue {
+    use super::TimingStage;
+    match stage {
+        TimingStage::Input => UiValue::from("input"),
+        TimingStage::Bindings => UiValue::from("bindings"),
+        TimingStage::Layout => UiValue::from("layout"),
+        TimingStage::Paint => UiValue::from("paint"),
+        TimingStage::Upload => UiValue::from("upload"),
+        TimingStage::Render => UiValue::from("render"),
+        TimingStage::Present => UiValue::from("present"),
+        TimingStage::Custom(id) => UiValue::from(format!("custom:{id}")),
+    }
+}
+
+// Each graph construction and reset starts a distinct recording. Sharing the
+// serial across instances preserves the existing recording:index wire format.
+fn next_recording() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .expect("profiler recording identity exhausted")
 }
 
 /// Index in one recording. A reset invalidates all indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpanId {
     index: usize,
-    generation: u64,
+    recording: usize,
 }
 
 /// Original timing and hierarchy, also available when the selected span is offscreen.
@@ -187,19 +228,23 @@ impl<'a> FlameBar<'a> {
 pub struct ProfilerFlameGraph {
     capacity: NonZeroUsize,
     spans: Vec<ProfilerSpan>,
-    generation: u64,
+    recording: usize,
     end: Duration,
     window: Option<Range<Duration>>,
     depths: Range<usize>,
     selected: Option<SpanId>,
+    snapshots: [OnceLock<UiValue>; 2],
+    captions: Vec<OnceLock<[UiValue; 3]>>,
 }
 
 impl ProfilerFlameGraph {
     pub fn new(capacity: NonZeroUsize) -> Self {
         Self {
+            recording: next_recording(),
+            snapshots: Default::default(),
+            captions: Vec::with_capacity(capacity.get()),
             capacity,
             spans: Vec::with_capacity(capacity.get()),
-            generation: 0,
             end: Duration::ZERO,
             window: None,
             depths: 0..usize::MAX,
@@ -209,8 +254,10 @@ impl ProfilerFlameGraph {
 
     /// Start a fresh recording, retaining storage and the depth filter.
     pub fn clear(&mut self) {
+        self.snapshots = Default::default();
+        self.captions.clear();
         self.spans.clear();
-        self.generation = self.generation.wrapping_add(1);
+        self.recording = next_recording();
         self.end = Duration::ZERO;
         self.window = None;
         self.selected = None;
@@ -227,7 +274,7 @@ impl ProfilerFlameGraph {
             return None;
         }
         let depth = if let Some(id) = parent {
-            if id.generation != self.generation {
+            if id.recording != self.recording {
                 return None;
             }
             let owner = self.spans.get_mut(id.index)?;
@@ -245,8 +292,10 @@ impl ProfilerFlameGraph {
         };
         let id = SpanId {
             index: self.spans.len(),
-            generation: self.generation,
+            recording: self.recording,
         };
+        self.snapshots = Default::default();
+        self.captions.push(OnceLock::new());
         self.spans.push(ProfilerSpan {
             series,
             children_end: interval.start,
@@ -294,6 +343,9 @@ impl ProfilerFlameGraph {
         if window.is_empty() {
             return false;
         }
+        if window != self.window() {
+            self.snapshots = Default::default();
+        }
         self.window = Some(window);
         true
     }
@@ -329,11 +381,14 @@ impl ProfilerFlameGraph {
             (offset / 1_000_000_000) as u64,
             (offset % 1_000_000_000) as u32,
         );
-        self.window = Some(start..start + width);
+        self.set_window(start..start + width);
     }
 
     pub fn set_depths(&mut self, depths: Range<usize>) {
-        self.depths = depths;
+        if self.depths != depths {
+            self.snapshots = Default::default();
+            self.depths = depths;
+        }
     }
 
     pub fn bars(&self) -> impl Iterator<Item = FlameBar<'_>> {
@@ -354,7 +409,7 @@ impl ProfilerFlameGraph {
                 let x = |time: Duration| (time - window.start).as_secs_f64() / width;
                 let id = SpanId {
                     index,
-                    generation: self.generation,
+                    recording: self.recording,
                 };
                 Some(FlameBar {
                     id,
@@ -371,58 +426,91 @@ impl ProfilerFlameGraph {
     }
 
     pub fn select_at(&mut self, x: f64, row: usize) -> Option<&ProfilerSpan> {
-        self.selected = self.hit_test(x, row).map(|bar| bar.id);
+        let selected = self.hit_test(x, row).map(|bar| bar.id);
+        self.select(selected);
         self.selected_span()
+    }
+
+    fn select(&mut self, selected: Option<SpanId>) {
+        if self.selected != selected {
+            self.snapshots = Default::default();
+            self.selected = selected;
+        }
     }
 
     /// Snapshot of the clipped bars for Studio's ProfilerFlameGraph. Selection
     /// uses a recording-scoped handle even when a span is partially clipped.
     pub fn studio_view(&self) -> UiValue {
-        let window = self.window();
-        object([
-            ("start_ms", UiValue::F64(window.start.as_secs_f64() * 1000.)),
-            ("end_ms", UiValue::F64(window.end.as_secs_f64() * 1000.)),
-            (
-                "bars",
-                list(self.bars().map(|bar| {
-                    object([
-                        (
-                            "id",
-                            UiValue::from(format!("{}:{}", bar.id.generation, bar.id.index)),
-                        ),
-                        (
-                            "label",
-                            UiValue::from(format!("{:?}", bar.span.series.stage)),
-                        ),
-                        (
-                            "ms",
-                            UiValue::F64(bar.span.duration().as_secs_f64() * 1000.),
-                        ),
-                        ("start", UiValue::F64(bar.x.start)),
-                        ("width", UiValue::F64(bar.x.end - bar.x.start)),
-                        ("row", count(bar.row)),
-                        ("selected", UiValue::Bool(bar.selected)),
-                    ])
-                })),
-            ),
-        ])
+        // The registry's FlameSpan is a closed seven-field record.
+        self.snapshot(false)
+    }
+
+    /// Publish the same bars with a stable `stage_id` alongside each display
+    /// `label` for localized presentations that accept the extended record.
+    pub fn studio_view_with_stage_ids(&self) -> UiValue {
+        self.snapshot(true)
+    }
+
+    fn snapshot(&self, include_stage_id: bool) -> UiValue {
+        self.snapshots[usize::from(include_stage_id)]
+            .get_or_init(|| {
+                let window = self.window();
+                object([
+                    ("start_ms", UiValue::F64(window.start.as_secs_f64() * 1000.)),
+                    ("end_ms", UiValue::F64(window.end.as_secs_f64() * 1000.)),
+                    (
+                        "bars",
+                        list(self.bars().map(|bar| {
+                            let [id, label, stage_id] =
+                                self.captions[bar.id.index].get_or_init(|| {
+                                    let stage = bar.span.series.stage;
+                                    [
+                                        UiValue::from(format!(
+                                            "{}:{}",
+                                            bar.id.recording, bar.id.index
+                                        )),
+                                        UiValue::from(format!("{stage:?}")),
+                                        stage_id(stage),
+                                    ]
+                                });
+                            let mut fields = std::collections::BTreeMap::from([
+                                ("id".into(), id.clone()),
+                                ("label".into(), label.clone()),
+                                (
+                                    "ms".into(),
+                                    UiValue::F64(bar.span.duration().as_secs_f64() * 1000.),
+                                ),
+                                ("start".into(), UiValue::F64(bar.x.start)),
+                                ("width".into(), UiValue::F64(bar.x.end - bar.x.start)),
+                                ("row".into(), count(bar.row)),
+                                ("selected".into(), UiValue::Bool(bar.selected)),
+                            ]);
+                            if include_stage_id {
+                                fields.insert("stage_id".into(), stage_id.clone());
+                            }
+                            UiValue::Object(fields.into())
+                        })),
+                    ),
+                ])
+            })
+            .clone()
     }
 
     /// Accept a Studio select request. Stale recordings cannot retarget a span.
     pub fn select_bar(&mut self, handle: &str) -> bool {
-        let Some((generation, index)) = handle.split_once(':') else {
+        let Some((recording, index)) = handle.split_once(':') else {
             return false;
         };
         let Ok(index) = index.parse::<usize>() else {
             return false;
         };
-        if generation.parse() != Ok(self.generation) || index >= self.spans.len() {
+        if recording.parse() != Ok(self.recording) || index >= self.spans.len() {
             return false;
         }
-        self.selected = Some(SpanId {
+        self.select(Some(SpanId {
             index,
-            generation: self.generation,
-        });
+            recording: self.recording,
+        }));
         true
     }
 
@@ -430,6 +518,9 @@ impl ProfilerFlameGraph {
     /// Zero restores the recording, positive values scale the magnification.
     pub fn zoom_by(&mut self, factor: f64) -> bool {
         if factor == 0. {
+            if self.window() != (Duration::ZERO..self.end) {
+                self.snapshots = Default::default();
+            }
             self.window = None;
             return true;
         }
@@ -467,6 +558,65 @@ mod tests {
     };
     fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
+    }
+
+    #[test]
+    fn published_columns_are_half_open_at_every_float_boundary() {
+        let mut history = PerfHistory::new(NonZeroUsize::new(22).unwrap());
+        for frame in 1..=22 {
+            history.record_stage(frame, CPU.stage, CPU.device, ms(frame));
+        }
+        let chart = FrameHistoryBarChart::new(&history, CPU, &[]);
+        for bar in chart.bars() {
+            for edge in [bar.x.start, bar.x.end] {
+                for x in [edge.next_down(), edge, edge.next_up()] {
+                    assert_eq!(chart.hit_test(x), chart.bars().find(|b| b.x.contains(&x)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn handles_belong_to_one_graph_and_recording() {
+        let cap = NonZeroUsize::new(2).unwrap();
+        let mut first = ProfilerFlameGraph::new(cap);
+        let mut second = ProfilerFlameGraph::new(cap);
+        let foreign = first.push(CPU, ms(0)..ms(10), None).unwrap();
+        second.push(CPU, ms(0)..ms(10), None).unwrap();
+        let original = first.studio_view();
+        let UiValue::Object(view) = first.studio_view_with_stage_ids() else {
+            panic!()
+        };
+        let UiValue::List(bars) = &view["bars"] else {
+            panic!()
+        };
+        let UiValue::Object(bar) = &bars[0] else {
+            panic!()
+        };
+        let handle = bar["id"].as_str().unwrap();
+        assert_eq!(bar["stage_id"], UiValue::from("layout"));
+        assert_eq!(bar["label"], UiValue::from("Layout"));
+        let UiValue::Object(registry) = &original else {
+            panic!()
+        };
+        let UiValue::List(rows) = &registry["bars"] else {
+            panic!()
+        };
+        let mut expected = (**bar).clone();
+        expected.remove("stage_id");
+        assert_eq!(expected.len(), 7);
+        assert_eq!(rows[0], UiValue::Object(expected.into()));
+        assert!(!second.select_bar(handle));
+        assert!(second.push(CPU, ms(1)..ms(5), Some(foreign)).is_none());
+        assert!(first.select_bar(handle));
+        assert_ne!(first.studio_view(), original);
+        assert_ne!(
+            first.studio_view_with_stage_ids(),
+            UiValue::Object(view.clone())
+        );
+        first.clear();
+        first.push(CPU, ms(0)..ms(10), None).unwrap();
+        assert!(!first.select_bar(handle));
     }
 
     #[test]

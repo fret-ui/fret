@@ -481,6 +481,90 @@ fn exit_adopts_only_whole_popout_tokens_and_rolls_back_on_veto() {
     }
 }
 
+#[cfg(all(target_os = "windows", feature = "backend-cpu"))]
+#[test]
+#[ignore = "requires a native desktop session"]
+fn native_popout_hit_test() {
+    use winit::application::ApplicationHandler;
+    use winit::event_loop::{EventLoop, run_on_demand::EventLoopExtRunOnDemand};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    struct Suite(Option<crate::session::HostEventProxy>);
+    impl ApplicationHandler for Suite {
+        fn can_create_surfaces(&mut self, events: &dyn ActiveEventLoop) {
+            if let Some(proxy) = self.0.take() {
+                verify(events, &proxy);
+                events.exit();
+            }
+        }
+
+        fn window_event(
+            &mut self,
+            _: &dyn ActiveEventLoop,
+            _: winit::window::WindowId,
+            _: WindowEvent,
+        ) {
+        }
+    }
+
+    fn verify(events: &dyn ActiveEventLoop, proxy: &crate::session::HostEventProxy) {
+        use crate::{LivePopoutTitlebar, PopoutHitTestRegistration, PopoutTitlebar};
+        use std::{cell::Cell, rc::Rc};
+
+        #[derive(Default)]
+        struct App {
+            adapter: Option<LivePopoutTitlebar>,
+            removed: Rc<Cell<bool>>,
+        }
+
+        impl HostApp for App {
+            fn popout_titlebar(&self, _: SurfaceId) -> Option<PopoutTitlebar> {
+                Some(PopoutTitlebar::default())
+            }
+
+            fn install_popout_hit_test(
+                &mut self,
+                _: HostWindowId,
+                window: &dyn winit::window::Window,
+                titlebar: LivePopoutTitlebar,
+            ) -> Result<Option<PopoutHitTestRegistration>, String> {
+                assert_eq!(window.is_visible(), Some(false));
+                assert!(self.adapter.replace(titlebar).is_none());
+                let removed = self.removed.clone();
+                Ok(Some(PopoutHitTestRegistration::new(move || {
+                    assert!(!removed.replace(true));
+                })))
+            }
+        }
+
+        let mut session = Driver::<App>::native_test_session(surface());
+        assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Keep));
+        session.set_dockspace(restored_popout()).unwrap();
+        let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+        driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+        let window = driver.session.window_for_surface(INACTIVE).unwrap();
+        assert!(driver.session.popout_hit_test_installed(window));
+        let adapter = driver.app.adapter.clone().unwrap();
+        driver.native_test_event(events, window, WindowEvent::RedrawRequested);
+        assert!(adapter.current().is_some());
+        let size = driver.session.windows[&window].window.surface_size();
+        driver.native_test_event(events, window, WindowEvent::SurfaceResized(size));
+        assert!(adapter.current().is_none());
+        driver.native_test_event(events, window, WindowEvent::RedrawRequested);
+        assert!(adapter.current().is_some());
+        driver.native_test_event(events, window, WindowEvent::Destroyed);
+        assert!(adapter.current().is_none());
+        assert!(driver.app.removed.get());
+        assert!(!driver.session.popout_hit_test_installed(window));
+    }
+
+    let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
+    let (proxy, _receiver) = crate::session::HostEventProxy::channel(events.create_proxy());
+    let mut suite = Suite(Some(proxy));
+    events.run_app_on_demand(&mut suite).unwrap();
+    assert!(suite.0.is_none());
+}
+
 #[cfg(feature = "backend-cpu")]
 impl Driver<()> {
     fn native_popout_exit(events: &dyn ActiveEventLoop, proxy: &crate::session::HostEventProxy) {

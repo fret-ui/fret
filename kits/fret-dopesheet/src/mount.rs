@@ -133,6 +133,15 @@ impl DopesheetMount {
             .filter(|&track| session.doc().track(track).is_some())
     }
 
+    /// Capture focus from the document and pane owning the published header.
+    pub fn track_focus_for(
+        &self,
+        session: &DopesheetSession,
+        id: &str,
+    ) -> Option<crate::TrackFocus> {
+        crate::TrackFocus::capture(session, self.track_id_for(session, id)?)
+    }
+
     /// Apply a pane-local disclosure or selection without bypassing a live gesture.
     pub fn activate_header(
         &self,

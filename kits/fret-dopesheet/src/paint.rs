@@ -19,6 +19,7 @@ use fret_render::{
 use crate::DopesheetStyle;
 
 mod axes;
+pub(crate) use axes::value_bounds;
 mod graph;
 mod sheet;
 

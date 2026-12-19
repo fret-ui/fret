@@ -182,14 +182,22 @@ impl TitlebarState {
         dpi: f64,
         point: [f32; 2],
     ) -> super::TitlebarHitZone {
-        if self.fullscreen {
-            return super::TitlebarHitZone::Client;
-        }
-        let zone = bar.hit_test(self.platform, self.size, dpi, point);
-        if !self.resizable && zone == super::TitlebarHitZone::MaximizeButton {
-            return super::TitlebarHitZone::Client;
-        }
-        zone
+        bar.window_zone(
+            self.platform,
+            self.size,
+            dpi,
+            point,
+            super::PopoutWindowState {
+                fullscreen: self.fullscreen,
+                maximized: self.maximized,
+                resizable: self.resizable,
+                resize_border: Some(if self.enabled {
+                    bar.policy().resize_border_width()
+                } else {
+                    0.
+                }),
+            },
+        )
     }
 
     pub(in crate::session) fn maximize_button(&self) -> Option<HostCommand> {

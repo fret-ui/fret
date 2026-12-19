@@ -117,8 +117,10 @@ impl HostSession {
         let popout = native.and_then(|w| {
             w.popout_titlebar
                 .as_ref()
+                .and_then(|live| live.current())
                 .map(|bar| (bar, w.coordinates.dpi()))
         });
+        let popout = popout.as_ref().map(|(bar, dpi)| (bar, *dpi));
         let policy = dock
             .and_then(DockContainer::titlebar_policy)
             .or_else(|| popout.map(|(bar, _)| (bar.policy(), 0)));
@@ -152,12 +154,9 @@ impl HostSession {
             .map(|p| p.0)
             .unwrap_or_default()
             .resize_border_width();
-        if popout.is_some_and(|(bar, _)| bar.excludes(client_point)) {
-            return Ok(Pass);
-        }
+        let resize = state.resize_hit(client_point, border);
         let zone = popout.map(|(bar, dpi)| state.popout_hit_zone(bar, dpi, client_point));
         let maximize = zone == Some(TitlebarHitZone::MaximizeButton);
-        let resize = state.resize_hit(client_point, border).filter(|_| !maximize);
         let gesture = policy.filter(|(config, _)| {
             down && (zone == Some(TitlebarHitZone::Caption)
                 || maximize

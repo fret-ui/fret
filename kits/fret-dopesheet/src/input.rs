@@ -1,10 +1,14 @@
 //! Fret input translated to canvas-local engine gestures.
 
-use crate::a11y::KeyChange;
+use crate::a11y::{Change, HistoryAction};
 use crate::{DopesheetError, DopesheetSession};
 use dopesheet::interaction::{
     CursorHint, HitTarget, InputOutcome, Modifiers as Keys, PointerButton as Button, SelectionSet,
     TimelineInput, TimelineKey,
+};
+use dopesheet::{
+    ClipId, KeyId, MarkerId, Tick, TickRange, TrackId,
+    model::{CurveKey, TimelineDoc, TrackKind},
 };
 use fret_core::{
     CursorIcon, InputEvent, KeyCode, Modifiers, NavDirection, OccupantId, PointerButton, PointerId,
@@ -30,7 +34,10 @@ pub struct DopesheetOutcome {
     pub playback_changed: bool,
     /// The time scale or vertical value range changed.
     pub zoom_changed: bool,
-    pub(crate) key_change: Option<KeyChange>,
+    pub(crate) key_change: Option<Change<KeyRef>>,
+    pub(crate) clip_change: Option<Change<ClipId>>,
+    pub(crate) marker_change: Option<Change<MarkerId>>,
+    pub(crate) history: Option<HistoryAction>,
     /// Ordered seek or frame step to append to the current playback report.
     pub playback_interval: Option<dopesheet::eval::EvalInterval>,
     /// The canvas transform or extent changed.
@@ -50,6 +57,7 @@ pub(crate) struct Capture {
     physical: PointerButton,
     routed: Button,
     layout: PaneLayout,
+    target: EditTarget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +70,92 @@ struct PaneLayout {
 #[derive(Debug, Default)]
 pub struct DopesheetInput {
     previous: SelectionSet,
+    keys: Vec<(KeyRef, KeyValue)>,
+    clips: Vec<(ClipId, [Tick; 4])>,
+    markers: Vec<(MarkerId, TickRange)>,
+}
+
+type KeyRef = (TrackId, KeyId);
+
+#[derive(Debug, Clone, Copy, Default)]
+enum EditTarget {
+    Key(KeyRef),
+    Clip(ClipId),
+    Marker(MarkerId),
+    #[default]
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+enum KeyValue {
+    Curve(CurveKey),
+    Timed(Tick),
+}
+
+fn key_value(doc: &TimelineDoc, (track, id): KeyRef) -> Option<KeyValue> {
+    match doc.track(track)?.kind() {
+        TrackKind::Curve(curve) => curve.key(id).map(KeyValue::Curve),
+        TrackKind::Quat(track) => Some(KeyValue::Timed(track.times()[track.dense_index(id)?])),
+        TrackKind::Discrete(track) => Some(KeyValue::Timed(track.times()[track.dense_index(id)?])),
+        _ => None,
+    }
+}
+
+fn clip_value(doc: &TimelineDoc, id: ClipId) -> Option<[Tick; 4]> {
+    let clip = doc.clip(id)?;
+    Some([
+        clip.start,
+        clip.duration,
+        clip.source_in,
+        clip.warp_phase_offset,
+    ])
+}
+
+// Only read committed values at the commit boundary. Reuse scratch storage and
+// include a grabbed handle even if the engine kept the previous selection.
+fn capture_values<T: Copy + Eq, V>(
+    out: &mut Vec<(T, V)>,
+    selection: &[T],
+    target: Option<T>,
+    value: impl Fn(T) -> Option<V>,
+) {
+    out.clear();
+    let extra = target.filter(|id| !selection.contains(id));
+    out.extend(
+        selection
+            .iter()
+            .copied()
+            .chain(extra)
+            .filter_map(|id| Some((id, value(id)?))),
+    );
+}
+
+fn committed_change<T: Copy + Eq, V: PartialEq>(
+    before: &[(T, V)],
+    target: Option<T>,
+    deleted: bool,
+    value: impl Fn(T) -> Option<V>,
+) -> Option<Change<T>> {
+    let mut primary = None;
+    let mut count = 0;
+    for (id, old) in before {
+        let changed = match value(*id) {
+            None => deleted,
+            Some(new) => !deleted && new != *old,
+        };
+        if changed {
+            count += 1;
+            if primary.is_none() || primary != target {
+                primary = Some(*id);
+            }
+        }
+    }
+    let primary = primary?;
+    Some(if deleted {
+        Change::Deleted { primary, count }
+    } else {
+        Change::Edited { primary, count }
+    })
 }
 
 type Result<T> = std::result::Result<T, DopesheetError>;
@@ -188,12 +282,51 @@ impl DopesheetInput {
         if compare_selection {
             self.previous.clone_from(session.selection());
         }
-        let primary_revision = self
-            .previous
-            .keys
-            .last()
-            .filter(|_| matches!(event, InputEvent::PointerUp { .. }))
-            .and_then(|&(track, _)| session.doc().track(track).map(|entry| entry.revision()));
+        let before_axis = crate::paint::value_bounds(session);
+        let target = capture.map(|c| c.target).unwrap_or_default();
+        let key_target = if let EditTarget::Key(key) = target {
+            Some(key)
+        } else {
+            None
+        };
+        let clip_target = if let EditTarget::Clip(id) = target {
+            Some(id)
+        } else {
+            None
+        };
+        let marker_target = if let EditTarget::Marker(id) = target {
+            Some(id)
+        } else {
+            None
+        };
+        let deleting = matches!(event, InputEvent::KeyDown { stroke, .. }
+            if matches!(stroke.key, KeyCode::Delete | KeyCode::Backspace));
+        let shortcut = match event {
+            InputEvent::KeyDown { stroke, repeat } => {
+                history_action(&stroke.key, keys(modifiers, stroke.modifiers), *repeat)
+            }
+            _ => None,
+        };
+        let inspect = shortcut.is_none()
+            && matches!(
+                event,
+                InputEvent::PointerUp { .. } | InputEvent::KeyDown { .. }
+            );
+        if inspect {
+            let doc = session.doc();
+            capture_values(&mut self.keys, &self.previous.keys, key_target, |key| {
+                key_value(doc, key)
+            });
+            capture_values(&mut self.clips, &self.previous.clips, clip_target, |id| {
+                clip_value(doc, id)
+            });
+            capture_values(
+                &mut self.markers,
+                &self.previous.markers,
+                marker_target,
+                |id| doc.marker(id).map(|m| m.range),
+            );
+        }
         let routed = match access {
             Some(access) => route(session, pane, clip, tree, event, modifiers, access),
             None => blur(session),
@@ -206,24 +339,18 @@ impl DopesheetInput {
             }
         };
         let document_changed = head != session.doc().history_head();
-        let key_change = if document_changed && compare_selection {
-            let count = self.previous.keys.len();
-            self.previous.keys.last().and_then(|&primary| match event {
-                InputEvent::KeyDown { stroke, .. }
-                    if matches!(stroke.key, KeyCode::Delete | KeyCode::Backspace) =>
-                {
-                    Some(KeyChange::Deleted { primary, count })
-                }
-                InputEvent::PointerUp { .. }
-                    if primary_revision
-                        != session.doc().track(primary.0).map(|entry| entry.revision()) =>
-                {
-                    Some(KeyChange::Edited { primary, count })
-                }
-                _ => None,
-            })
+        let history = shortcut.filter(|_| document_changed);
+        let (key_change, clip_change, marker_change) = if document_changed && inspect {
+            let doc = session.doc();
+            (
+                committed_change(&self.keys, key_target, deleting, |key| key_value(doc, key)),
+                committed_change(&self.clips, clip_target, deleting, |id| clip_value(doc, id)),
+                committed_change(&self.markers, marker_target, deleting, |id| {
+                    doc.marker(id).map(|m| m.range)
+                }),
+            )
         } else {
-            None
+            (None, None, None)
         };
         let view = session.viewport();
         let mut result = DopesheetOutcome {
@@ -231,10 +358,12 @@ impl DopesheetInput {
             needs_redraw: effect.needs_redraw,
             document_changed,
             key_change,
+            clip_change,
+            marker_change,
+            history,
             playback_changed: playing != session.is_playing(),
             zoom_changed: viewport.time_spanned != view.time_spanned
-                || viewport.value_min != view.value_min
-                || viewport.value_max != view.value_max,
+                || before_axis != crate::paint::value_bounds(session),
             selection_changed: compare_selection && &self.previous != session.selection(),
             playhead_changed: playhead != session.playhead(),
             playback_interval: effect.playback_interval,
@@ -399,8 +528,18 @@ fn route(
                 PointerButton::Middle | PointerButton::Primary => Button::Middle,
                 _ => return Ok(InputOutcome::default()),
             };
+            let mut target = EditTarget::Other;
             if button == Button::Primary {
                 let hit = s.view().hit_test_point(s.doc(), pointer_px)?;
+                target = match &hit {
+                    HitTarget::Key { track, keys } => EditTarget::Key((*track, keys.primary)),
+                    HitTarget::TangentHandle { track, key, .. } => EditTarget::Key((*track, *key)),
+                    HitTarget::ClipBody { clip, .. } | HitTarget::ClipEdge { clip, .. } => {
+                        EditTarget::Clip(*clip)
+                    }
+                    HitTarget::Marker { marker, .. } => EditTarget::Marker(*marker),
+                    _ => EditTarget::Other,
+                };
                 // Toggle existing hits. Let Shift-add start a drag of the extended selection.
                 if m.shift {
                     let selected = s.selection();
@@ -461,6 +600,7 @@ fn route(
             })?;
             if effect.consumed {
                 s.capture = Some(Capture {
+                    target,
                     seat,
                     id,
                     physical,
@@ -522,6 +662,24 @@ fn route(
     }
 }
 
+fn history_action(key: &KeyCode, modifiers: Keys, repeat: bool) -> Option<HistoryAction> {
+    let KeyCode::Character(k) = key else {
+        return None;
+    };
+    if repeat || modifiers.alt || !(modifiers.ctrl || modifiers.command) {
+        return None;
+    }
+    if k.eq_ignore_ascii_case("z") {
+        return Some(if modifiers.shift {
+            HistoryAction::Redo
+        } else {
+            HistoryAction::Undo
+        });
+    }
+    (k.eq_ignore_ascii_case("y") && modifiers.ctrl && !modifiers.shift)
+        .then_some(HistoryAction::Redo)
+}
+
 fn keyboard(
     s: &mut DopesheetSession,
     key: &KeyCode,
@@ -554,24 +712,12 @@ fn keyboard(
         return ignore();
     }
     if modifiers.ctrl || modifiers.command {
-        if let KeyCode::Character(k) = key
-            && !modifiers.alt
-            && !repeat
-        {
-            if k.eq_ignore_ascii_case("z") {
-                if modifiers.shift {
-                    s.redo()?;
-                } else {
-                    s.undo()?;
-                }
-                return handled();
-            }
-            if k.eq_ignore_ascii_case("y") && modifiers.ctrl && !modifiers.shift {
-                s.redo()?;
-                return handled();
-            }
-        }
-        return ignore();
+        match history_action(key, modifiers, repeat) {
+            Some(HistoryAction::Undo) => s.undo()?,
+            Some(HistoryAction::Redo) => s.redo()?,
+            None => return ignore(),
+        };
+        return handled();
     }
     // Alt+arrows slip by a frame. Add Shift to slide the clip and adjacent cuts.
     if modifiers.alt {

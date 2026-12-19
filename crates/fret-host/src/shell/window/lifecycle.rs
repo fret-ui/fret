@@ -84,6 +84,17 @@ impl HostSession {
         attributes: WindowAttributes,
         options: WindowOptions,
     ) -> Result<(), HostError> {
+        self.open_with_setup(event_loop, id, attributes, options, |_| {})
+    }
+
+    pub(in crate::session) fn open_with_setup(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        attributes: WindowAttributes,
+        options: WindowOptions,
+        setup: impl FnOnce(&mut NativeWindow),
+    ) -> Result<(), HostError> {
         #[cfg(all(feature = "backend-cpu", feature = "backend-wgpu"))]
         let window = self.open_with_backend(event_loop, attributes, options)?;
         #[cfg(all(feature = "backend-cpu", not(feature = "backend-wgpu")))]
@@ -101,6 +112,7 @@ impl HostSession {
         };
         let mut window = window;
         window.titlebar.window = id;
+        setup(&mut window);
         if !DEFER_WINDOW_REVEAL {
             window.window.set_visible(true);
         }

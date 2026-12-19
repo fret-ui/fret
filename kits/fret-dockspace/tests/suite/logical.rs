@@ -1261,6 +1261,65 @@ fn removed_floating_drag_failure_clears_active_button() {
 }
 
 #[test]
+fn reopening_overflow_cancels_the_previous_close_even_with_identical_bounds() {
+    let mut dock = make_dock([]);
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let mut titles = TabTextNodes::new();
+    let mut text = TextLayoutCache::new();
+    let initial = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
+    let node = initial.layout().all_tabs().next().unwrap().node;
+    let anchor = initial.strip(node).unwrap().overflow_menu.unwrap();
+    chrome.open_popup(node, anchor);
+    let old = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
+    let close = center(old.popup().unwrap().menu.rows[2].close_bounds().unwrap());
+    let press = input
+        .pointer_down(
+            &mut dock,
+            &mut chrome,
+            &old,
+            close,
+            PointerButton::Primary,
+            CLEAR,
+            &DefaultMetrics,
+        )
+        .unwrap()
+        .1;
+    assert!(press.manipulating);
+    assert!(!input.needs_desktop_drag(&dock));
+    assert!(chrome.close_popup());
+    chrome.open_popup(node, anchor);
+    let fresh = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
+    assert_ne!(old.popup_id(), fresh.popup_id());
+    assert_eq!(old.geometry_version(), fresh.geometry_version());
+    let up = input
+        .pointer_up(
+            &mut dock,
+            &mut chrome,
+            &fresh,
+            close,
+            PointerButton::Primary,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert!(up.close_outcome.is_none());
+    assert!(chrome.has_open_popup());
+    let stale = input
+        .pointer_down(
+            &mut dock,
+            &mut chrome,
+            &old,
+            close,
+            PointerButton::Primary,
+            CLEAR,
+            &DefaultMetrics,
+        )
+        .unwrap()
+        .1;
+    assert!(!stale.manipulating);
+}
+
+#[test]
 fn overflow_close_uses_the_decorated_row_without_selecting_it() {
     let mut dock = make_dock([]);
     let mut chrome = DockChromeState::new();
