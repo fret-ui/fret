@@ -25,6 +25,8 @@ pub struct DopesheetOutcome {
     pub selection_changed: bool,
     /// The shared playhead moved.
     pub playhead_changed: bool,
+    /// Ordered seek or frame step to append to the current playback report.
+    pub playback_interval: Option<dopesheet::eval::EvalInterval>,
     /// The canvas transform or extent changed.
     pub viewport_changed: bool,
     /// Capture this pointer until release or cancellation.
@@ -196,6 +198,7 @@ impl DopesheetInput {
             document_changed: head != session.doc().history_head(),
             selection_changed: compare_selection && &self.previous != session.selection(),
             playhead_changed: playhead != session.playhead(),
+            playback_interval: effect.playback_interval,
             viewport_changed: viewport != *session.viewport(),
             capture_requested: capture.is_none() && session.capture.is_some(),
             capture_released: capture.is_some() && session.capture.is_none(),
@@ -565,20 +568,10 @@ fn keyboard(
         KeyCode::End => TimelineKey::End,
         KeyCode::Delete | KeyCode::Backspace if editable => TimelineKey::Delete,
         KeyCode::Character(k) if k.eq_ignore_ascii_case("f") => {
-            // The engine's KeyF tries selected bounds first. Hide the selection for
-            // Frame All, restoring its original buffers even on dispatch failure.
             if modifiers.shift && s.selection_count() == 0 {
                 return ignore();
             }
-            let saved = (!modifiers.shift).then(|| std::mem::take(&mut s.view_mut().selection));
-            let effect = s.dispatch(TimelineInput::KeyDown {
-                key: TimelineKey::KeyF,
-                modifiers,
-            });
-            if let Some(saved) = saved {
-                s.view_mut().selection = saved;
-            }
-            return effect;
+            TimelineKey::KeyF
         }
         KeyCode::Character(k) if editable && k.eq_ignore_ascii_case("s") && !repeat => {
             let &[clip] = s.selection().clips.as_slice() else {

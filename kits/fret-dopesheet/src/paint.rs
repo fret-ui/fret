@@ -86,6 +86,7 @@ impl StaticLayer {
                     && old.loop_range_x_px == s.loop_range_x_px
                     && old.y_axis_info.min_label == s.y_axis_info.min_label
                     && old.y_axis_info.max_label == s.y_axis_info.max_label
+                    && old.y_axis_info.unit == s.y_axis_info.unit
                     $(&& old.$column == s.$column)+ {
                     return false;
                 }
@@ -118,6 +119,7 @@ impl StaticLayer {
         old.loop_range_x_px = s.loop_range_x_px;
         old.y_axis_info.min_label = s.y_axis_info.min_label;
         old.y_axis_info.max_label = s.y_axis_info.max_label;
+        old.y_axis_info.unit = s.y_axis_info.unit;
         self.frame = Some(frame);
         self.base.clear();
         self.details.clear();
@@ -212,7 +214,7 @@ impl DopesheetRenderer {
             }
             if let Some(area) = graph {
                 clip(base, area);
-                axes::values(base, snapshot, area, style);
+                axes::value_grid(base, snapshot, area, style);
                 graph::curves(
                     base,
                     snapshot,
@@ -221,6 +223,8 @@ impl DopesheetRenderer {
                     &mut self.painter,
                     &mut self.path,
                 );
+                axes::value_labels(base, snapshot, area, style);
+                graph::controls(base, snapshot, style);
                 base.push(DrawCmd::PopClip);
                 if sheet.is_some() {
                     quad(base, Rect::new(0.0, area.y - 1.0, w, 2.0), style.divider);
@@ -414,6 +418,45 @@ fn line(out: &mut DrawList, a: [f32; 2], b: [f32; 2], color: Color, width: f32) 
 mod tests {
     use super::*;
     use dopesheet::{DocId, DopesheetWorkspace, FLICKS_PER_SECOND, Tick};
+
+    #[test]
+    fn changing_only_the_axis_unit_repaints_labels_without_allocating() {
+        use dopesheet::{model::UnitTag, view::ViewMode};
+        let viewport = Viewport2D {
+            mode: ViewMode::GraphEditor {
+                y_mode: Default::default(),
+            },
+            ..Default::default()
+        };
+        let mut ws = DopesheetWorkspace::new(DocId(47), viewport);
+        let mut snapshot = TimelineViewSnapshot::default();
+        snapshot
+            .ruler_ticks
+            .clone_from(&ws.rebuild_snapshot().unwrap().ruler_ticks);
+        let mut renderer = DopesheetRenderer::default();
+        let mut list = DrawList::new();
+        let mut paint = |unit| {
+            snapshot.y_axis_info.unit = unit;
+            list.clear();
+            renderer.render_snapshot(
+                &snapshot,
+                ws.doc(),
+                &viewport,
+                Rect::new(0., 0., 960., 480.),
+                1.,
+                &mut list,
+            );
+            list.commands().len()
+        };
+        let with_units = paint(Some(UnitTag::Degrees));
+        let plain = paint(None);
+        assert!(with_units > plain);
+        let stats = allocation_counter::measure(|| {
+            assert_eq!(paint(Some(UnitTag::Degrees)), with_units);
+            assert_eq!(paint(None), plain);
+        });
+        assert_eq!(stats.count_total, 0);
+    }
 
     #[test]
     fn scrub_reuses_static_commands_and_smaller_projections_release_storage() {

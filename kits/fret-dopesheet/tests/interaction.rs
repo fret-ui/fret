@@ -250,6 +250,175 @@ fn sibling_sees_preview_and_history_but_has_independent_view_and_selection() {
 }
 
 #[test]
+fn overwrite_rebinds_only_selected_keys_in_every_pane_and_on_redo() {
+    use dopesheet::{
+        interaction::{QuantizeGrid, plan_quantize_keys},
+        model::preview::KeyCollisionPolicy,
+    };
+    for selected_in_both in [false, true] {
+        let mut e = Editor::new(true);
+        let mut curve = CurveTrack::default();
+        let [only_a, survivor, removed, only_b] = [100, 180, 200, 300].map(|tick| {
+            curve
+                .insert_key(CurveKey::new(
+                    Tick(tick),
+                    tick as f64,
+                    KeyTangent::default(),
+                ))
+                .unwrap()
+        });
+        let mut doc = TimelineDoc::new(DocId(47));
+        let track = doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+        e.s.reload(doc).unwrap();
+        let a = e.s.active_pane();
+        let b = e.s.add_pane(viewport()).unwrap();
+        let peer = Viewport2D {
+            time_spanned: 800.,
+            scroll_y_px: 7.,
+            ..viewport()
+        };
+        let select = |e: &mut Editor, x| {
+            e.send(
+                down(x, 40.),
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            );
+            e.up(x, 40.);
+        };
+        e.s.activate_pane(b).unwrap();
+        select(&mut e, 200.);
+        select(&mut e, 300.);
+        assert_eq!(e.s.selection().keys, [(track, removed), (track, only_b)]);
+        e.s.set_viewport(peer).unwrap();
+        e.s.activate_pane(a).unwrap();
+        select(&mut e, 100.);
+        select(&mut e, 180.);
+        if selected_in_both {
+            select(&mut e, 200.);
+        }
+        let delta = plan_quantize_keys(
+            e.s.doc(),
+            e.s.selection(),
+            QuantizeGrid::TickStep(Tick(100)),
+            KeyCollisionPolicy::OverwriteExisting,
+        )
+        .unwrap()
+        .into_delta()
+        .unwrap();
+        assert_eq!(delta.selection.replaced_keys, [(track, removed, survivor)]);
+        e.s.apply_edit(&delta, "Quantize").unwrap();
+        let check = |e: &mut Editor| {
+            let curve = e.s.doc().curve_track(track).unwrap();
+            assert!(curve.key(removed).is_none());
+            assert_eq!(curve.key(survivor).unwrap().tick, Tick(200));
+            e.s.activate_pane(a).unwrap();
+            assert_eq!(*e.s.viewport(), viewport());
+            assert_eq!(e.s.selection().keys, [(track, only_a), (track, survivor)]);
+            e.s.activate_pane(b).unwrap();
+            assert_eq!(*e.s.viewport(), peer);
+            assert_eq!(e.s.selection().keys, [(track, survivor), (track, only_b)]);
+        };
+        check(&mut e);
+        assert!(e.s.undo().unwrap());
+        assert!(e.s.doc().curve_track(track).unwrap().key(removed).is_some());
+        // Select the restored key again to exercise the redo receipt in a peer.
+        e.s.set_viewport(viewport()).unwrap();
+        e.key(KeyCode::Escape);
+        select(&mut e, 200.);
+        select(&mut e, 300.);
+        assert_eq!(e.s.selection().keys, [(track, removed), (track, only_b)]);
+        e.s.set_viewport(peer).unwrap();
+        assert!(e.s.redo().unwrap());
+        check(&mut e);
+
+        e.s.rebuild_all_panes().unwrap();
+        e.s.doc_mut().unwrap().remove_track(track).unwrap();
+        e.s.reconcile_external_doc_edit().unwrap();
+        assert!(!e.s.can_undo() && !e.s.can_redo());
+        for (id, v) in [(a, viewport()), (b, peer)] {
+            e.s.activate_pane(id).unwrap();
+            assert_eq!(e.s.selection_count(), 0);
+            assert!(e.s.snapshot().dopesheet_keys.is_empty());
+            assert_eq!(*e.s.viewport(), v);
+        }
+    }
+}
+
+#[test]
+fn duplicate_follows_the_initiator_without_moving_focus_and_reload_keeps_ids() {
+    use dopesheet::{interaction::plan_duplicate_keys, model::preview::KeyCollisionPolicy};
+    let mut e = Editor::new(true);
+    let a = e.s.active_pane();
+    let b = e.s.add_pane(viewport()).unwrap();
+    for pane in [a, b] {
+        e.s.activate_pane(pane).unwrap();
+        e.down(100., 40.);
+        e.up(100., 40.);
+    }
+    let original = e.s.selection().keys[0];
+    let delta = plan_duplicate_keys(
+        e.s.doc(),
+        e.s.selection(),
+        Tick(50),
+        KeyCollisionPolicy::Reject,
+    )
+    .unwrap()
+    .into_delta()
+    .unwrap();
+    e.s.apply_edit_for_pane(a, &delta, "Duplicate").unwrap();
+    assert_eq!(e.s.active_pane(), b);
+    assert_eq!(e.s.selection().keys, [original]);
+    e.s.activate_pane(a).unwrap();
+    let copy = e.s.doc().curve_track(e.track).unwrap().dense_to_key()[1];
+    assert_eq!(e.s.selection().keys, [(e.track, copy)]);
+    e.s.activate_pane(b).unwrap();
+    e.s.play();
+    e.s.reload(document().0).unwrap();
+    assert_eq!(e.s.pane_count(), 2);
+    assert!(e.s.pane_ids().eq([b, a]));
+    assert!(!e.s.is_playing() && !e.s.can_undo());
+    for pane in [b, a] {
+        e.s.activate_pane(pane).unwrap();
+        assert_eq!(e.s.selection_count(), 0);
+    }
+}
+
+#[test]
+fn shared_frame_reports_one_advance_and_a_scrub_inline() {
+    use dopesheet::eval::TraversalMode;
+    let mut e = Editor::new(true);
+    let a = e.s.active_pane();
+    let b =
+        e.s.add_pane(Viewport2D {
+            time_spanned: 800.,
+            ..viewport()
+        })
+        .unwrap();
+    e.s.play();
+    e.s.rebuild_all_panes().unwrap();
+    let stats = allocation_counter::measure(|| {
+        let mut intervals = e.s.step_playback(40. / FLICKS_PER_SECOND as f64).unwrap();
+        e.s.rebuild_all_panes().unwrap();
+        assert_eq!(intervals.len(), 1);
+        assert_eq!(intervals[0].mode, TraversalMode::Advance);
+        assert_eq!(intervals[0].delta.round_tick(), Some(Tick(40)));
+        assert_eq!(e.s.pane_projection(a).unwrap().snapshot.playhead_x_px, 40.);
+        assert_eq!(e.s.pane_projection(b).unwrap().snapshot.playhead_x_px, 20.);
+        intervals.push(e.down(80., 10.).playback_interval.unwrap());
+        assert_eq!(intervals.len(), 2);
+        assert_eq!(intervals[1].mode, TraversalMode::Seek);
+        assert_eq!(intervals[1].start, intervals[0].delta);
+        assert_eq!(e.s.playhead(), Tick(80).into());
+    });
+    assert_eq!(stats.count_total, 0);
+    e.up(80., 10.);
+    e.s.activate_pane(b).unwrap();
+    assert_eq!(e.s.view().playback.playhead, Tick(80).into());
+}
+
+#[test]
 fn binary_round_trip_and_all_budgets_are_monotone() {
     let e = Editor::new(false);
     let bytes = e.s.encode_binary().unwrap();
@@ -1582,7 +1751,10 @@ fn pane_removal_releases_only_its_own_gesture() {
     assert!(e.s.doc().preview().active_lease().is_none());
     assert!(!e.up(130., 40.).document_changed);
     assert_eq!(e.times()[0], Tick(100));
-    assert!(e.s.remove_pane(next).is_err());
+    assert!(matches!(
+        e.s.remove_pane(next),
+        Err(fret_dopesheet::DopesheetError::LastPane)
+    ));
 }
 
 #[test]

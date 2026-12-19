@@ -88,6 +88,9 @@ pub(super) fn curves(
         };
         painter.emit_dynamic_path(path.as_path(), stroke, TOLERANCE, out);
     }
+}
+
+pub(super) fn controls(out: &mut DrawList, s: &TimelineViewSnapshot, style: DopesheetStyle) {
     for h in &s.tangent_handles {
         line(
             out,

@@ -1,7 +1,10 @@
 //! Host-owned announcements with no platform accessibility dependencies.
 
 use crate::DopesheetSession;
-use dopesheet::TrackId;
+use dopesheet::{
+    TrackId,
+    format::{StackLabel, format_unit_suffix},
+};
 
 /// English announcements for hosts to present on demand, independently of playback ticks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,11 +21,18 @@ impl DopesheetA11ySummary {
     pub fn new(session: &DopesheetSession, focus: Option<TrackId>) -> Self {
         let track = focus.and_then(|id| session.doc().track(id)).map(|entry| {
             let name = entry.properties().name.trim();
-            if name.is_empty() {
+            let mut announcement = if name.is_empty() {
                 "Unnamed track".to_owned()
             } else {
                 format!("Track {name}")
+            };
+            let mut suffix = StackLabel::<32>::new();
+            format_unit_suffix(entry.properties().unit, &mut suffix);
+            if !suffix.as_str().is_empty() {
+                announcement.push_str(", ");
+                announcement.push_str(suffix.as_str());
             }
+            announcement
         });
         let count = session.selection_count();
         let selection = match count {
@@ -71,7 +81,7 @@ impl DopesheetA11ySummary {
         &self.selection
     }
 
-    /// Name of the focused track if its handle is current.
+    /// Name and optional unit of the focused track if its handle is current.
     pub fn track(&self) -> Option<&str> {
         self.track.as_deref()
     }

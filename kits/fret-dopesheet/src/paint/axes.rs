@@ -68,29 +68,53 @@ pub(super) fn ruler(
     }
 }
 
-pub(super) fn values(
+fn value_ticks(s: &TimelineViewSnapshot, area: Rect) -> impl Iterator<Item = (f64, f32)> {
+    let axis = &s.y_axis_info;
+    let count = ((area.height / 100.0).round() as usize).clamp(1, 128) * 2;
+    (1..count).map(move |i| {
+        let part = i as f64 / count as f64;
+        let value = axis.max_label * (1.0 - part) + axis.min_label * part;
+        let y = (area.y + area.height * part as f32).round();
+        (value, y)
+    })
+}
+
+pub(super) fn value_grid(
     out: &mut DrawList,
     s: &TimelineViewSnapshot,
     area: Rect,
     style: DopesheetStyle,
 ) {
-    let axis = &s.y_axis_info;
-    let count = ((area.height / 100.0).round() as usize).clamp(1, 128) * 2;
-    let mut label = StackLabel::<64>::new();
-    for i in 1..count {
-        let part = i as f64 / count as f64;
-        let value = axis.max_label * (1.0 - part) + axis.min_label * part;
-        let y = (area.y + area.height * part as f32).round();
+    for (value, y) in value_ticks(s, area) {
         let color = if value == 0.0 {
             style.divider
         } else {
             faded(style.medium_tick, 0.24)
         };
         quad(out, Rect::new(0.0, y, area.width, 1.0), color);
-        if area.height >= 34.0 {
-            format_value_axis_label(value, None, &mut label);
-            digits(out, label.as_str(), 6.0, y - 13.0, style.label);
-        }
+    }
+}
+
+// Keep the text legible over crossing curves, below interactive keys and handles.
+pub(super) fn value_labels(
+    out: &mut DrawList,
+    s: &TimelineViewSnapshot,
+    area: Rect,
+    style: DopesheetStyle,
+) {
+    if area.height < 34.0 {
+        return;
+    }
+    let mut label = StackLabel::<64>::new();
+    for (value, y) in value_ticks(s, area) {
+        format_value_axis_label(value, s.y_axis_info.unit, &mut label);
+        let width = label.as_str().len() as f32 * 8.0;
+        quad(
+            out,
+            Rect::new(4.0, y - 15.0, width + 4.0, 14.0),
+            faded(style.background, 0.92),
+        );
+        digits(out, label.as_str(), 6.0, y - 13.0, style.label);
     }
 }
 
@@ -111,6 +135,14 @@ fn digits(out: &mut DrawList, text: &str, mut x: f32, y: f32, color: Color) {
             b'9' => [14, 17, 17, 15, 1, 1, 14],
             b's' => [0, 0, 15, 16, 14, 1, 30],
             b'e' => [0, 0, 14, 17, 31, 16, 15],
+            b'm' => [0, 0, 26, 21, 21, 21, 21],
+            b'd' => [1, 1, 15, 17, 17, 17, 15],
+            b'g' => [0, 0, 15, 17, 15, 1, 14],
+            b'r' => [0, 0, 22, 25, 16, 16, 16],
+            b'a' => [0, 0, 14, 1, 15, 17, 15],
+            b'p' => [0, 0, 30, 17, 30, 16, 16],
+            b'x' => [0, 0, 17, 10, 4, 10, 17],
+            b'#' => [10, 10, 31, 10, 31, 10, 10],
             b'.' => [0, 0, 0, 0, 0, 0, 4],
             b':' => [0, 4, 0, 0, 0, 4, 0],
             b';' => [0, 4, 0, 0, 0, 4, 8],

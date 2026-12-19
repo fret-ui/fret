@@ -258,6 +258,93 @@ impl DopesheetClipPainter for Peaks {
     }
 }
 
+fn save_capture(dir: std::ffi::OsString, name: &str, buf: &[u8]) {
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = std::fs::File::create(dir.join(name)).unwrap();
+    let mut png = png::Encoder::new(file, W as u32, H as u32);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header().unwrap().write_image_data(buf).unwrap();
+}
+
+#[test]
+fn shared_sheet_and_curve_render_one_clock_and_unit_labels() {
+    use dopesheet::model::UnitTag;
+    use fret_dopesheet::{DopesheetA11ySummary, DopesheetSession};
+    let ws = scene(ViewMode::DopeSheet);
+    let mut doc = ws.doc().clone();
+    let tracks: Vec<_> = doc
+        .tracks()
+        .filter_map(|(id, t)| matches!(t.kind(), TrackKind::Curve(_)).then_some(id))
+        .collect();
+    for &id in &tracks {
+        let mut properties = doc.track(id).unwrap().properties().clone();
+        properties.unit = UnitTag::Degrees;
+        doc.set_track_properties(id, properties).unwrap();
+    }
+    let top = 284.;
+    let sheet = Viewport2D {
+        canvas_px: (W as f32, top),
+        ..ws.session().viewport
+    };
+    let mut session = DopesheetSession::multi_view(doc, sheet).unwrap();
+    let a = session.active_pane();
+    let b = session
+        .add_pane(Viewport2D {
+            mode: GRAPH,
+            canvas_px: (W as f32, H as f32 - top),
+            value_min: -1.8,
+            value_max: 1.8,
+            ..sheet
+        })
+        .unwrap();
+    session.set_loop_mode(ws.playback().loop_mode);
+    session.set_playhead(ms(5220));
+    let summary = DopesheetA11ySummary::new(&session, Some(tracks[0]));
+    assert_eq!(summary.track(), Some("Unnamed track, deg"));
+    let mut list = DrawList::new();
+    let mut renderers = [DopesheetRenderer::default(), DopesheetRenderer::default()];
+    let style = renderers[0].style;
+    renderers[0].set_clip_painter(Some(Box::new(Peaks(style.loop_tick))));
+    let mut frame = || {
+        session.rebuild_all_panes().unwrap();
+        assert_eq!(session.readout().as_str(), "00:00:05.220");
+        assert_eq!(session.ruler_label(ms(5220)).as_str(), "5.22s");
+        list.clear();
+        for ((id, y), renderer) in [(a, 0.), (b, top)].into_iter().zip(&mut renderers) {
+            let p = session.pane_projection(id).unwrap();
+            let (w, h) = p.viewport.canvas_px;
+            assert_eq!(p.snapshot.playhead_x_px, 522.);
+            if id == b {
+                assert_eq!(p.snapshot.y_axis_info.unit, Some(UnitTag::Degrees));
+            }
+            renderer.render_snapshot(
+                p.snapshot,
+                p.doc,
+                p.viewport,
+                Rect::new(0., y, w, h),
+                1.,
+                &mut list,
+            );
+        }
+    };
+    frame();
+    frame();
+    assert_eq!(allocation_counter::measure(frame).bytes_total, 0);
+    let buf = pixels(&list);
+    assert!(count(&buf, 32, top as usize, style.bezier_key) > 40);
+    assert!(count(&buf, top as usize + 32, H, style.curves[1]) > 100);
+    // The orange curve crosses the first digit of the 0.6 degree label.
+    assert!(matches_color(&pixel(&buf, 6, 397), style.label));
+    for y in [100, 400] {
+        assert!(matches_color(&pixel(&buf, 522, y), style.playhead));
+    }
+    if let Some(dir) = std::env::var_os("FRET_P47_PNG_DIR") {
+        save_capture(dir, "dopesheet-03-multipane.png", &buf);
+    }
+}
+
 #[test]
 fn split_captures() {
     let mut ws = scene(SPLIT);
@@ -299,14 +386,7 @@ fn split_captures() {
         render(&ws, &mut r, &mut list);
         let buf = pixels(&list);
         if let Some(dir) = std::env::var_os("FRET_CAPTURE_P43_PNG_DIR") {
-            let dir = std::path::PathBuf::from(dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let file =
-                std::fs::File::create(dir.join(format!("dopesheet-split-{name}.png"))).unwrap();
-            let mut png = png::Encoder::new(file, W as u32, H as u32);
-            png.set_color(png::ColorType::Rgba);
-            png.set_depth(png::BitDepth::Eight);
-            png.write_header().unwrap().write_image_data(&buf).unwrap();
+            save_capture(dir, &format!("dopesheet-split-{name}.png"), &buf);
         }
         assert!(count(&buf, 0, 32, style.label) > 15, "ruler");
         assert!(count(&buf, 32, 212, style.bezier_key) > 40, "keys");

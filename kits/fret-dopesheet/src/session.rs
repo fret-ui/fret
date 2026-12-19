@@ -6,15 +6,15 @@ use dopesheet::gltf;
 #[cfg(feature = "otio")]
 use dopesheet::otio;
 use dopesheet::{
-    ClipId, DocId, DopesheetWorkspace, MultiViewHost, SessionId, Tick, TickReal, TimelinePaneView,
+    ClipId, DocId, MultiViewHost, PlaybackIntervals, SessionId, Tick, TickReal, TimelinePaneView,
     binary::{self, DecodeLimits},
     eval::EvalInterval,
-    format::{StackLabel, format_playhead_readout},
+    format::{StackLabel, format_playhead_readout, format_ruler_tick},
     interaction::{
         InputOutcome, LoopMode, PlayState, PlaybackController, SelectionSet, SnapConfig,
         TimelineInput, TimelineSession,
     },
-    model::{TimelineDoc, TrackFlags, TrackKind},
+    model::TimelineDoc,
     nle::{self, TrimEdge},
     transaction::{EditDelta, HistoryStack},
     view::{TimelineViewSnapshot, ViewMode, Viewport2D},
@@ -70,16 +70,6 @@ pub fn tighten_decode_limits(a: DecodeLimits, b: DecodeLimits) -> DecodeLimits {
     }
 }
 
-#[derive(Debug)]
-enum Workspace {
-    Single(Box<DopesheetWorkspace>),
-    Shared {
-        host: Box<MultiViewHost>,
-        active: Box<TimelinePaneView>,
-        others: Vec<TimelinePaneView>,
-    },
-}
-
 /// Immutable inputs to one renderer. Rebuild the desired panes before borrowing any.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -93,17 +83,8 @@ pub struct DopesheetPaneProjection<'a> {
 }
 
 pub(crate) fn validate_viewport(v: &Viewport2D) -> Result<()> {
-    let layout = v.layout;
-    if v.time_max()? <= v.time_min
-        || v.scroll_y_px < 0.0
-        || !v.px_per_tick().is_finite()
-        || !(v.value_max - v.value_min).is_finite()
-        || !layout.row_height_px.is_finite()
-        || layout.row_height_px <= 0.0
-        || !layout.ruler_height_px.is_finite()
-        || layout.ruler_height_px < 0.0
-        || !layout.header_width_px.is_finite()
-        || layout.header_width_px < 0.0
+    v.validate_for_projection()?;
+    if !v.px_per_tick().is_finite()
         || matches!(v.mode, ViewMode::Split { split_ratio, .. } if !(0.1..=0.9).contains(&split_ratio))
     {
         return Err(dopesheet::CoreError::NonFiniteOrOutOfDomain("pane layout or span").into());
@@ -111,19 +92,24 @@ pub(crate) fn validate_viewport(v: &Viewport2D) -> Result<()> {
     Ok(())
 }
 
-fn committed(mut doc: TimelineDoc) -> Result<TimelineDoc> {
-    if doc.preview().active_lease().is_some() {
-        doc.invalidate_preview()?;
-    }
-    Ok(doc)
-}
-
-/// One document, history and transport. Each pane retains its own selection and viewport.
+/// One document, history and transport shared by all panes.
+///
+/// Each pane owns its viewport, scroll position and selection. When a published
+/// edit (including quantization with `OverwriteExisting`) merges keys, every
+/// pane selecting a removed key follows its survivor on that track. Unrelated
+/// selections stay local. Only the initiating pane follows view-specific
+/// mappings such as selecting a duplicate. Publish merges with [Self::apply_edit]
+/// so the host can remap keys before pruning stale handles.
+///
 /// Opening or reloading keeps committed data and discards external preview leases.
 /// Rebuild snapshots after changes, before painting or publishing visible rows.
 #[derive(Debug)]
 pub struct DopesheetSession {
-    workspace: Workspace,
+    host: Box<MultiViewHost>,
+    active: SessionId,
+    multi_view: bool,
+    // Rebuilding needs exclusive host access after iterating its pane IDs.
+    rebuild_ids: smallvec::SmallVec<[SessionId; 4]>,
     pub(crate) capture: Option<Capture>,
 }
 
@@ -135,153 +121,124 @@ impl DopesheetSession {
 
     /// Open an existing timeline with an empty history.
     pub fn from_doc(doc: TimelineDoc, viewport: Viewport2D) -> Result<Self> {
-        validate_viewport(&viewport)?;
-        let doc = committed(doc)?;
-        Ok(Self {
-            workspace: Workspace::Single(Box::new(DopesheetWorkspace::from_doc(doc, viewport))),
-            capture: None,
-        })
+        Self::open(doc, viewport, false)
     }
 
     /// Start a shared host with its first pane active.
     pub fn multi_view(doc: TimelineDoc, viewport: Viewport2D) -> Result<Self> {
+        Self::open(doc, viewport, true)
+    }
+
+    fn open(doc: TimelineDoc, viewport: Viewport2D, multi_view: bool) -> Result<Self> {
         validate_viewport(&viewport)?;
-        let host = Box::new(MultiViewHost::from_doc(committed(doc)?));
-        let active = Box::new(host.create_pane(viewport));
+        let mut host = Box::new(MultiViewHost::from_doc(doc)?);
+        let active = host.create_pane(viewport)?;
         Ok(Self {
-            workspace: Workspace::Shared {
-                host,
-                active,
-                others: Vec::new(),
-            },
+            host,
+            active,
+            multi_view,
+            rebuild_ids: Default::default(),
             capture: None,
         })
     }
 
     /// Replace the document, discarding history, previews, selections and transport.
-    /// Preserves layouts with fresh shared pane IDs. Returns whether to release capture.
+    /// Preserves pane IDs, focus and layouts. Returns whether to release capture.
     pub fn reload(&mut self, doc: TimelineDoc) -> Result<bool> {
-        let doc = committed(doc)?;
-        let viewport = *self.viewport();
-        match &mut self.workspace {
-            Workspace::Single(w) => **w = DopesheetWorkspace::from_doc(doc, viewport),
-            Workspace::Shared {
-                host,
-                active,
-                others,
-            } => {
-                **host = MultiViewHost::from_doc(doc);
-                **active = host.create_pane(viewport);
-                for pane in others {
-                    *pane = host.create_pane(pane.session().viewport);
-                }
-            }
-        }
+        self.host.reload_doc(doc)?;
         Ok(self.capture.take().is_some())
     }
 
     /// ID targeted by input and projection.
     pub fn active_pane(&self) -> SessionId {
-        self.view().id()
+        self.active
     }
 
     /// All current pane IDs, starting with the active pane.
     pub fn pane_ids(&self) -> impl Iterator<Item = SessionId> + '_ {
-        let others = match &self.workspace {
-            Workspace::Shared { others, .. } => others.as_slice(),
-            Workspace::Single(_) => &[],
-        };
-        std::iter::once(self.active_pane()).chain(others.iter().map(|p| p.session().id()))
+        std::iter::once(self.active).chain(self.host.pane_ids().filter(|&id| id != self.active))
+    }
+
+    /// Number of live panes, including the active pane.
+    pub fn pane_count(&self) -> usize {
+        self.host.pane_count()
     }
 
     /// Attach another view to the shared host.
     pub fn add_pane(&mut self, viewport: Viewport2D) -> Result<SessionId> {
-        let Workspace::Shared { host, others, .. } = &mut self.workspace else {
+        if !self.multi_view {
             return Err(DopesheetError::SingleView);
-        };
+        }
         validate_viewport(&viewport)?;
-        let pane = host.create_pane(viewport);
-        let id = pane.session().id();
-        others.push(pane);
-        Ok(id)
+        Ok(self.host.create_pane(viewport)?)
     }
 
     /// Close a pane, keeping at least one open. Returns whether to release capture.
     /// Closing the active pane cancels its gesture and focuses the last sibling.
     pub fn remove_pane(&mut self, id: SessionId) -> Result<bool> {
-        let is_active = id == self.active_pane();
-        let Workspace::Shared { others, .. } = &mut self.workspace else {
-            return Err(if is_active {
-                DopesheetError::LastPane
-            } else {
-                DopesheetError::UnknownPane(id)
-            });
-        };
-        if !is_active {
-            let index = others
-                .iter()
-                .position(|p| p.session().id() == id)
-                .ok_or(DopesheetError::UnknownPane(id))?;
-            others.remove(index);
-            return Ok(false);
+        if id == self.active && self.pane_count() == 1 {
+            return Err(DopesheetError::LastPane);
         }
-        let next = others
-            .last()
-            .ok_or(DopesheetError::LastPane)?
-            .session()
-            .id();
-        let release = self.capture.is_some();
-        if release {
-            crate::input::blur(self)?;
+        if !self.host.close_pane(id)? {
+            return Err(DopesheetError::UnknownPane(id));
         }
-        self.activate_pane(next)?;
-        if let Workspace::Shared { others, .. } = &mut self.workspace {
-            others.pop();
+        if id == self.active {
+            self.active = self
+                .host
+                .pane_ids()
+                .last()
+                .expect("at least one pane remains");
+            return Ok(self.capture.take().is_some());
         }
-        Ok(release)
+        Ok(false)
     }
 
     /// Change input focus after a gesture finishes.
     pub fn activate_pane(&mut self, id: SessionId) -> Result<()> {
-        if id == self.active_pane() {
-            return Ok(());
+        if id != self.active {
+            self.require_idle()?;
+            self.pane(id)?;
+            self.active = id;
         }
-        self.require_idle()?;
-        if let Workspace::Shared {
-            host,
-            active,
-            others,
-        } = &mut self.workspace
-            && let Some(pane) = others.iter_mut().find(|p| p.session().id() == id)
-        {
-            pane.sync_session(host)?;
-            std::mem::swap(active.as_mut(), pane);
-            return Ok(());
-        }
-        Err(DopesheetError::UnknownPane(id))
+        Ok(())
+    }
+
+    fn pane(&self, id: SessionId) -> Result<&TimelinePaneView> {
+        self.host.pane(id).ok_or(DopesheetError::UnknownPane(id))
     }
 
     /// Canonical data, including the engine-managed preview workspace.
     pub fn doc(&self) -> &TimelineDoc {
-        match &self.workspace {
-            Workspace::Single(w) => w.doc(),
-            Workspace::Shared { host, .. } => host.doc(),
-        }
+        self.host.doc()
+    }
+
+    /// Borrow the idle document for out-of-history changes. Call
+    /// [Self::reconcile_external_doc_edit] before reading panes again. Direct
+    /// changes carry no survivor map. Use [Self::apply_edit] for key merges.
+    pub fn doc_mut(&mut self) -> Result<&mut TimelineDoc> {
+        self.require_idle()?;
+        Ok(self.host.doc_mut())
+    }
+
+    /// Synchronize all panes after [Self::doc_mut] and discard disconnected history.
+    pub fn reconcile_external_doc_edit(&mut self) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.reconcile_external_doc_edit()?)
     }
 
     /// Active interaction state and overlays.
     pub fn view(&self) -> &TimelineSession {
-        match &self.workspace {
-            Workspace::Single(w) => w.session(),
-            Workspace::Shared { active, .. } => active.session(),
-        }
+        self.host
+            .pane(self.active)
+            .expect("live active pane")
+            .session()
     }
 
     pub(crate) fn view_mut(&mut self) -> &mut TimelineSession {
-        match &mut self.workspace {
-            Workspace::Single(w) => w.session_mut(),
-            Workspace::Shared { active, .. } => active.session_mut(),
-        }
+        self.host
+            .pane_mut(self.active)
+            .expect("live active pane")
+            .session_mut()
     }
 
     /// Active transform, excluding the host outliner.
@@ -347,43 +304,32 @@ impl DopesheetSession {
         s.tracks.len() + s.keys.len() + s.clips.len() + s.markers.len()
     }
 
-    /// Rebuild the active view using retained buffers.
+    /// Refresh the active view, reusing geometry on playhead-only changes.
     pub fn rebuild_snapshot(&mut self) -> Result<&TimelineViewSnapshot> {
-        Ok(match &mut self.workspace {
-            Workspace::Single(w) => w.rebuild_snapshot()?,
-            Workspace::Shared { host, active, .. } => active.rebuild_snapshot(host)?,
-        })
+        Ok(self.host.update_snapshot(self.active)?.1)
     }
 
     /// Last active pane projection, empty until rebuilt.
     pub fn snapshot(&self) -> &TimelineViewSnapshot {
-        match &self.workspace {
-            Workspace::Single(w) => w.snapshot(),
-            Workspace::Shared { active, .. } => active.snapshot(),
-        }
+        self.host
+            .pane(self.active)
+            .expect("live active pane")
+            .snapshot()
     }
 
     /// Project a sibling pane without disrupting focus or a live preview.
     pub fn rebuild_pane(&mut self, id: SessionId) -> Result<()> {
-        if id == self.active_pane() {
-            return self.rebuild_snapshot().map(|_| ());
-        }
-        if let Workspace::Shared { host, others, .. } = &mut self.workspace
-            && let Some(pane) = others.iter_mut().find(|p| p.session().id() == id)
-        {
-            pane.rebuild_snapshot(host)?;
-            return Ok(());
-        }
-        Err(DopesheetError::UnknownPane(id))
+        self.pane(id)?;
+        self.host.update_snapshot(id)?;
+        Ok(())
     }
 
     /// Refresh each projection once, including siblings observing an active drag.
     pub fn rebuild_all_panes(&mut self) -> Result<()> {
-        self.rebuild_snapshot()?;
-        if let Workspace::Shared { host, others, .. } = &mut self.workspace {
-            for pane in others {
-                pane.rebuild_snapshot(host)?;
-            }
+        self.rebuild_ids.clear();
+        self.rebuild_ids.extend(self.host.pane_ids());
+        for &id in &self.rebuild_ids {
+            self.host.update_snapshot(id)?;
         }
         Ok(())
     }
@@ -399,36 +345,22 @@ impl DopesheetSession {
 
     /// Borrow any pane alongside other projections from this frame.
     pub fn pane_projection(&self, id: SessionId) -> Result<DopesheetPaneProjection<'_>> {
-        if id == self.active_pane() {
-            return Ok(self.active_projection());
-        }
-        if let Workspace::Shared { host, others, .. } = &self.workspace
-            && let Some(pane) = others.iter().find(|p| p.session().id() == id)
-        {
-            return Ok(DopesheetPaneProjection {
-                snapshot: pane.snapshot(),
-                viewport: &pane.session().viewport,
-                doc: host.doc(),
-            });
-        }
-        Err(DopesheetError::UnknownPane(id))
+        let pane = self.pane(id)?;
+        Ok(DopesheetPaneProjection {
+            snapshot: pane.snapshot(),
+            viewport: &pane.session().viewport,
+            doc: self.host.doc(),
+        })
     }
 
-    /// Shared transport. Sibling panes sample it on activation or snapshot rebuild.
+    /// Shared transport, mirrored to every pane on each change.
     pub fn playback(&self) -> &PlaybackController {
-        &self.view().playback
-    }
-
-    fn set_transport(&mut self, playback: PlaybackController) {
-        if let Workspace::Shared { host, .. } = &mut self.workspace {
-            host.playback = playback;
-        }
-        self.view_mut().playback = playback;
+        &self.host.playback
     }
 
     /// Start advancing on host ticks.
     pub fn play(&mut self) {
-        self.set_transport(PlaybackController {
+        self.host.set_playback(PlaybackController {
             state: PlayState::Playing,
             ..*self.playback()
         });
@@ -436,7 +368,7 @@ impl DopesheetSession {
 
     /// Freeze the playhead.
     pub fn pause(&mut self) {
-        self.set_transport(PlaybackController {
+        self.host.set_playback(PlaybackController {
             state: PlayState::Paused,
             ..*self.playback()
         });
@@ -458,7 +390,7 @@ impl DopesheetSession {
 
     /// Set the loop window for all panes.
     pub fn set_loop_mode(&mut self, loop_mode: LoopMode) {
-        self.set_transport(PlaybackController {
+        self.host.set_playback(PlaybackController {
             loop_mode,
             ..*self.playback()
         });
@@ -473,7 +405,7 @@ impl DopesheetSession {
     pub fn set_playhead(&mut self, tick: impl Into<TickReal>) -> EvalInterval {
         let mut p = *self.playback();
         let interval = p.seek(tick.into());
-        self.set_transport(p);
+        self.host.set_playback(p);
         interval
     }
 
@@ -481,30 +413,39 @@ impl DopesheetSession {
     pub fn step_frames(&mut self, delta: i64) -> Result<EvalInterval> {
         let mut p = *self.playback();
         let interval = p.step_frame(self.doc().timebase(), delta)?;
-        self.set_transport(p);
+        self.host.set_playback(p);
         Ok(interval)
     }
 
     /// Advance once per host frame. Reject negative, non-finite or unrepresentable durations.
     pub fn advance_playback(&mut self, dt_secs: f64) -> Result<EvalInterval> {
-        if !dt_secs.is_finite() || dt_secs < 0.0 {
-            return Err(dopesheet::CoreError::NonFiniteOrOutOfDomain("elapsed seconds").into());
-        }
-        Ok(match &mut self.workspace {
-            Workspace::Single(w) => {
-                let dt =
-                    TickReal::try_from_f64(dt_secs * w.doc().timebase().ticks_per_second as f64)?;
-                w.session_mut().playback.step(dt)
-            }
-            Workspace::Shared { host, active, .. } => {
-                let interval = host.step_playback(dt_secs)?;
-                active.session_mut().playback = host.playback;
-                interval
-            }
-        })
+        Ok(self.host.step_playback(dt_secs)?)
     }
 
-    pub(crate) fn readout(&self) -> StackLabel<96> {
+    /// Advance the shared clock once and start an ordered frame report.
+    /// Append any later [Self::set_playhead], [Self::step_frames] or
+    /// [crate::DopesheetOutcome::playback_interval] traversals with
+    /// [PlaybackIntervals::push]. The first two intervals fit inline.
+    pub fn step_playback(&mut self, dt_secs: f64) -> Result<PlaybackIntervals> {
+        let mut intervals = PlaybackIntervals::default();
+        intervals.push(self.advance_playback(dt_secs)?);
+        Ok(intervals)
+    }
+
+    /// Format an arbitrary tick in the active ruler units, for example for a tooltip.
+    pub fn ruler_label(&self, tick: Tick) -> StackLabel<64> {
+        let mut label = StackLabel::new();
+        format_ruler_tick(
+            self.doc().timebase(),
+            self.viewport().ruler_mode,
+            tick,
+            &mut label,
+        );
+        label
+    }
+
+    /// Format the sub-tick playhead in the active ruler units without allocating.
+    pub fn readout(&self) -> StackLabel<96> {
         let mut label = StackLabel::new();
         format_playhead_readout(
             self.doc().timebase(),
@@ -516,14 +457,7 @@ impl DopesheetSession {
     }
 
     pub(crate) fn dispatch(&mut self, input: TimelineInput) -> Result<InputOutcome> {
-        Ok(match &mut self.workspace {
-            Workspace::Single(w) => w.handle_input(input)?,
-            Workspace::Shared { host, active, .. } => {
-                let mut outcome = active.handle_input(host, input)?;
-                host.apply_input_outcome(active, &mut outcome)?;
-                outcome
-            }
-        })
+        Ok(self.host.editor(self.active)?.dispatch_input(input)?)
     }
 
     fn require_idle(&self) -> Result<()> {
@@ -536,125 +470,84 @@ impl DopesheetSession {
 
     /// Shared history including transaction labels.
     pub fn history(&self) -> &HistoryStack {
-        match &self.workspace {
-            Workspace::Single(w) => w.history(),
-            Workspace::Shared { host, .. } => host.history(),
-        }
+        self.host.history()
     }
 
     /// Whether an undo entry exists.
     pub fn can_undo(&self) -> bool {
-        self.history().undo_label().is_some()
+        self.host.can_undo()
     }
 
     /// Whether a redo entry exists.
     pub fn can_redo(&self) -> bool {
-        self.history().redo_label().is_some()
+        self.host.can_redo()
     }
 
     /// Undo one transaction, returning whether the document changed.
     pub fn undo(&mut self) -> Result<bool> {
-        self.history_step(false)
+        self.require_idle()?;
+        Ok(self.host.undo()?.is_some())
     }
 
     /// Redo one transaction, returning whether the document changed.
     pub fn redo(&mut self) -> Result<bool> {
-        self.history_step(true)
-    }
-
-    fn history_step(&mut self, redo: bool) -> Result<bool> {
         self.require_idle()?;
-        let receipt = match &mut self.workspace {
-            Workspace::Single(w) => {
-                if redo {
-                    w.redo()?
-                } else {
-                    w.undo()?
-                }
-            }
-            Workspace::Shared { host, active, .. } => {
-                let receipt = if redo { host.redo()? } else { host.undo()? };
-                active.sync_session(host)?;
-                receipt
-            }
-        };
-        Ok(receipt.is_some())
+        Ok(self.host.redo()?.is_some())
     }
 
-    /// Publish an external edit through the gesture history.
+    /// Publish an edit from the active pane through shared history.
     pub fn apply_edit(&mut self, delta: &EditDelta, label: &str) -> Result<()> {
+        self.apply_edit_for_pane(self.active, delta, label)
+    }
+
+    /// Publish on behalf of a live pane without moving input focus. Only that
+    /// pane receives selection mappings specific to the command's initiator.
+    pub fn apply_edit_for_pane(
+        &mut self,
+        id: SessionId,
+        delta: &EditDelta,
+        label: &str,
+    ) -> Result<()> {
         self.require_idle()?;
-        match &mut self.workspace {
-            Workspace::Single(w) => w.apply_edit(delta, label)?,
-            Workspace::Shared { host, active, .. } => {
-                let receipt = host.apply_edit(delta, label)?;
-                active
-                    .session_mut()
-                    .selection
-                    .apply_track_survivor_map(&receipt.track_survivor_map);
-                active.sync_session(host)?;
-            }
-        }
+        self.pane(id)?;
+        self.host.apply_edit_from(Some(id), delta, label)?;
         Ok(())
     }
 
-    fn skip_zero_delta(&self, id: ClipId, delta: i64) -> Result<bool> {
-        if delta != 0 {
-            return Ok(false);
-        }
-        self.require_idle()?;
-        // A stationary slide needs no neighbors. Check the owning track and its
-        // ancestors without building the planner's clip drafts or replacement ops.
-        let doc = self.doc();
-        let (owner, _) = doc.tracks().find(|(_, track)| {
-            matches!(track.kind(), TrackKind::Clip(clips) if clips.clips().contains(&id))
-        }).ok_or(dopesheet::CoreError::InvalidHandle("clip"))?;
-        if let Some(locked) = std::iter::once(owner)
-            .chain(doc.ancestors_of(owner))
-            .find(|&track| {
-                doc.track(track)
-                    .is_some_and(|t| t.properties().flags.contains(TrackFlags::LOCKED))
-            })
-        {
-            return Err(
-                nle::PlanError::Blocked(nle::ConstraintBlocker::LockedTrack(locked)).into(),
-            );
-        }
-        Ok(true)
+    fn apply_plan(
+        &mut self,
+        outcome: nle::PlanOutcome,
+        label: &str,
+    ) -> Result<Vec<nle::SplitRecord>> {
+        let Some(plan) = outcome.into_inner() else {
+            self.require_idle()?;
+            return Ok(Vec::new());
+        };
+        self.apply_edit(&plan.delta, label)?;
+        Ok(plan.splits)
     }
 
     /// Trim a clip edge by a signed timeline tick offset.
     pub fn trim_clip(&mut self, id: ClipId, edge: TrimEdge, delta: i64) -> Result<()> {
-        if self.skip_zero_delta(id, delta)? {
-            return Ok(());
-        }
-        self.apply_edit(
-            &nle::plan_trim(self.doc(), id, edge, delta)?.delta,
-            "Trim clip",
-        )
+        self.apply_plan(nle::plan_trim(self.doc(), id, edge, delta)?, "Trim clip")?;
+        Ok(())
     }
 
     /// Move source content without changing timeline placement.
     pub fn slip_clip(&mut self, id: ClipId, delta: i64) -> Result<()> {
-        if self.skip_zero_delta(id, delta)? {
-            return Ok(());
-        }
-        self.apply_edit(&nle::plan_slip(self.doc(), id, delta)?.delta, "Slip clip")
+        self.apply_plan(nle::plan_slip(self.doc(), id, delta)?, "Slip clip")?;
+        Ok(())
     }
 
     /// Move a clip together with its adjacent edit points.
     pub fn slide_clip(&mut self, id: ClipId, delta: i64) -> Result<()> {
-        if self.skip_zero_delta(id, delta)? {
-            return Ok(());
-        }
-        self.apply_edit(&nle::plan_slide(self.doc(), id, delta)?.delta, "Slide clip")
+        self.apply_plan(nle::plan_slide(self.doc(), id, delta)?, "Slide clip")?;
+        Ok(())
     }
 
     /// Split at an absolute tick, returning the resulting identities.
     pub fn split_clip(&mut self, id: ClipId, at: Tick) -> Result<Vec<nle::SplitRecord>> {
-        let plan = nle::plan_split(self.doc(), id, at)?;
-        self.apply_edit(&plan.delta, "Split clip")?;
-        Ok(plan.splits)
+        self.apply_plan(nle::plan_split(self.doc(), id, at)?, "Split clip")
     }
 
     /// Encode committed content as a .dsbin archive.

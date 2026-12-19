@@ -1,7 +1,7 @@
 # `fret-dopesheet`
 
 Hostless nonlinear timeline, dope sheet, F-Curve editor, and NLE adapter for Fret backed by
-[`dopesheet`](https://crates.io/crates/dopesheet) (`0.2.0`) and `fret-canvas` (`Painter2D`).
+[`dopesheet`](https://crates.io/crates/dopesheet) (`0.3.0`) and `fret-canvas` (`Painter2D`).
 
 - `#![forbid(unsafe_code)]`, hostless, `wasm32-unknown-unknown` compatible, zero ambient clocks.
 - Renders `dopesheet::view::TimelineViewSnapshot` directly into Fret's shared `DrawList` ABI
@@ -20,9 +20,21 @@ external preview leases. Constructors, reload and viewport changes return `Resul
 2. Route surface input through `handle_tree_event` for live tree occupants. For pre-mapped layout
    points use `handle_event` or `handle_clipped_event` with the same origin and scissor as paint.
    A moved or transformed pane cancels capture. F frames all content and Shift+F frames the selection.
-3. Advance shared playback once. Call `rebuild_all_panes` or `rebuild_pane` before borrowing any
+3. Advance shared playback once per frame with `step_playback`. Its `PlaybackIntervals` report
+   holds an advance and a subsequent seek inline. Append later input `playback_interval` values
+   and explicit seek results in event order. Use `advance_playback` for a single interval.
+4. Call `rebuild_all_panes` or `rebuild_pane` before borrowing any
    `pane_projection`. Each projection supplies the snapshot, document and viewport for its renderer.
    Removing a captured pane returns `Ok(true)` to request release. The last pane must stay open.
+
+## Shared edits
+
+Use `apply_edit` for the active pane or `apply_edit_for_pane` to name the initiating pane without
+changing focus. On a merge, each pane follows the surviving key on the same track and retains
+its other selections, zoom and scroll. A duplicate changes selection only in the initiating pane.
+Direct changes through `doc_mut` carry no replacement map. Call `reconcile_external_doc_edit`
+afterwards to prune stale handles and reset disconnected history. Reload keeps pane IDs and
+layouts while resetting selection, history and playback.
 
 ## Studio data
 
