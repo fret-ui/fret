@@ -1034,14 +1034,16 @@ impl DragNumber {
                 );
             }
             let surface = tree.interaction_root(input);
-            let can_edit =
-                |seat| tree.can_interact_for_seat(surface, seat, input, Interaction::Edit);
-            let editable = control.writable() && can_edit(SeatId::PRIMARY);
-            let accepts_keys = control.writable()
-                && (editable
-                    || tree.focused_seats().any(|(seat, focus)| {
-                        seat != SeatId::PRIMARY && focus == input && can_edit(seat)
-                    }));
+            let editor = if control.writable() && !control.waiting_for_receipt() {
+                crate::controls::semantic_seats(tree).find(|&seat| {
+                    tree.can_interact_for_seat(surface, seat, input, Interaction::Edit)
+                })
+            } else {
+                None
+            };
+            let accepts_keys = editor.is_some_and(|seat| {
+                seat == SeatId::PRIMARY || tree.focused_seats().any(|(_, focus)| focus == input)
+            });
             let keys = if accepts_keys && (control.draft.is_none() || self.can_step(control)) {
                 let mut keys = ControlKeys::VERTICAL
                     | ControlKeys::CTRL_VERTICAL
@@ -1062,7 +1064,7 @@ impl DragNumber {
             }
             if valid {
                 projection.semantics.numeric = Some(numeric);
-                if editable && !self.scrub_active(control) {
+                if editor.is_some() && !self.scrub_active(control) {
                     projection.semantics.actions = SemanticsActions::SET_VALUE
                         | SemanticsActions::INCREMENT
                         | SemanticsActions::DECREMENT;

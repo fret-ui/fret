@@ -1424,11 +1424,12 @@ impl Range {
                 let numeric_values = slider.values(&control.accepted);
                 let mut centers = [None; 2];
                 for (index, thumb) in slider.thumbs.iter().copied().enumerate() {
-                    let numeric = slider.numeric(
-                        &numeric_values,
-                        index,
-                        thumb_editable(tree, root, SeatId::PRIMARY),
-                    );
+                    let numeric = slider.numeric(&numeric_values, index, |peer| {
+                        crate::controls::semantic_seats(tree).any(|seat| {
+                            let editable = thumb_editable(tree, root, seat);
+                            editable(thumb) && editable(peer)
+                        })
+                    });
                     self.project_part(
                         projector,
                         tree,
@@ -1596,7 +1597,13 @@ impl Range {
         let adjustable =
             control.writable() && numeric.is_some_and(|numeric| numeric.min < numeric.max);
         projection.semantics.numeric = numeric;
-        if adjustable {
+        let slider = matches!(self.model, Model::Slider(_));
+        if adjustable
+            && (!slider
+                || !control.waiting_for_receipt()
+                    && crate::controls::semantic_seats(tree)
+                        .any(|seat| thumb_editable(tree, control.root, seat)(part)))
+        {
             projection.semantics.actions = NUMERIC_ACTIONS;
         }
         let keys = match &self.model {
@@ -1655,7 +1662,6 @@ impl Range {
                 },
             );
         }
-        let slider = matches!(self.model, Model::Slider(_));
         if slider && matches!(role, THUMB | TRACK) {
             tree.set_strict_pointer_tap(part, true);
         }

@@ -257,12 +257,9 @@ impl Typewriter {
                 ControlKeys::SPACE.union(ControlKeys::ENTER),
             );
             let surface = tree.interaction_root(control.root);
-            let interactive = tree.can_interact_for_seat(
-                surface,
-                SeatId::PRIMARY,
-                advance,
-                Interaction::Activate,
-            );
+            let interactive = crate::controls::semantic_seats(tree).any(|seat| {
+                tree.can_interact_for_seat(surface, seat, advance, Interaction::Activate)
+            });
             let mut adv_proj = Projection {
                 state: Some(state),
                 ..Projection::default()

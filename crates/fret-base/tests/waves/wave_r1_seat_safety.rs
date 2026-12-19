@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod semantic_actions_across_local_focus_traps;
+
 use fret_base::{BaseRuntime, ControlId, DraftPhase, WriteOutcome, WriteRejection};
 use fret_core::{
     ActiveInputDevice, ChangeSource, EditMode, EditPhase, InputDeviceId, InputEvent, InputResponse,
