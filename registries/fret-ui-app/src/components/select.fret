@@ -30,6 +30,16 @@ export(package) fn choice_item<T>(option: SelectOption<T>) -> ChoiceItem = {
     disabled: option.disabled,
 }
 
+export(package) fn choice_row_extent() -> Length = max(
+    $AppDensityTokens.control.row_height,
+    1.4rem + 8dp,
+)
+
+export(package) fn choice_results_limit(height: Length) -> Length = min(
+    480dp,
+    max(choice_row_extent(), height),
+)
+
 export(package) skin OptionSkin {
     ...FocusSkin
     border: { width: 1px, color: #00000000 }
@@ -104,6 +114,7 @@ component SelectControl<K>(
 ) wraps headless::Select {
     event dismiss()
     let option_pad_x = $AppTokens.space.sm - $AppTokens.space.xs
+    let results_limit = choice_results_limit(max_popup_height * 1dp)
     col(
         key: "select",
         w: 100%,
@@ -160,14 +171,12 @@ component SelectControl<K>(
                 focusable: false,
                 a11y_label: label,
             ) {
-                when (max_popup_height * 1dp) < 480dp {
-                    h: clamp(0dp, .fit, max(0dp, max_popup_height * 1dp))
-                }
+                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
                 if virtualized {
                     if let window = adapter {
                         for item in @virtual(
                             window,
-                            extent: max($AppDensityTokens.control.row_height, 1.4rem + 8dp),
+                            extent: choice_row_extent(),
                             capacity: 64,
                             overscan: 4,
                         ) {

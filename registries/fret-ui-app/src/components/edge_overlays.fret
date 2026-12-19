@@ -175,11 +175,16 @@ component EdgePanel(
             display: side_swipe ? .auto : .contents,
         ) {
             text &edge_title(title, skin: OverlayTitleSkin, selectable: false)
-            if description != "" && description != title {
-                text &edge_description(description, skin: OverlayDescriptionSkin, selectable: true)
-            }
             scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain)
                 as export part body: Skin<Paint> {
+                if description != "" && description != title {
+                    text &edge_description(
+                        description,
+                        skin: OverlayDescriptionSkin,
+                        selectable: true,
+                        margin_bottom: $AppTokens.space.md,
+                    )
+                }
                 slot
             }
             row(

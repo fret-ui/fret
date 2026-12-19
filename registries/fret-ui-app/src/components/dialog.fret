@@ -255,8 +255,10 @@ component DialogPanel(
 ) {
     event close()
     event dismiss()
-    col(
+    grid(
         key: "dialog_panel",
+        cols: [1fr],
+        rows: [.fit, fit_content(420dp), .fit],
         pad: $AppTokens.space.xl,
         skin: OverlaySurfaceSkin,
         gap: $AppTokens.space.md,
@@ -293,14 +295,8 @@ component DialogPanel(
                 }
             }
         }
-        scroll_view(
-            w: 100%,
-            h: clamp(0dp, .fit, 420dp),
-            gap: $AppTokens.space.md,
-            axis: .y,
-            overscroll: .contain,
-        ) as export part body: Skin<Paint> {
-            when 100vh < 420dp + 9.5rem { h: clamp(0dp, .fit, max(0px, 100vh - 9.5rem)) }
+        scroll_view(w: 100%, h: 1fr, gap: $AppTokens.space.md, axis: .y, overscroll: .contain)
+            as export part body: Skin<Paint> {
             if description != "" && description != title {
                 text &dialog_description(
                     description,

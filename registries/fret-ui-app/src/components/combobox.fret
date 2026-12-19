@@ -11,7 +11,13 @@ import { AppTextSkin, AppControl } from "./button.fret"
 
 import { SingleLineEditorInk, FieldSkin } from "./field.fret"
 
-import { ChoiceItem, ChoiceRow, SelectOption } from "./select.fret"
+import {
+    ChoiceItem,
+    ChoiceRow,
+    SelectOption,
+    choice_row_extent,
+    choice_results_limit,
+} from "./select.fret"
 
 import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
@@ -60,6 +66,7 @@ export component Combobox(
 ) wraps headless::Combobox {
     event retry()
     event dismiss()
+    let results_limit = choice_results_limit(results_height * 1dp)
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -116,14 +123,12 @@ export component Combobox(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when (results_height * 1dp) < 480dp {
-                    h: clamp(0dp, .fit, max(0px, results_height * 1dp))
-                }
+                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
                 if virtualized {
                     if let window = adapter {
                         for item in @virtual(
                             window,
-                            extent: max($AppDensityTokens.control.row_height, 1.4rem + 8dp),
+                            extent: choice_row_extent(),
                             capacity: 64,
                             overscan: 4,
                         ) {
@@ -318,6 +323,7 @@ component TagEditor(
 ) wraps headless::Combobox {
     event dismiss()
     event create(String)
+    let results_limit = choice_results_limit(results_height ?? 240dp)
     let close_size = $env.pointer_coarse ? 44dp : 32dp
     col &host(
         w: 100%,
@@ -503,9 +509,7 @@ component TagEditor(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when (results_height ?? 240dp) < 480dp {
-                    h: clamp(0dp, .fit, max(0px, results_height ?? 240dp))
-                }
+                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
                 for item in items key item.id {
                     ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled)
                         as export part option = option {
@@ -545,6 +549,7 @@ export component Autocomplete<T>(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Autocomplete {
     event dismiss()
+    let results_limit = choice_results_limit(results_height * 1dp)
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -585,14 +590,12 @@ export component Autocomplete<T>(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when (results_height * 1dp) < 480dp {
-                    h: clamp(0dp, .fit, max(0px, results_height * 1dp))
-                }
+                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
                 if virtualized {
                     if let window = adapter {
                         for item in @virtual(
                             window,
-                            extent: max($AppDensityTokens.control.row_height, 1.4rem + 8dp),
+                            extent: choice_row_extent(),
                             capacity: 64,
                             overscan: 4,
                         ) {
