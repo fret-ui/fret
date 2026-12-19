@@ -388,8 +388,8 @@ export component TreeOutliner(
                 selection_mode: .multiple,
                 row_template: !suspended ? row_template : null,
                 // TreeView reads logical pixels for the virtual axis and depth offsets.
-                row_height: outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse) * $view.hud_scale,
-                indentation: ($StudioTokens.space.xl + $StudioTokens.space.sm) * $view.hud_scale,
+                row_height: outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse),
+                indentation: $StudioTokens.space.xl + $StudioTokens.space.sm,
                 row_capacity: row_capacity,
                 row_overscan: 2,
                 drag_kind: suspended ? null : drag_kind,

@@ -366,7 +366,7 @@ fn record(tape: &mut Vec<u8>, kind: u16, path: FretSymbolId, value: &[u8]) {
 }
 
 #[test]
-fn resized_frame_uses_current_width_and_density_in_layout_and_events() {
+fn resized_frame_uses_current_width_and_decoupled_hud_scale_in_layout_and_events() {
     let asset = Asset::compile_source(
         r#"@fret(1)
 action width(Length)
@@ -405,8 +405,10 @@ export component Main() {
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(host.hit(299.0, 30.0), probe);
-    assert_ne!(host.hit(301.0, 30.0), probe);
+    // Display DPI scale updates raster density without double-scaling logical dp layout.
+    assert_eq!(host.hit(299.0, 10.0), probe);
+    assert_ne!(host.hit(299.0, 30.0), probe);
+    assert_ne!(host.hit(301.0, 10.0), probe);
     let (actions, tape) = host.actions();
     let [width, density] = actions.as_slice() else {
         panic!("expected two measurements: {actions:?}");
@@ -418,7 +420,7 @@ export component Main() {
     assert_eq!(bytes(&tape, width.payload.bytes), encoded_width);
     assert_eq!(bytes(&tape, density.name), b"density");
     assert_eq!(density.payload.kind, FRET_VALUE_F64);
-    assert_eq!(f64::from_bits(density.payload.bits), 2.0);
+    assert_eq!(f64::from_bits(density.payload.bits), 1.0);
 }
 
 #[test]

@@ -1300,11 +1300,10 @@ export component Main() {
     ];
     for scale in [1., 1.5] {
         let mut ui = live_recipe_with_wrapper("WorldMarkerPool", wrapper);
-        ui.set_environment(SurfaceEnvironment::new(
-            ViewportMetrics::new(SIZE.into()),
-            96.,
-            scale,
-        ));
+        ui.set_environment(
+            SurfaceEnvironment::new(ViewportMetrics::new(SIZE.into()), 1.0, 1.0)
+                .with_hud_scale(scale),
+        );
         ui.pump(Duration::ZERO).unwrap();
         ui.pump(Duration::ZERO).unwrap();
         let root = ui.tree.find_by_key(ui.root(), "hud-world-markers").unwrap();

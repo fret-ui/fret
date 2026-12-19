@@ -1604,13 +1604,12 @@ impl Range {
         let slider = matches!(self.model, Model::Slider(_));
         if adjustable
             && (!slider
-                || !control.waiting_for_receipt()
-                    && crate::controls::semantic_available(
-                        tree,
-                        tree.interaction_root(control.root),
-                        part,
-                        Interaction::Edit,
-                    ))
+                || crate::controls::semantic_available(
+                    tree,
+                    tree.interaction_root(control.root),
+                    part,
+                    Interaction::Edit,
+                ))
         {
             projection.semantics.actions = NUMERIC_ACTIONS;
         }
