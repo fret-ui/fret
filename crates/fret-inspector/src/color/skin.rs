@@ -1230,6 +1230,7 @@ impl ColorPickerController {
     }
 
     /// Routes a numeric accessibility request to a slider track or one axis of the plane.
+    /// Use [`UiTree::with_input_origin`] to specify a non-primary seat outside dispatch.
     pub fn dispatch_semantic(
         &mut self,
         tree: &mut UiTree,
@@ -1259,7 +1260,12 @@ impl ColorPickerController {
         }) else {
             return Ok(false);
         };
-        if !tree.semantic_action_allowed(surface, request.target, request.action) {
+        if !tree.semantic_action_allowed_for_seat(
+            surface,
+            tree.event_seat(),
+            target,
+            request.action,
+        ) {
             return Ok(false);
         }
         let action = if request.numeric.is_some() {
@@ -1724,7 +1730,7 @@ impl ColorPickerController {
                 .iter()
                 .copied()
                 .find(|&(_, node)| tree.input_control_key() == Some(node))
-            && tree.can_interact_in(surface, node, Interaction::Edit)
+            && tree.can_interact_for_seat(surface, response.seat, node, Interaction::Edit)
         {
             let before = self.picker.working;
             if track
@@ -1769,7 +1775,6 @@ impl ColorPickerController {
         };
         if !matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter)
             || stroke.modifiers.shortcut() && !tree.shortcut_platform().is_primary(stroke.modifiers)
-            || response.seat != SeatId::PRIMARY
             || response.verdict != InputRoutingVerdict::ControlDefault
             || !response.consumed
             || response.ime_owned

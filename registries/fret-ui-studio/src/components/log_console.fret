@@ -134,7 +134,8 @@ export component LogRow(
 ) {
     let meta_width = max(58dp, 3.625rem)
     col(w: 1fr, pad_x: $StudioTokens.space.sm, ...root) as export part entry: Skin<Paint> {
-        flow(w: 1fr, dir: .row, wrap: true, align_y: .start, gap: $StudioTokens.space.md) {
+        flow(w: 1fr, dir: .row, wrap: true, align_y: .start, gap: $StudioTokens.space.md)
+            @container(axis: .inline) {
             row(
                 w: clamp(0dp, max(64dp, 6.25rem), 100%),
                 h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
@@ -163,6 +164,7 @@ export component LogRow(
                 ) as export part severity: Skin<Paint, Typography>
             }
             col(w: clamp(6rem, 1fr, 100%)) {
+                when container.w < 6rem { w: 100% }
                 flow(
                     w: 100%,
                     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
@@ -178,7 +180,9 @@ export component LogRow(
                         overflow_wrap: .anywhere,
                         color: $StudioTokens.text.primary,
                         selectable: true,
-                    ) as export part message: Skin<Paint, Typography>
+                    ) as export part message: Skin<Paint, Typography> {
+                        when container.w < 4rem { w: 100% }
+                    }
                     if repeat_label != "" {
                         text &repeats(
                             repeat_label,

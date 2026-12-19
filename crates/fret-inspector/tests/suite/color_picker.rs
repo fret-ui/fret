@@ -5,7 +5,7 @@ use fret_core::{
     InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId,
     NodeKind, NodeStyle, PhysicalSequenceId, PointerButton, PointerId, PointerSequenceKey,
     PseudoState, SeatId, TransactionId, UiAction, UiTree, UiValue, WriterAuthority,
-    behaviors::{Layer, LayerKind, OpenPresentation},
+    behaviors::{FocusScope, Layer, LayerKind, OpenPresentation},
     input::{PointerDispatchOptions, PointerPhase},
     layout::{DisplayMode, LayoutPass, Length, Position, ViewportMetrics},
     paint::{PaintCache, extract_draw_list},
@@ -145,10 +145,20 @@ impl Skin {
     }
 
     fn send(&mut self, event: InputEvent) -> InputResponse {
+        self.send_from(event, None)
+    }
+
+    fn send_from(&mut self, event: InputEvent, device: Option<InputDeviceId>) -> InputResponse {
         let surface = self.mount.root();
-        let mut response = self
-            .tree
-            .dispatch(surface, event.clone(), Default::default());
+        let mut response = self.tree.dispatch_with_pointer_options(
+            surface,
+            event.clone(),
+            Default::default(),
+            PointerDispatchOptions {
+                device,
+                collect_gestures: None,
+            },
+        );
         self.picker
             .handle_input(
                 &mut self.tree,
@@ -1715,6 +1725,109 @@ fn interactive_viewport_plane_claims_focused_arrow_keys_in_both_color_spaces() {
         let [_, _, new_tone] = skin.picker.picker().coordinates();
         close_to(new_tone, tone - 0.01, 1e-5);
     }
+}
+
+#[test]
+fn color_tracks_use_the_originating_seat_inside_local_traps_and_respect_global_modals() {
+    let source = SKIN.replace(
+        "stack &sheet(",
+        r#"col &local_scope { button &local_action(value: "Local") }
+            stack &sheet("#,
+    );
+    let mut skin = Skin::with_source(&source);
+    let root = skin.mount.root();
+    let seat = SeatId(1);
+    let device = InputDeviceId(41);
+    skin.tree.set_pointer_device_seat(device, seat);
+    skin.tree.set_focus_scope(
+        skin.node("local_scope"),
+        Some(FocusScope {
+            trap: true,
+            ..Default::default()
+        }),
+    );
+    let local = skin.node("local_action");
+    assert!(skin.tree.set_focus_for_seat(root, SeatId::PRIMARY, local));
+    let left = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(KeyCode::Arrow(NavDirection::Left), Default::default()),
+        repeat: false,
+    };
+    for (key, channel, step) in [
+        ("sheet", ColorNumber::Saturation, 0.01),
+        ("spectrum", ColorNumber::Hue, 1.0),
+        ("light_power", ColorNumber::Exposure, EV_STEP),
+        ("opacity", ColorNumber::Alpha, 0.01),
+    ] {
+        let track = skin.node(key);
+        assert!(skin.tree.set_focus_for_seat(root, seat, track));
+        let before = skin.picker.picker().number(channel);
+        let response = skin.send_from(left.clone(), Some(device));
+        assert_eq!(response.seat, seat);
+        assert_eq!(skin.tree.input_control_key(), Some(track));
+        assert_eq!(skin.tree.focused(), Some(local));
+        close_to(skin.picker.picker().number(channel), before - step, 1e-5);
+        assert!(matches!(
+            skin.events().as_slice(),
+            [ColorPickerEvent::Edit(ColorEdit {
+                phase: EditPhase::Commit,
+                ..
+            })]
+        ));
+    }
+
+    let alpha = skin.node("opacity");
+    let increment = SemanticActionRequest::new(&skin.tree, alpha, A::INCREMENT, None);
+    let adjust = |skin: &mut Skin, seat| {
+        skin.tree.with_input_origin(root, seat, |tree| {
+            skin.picker
+                .dispatch_semantic(tree, &mut skin.store, root, increment)
+                .unwrap()
+        })
+    };
+    assert!(!adjust(&mut skin, SeatId::PRIMARY));
+    let before = skin.color();
+    assert!(adjust(&mut skin, seat));
+    close_to(skin.color().a.into(), f64::from(before.a) + 0.01, 1e-6);
+    assert_eq!(skin.events().len(), 1);
+
+    let modal = skin.tree.spawn(NodeKind::Box, NodeStyle::default());
+    skin.tree
+        .open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
+    let before = skin.color();
+    assert_eq!(skin.send_from(left, Some(device)).seat, seat);
+    assert!(!adjust(&mut skin, seat));
+    assert_eq!(skin.color(), before);
+    assert!(skin.events().is_empty());
+}
+
+#[test]
+fn secondary_seat_can_explicitly_commit_unchanged_alpha() {
+    let mut skin = Skin::new();
+    let root = skin.mount.root();
+    let seat = SeatId(1);
+    let device = InputDeviceId(41);
+    skin.tree.set_pointer_device_seat(device, seat);
+    let editor = skin.node("alpha");
+    assert!(skin.tree.set_focus_for_seat(root, seat, editor));
+    let response = skin.send_from(
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Enter, Default::default()),
+            repeat: false,
+        },
+        Some(device),
+    );
+    assert_eq!(response.seat, seat);
+    let events = skin.events();
+    let [ColorPickerEvent::Edit(edit)] = events.as_slice() else {
+        panic!("expected one explicit alpha edit");
+    };
+    assert_eq!(edit.phase, EditPhase::Commit);
+    assert_eq!(edit.kind, ColorEditKind::Alpha { session: false });
+    assert_eq!(edit.before, edit.after);
 }
 
 #[test]
