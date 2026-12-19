@@ -947,7 +947,7 @@ export component Main() {
         ([640.0, 480.0], 1.25, false, true, 17),
         ([800.0, 360.0], 1.75, true, false, 5),
     ] {
-        let mut env = SurfaceEnvironment::new(ViewportMetrics::new(size), 96.0, 1.0);
+        let mut env = SurfaceEnvironment::new(ViewportMetrics::new(size), 1.0, 1.0);
         env.sdr_white_scale = white;
         env.high_contrast = contrast;
         scene.tree.set_reduced_motion(reduced);

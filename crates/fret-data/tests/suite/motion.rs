@@ -193,7 +193,7 @@ export component Main() {
     let gamepad = store.path("seat.gamepad");
     assert!(store.set(gamepad, UiValue::Bool(true)));
     let viewport = ViewportMetrics::new([240.0, 160.0]);
-    let mut environment = SurfaceEnvironment::new(viewport, 96.0, 1.0);
+    let mut environment = SurfaceEnvironment::new(viewport, 1.0, 1.0);
     environment.reduced_motion = Some(true);
     let extern_paths = &[gamepad];
     let options = BundleMountOptions::default()

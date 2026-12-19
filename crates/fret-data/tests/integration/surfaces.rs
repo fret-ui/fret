@@ -10,6 +10,33 @@ use fret_data::{
 use fret_render::Color;
 
 #[test]
+fn reapplying_a_zoomed_mapping_preserves_text_size_and_published_scales() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, Default::default());
+    let mut store = DataStore::new();
+    let mapping = UiScalePolicy::NativeDpi.resolve(
+        [1440.0, 900.0],
+        1.5,
+        2.0,
+        UiScaleSnap::Continuous,
+        Default::default(),
+    );
+    let env = SurfaceEnvironment::for_mapping(mapping).with_font_scale(1.25);
+    let input = SurfaceFrameInput::new(root, env.viewport, 1.0, 0.0).with_mapping(mapping);
+    for frame in [input, input.with_mapping(mapping)] {
+        assert_eq!(frame.viewport.root_font_size, 20.0);
+        assert_eq!(frame.scale_factor(), mapping.scale());
+        frame.publish_metrics(&tree, &mut store);
+        for (name, value) in [("$env.dpi", 1.5), ("$env.scale", 3.0)] {
+            let path = store
+                .surface_environment_path(tree.id(), root, name)
+                .unwrap();
+            assert_eq!(store.get(path), Some(&UiValue::F64(value)));
+        }
+    }
+}
+
+#[test]
 fn mapped_dpi_and_surface_metrics_are_independent_of_hud_density() {
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)

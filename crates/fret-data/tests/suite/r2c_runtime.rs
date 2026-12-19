@@ -84,7 +84,7 @@ export component Main() { row &light(bg: linear_rgba(2.0 * $env.hdr_headroom, 0.
         .unwrap();
     let lamp = mount.named_node("light").unwrap();
     assert_eq!(tree.style(lamp).unwrap().background.r, 2.0);
-    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([200.0; 2]), 96.0, 1.0);
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([200.0; 2]), 1.0, 1.0);
     environment.hdr_headroom = 2.0;
     mount.set_surface_environment(environment);
     mount.flush(&mut tree, &mut store).unwrap();

@@ -1152,7 +1152,7 @@ export component Main() {
     let content = mount.named_node("content").unwrap();
     let device = mount.named_node("device").unwrap();
     assert_eq!(tree.children(content), [device]);
-    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 96.0, 1.0);
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 1.0, 1.0);
     store.set_surface_environment(&tree, root, environment);
     environment.pointer_coarse = true;
     store.set_surface_environment(&tree, surface, environment);
