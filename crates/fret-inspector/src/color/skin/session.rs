@@ -466,12 +466,38 @@ impl ColorPickerSession<ColorEditTarget> {
         popover: ColorPickerPopover,
         target: ColorEditTarget,
     ) -> Result<(), ColorSkinError> {
+        self.open_inspector_internal(tree, store, inspector, popover, target, None)
+    }
+
+    /// Attaches a picker to a reflected target and requests that its popover open on flush,
+    /// clearing any active target's host preview before replacing, closing, or failing to open.
+    pub fn open_inspector_with_document(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+        popover: ColorPickerPopover,
+        target: ColorEditTarget,
+        document: &mut dyn InspectorDocument,
+    ) -> Result<(), ColorSkinError> {
+        self.open_inspector_internal(tree, store, inspector, popover, target, Some(document))
+    }
+
+    fn open_inspector_internal<'a>(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+        popover: ColorPickerPopover,
+        target: ColorEditTarget,
+        mut document: Option<&mut (dyn InspectorDocument + 'a)>,
+    ) -> Result<(), ColorSkinError> {
         if inspector
             .controller()
             .color_target_is_current(&target, tree, inspector.mount())
             && let Some(color) = inspector.controller().selected_color(target.path())
         {
-            self.close_inspector(tree, store, inspector);
+            self.close_inspector_internal(tree, store, inspector, document.as_deref_mut());
             if let Some(previous) = &mut self.previous {
                 previous.replace_color(color)?;
             }
@@ -479,7 +505,7 @@ impl ColorPickerSession<ColorEditTarget> {
             if !store.set(popover.open, true.into())
                 && store.get(popover.open) != Some(&UiValue::Bool(true))
             {
-                self.close_inspector(tree, store, inspector);
+                self.close_inspector_internal(tree, store, inspector, document);
                 return Err(ColorSkinError::Port("open"));
             }
             if let Some(active) = &self.active
@@ -502,6 +528,8 @@ impl ColorPickerSession<ColorEditTarget> {
                 };
                 inspector.controller_mut().set_active_color_picker(picker);
             }
+        } else if self.active.is_some() && !self.is_current(tree, store, inspector) {
+            self.close_inspector_internal(tree, store, inspector, document);
         }
         Ok(())
     }
@@ -514,9 +542,22 @@ impl ColorPickerSession<ColorEditTarget> {
         store: &mut DataStore,
         inspector: &mut InspectorSession,
     ) -> bool {
+        self.close_inspector_internal(tree, store, inspector, None)
+    }
+
+    fn close_inspector_internal<'a>(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+        document: Option<&mut (dyn InspectorDocument + 'a)>,
+    ) -> bool {
         let Some(mut active) = self.take_active(tree, store) else {
             return false;
         };
+        if let Some(document) = document {
+            document.color_preview(&active.target, None);
+        }
         inspector
             .controller_mut()
             .retire_color_target(active.target);
@@ -583,12 +624,7 @@ impl ColorPickerSession<ColorEditTarget> {
         inspector: &mut InspectorSession,
         document: &mut dyn InspectorDocument,
     ) -> bool {
-        if let Some(active) = &self.active
-            && active.belongs_to(tree, store)
-        {
-            document.color_preview(&active.target, None);
-        }
-        self.close_inspector(tree, store, inspector)
+        self.close_inspector_internal(tree, store, inspector, Some(document))
     }
 
     /// Settle popup events after input and text commits. Only commits reach
@@ -608,14 +644,30 @@ impl ColorPickerSession<ColorEditTarget> {
                 ..Default::default()
             });
         }
-        let Some(active) = &mut self.active else {
+        let Some(active) = &self.active else {
             return Ok(ColorSettlement::default());
         };
         if !active.belongs_to(tree, store) || !active.controller.has_pending_events() {
             return Ok(ColorSettlement::default());
         }
+        let target_still_valid = {
+            let (controller, mount) = inspector.controller_and_mount();
+            controller.refresh(document.targets());
+            controller.color_target_is_current(&active.target, tree, mount)
+                && controller.selected_color(active.target.path()).is_some()
+        };
+        if !target_still_valid {
+            self.close_inspector_with_document(tree, store, inspector, document);
+            return Ok(ColorSettlement {
+                closed: true,
+                refresh: true,
+                ..Default::default()
+            });
+        }
+        let Some(active) = &mut self.active else {
+            return Ok(ColorSettlement::default());
+        };
         let (controller, mount) = inspector.controller_and_mount();
-        controller.refresh(document.targets());
         let result = active.controller.settle_inspector_edits(
             tree,
             store,
@@ -627,7 +679,8 @@ impl ColorPickerSession<ColorEditTarget> {
         let preview = (result
             .as_ref()
             .is_ok_and(|settled| !settled.closed && settled.issue.is_none())
-            && active.controller.is_previewing())
+            && active.controller.is_previewing()
+            && controller.color_target_is_current(&active.target, tree, mount))
         .then(|| active.controller.picker().linear());
         document.color_preview(&active.target, preview);
         self.release_retired_sampling(tree);

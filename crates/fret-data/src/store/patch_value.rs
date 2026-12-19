@@ -83,6 +83,7 @@ impl DataStore {
             if self.state.values.shared(index).is_some() {
                 self.touch(path);
                 self.state.values.dynamic_mut(index);
+                self.mark_fallback_shadowed(path);
             }
             return false;
         }

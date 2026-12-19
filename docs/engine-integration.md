@@ -100,11 +100,15 @@ present the initial layout and reset counters after subscriptions and geometry s
 Drive every visible pane on each tick so the test checks actual display list reuse.
 
 ```rust,ignore
+use fret_host::session::SurfaceCoordinates;
+
+let coordinates = SurfaceCoordinates::new([1280, 720], 1., 1.);
+host.step_dock_frame(&mut app, coordinates).unwrap();
 for pane in [viewport, idle] {
     host.reset_pane_wake_stats(pane).unwrap();
 }
 for _ in 0..60 {
-    drive_dock_frame(&mut host, &mut app); // Test harness drives the visible dock.
+    host.step_dock_frame(&mut app, coordinates).unwrap();
 }
 assert!(host.pane_wake_stats(viewport).unwrap().wake_count() > 0);
 let stats = host.pane_wake_stats(idle).unwrap();

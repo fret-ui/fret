@@ -519,16 +519,12 @@ impl HostSession {
 }
 
 impl crate::session::HostedSurface {
-    /// Checks the actual root hit shape in logical client coordinates. Modal
-    /// layers own their backdrop. IgnoreSelf still permits interactive children.
+    /// Checks whether the overlay's non-modal hit shape swallows full-client pointer
+    /// hits in logical client coordinates. Active modal layers own their backdrop.
     pub fn overlay_swallows_non_modal_hits(&self, [width, height]: [f32; 2]) -> bool {
-        if !(width > 0. && height > 0.)
-            || !self.tree.eligibility(self.root).is_pointer_hittable()
-            || self.tree.has_interactive_modal(self.root)
-        {
+        if !(width > 0. && height > 0.) || self.tree.has_interactive_modal(self.root) {
             return false;
         }
-        let root_only = |node, _| node == self.root;
         let dx = 0.5_f32.min(width * 0.5);
         let dy = 0.5_f32.min(height * 0.5);
         [
@@ -536,9 +532,10 @@ impl crate::session::HostedSurface {
             [width - dx, dy],
             [dx, height - dy],
             [width - dx, height - dy],
+            [width * 0.5, height * 0.5],
         ]
         .into_iter()
-        .all(|point| self.tree.hit_test_with(self.root, point, Some(&root_only)) == Some(self.root))
+        .all(|point| self.tree.hit_test_with(self.root, point, None).is_some())
     }
 }
 
@@ -834,6 +831,91 @@ mod tests {
         ui.tree.layout(layout());
         host.report_overlay_hits(&mut app);
         assert_eq!(app.0, 2);
+    }
+
+    #[test]
+    fn overlay_guard_flags_full_window_opaque_child_under_ignore_self_root_and_exempts_modal_scrim()
+    {
+        use fret_core::{
+            PointerFilter,
+            behaviors::{Layer, LayerKind, OpenPresentation},
+            layout::{LayoutPass, ViewportMetrics},
+        };
+
+        let (mut host, _) = session();
+        host.set_window_chrome_slots(WindowChromeSlots::default().with_overlay(TOP))
+            .unwrap();
+        let mapping = SurfaceCoordinates::new([400, 300], 1., 1.).mapping();
+        let dock = host.dock.as_mut().unwrap();
+        let frame = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
+
+        let layout = || LayoutPass::new(ViewportMetrics::new([400., 300.]));
+        let ui = host.surface_mut(TOP).unwrap();
+        // Configure overlay root as `hit: .none` (IgnoreSelf) with a small non-blocking badge.
+        ui.tree
+            .node_mut(ui.root)
+            .unwrap()
+            .edit_style(|style| style.pointer_filter = PointerFilter::IgnoreSelf)
+            .unwrap();
+        let child = ui
+            .tree
+            .spawn_child(
+                ui.root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(80.);
+                    style.height = Length::Px(32.);
+                    style.pointer_filter = PointerFilter::Pass;
+                }),
+            )
+            .unwrap();
+        ui.tree.layout(layout());
+        assert_eq!(host.audit_overlay_passthrough(), None);
+
+        // Expanding the non-modal opaque child to fill the full client must be flagged even
+        // though the overlay root itself is IgnoreSelf (`hit: .none`).
+        let ui = host.surface_mut(TOP).unwrap();
+        ui.tree
+            .node_mut(child)
+            .unwrap()
+            .edit_style(|style| {
+                style.position = fret_core::layout::Position::Absolute;
+                style.inset = EdgeInsets::all(Length::Px(0.));
+                style.width = Length::Percent(100.);
+                style.height = Length::Percent(100.);
+            })
+            .unwrap();
+        ui.tree.layout(layout());
+        assert_eq!(host.audit_overlay_passthrough(), Some(TOP));
+
+        // Opening a genuine modal layer (e.g. a modal dialog with a full-window scrim) must
+        // remain exempt while active, and flag again once closed if the non-modal blocker remains.
+        let ui = host.surface_mut(TOP).unwrap();
+        ui.tree.set_reduced_motion(true);
+        let scrim = ui.tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.);
+                style.height = Length::Percent(100.);
+                style.pointer_filter = PointerFilter::Stop;
+            }),
+        );
+        ui.tree
+            .open_presentation(OpenPresentation::surface(
+                ui.root,
+                Layer::new(scrim, LayerKind::Modal),
+            ))
+            .unwrap();
+        ui.tree.layout(layout());
+        assert_eq!(host.audit_overlay_passthrough(), None);
+
+        let ui = host.surface_mut(TOP).unwrap();
+        assert!(ui.tree.close_layer(scrim));
+        ui.tree.layout(layout());
+        assert_eq!(host.audit_overlay_passthrough(), Some(TOP));
     }
 
     #[test]

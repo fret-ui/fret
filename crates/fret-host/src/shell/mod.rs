@@ -196,7 +196,10 @@ use docking::DockContainer;
 pub use fret_dockspace::{
     EdgeStripHit, FloatingTitleTarget, PlacementOptions, PointerClearance, ResolvedPlacement,
     SolvedContentSlots, SolvedEdgeStrip, SolvedHeader, SolvedSurface, TabStripConfigPatch,
-    dockspace::{DockSide, EdgeDockMode, EdgeInsets, LayoutConfig, NodeId as DockNodeId},
+    dockspace::{
+        Axis, DockLayout, DockNode, DockSide, EdgeDockMode, EdgeInsets, ItemId, LayoutConfig,
+        NodeId as DockNodeId,
+    },
     dockspace_chrome::{HeaderActionId, HeaderActionSlot},
 };
 
@@ -1857,6 +1860,8 @@ records! {
         parked_overlay_menu_roots: HashMap<SurfaceId, NodeId>,
         #[cfg(feature = "backend-cpu")]
         capture_mismatched_layouts: HashMap<SurfaceId, (fret_core::TreeId, u64, [f32; 2])>,
+        #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+        headless_clock: Option<std::time::Instant>,
         menu_popup_epoch: u64,
     }
 }
@@ -2217,6 +2222,8 @@ impl HostSession {
                 parked_overlay_menu_roots: HashMap::new(),
                 #[cfg(feature = "backend-cpu")]
                 capture_mismatched_layouts: HashMap::new(),
+                #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+                headless_clock: None,
                 menu_popup_epoch: 0,
             }
         };

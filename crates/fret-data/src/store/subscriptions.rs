@@ -195,6 +195,21 @@ impl Subscriptions {
 }
 
 impl DataStore {
+    pub(super) fn has_pending_bindings(&self, tree: &UiTree) -> bool {
+        let Some(partition) = self.trees.get(&tree.id()) else {
+            return false;
+        };
+        let closing = self.closing_layers();
+        partition.subs.work.values().flatten().any(|&id| {
+            partition.subs.bindings.get(id).is_some_and(|binding| {
+                matches!(binding.pending, Some(Pending::Dirty))
+                    && tree.kind(binding.node).is_some()
+                    && !in_closing_layer(tree, binding.node, closing)
+                    && binding_can_run(tree, binding, &self.mounts)
+            })
+        })
+    }
+
     pub(crate) fn queue_focus_request(
         &mut self,
         tree: &UiTree,

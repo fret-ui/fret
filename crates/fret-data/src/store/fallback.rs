@@ -315,6 +315,36 @@ impl DataStore {
         })
     }
 
+    pub(super) fn mark_fallback_shadowed(&mut self, path: PathId) {
+        if self.fallback.is_none() {
+            return;
+        }
+        if let Some(journal) = &mut self.journal {
+            if !journal.fallback_claims.contains(&path) {
+                journal.fallback_claims.push(path);
+            }
+        } else {
+            self.sync_fallback_shadowed(path);
+        }
+    }
+
+    pub(super) fn sync_fallback_shadowed(&self, path: PathId) {
+        let Some(fallback) = &self.fallback else {
+            return;
+        };
+        let Some(name) = self.resolve_path(path) else {
+            return;
+        };
+        let shadowed = self.has_local_value(path);
+        let mut pending = fallback
+            .inbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(local) = pending.overrides.get_mut(name) {
+            local.shadowed = shadowed;
+        }
+    }
+
     pub(super) fn has_local_value(&self, path: PathId) -> bool {
         self.state.interner.index(path).is_some_and(|index| {
             self.state.paths[index].initialized && self.state.values.shared(index).is_none()
@@ -418,7 +448,12 @@ impl DataStore {
         };
         if changed {
             slot.revision = slot.revision.wrapping_add(1);
-            self.value_changed(path, Some(&old), None);
+            let kind = if unset {
+                PublicWriteKind::Store
+            } else {
+                PublicWriteKind::SharedFallback
+            };
+            self.value_changed_with_kind(path, Some(&old), None, kind);
         }
         if let Some(fallback) = &self.fallback
             && let Some(name) = self.resolve_path(path)

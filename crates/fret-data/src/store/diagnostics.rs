@@ -4,6 +4,78 @@ use thiserror::Error;
 use super::{DataStore, StagedWrites};
 use crate::value::{PathId, PathOrigin, UiValue, ValueKind};
 
+const PUBLIC_WRITE_RING: usize = 32;
+
+/// Classification of an observed public store write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PublicWriteKind {
+    /// A direct, host, local, or derived write to a public path.
+    Store,
+    /// A value applied from a [`SharedReadStore`](crate::SharedReadStore) fallback publication.
+    SharedFallback,
+}
+
+/// One observed public path write in a [`DataStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PublicWrite {
+    /// Store-local path identifier.
+    pub path: PathId,
+    /// Origin classification of the write.
+    pub kind: PublicWriteKind,
+}
+
+/// Lightweight cursor for incremental public write observation on a [`DataStore`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PublicWriteCursor {
+    seq: u64,
+}
+
+#[derive(Clone, Copy)]
+struct PublicWriteSlot {
+    seq: u64,
+    path: PathId,
+    kind: PublicWriteKind,
+}
+
+pub(super) struct PublicWriteLog {
+    next_seq: u64,
+    last_fallback: Option<(u64, PathId)>,
+    entries: [PublicWriteSlot; PUBLIC_WRITE_RING],
+}
+
+impl Default for PublicWriteLog {
+    fn default() -> Self {
+        Self {
+            next_seq: 0,
+            last_fallback: None,
+            entries: [PublicWriteSlot {
+                seq: 0,
+                path: PathId::LOCALE_REV,
+                kind: PublicWriteKind::Store,
+            }; PUBLIC_WRITE_RING],
+        }
+    }
+}
+
+impl PublicWriteLog {
+    pub(super) fn cursor(&self) -> PublicWriteCursor {
+        PublicWriteCursor { seq: self.next_seq }
+    }
+
+    pub(super) fn record(&mut self, path: PathId, kind: PublicWriteKind) {
+        let index = self.next_seq;
+        let seq = index.wrapping_add(1);
+        let slot = (index as usize) % PUBLIC_WRITE_RING;
+        self.entries[slot] = PublicWriteSlot { seq, path, kind };
+        if kind == PublicWriteKind::SharedFallback {
+            self.last_fallback = Some((seq, path));
+        }
+        self.next_seq = seq;
+    }
+}
+
 /// A diagnostic view of the last published value and direct graph edges of one store path.
 #[derive(Debug, PartialEq)]
 pub struct PathInspection<'a> {
@@ -103,6 +175,49 @@ impl InspectionWriteError {
 }
 
 impl DataStore {
+    /// Returns the current incremental public-write cursor in O(1) time without scanning the store.
+    pub fn public_write_cursor(&self) -> PublicWriteCursor {
+        self.public_writes.cursor()
+    }
+
+    /// Visits unredacted named public writes recorded since `cursor` and advances `cursor` to
+    /// the current write sequence without scanning unchanged paths or allocating in steady state.
+    pub fn visit_public_writes(
+        &self,
+        cursor: &mut PublicWriteCursor,
+        mut visit: impl FnMut(PublicWrite),
+    ) {
+        let end = self.public_writes.next_seq;
+        if cursor.seq >= end {
+            cursor.seq = end;
+            return;
+        }
+        let oldest = end.saturating_sub(PUBLIC_WRITE_RING as u64);
+        let start = cursor.seq.max(oldest);
+        if cursor.seq < oldest
+            && let Some((fb_seq, fb_path)) = self.public_writes.last_fallback
+            && fb_seq > cursor.seq
+            && fb_seq <= oldest
+            && !self.is_diagnostic_redacted(fb_path)
+        {
+            visit(PublicWrite {
+                path: fb_path,
+                kind: PublicWriteKind::SharedFallback,
+            });
+        }
+        for index in start..end {
+            let expected_seq = index + 1;
+            let slot = self.public_writes.entries[(index as usize) % PUBLIC_WRITE_RING];
+            if slot.seq == expected_seq && !self.is_diagnostic_redacted(slot.path) {
+                visit(PublicWrite {
+                    path: slot.path,
+                    kind: slot.kind,
+                });
+            }
+        }
+        cursor.seq = end;
+    }
+
     /// Walks up to `limit` named live paths in slot order. Redacted values are `None`.
     /// Use [`Self::inspect_path`] to distinguish uninitialized paths from published nulls.
     pub fn inspect_paths(

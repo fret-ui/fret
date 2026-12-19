@@ -116,21 +116,25 @@ impl<A: HostApp> Driver<A> {
     ) -> Vec<SurfaceId> {
         let mut composed = None;
         let mut commands = Vec::new();
-        self.redraw_dock(events, |host, app, display| {
+        self.redraw_dock(events, |host, app, display, siblings| {
             let dock = host.dock.as_mut().unwrap();
-            compose_dock(
+            let composed = compose_dock(
                 dock,
                 display,
                 host.windows.get_mut(&PRIMARY).unwrap(),
                 (&mut host.surfaces, app),
-                &mut host.text,
-                &mut RedrawActions {
-                    profiler: &mut host.profiler,
-                    services: (&mut host.clipboard).into(),
-                    commands: &mut commands,
-                },
+                (
+                    &mut host.text,
+                    &mut RedrawActions {
+                        profiler: &mut host.profiler,
+                        services: (&mut host.clipboard).into(),
+                        commands: &mut commands,
+                    },
+                    siblings,
+                ),
                 |_, _, _, _, _| Ok(Default::default()),
             )?;
+            composed.abort(&mut dock.staged_panes);
             // Reject the completed composition at the renderer's presentation boundary.
             composed = Some(
                 display
