@@ -17,7 +17,7 @@ export skin GridTileSkin {
     }
     when .selected {
         bg: $AppTokens.accent.selection_subtle;
-        border_color: $AppTokens.accent.selection
+        border_color: $AppTokens.accent.selection_mark
     }
     when .drop_target { border_color: $AppTokens.status.info }
     when .active && !.focus_visible {

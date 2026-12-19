@@ -25,7 +25,7 @@ export tokens AppTokens as app {
         on_track: Color = #000000
         on_accent: Color = #FFFFFF
         placeholder: Color = $app.text.muted
-        selection: Color = #24242432
+        selection: Color = #6588DE
         caret: Color = $app.text.primary
         on_selection: Color = #FFFFFF
     }

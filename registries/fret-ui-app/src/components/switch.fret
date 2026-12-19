@@ -73,10 +73,15 @@ export component Switch(
             border: { width: track_border, color: $AppTokens.border.strong },
             a11y: .decorative,
             hit: .none,
-        ) as export part track: Skin<Paint> @visual_from(&trigger, .checked) {
+        )
+            as export part track: Skin<Paint>
+            @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
             when .checked {
                 bg: $AppTokens.accent.selection;
                 border_color: $AppTokens.accent.selection
+                when (.hover || .pressed) && !.disabled {
+                    border_color: $AppTokens.accent.selection_mark
+                }
             }
             frame(
                 key: "switch_thumb",

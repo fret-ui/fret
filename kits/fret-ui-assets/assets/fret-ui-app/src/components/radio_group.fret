@@ -84,12 +84,15 @@ export component RadioGroup(
                                 border_color: $AppTokens.border.focus
                             }
                             when .pressed && !.disabled {
-                                border_color: $AppTokens.accent.selection
+                                border_color: $AppTokens.accent.selection_mark
                                 @transition(prop: .border_color, duration: 0ms, curve: .linear)
                             }
                             when .checked {
                                 bg: $AppTokens.accent.selection
                                 border_color: $AppTokens.accent.selection
+                                when (.hover || .pressed) && !.disabled {
+                                    border_color: $AppTokens.accent.selection_mark
+                                }
                             }
                             when .disabled { border_color: $AppTokens.text.disabled }
                             when .invalid { border_color: $AppTokens.status.danger }

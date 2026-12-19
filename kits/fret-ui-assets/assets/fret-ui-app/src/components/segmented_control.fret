@@ -10,7 +10,7 @@ import { ChoiceItem } from "./select.fret"
 import { FocusSkin } from "./button.fret"
 
 skin SegmentSkin(invalid: Bool = false) {
-    h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp)
+    h: clamp($AppDensityTokens.control.height_sm, .fit, .unbounded)
     align_x: .center
     align_y: .center
     pad_x: $AppTokens.space.sm
@@ -69,7 +69,8 @@ export component SegmentedControl(
 ) wraps headless::RadioGroup {
     event change(RowKey)
     row(
-        w: .fit,
+        w: clamp(0dp, .fit, 100%),
+        wrap: true,
         pad: $AppTokens.space.xs,
         gap: 4dp,
         bg: $AppTokens.surface.elevated,
@@ -90,12 +91,13 @@ export component SegmentedControl(
         for item in items key item.id {
             frame(
                 skin: SegmentSkin(invalid: aria_invalid),
+                w: clamp(0dp, .fit, 100%),
                 item_key: item.id,
                 a11y_label: item.label,
                 disabled: item.disabled,
                 aria_invalid: aria_invalid,
             ) as export part item: Skin<Paint, Typography> {
-                text(item.label, selectable: false)
+                text(item.label, overflow_wrap: .anywhere, selectable: false)
             }
         }
     }
