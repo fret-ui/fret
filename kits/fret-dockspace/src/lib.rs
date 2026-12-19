@@ -5,7 +5,15 @@
 #![warn(missing_docs)]
 
 pub use dockspace;
+pub use dockspace::{
+    FloatingTitleTarget, PlacementOptions, ResolvedPlacement, resolve_tab_gap_index,
+};
 pub use dockspace_chrome;
+pub use dockspace_chrome::{
+    ContentSlotSpec, EdgeStripHit, PopupMenuConfig, PopupPlacementRequest, SolvedContentSlots,
+    SolvedEdgeStrip, SolvedHeader, TabStripConfigPatch, reveal_scroll_offset, solve_content_slots,
+    solve_popup_placement,
+};
 
 pub mod input;
 pub mod measure;
@@ -27,7 +35,9 @@ pub use input::{
 pub use measure::{PaneMetrics, StaticMetrics, TabLabelMeasurer, TabTextNodes};
 pub use paint::{DockPainter, paint_surface};
 pub use pane::{PanePlacement, PointerClearance};
-pub use surface::{DockChromeState, PresentedTab, SolvedOpenPopup, SolvedSurface, SurfaceHit};
+pub use surface::{
+    DockChromeState, FloatingHeader, PresentedTab, SolvedOpenPopup, SolvedSurface, SurfaceHit,
+};
 pub use tab_bar::{
     DockReorderEdge, DockTabBarAction, DockTabBarProjection, DockTabBarProjectionError,
     DockTabBarTab,

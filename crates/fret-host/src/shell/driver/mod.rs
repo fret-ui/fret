@@ -1714,6 +1714,17 @@ impl<A: HostApp> Driver<A> {
             ) => {
                 self.activate_dock_header(group, action);
             }
+            (
+                super::docking::DockChromeAction::ToggleEdgeMode { side },
+                accesskit::Action::Click,
+            ) => {
+                let surface = dock.dock.primary_surface();
+                if dock.dock.can_change_edge_dock_mode(surface, side)
+                    && dock.dock.toggle_edge_dock_mode(surface, side).is_ok()
+                {
+                    self.request_dock_redraw();
+                }
+            }
             (super::docking::DockChromeAction::Splitter { id: splitter }, _) => {
                 if !window_focused {
                     return;

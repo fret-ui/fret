@@ -6,7 +6,7 @@ use dockspace::{
     ViewportSnapshot, ViewportWindowState,
 };
 use fret_core::InputResponse;
-use fret_dockspace::native::{fit_to_monitors, native_pane, standalone_item};
+use fret_dockspace::native::{native_pane, standalone_item};
 use winit::{
     event_loop::ActiveEventLoop,
     window::{WindowAttributes, WindowLevel},
@@ -16,8 +16,7 @@ use super::super::docking::{
     DOCK_SURFACE,
     native_dock::{
         DockWindowBinding, NativeDock, apply_bounds, client_bounds, desktop_cursor, monitors,
-        move_preview, outer_bounds, placement_desktop_bounds, placement_logical_bounds,
-        platform_coordinate_space, restore_bounds,
+        move_preview, outer_bounds, platform_coordinate_space, resolve_placement, restore_bounds,
     },
 };
 use super::super::window::{
@@ -113,11 +112,7 @@ impl<A: HostApp> Driver<A> {
             .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?;
         let work_areas = monitors(host, primary.window.as_ref());
         let target_scale = primary.window.scale_factor();
-        let positioned = placement.and_then(|placement| {
-            let bounds = placement_desktop_bounds(placement, target_scale)?;
-            fit_to_monitors(bounds, work_areas.iter().map(|monitor| monitor.work_area))
-        });
-        let fallback_bounds = placement.and_then(placement_logical_bounds);
+        let resolved = placement.and_then(|p| resolve_placement(p, &work_areas, target_scale));
         let mut config = popout_config(&host.config);
         config.title = title
             .or_else(|| self.app.pane_title(surface))
@@ -125,8 +120,8 @@ impl<A: HostApp> Driver<A> {
             .unwrap_or(&host.config.title)
             .into();
         let mut attributes = window_attributes(&config).with_active(false);
-        if let Some(bounds) = positioned.or(fallback_bounds) {
-            attributes = apply_bounds(attributes, bounds, positioned.is_some());
+        if let Some(frame) = resolved {
+            attributes = apply_bounds(attributes, frame.bounds, frame.monitor_index.is_some());
         }
         let id = HostWindowId(host.next_window);
         host.next_window += 1;
@@ -135,10 +130,10 @@ impl<A: HostApp> Driver<A> {
             .windows
             .get_mut(&id)
             .ok_or(HostError::WindowUnavailable(id))?;
-        if let Some(bounds) = positioned {
-            restore_bounds(window.window.as_ref(), bounds);
+        if let Some(frame) = resolved.filter(|r| r.monitor_index.is_some()) {
+            restore_bounds(window.window.as_ref(), frame.bounds);
         }
-        if placement.is_some_and(|placement| placement.state == ViewportWindowState::Maximized) {
+        if resolved.is_some_and(|frame| frame.state == ViewportWindowState::Maximized) {
             window.window.set_maximized(true);
         }
         window.pending = Some(surface);
@@ -456,25 +451,23 @@ impl<A: HostApp> Driver<A> {
                             .unwrap_or_default();
                         if let Some(window) = live_window(&mut self.session.windows, id) {
                             let target_scale = window.window.scale_factor();
-                            let maximized = placement.state == ViewportWindowState::Maximized;
+                            let positioned =
+                                window.window.outer_position().is_ok() && !work_areas.is_empty();
+                            let Some(frame) = resolve_placement(
+                                placement,
+                                if positioned { &work_areas } else { &[] },
+                                target_scale,
+                            ) else {
+                                continue;
+                            };
+                            let maximized = frame.state == ViewportWindowState::Maximized;
                             if !maximized && window.window.is_maximized() {
                                 window.window.set_maximized(false);
                             }
-                            if window.window.outer_position().is_ok() {
-                                if let Some(bounds) =
-                                    placement_desktop_bounds(placement, target_scale).and_then(
-                                        |bounds| {
-                                            fit_to_monitors(
-                                                bounds,
-                                                work_areas.iter().map(|monitor| monitor.work_area),
-                                            )
-                                            .or(Some(bounds))
-                                        },
-                                    )
-                                {
-                                    restore_bounds(window.window.as_ref(), bounds);
-                                }
-                            } else if let Some(bounds) = placement_logical_bounds(placement) {
+                            let bounds = frame.bounds;
+                            if positioned {
+                                restore_bounds(window.window.as_ref(), bounds);
+                            } else {
                                 let _ = window.window.request_surface_size(
                                     winit::dpi::LogicalSize::new(bounds.width(), bounds.height())
                                         .into(),

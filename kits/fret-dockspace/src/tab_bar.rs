@@ -127,6 +127,8 @@ pub struct DockTabBarProjection {
     active: Option<RowKey>,
     tabs: UiValue,
     routed_tabs: HashMap<RowKey, RoutedTab>,
+    member_count: usize,
+    visible_ordinals: Vec<usize>,
 }
 
 impl DockTabBarProjection {
@@ -146,7 +148,13 @@ impl DockTabBarProjection {
         let mut tabs = Vec::with_capacity(members.len());
         let mut routed_tabs = HashMap::with_capacity(members.len());
 
-        for member in members.iter().filter(|member| member.visible) {
+        let mut visible_ordinals = Vec::with_capacity(members.len());
+        for (ordinal, member) in members
+            .iter()
+            .enumerate()
+            .filter(|(_, member)| member.visible)
+        {
+            visible_ordinals.push(ordinal);
             let mut tab = project_tab(member);
             tab.closable &= crate::surface::tab_is_closable(dock, member);
             let route = RoutedTab {
@@ -177,7 +185,25 @@ impl DockTabBarProjection {
             active,
             tabs: UiValue::List(tabs.into()),
             routed_tabs,
+            member_count: members.len(),
+            visible_ordinals,
         })
+    }
+
+    /// Full member ordinals corresponding to each projected visible row.
+    pub fn visible_ordinals(&self) -> &[usize] {
+        &self.visible_ordinals
+    }
+
+    /// Resolve mounted (member ordinal, midpoint) pairs in logical flow order.
+    /// Negate X coordinates for RTL. Hidden members retain their indices.
+    pub fn drop_gap(&self, mounted: &[(usize, f64)], position: f64) -> usize {
+        dockspace::resolve_tab_gap_index(
+            self.member_count,
+            &self.visible_ordinals,
+            mounted,
+            position,
+        )
     }
 
     /// Returns whether the owning group is focused.
@@ -465,6 +491,9 @@ mod tests {
         dock.set_item_visibility(second, false).unwrap();
         let bar = project(&dock).unwrap();
         assert_eq!(bar.active_value(), UiValue::from("same"));
+        assert_eq!(bar.drop_gap(&[(0, 20.)], 19.), 0);
+        assert_eq!(bar.drop_gap(&[(0, 20.)], 20.), 2);
+        assert_eq!(bar.visible_ordinals(), &[0]);
         dock.set_item_visibility(first, false).unwrap();
         let empty = project(&dock).unwrap();
         assert_eq!(empty.active_value(), UiValue::Null);

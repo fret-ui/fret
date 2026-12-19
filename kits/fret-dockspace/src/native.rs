@@ -1,6 +1,9 @@
 //! Geometry and pane identity for adapters consuming the `dockspace` multiview outbox.
 
-use dockspace::{DockSurface, Dockspace, DragSource, ItemId, PhysicalRect, TabKey};
+use dockspace::{
+    DockSurface, Dockspace, DragSource, ItemId, MonitorWorkArea, PhysicalRect, PlacementOptions,
+    ScaleFactor, TabKey, ViewportCoordinateSpace, ViewportPlacement,
+};
 
 /// The upstream drag source that moves just this visible pane, even in nested tabs.
 pub fn native_pane(dock: &Dockspace, item: ItemId) -> Option<DragSource> {
@@ -51,17 +54,14 @@ pub fn fit_to_monitors(
                 .total_cmp(&overlap_a)
                 .then_with(|| gap_a.total_cmp(&gap_b))
         })?;
-    let width = bounds.width().clamp(1.0, area.width());
-    let height = bounds.height().clamp(1.0, area.height());
-    PhysicalRect::new(
-        bounds
-            .x()
-            .clamp(area.x(), (area.max().x() - width).max(area.x())),
-        bounds
-            .y()
-            .clamp(area.y(), (area.max().y() - height).max(area.y())),
-        width,
-        height,
+    // This API receives unscaled work areas and preserves its overlap tie-break.
+    // Saved viewports with DPI metadata use resolve_for_monitors directly.
+    let monitor = MonitorWorkArea::physical(area, area, ScaleFactor::ONE, true);
+    let options = PlacementOptions::new(ViewportCoordinateSpace::Physical).with_min_size(1., 1.);
+    Some(
+        ViewportPlacement::physical(bounds)
+            .resolve_for_monitors(&[monitor], options)
+            .ok()?
+            .bounds,
     )
-    .ok()
 }

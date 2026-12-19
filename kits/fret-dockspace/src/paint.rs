@@ -23,6 +23,24 @@ pub trait DockPainter {
         Ok(())
     }
 
+    /// Paints collapsed drawer controls over the edge background.
+    fn paint_edge_strip(
+        &mut self,
+        _dock: &SolvedEdgeDock,
+        _strip: &crate::SolvedEdgeStrip,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Paints title content before composing the inner tree.
+    fn paint_floating_header(
+        &mut self,
+        _frame: &SolvedFloating,
+        _title: &crate::surface::FloatingHeader,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Paints a contained floating frame's background, border, and title bar before its inner tree.
     fn paint_floating_frame(
         &mut self,
@@ -107,15 +125,13 @@ pub fn paint_surface<P: DockPainter>(
             .filter(|edge| edge.is_island() == island)
         {
             painter.paint_edge_dock(sid, edge)?;
+            if let Some(strip) = surface.edge_strip(edge.side) {
+                painter.paint_edge_strip(edge, &strip)?;
+            }
             if let Some(tree) = &edge.tree {
                 paint_tree(surface, tree, painter)?;
             }
-            let owner = if island {
-                SurfaceHitOwner::IslandEdge(edge.root)
-            } else {
-                SurfaceHitOwner::DockedEdge(edge.root)
-            };
-            paint_feedback(painter, Some(owner))?;
+            paint_feedback(painter, Some(edge.owner()))?;
         }
         Ok(())
     };
@@ -127,6 +143,9 @@ pub fn paint_surface<P: DockPainter>(
     paint_drawers(painter, true)?;
     for fl in &layout.contained {
         painter.paint_floating_frame(sid, fl)?;
+        if let Some(title) = surface.floating_header(fl.id) {
+            painter.paint_floating_header(fl, title)?;
+        }
         paint_tree(surface, &fl.tree, painter)?;
         paint_feedback(painter, Some(SurfaceHitOwner::Floating(fl.id)))?;
     }

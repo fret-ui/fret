@@ -5,7 +5,9 @@ use dockspace::{
     SolvedSplitter, SolvedTabs, SurfaceId, TabGapIndicator, TabMemberInfo,
 };
 use fret_core::text::TextLayoutCache;
-use fret_dockspace::dockspace_chrome::{HeaderActionId, SolvedTabItem, SolvedTabStrip};
+use fret_dockspace::dockspace_chrome::{
+    HeaderActionId, SolvedContentSlots, SolvedHeaderAction, SolvedTabStrip,
+};
 use fret_dockspace::{DockPainter, PanePlacement, SolvedOpenPopup, TabLabelMeasurer};
 use fret_render::{
     Affine2d, BorderWidths, BoxShadow, ClipShape, Color, Corners, DrawCmd, DrawList,
@@ -17,7 +19,7 @@ use super::super::HostError;
 use super::dock_damage::{ChromeFrame, ChromePaint};
 
 pub(super) use super::super::docking::DockChromeTheme as DockPalette;
-use super::super::docking::{DockTitles, TabInsets, sanitize_color};
+use super::super::docking::{DockTitles, sanitize_color};
 use fret_dockspace::dockspace_chrome::TabStripHit;
 pub(super) struct Painter<'a, F> {
     pub(super) list: &'a mut DrawList,
@@ -59,33 +61,6 @@ fn scale_alpha(color: Color, factor: f32) -> Color {
         0.0
     };
     Color::from_linear(color.r, color.g, color.b, alpha)
-}
-
-fn tab_gap_marker(strip: &SolvedTabStrip, index: usize) -> Option<LogicalRect> {
-    let viewport = strip.viewport;
-    let leading = |bounds: LogicalRect| match strip.direction {
-        LayoutDirection::Ltr => bounds.x(),
-        LayoutDirection::Rtl => bounds.max().x(),
-    };
-    let trailing = |bounds: LogicalRect| match strip.direction {
-        LayoutDirection::Ltr => bounds.max().x(),
-        LayoutDirection::Rtl => bounds.x(),
-    };
-    let edge = strip
-        .tabs
-        .iter()
-        .find(|tab| tab.ordinal >= index)
-        .map(|tab| leading(tab.visible_bounds))
-        .or_else(|| strip.tabs.last().map(|tab| trailing(tab.visible_bounds)))
-        .unwrap_or_else(|| leading(viewport));
-    let width = 2.0_f64.min(viewport.width());
-    let height = viewport.height() - 4.0;
-    if width <= 0.0 || height <= 0.0 {
-        return None;
-    }
-    let end = (viewport.max().x() - width).max(viewport.x());
-    let x = (edge - width * 0.5).clamp(viewport.x(), end);
-    LogicalRect::new(x, viewport.y() + 2.0, width, height).ok()
 }
 
 const GUIDE_CUE_INSET: f32 = 5.0;
@@ -151,6 +126,8 @@ fn action_icon(action: HeaderActionId) -> &'static fret_render::Icon {
         )])
     });
     match action {
+        HeaderActionId::Close => &CLOSE,
+        HeaderActionId::TabList => &MENU,
         HeaderActionId::Pin => &PIN,
         HeaderActionId::Float => &FLOAT,
         HeaderActionId::Zoom => &ZOOM,
@@ -317,7 +294,7 @@ impl<F> Painter<'_, F> {
             tabs_node, index, ..
         }) = overlay.tab_gap
             && let Some(strip) = self.strips.get(&tabs_node)
-            && let Some(marker) = tab_gap_marker(strip, index)
+            && let Some(marker) = strip.gap_bounds(index, 2., 2.)
         {
             self.fill(marker, self.theme().preview_border);
         }
@@ -511,63 +488,36 @@ impl<F> Painter<'_, F> {
     fn tab_label(
         &mut self,
         member: &TabMemberInfo,
-        tab: &SolvedTabItem,
-        direction: LayoutDirection,
+        slots: &SolvedContentSlots,
+        clip: LogicalRect,
         ink: Color,
         fill: Color,
     ) {
-        let layout = tab.text_layout_bounds;
-        let Some(decoration) = member
-            .item
-            .and_then(|item| self.titles.visuals.tabs.get(&item))
-        else {
-            if tab.text_bounds.width() > 0. {
-                self.label_with_ink(member, layout, tab.text_bounds, ink);
-            }
-            return;
-        };
-        let full = tab.full_bounds;
-        let insets = TabInsets::new(
-            decoration,
-            self.palette.resolved_tab_icon_size(),
-            full.height(),
-        );
-        let icon = decoration.icon().cloned();
-        // The strip removes base padding and the full close slot before clipping for scroll.
-        // Keep both decorations anchored to this inner interval, even on a 32dp strip.
-        let rtl = direction == LayoutDirection::Rtl;
-        let left = layout.x().max(full.x());
-        let right = layout.max().x().min(full.max().x());
-        let width = right - left;
-        if width <= 0. {
-            return;
-        }
-        let x = |start: f64, size: f64| {
-            if rtl {
-                right - start - size
-            } else {
-                left + start
-            }
-        };
-        let square = |start, size| {
+        let clip = rect(clip);
+        let square = |slot: dockspace::LogicalRect| {
+            let size = slot.width().min(slot.height());
             Rect::new(
-                x(start, size) as f32,
-                (full.center().y() - size * 0.5) as f32,
+                (slot.center().x() - size * 0.5) as f32,
+                (slot.center().y() - size * 0.5) as f32,
                 size as f32,
                 size as f32,
             )
         };
-        let clip = rect(tab.visible_bounds);
-        self.list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
-        if insets.icon > 0.
-            && insets.icon + insets.trailing() <= width
-            && let Some(icon) = icon
+        if let Some(slot) = slots.leading.filter(|s| s.is_visible())
+            && let Some(icon) = member
+                .item
+                .and_then(|item| self.titles.visuals.tabs.get(&item))
+                .and_then(|v| v.icon())
+                .cloned()
         {
-            let bounds = square(0., insets.icon);
-            self.icon(&icon, bounds, ink, clip);
+            // The outer clip preserves SVG stroke outsets in both paint and CPU damage.
+            self.list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
+            self.icon(&icon, square(slot.layout_bounds), ink, clip);
+            self.list.push(DrawCmd::PopClip);
         }
-        if insets.dot > 0. && insets.dot <= width {
-            let dot = square(width - insets.dot, insets.dot);
+        if let Some(slot) = slots.status.filter(|s| s.is_visible()) {
+            let dot = square(slot.layout_bounds);
+            self.list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
             #[cfg(feature = "backend-cpu")]
             if let Some(chrome) = &mut self.chrome {
                 chrome.clip = Some(clip);
@@ -586,20 +536,28 @@ impl<F> Painter<'_, F> {
             if let Some(chrome) = &mut self.chrome {
                 chrome.clip = None;
             }
+            self.list.push(DrawCmd::PopClip);
         }
-        self.list.push(DrawCmd::PopClip);
-        let text_width = width - insets.leading() - insets.trailing();
-        if text_width > 0.
-            && let Ok(text) = LogicalRect::new(
-                x(insets.leading(), text_width),
-                layout.y(),
-                text_width,
-                layout.height(),
-            )
-            && let Some(visible) = text.intersect(tab.visible_bounds)
-        {
-            self.label_with_ink(member, text, visible, ink);
+        if let Some(visible) = slots.text.visible_bounds {
+            self.label_with_ink(member, slots.text.layout_bounds, visible, ink);
         }
+    }
+
+    fn header_control(&mut self, node: NodeId, action: &SolvedHeaderAction) {
+        self.tab_control(node, TabStripHit::Action(action.id), action.bounds, false);
+        let icon = self
+            .titles
+            .visuals
+            .action(node, action.id)
+            .and_then(|v| v.icon())
+            .unwrap_or_else(|| action_icon(action.id))
+            .clone();
+        self.centered_icon(
+            action.bounds,
+            &icon,
+            self.palette.ink,
+            16. * self.titles.metrics.factor(),
+        );
     }
 
     fn control(&mut self, bounds: LogicalRect, icon: &fret_render::Icon) {
@@ -700,6 +658,66 @@ where
         Ok(())
     }
 
+    fn paint_edge_strip(
+        &mut self,
+        dock: &SolvedEdgeDock,
+        strip: &fret_dockspace::SolvedEdgeStrip,
+    ) -> Result<(), HostError> {
+        use dockspace::{DockSide, EdgeDockMode};
+        static UP: LazyLock<fret_render::Icon> = LazyLock::new(|| line_icon("M5 15L12 8L19 15"));
+        let expand = match strip.physical_side {
+            DockSide::Top => &MENU,
+            DockSide::Bottom => &UP,
+            DockSide::Left => &RIGHT,
+            DockSide::Right => &LEFT,
+        };
+        if dock.can_expand() {
+            self.control(strip.content_bounds, expand);
+        }
+        if let Some(button) = strip.mode_bounds {
+            let icon = match dock.mode {
+                EdgeDockMode::Docked => HeaderActionId::DockBack,
+                EdgeDockMode::Island => HeaderActionId::Float,
+            };
+            self.fill_framed(button, self.palette.selected, self.palette.guide_border);
+            self.centered_icon(
+                button,
+                action_icon(icon),
+                self.palette.resolved_active_tab_ink(),
+                16. * self.titles.metrics.factor(),
+            );
+        }
+        Ok(())
+    }
+
+    fn paint_floating_header(
+        &mut self,
+        frame: &SolvedFloating,
+        title: &fret_dockspace::surface::FloatingHeader,
+    ) -> Result<(), HostError> {
+        let Some(clip) = frame.visible_title_bounds() else {
+            return Ok(());
+        };
+        let fill = if frame.is_frontmost {
+            self.palette.selected
+        } else {
+            self.palette.chrome
+        };
+        self.tab_label(title.member(), title.slots(), clip, self.palette.ink, fill);
+        let header = title.header();
+        self.list
+            .push(DrawCmd::PushClip(ClipShape::rect(rect(clip))));
+        for action in header
+            .leading_actions
+            .iter()
+            .chain(&header.trailing_actions)
+        {
+            self.header_control(title.node(), action);
+        }
+        self.list.push(DrawCmd::PopClip);
+        Ok(())
+    }
+
     fn paint_floating_frame(
         &mut self,
         _surface: SurfaceId,
@@ -773,9 +791,9 @@ where
                 inactive_tab_ink
             };
             if let Some(member) = tabs.members.get(tab.ordinal) {
-                self.tab_label(member, tab, strip.direction, tab_ink, fill);
+                self.tab_label(member, &tab.slots, tab.visible_bounds, tab_ink, fill);
             }
-            if let Some(close) = tab.close_bounds {
+            if let Some(close) = tab.close_bounds() {
                 self.tab_control(tabs.node, TabStripHit::TabClose(tab.key), close, false);
                 self.control_with_ink(close, &CLOSE, tab_ink);
             }
@@ -803,25 +821,7 @@ where
             self.control(bounds, &MENU);
         }
         for action in strip.leading_actions.iter().chain(&strip.trailing_actions) {
-            self.tab_control(
-                tabs.node,
-                TabStripHit::Action(action.id),
-                action.bounds,
-                false,
-            );
-            let icon = self
-                .titles
-                .visuals
-                .action(tabs.node, action.id)
-                .and_then(|v| v.icon())
-                .unwrap_or_else(|| action_icon(action.id))
-                .clone();
-            self.centered_icon(
-                action.bounds,
-                &icon,
-                palette.ink,
-                16. * self.titles.metrics.factor(),
-            );
+            self.header_control(tabs.node, action);
         }
         if card.is_some() {
             self.list.push(DrawCmd::PopClip);
@@ -923,8 +923,10 @@ where
                 {
                     self.fill(clip, palette.selected);
                 }
-                if let Some(member) = popup.members.iter().find(|m| m.key == row.key) {
-                    self.label(member, row.bounds, clip);
+                if let Some(member) = popup.members.get(row.member_ordinal)
+                    && let Some(text) = row.slots.text.visible_bounds
+                {
+                    self.label(member, row.slots.text.layout_bounds, text);
                 }
             }
         }
@@ -1047,6 +1049,7 @@ fn dock_narrow_tab_decorations_stay_clear_of_close_slots() {
     let mut palette = DockPalette::dark();
     let dot = Color::from_srgb8(255, 0, 255, 255);
     palette.dirty_indicator = Some(dot);
+    titles.nodes.set_tab_slots(item, 16., 6.);
     for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
         for width in [32., 48., 64.] {
             let mut chrome = DockChromeState::new();
@@ -1071,7 +1074,7 @@ fn dock_narrow_tab_decorations_stay_clear_of_close_slots() {
             let strip = frame.strip(tabs.node).unwrap();
             let tab = &strip.tabs[0];
             assert_eq!(tab.full_bounds.width(), width);
-            let close = rect(tab.close_bounds.unwrap());
+            let close = rect(tab.close_bounds().unwrap());
             let mut list = DrawList::new();
             Painter {
                 list: &mut list,
@@ -1095,10 +1098,7 @@ fn dock_narrow_tab_decorations_stay_clear_of_close_slots() {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(
-                dots.len(),
-                usize::from(tab.text_layout_bounds.width() >= 6.)
-            );
+            assert_eq!(dots.len(), usize::from(width >= 48.));
             for bounds in dots {
                 assert!(bounds.intersection(close).is_none());
             }
@@ -1593,7 +1593,6 @@ fn dock_overlay_marks_only_legal_gaps_and_clips_dwell_to_the_floating_strip() {
             header_bounds: strip.header_bounds,
         }),
         target_owner: Some(dockspace::SurfaceHitOwner::Floating(floating)),
-        target_floating: Some(floating),
         hovered_tab_dwell: Some(TabDwellIndicator {
             tabs_node,
             tab: tab.key,

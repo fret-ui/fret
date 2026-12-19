@@ -114,6 +114,7 @@ impl PendingDrag {
 pub struct DockInputController {
     pending_drag: Option<PendingDrag>,
     primary_press: Option<(SeatId, DockPointerButton)>,
+    pressed_mode: Option<(SurfaceId, dockspace::DockSide)>,
     pressed_action: Option<(SurfaceId, NodeId, HeaderActionId)>,
     pressed_close: Option<(SurfaceId, TabPress)>,
     splitter_click: Option<SplitterClick>,
@@ -387,15 +388,20 @@ impl DockInputController {
                     });
                     outcome.manipulating = true;
                     outcome.focus_item = outcome.focus_item.or_else(|| {
-                        fl.tree
-                            .panes
-                            .iter()
-                            .find(|pane| {
-                                pane.layout_bounds.width() > 0.0
-                                    && pane.layout_bounds.height() > 0.0
+                        surface
+                            .floating_header(floating)
+                            .and_then(|title| title.member().item)
+                            .or_else(|| {
+                                fl.tree
+                                    .panes
+                                    .iter()
+                                    .find(|pane| {
+                                        pane.layout_bounds.width() > 0.0
+                                            && pane.layout_bounds.height() > 0.0
+                                    })
+                                    .or_else(|| fl.tree.panes.first())
+                                    .map(|pane| pane.item)
                             })
-                            .or_else(|| fl.tree.panes.first())
-                            .map(|pane| pane.item)
                     });
                 }
                 outcome.repaint |= raised || outcome.focus_item.is_some();
@@ -423,14 +429,20 @@ impl DockInputController {
                 }
                 Ok((PointerRoute::Dock, outcome))
             }
-            SurfaceHit::EdgeDockStrip {
-                side,
-                auto_collapsed,
-            } => {
+            SurfaceHit::EdgeDockMode { side } => {
+                self.pressed_mode = Some((sid, side));
+                outcome.manipulating = true;
+                Ok((PointerRoute::Dock, outcome))
+            }
+            SurfaceHit::EdgeDockStrip { side, .. } => {
                 chrome.close_popup();
-                // Keep the persisted open intent when the strip is auto-collapsed.
-                if !auto_collapsed && dock.toggle_edge_dock(sid, side).is_ok() {
-                    outcome.repaint = true;
+                // Never invert the persisted intent of an auto-collapsed drawer.
+                if layout
+                    .edge_docks
+                    .iter()
+                    .any(|edge| edge.side == side && edge.can_expand())
+                {
+                    outcome.repaint = dock.set_edge_dock_open(sid, side, true)?;
                 }
                 Ok((PointerRoute::Dock, outcome))
             }
@@ -736,6 +748,17 @@ impl DockInputController {
             return Ok(outcome);
         }
         self.primary_press = None;
+        if let Some((sid, side)) = self.pressed_mode.take() {
+            if sid == surface.surface()
+                && surface.matches(dock)
+                && surface.hit_test(point) == Some(SurfaceHit::EdgeDockMode { side })
+                && dock.can_change_edge_dock_mode(sid, side)
+            {
+                dock.toggle_edge_dock_mode(sid, side)?;
+                outcome.repaint = true;
+            }
+            return Ok(outcome);
+        }
         if let Some(pressed) = self.pressed_action.take() {
             if let Some(SurfaceHit::TabStrip {
                 tabs_node,
@@ -910,6 +933,7 @@ impl DockInputController {
         self.pending_drag = None;
         self.last_drag_update = None;
         self.splitter_click = None;
+        self.pressed_mode = None;
         self.pressed_action = None;
         self.pressed_close = None;
         self.keyboard = None;
