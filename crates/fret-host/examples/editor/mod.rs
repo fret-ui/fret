@@ -748,7 +748,9 @@ impl Workspace {
                 .and_then(|plugin| plugin.commands.iter().find(|cmd| cmd.id == name))
             && (cmd.available)(ctx, surface) == fret_core::CommandAvailability::Enabled
         {
-            panel.run(cmd.run);
+            if panel.run(cmd.run) {
+                self.panels.mark_archive_changed();
+            }
             commands.push(HostCommand::Redraw(surface));
         }
     }
@@ -1270,6 +1272,12 @@ fn smoke_popup_content(tree: &mut UiTree) -> NodeId {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorkspaceVersion {
+    dock: u64,
+    panels: u64,
+}
+
 struct Editor {
     theme: &'static str,
     dock_metrics: fret_host::session::DockMetrics,
@@ -1285,8 +1293,8 @@ struct Editor {
     dock_items: Option<docking::PaneItems>,
     layout: Option<Box<docking::DockWorkspace>>,
     archive_path: PathBuf,
-    autosave_version: Option<u64>,
-    pending_autosave: Option<u64>,
+    autosave_version: Option<WorkspaceVersion>,
+    pending_autosave: Option<WorkspaceVersion>,
     proxy: Option<HostEventProxy>,
     pending_close: Option<ClosePlan>,
     #[cfg(test)]
@@ -1306,6 +1314,18 @@ type EditorBundle<T> = (
 );
 
 impl Editor {
+    fn workspace_version(&self, dock: u64) -> WorkspaceVersion {
+        WorkspaceVersion {
+            dock,
+            panels: self.workspace.panels.archive_revision(),
+        }
+    }
+
+    fn enable_autosave(&mut self, path: PathBuf, dock: u64) {
+        self.archive_path = path;
+        self.autosave_version = Some(self.workspace_version(dock));
+    }
+
     fn new(text: &mut TextLayoutCache) -> Result<EditorBundle<Self>> {
         let EditorSources {
             workbench: blueprint,
@@ -1700,7 +1720,8 @@ impl HostApp for Editor {
         Some(self.dock_metrics)
     }
 
-    fn wants_workspace_snapshot(&mut self, version: u64) -> bool {
+    fn wants_workspace_snapshot(&mut self, durable_version: u64) -> bool {
+        let version = self.workspace_version(durable_version);
         self.pending_autosave = self
             .autosave_version
             .filter(|&last| last != version)
@@ -2235,11 +2256,15 @@ impl HostApp for Editor {
             Some(Route::Instance) => {
                 let workspace = &mut self.workspace;
                 let panel = workspace.panels.instances.get_mut(&id).unwrap();
+                let binding = panel.binding;
                 if report(panel.actions(ui, &mut workspace.document, event, response))
                     .unwrap_or(false)
                 {
                     commands.extend([HostCommand::Redraw(id), HostCommand::Redraw(SCENE)]);
                     let focus = panel.focus(id);
+                    if panel.binding != binding {
+                        workspace.panels.mark_archive_changed();
+                    }
                     workspace.set_focus(id, focus, seat);
                     report(self.prepare_instance(id, ui));
                 }
@@ -2949,9 +2974,6 @@ pub(super) fn run() -> Result<()> {
     }
     let mut text = editor_fonts(true);
     let (mut editor, mut primary, mut console, preview) = Editor::new(&mut text)?;
-    if let Some(path) = &archive_path {
-        editor.archive_path.clone_from(path);
-    }
     if !without_plugins {
         plugins::register(&mut editor.workspace.panels)?;
     }
@@ -2972,8 +2994,8 @@ pub(super) fn run() -> Result<()> {
         host = host.with_tab(id, ui, KeepLifecycle::Keep);
     }
     let (host, items) = layout.install(host, &editor.workspace.panels)?;
-    if archive_path.is_some() {
-        editor.autosave_version = Some(layout.dock.durable_version());
+    if let Some(path) = archive_path {
+        editor.enable_autosave(path, layout.dock.durable_version());
     }
     editor.layout = Some(layout);
     editor.dock_items = Some(items);

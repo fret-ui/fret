@@ -58,7 +58,8 @@ pub struct PanelCommand {
     pub category: &'static str,
     pub shortcut: Option<KeyChord>,
     pub available: fn(CommandContext, SurfaceId) -> CommandAvailability,
-    pub run: fn(&mut dyn PluginPanel),
+    /// Returns whether the command changed the panel's archived state.
+    pub run: fn(&mut dyn PluginPanel) -> bool,
 }
 
 pub struct PanelContext<'a> {
@@ -106,6 +107,7 @@ pub(super) struct PanelSources {
 
 pub struct PanelRegistry {
     core: BTreeMap<SurfaceId, Route>,
+    archive_revision: u64,
     pub instances: BTreeMap<SurfaceId, Instance>,
     pub plugins: BTreeMap<&'static str, Plugin>,
     pub next_id: u64,
@@ -114,6 +116,7 @@ pub struct PanelRegistry {
 impl Default for PanelRegistry {
     fn default() -> Self {
         Self {
+            archive_revision: 0,
             core: BTreeMap::from([
                 (SCENE, Route::Scene),
                 (CONSOLE, Route::Console),
@@ -127,6 +130,14 @@ impl Default for PanelRegistry {
 }
 
 impl PanelRegistry {
+    pub fn archive_revision(&self) -> u64 {
+        self.archive_revision
+    }
+
+    pub fn mark_archive_changed(&mut self) {
+        self.archive_revision = self.archive_revision.wrapping_add(1);
+    }
+
     pub fn register_plugin(&mut self, plugin: Plugin) -> Result<()> {
         let mut ids = std::collections::HashSet::new();
         if plugin.kind.trim().is_empty()
@@ -386,11 +397,12 @@ impl Instance {
         [Some(&mut self.mount), skin, None]
     }
 
-    pub fn run(&mut self, callback: fn(&mut dyn PluginPanel)) {
+    pub fn run(&mut self, callback: fn(&mut dyn PluginPanel) -> bool) -> bool {
         if let Content::Plugin(plugin) = &mut self.content {
-            callback(plugin.as_mut());
             self.published = None;
+            return callback(plugin.as_mut());
         }
+        false
     }
 
     pub fn prepare(
@@ -492,8 +504,15 @@ impl Instance {
         let id = self.binding.resolve(docs.targets.document);
         let actions = ui.take_published_actions();
         if self.status != Status::Ready {
-            if actions.iter().any(|item| item.is_deliverable_in(&ui.tree) && matches!(&item.action,UiAction::Trigger{action,..} if ui.store.action_interner().resolve(*action)==Some("editor.panel_unpin"))) {
+            if matches!(self.binding, DocumentBinding::Pinned(_))
+                && actions.iter().any(|item| {
+                    item.is_deliverable_in(&ui.tree)
+                        && matches!(&item.action, UiAction::Trigger { action, .. }
+                            if ui.store.action_interner().resolve(*action) == Some("editor.panel_unpin"))
+                })
+            {
                 self.binding = DocumentBinding::FollowActive;
+                self.pinned_target = None;
                 self.published = None;
                 return Ok(true);
             }

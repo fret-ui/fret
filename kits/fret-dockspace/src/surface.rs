@@ -814,6 +814,38 @@ impl SolvedSurface {
         dock.geometry_version() == self.geometry_version() && self.config_matches(dock)
     }
 
+    /// Whether a solved header hit still has the same visible owner at this point.
+    pub fn header_hit_is_current(&self, dock: &Dockspace, point: LogicalPoint) -> bool {
+        if !self.matches_geometry(dock) {
+            return false;
+        }
+        if self.revision().z_order == dock.z_order_version() {
+            return true;
+        }
+        // A pure raise preserves clips and resize handles. Only their order can
+        // change, and a non-floating header was already below every float.
+        let layout = self.layout();
+        let Some(SurfaceHitOwner::Floating(owner)) = layout.topmost_hit_owner(point) else {
+            return true;
+        };
+        let occluders: HashSet<_> = layout
+            .contained
+            .iter()
+            .filter(|frame| {
+                frame.id != owner
+                    && (frame.clip_bounds.contains(point) || frame.resize_edge_at(point).is_some())
+            })
+            .map(|frame| frame.id)
+            .collect();
+        occluders.is_empty()
+            || dock
+                .contained_floatings(self.surface())
+                .into_iter()
+                .rev()
+                .find(|id| *id == owner || occluders.contains(id))
+                == Some(owner)
+    }
+
     /// Source of the drag in this frame, if any.
     pub fn active_drag_source(&self) -> Option<DragSource> {
         self.0.active_drag_source

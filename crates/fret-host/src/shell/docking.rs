@@ -1280,10 +1280,9 @@ impl DockContainer {
         let Some(bounds) = surface.header_action_bounds(group, action) else {
             return false;
         };
-        // Pointer release validates the pressed geometry. AccessKit
-        // validates the published revision in published_chrome_action.
         !self.a11y.modal_scope.blocks(None)
             && self.chrome.has_header_action(group, action)
+            && surface.header_hit_is_current(&self.dock, bounds.center())
             && matches!(surface.hit_test(bounds.center()), Some(fret_dockspace::SurfaceHit::TabStrip {
                 tabs_node, hit: fret_dockspace::dockspace_chrome::TabStripHit::Action(id), ..
             }) if tabs_node == group && id == action)

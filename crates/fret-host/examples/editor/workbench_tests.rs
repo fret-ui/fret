@@ -630,7 +630,14 @@ fn x01_plugin_tracks_catalog_executes_command_and_reclaims_moved_slot_once() -> 
     editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
     assert!(editor.app.workspace.origin.is_some());
     editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+    let durable = editor.app.layout.as_ref().unwrap().dock.durable_version();
+    let dir = tempfile::tempdir()?;
+    editor
+        .app
+        .enable_autosave(dir.path().join("workspace.json"), durable);
+    assert!(!editor.app.wants_workspace_snapshot(durable));
     submit_palette(&mut editor, &mut scene, "Missing only")?;
+    assert!(editor.app.wants_workspace_snapshot(durable));
     editor.frame(id, ui, [452, 840], Duration::ZERO)?;
     assert_eq!(status(ui), None);
     let first = archive(&editor)?;
@@ -1605,7 +1612,7 @@ fn dependencies_theme_keyboard_geometry_matrix() -> Result<()> {
 }
 
 #[test]
-fn inspector_archive_restores_pin_and_unpinned_binding_without_retargeting() -> Result<()> {
+fn inspector_archive_restores_pin_and_autosaves_unpin_without_retargeting() -> Result<()> {
     let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
     editor
         .app
@@ -1630,15 +1637,39 @@ fn inspector_archive_restores_pin_and_unpinned_binding_without_retargeting() -> 
         if deleted {
             assert_eq!(panel.status, panels::Status::TargetDeleted);
             assert!(panel.inspector().unwrap().targets().is_empty());
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("workspace.json");
+            std::fs::write(&path, &saved)?;
+            let durable = restored.app.layout.as_ref().unwrap().dock.durable_version();
+            restored.app.enable_autosave(path.clone(), durable);
+            assert!(!restored.app.wants_workspace_snapshot(durable));
             keyed_click(
                 &mut restored,
                 pin,
                 surfaces.get_mut(&pin).unwrap(),
                 "panel-unpin",
             )?;
-            let next = archive(&restored)?;
+            let layout = restored.app.layout.as_ref().unwrap();
+            assert_eq!(layout.dock.durable_version(), durable);
+            let json = layout
+                .dock
+                .save_document(&layout.keys, None)?
+                .to_json_bytes()?;
+            assert!(restored.app.wants_workspace_snapshot(durable));
+            restored.app.workspace_snapshot(json);
+            assert!(!restored.app.wants_workspace_snapshot(durable));
+            let next = std::fs::read(path)?;
+            assert_eq!(next, archive(&restored)?);
             let (mut reopened, mut scene, _, _) = HeadlessEditor::new()?;
             reopened.open_panels(&mut scene, Some(&next))?;
+            let layout = reopened.app.layout.as_ref().unwrap();
+            let item = layout
+                .slots
+                .item(&ExternalKey::from(panels::PINNED))
+                .unwrap();
+            let state = layout.slots.state(item).unwrap();
+            assert_eq!(state.state_version(), 2);
+            assert_eq!(state.opaque_state(), [0]);
             let panels = &mut reopened.app.workspace.panels;
             let id = panels.id(panels::PINNED).unwrap();
             assert_eq!(
@@ -1781,13 +1812,20 @@ fn workspace_autosave_marks_only_successful_snapshots_clean() -> Result<()> {
     editor.open_panels(&mut scene, None)?;
     let layout = editor.app.layout.as_mut().unwrap();
     let saved = layout.dock.durable_version();
-    editor.app.autosave_version = Some(saved);
-    let json = layout.dock.save_document(&layout.keys, None)?.to_json_bytes()?;
+    let json = layout
+        .dock
+        .save_document(&layout.keys, None)?
+        .to_json_bytes()?;
     let dir = tempfile::tempdir()?;
-    editor.app.archive_path = dir.path().join("missing").join("workspace.json");
+    editor
+        .app
+        .enable_autosave(dir.path().join("missing").join("workspace.json"), saved);
     assert!(!editor.app.wants_workspace_snapshot(saved));
+    editor.app.workspace.panels.mark_archive_changed();
     assert!(editor.app.wants_workspace_snapshot(saved + 1));
     editor.app.workspace_snapshot(json.clone());
+    // Even with the original dock version, the panel change must still be dirty.
+    assert!(editor.app.wants_workspace_snapshot(saved));
     assert!(editor.app.wants_workspace_snapshot(saved + 1));
     editor.app.archive_path = dir.path().join("workspace.json");
     editor.app.workspace_snapshot(json);

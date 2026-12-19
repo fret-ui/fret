@@ -1,5 +1,42 @@
 use super::{Document, DocumentEdit, GROUP_SIZE, GROUPS, Result, SceneObject, Targets};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
+
+// A batch can visit many branches sharing the same path to the root. Cache
+// whether each path includes a detached, moved, or otherwise unavailable node.
+#[derive(Default)]
+struct BatchAncestors {
+    blocked: HashMap<usize, bool>,
+    path: Vec<usize>,
+}
+
+impl BatchAncestors {
+    fn blocked(
+        &mut self,
+        targets: &Targets,
+        selected: &HashSet<usize>,
+        mut next: Option<usize>,
+    ) -> bool {
+        let blocked = loop {
+            let Some(id) = next else { break false };
+            #[cfg(test)]
+            tests::ANCESTOR_STEPS.set(tests::ANCESTOR_STEPS.get() + 1);
+            if let Some(&blocked) = self.blocked.get(&id) {
+                break blocked;
+            }
+            self.path.push(id);
+            let Some(object) = targets.live(id) else {
+                break true;
+            };
+            if selected.contains(&id) {
+                break true;
+            }
+            next = object.parent;
+        };
+        self.blocked
+            .extend(self.path.drain(..).map(|id| (id, blocked)));
+        blocked
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum Destination {
@@ -112,7 +149,9 @@ impl Targets {
             let offset = if p.parent.is_none() { remaining } else { 0 };
             out.push(RowChange::Move(id, p.parent, p.index + offset));
         }
-        inserts.sort_by_key(|&(_, index)| std::cmp::Reverse(index));
+        // Create inserts one root. Delete records each parent's roots in sibling
+        // order, so undo only needs to reverse the stack for depth-first replay.
+        inserts.reverse();
         while let Some((id, index)) = inserts.pop() {
             let object = &self.objects[id];
             out.push(RowChange::Insert {
@@ -190,13 +229,14 @@ impl Targets {
     }
 
     fn top_level(&self, ids: &[usize]) -> Vec<usize> {
-        let sources: HashSet<_> = ids.iter().copied().collect();
-        let mut roots = Vec::new();
-        for &id in &sources {
-            if !self.ancestors(id).any(|p| sources.contains(&p)) {
-                roots.push(id);
-            }
-        }
+        let mut sources = HashSet::with_capacity(ids.len());
+        let mut roots: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| sources.insert(id))
+            .collect();
+        let mut ancestors = BatchAncestors::default();
+        roots.retain(|&id| !ancestors.blocked(self, &sources, self.objects[id].parent));
         roots
     }
 
@@ -288,6 +328,7 @@ impl Targets {
         }
         let mut incoming = HashMap::<_, Vec<(usize, usize)>>::new();
         let mut placements = Vec::with_capacity(links.len());
+        let mut ancestors = BatchAncestors::default();
         for link in links {
             let (from, to) = if redo {
                 (link.before, link.after)
@@ -302,11 +343,7 @@ impl Targets {
                     self.objects[link.id].parent != p.parent
                         || self.children(p.parent).get(p.index) != Some(&link.id)
                 })
-                || to.and_then(|p| p.parent).is_some_and(|parent| {
-                    self.live(parent).is_none()
-                        || keys.contains(&parent)
-                        || self.ancestors(parent).any(|a| keys.contains(&a))
-                })
+                || ancestors.blocked(self, &keys, to.and_then(|p| p.parent))
             {
                 return Err("Stale scene placement".into());
             }
@@ -323,8 +360,12 @@ impl Targets {
         }
         let mut staged = Vec::with_capacity(incoming.len());
         for (parent, mut additions) in incoming {
-            additions.sort_unstable_by_key(|&(index, _)| index);
+            if !additions.is_sorted_by_key(|&(index, _)| index) {
+                additions.sort_unstable_by_key(|&(index, _)| index);
+            }
             let siblings = self.children(parent);
+            #[cfg(test)]
+            tests::SIBLING_STEPS.set(tests::SIBLING_STEPS.get() + siblings.len() + additions.len());
             let mut retained = siblings.iter().copied().filter(|id| !keys.contains(id));
             let mut merged = Vec::with_capacity(siblings.len() + additions.len());
             for (index, id) in additions {
@@ -466,14 +507,19 @@ impl Document {
         if !self.can_delete(ids) {
             return Ok(false);
         }
-        let roots: HashSet<_> = self.targets.top_level(ids).into_iter().collect();
-        let parents: BTreeSet<_> = roots
+        let roots = self.targets.top_level(ids);
+        let mut seen = HashSet::new();
+        let parents: Vec<_> = roots
             .iter()
             .map(|&id| self.targets.objects[id].parent)
+            .filter(|&parent| seen.insert(parent))
             .collect();
+        let roots: HashSet<_> = roots.into_iter().collect();
         let mut links = Vec::with_capacity(roots.len());
         for parent in parents {
             for (index, &id) in self.targets.children(parent).iter().enumerate() {
+                #[cfg(test)]
+                tests::SIBLING_STEPS.set(tests::SIBLING_STEPS.get() + 1);
                 if roots.contains(&id) {
                     links.push(Link {
                         id,
@@ -507,6 +553,75 @@ mod tests {
         PREVIEW_OBJECT,
     };
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static ANCESTOR_STEPS: Cell<usize> = const { Cell::new(0) };
+        pub(super) static SIBLING_STEPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn assert_linear_delete_undo(
+        doc: &mut Document,
+        ids: &[usize],
+        expected: &[usize],
+    ) -> Result<()> {
+        let objects = doc.targets.objects.clone();
+        let roots = doc.targets.roots.clone();
+        ANCESTOR_STEPS.set(0);
+        SIBLING_STEPS.set(0);
+        assert!(doc.delete(ids)?);
+        assert!(ids.iter().all(|&id| doc.targets.live(id).is_none()));
+        doc.changes.clear();
+        assert!(doc.replay(Undo)?);
+        assert_eq!(doc.targets.roots, roots);
+        assert_eq!(doc.targets.objects, objects);
+        let inserts: Vec<_> = doc
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                RowChange::Insert { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inserts, expected);
+        // Each pass visits a distinct ancestor once plus one cache hit per source.
+        assert!(ANCESTOR_STEPS.get() <= 2 * (objects.len() + ids.len()));
+        // One scan to plan, then one merge per affected list in each direction.
+        assert!(SIBLING_STEPS.get() <= 3 * objects.len());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_delete_undo_keeps_encounter_order_across_three_thousand_parents() -> Result<()> {
+        let mut doc = Document::default();
+        let mut ids = Vec::new();
+        let mut expected = Vec::new();
+        for group in (0..GROUPS).rev() {
+            let base = group * GROUP_SIZE;
+            ids.extend([9, 4, 6, 3, 4].map(|i| base + i));
+            expected.extend([9, 3, 4, 6].map(|i| base + i));
+        }
+        assert_linear_delete_undo(&mut doc, &ids, &expected)
+    }
+
+    #[test]
+    fn batch_delete_undo_shares_a_deep_ancestor_chain_across_siblings() -> Result<()> {
+        let mut doc = Document::default();
+        let targets = &mut doc.targets;
+        let depth = 4096;
+        targets.roots = vec![0];
+        for object in &mut targets.objects {
+            object.children.clear();
+        }
+        for id in 1..targets.objects.len() {
+            let parent = id.min(depth) - 1;
+            targets.objects[id].parent = Some(parent);
+            targets.objects[parent].children.push(id);
+        }
+        let expected: Vec<_> = (depth..targets.objects.len()).step_by(2).collect();
+        let ids: Vec<_> = expected.iter().rev().copied().collect();
+        assert_linear_delete_undo(&mut doc, &ids, &expected)
+    }
 
     #[test]
     fn batch_delete_merges_ten_thousand_siblings_in_exact_order() -> Result<()> {

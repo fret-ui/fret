@@ -354,14 +354,14 @@ impl DockInputController {
             self.keyboard = None;
             self.geometry = None;
         }
-        // A raise changes stacking order without moving the pressed button.
+        // Validate before raising so a stale press cannot expose its own target.
         if matches!(
             hit,
             SurfaceHit::TabStrip {
                 hit: TabStripHit::Action(_),
                 ..
             }
-        ) && !surface.matches_geometry(dock)
+        ) && !surface.header_hit_is_current(dock, point)
         {
             return Ok((PointerRoute::Blocked, outcome));
         }
@@ -795,7 +795,7 @@ impl DockInputController {
             }) = surface.hit_test(point)
                 && pressed.target == (surface.surface(), tabs_node, id)
                 && surface.geometry_version() == pressed.geometry_version
-                && surface.matches_geometry(dock)
+                && surface.header_hit_is_current(dock, point)
                 && chrome.has_header_action(tabs_node, id)
             {
                 outcome.header_action = Some((tabs_node, id));

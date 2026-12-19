@@ -52,9 +52,7 @@ pub fn registration() -> Plugin {
                     }
                 }
             },
-            run: |panel| {
-                panel.action(TOGGLE);
-            },
+            run: |panel| panel.action(TOGGLE),
         }],
     }
 }

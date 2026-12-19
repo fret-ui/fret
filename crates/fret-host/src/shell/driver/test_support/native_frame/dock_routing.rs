@@ -1012,19 +1012,24 @@ fn floating_header_click_survives_stacking_changes_and_hides_occluded_actions() 
     use fret_dockspace::dockspace_chrome::{HeaderActionId, HeaderActionSlot};
     let [back, front] = [SURFACE, SIBLING].map(|s| ItemId::try_new(s.0).unwrap());
     let mapping = SurfaceCoordinates::new([800, 600], 1., 1.).mapping();
-    for (covered, external_change) in [(true, false), (false, false), (false, true)] {
+    for (overlap, external_change) in [(true, false), (false, false), (false, true), (true, true)] {
         let mut host = session(DockNode::tabs([back, front]));
         let mut surface = DockSurface::new(
             dockspace::MAIN_SURFACE,
             DockRoot::new(RootId::const_new::<3>(), DockNode::pane(back)),
         );
         surface.main = None;
-        for (item, x) in [(back, 20.), (front, if covered { 20. } else { 400. })] {
+        for (item, x) in [(back, 20.), (front, if overlap { 20. } else { 400. })] {
             surface.floating.push(FloatingSpec::new(
                 FloatingId::try_new(item.get()).unwrap(),
                 DockRoot::new(RootId::try_new(item.get()).unwrap(), DockNode::pane(item)),
                 LogicalRect::new(x, 50., 280., 190.).unwrap(),
             ));
+        }
+        // Start the overlapping external-raise case with the action on top.
+        let starts_on_top = overlap && external_change;
+        if starts_on_top {
+            surface.floating.reverse();
         }
         host.set_dockspace(DockLayout::new([surface]).unwrap())
             .unwrap();
@@ -1050,8 +1055,8 @@ fn floating_header_click_survives_stacking_changes_and_hides_occluded_actions() 
         let published = dock
             .a11y
             .published_chrome_node(DockChromeAction::HeaderAction { group, action });
-        assert_eq!(published.is_some(), !covered);
-        if covered {
+        assert_eq!(published.is_some(), !overlap || starts_on_top);
+        if overlap && !starts_on_top {
             continue;
         }
         let frame = &dock.presented.as_ref().unwrap().surface;
@@ -1067,8 +1072,8 @@ fn floating_header_click_survives_stacking_changes_and_hides_occluded_actions() 
                 &dock_metrics(),
             )
             .unwrap();
-        assert!(press.manipulating && !frame.matches(&dock.dock));
-        assert!(dock.published_chrome_action(published.unwrap()).is_none());
+        assert!(press.manipulating);
+        assert_eq!(frame.matches(&dock.dock), starts_on_top);
         if external_change {
             assert!(
                 dock.dock
@@ -1079,6 +1084,7 @@ fn floating_header_click_survives_stacking_changes_and_hides_occluded_actions() 
                     .unwrap()
             );
         }
+        assert!(dock.published_chrome_action(published.unwrap()).is_none());
         let release = dock
             .input
             .pointer_up(
@@ -1091,9 +1097,23 @@ fn floating_header_click_survives_stacking_changes_and_hides_occluded_actions() 
             )
             .unwrap();
         assert!(frame.matches_geometry(&dock.dock));
-        assert_eq!(release.header_action, Some((group, action)));
-        if !external_change {
-            assert!(dock.header_action_visible(group, action));
+        assert_eq!(release.header_action, (!overlap).then_some((group, action)));
+        assert_eq!(dock.header_action_visible(group, action), !overlap);
+        if overlap {
+            // A second click against the same stale frame must not raise the hidden action.
+            let (route, _) = dock
+                .input
+                .pointer_down(
+                    &mut dock.dock,
+                    &mut dock.chrome,
+                    frame,
+                    point,
+                    PointerButton::Primary,
+                    PointerClearance::Unobstructed,
+                    &dock_metrics(),
+                )
+                .unwrap();
+            assert_eq!(route, fret_dockspace::PointerRoute::Blocked);
         }
     }
 }
