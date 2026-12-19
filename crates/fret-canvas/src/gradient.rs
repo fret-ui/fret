@@ -8,6 +8,13 @@ use super::{CanvasGesture, EditTransaction, SnapshotEdit};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GradientStopId(u64);
 
+impl GradientStopId {
+    /// Stable model-local handle for a Studio event or selection.
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+}
+
 /// Interpolation rule between successive gradient stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GradientInterpolation {

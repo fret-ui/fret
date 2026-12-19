@@ -15,6 +15,7 @@ pub mod path;
 pub mod routing;
 pub mod selection;
 pub mod stroke;
+mod studio;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support;

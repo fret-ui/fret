@@ -1,0 +1,121 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens } from "../themes/density.fret"
+
+import { IconButton } from "./icon_button.fret"
+
+import { MenuItem, MenuCheckRequest } from "./context_menu.fret"
+
+import { MenuBar } from "./menu_bar.fret"
+
+import { Breadcrumb, BreadcrumbItem } from "./breadcrumb.fret"
+
+/// Feed PopoutTitlebar.safe_insets in logical order. Register the physical
+/// client rectangles of titlebar-drag and titlebar-maximize with the host
+/// after layout, converting UI zoom to native logical pixels exactly once.
+export component WorkbenchTitlebar(
+    title: String = "Workbench",
+    menus: List<MenuItem> = [],
+    breadcrumbs: List<BreadcrumbItem> = [],
+    macos: Bool = false,
+    safe_leading: Length = macos && !$view.is_rtl ? 78dp : 0dp,
+    safe_trailing: Length = macos && $view.is_rtl ? 78dp : 0dp,
+    controls: Bool = !macos,
+    maximized: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event command(key: RowKey)
+    event check(request: MenuCheckRequest)
+    event navigate(key: RowKey)
+    event minimize()
+    event maximize()
+    event close()
+    row(
+        w: 1fr,
+        h: max(32dp, max($StudioDensityTokens.density.chrome, 1.75rem)),
+        pad_start: safe_leading,
+        pad_end: safe_trailing,
+        align_y: .center,
+        bg: $StudioTokens.surface.frame,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        ...root,
+    ) as export part titlebar: Skin<Paint> @container(axis: .inline) {
+        if len(menus) > 0 {
+            MenuBar(menus: menus, w: .fit, h: 1fr, wrap: false) {
+                on select(key) => emit self::command(key)
+                on check(request) => emit self::check(request)
+            }
+        }
+        if len(breadcrumbs) > 0 {
+            row(w: .fit, h: 1fr, align_y: .center) {
+                when container.w < 30rem { display: .none }
+                Breadcrumb(items: breadcrumbs, w: .fit, wrap: false) {
+                    on select(key) => emit self::navigate(key)
+                }
+            }
+        }
+        row(key: "titlebar-drag", w: 1fr, h: 1fr, align_y: .center, hit: .passthrough)
+            as export part drag: Skin<Paint> {
+            text(
+                title,
+                w: 1fr,
+                text_align: .center,
+                truncate: true,
+                color: $StudioTokens.text.secondary,
+                hit: .none,
+                selectable: false,
+            )
+        }
+        if controls {
+            IconButton(
+                key: "titlebar-minimize",
+                label: "Minimize",
+                icon: $Icons.minus,
+                w: 40dp,
+                h: 1fr,
+            ) {
+                on activate => emit self::minimize()
+            }
+            IconButton(
+                key: "titlebar-maximize",
+                label: maximized ? "Restore" : "Maximize",
+                icon: $Icons.copy,
+                w: 40dp,
+                h: 1fr,
+            ) as export part maximize = trigger: Skin<Paint> {
+                on activate => emit self::maximize()
+                fill {
+                    if maximized {
+                        icon(
+                            $Icons.copy,
+                            size: 16dp,
+                            color: $StudioTokens.text.primary,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
+                    } else {
+                        frame(
+                            size: 11dp,
+                            border: { width: 1px, color: $StudioTokens.text.primary },
+                            hit: .none,
+                            a11y: .decorative,
+                        ) {}
+                    }
+                }
+            }
+            IconButton(
+                key: "titlebar-close",
+                label: "Close window",
+                icon: $Icons.close,
+                w: 40dp,
+                h: 1fr,
+            ) {
+                on activate => emit self::close()
+            }
+        }
+    }
+}

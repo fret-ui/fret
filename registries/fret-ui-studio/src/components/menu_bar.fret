@@ -1,10 +1,13 @@
 @fret(1)
+import { NamedIcon } from "@fret_ui/icons"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
 import {
     MenuItem,
+    MenuPresentation,
     MenuCheckRequest,
     StudioBarMenu,
     PluginMenu,
@@ -13,7 +16,9 @@ import {
 
 export component MenuBar(
     label: String = "Main menu",
+    icon_name: String? = null,
     group: String = "studio_menu_bar",
+    presentations: List<MenuPresentation> = [],
     menus: List<MenuItem> = [],
     plugin_menus: List<PluginMenu> = [],
     depth_label: String = "Menu depth limit",
@@ -39,8 +44,15 @@ export component MenuBar(
         ...root,
         a11y_label: label,
     ) as export part menu_bar: Skin<Paint> {
-        for item in menus key item.id {
-            StudioBarMenu(item: item, menu_group: group) as part entry {
+        if let name = icon_name {
+            NamedIcon(name: name, color: $StudioTokens.text.primary, a11y: .decorative)
+        }
+        for item, index in menus key item.id {
+            StudioBarMenu(
+                presentation: index < len(presentations) ? presentations[index] : {},
+                item: item,
+                menu_group: group,
+            ) as part entry {
                 on select(key) => emit self::select(key)
                 on check(request) => emit self::check(request)
             }

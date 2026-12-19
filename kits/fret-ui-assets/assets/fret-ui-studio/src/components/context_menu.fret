@@ -1,5 +1,5 @@
 @fret(1)
-import { Icon, Icons } from "@fret_ui/icons"
+import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -10,6 +10,14 @@ import { StudioDensityTokens } from "../themes/density.fret"
 import { StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
+
+/// Format a logical chord for the target workspace. Pass the result as shortcut.
+export fn format_shortcut(key: String, macos: Bool, primary: Bool, alt: Bool, shift: Bool) -> String {
+    let command = primary ? (macos ? "⌘" : "Ctrl+") : ""
+    let option = alt ? (macos ? "⌥" : "Alt+") : ""
+    let upper = shift ? (macos ? "⇧" : "Shift+") : ""
+    key == "" ? "" : macos ? f"{option}{upper}{command}{key}" : f"{command}{option}{upper}{key}"
+}
 
 export enum MenuEntryKind { Command, Checkbox, Radio, Heading }
 
@@ -54,6 +62,13 @@ export struct MenuItem {
     items: List<MenuEntry> = []
 }
 
+/// Optional presentation data in menu order, including nested menus.
+export struct MenuPresentation {
+    icon_name: String? = null
+    disabled_reason: String? = null
+    children: List<MenuPresentation> = []
+}
+
 export struct MenuCheckRequest {
     key: RowKey
     checked: Bool
@@ -69,6 +84,7 @@ skin MenuTriggerSkin {
 
 skin MenuRowSkin(destructive: Bool = false) {
     ...StudioSelectionSkin
+    h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
     when destructive && !.disabled { color: $StudioTokens.status.danger }
     when destructive && .hover && !.selected && !.checked && !.pressed && !.disabled {
         bg: $StudioTokens.status.danger_tint
@@ -84,6 +100,8 @@ skin MenuCheckSkin {
 component MenuCaption(
     label: String,
     glyph: AssetRef<Icon>? = null,
+    icon_name: String? = null,
+    disabled_reason: String? = null,
     shortcut: String? = null,
     nested: Bool = false,
     fit: Bool = false,
@@ -91,7 +109,14 @@ component MenuCaption(
     destructive: Bool = false,
 ) {
     row(w: fit ? .fit : 1fr, align_y: .center, gap: $StudioTokens.space.sm, hit: .none) {
-        if let icon = glyph {
+        if let name = icon_name {
+            NamedIcon(
+                name: name,
+                size: $StudioTokens.control.icon_size,
+                color: disabled ? $StudioTokens.text.disabled : destructive ? $StudioTokens.status.danger : $StudioTokens.text.primary,
+                a11y: .decorative,
+            )
+        } else if let icon = glyph {
             Icon(
                 glyph: icon,
                 size: $StudioTokens.control.icon_size,
@@ -99,24 +124,51 @@ component MenuCaption(
                 a11y: .decorative,
             )
         }
-        text(
-            label,
-            w: fit ? .fit : 1fr,
-            truncate: !fit,
-            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
-        ) as export part label: Skin<Paint, Typography> {
-            when destructive && !disabled { color: $StudioTokens.status.danger }
+        if disabled && disabled_reason != null {
+            col(w: fit ? .fit : 1fr) {
+                text(
+                    label,
+                    w: 1fr,
+                    truncate: true,
+                    color: $StudioTokens.text.disabled,
+                    selectable: false,
+                )
+                text(
+                    disabled_reason ?? "",
+                    w: 1fr,
+                    color: $StudioTokens.text.secondary,
+                    font_size: $StudioTokens.font.size_sm,
+                    overflow_wrap: .anywhere,
+                    selectable: false,
+                )
+            }
+        } else {
+            text(
+                label,
+                w: fit ? .fit : 1fr,
+                truncate: !fit,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                selectable: false,
+            ) as export part label: Skin<Paint, Typography> {
+                when destructive && !disabled { color: $StudioTokens.status.danger }
+            }
         }
         if let keys = shortcut {
             text(
                 keys,
+                w: fit ? .fit : clamp(0dp, 8rem, 60%),
+                text_align: .end,
+                truncate: true,
                 direction: .ltr,
                 font_numeric: .tabular,
+                font_size: $StudioTokens.font.size_sm,
                 font_family: $StudioTokens.font.mono,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 selectable: false,
             ) as export part shortcut: Skin<Paint, Typography>
+        }
+        if !nested && !fit {
+            frame(w: $StudioTokens.control.icon_size, h: 1px, a11y: .decorative) {}
         }
         if nested {
             icon(
@@ -130,6 +182,7 @@ component MenuCaption(
 }
 
 component CheckMenuOption(
+    presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
     inout checked: Bool = item.default_checked,
@@ -148,6 +201,8 @@ component CheckMenuOption(
         default_value: item.default_checked,
         close_on_select: close_on_select,
         a11y_label: item.label,
+        a11y_keyshortcuts: item.shortcut,
+        a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
     ) {
         on change(value) => {
@@ -172,12 +227,15 @@ component CheckMenuOption(
             disabled: item.disabled,
             destructive: item.destructive,
             glyph: item.icon,
+            icon_name: presentation.icon_name,
+            disabled_reason: presentation.disabled_reason,
             shortcut: item.shortcut,
         )
     }
 }
 
 component RadioMenuOption(
+    presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
     inout checked: Bool = item.default_checked,
@@ -196,6 +254,8 @@ component RadioMenuOption(
         default_value: item.default_checked,
         close_on_select: close_on_select,
         a11y_label: item.label,
+        a11y_keyshortcuts: item.shortcut,
+        a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
         group: item.group,
         host_owned_group: item.checked != null,
@@ -219,12 +279,15 @@ component RadioMenuOption(
             disabled: item.disabled,
             destructive: item.destructive,
             glyph: item.icon,
+            icon_name: presentation.icon_name,
+            disabled_reason: presentation.disabled_reason,
             shortcut: item.shortcut,
         )
     }
 }
 
 component CheckableMenuOption(
+    presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
     inout checked: Bool = item.default_checked,
@@ -233,14 +296,22 @@ component CheckableMenuOption(
     event check(request: MenuCheckRequest)
 
     if item.kind == .Radio {
-        RadioMenuOption(item: item, close_on_select: close_on_select, checked <=>? checked)
-            as part entry {
+        RadioMenuOption(
+            presentation: presentation,
+            item: item,
+            close_on_select: close_on_select,
+            checked <=>? checked,
+        ) as part entry {
             on change(next) => emit self::check({ key: item.id, checked: next })
             on select(key) => emit self::select(key)
         }
     } else {
-        CheckMenuOption(item: item, close_on_select: close_on_select, checked <=>? checked)
-            as part entry {
+        CheckMenuOption(
+            presentation: presentation,
+            item: item,
+            close_on_select: close_on_select,
+            checked <=>? checked,
+        ) as part entry {
             on change(next) => emit self::check({ key: item.id, checked: next })
             on select(key) => emit self::select(key)
         }
@@ -248,6 +319,7 @@ component CheckableMenuOption(
 }
 
 component ActionMenuOption(
+    presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
     ...root: Props<Layout, Paint, A11y>,
@@ -262,12 +334,16 @@ component ActionMenuOption(
         ...root,
         close_on_select: close_on_select,
         a11y_label: item.label,
+        a11y_keyshortcuts: item.shortcut,
+        a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
     ) {
         on select => emit self::select(item.id)
         MenuCaption(
             label: item.label,
             glyph: item.icon,
+            icon_name: presentation.icon_name,
+            disabled_reason: presentation.disabled_reason,
             shortcut: item.shortcut,
             destructive: item.destructive,
             disabled: item.disabled,
@@ -275,7 +351,11 @@ component ActionMenuOption(
     }
 }
 
-component MenuLeaf(item: MenuOption, close_on_select: Bool? = null) {
+component MenuLeaf(
+    presentation: MenuPresentation = {},
+    item: MenuOption,
+    close_on_select: Bool? = null,
+) {
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
     let close = item.close_on_select ?? close_on_select
@@ -299,18 +379,24 @@ component MenuLeaf(item: MenuOption, close_on_select: Bool? = null) {
         )
     } else if item.kind == .Checkbox || item.kind == .Radio {
         if let checked = item.checked {
-            CheckableMenuOption(item: item, close_on_select: close, checked: checked) {
+            CheckableMenuOption(
+                presentation: presentation,
+                item: item,
+                close_on_select: close,
+                checked: checked,
+            ) {
                 on select(key) => emit self::select(key)
                 on check(request) => emit self::check(request)
             }
         } else {
-            CheckableMenuOption(item: item, close_on_select: close) {
+            CheckableMenuOption(presentation: presentation, item: item, close_on_select: close) {
                 on select(key) => emit self::select(key)
                 on check(request) => emit self::check(request)
             }
         }
     } else {
-        ActionMenuOption(item: item, close_on_select: close) as part entry {
+        ActionMenuOption(presentation: presentation, item: item, close_on_select: close)
+            as part entry {
             on select(key) => emit self::select(key)
         }
     }
@@ -320,6 +406,8 @@ component MenuFlyout(
     label: String,
     item_key: RowKey,
     glyph: AssetRef<Icon>? = null,
+    icon_name: String? = null,
+    disabled_reason: String? = null,
     shortcut: String? = null,
     disabled: Bool = false,
     menu_group: String? = null,
@@ -334,12 +422,16 @@ component MenuFlyout(
             skin: MenuTriggerSkin,
             item_key: item_key,
             a11y_label: label,
+            a11y_description: disabled ? disabled_reason : null,
+            a11y_keyshortcuts: shortcut,
             disabled: disabled,
         ) as export part trigger: Skin<Paint> {
             slot trigger {
                 MenuCaption(
                     label: label,
                     glyph: glyph,
+                    icon_name: icon_name,
+                    disabled_reason: disabled_reason,
                     shortcut: shortcut,
                     nested: nested,
                     disabled: disabled,
@@ -392,26 +484,35 @@ fn leaf(entry: MenuEntry) -> MenuOption {
     }
 }
 
-component MenuItems(start: Int = 0, items: List<MenuEntry>, close_on_select: Bool? = null) {
+component MenuItems(
+    presentations: List<MenuPresentation> = [],
+    start: Int = 0,
+    items: List<MenuEntry>,
+    close_on_select: Bool? = null,
+) {
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
 
     for entry, index in items key entry.id {
+        let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
         col(w: 1fr, h: .fit, key: f"entry-{start + index}") {
             if len(entry.items) > 0 {
                 MenuFlyout(
                     label: entry.label,
                     item_key: entry.id,
                     glyph: entry.icon,
+                    icon_name: presentation.icon_name,
+                    disabled_reason: presentation.disabled_reason,
                     shortcut: entry.shortcut,
                     disabled: entry.disabled,
                     nested: true,
                     w: 1fr,
                 ) as part entry {
                     fill items {
-                        for option in entry.items key option.id {
+                        for option, child in entry.items key option.id {
                             MenuLeaf(
                                 item: option,
+                                presentation: child < len(presentation.children) ? presentation.children[child] : {},
                                 close_on_select: entry.close_on_select ?? close_on_select,
                             ) {
                                 on select(key) => emit self::select(key)
@@ -421,7 +522,11 @@ component MenuItems(start: Int = 0, items: List<MenuEntry>, close_on_select: Boo
                     }
                 }
             } else {
-                MenuLeaf(item: leaf(entry), close_on_select: close_on_select) {
+                MenuLeaf(
+                    presentation: presentation,
+                    item: leaf(entry),
+                    close_on_select: close_on_select,
+                ) {
                     on select(key) => emit self::select(key)
                     on check(request) => emit self::check(request)
                 }
@@ -431,6 +536,7 @@ component MenuItems(start: Int = 0, items: List<MenuEntry>, close_on_select: Boo
 }
 
 export component Submenu(
+    presentation: MenuPresentation = {},
     item: MenuItem,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
@@ -442,6 +548,8 @@ export component Submenu(
         label: item.label,
         item_key: item.id,
         glyph: item.icon,
+        icon_name: presentation.icon_name,
+        disabled_reason: presentation.disabled_reason,
         shortcut: item.shortcut,
         disabled: item.disabled,
         nested: true,
@@ -452,6 +560,8 @@ export component Submenu(
                 MenuCaption(
                     label: item.label,
                     glyph: item.icon,
+                    icon_name: presentation.icon_name,
+                    disabled_reason: presentation.disabled_reason,
                     shortcut: item.shortcut,
                     disabled: item.disabled,
                     nested: true,
@@ -462,6 +572,7 @@ export component Submenu(
             slot items {
                 MenuItems(
                     items: item.items,
+                    presentations: presentation.children,
                     close_on_select: item.close_on_select ?? close_on_select,
                 ) {
                     on select(key) => emit self::select(key)
@@ -486,6 +597,7 @@ export component ContextMenu(
     disabled: Bool = false,
     inout open: Bool,
     items: List<MenuEntry> = [],
+    presentations: List<MenuPresentation> = [],
     plugin_menus: List<PluginMenu> = [],
     depth_label: String = "Menu depth limit",
     palette_label: String = "Command palette",
@@ -575,6 +687,7 @@ export component ContextMenu(
                 }
                 MenuItems(
                     start: len(plugin_menus),
+                    presentations: presentations,
                     items: items,
                     close_on_select: close_on_select,
                 ) {
@@ -602,6 +715,7 @@ export component ContextMenu(
 }
 
 export(package) component StudioBarMenu(
+    presentation: MenuPresentation = {},
     item: MenuItem,
     menu_group: String,
     ...root: Props<Layout, Paint, A11y>,
@@ -613,13 +727,19 @@ export(package) component StudioBarMenu(
         label: item.label,
         item_key: item.id,
         glyph: item.icon,
+        icon_name: presentation.icon_name,
+        disabled_reason: presentation.disabled_reason,
         shortcut: item.shortcut,
         disabled: item.disabled,
         menu_group: menu_group,
         ...root,
     ) as part entry {
         fill items {
-            MenuItems(items: item.items, close_on_select: item.close_on_select) {
+            MenuItems(
+                presentations: presentation.children,
+                items: item.items,
+                close_on_select: item.close_on_select,
+            ) {
                 on select(key) => emit self::select(key)
                 on check(request) => emit self::check(request)
             }

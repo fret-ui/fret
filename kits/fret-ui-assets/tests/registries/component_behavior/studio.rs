@@ -2413,3 +2413,328 @@ AssetPickerPopover(
     locked.pump_until_settled().unwrap();
     assert!(locked.take_output().actions.is_empty());
 }
+
+fn workspace_payloads(ui: &mut FretTester) -> Vec<UiValue> {
+    ui.pump_until_settled().unwrap();
+    ui.take_output()
+        .actions
+        .into_iter()
+        .filter_map(|action| match action {
+            UiAction::Trigger {
+                payload: Some(value),
+                ..
+            } => Some(value),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn workspace_log_select_collapse_and_reopen() {
+    for compact in [false, true] {
+        let mut ui = mount(
+            "studio",
+            "dark",
+            r#"import "@fret_ui/studio"
+action picked(RowKey)"#,
+            &format!(
+                r#"LogConsole(
+    compact: {compact},
+    filters: false,
+    rows: [{{id: 99u64, message: "Compile"}}],
+    metadata: [{{category: "Shaders", stack_trace: "build.rs"}}],
+    view_height: 220dp,
+) {{
+ on select(id) => emit picked(id)
+ }}"#
+            ),
+            DataStore::new(),
+        );
+        ui.pump_until_settled().unwrap();
+        let row = Finder::Label("Compile").and(Finder::Role(SemanticsRole::Button));
+        ui.click(&row, true).unwrap();
+        ui.pump_until_settled().unwrap();
+        assert_eq!(workspace_payloads(&mut ui), [UiValue::U64(99)]);
+        for (label, visible) in [("Hide details", false), ("Show details", true)] {
+            ui.click(&Finder::Label(label), true).unwrap();
+            ui.pump_until_settled().unwrap();
+            assert_eq!(
+                crate::craft_harness::find_plain_text(&ui.tree, "build.rs").is_some(),
+                visible
+            );
+        }
+    }
+}
+
+#[test]
+fn workspace_reorder_alt_arrows_preserve_full_width_row_keys() {
+    use fret_base::{RowKey, TreeRow};
+    use fret_core::{Modifiers, NavDirection};
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+struct MoveRequest { sources: List<RowKey>, target: RowKey, zone: String }
+action moved(MoveRequest)
+action chosen(List<RowKey>)"#,
+        r#"ReorderableList() {
+ on select(keys) => emit chosen(keys)
+ on reorder(rows, dest, placement) => emit moved({
+     sources: rows, target: dest, zone: placement,
+ })
+ }"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    let control = ui.base.control(keyed(&ui, "reorder-list")).unwrap();
+    ui.with_mount(|tree, store, base, _| {
+        base.set_tree_view_rows_by_key(
+            tree,
+            store,
+            control,
+            [
+                TreeRow::new_typed(RowKey::Uint(u64::MAX), "Top"),
+                TreeRow::new_typed(RowKey::Uint(11), "Center"),
+                TreeRow::new_typed(RowKey::Uint(12), "Bottom"),
+            ],
+        )
+    })
+    .unwrap()
+    .unwrap();
+    ui.pump_until_settled().unwrap();
+    let row = ui
+        .base
+        .tree_view(control)
+        .unwrap()
+        .row_node_by_key(&RowKey::Uint(11))
+        .unwrap();
+    ui.click(&Finder::Id(row), true).unwrap();
+    assert_eq!(
+        workspace_payloads(&mut ui),
+        [UiValue::List(vec![UiValue::U64(11)].into())]
+    );
+    for (direction, value) in [
+        (NavDirection::Up, UiValue::U64(u64::MAX)),
+        (NavDirection::Down, UiValue::U64(12)),
+    ] {
+        let result = crate::craft_harness::modified_key_down(
+            &mut ui,
+            KeyCode::Arrow(direction),
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert!(result.consumed);
+        assert_eq!(
+            workspace_payloads(&mut ui),
+            [record([
+                ("sources", UiValue::List(vec![UiValue::U64(11)].into())),
+                ("target", value),
+                (
+                    "zone",
+                    UiValue::from(if direction == NavDirection::Up {
+                        "before"
+                    } else {
+                        "after"
+                    })
+                )
+            ])]
+        );
+    }
+}
+
+#[test]
+fn workspace_table_filter_and_column_intents() {
+    let mut ui = mount(
+        "studio",
+        "light",
+        r#"import "@fret_ui/studio"
+action remove(RowKey)
+action clear_all(Bool)
+action show(Bool)
+action move_to(Int)
+action resize_to(Number)"#,
+        r#"DataTable(
+    filters: [{id: 91u64, label: "Mesh"}],
+    column_options: [
+        {id: 1u64, label: "Name", width: 128.0},
+        {id: 2u64, label: "Size", visible: false, width: 64.0},
+    ],
+    empty: true,
+) {
+ on remove_filter(id) => emit remove(id)
+ on clear_filters => emit clear_all(true)
+ on column_visibility(id,visible) => emit show(visible)
+ on move_column(id,index) => emit move_to(index)
+ on column_width(id,width) => emit resize_to(width)
+ }"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for (label, expected) in [
+        ("Remove Mesh", vec![UiValue::U64(91)]),
+        ("Clear all", vec![true.into()]),
+        ("Configure columns", vec![]),
+        ("Show Size", vec![true.into()]),
+        ("Move Size earlier", vec![UiValue::I64(0)]),
+    ] {
+        ui.click(
+            &Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+        assert_eq!(workspace_payloads(&mut ui), expected, "{label}");
+    }
+    let width = only(
+        &ui,
+        Finder::Role(SemanticsRole::SpinButton).and(Finder::Label("Name width")),
+    );
+    ui.click(&Finder::Id(width), true).unwrap();
+    let len = ui
+        .tree
+        .text_edit(width)
+        .unwrap()
+        .draft()
+        .encode_utf16()
+        .count();
+    assert!(ui.tree.set_text_selection_utf16(width, [0, len]));
+    assert!(ui.dispatch(InputEvent::TextCommit("129".into())).consumed);
+    key(&mut ui, KeyCode::Enter);
+    let sizes = workspace_payloads(&mut ui);
+    assert!(sizes.contains(&UiValue::F64(129.)), "{sizes:?}");
+    key(&mut ui, KeyCode::Escape);
+    ui.pump_until_settled().unwrap();
+    assert_eq!(
+        ui.tree.focused(),
+        Some(only(&ui, Finder::Label("Configure columns")))
+    );
+}
+
+#[test]
+fn workspace_profiler_selection_zoom_and_titlebar_commands() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action zoom_request(Number)
+action select_span(String)
+action maximize_window(Bool)"#,
+        r#"WorkbenchTitlebar() { on maximize => emit maximize_window(true) }
+ ProfilerFlameGraph(view: {end_ms: 12.0, bars: [{id: "12:3",label: "Bindings",ms: 12.0,start: 0.0,width: 1.0,row: 0,selected: false}]}) {
+ on select(id) => emit select_span(id)
+ on zoom(factor) => emit zoom_request(factor)
+ }"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for (label, expected) in [
+        ("Maximize", UiValue::Bool(true)),
+        ("Zoom in", UiValue::F64(2.)),
+        ("Zoom out", UiValue::F64(0.5)),
+        ("Fit recording", UiValue::F64(0.)),
+        ("Bindings 12.00 ms", UiValue::from("12:3")),
+    ] {
+        ui.click(&Finder::Label(label), true).unwrap();
+        assert_eq!(workspace_payloads(&mut ui), [expected]);
+    }
+}
+
+#[test]
+fn workspace_curve_and_gradient_publish_edit_requests() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action lock_key(Bool)
+action move_key(Number)
+action select_stop(u64)
+action edit_stop(u64)
+action move_stop(Number)"#,
+        r#"BezierCurve(view: {
+    active: {id: 7u64, x: 0.5, y: 0.5, linked: false},
+    handles: [{id: 7u64, x: 0.5, y: 0.5, side: .Key, active: true}],
+}) {
+    on lock(id, linked) => emit lock_key(linked)
+    on move_handle(id, side, fraction) => emit move_key(fraction)
+}
+GradientRamp(view: {
+    active: {id: 1u64, position: 0.5, color: #d70},
+    stops: [
+        {id: 1u64, position: 0.5, color: #d70},
+        {id: 2u64, position: 0.9, color: #f0a},
+    ],
+}) {
+    on edit_color(id) => emit edit_stop(id)
+    on select(id) => emit select_stop(id)
+    on position(id, value) => emit move_stop(value)
+}"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for (label, expected) in [
+        ("Link tangents", UiValue::Bool(true)),
+        ("Select stop 2", UiValue::U64(2)),
+        ("Edit stop color", UiValue::U64(1)),
+    ] {
+        ui.click(
+            &Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+        assert_eq!(workspace_payloads(&mut ui), [expected], "{label}");
+    }
+    for (label, delta) in [("Curve key 7", [0., -12.]), ("Active stop", [24., 0.])] {
+        let handle = only(
+            &ui,
+            Finder::Role(SemanticsRole::Slider).and(Finder::Label(label)),
+        );
+        ui.drag(&Finder::Id(handle), delta, true).unwrap();
+        let edits = workspace_payloads(&mut ui);
+        assert!(
+            matches!(edits.last(), Some(UiValue::F64(v)) if *v > 0.5 && *v <= 1.),
+            "{label} {edits:?}"
+        );
+    }
+}
+
+#[test]
+fn workspace_named_icons_rebind_without_replacing_the_trigger() {
+    let mut store = DataStore::new();
+    let name = store.path("glyph");
+    assert!(store.set(name, "single".into()));
+    store
+        .publish_icon_svg(
+            "single",
+            br#"<svg viewBox="0 0 24 24"><path d="M2 2H22V22H2Z"/></svg>"#,
+        )
+        .unwrap();
+    store.publish_icon_svg("double", br#"<svg viewBox="0 0 24 24"><path d="M2 2H22V10H2Z"/><path d="M2 14H22V22H2Z"/></svg>"#).unwrap();
+    let mut ui = mount(
+        "studio",
+        "high-contrast",
+        r#"import "@fret_ui/studio"
+extern glyph: String
+action invoke(Bool)"#,
+        r#"IconButton(key: "named", label: "Build", icon_name: glyph) {
+    on activate => emit invoke(true)
+}
+ToolStrip(compact: true, icon_names: [glyph], tools: [
+    {id: 3u64, label: "Tool", shortcut: null, checked: null},
+])"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    let button = keyed(&ui, "named");
+    for (value, paths) in [("single", 1), ("double", 2)] {
+        if paths == 2 {
+            assert!(ui.store.set(name, UiValue::from(value)));
+        }
+        ui.pump_until_settled().unwrap();
+        assert_eq!(button, keyed(&ui, "named"));
+        let icons = ui.draw_list().icons();
+        assert!(icons.iter().any(|icon| icon.paths().len() == paths));
+        ui.click(&Finder::Id(button), true).unwrap();
+        assert_eq!(workspace_payloads(&mut ui), [UiValue::Bool(true)]);
+    }
+}

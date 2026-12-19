@@ -1,5 +1,5 @@
 @fret(1)
-import { Icon, Icons } from "@fret_ui/icons"
+import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -61,6 +61,7 @@ skin DockCloseSkin {
 export component DockTabBar(
     label: String = "Workspace",
     unsaved_label: String = "unsaved changes",
+    icon_names: List<String?> = [],
     tabs: List<DockTab> = [],
     inout active: RowKey? = null,
     group_focused: Bool = true,
@@ -105,7 +106,7 @@ export component DockTabBar(
             ) as export part viewport: Skin<Paint> {
                 row(w: .fit, h: 100%, gap: $StudioTokens.space.xs, a11y_label: label)
                     as export part strip: Skin<Paint> {
-                    for tab in tabs key tab.id {
+                    for tab, index in tabs key tab.id {
                         stack &dock_tab(
                             w: clamp(48dp, .fit, 240dp),
                             h: 1fr,
@@ -131,6 +132,14 @@ export component DockTabBar(
                                 when container.w < 240dp {
                                     w: clamp(0dp, .fit, 168dp)
                                     pad_x: $StudioTokens.space.sm
+                                }
+                                if let name = index < len(icon_names) ? icon_names[index] : null {
+                                    NamedIcon(
+                                        name: name,
+                                        color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                                        a11y: .decorative,
+                                        hit: .none,
+                                    )
                                 }
                                 text(
                                     tab.label,

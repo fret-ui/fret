@@ -1,6 +1,8 @@
 //! Allocation-free normalized geometry for profiler bindings. All intervals are half-open.
 
 use super::{PerfHistory, TimingDevice, TimingSeries};
+use crate::skin::{count, list, object};
+use fret_data::UiValue;
 use std::{num::NonZeroUsize, ops::Range, time::Duration};
 
 /// A frame tooltip and its normalized column bounds. Missing timings leave a gap.
@@ -73,6 +75,38 @@ impl<'a> FrameHistoryBarChart<'a> {
             x: index as f64 / count..(index + 1) as f64 / count,
             height: duration.as_secs_f64() / self.scale.as_secs_f64(),
         })
+    }
+
+    /// Snapshot for Studio's FrameHistoryBarChart. Publish only on recording or
+    /// budget changes. Explicit x coordinates preserve holes in sparse series.
+    pub fn studio_view(&self) -> UiValue {
+        object([
+            (
+                "bars",
+                list(self.bars().map(|bar| {
+                    object([
+                        ("frame", UiValue::U64(bar.frame)),
+                        ("ms", UiValue::F64(bar.duration.as_secs_f64() * 1000.)),
+                        ("start", UiValue::F64(bar.x.start)),
+                        ("width", UiValue::F64(bar.x.end - bar.x.start)),
+                        ("height", UiValue::F64(bar.height)),
+                        (
+                            "over",
+                            UiValue::Bool(self.budgets.iter().any(|&b| bar.duration > b)),
+                        ),
+                    ])
+                })),
+            ),
+            (
+                "lines",
+                list(self.lines().map(|line| {
+                    object([
+                        ("ms", UiValue::F64(line.budget.as_secs_f64() * 1000.)),
+                        ("height", UiValue::F64(line.height)),
+                    ])
+                })),
+            ),
+        ])
     }
 
     /// Sample the entire column for hover, including short and zero-duration bars.
@@ -339,6 +373,79 @@ impl ProfilerFlameGraph {
     pub fn select_at(&mut self, x: f64, row: usize) -> Option<&ProfilerSpan> {
         self.selected = self.hit_test(x, row).map(|bar| bar.id);
         self.selected_span()
+    }
+
+    /// Snapshot of the clipped bars for Studio's ProfilerFlameGraph. Selection
+    /// uses a recording-scoped handle even when a span is partially clipped.
+    pub fn studio_view(&self) -> UiValue {
+        let window = self.window();
+        object([
+            ("start_ms", UiValue::F64(window.start.as_secs_f64() * 1000.)),
+            ("end_ms", UiValue::F64(window.end.as_secs_f64() * 1000.)),
+            (
+                "bars",
+                list(self.bars().map(|bar| {
+                    object([
+                        (
+                            "id",
+                            UiValue::from(format!("{}:{}", bar.id.generation, bar.id.index)),
+                        ),
+                        (
+                            "label",
+                            UiValue::from(format!("{:?}", bar.span.series.stage)),
+                        ),
+                        (
+                            "ms",
+                            UiValue::F64(bar.span.duration().as_secs_f64() * 1000.),
+                        ),
+                        ("start", UiValue::F64(bar.x.start)),
+                        ("width", UiValue::F64(bar.x.end - bar.x.start)),
+                        ("row", count(bar.row)),
+                        ("selected", UiValue::Bool(bar.selected)),
+                    ])
+                })),
+            ),
+        ])
+    }
+
+    /// Accept a Studio select request. Stale recordings cannot retarget a span.
+    pub fn select_bar(&mut self, handle: &str) -> bool {
+        let Some((generation, index)) = handle.split_once(':') else {
+            return false;
+        };
+        let Ok(index) = index.parse::<usize>() else {
+            return false;
+        };
+        if generation.parse() != Ok(self.generation) || index >= self.spans.len() {
+            return false;
+        }
+        self.selected = Some(SpanId {
+            index,
+            generation: self.generation,
+        });
+        true
+    }
+
+    /// Apply a Studio zoom factor, centered on the selected visible interval.
+    /// Zero restores the recording, positive values scale the magnification.
+    pub fn zoom_by(&mut self, factor: f64) -> bool {
+        if factor == 0. {
+            self.window = None;
+            return true;
+        }
+        let window = self.window();
+        if !factor.is_finite() || factor < 0. || window.is_empty() {
+            return false;
+        }
+        let width = (window.end - window.start).as_secs_f64() / factor;
+        let width = Duration::try_from_secs_f64(width)
+            .unwrap_or(self.end)
+            .max(Duration::from_nanos(1));
+        let center = self
+            .bars()
+            .find(|bar| bar.selected)
+            .map_or(0.5, |bar| (bar.x.start + bar.x.end) * 0.5);
+        self.zoom(width, center)
     }
 
     pub fn selected_span(&self) -> Option<&ProfilerSpan> {

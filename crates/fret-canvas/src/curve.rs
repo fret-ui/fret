@@ -8,6 +8,13 @@ use super::{CanvasGesture, EditTransaction, SnapshotEdit};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CurveKeyId(u64);
 
+impl CurveKeyId {
+    /// Stable model-local handle for a Studio event or selection.
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+}
+
 /// How the two handles at a curve key are derived or edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TangentMode {
@@ -123,6 +130,11 @@ impl BezierCurve {
     /// Inclusive horizontal limits for editing key times.
     pub fn domain(&self) -> RangeInclusive<f64> {
         self.edit.current.domain.clone()
+    }
+
+    /// Inclusive vertical limits for editing keys.
+    pub fn values(&self) -> RangeInclusive<f32> {
+        self.edit.current.values.clone()
     }
 
     /// Keys in ascending time order.

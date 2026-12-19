@@ -1,5 +1,5 @@
 @fret(1)
-import { Icons } from "@fret_ui/icons"
+import { Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -34,6 +34,7 @@ skin BreadcrumbButtonSkin {
 }
 
 export component Breadcrumb(
+    icon_names: List<String?> = [],
     items: List<BreadcrumbItem> = [],
     label: String = "Location",
     ...root: Props<Layout, Paint, A11y>,
@@ -74,6 +75,9 @@ export component Breadcrumb(
                     h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
                     align_y: .center,
                 ) {
+                    if let name = index < len(icon_names) ? icon_names[index] : null {
+                        NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
+                    }
                     text(
                         item.label,
                         w: .fit,
@@ -91,14 +95,19 @@ export component Breadcrumb(
                     a11y_label: item.label,
                 ) as part segment: Skin<Paint> {
                     on click => emit self::select(item.id)
-                    text(
-                        item.label,
-                        truncate: true,
-                        color: $StudioTokens.text.secondary,
-                        selectable: false,
-                        hit: .none,
-                    ) {
-                        when .disabled { color: $StudioTokens.text.disabled }
+                    row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs, hit: .none) {
+                        if let name = index < len(icon_names) ? icon_names[index] : null {
+                            NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
+                        }
+                        text(
+                            item.label,
+                            truncate: true,
+                            color: $StudioTokens.text.secondary,
+                            selectable: false,
+                            hit: .none,
+                        ) {
+                            when .disabled { color: $StudioTokens.text.disabled }
+                        }
                     }
                 }
             }
