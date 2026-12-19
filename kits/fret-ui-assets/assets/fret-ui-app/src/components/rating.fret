@@ -57,6 +57,7 @@ export component Rating(
     disabled: Bool = false,
     a11y_label: String = "Rating",
     item_label: String = "",
+    show_value: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Rating {
@@ -113,6 +114,22 @@ export component Rating(
                     }
                 }
             }
+        }
+        if show_value {
+            text(
+                "",
+                key: "rating-value",
+                w: count >= 10 ? 5.5rem : 4rem,
+                self_align_y: .center,
+                font_size: $AppTokens.font.size_sm,
+                direction: .ltr,
+                text_align: .end,
+                font_numeric: .tabular,
+                color: $AppTokens.text.secondary,
+                selectable: false,
+                hit: .none,
+                a11y: .decorative,
+            ) as export part readout: Skin<Paint, Typography>
         }
     }
 }

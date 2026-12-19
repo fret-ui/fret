@@ -208,6 +208,7 @@ export component PropertyRow(
                     border_start_width: 2px,
                     border_start_color: overridden ? $StudioTokens.override.bar : #0000,
                 ) as export part label_column: Skin<Paint> {
+                    slot override_marker
                     slot label {
                         text(
                             label,

@@ -26,6 +26,8 @@ export component WorkbenchOutlinerRow(
     visible: Bool = actions.visible,
     locked: Bool = actions.locked,
     label_suffix: String = "",
+    drop_zone: String = "",
+    show_guides: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event rename(key: RowKey, label: String)
@@ -44,6 +46,8 @@ export component WorkbenchOutlinerRow(
         row_key: item.id,
         compact: true,
         indent: item.indent,
+        drop_zone: drop_zone,
+        show_guides: show_guides,
         branch: item.branch,
         expanded: item.expanded,
         selected: item.selected,
@@ -113,6 +117,10 @@ export component WorkbenchOutliner(
     empty: Bool = false,
     loading: Bool = false,
     projected_items: List<WorkbenchOutlinerItem>? = null,
+    // Inline hosts project the active insertion zone without changing OutlinerItem records.
+    drop_target: RowKey? = null,
+    show_guides: Bool = false,
+    drop_zone: String = "inside",
     mode: TreeOutlinerMode = .Virtual,
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -165,7 +173,12 @@ export component WorkbenchOutliner(
             slot rows {
                 if let projected = projected_items {
                     for row in projected key row.item.id {
-                        WorkbenchOutlinerRow(item: row.item, actions: row.actions) as part option {
+                        WorkbenchOutlinerRow(
+                            item: row.item,
+                            actions: row.actions,
+                            show_guides: show_guides,
+                            drop_zone: row.item.id == drop_target ? drop_zone : "",
+                        ) as part option {
                             on rename(key, label) => emit self::rename(key, label)
                             on cancel_rename(key) => emit self::cancel_rename(key)
                             on expand(key) => emit self::expand(key)
@@ -176,7 +189,11 @@ export component WorkbenchOutliner(
                     }
                 } else if let inline_items = items {
                     for item in inline_items key item.id {
-                        WorkbenchOutlinerRow(item: item) as part option {
+                        WorkbenchOutlinerRow(
+                            item: item,
+                            show_guides: show_guides,
+                            drop_zone: item.id == drop_target ? drop_zone : "",
+                        ) as part option {
                             on rename(key, label) => emit self::rename(key, label)
                             on cancel_rename(key) => emit self::cancel_rename(key)
                             on expand(key) => emit self::expand(key)

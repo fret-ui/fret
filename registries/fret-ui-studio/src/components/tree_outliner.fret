@@ -23,6 +23,8 @@ import {
 export component TreeOutlinerRow(
     item: OutlinerItem = { id: 0u64, label: "Object" },
     label_suffix: String = "",
+    drop_zone: String = "",
+    show_guides: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event rename(key: RowKey, label: String)
@@ -33,6 +35,8 @@ export component TreeOutlinerRow(
         row_key: item.id,
         label: item.label,
         label_suffix: label_suffix,
+        drop_zone: drop_zone,
+        show_guides: show_guides,
         branch: item.branch,
         expanded: item.expanded,
         selected: item.selected,
@@ -64,6 +68,28 @@ export(package) component TreeOutlinerPoolRow() {
         label_stem: label_stem,
         label_suffix: label_suffix,
         drop_zone: drop_zone,
+    ) as export part item = item: Skin<Paint> {
+        export part indent = indent: Skin<Paint>
+        export part trigger = trigger: Skin<Paint>
+        export part input = input: Skin<Paint, Typography>
+        export part label = label: Skin<Paint, Typography>
+    }
+}
+
+export(package) component GuidedTreeOutlinerPoolRow() {
+    state row_key: String = ""
+    state label: String = ""
+    state label_stem: String = ""
+    state label_suffix: String = ""
+    state drop_zone: String = ""
+
+    OutlinerPoolRow(
+        row_key: row_key,
+        label: label,
+        label_stem: label_stem,
+        label_suffix: label_suffix,
+        drop_zone: drop_zone,
+        show_guides: true,
     ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
         export part trigger = trigger: Skin<Paint>
@@ -216,6 +242,7 @@ component OutlinerPoolActions(
         label_stem: label_stem,
         label_suffix: label_suffix,
         compact: true,
+        show_guides: true,
         drop_zone: drop_zone,
     ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
@@ -355,13 +382,17 @@ export component TreeOutliner(
     empty: Bool = false,
     empty_label: String = "No objects",
     compact: Bool = false,
+    show_guides: Bool = drag_kind != null || external_drop_kind != null,
     row_template: String = compact ? (
         swipe_toggle ? "WorkbenchOutlinerSwipePoolRow" : "WorkbenchOutlinerPoolRow"
-    ) : "TreeOutlinerPoolRow",
+    ) : show_guides ? "GuidedTreeOutlinerPoolRow" : "TreeOutlinerPoolRow",
     row_capacity: Int = 32,
     content_key: String = "outliner-content",
     loading: Bool = false,
     loading_label: String = "Loading objects…",
+    // Inline hosts project the active insertion zone without changing OutlinerItem records.
+    drop_target: RowKey? = null,
+    drop_zone: String = "inside",
     mode: TreeOutlinerMode = .Virtual,
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -427,7 +458,11 @@ export component TreeOutliner(
                             fill {
                                 slot rows {
                                     for item in items ?? [] key item.id {
-                                        TreeOutlinerRow(item: item) as part option {
+                                        TreeOutlinerRow(
+                                            item: item,
+                                            show_guides: show_guides,
+                                            drop_zone: item.id == drop_target ? drop_zone : "",
+                                        ) as part option {
                                             on rename(key, label) => emit self::rename(key, label)
                                             on cancel_rename(key) => emit self::cancel_rename(key)
                                             on expand(key) => emit self::expand(key)

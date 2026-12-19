@@ -280,7 +280,11 @@ export component Scene() {
             let lock = ui.tree.find_by_key(slot, "lock").unwrap();
             let layer = ui.tree.find_by_key(slot, "layer").unwrap();
             let assert_toggles = |ui: &FretTester, visible, locked| {
-                for (button, expected) in [(visibility, Some(visible)), (lock, Some(locked)), (layer, None)] {
+                for (button, expected) in [
+                    (visibility, Some(visible)),
+                    (lock, Some(locked)),
+                    (layer, None),
+                ] {
                     assert_eq!(ui.tree.semantic_node(button).unwrap().pressed, expected);
                 }
             };
@@ -296,7 +300,10 @@ export component Scene() {
                     .find(&ui.snapshot())
                     .is_empty()
             );
-            assert_eq!(ui.tree.semantic_node(visibility).unwrap().pressed, Some(false));
+            assert_eq!(
+                ui.tree.semantic_node(visibility).unwrap().pressed,
+                Some(false)
+            );
             assert_eq!(ui.tree.semantic_node(lock).unwrap().pressed, Some(true));
             let show = Finder::Label("Show Camera").and(Finder::Role(SemanticsRole::Button));
             assert_eq!(
@@ -1632,5 +1639,279 @@ export component Scene() {
             ui.pump(Duration::ZERO).unwrap();
         }
         assert_action(&mut ui, "run", Some(2u64.into()));
+    }
+}
+
+#[test]
+fn p49_steppers_and_link_keep_vectors_aligned_and_report_errors_once() {
+    let source = r#"@fret(1)
+import { InspectorSection, PropertyRow, ScrubNumber, Vec3Row, IconButton, StudioTokens, studio_dark, studio_light, studio_high_contrast, touch } from "@fret_ui/studio"
+import { Icons } from "@fret_ui/icons"
+action reset_transform()
+action tools()
+action linked_axes()
+export component Scene() {
+    state locked: Bool = true
+    col(w: 100vw, h: 100vh, pad: 6dp, bg: $StudioTokens.surface.panel) @theme(apply: PALETTE) {
+        InspectorSection(w: 100%, label: "Transform", icon: "transform", can_reset: true) DENSITY {
+            on reset => emit reset_transform()
+            fill actions {
+                IconButton(label: "Options", icon: $Icons.more_horizontal) { on activate => emit tools() }
+            }
+            fill {
+                PropertyRow(label: "Weight", overridden: true) {
+                    fill override_marker { frame(key: "override", size: 6dp, radius: 3dp, bg: $StudioTokens.override.bar) }
+                    fill control {
+                        ScrubNumber(value: 1.25, accessible_name: "Weight", show_steppers: true, step: 0.25, error: "Exceeds budget")
+                    }
+                }
+                Vec3Row(label: "Position", show_steppers: true)
+                Vec3Row(label: "Scale", show_steppers: true, show_link: true, linked <=> locked, error: "Scale must be positive") {
+                    on toggle_link => emit linked_axes()
+                }
+            }
+        }
+    }
+}"#;
+    for (width, height, palette, density, name) in [
+        (295, 242, "studio_dark", "", "inspector-295"),
+        (1280, 182, "studio_light", "", "inspector-wide"),
+        (
+            495,
+            360,
+            "studio_high_contrast",
+            "@theme(apply: touch)",
+            "inspector-touch",
+        ),
+    ] {
+        let scene = source
+            .replace("PALETTE", palette)
+            .replace("DENSITY", density);
+        let mut store = DataStore::new();
+        store
+            .publish_icon_svg(
+                "transform",
+                include_bytes!("../../assets/fret-ui-icons/assets/icons/move_tool.svg"),
+            )
+            .unwrap();
+        let mut ui = SceneBuilder::new(&scene, [width, height])
+            .store(store)
+            .mount();
+        capture_fixture(&mut ui, &format!("{name}.png"));
+        let spin = |label| {
+            only(
+                &ui,
+                Finder::Label(label).and(Finder::Role(SemanticsRole::SpinButton)),
+            )
+        };
+        let error = required_text(&ui, "Scale must be positive");
+        let weight = spin("Weight");
+        assert_eq!(
+            ui.tree.semantic_error_message_target(weight),
+            Some(required_text(&ui, "Exceeds budget"))
+        );
+        let mut first = None;
+        for (label, position_label) in [
+            ("Scale X", "Position X"),
+            ("Scale Y", "Position Y"),
+            ("Scale Z", "Position Z"),
+        ] {
+            let input = spin(label);
+            let position = spin(position_label);
+            let bounds = required_bounds(&ui, input);
+            let reference = required_bounds(&ui, position);
+            assert_eq!((bounds.x, bounds.width), (reference.x, reference.width));
+            assert_eq!(*first.get_or_insert(bounds.y), bounds.y);
+            assert!(
+                ui.tree
+                    .semantic_flags(input)
+                    .contains(SemanticsFlags::INVALID)
+            );
+            assert_eq!(ui.tree.semantic_error_message_target(input), Some(error));
+            assert!(
+                !ui.tree
+                    .semantic_flags(position)
+                    .contains(SemanticsFlags::INVALID)
+            );
+            let [up, down] = ["Increase", "Decrease"].map(|verb| {
+                required_bounds(&ui, only(&ui, Finder::Label(&format!("{verb} {label}"))))
+            });
+            assert!(up.x >= bounds.x + bounds.width && up.y + up.height <= down.y);
+            assert!(down.x + down.width <= width as f32);
+        }
+        let link = only(&ui, Finder::Label("Link Scale axes"));
+        assert!(ui.tree.pseudo_state(link).contains(PseudoState::CHECKED));
+        assert!(required_bounds(&ui, keyed(&ui, "override")).width > 0.);
+        for (button, action) in [
+            ("Reset Transform", "reset_transform"),
+            ("Options", "tools"),
+            ("Link Scale axes", "linked_axes"),
+        ] {
+            ui.click(&Finder::Label(button), true).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            assert_action(&mut ui, action, None);
+        }
+        assert!(!ui.tree.pseudo_state(link).contains(PseudoState::CHECKED));
+    }
+}
+
+#[test]
+fn p49_numeric_step_dispatch_respects_boundaries_and_read_only() {
+    let source = r#"@fret(1)
+import { ScrubNumber, Vec2Row, Vec4Row } from "@fret_ui/studio"
+extern amount: Number?
+export component Scene() {
+    col(w: 100%, h: 100%) {
+        ScrubNumber(value <=> amount, show_steppers: true, min: 0.0, max: 1.0, step: 0.25, invalid: true)
+        Vec2Row(show_steppers: true, read_only: true, error: "Offset error")
+        Vec4Row(show_steppers: true, disabled: true, invalid: true)
+    }
+}"#;
+    let mut store = DataStore::new();
+    let amount = store.path("amount");
+    assert!(store.set(amount, 0.75.into()));
+    let mut ui = SceneBuilder::new(source, [620, 320]).store(store).mount();
+    for label in ["Increase Offset X", "Decrease Rotation W"] {
+        let node = only(&ui, Finder::Label(label));
+        assert!(
+            ui.tree
+                .semantic_flags(node)
+                .contains(SemanticsFlags::DISABLED)
+        );
+    }
+    ui.click(&Finder::Label("Increase Value"), true).unwrap();
+    accept_write(&mut ui, amount, &1.0.into());
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        ui.tree
+            .semantic_flags(only(&ui, Finder::Label("Increase Value")))
+            .contains(SemanticsFlags::DISABLED)
+    );
+    ui.click(&Finder::Label("Decrease Value"), true).unwrap();
+    accept_write(&mut ui, amount, &0.75.into());
+    key_down(&mut ui, KeyCode::Arrow(NavDirection::Up));
+    accept_write(&mut ui, amount, &1.0.into());
+}
+
+#[test]
+fn p49_outliner_guides_and_insertion_zones_match_inline_and_recycled_rows() {
+    use fret_core::PointerButton;
+    let source = r#"@fret(1)
+import { TreeOutliner, StudioTokens } from "@fret_ui/studio"
+extern zone: String
+export component Scene() {
+    col(w: 100vw, h: 100vh, bg: $StudioTokens.surface.panel) {
+        TreeOutliner(w: 100%, mode: MODE, view_height: 200dp, drag_kind: 7, drop_target: 4u64, drop_zone: zone, items: [
+            {id: 1u64, label: "Light"},
+            {id: 2u64, label: "Scene", branch: true, expanded: true},
+            {id: 3u64, label: "Group", branch: true, expanded: true, indent: 16dp},
+            {id: 4u64, label: "Mesh", indent: 32dp},
+            {id: 5u64, label: "Lens", indent: 16dp},
+        ])
+    }
+}"#;
+    for (direction, scale, suffix) in [
+        (Direction::Ltr, 1.0, "ltr"),
+        (Direction::Rtl, 2.0, "rtl-2x"),
+    ] {
+        for mode in ["Inline", "Virtual"] {
+            let mut store = DataStore::new();
+            let zone = store.path("zone");
+            assert!(store.set(zone, "".into()));
+            let mut ui =
+                SceneBuilder::new(&source.replace("MODE", &format!(".{mode}")), [340, 252])
+                    .direction(direction)
+                    .font_scale(scale)
+                    .store(store)
+                    .mount();
+            let pooled = mode == "Virtual";
+            let target = if pooled {
+                let control = ui.base.control(keyed(&ui, "outline")).unwrap();
+                let mut rows = Vec::new();
+                for (key, label, parent) in [
+                    ("light", "Light", None),
+                    ("scene", "Scene", None),
+                    ("group", "Group", Some("scene")),
+                    ("mesh", "Mesh", Some("group")),
+                    ("lens", "Lens", Some("scene")),
+                ] {
+                    let mut row = TreeRow::new(key, label);
+                    row.parent = parent.map(Into::into);
+                    row.expanded = true;
+                    rows.push(row);
+                }
+                ui.with_mount(|tree, store, base, _| {
+                    base.set_tree_view_rows(tree, store, control, rows)
+                })
+                .unwrap()
+                .unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+                let view = ui.base.tree_view(control).unwrap();
+                let origin = required_bounds(&ui, view.row_node("light").unwrap());
+                let mesh = view.row_node("mesh").unwrap();
+                ui.dispatch(InputEvent::PointerDown {
+                    id: PointerId::Mouse,
+                    button: PointerButton::Primary,
+                    point: [170., origin.y + origin.height / 2.],
+                });
+                mesh
+            } else {
+                only(
+                    &ui,
+                    Finder::Label("Mesh").and(Finder::Role(SemanticsRole::Option)),
+                )
+            };
+            let guide = ui.tree.find_by_key(target, "indent-guides").unwrap();
+            let indent = required_bounds(&ui, guide);
+            let row = required_bounds(&ui, target);
+            assert_eq!(indent.width, 32.);
+            assert_eq!(indent.height, row.height);
+            assert_eq!(indent.x > 170., direction == Direction::Rtl);
+            let guides = ui.tree.children(guide)[0];
+            assert_eq!(ui.tree.style(guides).unwrap().opacity, 1.0);
+            // Unused columns stay mounted at zero width in the fixed pool template.
+            let strokes: Vec<_> = ui
+                .tree
+                .children(guides)
+                .iter()
+                .filter_map(|&column| ui.tree.visual_bounds(ui.tree.children(column)[0]))
+                .filter(|stroke| stroke.width > 0.)
+                .collect();
+            assert_eq!(strokes.len(), 2);
+            for stroke in &strokes {
+                assert_eq!((stroke.width, stroke.height), (1., row.height));
+                assert!(stroke.x >= indent.x && stroke.x + stroke.width <= indent.x + indent.width);
+            }
+            assert_eq!(strokes[0].x > strokes[1].x, direction == Direction::Rtl);
+            for (name, fraction, offset) in [
+                ("before", 0.1, 1.),
+                ("inside", 0.5, 0.),
+                ("after", 0.9, -1.),
+            ] {
+                if pooled {
+                    ui.dispatch(InputEvent::PointerMove {
+                        id: PointerId::Mouse,
+                        point: [326., row.y + row.height * fraction],
+                        delta: [0., 20.],
+                    });
+                } else {
+                    assert!(ui.store.set(zone, name.into()));
+                }
+                ui.pump(Duration::ZERO).unwrap();
+                assert_eq!(required_bounds(&ui, target), row);
+                if pooled {
+                    assert_eq!(ui.tree.state_attr(target, "data-drop-zone"), Some(name));
+                }
+                let decoration = ui.tree.style(target).unwrap().decoration.unwrap();
+                assert!(
+                    decoration.shadows.iter().any(|shadow| shadow.inset
+                        && shadow.offset[1] == offset
+                        && (offset != 0. || shadow.spread == 2.)),
+                    "{mode} {name} {suffix} {:?}",
+                    decoration.shadows
+                );
+                capture_fixture(&mut ui, &format!("outliner-{mode}-{suffix}-{name}.png"));
+            }
+        }
     }
 }

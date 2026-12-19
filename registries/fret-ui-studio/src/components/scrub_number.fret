@@ -1,4 +1,6 @@
 @fret(1)
+import { Icons } from "@fret_ui/icons"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
@@ -33,7 +35,7 @@ export(package) skin StudioInputSkin {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-skin ScrubPillSkin(joined: Bool) {
+skin ScrubPillSkin(joined: Bool, invalid: Bool) {
     when joined {
         bg: $StudioTokens.surface.input
         border: {
@@ -41,12 +43,14 @@ skin ScrubPillSkin(joined: Bool) {
             color: $StudioTokens.border.field_edge,
         }
         radius: $StudioTokens.radius.md
-        when .invalid { border_color: $StudioTokens.status.danger }
-        when .hover && !.disabled && !.invalid { border_color: $StudioTokens.border.strong }
+        when invalid || .invalid { border_color: $StudioTokens.status.danger }
+        when .hover && !.disabled && !.invalid && !invalid {
+            border_color: $StudioTokens.border.strong
+        }
     }
 }
 
-skin ScrubInputSkin(compact: Bool = false) {
+skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
     ...StudioInputSkin
     h: clamp($StudioDensityTokens.density.input, .fit, 60dp)
     font_size: $StudioTokens.font.size_sm
@@ -55,7 +59,7 @@ skin ScrubInputSkin(compact: Bool = false) {
         pad_x: $StudioTokens.space.xs
         border_color: #0000
         radius: 0px
-        when .invalid { border_color: $StudioTokens.status.danger }
+        when .invalid { border_color: external_invalid ? #0000 : $StudioTokens.status.danger }
     }
     when .dragging { bg: $StudioTokens.scrub.fill }
 }
@@ -65,11 +69,13 @@ export(package) component ScrubEditor(
     reason: String,
     placeholder: String,
     compact: Bool = false,
+    invalid: Bool = false,
     ...root: Props<Paint, Typography, A11y>,
 ) {
     text_input(
         w: 1fr,
-        skin: ScrubInputSkin(compact: compact),
+        skin: ScrubInputSkin(compact: compact, external_invalid: invalid),
+        aria_invalid: invalid,
         direction: .ltr,
         font_numeric: .tabular,
         ...root,
@@ -108,6 +114,9 @@ export(package) struct ScrubSettings {
     disabled: Bool = false
     read_only: Bool = false
     compact: Bool = false
+    show_steppers: Bool = false
+    invalid: Bool = false
+    error: String = ""
     accessible_name: String = "Value"
     reason: String = ""
     placeholder: String = "—"
@@ -131,6 +140,21 @@ export(package) struct ScrubSettings {
     unit: String? = null
 }
 
+skin ScrubStepperSkin(coarse: Bool) {
+    w: coarse ? 44dp : 22dp
+    h: coarse ? 44dp : max(16dp, $StudioDensityTokens.density.input / 2)
+    radius: $StudioTokens.radius.xs
+    align_x: .center
+    align_y: .center
+    color: $StudioTokens.text.secondary
+    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    when .pressed && !.disabled {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
 export(package) component ScrubField<Value>(
     inout value: Value,
     settings: ScrubSettings,
@@ -143,6 +167,8 @@ export(package) component ScrubField<Value>(
 ) wraps headless::DragNumber {
     event change(value: Number?)
 
+    let joined = settings.compact || label != "" || settings.show_steppers
+    let invalid = settings.invalid || settings.error != ""
     col &scrub(
         w: 1fr,
         text_style: $StudioTokens.font.body,
@@ -176,7 +202,7 @@ export(package) component ScrubField<Value>(
         stack(
             w: 1fr,
             key: "scrub-frame",
-            skin: ScrubPillSkin(joined: settings.compact || label != ""),
+            skin: ScrubPillSkin(joined: joined, invalid: invalid),
             direction: .ltr,
         ) @visual_from(&scrub, .invalid) {
             row(w: 1fr, align_y: .center) {
@@ -202,13 +228,17 @@ export(package) component ScrubField<Value>(
                     slot editor(part: input) {
                         text_input(
                             w: 1fr,
-                            skin: ScrubInputSkin(compact: settings.compact || label != ""),
+                            skin: ScrubInputSkin(compact: joined, external_invalid: invalid),
                             direction: .ltr,
                             font_numeric: .tabular,
+                            aria_invalid: invalid,
+                            aria_errormessage: settings.error != "" ? &scrub_error : null,
                             a11y_label: accessible_name,
                             a11y_description: settings.reason,
                             placeholder: settings.placeholder,
-                        ) as export part input: Skin<Paint, Typography>
+                        ) as export part input: Skin<Paint, Typography> {
+                            when invalid && !joined { border_color: $StudioTokens.status.danger }
+                        }
                     }
                     if settings.soft_min != null && settings.soft_max != null {
                         frame(
@@ -218,6 +248,24 @@ export(package) component ScrubField<Value>(
                             hit: .none,
                             a11y: .decorative,
                         ) as part fill {}
+                    }
+                }
+                if settings.show_steppers {
+                    col {
+                        row(
+                            skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
+                            a11y_label: f"Increase {accessible_name}",
+                            disabled: settings.disabled || settings.read_only,
+                        ) as export part increase: Skin<Paint> {
+                            icon($Icons.plus, size: 12dp, hit: .none, a11y: .decorative)
+                        }
+                        row(
+                            skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
+                            a11y_label: f"Decrease {accessible_name}",
+                            disabled: settings.disabled || settings.read_only,
+                        ) as export part decrease: Skin<Paint> {
+                            icon($Icons.minus, size: 12dp, hit: .none, a11y: .decorative)
+                        }
                     }
                 }
             }
@@ -231,6 +279,16 @@ export(package) component ScrubField<Value>(
             selectable: true,
         ) as part feedback @visual_from(&scrub, .invalid) {
             when .invalid { display: .auto }
+        }
+        if settings.error != "" {
+            text &scrub_error(
+                settings.error,
+                w: 1fr,
+                role: .alert,
+                color: $StudioTokens.status.danger,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            )
         }
     }
 }
@@ -262,6 +320,9 @@ export component ScrubNumber(
     default_value: Number? = null,
     scrub_group: String? = null,
     unit: String? = null,
+    show_steppers: Bool = false,
+    error: String = "",
+    invalid: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event change(value: Number?)
@@ -295,9 +356,14 @@ export component ScrubNumber(
             default_value: default_value,
             scrub_group: scrub_group,
             unit: unit,
+            show_steppers: show_steppers,
+            error: error,
+            invalid: invalid || error != "",
         },
         ...root,
     ) as export part input = input: Skin<Paint, Typography> {
+        export part increase = increase: Skin<Paint>
+        export part decrease = decrease: Skin<Paint>
         on change(value) => emit self::change(value)
     }
 }
