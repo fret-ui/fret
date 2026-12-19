@@ -939,7 +939,8 @@ impl Choices {
         }
         let value = control.controlled_value().accepted;
         let selected = selection_keys(value);
-        let mut writable_members = 0;
+        let trigger = control.part(TRIGGER);
+        let mut can_select_all = false;
         let check = match self.kind {
             ControlKind::Switch => Some(
                 value
@@ -954,13 +955,24 @@ impl Choices {
                 let mut available = 0;
                 let mut checked_available = 0;
                 for (node, key) in self.items(control) {
-                    let editable = tree.can_interact_for_seat(
-                        surface,
-                        SeatId::PRIMARY,
-                        node,
-                        Interaction::Edit,
-                    );
+                    let mut editors = crate::controls::semantic_seats(tree)
+                        .filter(|&seat| {
+                            tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
+                        })
+                        .peekable();
+                    let editable = editors.peek().is_some();
                     if editable {
+                        // One seat must be able to reach both the trigger and a member.
+                        if !can_select_all && let Some(trigger) = trigger {
+                            can_select_all = editors.any(|seat| {
+                                tree.can_interact_for_seat(
+                                    surface,
+                                    seat,
+                                    trigger,
+                                    Interaction::Edit,
+                                )
+                            });
+                        }
                         members += 1;
                         checked += usize::from(selected.contains(key));
                     }
@@ -969,7 +981,6 @@ impl Choices {
                         checked_available += usize::from(selected.contains(key));
                     }
                 }
-                writable_members = if control.writable() { members } else { 0 };
                 let (checked, members) = if members == 0 {
                     (checked_available, available)
                 } else {
@@ -999,7 +1010,6 @@ impl Choices {
             };
             root.attr("data-duplicate-item-key", label);
         }
-        let trigger = control.part(TRIGGER);
         let standalone = self.kind == ControlKind::Button && trigger.is_none();
         if self.kind != ControlKind::Button && trigger != Some(control.root) {
             projector.project(tree, control.spec, control.root, None, root);
@@ -1035,25 +1045,24 @@ impl Choices {
                     BaseRuntime::project_hold_fill(tree, fill, self.hold_sample().0 as f32);
                 }
             }
+            let surface = tree.interaction_root(trigger);
             projection.semantics.actions = activatable(
                 !self.loading
                     && match self.kind {
-                        ControlKind::Button if standalone => tree.can_interact_for_seat(
-                            tree.interaction_root(trigger),
-                            SeatId::PRIMARY,
-                            trigger,
-                            Interaction::Edit,
-                        ),
                         ControlKind::HoldButton | ControlKind::Button => {
-                            press_target(control, trigger).is_some()
-                                && tree.can_interact_for_seat(
-                                    tree.interaction_root(trigger),
-                                    SeatId::PRIMARY,
-                                    trigger,
-                                    Interaction::Edit,
-                                )
+                            (standalone || press_target(control, trigger).is_some())
+                                && crate::controls::semantic_seats(tree).any(|seat| {
+                                    tree.can_interact_for_seat(
+                                        surface,
+                                        seat,
+                                        trigger,
+                                        Interaction::Edit,
+                                    )
+                                })
                         }
-                        ControlKind::CheckboxGroup => writable_members != 0,
+                        ControlKind::CheckboxGroup => {
+                            can_select_all && control.writable() && !control.waiting_for_receipt()
+                        }
                         _ => control.writable(),
                     },
             );
@@ -1156,15 +1165,14 @@ impl Choices {
                 projection.semantics.pressed = Some(checked);
                 projection.attr("data-pressed", if checked { "true" } else { "false" });
             }
+            let surface = tree.interaction_root(control.root);
             projection.semantics.actions = activatable(
                 key.is_some()
                     && control.writable()
-                    && tree.can_interact_for_seat(
-                        tree.interaction_root(control.root),
-                        SeatId::PRIMARY,
-                        node,
-                        Interaction::Edit,
-                    ),
+                    && !control.waiting_for_receipt()
+                    && crate::controls::semantic_seats(tree).any(|seat| {
+                        tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
+                    }),
             );
             projection.semantics.aria_disabled = self.duplicates.contains(&node);
             activation(
