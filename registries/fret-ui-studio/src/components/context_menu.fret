@@ -3,7 +3,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioScrollViewportSkin } from "./scroll_area.fret"
+import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_area.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
@@ -392,37 +392,39 @@ fn leaf(entry: MenuEntry) -> MenuOption {
     }
 }
 
-component MenuItems(items: List<MenuEntry>, close_on_select: Bool? = null) {
+component MenuItems(start: Int = 0, items: List<MenuEntry>, close_on_select: Bool? = null) {
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    for entry in items key entry.id {
-        if len(entry.items) > 0 {
-            MenuFlyout(
-                label: entry.label,
-                item_key: entry.id,
-                glyph: entry.icon,
-                shortcut: entry.shortcut,
-                disabled: entry.disabled,
-                nested: true,
-                w: 1fr,
-            ) as part entry {
-                fill items {
-                    for option in entry.items key option.id {
-                        MenuLeaf(
-                            item: option,
-                            close_on_select: entry.close_on_select ?? close_on_select,
-                        ) {
-                            on select(key) => emit self::select(key)
-                            on check(request) => emit self::check(request)
+    for entry, index in items key entry.id {
+        col(w: 1fr, h: .fit, key: f"entry-{start + index}") {
+            if len(entry.items) > 0 {
+                MenuFlyout(
+                    label: entry.label,
+                    item_key: entry.id,
+                    glyph: entry.icon,
+                    shortcut: entry.shortcut,
+                    disabled: entry.disabled,
+                    nested: true,
+                    w: 1fr,
+                ) as part entry {
+                    fill items {
+                        for option in entry.items key option.id {
+                            MenuLeaf(
+                                item: option,
+                                close_on_select: entry.close_on_select ?? close_on_select,
+                            ) {
+                                on select(key) => emit self::select(key)
+                                on check(request) => emit self::check(request)
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            MenuLeaf(item: leaf(entry), close_on_select: close_on_select) {
-                on select(key) => emit self::select(key)
-                on check(request) => emit self::check(request)
+            } else {
+                MenuLeaf(item: leaf(entry), close_on_select: close_on_select) {
+                    on select(key) => emit self::select(key)
+                    on check(request) => emit self::check(request)
+                }
             }
         }
     }
@@ -496,6 +498,13 @@ export component ContextMenu(
     event check(request: MenuCheckRequest)
     event dismiss()
 
+    state offset: Number = 0.0
+    state reveal: String = ""
+    let count = len(plugin_menus) + len(items)
+    let page = floor(
+        284dp / (max($StudioDensityTokens.density.row, 1.05rem + 2px) + $StudioTokens.space.sm),
+    )
+
     col(
         w: .fit,
         ...root,
@@ -520,17 +529,20 @@ export component ContextMenu(
                 }
             }
         }
-        scroll_view(
+        scroll_view &panel(
             key: "context_panel",
-            w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
-            h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
             focusable: false,
+            ensure_visible_key: reveal,
+            w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
+            h: clamp(0dp, .fit, 296dp),
             skin: StudioMenuViewportSkin,
+            font_family: $StudioTokens.font.ui,
             a11y_label: label,
         )
             as export part content: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: 120ms,
@@ -561,9 +573,28 @@ export component ContextMenu(
                         }
                     }
                 }
-                MenuItems(items: items, close_on_select: close_on_select) {
+                MenuItems(
+                    start: len(plugin_menus),
+                    items: items,
+                    close_on_select: close_on_select,
+                ) {
                     on select(key) => emit self::select(key)
                     on check(request) => emit self::check(request)
+                }
+            }
+            if count > page {
+                stack(size: 100%, hit: .passthrough) @portal(to: &panel) {
+                    StudioCollectionScrollBar(
+                        label: label,
+                        count: count,
+                        page: page,
+                        offset: offset,
+                    ) {
+                        on change(next) => {
+                            set offset = next
+                            set reveal = f"entry-{round(next * (count - 1) / max(1.0, count - page)):.0}"
+                        }
+                    }
                 }
             }
         }
@@ -606,25 +637,27 @@ export struct PluginMenu {
 
 component PluginLevel(items: List<PluginMenu>, close_on_select: Bool? = null) {
     event select(key: RowKey)
-    for entry in items key entry.id {
-        if len(entry.items) > 0 {
-            MenuFlyout(
-                label: entry.label,
-                item_key: entry.id,
-                disabled: entry.disabled,
-                nested: true,
-                w: 1fr,
-            ) as part entry {
-                fill items {
-                    slot branch(children: entry.items)
+    for entry, index in items key entry.id {
+        col(w: 1fr, h: .fit, key: f"entry-{index}") {
+            if len(entry.items) > 0 {
+                MenuFlyout(
+                    label: entry.label,
+                    item_key: entry.id,
+                    disabled: entry.disabled,
+                    nested: true,
+                    w: 1fr,
+                ) as part entry {
+                    fill items {
+                        slot branch(children: entry.items)
+                    }
                 }
-            }
-        } else {
-            ActionMenuOption(
-                close_on_select: close_on_select,
-                item: { id: entry.id, label: entry.label, disabled: entry.disabled },
-            ) as part entry {
-                on select(key) => emit self::select(key)
+            } else {
+                ActionMenuOption(
+                    close_on_select: close_on_select,
+                    item: { id: entry.id, label: entry.label, disabled: entry.disabled },
+                ) as part entry {
+                    on select(key) => emit self::select(key)
+                }
             }
         }
     }

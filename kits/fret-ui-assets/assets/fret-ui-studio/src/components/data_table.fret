@@ -1,9 +1,9 @@
 @fret(1)
 import { Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "../themes/dark.fret"
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
-import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+import { TableScrollBar, StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
@@ -37,11 +37,12 @@ skin TableCellSkin(numeric: Bool = false) {
     }
 }
 
-component TableWindowViewport(height: Size, row_height: Length, label: String) wraps headless::DataTable {
+component TableWindowViewport(row_height: Length, label: String, ...root: Props<Layout, Paint>) wraps headless::DataTable {
     scroll_view(
         skin: StudioScrollViewportSkin,
         w: 1fr,
-        h: height,
+        h: 100%,
+        ...root,
         key: "studio_data_table_viewport",
         row_height: row_height,
         axis: .y,
@@ -78,7 +79,7 @@ export component DataTable(
         overflow: .clip,
         bg: variant == .Embedded ? $StudioTokens.surface.input : $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
+        skin: StudioPaneTypography,
         ...root,
         key: "studio_data_table",
         a11y_role: .table,
@@ -228,10 +229,14 @@ export component DataTable(
                 }
             }
         } else {
-            TableWindowViewport(height: viewport_height, row_height: row_height, label: label)
-                as export part viewport = viewport: Skin<Layout, Paint> {
-                fill row {
-                    slot row
+            TableScrollBar(height: viewport_height, label: label) {
+                fill viewport {
+                    TableWindowViewport(row_height: row_height, label: label)
+                        as export part viewport = viewport: Skin<Layout, Paint> {
+                        fill row {
+                            slot row
+                        }
+                    }
                 }
             }
         }

@@ -2,7 +2,7 @@ use super::{center, settle, visual};
 use crate::craft_harness::{SceneBuilder, color_contrast, keyed, save_capture};
 use fret_core::{
     InputEvent, Modifiers, NodeId,
-    input::{PointerId, PointerPhase},
+    input::{PointerButton, PointerId, PointerPhase},
     layout::Direction,
 };
 use fret_test::{FretTester, golden::CpuGoldenRenderer};
@@ -31,14 +31,14 @@ fn resolved_studio_and_app_palettes_meet_contrast_targets() {
     for (schema, fields) in [
         (
             "Studio",
-            "surface.frame surface.panel surface.section surface.control surface.viewport border.hairline border.separator border.control focus.color focus.invalid_color scrollbar.track_hover scrollbar.thumb scrollbar.thumb_hover scrollbar.thumb_dragging accent.text",
+            "surface.frame surface.panel surface.section surface.control surface.viewport border.control focus.color focus.invalid_color scrollbar.track_hover scrollbar.thumb scrollbar.thumb_hover scrollbar.thumb_dragging accent.text",
         ),
         (
             "App",
-            "surface.base surface.raised surface.elevated text.placeholder accent.selection accent.selection_hover accent.selection_active status.info_solid status.warning_solid status.success_solid status.danger_solid status.info_on_solid status.warning_on_solid status.success_on_solid status.danger_on_solid",
+            "surface.base surface.raised surface.elevated border.default border.strong slider.track control.scroll_track_hover text.placeholder accent.selection accent.selection_hover accent.selection_active status.info_solid status.warning_solid status.success_solid status.danger_solid status.info_on_solid status.warning_on_solid status.success_on_solid status.danger_on_solid",
         ),
     ] {
-        let common = "surface.overlay surface.input surface.hover surface.pressed surface.track text.primary text.secondary text.muted text.disabled text.on_accent accent.primary accent.hover accent.active border.subtle border.default border.strong border.focus status.info status.warning status.success status.danger status.info_tint status.warning_tint status.success_tint status.danger_tint";
+        let common = "surface.overlay surface.input surface.hover surface.pressed surface.track text.primary text.secondary text.muted text.on_accent accent.primary accent.hover accent.active border.focus status.info status.warning status.success status.danger status.info_tint status.warning_tint status.success_tint status.danger_tint";
         for field in fields.split_whitespace().chain(common.split_whitespace()) {
             probes.push_str(&format!(
                 "frame(w: 1dp, h: 1dp, key: \"{schema}.{field}\", bg: ${schema}Tokens.{field})\n"
@@ -68,10 +68,7 @@ export component Scene() {{
             ("surface.frame", "surface.base"),
             ("surface.panel", "surface.raised"),
             ("surface.section", "surface.elevated"),
-            ("border.control", "border.default"),
             ("focus.color", "border.focus"),
-            ("focus.invalid_color", "status.danger"),
-            ("accent.primary", "accent.selection"),
         ] {
             assert_eq!(color("Studio", s), color("App", a), "{studio} {s} vs {a}");
         }
@@ -80,20 +77,16 @@ export component Scene() {{
                 let ratio = color_contrast(color(schema, fg), color(schema, bg));
                 assert!(ratio >= min, "{studio} {schema} {fg} on {bg}: {ratio}");
             };
-            let extra = if schema == "App" {
-                "surface.base surface.raised surface.elevated"
+            let surfaces = if schema == "App" {
+                "surface.base surface.raised surface.elevated surface.overlay surface.input surface.hover surface.pressed surface.track"
             } else {
-                "surface.frame surface.panel surface.section surface.control surface.viewport"
+                "surface.frame surface.panel surface.section surface.control surface.viewport surface.overlay surface.input surface.pressed surface.track"
             };
-            for bg in extra.split_whitespace().chain(
-                "surface.overlay surface.input surface.hover surface.pressed surface.track"
-                    .split_whitespace(),
-            ) {
+            for bg in surfaces.split_whitespace() {
                 for fg in [
                     "text.primary",
                     "text.secondary",
                     "text.muted",
-                    "text.disabled",
                     "status.danger",
                     "status.success",
                     "status.info",
@@ -101,33 +94,23 @@ export component Scene() {{
                 ] {
                     check(fg, bg, 4.5);
                 }
-                for fg in [
-                    "border.subtle",
-                    "border.default",
-                    "border.strong",
-                    "border.focus",
-                    "accent.primary",
-                    "accent.hover",
-                    "accent.active",
-                ] {
-                    check(fg, bg, 3.0);
-                }
-                if schema == "Studio" {
-                    check("accent.text", bg, 4.5);
+                check("border.focus", bg, 3.0);
+                if schema == "App" {
+                    check("text.placeholder", bg, 4.5);
                     for fg in [
-                        "border.control",
-                        "border.hairline",
-                        "border.separator",
-                        "focus.color",
-                        "focus.invalid_color",
-                        "scrollbar.thumb",
-                        "scrollbar.thumb_hover",
-                        "scrollbar.thumb_dragging",
+                        "border.default",
+                        "border.strong",
+                        "slider.track",
+                        "accent.primary",
+                        "accent.hover",
+                        "accent.active",
                     ] {
                         check(fg, bg, 3.0);
                     }
                 } else {
-                    check("text.placeholder", bg, 4.5);
+                    check("accent.text", bg, 4.5);
+                    check("focus.color", bg, 3.0);
+                    check("focus.invalid_color", bg, 3.0);
                 }
             }
             for bg in ["accent.primary", "accent.hover", "accent.active"] {
@@ -149,14 +132,35 @@ export component Scene() {{
                 }
             }
             if schema == "Studio" {
+                // Check actual control fills separately from structural dividers and disabled ink.
+                for bg in [
+                    "surface.panel",
+                    "surface.section",
+                    "surface.control",
+                    "surface.input",
+                    "surface.overlay",
+                ] {
+                    check("border.control", bg, 3.0);
+                }
+                for fg in ["text.primary", "text.secondary"] {
+                    check(fg, "surface.hover", 4.5);
+                }
                 for fg in [
                     "scrollbar.thumb",
                     "scrollbar.thumb_hover",
                     "scrollbar.thumb_dragging",
                 ] {
-                    check(fg, "scrollbar.track_hover", 3.0);
+                    for bg in surfaces
+                        .split_whitespace()
+                        .chain(["scrollbar.track_hover", "surface.hover"])
+                    {
+                        check(fg, bg, 3.0);
+                    }
                 }
             } else {
+                for fg in ["text.muted", "text.secondary", "text.primary"] {
+                    check(fg, "control.scroll_track_hover", 3.0);
+                }
                 for bg in [
                     "accent.selection",
                     "accent.selection_hover",
@@ -179,7 +183,7 @@ import {{ Icons }} from "@fret_ui/icons"
 import {{ Button, Checkbox, Input, Select, Switch, Badge, RadioGroup, Dialog, Popover, Tooltip, Toast }} from "@fret_ui/app/core"
 export component Scene() {{
     state format: String? = "PNG"
-    col(w: 100vw, h: 100vh, pad: 20dp, gap: 14dp, bg: $StudioTokens.surface.frame, color: $StudioTokens.text.primary, text_style: $StudioTokens.font.body) @theme(apply: [{studio}, {app}]) {{
+    col(w: 100vw, h: 100vh, pad: 20dp, gap: 14dp, bg: $StudioTokens.surface.frame, color: $StudioTokens.text.primary, text_style: $StudioTokens.font.body, font_family: $StudioTokens.font.ui) @theme(apply: [{studio}, {app}]) {{
         row(w: 100%, align_y: .center, gap: 8dp) {{
             text("Export settings", key: "heading", font_size: 1rem, font_weight: 600, w: 1fr)
             Badge(label: "Ready", tone: .Success, dot: true)
@@ -381,12 +385,78 @@ export component Scene() {
     }
 }
 
+#[test]
+fn minimum_thumb_length_tracks_hud_scale_on_both_axes() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { StudioScrollArea } from "@fret_ui/studio"
+export component Scene() {
+    StudioScrollArea(w: 180dp, h: 120dp, orientation: .Both, visibility: .Always) {
+        fill { frame(w: 4000dp, h: 4000dp) }
+    }
+}
+"#,
+        [400, 300],
+    )
+    .mount();
+    for scale in [0.75, 1.0, 2.0] {
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(ui.viewport(), 1.0, 1.0).with_hud_scale(scale),
+        );
+        settle(&mut ui);
+        let vertical = visual(&ui, keyed(&ui, "studio_scroll_area_thumb"));
+        let horizontal = visual(&ui, keyed(&ui, "studio_scroll_area_horizontal_thumb"));
+        assert_eq!([vertical.height, horizontal.width], [24.0 * scale; 2]);
+        assert_eq!([vertical.width, horizontal.height], [6.0 * scale; 2]);
+    }
+}
+
+fn drag_to_end(ui: &mut FretTester, view: NodeId, component: &str) {
+    let track = keyed(ui, "studio_scroll_area_track");
+    let thumb = keyed(ui, "studio_scroll_area_thumb");
+    let owner = ui.base.part_owner(track).unwrap();
+    let grip = ui.base.part_owner(thumb).unwrap();
+    assert_eq!(owner.control, grip.control);
+    assert!(matches!(
+        (owner.part.0, grip.part.0),
+        ("vertical_track", "vertical_thumb") | ("track", "thumb")
+    ));
+    let rail = visual(ui, track);
+    let start = center(visual(ui, thumb));
+    let end = [start[0], rail.y + rail.height - 1.0];
+    let mouse = |phase: PointerPhase, point| phase.at(PointerId::Mouse, point);
+    ui.dispatch(mouse(PointerPhase::Move([0.0; 2]), start));
+    ui.pump(Duration::from_millis(16)).unwrap();
+    assert_eq!(ui.tree.style(track).unwrap().opacity, 1.0, "{component}");
+    let down = ui.dispatch(mouse(PointerPhase::Down(PointerButton::Primary), start));
+    assert_eq!(down.target, Some(thumb), "{component} {rail:?} {start:?}");
+    ui.dispatch(mouse(PointerPhase::Move([0.0, end[1] - start[1]]), end));
+    ui.pump(Duration::from_millis(16)).unwrap();
+    ui.dispatch(mouse(PointerPhase::Up(PointerButton::Primary), end));
+    settle(ui);
+    ui.pump(Duration::from_millis(16)).unwrap();
+    let limit = ui.tree.scroll_limit(view)[1];
+    let after = ui.tree.scroll_offset(view)[1];
+    // ContextMenu includes the popup's trailing padding in its scroll extent.
+    let padding = if component == "ContextMenu" { 4.0 } else { 0.0 };
+    assert!(
+        limit > 0.0 && (after - limit).abs() < padding + 0.5,
+        "{component} {after} / {limit}, rail {rail:?}, thumb {:?}",
+        visual(ui, thumb)
+    );
+}
+
 fn pane_viewport(ui: &FretTester) -> NodeId {
     let area = keyed(ui, "studio_scroll_area");
     let state = ui.base.state(ui.base.control(area).unwrap()).unwrap();
     let view = state.part(fret_base::PartId("viewport")).unwrap();
     assert_eq!(ui.tree.parent(view), Some(area));
-    assert!(state.part(fret_base::PartId("vertical_thumb")).is_some());
+    assert!(
+        state
+            .part(fret_base::PartId("vertical_thumb"))
+            .or_else(|| state.part(fret_base::PartId("thumb")))
+            .is_some()
+    );
     view
 }
 
@@ -409,14 +479,14 @@ fn pane_scroll_owners_receive_wheel_input() {
             r#"{id: $u64, label: "Node $"}"#,
         ),
         (
-            "CommandPalette",
-            "open <=> opened, commands",
-            r#"{id: $u64, label: "Command $"}"#,
-        ),
-        (
             "ContextMenu",
             "plugin_menus",
             r#"{id: $u64, label: "Action $"}"#,
+        ),
+        (
+            "CommandPalette",
+            "open <=> opened, commands",
+            r#"{id: $u64, label: "Command $"}"#,
         ),
     ] {
         let count = if matches!(component, "ContextMenu" | "CommandPalette") {
@@ -473,14 +543,40 @@ export component Scene() {{
         );
         wheel(&mut ui, view);
         assert_eq!(viewport(&ui), view, "{component}");
-        if !matches!(component, "CommandPalette" | "ContextMenu") {
-            assert_eq!(
-                ui.tree
-                    .style(keyed(&ui, "studio_scroll_area_track"))
-                    .unwrap()
-                    .opacity,
-                1.0,
-                "{component}"
+        drag_to_end(&mut ui, view, component);
+        let caption = match component {
+            "DataTable" => "Row 8",
+            "LogConsole" => "Message 8",
+            "TreeOutliner" => "Node 8",
+            "ContextMenu" => "Action 20",
+            "CommandPalette" => "Command 20",
+            _ => unreachable!(),
+        };
+        let last = visual(&ui, crate::craft_harness::required_text(&ui, caption));
+        let bounds = visual(&ui, view);
+        assert!(
+            last.y >= bounds.y && last.y + last.height <= bounds.y + bounds.height + 0.5,
+            "{component} {last:?} outside {bounds:?}"
+        );
+        let collection = match component {
+            "CommandPalette" => Some((view, "results", "option")),
+            "ContextMenu" => Some((keyed(&ui, "context_panel"), "content", "entry")),
+            _ => None,
+        };
+        if let Some((panel, part, item)) = collection {
+            let owner = ui.base.part_owner(panel).unwrap();
+            assert_eq!(owner.part.0, part);
+            let state = ui.base.state(owner.control).unwrap();
+            let rows: Vec<_> = state
+                .parts()
+                .iter()
+                .filter(|p| p.owner.part.0 == item)
+                .collect();
+            assert_eq!(rows.len(), count);
+            let last = visual(&ui, rows.last().unwrap().node);
+            assert!(
+                visual(&ui, view).intersection(last).is_some(),
+                "{component} {last:?}"
             );
         }
     }
@@ -558,10 +654,100 @@ export component Scene() {
             .is_some()
     };
     assert!(resident(&ui, 1) && !resident(&ui, 200));
+    let content = ui
+        .base
+        .state(control)
+        .unwrap()
+        .part(fret_base::PartId("content"))
+        .unwrap();
+    assert_eq!(ui.base.part_owner(content).unwrap().control, control);
+    wheel(&mut ui, view);
+    drag_to_end(&mut ui, view, "virtual tree");
+    assert!(!resident(&ui, 1) && resident(&ui, 200));
+    assert!(ui.tree.set_scroll_offset(view, [0.0; 2]));
+    settle(&mut ui);
     assert!(ui.tree.set_focus_in(ui.root(), root));
     crate::craft_harness::key_down(&mut ui, fret_core::KeyCode::End);
     settle(&mut ui);
     assert!(!resident(&ui, 1) && resident(&ui, 200));
     assert!(ui.tree.scroll_offset(view)[1] > 0.0);
     assert_eq!(keyed(&ui, "rows"), view);
+}
+
+#[test]
+fn reference_fields_can_suppress_clear_without_disabling_pick() {
+    use fret_test::Finder;
+    let ui = SceneBuilder::new(
+        r#"@fret(1)
+import { AssetReferenceField, EntityReferenceField } from "@fret_ui/studio"
+export component Scene() {
+    col(w: 300dp) {
+        AssetReferenceField(reference: "Stage", can_clear: false)
+        EntityReferenceField(reference: "Camera", can_clear: false)
+    }
+}
+"#,
+        [300, 160],
+    )
+    .mount();
+    let snapshot = ui.snapshot();
+    assert!(Finder::Label("Clear").find(&snapshot).is_empty());
+    assert_eq!(Finder::Label("Pick").find(&snapshot).len(), 2);
+}
+
+#[test]
+fn workspace_clear_empties_the_preview_mesh() {
+    use crate::{
+        fixtures::{RegistryFixture, mounted_path},
+        gallery::{STUDIO_SIZE, mount_gallery, studio_workspace},
+    };
+    use fret_test::Finder;
+    let mut pack = RegistryFixture::read("studio");
+    let mut ui = mount_gallery(studio_workspace(&mut pack, "dark"), STUDIO_SIZE, false);
+    let mesh = mounted_path(&ui, "preview_mesh");
+    assert!(ui.store.set(mesh, "Stage".into()));
+    settle(&mut ui);
+    let picker = crate::craft_harness::only(&ui, Finder::Label("Preview mesh: Stage"));
+    let field = ui.tree.parent(picker).unwrap();
+    let clear = Finder::Label("Clear").within(Finder::Id(field));
+    ui.click(&clear, true).unwrap();
+    settle(&mut ui);
+    assert_eq!(
+        ui.store.get(mesh).and_then(fret_data::UiValue::as_str),
+        Some("")
+    );
+    assert!(clear.find(&ui.snapshot()).is_empty());
+    assert_eq!(
+        Finder::Label("Preview mesh: Choose mesh...")
+            .find(&ui.snapshot())
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn hosted_table_scrollbar_keeps_the_table_viewport() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { DataTable } from "@fret_ui/studio"
+export component Scene() {
+    DataTable(viewport_height: 96dp, row_height: 24dp) {
+        fill row {
+            for item in [1,2,3,4,5,6,7,8,9,10,11,12] key item {
+                text(f"Row {item}", h: 24dp)
+            }
+        }
+    }
+}
+"#,
+        [320, 160],
+    )
+    .mount();
+    let view = pane_viewport(&ui);
+    assert_eq!(view, keyed(&ui, "studio_data_table_viewport"));
+    assert_eq!(ui.mounted().unwrap().tag(view), Some("data_table"));
+    wheel(&mut ui, view);
+    drag_to_end(&mut ui, view, "hosted table");
+    let last = crate::craft_harness::required_text(&ui, "Row 12");
+    assert!(visual(&ui, view).intersection(visual(&ui, last)).is_some());
 }

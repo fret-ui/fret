@@ -1,7 +1,9 @@
 @fret(1)
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioScrollViewportSkin } from "./scroll_area.fret"
+import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_area.fret"
+
+import { StudioDensityTokens } from "../themes/density.fret"
 
 import { StudioButtonSkin, StudioOptionSkin } from "./icon_button.fret"
 
@@ -53,6 +55,10 @@ export component CommandPalette(
     event submit()
 
     state local_query: String = query
+    state offset: Number = 0.0
+    state reveal: String = ""
+    let count = len(commands ?? [])
+    let page = floor(176dp / max($StudioDensityTokens.density.row, 1.05rem + 2px))
 
     col(
         w: .fit,
@@ -85,6 +91,7 @@ export component CommandPalette(
             w: clamp(0dp, 356dp, 100vw),
             h: clamp(0dp, .fit, 288dp),
             skin: StudioPopupSkin,
+            font_family: $StudioTokens.font.ui,
             a11y_label: palette_label,
         )
             as export part content: Skin<Paint>
@@ -113,14 +120,17 @@ export component CommandPalette(
             ) as export part input: Skin<Paint, Typography> {
                 on submit => emit self::submit()
             }
-            scroll_view(
+            scroll_view &results(
                 skin: StudioScrollViewportSkin,
                 w: 1fr,
                 h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 176dp),
                 axis: .y,
+                ensure_visible_key: reveal,
                 overscroll: .contain,
                 focusable: false,
-            ) as export part results: Skin<Paint> {
+            )
+                as export part results: Skin<Paint>
+                @portal_host(space: .local, clip: .surface, modal: .surface) {
                 if loading {
                     text(
                         loading_label,
@@ -140,11 +150,12 @@ export component CommandPalette(
                     )
                 }
                 if let items = commands {
-                    for command in items key command.id {
+                    for command, index in items key command.id {
                         row &option(
                             w: 1fr,
                             align_y: .center,
                             skin: CommandOptionSkin,
+                            key: f"command-{index}",
                             item_key: command.id,
                             a11y_label: command.label,
                             disabled: command.disabled,
@@ -212,6 +223,23 @@ export component CommandPalette(
                     selectable: false,
                     a11y_role: .status,
                 ) as part empty
+                if count > page {
+                    stack(size: 100%, hit: .passthrough) @portal(to: &results) {
+                        StudioCollectionScrollBar(
+                            label: palette_label,
+                            count: count,
+                            page: page,
+                            offset: offset,
+                        ) {
+                            on change(next) => {
+                                set offset = next
+                                set reveal = f"command-{round(
+                                    next * (count - 1) / max(1.0, count - page),
+                                ):.0}"
+                            }
+                        }
+                    }
+                }
             }
         }
     }

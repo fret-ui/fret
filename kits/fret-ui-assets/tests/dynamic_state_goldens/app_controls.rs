@@ -63,6 +63,11 @@ export component Scene() {{
                 ui.tree.semantic_node(edit).unwrap().active_descendant,
                 Some(row)
             );
+            let expected_spread = if theme_name == "studio_high_contrast" {
+                3.0
+            } else {
+                2.0
+            };
             let inset = |ui: &FretTester| {
                 ui.tree
                     .style(row)
@@ -72,11 +77,11 @@ export component Scene() {{
                         decoration
                             .shadows
                             .into_iter()
-                            .find(|shadow| shadow.inset && shadow.spread == 2.0)
+                            .find(|shadow| shadow.inset && shadow.spread == expected_spread)
                     })
             };
             let resting = ui.tree.style(row).unwrap().background;
-            let current_inset = inset(&ui).expect("current result has a 2px inset");
+            let current_inset = inset(&ui).expect("current result has the theme focus inset");
             mouse(&mut ui, PointerPhase::Move([0.0; 2]), row);
             mouse(&mut ui, PointerPhase::Down(PointerButton::Primary), row);
             ui.pump(Duration::ZERO).unwrap();

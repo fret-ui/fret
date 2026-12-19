@@ -15,25 +15,26 @@ export theme studio_app_dark for AppTokens {
         hover = $StudioTokens.surface.hover
         pressed = $StudioTokens.surface.pressed
         track = $StudioTokens.surface.track
-        placeholder = $StudioTokens.border.strong
+        placeholder = #A8A8A8
     }
     slider {
-        track = $StudioTokens.border.control
+        track = #929292
     }
     text {
         primary = $StudioTokens.text.primary
         secondary = $StudioTokens.text.secondary
         muted = $StudioTokens.text.muted
         disabled = $StudioTokens.text.disabled
-        on_accent = $StudioTokens.text.on_accent
+        on_accent = #091426
         on_track = $AppTokens.text.primary
         selection = $AppTokens.accent.primary
         on_selection = $AppTokens.text.on_accent
     }
+    // App solid buttons and selection marks share a fill across all interaction states.
     accent {
-        primary = $StudioTokens.accent.primary
-        hover = $StudioTokens.accent.hover
-        active = $StudioTokens.accent.active
+        primary = #70ACFF
+        hover = #8ABDFF
+        active = #5999EE
         subtle = $StudioTokens.accent.subtle
         selection = $AppTokens.accent.primary
         selection_hover = $AppTokens.accent.hover
@@ -44,8 +45,8 @@ export theme studio_app_dark for AppTokens {
     }
     border {
         subtle = $StudioTokens.border.subtle
-        default = $StudioTokens.border.control
-        strong = $StudioTokens.border.strong
+        default = #929292
+        strong = #A8A8A8
         focus = $StudioTokens.border.focus
     }
     focus {
@@ -131,10 +132,10 @@ export theme studio_app_slate_dark for AppTokens extends studio_app_dark {
         primary = #ECECF0
         secondary = #B2B4BE
         muted = #ADAFBA
-        disabled = #A5A7B1
+        disabled = #60626E
     }
     border {
-        subtle = #868692
+        subtle = #333339
         default = #94949F
         strong = #A8A8B4
     }
@@ -159,7 +160,7 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         primary = #1B1B1E
         secondary = #52525B
         muted = #54545D
-        disabled = #56565F
+        disabled = #9898A3
         on_accent = #FFFFFF
     }
     accent {
@@ -170,7 +171,7 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         selection_mark = #194AA7
     }
     border {
-        subtle = #73737D
+        subtle = #D4D4DB
         default = #666672
         strong = #545460
         focus = #1F6FEB
@@ -216,7 +217,7 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark {
         primary = #FFFFFF
         secondary = #D8D8E0
         muted = #B7B7C4
-        disabled = #A6A6B4
+        disabled = #9A9AA8
         on_accent = #000000
     }
     accent {
@@ -227,7 +228,7 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark {
         selection_mark = #8AC5FF
     }
     border {
-        subtle = #8A8A98
+        subtle = #747484
         default = #B4B4C4
         strong = #DCDCE8
         focus = #FFD43B

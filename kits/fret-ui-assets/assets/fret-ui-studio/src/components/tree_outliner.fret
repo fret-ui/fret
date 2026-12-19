@@ -1,9 +1,13 @@
 @fret(1)
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "../themes/dark.fret"
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
-import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+import {
+    StudioCollectionScrollBar,
+    StudioScrollArea,
+    StudioScrollViewportSkin,
+} from "./scroll_area.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
@@ -328,6 +332,8 @@ export component TreeOutliner(
     event drop(sources: List<RowKey>, target: RowKey, zone: String)
     event toggle(key: RowKey, checked: Bool)
 
+    state scroll_percent: Number = 0.0
+    state reveal: String = ""
     let suspended = loading || empty
 
     col &outliner(
@@ -335,7 +341,7 @@ export component TreeOutliner(
         gap: $StudioTokens.space.xs,
         bg: $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
+        skin: StudioPaneTypography,
         ...root,
     ) as export part outliner: Skin<Paint> {
         row(
@@ -393,7 +399,7 @@ export component TreeOutliner(
             }
         } else {
             tree_view &outline(
-                w: 1fr,
+                w: clamp(9rem, 1fr, 100%),
                 h: view_height,
                 key: "outline",
                 read_only: suspended,
@@ -442,45 +448,81 @@ export component TreeOutliner(
                         emit self::toggle(key, checked)
                     }
                 }
-                scroll_view(
-                    skin: StudioScrollViewportSkin,
-                    w: 1fr,
-                    h: 100%,
-                    axis: .y,
-                    overscroll: .contain,
-                    bg: $StudioTokens.surface.track,
-                    key: "rows",
-                    focusable: false,
-                    aria_busy: loading,
-                ) as export part viewport: Skin<Paint> {
-                    if loading {
-                        col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
-                            slot loading {
-                                text(
-                                    loading_label,
-                                    color: $StudioTokens.text.secondary,
-                                    pad: $StudioTokens.space.sm,
-                                    selectable: false,
+                stack(w: 1fr, h: 100%) {
+                    scroll_view(
+                        skin: StudioScrollViewportSkin,
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        ensure_visible_key: reveal,
+                        overscroll: .contain,
+                        bg: $StudioTokens.surface.track,
+                        key: "rows",
+                        focusable: false,
+                        aria_busy: loading,
+                    ) as export part viewport: Skin<Paint> {
+                        stack(w: 1fr, h: .fit) {
+                            // Map a normalized scrollbar position to one viewport-sized
+                            // reveal rectangle within the measured virtual canvas.
+                            col(w: 1px, h: 100%, anchor: .top_end, hit: .none) {
+                                frame(h: scroll_percent > 0 ? fr(scroll_percent) : 0px, w: 1px)
+                                frame(
+                                    key: f"tree-page-{scroll_percent}",
+                                    h: view_height,
+                                    w: 1px,
+                                    hit: .none,
+                                )
+                                frame(
+                                    h: scroll_percent < 100 ? fr(100.0 - scroll_percent) : 0px,
+                                    w: 1px,
                                 )
                             }
-                        }
-                    } else if empty {
-                        col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
-                            slot empty {
-                                text(
-                                    empty_label,
-                                    color: $StudioTokens.text.secondary,
-                                    pad: $StudioTokens.space.sm,
-                                    selectable: false,
-                                )
+                            if loading {
+                                col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
+                                    slot loading {
+                                        text(
+                                            loading_label,
+                                            color: $StudioTokens.text.secondary,
+                                            pad: $StudioTokens.space.sm,
+                                            selectable: false,
+                                        )
+                                    }
+                                }
+                            } else if empty {
+                                col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
+                                    slot empty {
+                                        text(
+                                            empty_label,
+                                            color: $StudioTokens.text.secondary,
+                                            pad: $StudioTokens.space.sm,
+                                            selectable: false,
+                                        )
+                                    }
+                                }
+                            } else if content_key == "outline-content" {
+                                host_slot &outline_content(w: 1fr, h: .fit, key: "outline-content")
+                                    as export part content: Skin<Layout, Paint>
+                            } else {
+                                host_slot &outliner_content(
+                                    w: 1fr,
+                                    h: .fit,
+                                    key: "outliner-content",
+                                ) as export part content: Skin<Layout, Paint>
                             }
                         }
-                    } else if content_key == "outline-content" {
-                        host_slot &outline_content(w: 1fr, h: .fit, key: "outline-content")
-                            as export part content: Skin<Layout, Paint>
-                    } else {
-                        host_slot &outliner_content(w: 1fr, h: .fit, key: "outliner-content")
-                            as export part content: Skin<Layout, Paint>
+                    }
+                    if !suspended {
+                        StudioCollectionScrollBar(
+                            label: label,
+                            count: 100,
+                            page: 0.0,
+                            offset: scroll_percent,
+                        ) {
+                            on change(next) => {
+                                set scroll_percent = next
+                                set reveal = f"tree-page-{next}"
+                            }
+                        }
                     }
                 }
             }

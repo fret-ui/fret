@@ -1,7 +1,7 @@
 @fret(1)
 import { Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "../themes/dark.fret"
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
@@ -11,16 +11,21 @@ export enum ReferenceFieldStatus { Empty, Assigned, Missing, Incompatible, Pendi
 
 export enum ReferenceDragState { Idle, Accepting, Rejecting }
 
-skin ReferenceSurface(invalid: Bool, accepting: Bool) {
+skin ReferenceSurface(invalid: Bool, accepting: Bool, compact: Bool) {
     w: 1fr
     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
     pad: $StudioTokens.space.xs
     gap: $StudioTokens.space.xs
     align_y: .center
-    text_style: $StudioTokens.font.body
+    ...StudioPaneTypography
     bg: $StudioTokens.surface.input
     radius: $StudioTokens.radius.sm
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    when compact {
+        pad: 0px
+        gap: 0px
+        bg: $StudioTokens.surface.control
+    }
     when invalid {
         bg: $StudioTokens.status.danger_tint
         border_color: $StudioTokens.status.danger
@@ -31,7 +36,7 @@ skin ReferenceSurface(invalid: Bool, accepting: Bool) {
     }
 }
 
-component ReferencePicker(label: String, description: String, disabled: Bool) wraps headless::Button {
+component ReferencePicker(label: String, description: String, disabled: Bool, compact: Bool) wraps headless::Button {
     event activate()
     row(
         w: 1fr,
@@ -45,6 +50,7 @@ component ReferencePicker(label: String, description: String, disabled: Bool) wr
         grid_col: 1,
         grid_row: 1,
     ) as export part picker: Skin<Paint> {
+        when compact { pad_x: $StudioTokens.space.lg }
         when container.w < 240dp { col_span: 2 }
         @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
         when .hover && !.disabled { bg: $StudioTokens.surface.hover }
@@ -78,6 +84,8 @@ export component AssetReferenceField(
     disabled: Bool = false,
     mixed: Bool = false,
     can_reveal: Bool = false,
+    can_clear: Bool = true,
+    compact_empty: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event activate()
@@ -97,17 +105,21 @@ export component AssetReferenceField(
     let detail = accepting ? "Drop to assign" : rejecting || incompatible ? (
         reason == "" ? "Incompatible type" : reason
     ) : mixed || current == .Empty ? "" : reason != "" ? reason : subtitle
+    let compact = compact_empty && current == .Empty && !mixed && drag_state == .Idle
     let show_picker = editable && !pending
     let show_reveal = !disabled && !mixed && current == .Assigned && can_reveal
     let hint = disabled ? "Disabled" : read_only ? "Read only" : pending ? "Pending" : "Pick"
-    let ink = disabled || current == .Empty || mixed ? $StudioTokens.text.secondary : $StudioTokens.text.primary
-    grid(cols: [1fr, .fit], skin: ReferenceSurface(invalid: invalid, accepting: accepting), ...root)
-        @container(axis: .inline)
-        as export part surface: Skin<Paint> {
+    let ink = disabled || (current == .Empty && !compact) || mixed ? $StudioTokens.text.secondary : $StudioTokens.text.primary
+    grid(
+        cols: [1fr, .fit],
+        skin: ReferenceSurface(invalid: invalid, accepting: accepting, compact: compact),
+        ...root,
+    ) @container(axis: .inline) as export part surface: Skin<Paint> {
         ReferencePicker(
             label: f"{label}: {caption}",
             description: f"{hint} {label}. {caption} {detail}",
             disabled: !show_picker,
+            compact: compact,
         ) as export part picker = picker: Skin<Paint> {
             on activate => {
                 emit self::pick()
@@ -115,7 +127,7 @@ export component AssetReferenceField(
             }
             fill {
                 row(
-                    size: $StudioDensityTokens.density.input,
+                    size: compact ? $StudioTokens.control.icon_size : $StudioDensityTokens.density.input,
                     radius: $StudioTokens.radius.xs,
                     bg: $StudioTokens.surface.control,
                     align_x: .center,
@@ -131,9 +143,9 @@ export component AssetReferenceField(
                         )
                     } else if current == .Empty {
                         icon(
-                            $Icons.plus,
+                            compact ? $Icons.folder : $Icons.plus,
                             size: $StudioTokens.control.icon_size,
-                            color: ink,
+                            color: compact ? $StudioTokens.text.secondary : ink,
                             a11y: .decorative,
                         )
                     } else {
@@ -170,7 +182,7 @@ export component AssetReferenceField(
                 }
             }
         }
-        if show_picker || show_reveal {
+        if (show_picker && !compact) || show_reveal {
             row(grid_col: 2, grid_row: 1, w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
                 when container.w < 240dp {
                     grid_col: 1;
@@ -202,7 +214,7 @@ export component AssetReferenceField(
                             emit self::activate()
                         }
                     }
-                    if mixed || current != .Empty {
+                    if can_clear && current != .Empty {
                         IconButton(label: "Clear", icon: $Icons.close) {
                             on activate => emit self::clear()
                         }

@@ -19,7 +19,7 @@ export theme studio_high_contrast for StudioTokens {
         primary = #FFFFFF
         secondary = #D8D8E0
         muted = #B7B7C4
-        disabled = #A6A6B4
+        disabled = #9A9AA8
         on_accent = #000000
     }
     accent {
@@ -37,11 +37,11 @@ export theme studio_high_contrast for StudioTokens {
         disabled_opacity = 1.0
     }
     border {
-        hairline = #838390
-        subtle = #8A8A98
-        separator = #9292A0
-        default = #9999AA
-        control = #B4B4C4
+        hairline = #52525E
+        subtle = #747484
+        separator = #767686
+        default = #828294
+        control = #A8A8BA
         strong = #DCDCE8
         focus = #FFD43B
         choice_focus_width = 4dp
