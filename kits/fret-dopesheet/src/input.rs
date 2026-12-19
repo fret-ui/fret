@@ -374,11 +374,12 @@ fn route(
                         _ => false,
                     };
                 }
-                if let HitTarget::TangentHandle { track, key, .. } = hit
+                if !editable
+                    && let HitTarget::TangentHandle { track, key, .. } = hit
                     && !s.selection().keys.contains(&(track, key))
                 {
                     let selection = &mut s.view_mut().selection;
-                    if !m.shift {
+                    if !m.shift && !m.ctrl && !m.meta {
                         selection.clear();
                     }
                     selection.keys.push((track, key));

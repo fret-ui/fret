@@ -170,6 +170,15 @@ export component Scene() {
                 "{title} {bounds:?}"
             );
         }
+        for title in ["1 selected", "Tick 21", "Quat 0.00  0.00  0.00  1.00"] {
+            let bounds = required_bounds(&ui, required_text(&ui, title));
+            assert!(
+                bounds.x >= 0.
+                    && bounds.x + bounds.width <= 200.1
+                    && bounds.y + bounds.height <= 400.1,
+                "{direction:?} {title} {bounds:?}"
+            );
+        }
         let canvas = required_bounds(&ui, keyed(&ui, "dopesheet_canvas"));
         assert!(canvas.width >= 90.0 && canvas.height > 80.0, "{canvas:?}");
     }
@@ -208,5 +217,75 @@ export component Scene() {
         )
         .unwrap();
         required_text(&ui, receipt);
+    }
+}
+
+#[test]
+fn dopesheet_accesskit_reports_controlled_toggle_and_radio_states() {
+    use fret_a11y::accesskit::{Role, Toggled};
+    use fret_test::test_support::live_access::LiveAccess;
+    let source = r#"@fret(1)
+import { DopesheetEditor } from "@fret_ui/studio"
+export component Scene() {
+    state looping: Bool = false
+    state snapping: Bool = true
+    state curves: Bool = false
+    DopesheetEditor(
+        w: 100vw, h: 100vh, loop_enabled: looping, snap_enabled: snapping,
+        mode: curves ? .Curves : .DopeSheet,
+        selection_count: 1,
+        selected_key: {
+            kind: "curve", tick: 21, scalar: 0.5, interpolation: "linear",
+            tangent_mode: "auto", effective_locked: true,
+        },
+    ) {
+        on loop_change(next) => set looping = next
+        on snap_change(next) => set snapping = next
+        on mode_change(next) => set curves = next == .Curves
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [920, 350]).mount();
+    let mut live = LiveAccess::new(&ui);
+    for label in [
+        "Decrease value",
+        "Increase value",
+        "Interpolation  linear",
+        "Tangent  auto",
+    ] {
+        let id = Finder::Label(label)
+            .and(Finder::Role(SemanticsRole::Button))
+            .find(&ui.snapshot())[0];
+        assert!(live.node(id).data().is_disabled(), "{label}");
+    }
+    let control = |label: &'static str| {
+        let role = match label {
+            "Loop" | "Snap" => SemanticsRole::Button,
+            _ => SemanticsRole::RadioButton,
+        };
+        Finder::Label(label).and(Finder::Role(role))
+    };
+    for changed in [false, true] {
+        if changed {
+            for label in ["Loop", "Snap", "Curves"] {
+                ui.click(&control(label), true).unwrap();
+            }
+            live.replay(&ui);
+        }
+        for (label, role, on) in [
+            ("Loop", Role::Button, changed),
+            ("Snap", Role::Button, !changed),
+            ("Dope Sheet", Role::RadioButton, !changed),
+            ("Curves", Role::RadioButton, changed),
+            ("Split", Role::RadioButton, false),
+        ] {
+            let id = control(label).find(&ui.snapshot())[0];
+            let node = live.node(id);
+            assert_eq!(node.role(), role, "{label}");
+            assert_eq!(
+                node.data().toggled(),
+                Some(if on { Toggled::True } else { Toggled::False }),
+                "{label}"
+            );
+        }
     }
 }

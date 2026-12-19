@@ -1,8 +1,8 @@
 use dockspace::{Axis, DockLayout, DockNode, ItemKeyMap};
 use fret_base::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
 use fret_core::{
-    DirtyFlags, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, OccupantId, UiAction, UiTree,
-    UiValue,
+    DirtyFlags, InputDeviceId, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, OccupantId,
+    PointerId, SeatId, TransactionId, UiAction, UiTree, UiValue,
     behaviors::KeepLifecycle,
     input::{CaptureRequest, PointerCapture},
     paint::{PaintOverlay, PaintOverlayContext},
@@ -17,9 +17,11 @@ use fret_dopesheet::{
     DOPESHEET_TAGS, DopesheetInput, DopesheetMount, DopesheetPanes, DopesheetRenderer,
     DopesheetSession,
     dopesheet::{
-        DocId, FLICKS_PER_SECOND, PlaybackIntervals, SessionId, Tick, TickRange,
+        DocId, FLICKS_PER_SECOND, FrameRate, PlaybackIntervals, SessionId, Tick, TickRange,
         curve::{Interpolation, KeyTangent, TangentMode},
-        interaction::{LoopMode, QuantizeGrid, SnapConfig, plan_quantize_keys},
+        interaction::{
+            LoopMode, QuantizeGrid, SnapConfig, plan_quantize_keys, plan_update_curve_key,
+        },
         model::{
             CurveKey, CurveTrack, TimelineDoc, TrackFlags, TrackKind, TrackProperties,
             preview::KeyCollisionPolicy,
@@ -104,6 +106,32 @@ struct Pane {
     target: OccupantId,
     renderer: DopesheetRenderer,
     dirty: bool,
+    hover: Option<(InputDeviceId, PointerId)>,
+}
+
+#[derive(Clone, Copy)]
+struct Gesture {
+    device: InputDeviceId,
+    seat: SeatId,
+    pointer: PointerId,
+    token: TransactionId,
+}
+
+impl Gesture {
+    fn owns(self, tree: &UiTree, target: NodeId) -> bool {
+        tree.pointer_device_seat(self.device) == self.seat
+            && tree.controller_capture_token_for_device(self.device, self.pointer)
+                == Some(self.token)
+            && tree
+                .pointer_capture_for_device(self.device, self.pointer)
+                .is_some_and(|c| c.target == target)
+    }
+
+    fn release(self, tree: &mut UiTree, target: NodeId) {
+        if self.owns(tree, target) {
+            let _ = tree.release_pointer_capture_for_device(self.device, self.pointer, target);
+        }
+    }
 }
 
 struct Editor {
@@ -112,6 +140,8 @@ struct Editor {
     input: DopesheetInput,
     painting: usize,
     intervals: PlaybackIntervals,
+    gesture: Option<Gesture>,
+    frame_started: bool,
     wake_peer: [bool; 2],
 }
 
@@ -185,6 +215,7 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
                 target,
                 renderer: DopesheetRenderer::default(),
                 dirty: true,
+                hover: None,
             },
             Box::new(HostedSurface::new(tree, store, controls, root)),
         ))
@@ -199,6 +230,8 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
             input: DopesheetInput::new(),
             painting: 0,
             intervals: PlaybackIntervals::default(),
+            gesture: None,
+            frame_started: false,
             wake_peer: [false; 2],
         },
         [first, second],
@@ -259,18 +292,23 @@ impl Editor {
         Ok(())
     }
 
-    // Only the primary surface owns the clock. Layout feedback and peer paint cannot step it.
+    // Surface epochs diverge while a tab is hidden. A dock presentation delimits
+    // one shared frame, regardless of which visible pane is visited first.
     fn advance(&mut self, id: SurfaceId, dt: f64) -> Result<()> {
-        if id != SurfaceId::ROOT {
-            return Ok(());
-        }
-        if self.session.is_playing() {
-            self.intervals = self.session.step_playback(dt)?;
-            self.refresh(0)?;
-        } else {
-            self.intervals = PlaybackIntervals::default();
+        if !std::mem::replace(&mut self.frame_started, true) && self.session.is_playing() {
+            for &interval in &self.session.step_playback(dt)? {
+                self.intervals.push(interval);
+            }
+            self.refresh(index(id))?;
         }
         Ok(())
+    }
+
+    // The consumer receives every advance and seek in dispatch order, including
+    // seeks queued between frames and a final rewind after playback stops.
+    fn finish_presentation(&mut self) -> PlaybackIntervals {
+        self.frame_started = false;
+        std::mem::take(&mut self.intervals)
     }
 
     fn sync(&mut self, i: usize, rt: &mut UiSurfaceRuntime<'_>) -> Result<()> {
@@ -283,13 +321,12 @@ impl Editor {
         let tree = &mut *rt.frame.tree;
         let store = &mut *rt.frame.store;
         let s = &mut self.session;
-        let captured = self.input.captured_pointer(s);
-        if let Some(pointer) = captured
+        if let Some(owner) = self.gesture
             && s.active_pane() == pane.id
-            && tree
-                .pointer_capture(pointer)
-                .is_none_or(|capture| capture.target != pane.target.node)
+            && !owner.owns(tree, pane.target.node)
         {
+            self.gesture = None;
+            pane.hover = None;
             self.input.cancel(s)?;
             s.rebuild_all_panes()?;
             self.wake_peer[i] = true;
@@ -303,13 +340,15 @@ impl Editor {
                 && rect.height > 0.
                 && s.viewport().canvas_px != (rect.width, rect.height)
             {
-                if let Some(pointer) = self.input.captured_pointer(s) {
+                if let Some(owner) = self.gesture.take() {
+                    owner.release(tree, pane.target.node);
+                    pane.hover = None;
                     self.input.cancel(s)?;
-                    let _ = tree.release_pointer_capture(pointer, pane.target.node);
                     self.wake_peer[i] = true;
                     peer.dirty = true;
                 }
                 s.set_viewport_size(rect.width, rect.height)?;
+                s.scroll_tracks(0.)?;
                 s.rebuild_all_panes()?;
                 pane.dirty = true;
             }
@@ -324,37 +363,99 @@ impl Editor {
         Ok(())
     }
 
-    fn route(&mut self, i: usize, ui: &mut HostedSurface, event: &InputEvent) -> Result<bool> {
-        let pane = &self.panes[i];
+    fn route(
+        &mut self,
+        i: usize,
+        ui: &mut HostedSurface,
+        device: InputDeviceId,
+        event: &InputEvent,
+    ) -> Result<bool> {
+        let pane = &mut self.panes[i];
         let Some(target) = pane.binding.canvas(&ui.tree) else {
             return Ok(false);
         };
         let s = &mut self.session;
-        let captured = self.input.captured_pointer(s);
-        if captured.is_some() && s.active_pane() != pane.id {
-            return Ok(false);
-        }
-        if captured.is_none() {
-            match event {
-                InputEvent::KeyDown { .. } if ui.tree.focused() == Some(target.node) => {}
-                InputEvent::PointerDown { point, .. }
-                | InputEvent::PointerMove { point, .. }
-                | InputEvent::Wheel { point, .. }
-                | InputEvent::TrackpadScroll { point, .. }
-                    if ui
-                        .tree
-                        .visual_bounds(target.node)
-                        .is_some_and(|r| r.contains(point[0], point[1])) => {}
+        let seat = ui.tree.seat_for_input(event, device);
+        let blur = matches!(event, InputEvent::WindowFocus(false));
+        if let Some(owner) = self.gesture {
+            if s.active_pane() != pane.id {
+                return Ok(false);
+            }
+            if !owner.owns(&ui.tree, target.node) {
+                self.gesture = None;
+                pane.hover = None;
+                self.input.cancel(s)?;
+                self.refresh(i)?;
+                ui.tree.request_anim_frame(ui.root);
+                return Ok(false);
+            }
+            if !blur
+                && (owner.device != device
+                    || owner.seat != seat
+                    || event.pointer_id().is_some_and(|id| id != owner.pointer))
+            {
+                return Ok(false);
+            }
+        } else {
+            let inside = |point: [f32; 2]| {
+                ui.tree
+                    .visual_bounds(target.node)
+                    .is_some_and(|r| r.contains(point[0], point[1]))
+            };
+            match *event {
+                InputEvent::KeyDown { .. }
+                    if ui.tree.focused_for_seat(seat) == Some(target.node) => {}
+                InputEvent::Wheel { point, delta, .. }
+                | InputEvent::TrackpadScroll { point, delta, .. }
+                    if delta[1] != 0.
+                        && delta[1].is_finite()
+                        && delta[1].abs() >= delta[0].abs()
+                        && ui
+                            .tree
+                            .find_by_key(ui.root, "ds_headers")
+                            .and_then(|n| ui.tree.visual_bounds(n))
+                            .is_some_and(|r| r.contains(point[0], point[1])) =>
+                {
+                    s.activate_pane(pane.id)?;
+                    if !s.scroll_tracks(delta[1])? {
+                        return Ok(false);
+                    }
+                    self.refresh(i)?;
+                    ui.tree.request_anim_frame(ui.root);
+                    return Ok(true);
+                }
+                InputEvent::Wheel { point, .. } | InputEvent::TrackpadScroll { point, .. }
+                    if inside(point) => {}
+                InputEvent::PointerDown { id, point, .. }
+                | InputEvent::PointerMove { id, point, .. }
+                    if inside(point) =>
+                {
+                    pane.hover = Some((device, id));
+                }
+                InputEvent::PointerMove { id, .. }
+                | InputEvent::PointerLeave { id }
+                | InputEvent::PointerCancel { id }
+                    if pane.hover == Some((device, id)) =>
+                {
+                    pane.hover = None
+                }
+                InputEvent::WindowFocus(false) => pane.hover = None,
                 _ => return Ok(false),
             }
             s.activate_pane(pane.id)?;
         }
-        let outcome = match self.input.handle_tree_event(s, &ui.tree, target, event) {
+        let modifiers = ui.tree.input_modifiers_for_seat(ui.root, seat);
+        let result = ui.tree.with_input_origin(ui.root, seat, |tree| {
+            self.input
+                .handle_tree_event_with_modifiers(s, tree, target, event, modifiers)
+        });
+        let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
-                if let Some(pointer) = captured {
-                    let _ = ui.tree.release_pointer_capture(pointer, target.node);
+                if let Some(owner) = self.gesture.take() {
+                    owner.release(&mut ui.tree, target.node);
                 }
+                pane.hover = None;
                 self.refresh(i)?;
                 ui.tree.request_anim_frame(ui.root);
                 return Err(error.into());
@@ -363,24 +464,35 @@ impl Editor {
         if outcome.capture_requested
             && let InputEvent::PointerDown { id, button, .. } = *event
         {
-            let _ = ui.tree.set_focus_in(ui.root, target.node);
-            if !ui
-                .tree
-                .capture_pointer(CaptureRequest::controller_pointer(PointerCapture {
-                    id,
-                    target: target.node,
-                    button,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                }))
+            let request = CaptureRequest::controller_pointer(PointerCapture {
+                id,
+                target: target.node,
+                button,
+                pointer_lock: false,
+                cancel_on_escape: true,
+            })
+            .with_device(device);
+            if ui.tree.capture_pointer(request)
+                && let Some(token) = ui.tree.controller_capture_token_for_device(device, id)
             {
+                self.gesture = Some(Gesture {
+                    device,
+                    seat,
+                    pointer: id,
+                    token,
+                });
+                let _ = ui.tree.set_focus_for_seat(ui.root, seat, target.node);
+            } else {
                 self.input.cancel(s)?;
             }
         }
         if outcome.capture_released
-            && let Some(pointer) = captured
+            && let Some(owner) = self.gesture.take()
         {
-            let _ = ui.tree.release_pointer_capture(pointer, target.node);
+            owner.release(&mut ui.tree, target.node);
+            if !matches!(event, InputEvent::PointerUp { .. }) {
+                pane.hover = None;
+            }
         }
         if let Some(seek) = outcome.playback_interval {
             self.intervals.push(seek);
@@ -421,6 +533,21 @@ impl Editor {
                     enabled_time: arg == "snap",
                     ..s.view().snap_config
                 }),
+                "fps" => {
+                    let mut timebase = s.doc().timebase().clone();
+                    timebase.frame_rate = match timebase.frame_rate {
+                        FrameRate::FPS_24 => FrameRate::FPS_25,
+                        FrameRate::FPS_25 => FrameRate::NTSC_29_97,
+                        FrameRate::NTSC_29_97 => FrameRate::FPS_30,
+                        FrameRate::FPS_30 => FrameRate::FPS_60,
+                        FrameRate::FPS_60 => FrameRate::NTSC_23_976,
+                        _ => FrameRate::FPS_24,
+                    };
+                    s.apply_edit(
+                        &EditDelta::new(s.doc(), vec![EditOp::SetTimebase { timebase }]),
+                        "Change frame rate",
+                    )?;
+                }
                 "undo" => {
                     s.undo()?;
                 }
@@ -485,7 +612,7 @@ impl Editor {
                     .activate_header(s, arg, name == "sheet.collapse");
             }
             "sheet.lock" | "sheet.mute" | "sheet.visibility" => {
-                let Some(track) = pane.publisher.track_id(arg) else {
+                let Some(track) = pane.publisher.track_id_for(s, arg) else {
                     return Ok(());
                 };
                 let Some(entry) = s.doc().track(track) else {
@@ -511,7 +638,7 @@ impl Editor {
                 let Some(entry) = s.doc().track(track) else {
                     return Ok(());
                 };
-                if entry.properties().flags.contains(TrackFlags::LOCKED) {
+                if s.doc().ensure_track_editable(track).is_err() {
                     return Ok(());
                 }
                 let TrackKind::Curve(curve) = entry.kind() else {
@@ -537,11 +664,16 @@ impl Editor {
                         }
                     }
                 }
-                let delta =
-                    EditDelta::new(s.doc(), vec![EditOp::UpdateCurveKey { track, id, key }]);
-                s.apply_edit(&delta, "Edit key")?;
+                if let Some(delta) = plan_update_curve_key(s.doc(), track, id, key)?.into_delta() {
+                    s.apply_edit(&delta, "Edit key")?;
+                }
             }
             _ => return Ok(()),
+        }
+        if matches!(arg, "sheet" | "curve" | "split" | "undo" | "redo")
+            || name == "sheet.visibility"
+        {
+            s.scroll_tracks(0.)?;
         }
         self.refresh(i)
     }
@@ -595,10 +727,20 @@ impl HostApp for Editor {
         ui: &mut HostedSurface,
         event: &InputEvent,
     ) -> bool {
-        self.route(index(id), ui, event).unwrap_or_else(|err| {
-            eprintln!("Canvas input failed: {err}");
-            false
-        })
+        self.intercept_input_for_device(id, ui, InputDeviceId::DEFAULT, event)
+    }
+    fn intercept_input_for_device(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        device: InputDeviceId,
+        event: &InputEvent,
+    ) -> bool {
+        self.route(index(id), ui, device, event)
+            .unwrap_or_else(|err| {
+                eprintln!("Canvas input failed: {err}");
+                false
+            })
     }
     fn on_actions(
         &mut self,
@@ -643,12 +785,39 @@ impl HostApp for Editor {
         input: SurfaceFrameInput,
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
+        self.prepare_frame(id, input)
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        id: SurfaceId,
+        _ui: &mut HostedSurface,
+        _cpu: &mut fret_host::session::SharedCpuContext,
+        input: SurfaceFrameInput,
+        _text: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        self.prepare_frame(id, input)
+    }
+
+    fn dock_presented(
+        &mut self,
+        _window: fret_host::HostWindowId,
+        _surface: &fret_host::session::SolvedSurface,
+    ) {
+        // A media host would evaluate this batch on its event tracks here.
+        let _traversals = self.finish_presentation();
+    }
+}
+
+impl Editor {
+    fn prepare_frame(&mut self, id: SurfaceId, input: SurfaceFrameInput) -> FrameRequests {
         if let Err(err) = self.advance(id, f64::from(input.delta_seconds)) {
             self.session.pause();
             eprintln!("Playback failed: {err}");
         }
         let i = index(id);
-        let redraw = if id == SurfaceId::ROOT && self.session.is_playing() {
+        let redraw = if self.session.is_playing() {
             RedrawPolicy::Continuous
         } else {
             RedrawPolicy::OnDemand

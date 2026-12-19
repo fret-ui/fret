@@ -27,6 +27,12 @@ extern readonly can_redo: Bool = "ds.can_redo"
 
 extern readonly tracks: List<DopesheetTrackRow> = "ds.tracks"
 
+extern readonly ruler_height: Number = "ds.ruler_height_px"
+
+extern readonly sheet_height: Number = "ds.sheet_height_px"
+
+extern readonly scroll_y: Number = "ds.scroll_y_px"
+
 extern readonly count: Int = "ds.selection_count"
 
 extern readonly selected: DopesheetSelectedKey? = "ds.selected_key"
@@ -60,11 +66,15 @@ export component Pane() {
         snap_enabled: snapping,
         mode: mode == "curve" ? .Curves : mode == "split" ? .Split : .DopeSheet,
         tracks: tracks,
+        ruler_height: ruler_height * 1dp,
+        sheet_height: sheet_height * 1dp,
+        scroll_y: scroll_y * 1dp,
         selection_count: count,
         selected_key: selected,
         can_undo: can_undo,
         can_redo: can_redo,
     ) @theme(apply: studio_dark) {
+        on fps_preset => emit command("fps")
         on play_pause => emit command("play")
         on stop => emit command("stop")
         on loop_change(enabled) => emit command(enabled ? "loop" : "once")

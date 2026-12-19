@@ -2,10 +2,10 @@
 
 use crate::DopesheetSession;
 use dopesheet::{
-    Tick,
+    InstanceId, SessionId, Tick,
     curve::{Interpolation, QuatInterp, TangentMode},
     model::{TrackKind, preview::ResolvedCurveTrack},
-    view::{ViewMode, VisibleTrackKind, VisibleTrackRow},
+    view::{RowMetrics, ViewMode, VisibleTrackKind, VisibleTrackRow},
 };
 use fret_base::BaseRuntime;
 use fret_core::{NodeId, OccupantId, PathId, UiTree, UiValue};
@@ -73,7 +73,12 @@ pub struct DopesheetMount {
     tracks: PathId,
     selected_key: PathId,
     rows: Vec<CachedRow>,
-    graph_rows: Vec<VisibleTrackRow>,
+    ruler_height: PathId,
+    sheet_height: PathId,
+    content_height: PathId,
+    scroll_y: PathId,
+    projection: RowProjection,
+    published: Option<(InstanceId, SessionId)>,
     row_revision: Option<u64>,
     inspector: Option<(Option<KeyInfo>, u64)>,
 }
@@ -101,7 +106,12 @@ impl DopesheetMount {
             tracks: path("tracks"),
             selected_key: path("selected_key"),
             rows: Vec::new(),
-            graph_rows: Vec::new(),
+            ruler_height: path("ruler_height_px"),
+            sheet_height: path("sheet_height_px"),
+            content_height: path("content_height_px"),
+            scroll_y: path("scroll_y_px"),
+            projection: RowProjection::default(),
+            published: None,
             row_revision: None,
             inspector: None,
         }
@@ -114,6 +124,15 @@ impl DopesheetMount {
         })
     }
 
+    /// Resolve a published header only in the document and pane that supplied it.
+    pub fn track_id_for(&self, session: &DopesheetSession, id: &str) -> Option<dopesheet::TrackId> {
+        if self.published != Some((session.doc().instance_id(), session.active_pane())) {
+            return None;
+        }
+        self.track_id(id)
+            .filter(|&track| session.doc().track(track).is_some())
+    }
+
     /// Apply a pane-local disclosure or selection without bypassing a live gesture.
     pub fn activate_header(
         &self,
@@ -121,26 +140,14 @@ impl DopesheetMount {
         id: &str,
         disclosure: bool,
     ) -> bool {
-        let Some(track) = self.track_id(id) else {
+        let Some(track) = self.track_id_for(session, id) else {
             return false;
         };
-        if session.capture.is_some() || session.doc().track(track).is_none() {
+        if session.capture.is_some() {
             return false;
         }
         if disclosure {
-            if !matches!(
-                session.doc().track(track).map(|t| t.kind()),
-                Some(TrackKind::Group)
-            ) {
-                return false;
-            }
-            let collapsed = &mut session.view_mut().collapsed_tracks;
-            if collapsed.contains(&track) {
-                collapsed.retain(|&t| t != track);
-            } else {
-                collapsed.push(track);
-            }
-            true
+            session.toggle_collapsed(track).unwrap_or(false)
         } else {
             session
                 .view_mut()
@@ -247,22 +254,36 @@ impl DopesheetMount {
         s: &DopesheetSession,
         store: &mut DataStore,
     ) -> Result<bool, BlueprintError> {
-        // Cache only fields that reach the store. A scroll offset or key edit is
-        // invisible to the outliner. Reuse unchanged objects when another row changes.
-        // A graph-only snapshot omits the sheet lane. Its outliner still uses the
-        // engine's pane-local filter, selection, disclosure and scroll projection.
-        let rows = if matches!(s.view_mode(), ViewMode::GraphEditor { .. }) {
-            dopesheet::view::project_track_rows(
-                s.doc(),
-                s.viewport(),
-                &s.view().overlay_input(),
-                &mut self.graph_rows,
-            )
-            .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?;
-            &self.graph_rows
-        } else {
-            &s.snapshot().visible_rows
-        };
+        let viewport = s.viewport();
+        let (top, bottom) = viewport.pane_y_ranges().dopesheet.unwrap_or((
+            viewport.layout.ruler_height_px,
+            viewport.canvas_px.1.max(viewport.layout.ruler_height_px),
+        ));
+        if self.projection.refresh(s)? {
+            // A rejected geometry path must leave the row publication pending for retry.
+            self.published = None;
+        }
+        let mut changed = false;
+        for (path, px) in [
+            (self.ruler_height, top),
+            (self.sheet_height, bottom - top),
+            (
+                self.content_height,
+                self.projection.metrics.content_height_px,
+            ),
+            (self.scroll_y, viewport.scroll_y_px),
+        ] {
+            changed |= write(store, path, f64::from(px).into())?;
+        }
+        let owner = (s.doc().instance_id(), s.active_pane());
+        if self.published == Some(owner)
+            && self.row_revision.is_some()
+            && self.row_revision == store.revision(self.tracks)
+        {
+            return Ok(changed);
+        }
+        self.published = None;
+        let rows = &self.projection.rows;
         let mut dirty = self.row_revision.is_none()
             || self.row_revision != store.revision(self.tracks)
             || self.rows.len() != rows.len();
@@ -272,7 +293,7 @@ impl DopesheetMount {
                 .doc()
                 .track(row.track_id)
                 .map_or("", |t| t.properties().name.as_str());
-            let fields = RowFields::from(row);
+            let fields = RowFields::new(row, top, viewport.scroll_y_px);
             if let Some(old) = self.rows.get(i)
                 && old.fields == fields
                 && old.name == name
@@ -294,11 +315,11 @@ impl DopesheetMount {
         if dirty {
             self.row_revision = None;
             let values: Vec<_> = self.rows.iter().map(|r| r.value.clone()).collect();
-            let changed = write(store, self.tracks, values.into())?;
+            changed |= write(store, self.tracks, values.into())?;
             self.row_revision = store.revision(self.tracks);
-            return Ok(changed);
         }
-        Ok(false)
+        self.published = Some(owner);
+        Ok(changed)
     }
 
     /// Publish and settle host controls. Reject the wrong store before touching paths or controls.
@@ -359,6 +380,52 @@ fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
     ))
 }
 
+// Graph snapshots omit the sheet. Keep the filtered row window and full extent
+// together. View revisions include direct filter and disclosure edits.
+#[derive(Debug, PartialEq)]
+struct RowStamp {
+    document: InstanceId,
+    pane: SessionId,
+    revisions: dopesheet::DocumentRevisions,
+    visibility: u64,
+    selection: u64,
+    viewport: u64,
+}
+
+#[derive(Debug, Default)]
+struct RowProjection {
+    stamp: Option<RowStamp>,
+    rows: Vec<VisibleTrackRow>,
+    metrics: RowMetrics,
+}
+
+impl RowProjection {
+    fn refresh(&mut self, s: &DopesheetSession) -> Result<bool, BlueprintError> {
+        let view = s.view().revisions();
+        let stamp = RowStamp {
+            document: s.doc().instance_id(),
+            pane: s.active_pane(),
+            revisions: s.doc().revisions(),
+            visibility: view.visibility,
+            selection: view.selection,
+            viewport: view.viewport,
+        };
+        if self.stamp.as_ref() == Some(&stamp) {
+            return Ok(false);
+        }
+        self.stamp = None;
+        self.metrics = dopesheet::view::project_track_rows(
+            s.doc(),
+            s.viewport(),
+            &s.view().overlay_input(),
+            &mut self.rows,
+        )
+        .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?;
+        self.stamp = Some(stamp);
+        Ok(true)
+    }
+}
+
 #[derive(Debug)]
 struct CachedRow {
     fields: RowFields,
@@ -373,27 +440,33 @@ struct RowFields {
     depth: usize,
     muted: bool,
     locked: bool,
+    effective_locked: bool,
+    top: f32,
+    height: f32,
     solo: bool,
     collapsed: bool,
     selected: bool,
 }
 
-impl From<&VisibleTrackRow> for RowFields {
-    fn from(r: &VisibleTrackRow) -> Self {
+impl RowFields {
+    fn new(r: &VisibleTrackRow, ruler: f32, scroll: f32) -> Self {
+        // Recover the integral row index so fractional scrolling changes only one scalar.
+        let index = ((r.row_y_px - ruler + scroll) / r.height_px).round();
         Self {
             id: r.track_id,
             kind: r.kind,
             depth: r.depth,
             muted: r.muted,
             locked: r.locked,
+            effective_locked: r.effective_locked,
+            top: index * r.height_px,
+            height: r.height_px,
             solo: r.solo,
             collapsed: r.collapsed,
             selected: r.selected,
         }
     }
-}
 
-impl RowFields {
     fn record(&self, name: &str) -> UiValue {
         let id = self.id;
         let kind = match self.kind {
@@ -410,6 +483,9 @@ impl RowFields {
             ("kind", kind.into()),
             ("muted", self.muted.into()),
             ("locked", self.locked.into()),
+            ("effective_locked", self.effective_locked.into()),
+            ("top_px", f64::from(self.top).into()),
+            ("height_px", f64::from(self.height).into()),
             ("solo", self.solo.into()),
             ("expanded", (!self.collapsed).into()),
             ("selected", self.selected.into()),
@@ -420,6 +496,7 @@ impl RowFields {
 
 #[derive(Debug, Clone, PartialEq)]
 struct KeyInfo {
+    effective_locked: bool,
     tick: Tick,
     value: KeyValue,
     interpolation: &'static str,
@@ -458,6 +535,7 @@ impl KeyInfo {
         let [x, y, z, w] = quaternion;
         Ok(record([
             ("kind", kind.into()),
+            ("effective_locked", self.effective_locked.into()),
             ("tick", UiValue::I64(self.tick.as_i64())),
             ("scalar", scalar),
             ("quaternion_x", x),
@@ -475,6 +553,7 @@ fn key_info(s: &DopesheetSession) -> Option<KeyInfo> {
     let &[(track, id)] = s.selection().keys.as_slice() else {
         return None;
     };
+    let effective_locked = s.doc().locking_track(track).ok()?.is_some();
     match s.doc().track(track)?.kind() {
         TrackKind::Curve(curve) => {
             let resolved = s
@@ -506,6 +585,7 @@ fn key_info(s: &DopesheetSession) -> Option<KeyInfo> {
                 TangentMode::Free => "free",
             };
             Some(KeyInfo {
+                effective_locked,
                 tick: key.tick,
                 value: KeyValue::Curve(key.value, tangent_mode),
                 interpolation,
@@ -514,6 +594,7 @@ fn key_info(s: &DopesheetSession) -> Option<KeyInfo> {
         TrackKind::Discrete(t) => {
             let i = t.dense_index(id)?;
             Some(KeyInfo {
+                effective_locked,
                 tick: t.times()[i],
                 value: KeyValue::Discrete(t.payloads()[i].0),
                 interpolation: "constant",
@@ -528,11 +609,60 @@ fn key_info(s: &DopesheetSession) -> Option<KeyInfo> {
                 QuatInterp::CubicHermite => "cubic_hermite",
             };
             Some(KeyInfo {
+                effective_locked,
                 tick: t.times()[i],
                 value: KeyValue::Quat(t.quats()[i]),
                 interpolation,
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dopesheet::{
+        DocId,
+        model::TimelineDoc,
+        view::{Viewport2D, YAxisMode},
+    };
+
+    #[test]
+    fn graph_playback_reuses_rows_and_metrics_until_a_dependency_changes() {
+        let mut doc = TimelineDoc::new(DocId(47));
+        let group = doc.add_track(None, TrackKind::Group).unwrap();
+        for _ in 0..100 {
+            doc.add_track(Some(group), TrackKind::Group).unwrap();
+        }
+        let mut s = DopesheetSession::from_doc(
+            doc,
+            Viewport2D {
+                mode: ViewMode::GraphEditor {
+                    y_mode: YAxisMode::Raw,
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut cache = RowProjection::default();
+        assert!(cache.refresh(&s).unwrap());
+        s.toggle_playback();
+        for _ in 0..32 {
+            s.step_playback(0.016).unwrap();
+            s.rebuild_snapshot().unwrap();
+            assert!(!cache.refresh(&s).unwrap());
+            assert_eq!(cache.metrics.total_rows, 101);
+        }
+        s.scroll_tracks(10.).unwrap();
+        assert!(cache.refresh(&s).unwrap());
+        s.view_mut().selection.tracks.push(group);
+        assert!(cache.refresh(&s).unwrap());
+        s.toggle_collapsed(group).unwrap();
+        assert!(cache.refresh(&s).unwrap());
+        assert_eq!(cache.metrics.total_rows, 1);
+        s.view_mut().track_filter.name_query = "missing".into();
+        assert!(cache.refresh(&s).unwrap());
+        assert_eq!(cache.metrics.total_rows, 0);
     }
 }
