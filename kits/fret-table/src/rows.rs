@@ -112,8 +112,13 @@ impl crate::Table {
     }
 }
 
-/// Converts the prepared view to the borrowed slice exposed by the Fret API.
-pub(crate) fn bind_rows(rows: &mut Vec<TableRow>, source: &RowSource<'_>, view: &PreparedView) {
+/// Converts the prepared view to the borrowed slice exposed by the Fret API and returns the data-row count.
+pub(crate) fn bind_rows(
+    rows: &mut Vec<TableRow>,
+    source: &RowSource<'_>,
+    view: &PreparedView,
+) -> usize {
+    let mut data_count = 0;
     rows.clear();
     rows.reserve(view.row_count() as usize);
     let lease = view
@@ -135,6 +140,7 @@ pub(crate) fn bind_rows(rows: &mut Vec<TableRow>, source: &RowSource<'_>, view: 
             DisplayKey::Group(id) => group_key(source, view, id),
             _ => unreachable!("local table has no summary rows or gaps"),
         };
+        data_count += usize::from(matches!(key, TableRowKey::Data(_)));
         let has_children = info.has_kept_children();
         rows.push(TableRow {
             key,
@@ -143,6 +149,7 @@ pub(crate) fn bind_rows(rows: &mut Vec<TableRow>, source: &RowSource<'_>, view: 
             expanded: has_children && info.expanded,
         });
     }
+    data_count
 }
 
 pub(crate) fn data_index(raw: &RawRows, view: Option<&PreparedView>, key: &str) -> Option<usize> {

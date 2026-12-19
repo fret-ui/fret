@@ -1727,3 +1727,77 @@ fn sticky_group_anchoring_and_viewport_growth_preserve_unobscured_reading_row() 
     assert_eq!(grown.rows[0].row.key, TableRowKey::Data("d".into()));
     assert_eq!(grown.scroll[1], 20.0);
 }
+
+#[test]
+fn lazy_selection_count_matches_iteration_before_projection_refresh() {
+    for remote in [false, true] {
+        let mut table = Table::default();
+        table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+        table
+            .set_rows(vec![
+                record("a", &[("team", text("blue")), ("kind", text("keep"))]),
+                record("b", &[("team", text("blue")), ("kind", text("keep"))]),
+                record("c", &[("team", text("red")), ("kind", text("keep"))]),
+                record("d", &[("team", text("red")), ("kind", text("drop"))]),
+            ])
+            .unwrap();
+        table.set_filters(vec![Filter::Equals {
+            column: "kind".into(),
+            value: text("keep"),
+        }]);
+        table.set_group_by(Some("team".into()));
+        // Collapse the "red" group so only "blue" data rows (a, b) are projected.
+        let red_group = table
+            .row_order()
+            .iter()
+            .find(|row| {
+                matches!(
+                    &row.key,
+                    TableRowKey::Group { value, .. }
+                        if *value == GroupValue::Key(ValueKey::Str("red".into()))
+                )
+            })
+            .expect("red group header")
+            .key
+            .clone();
+        assert!(table.set_expanded(red_group, false));
+        assert!(table.select_all());
+        assert!(table.select_row("b", false, true));
+        // Only "a" is selected among projected data rows (b excluded, c collapsed, d filtered).
+        assert_eq!(table.selected_row_count(), 1);
+        assert_eq!(table.selected_rows().collect::<Vec<_>>(), vec!["a"]);
+
+        // Invalid replacement must roll back cleanly without corrupting projected_data_count.
+        assert!(
+            table
+                .set_rows(vec![
+                    record("dup", &[("team", text("blue"))]),
+                    record("dup", &[("team", text("blue"))]),
+                ])
+                .is_err()
+        );
+        assert_eq!(table.selected_row_count(), 1);
+        assert_eq!(table.selected_rows().count(), 1);
+
+        if remote {
+            table.set_query_mode(TableQueryMode::Remote);
+        } else {
+            table.set_group_by(None);
+        }
+        // Before projection refresh, count and iteration must still agree (never counting group headers).
+        assert_eq!(table.selected_row_count(), 1);
+        assert_eq!(table.selected_rows().count(), 1);
+        assert_eq!(table.row_selection_view().len(), 1);
+        assert_eq!(table.row_selection_view().iter().count(), 1);
+
+        // After projection refresh, count and iteration continue to agree.
+        // Local mode applies the filter (`a, b, c`); Remote mode leaves filtering to the server (`a, b, c, d`).
+        let refreshed = table.row_order().len();
+        assert_eq!(refreshed, if remote { 4 } else { 3 });
+        assert_eq!(table.selected_row_count(), table.selected_rows().count());
+        assert_eq!(
+            table.row_selection_view().len(),
+            table.row_selection_view().iter().count()
+        );
+    }
+}

@@ -149,6 +149,7 @@ impl Table {
         self.freeze_cell_region();
         let previous_cells = self.selected_cell_candidates();
         let previous_rows = std::mem::take(&mut self.projected_rows);
+        self.projected_data_count = 0;
         let anchor = self.reading_position();
         self.retire_row_heights(&raw);
         self.retain_expansion(&raw);
@@ -443,7 +444,7 @@ impl Table {
             (next, anchor)
         });
         let source = RowSource::new(&self.raw, &self.fields, &self.filters);
-        bind_rows(
+        self.projected_data_count = bind_rows(
             &mut self.projected_rows,
             &source,
             self.engine.prepared().expect("prepared local table"),

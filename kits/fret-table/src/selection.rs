@@ -153,11 +153,9 @@ impl Table {
                 .filter(|key| self.row_selectable(key))
                 .count();
         };
-        let projected = if self.group_column().is_some() {
-            data_keys(&self.projected_rows).count()
-        } else {
-            self.projected_rows.len()
-        };
+        // Requested grouping can change before the next projection refresh;
+        // count only data rows from the same projection that `selected_rows()` iterates.
+        let projected = self.projected_data_count;
         let disabled = self
             .disabled_rows
             .iter()
