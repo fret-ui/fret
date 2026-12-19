@@ -73,6 +73,41 @@ use crate::{
 
 // A missing width is unbounded. A missing cache key means no lines or glyphs were built.
 type WidthKey = Option<u32>;
+
+// Physical pixels. Allow for f32 round trips through logical layout, including
+// adding and subtracting padding and borders. Keep the actual cache key exact.
+const LAYOUT_WIDTH_FLOAT_TOLERANCE: f32 = 1e-3;
+
+fn logical_measure_width(physical: f32, scale: f32) -> f32 {
+    let logical = physical / scale;
+    if logical.is_finite() && scale.is_finite() && scale > 0.0 && logical * scale < physical {
+        logical.next_up()
+    } else {
+        logical
+    }
+}
+
+fn break_text_lines(layout: &mut TextLayout, width: WidthKey) {
+    let Some(width) = width.map(f32::from_bits) else {
+        layout.break_all_lines(None);
+        return;
+    };
+    // Parley otherwise uses the break limit for alignment too. Keep the exact
+    // line box for centered and RTL text, even when the last cluster barely fits.
+    let mut lines = layout.break_lines();
+    lines.state_mut().set_layout_max_advance(width);
+    let limit = if width > 0.0 {
+        width + LAYOUT_WIDTH_FLOAT_TOLERANCE
+    } else {
+        width
+    };
+    lines.state_mut().set_line_max_advance(limit);
+    while lines.break_next().is_some() {
+        lines.set_prior_line_width(width);
+    }
+    lines.finish();
+}
+
 type LayoutKey = (TreeId, NodeId);
 const _: () = assert!(size_of::<LayoutKey>() == 16);
 
@@ -260,7 +295,7 @@ impl CachedTextLayout {
                 && (self.style().wraps() || self.style.alignment != Alignment::Start
                     || self.layout.is_rtl() || self.style.text_overflow.is_ellipsis());
             width.map(|width| width * scale).filter(|&width| depends_on_width && width.is_finite()
-                && self.canonical_width.is_none_or(|canonical| width < canonical))
+                && self.canonical_width.is_none_or(|canonical| width + LAYOUT_WIDTH_FLOAT_TOLERANCE < canonical))
                 .map(|width| width.max(0.0).to_bits())
         };
     }
@@ -601,7 +636,7 @@ impl MeasuredText {
         let scale = layout.scale();
         if let Some(line) = editor_line.filter(|_| layout.len() == 1) {
             return Self {
-                size: (width / scale, line.block.height),
+                size: (logical_measure_width(width, scale), line.block.height),
                 first_line: Some(FirstLine {
                     baseline: line.baseline / scale,
                     block: line.block,
@@ -610,7 +645,7 @@ impl MeasuredText {
         }
         let block = text_block(layout, count, trim);
         Self {
-            size: (width / scale, block.height),
+            size: (logical_measure_width(width, scale), block.height),
             first_line: layout.get(0).map(|line| FirstLine {
                 baseline: line.metrics().baseline / scale,
                 block,
@@ -1389,7 +1424,7 @@ impl TextShaper {
         if previous_width.is_none()
             && let Some(layout) = Arc::get_mut(&mut entry.layout)
         {
-            layout.break_all_lines(width.map(f32::from_bits));
+            break_text_lines(layout, width);
             let cap_trim = self.layout_trim(entry, &entry.layout);
             entry.set_line_width(width, cap_trim);
             return;
@@ -1426,7 +1461,7 @@ impl TextShaper {
                 let probe = self.reflow_probe(entry, width);
                 return (&probe.layout, probe.cap_trim);
             };
-            layout.break_all_lines(width.map(f32::from_bits));
+            break_text_lines(layout, width);
             let cap_trim = self.layout_trim(entry, &entry.layout);
             entry.set_line_width(width, cap_trim);
         }
@@ -1443,7 +1478,7 @@ impl TextShaper {
             Some(probe) => probe.layout,
             None => Arc::clone(&entry.layout),
         };
-        Arc::make_mut(&mut layout).break_all_lines(width.map(f32::from_bits));
+        break_text_lines(Arc::make_mut(&mut layout), width);
         let cap_trim = self.layout_trim(entry, &layout);
         entry.probe.insert(ProbeLayout {
             layout,
@@ -2052,7 +2087,7 @@ impl TextLayoutCache {
                     let lines = layout.len();
                     let width = layout.lines().map(line_advance).fold(0.0, f32::max);
                     (
-                        width / layout.scale(),
+                        logical_measure_width(width, layout.scale()),
                         text_block(layout, lines, entry.cap_trim).height,
                         lines,
                     )
@@ -3200,7 +3235,8 @@ fn text_clip_axes(
     let full_width = entry
         .numeric
         .map_or_else(|| entry.layout.full_width(), |line| line.advance);
-    let horizontal_overflow = entry.ellipsis.is_some() || full_width / scale > bounds.width;
+    let horizontal_overflow = entry.ellipsis.is_some()
+        || full_width > bounds.width * scale + LAYOUT_WIDTH_FLOAT_TOLERANCE;
     let untrimmed_height =
         editor_line.map_or_else(|| entry.height(), |line| line.untrimmed_height / scale);
     let trimmed = editor_line.map_or(entry.cap_trim.is_some(), |line| {
@@ -4442,6 +4478,45 @@ mod tests {
         );
         assert_eq!(first.total(), first_after_reinstall);
         assert_eq!(second.total(), second_after_measure);
+    }
+
+    #[test]
+    fn measured_width_rounds_outward_by_at_most_one_ulp() {
+        for scale in [1.0, 1.25, 4.0 / 3.0, 1.5, 1.75, 2.0] {
+            for width in (0..2048).map(|i| i as f32 * 0.713).chain([201.600_02]) {
+                let logical = logical_measure_width(width, scale);
+                assert!(logical * scale >= width);
+                assert!(logical == width / scale || logical == (width / scale).next_up());
+                let padded = (logical + 31.4) - 31.4;
+                let entry = CachedTextLayout {
+                    canonical_width: Some(width),
+                    ..Default::default()
+                };
+                assert_eq!(entry.width_key(Some(padded), scale), None);
+                let metrics = measured::Metrics {
+                    single_line: Some((
+                        SingleLineFit::AtLeast(width),
+                        MeasuredText {
+                            size: (logical, 14.0),
+                            first_line: None,
+                        },
+                    )),
+                    ..Default::default()
+                };
+                assert!(
+                    metrics
+                        .get(AvailableSpace::Definite(padded), scale)
+                        .is_some()
+                );
+                if logical > 4.0 {
+                    assert!(
+                        metrics
+                            .get(AvailableSpace::Definite(logical - 4.0), scale)
+                            .is_none()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

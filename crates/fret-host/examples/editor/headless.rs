@@ -2938,7 +2938,12 @@ mod tests {
     fn preview_browser_reaches_first_middle_and_last_mesh_at_scaled_row_heights() -> Result<()> {
         use fret_inspector::asset::{AssetId, AssetInfo};
 
-        for (text_scale, hud_scale) in [(1.0, 1.0), (1.5, 1.0), (2.0, 1.0), (2.0, 1.25)] {
+        for (text_scale, hud_scale, dpi) in [
+            (1.0, 1.0, 1.0),
+            (1.5, 1.0, 1.0),
+            (2.0, 1.0, 1.25),
+            (2.0, 1.25, 1.5),
+        ] {
             let (mut editor, _, _, mut preview) = HeadlessEditor::new()?;
             for asset in [STAGE, super::super::studio::PROXY_MESH] {
                 assert!(
@@ -2961,10 +2966,11 @@ mod tests {
             let screen = UiSurface::ScreenOverlay {
                 width: 520.0 * hud_scale,
                 height: 500.0 * hud_scale,
-                scale_factor: hud_scale,
+                scale_factor: dpi,
             };
             let viewport = fret_core::layout::ViewportMetrics::new(screen.logical_size().into());
-            let environment = fret_data::SurfaceEnvironment::new(viewport, hud_scale, hud_scale)
+            let environment = fret_data::SurfaceEnvironment::new(viewport, dpi, dpi)
+                .with_hud_scale(hud_scale)
                 .with_font_scale(text_scale);
             preview
                 .store

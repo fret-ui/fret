@@ -685,6 +685,7 @@ action close_tab(RowKey)"#,
                 );
                 let size = [width as f32 * scale + 24., 220. * scale + 24.];
                 let env = SurfaceEnvironment::new(ViewportMetrics::new(size), 96. * scale, scale)
+                    .with_hud_scale(scale)
                     .with_font_scale(2.);
                 ui.set_viewport(env.viewport);
                 ui.set_environment(env);

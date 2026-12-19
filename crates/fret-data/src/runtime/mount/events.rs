@@ -2790,7 +2790,8 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn density(&self) -> f32 {
-        self.environment.map_or(1.0, |env| env.scale)
+        self.environment
+            .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale)
     }
 
     fn allow_mod_hdr_headroom(&self) -> bool {

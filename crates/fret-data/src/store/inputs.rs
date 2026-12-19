@@ -410,6 +410,7 @@ impl DataStore {
                 environment.high_contrast = last.high_contrast;
                 environment.reduced_transparency = last.reduced_transparency;
                 environment.reduced_motion = last.reduced_motion;
+                environment.hud_scale = last.hud_scale;
                 environment.font_scale = last.font_scale;
                 environment.hdr_headroom = last.hdr_headroom;
                 environment.breakpoints = last.breakpoints;
@@ -468,6 +469,12 @@ impl DataStore {
         let published = self.surface_env.get(&(tree, surface))?;
         let index = SURFACE_ENV_NAMES.iter().position(|&field| field == name)?;
         Some(published.paths[index])
+    }
+
+    /// Returns the logical density used by `$view.hud_scale` and `dp` on this surface.
+    pub fn surface_hud_scale(&self, tree: TreeId, surface: NodeId) -> f32 {
+        self.surface_environment(tree, surface)
+            .map_or(1.0, SurfaceEnvironment::effective_hud_scale)
     }
 
     pub(crate) fn surface_environment(

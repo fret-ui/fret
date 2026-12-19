@@ -171,7 +171,9 @@ fn mount_fixture(registry: &'static str, source: String, store: DataStore) -> Fr
 }
 
 fn configure(mut ui: FretTester) -> FretTester {
-    ui.set_scale_factor(SCALE).unwrap();
+    ui.set_environment(
+        fret_data::SurfaceEnvironment::new(ui.viewport(), SCALE, SCALE).with_hud_scale(SCALE),
+    );
     ui.set_screen_overlay(true);
     ui
 }

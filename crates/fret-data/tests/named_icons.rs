@@ -96,7 +96,7 @@ export component Main() {
         store.publish_icon_svg("line", LINE).unwrap();
         let viewport = ViewportMetrics::new([200., 64.]);
         let options = BundleMountOptions::default()
-            .with_environment(SurfaceEnvironment::new(viewport, 2., 2.));
+            .with_environment(SurfaceEnvironment::new(viewport, 2., 2.).with_hud_scale(2.));
         let mount = bundle
             .mount("Main", &mut tree, &mut store, options)
             .unwrap();

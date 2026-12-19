@@ -682,7 +682,9 @@ fn remote_tag_matrix_retains_metadata_across_stale_pages_error_retry_and_empty()
         (424., 308.),
         |_| {},
     );
-    ui.set_environment(fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 2.));
+    ui.set_environment(
+        fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 1.).with_hud_scale(2.),
+    );
     let editor = part(&ui, "combobox", "input");
     focus(&mut ui, editor);
     press(&mut ui, KeyCode::Arrow(NavDirection::Down));

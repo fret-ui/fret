@@ -109,8 +109,8 @@ fn hosted_frames_measure_new_and_resized_custom_leaves_before_extracting_paint()
             .unwrap();
         assert!(frame.repainted);
         let chart = ui.tree.children(root)[0];
-        let width = authored_width as f32 * SCALE;
-        let bounds = Rect::new(0.0, 0.0, width, (width - 16.0 * SCALE) * 0.5);
+        let width = authored_width as f32;
+        let bounds = Rect::new(0.0, 0.0, width, (width - 16.0) * 0.5);
         assert_eq!(ui.tree.bounds(chart), Some(bounds));
         assert!(matches!(
             ui.draw_list().commands(),

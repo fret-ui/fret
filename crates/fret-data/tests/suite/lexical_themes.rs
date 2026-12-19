@@ -350,7 +350,8 @@ export component Dense() { col @theme(apply: compact) { Controls() } }
     .unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let environment = |scale, high_contrast| {
-        SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, scale)
+        SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, 1.0)
+            .with_hud_scale(scale)
             .with(|environment| environment.high_contrast = high_contrast)
     };
     let [mut left, mut right] =

@@ -85,8 +85,18 @@ export component Fixture() {
         .into(),
         [240.0, 64.0],
     );
-    for density in [1.0, 2.0, 1.0] {
-        ui.set_scale_factor(density).unwrap();
+    for (dpi, density) in [
+        (1.0, 1.0),
+        (1.25, 1.0),
+        (1.5, 1.0),
+        (1.75, 1.0),
+        (2.0, 1.0),
+        (2.0, 2.0),
+        (1.0, 1.0),
+    ] {
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(ui.viewport(), dpi, dpi).with_hud_scale(density),
+        );
         ui.pump(Duration::ZERO).unwrap();
         for (key, size, width) in [
             ("default", 16.0 * density, 2.25),
@@ -283,7 +293,9 @@ export component Fixture() {
     source.push_str("    }\n}\n");
     let mut ui = mount(source, [336., 48.]);
     ui.set_screen_overlay(true);
-    ui.set_scale_factor(2.).unwrap();
+    ui.set_environment(
+        fret_data::SurfaceEnvironment::new(ui.viewport(), 2., 2.).with_hud_scale(2.),
+    );
     ui.store.publish_icon_svg("brand/logo", br#"<svg viewBox="0 0 24 24"><path d="M3 3H22L18 8H3Z"/><path d="M3 11H16L12 16H8V21H3Z"/></svg>"#).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     let capture = CpuGoldenRenderer::default().capture(&ui).unwrap();

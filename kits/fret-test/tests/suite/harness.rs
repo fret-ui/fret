@@ -572,6 +572,7 @@ fn env_is_available_at_mount_and_tracks_logical_viewport_and_dpi() {
 
 export component Test() {
     row() {
+        frame(key: "density", w: 16dp, h: 16px * $view.hud_scale)
         if ($view.w < 640px) {
             text("Compact")
         }
@@ -603,6 +604,9 @@ export component Test() {
     ui.pump(Duration::ZERO).unwrap();
     assert!(Finder::Label("Compact").find(&ui.snapshot()).is_empty());
     assert_eq!(Finder::Label("Wide").find(&ui.snapshot()).len(), 1);
+    let density = ui.tree.find_by_key(ui.root(), "density").unwrap();
+    let bounds = ui.tree.bounds(density).unwrap();
+    assert_eq!([bounds.width, bounds.height], [16.0; 2]);
     for (key, value) in [
         ("$env.vw", UiValue::F64(640.0)),
         ("$env.vh", UiValue::F64(100.0)),

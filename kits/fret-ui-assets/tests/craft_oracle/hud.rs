@@ -113,7 +113,8 @@ export component Scene() {{
             ];
             let mut ui = SceneBuilder::new(&source, size.map(|v| v as u32)).mount();
             ui.set_environment(
-                fret_data::SurfaceEnvironment::new(ViewportMetrics::new(size), 96., scale)
+                fret_data::SurfaceEnvironment::new(ViewportMetrics::new(size), 96., 1.)
+                    .with_hud_scale(scale)
                     .with_font_scale(font_scale),
             );
             ui.pump(Duration::ZERO).unwrap();
@@ -1139,11 +1140,14 @@ export component Scene() {
     for scale in [1.0, 1.5] {
         let mut ui =
             SceneBuilder::new(source, [(640. * scale) as u32, (400. * scale) as u32]).mount();
-        ui.set_environment(fret_data::SurfaceEnvironment::new(
-            ViewportMetrics::new([640. * scale, 400. * scale]),
-            96.,
-            scale,
-        ));
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(
+                ViewportMetrics::new([640. * scale, 400. * scale]),
+                96.,
+                1.,
+            )
+            .with_hud_scale(scale),
+        );
         ui.pump(Duration::ZERO).unwrap();
         ui.pump(Duration::ZERO).unwrap();
         assert_eq!(ui.store.evaluation_faults(), Default::default());

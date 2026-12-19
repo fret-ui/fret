@@ -185,7 +185,7 @@ impl<'a> Inputs<'a> {
         };
         self.mount.environment.map_or((1.0, 16.0), |env| {
             (
-                positive(env.scale, 1.0),
+                env.effective_hud_scale(),
                 positive(env.viewport.root_font_size, 16.0),
             )
         })
@@ -445,7 +445,8 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn density(&self) -> f32 {
-        self.environment.map_or(1.0, |env| env.scale)
+        self.environment
+            .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale)
     }
 
     fn sandbox_limits(&self) -> Option<&crate::SandboxLimits> {

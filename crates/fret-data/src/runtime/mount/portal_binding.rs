@@ -728,7 +728,9 @@ impl MountedBundle {
                 |env| env.viewport,
             );
             let units = PixelUnits {
-                density: self.environment.map_or(1.0, |env| env.scale),
+                density: self
+                    .environment
+                    .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale),
                 view,
                 percent_basis: view.size[0].min(view.size[1]),
             };
