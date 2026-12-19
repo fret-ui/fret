@@ -131,6 +131,18 @@ fn alt_down_opens_escape_reverts_and_blur_preserves_invalid_text() {
 }
 
 #[test]
+fn blur_discards_only_the_preedit_before_committing_the_previous_draft() {
+    let mut picker = date_picker();
+    picker.input("2/23/2024");
+    picker.begin_composition();
+    picker.input("2/23/2024x");
+    assert_eq!(phases(picker.blur()), [EditPhase::Commit]);
+    assert!(!picker.is_composing());
+    assert_eq!(picker.value(), CalendarSelection::Single(date(23)));
+    assert!(!picker.commit_composition("2/24/2024").handled);
+}
+
+#[test]
 fn paste_composition_and_authoritative_sync_preserve_local_editor_ownership() {
     let mut picker = date_picker();
     picker.begin_composition();

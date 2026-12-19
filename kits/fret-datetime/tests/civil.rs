@@ -276,6 +276,7 @@ fn range_preview_and_commit_share_disabled_and_endpoint_rules() {
                     constraint: DateConstraint {
                         min_date: Some(start),
                         max_date: Some(end),
+                        min_span: Some(1),
                         filter: Some(filter.clone()),
                         exclude_disabled,
                         ..Default::default()
@@ -309,10 +310,17 @@ fn range_preview_and_commit_share_disabled_and_endpoint_rules() {
                 (endpoint.is_disabled, endpoint.is_in_preview_range),
                 (!across, across)
             );
-            calendar.focus_date(start);
+            assert_eq!(
+                calendar.focus_date(start),
+                if across {
+                    CalendarKeyAction::FocusMoved(start)
+                } else {
+                    CalendarKeyAction::Unchanged
+                }
+            );
             assert_eq!(
                 calendar.month_grids().next().unwrap().active_date(),
-                across.then_some(start)
+                Some(if across { start } else { end })
             );
             if !across {
                 assert_eq!(
@@ -374,6 +382,11 @@ fn range_arrows_skip_invalid_endpoints_across_months() {
     );
     let grid = calendar.month_grids().next().unwrap();
     for excluded in [short, blocked] {
+        assert_eq!(calendar.focus_date(excluded), CalendarKeyAction::Unchanged);
+        assert_eq!(
+            calendar.month_grids().next().unwrap().active_date(),
+            Some(anchor)
+        );
         assert!(
             grid.cells()
                 .iter()
@@ -393,6 +406,10 @@ fn range_arrows_skip_invalid_endpoints_across_months() {
             action
         );
         assert_eq!(calendar.month(), blocked);
+        assert_eq!(
+            calendar.focus_date(date(2024, 3, 3)),
+            CalendarKeyAction::Unchanged
+        );
         assert_eq!(
             calendar.month_grids().next().unwrap().active_date(),
             Some(endpoint)
@@ -510,10 +527,27 @@ fn range_projection_can_use_an_interval_query_across_the_civil_domain() {
     );
     calendar.click_date(Date::MIN);
     calls.store(0, Ordering::Relaxed);
-    calendar.focus_date(Date::MAX);
+    assert_eq!(calendar.focus_date(Date::MAX), CalendarKeyAction::Unchanged);
+    assert_eq!(calendar.focused_date(), Date::MIN);
+    let before = barrier.yesterday().unwrap();
+    assert_eq!(
+        calendar.focus_date(before),
+        CalendarKeyAction::FocusMoved(before)
+    );
     let grid = calendar.month_grids().next().unwrap();
-    assert!(grid.cells().iter().flatten().all(|cell| cell.is_disabled));
-    assert_eq!(grid.active_date(), None);
+    assert_eq!(grid.active_date(), Some(before));
+    assert!(
+        grid.cells()
+            .iter()
+            .flatten()
+            .any(|cell| cell.date == barrier && cell.is_disabled)
+    );
+    assert!(
+        grid.cells()
+            .iter()
+            .flatten()
+            .all(|cell| cell.is_disabled == (cell.date >= barrier))
+    );
     assert!(calls.load(Ordering::Relaxed) <= 45);
 }
 

@@ -1008,7 +1008,13 @@ impl DateTimeMount {
                         let (index, cell) = grid.cell_at_date(date)?;
                         (row == index / 7).then(|| {
                             (
-                                day_projection(*cell, index % 7, labels),
+                                day_projection(
+                                    *cell,
+                                    index % 7,
+                                    labels,
+                                    tree.semantic_flags(node)
+                                        .contains(SemanticsFlags::READ_ONLY),
+                                ),
                                 cell.is_focused && !cell.is_disabled,
                             )
                         })
@@ -1134,13 +1140,12 @@ impl DateTimeMount {
         }
         if self.parts.nodes(CELL).any(|cell| cell == node) {
             let (prefix, date, _) = calendar_cell_keys(tree, store, mount, node)?;
-            Some(
-                if prefix == CalendarView::Month.key() || prefix == CalendarView::Year.key() {
-                    CalendarTarget::Period(date)
-                } else {
-                    CalendarTarget::Day(date)
-                },
-            )
+            if prefix == CalendarView::Month.key() || prefix == CalendarView::Year.key() {
+                return Some(CalendarTarget::Period(date));
+            }
+            // Day activation edits the value. Recheck even for clicks queued before projection.
+            tree.can_interact_in(tree.interaction_root(node), node, Interaction::Edit)
+                .then_some(CalendarTarget::Day(date))
         } else if self.parts.part(DRILL_UP) == Some(node) {
             Some(CalendarTarget::DrillUp)
         } else {
@@ -2155,8 +2160,15 @@ fn lookup_month<'a>(grids: &'a [MonthGrid], key: &str) -> Option<(usize, &'a Mon
     Some((index, &grids[index]))
 }
 
-fn day_projection(cell: CalendarCell, column: usize, labels: &CalendarLocaleLabels) -> Projection {
-    let mut projection = projection(semantics::calendar_cell(&cell, column, labels));
+fn day_projection(
+    cell: CalendarCell,
+    column: usize,
+    labels: &CalendarLocaleLabels,
+    read_only: bool,
+) -> Projection {
+    let mut projection = projection(semantics::calendar_cell_with_access(
+        &cell, column, labels, read_only,
+    ));
     for (attr, present) in [
         ("data-today", cell.is_today),
         ("data-outside", !cell.in_current_month),

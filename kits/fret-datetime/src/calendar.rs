@@ -693,7 +693,7 @@ impl CalendarState {
     }
 
     pub fn focus_date(&mut self, date: Date) -> CalendarKeyAction {
-        if !self.options.constraint.allows(date) {
+        if !self.allows_endpoint(date) {
             return CalendarKeyAction::Unchanged;
         }
         self.move_focus(date, self.viewport_for(date))

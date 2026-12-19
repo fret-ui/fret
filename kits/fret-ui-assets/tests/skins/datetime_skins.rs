@@ -551,6 +551,105 @@ fn time(hour: i8, minute: i8) -> Time {
 }
 
 #[test]
+fn read_only_date_time_picker_rejects_live_and_queued_day_clicks_but_can_browse() {
+    let labels = CalendarLocaleLabels::default();
+    let baseline = feb(29).to_datetime(time(13, 7));
+    let selected = Date::new(2024, 3, 1).unwrap().to_datetime(baseline.time());
+    let mut state = DateTimePickerState::new(
+        baseline,
+        DateFieldOptions::default(),
+        CalendarOptions::default(),
+        TimePickerOptions::default(),
+    )
+    .unwrap();
+    let mut store = DataStore::new();
+    let path = store.path("composite");
+    publish_date_time_picker(&mut store, path, &state, &labels);
+    let mut ui = mount(
+        "light",
+        false,
+        (480.0, 600.0),
+        "DateTimePicker(view: composite)",
+        store,
+    );
+    let picker = bind(&mut ui, "date_time_picker");
+    let project = |ui: &mut FretTester, state: &DateTimePickerState| {
+        ui.with_mount(|tree, store, _, mounted| {
+            assert!(picker.project_date_time_picker(tree, store, mounted, state, &labels));
+        })
+        .unwrap();
+        ui.settle(FRAME, 60).unwrap();
+    };
+    let dispatch = |ui: &mut FretTester, state: &mut DateTimePickerState, request| {
+        ui.with_mount(|tree, store, _, mounted| {
+            picker.date_time_picker_action(tree, store, mounted, state, request)
+        })
+        .unwrap()
+    };
+    project(&mut ui, &state);
+    focus(&mut ui, part(&picker, "grid"));
+    let mut live = LiveAccess::new(&mut ui);
+    let day = super::common::unique(&ui, Finder::Label("Friday, March 1, 2024"));
+    let click = live.action(&mut ui, day, Action::Click, None);
+    let update = dispatch(&mut ui, &mut state, click);
+    assert!(
+        update
+            .edits()
+            .any(|edit| edit.phase == EditPhase::Live && edit.value == selected)
+    );
+    assert!(
+        state
+            .blur()
+            .edits()
+            .any(|edit| edit.phase == EditPhase::Commit && edit.value == selected)
+    );
+    assert_eq!(state.value(), selected);
+
+    state.sync_external(baseline).unwrap();
+    ui.tree
+        .set_pseudo_state(picker.parts().root(), PseudoState::READ_ONLY, true);
+    let queued = dispatch(&mut ui, &mut state, click);
+    assert!(!queued.handled && queued.edits().count() == 0);
+    project(&mut ui, &state);
+    live.update(&mut ui);
+    let cell = live.node(day).unwrap();
+    assert!(!cell.data().supports_action(Action::Click));
+    let (target_node, target_tree) = cell.locate();
+    let request = ActionRequest {
+        action: Action::Click,
+        target_node,
+        target_tree,
+        data: None,
+    };
+    assert!(matches!(
+        live.bridge.action(&mut ui.tree, request),
+        ActionResult::Ignored
+    ));
+    assert_eq!(dispatch(&mut ui, &mut state, click).edits().count(), 0);
+    assert_eq!(state.displayed(), Some(baseline));
+    assert_eq!(
+        state.calendar().selection(),
+        CalendarSelection::Single(baseline.date())
+    );
+    assert_eq!(state.blur().edits().count(), 0);
+    for name in ["next_month", "next_year", "drill_up"] {
+        let button = part(&picker, name);
+        assert!(
+            live.node(button)
+                .unwrap()
+                .data()
+                .supports_action(Action::Click)
+        );
+        let request = live.action(&mut ui, button, Action::Click, None);
+        let update = dispatch(&mut ui, &mut state, request);
+        assert!(update.handled && update.edits().count() == 0);
+    }
+    assert_eq!(state.calendar().month(), Date::new(2025, 3, 1).unwrap());
+    assert_eq!(state.calendar().view(), fret_datetime::CalendarView::Month);
+    assert_eq!(state.value(), baseline);
+}
+
+#[test]
 fn official_segment_errors_follow_validation_and_clear_in_accesskit() {
     let labels = CalendarLocaleLabels::default();
     let date = feb(14);
@@ -699,6 +798,129 @@ fn official_segment_errors_follow_validation_and_clear_in_accesskit() {
 fn put_time(store: &mut DataStore, state: &TimePickerState) {
     let path = store.path(TIME_PICKER);
     publish_time_picker(store, path, state);
+}
+
+#[test]
+fn narrow_time_segments_stay_inside_both_picker_viewports() {
+    let labels = CalendarLocaleLabels::default();
+    let value = Time::new(13, 7, 5, 0).unwrap();
+    for hour_cycle in [HourCycle::Hour12, HourCycle::Hour24] {
+        let options = TimePickerOptions {
+            format: TimeFormatSpec {
+                hour_cycle,
+                show_seconds: true,
+            },
+            ..Default::default()
+        };
+        let time = TimePickerState::new(value, options.clone()).unwrap();
+        let composite = DateTimePickerState::new(
+            feb(29).to_datetime(value),
+            DateFieldOptions::default(),
+            CalendarOptions::default(),
+            options,
+        )
+        .unwrap();
+        for direction in ["ltr", "rtl"] {
+            let source = format!(
+                r#"@fret(1)
+import "@fret_ui/app"
+extern readonly time: TimePickerView = "{TIME_PICKER}"
+extern readonly composite: DateTimePickerView
+export component Main() {{
+    col(w: 100vw, h: 100vh, direction: .{direction}, bg: $AppTokens.surface.base) {{
+        TimePicker(view: time, label: "Time {direction}")
+        DateTimePicker(view: composite)
+    }}
+}}
+"#
+            );
+            let mut store = DataStore::new();
+            put_time(&mut store, &time);
+            let path = store.path("composite");
+            publish_date_time_picker(&mut store, path, &composite, &labels);
+            let mut ui = mount_asset(
+                crate::package_fixtures::fixture(&source),
+                "Main",
+                (180.0, 1000.0),
+                store,
+            );
+            let single = bind(&mut ui, "time_picker");
+            let combined = bind(&mut ui, "date_time_picker");
+            assert!(single.project_time_picker(&mut ui.tree, &time));
+            ui.with_mount(|tree, store, _, mounted| {
+                assert!(
+                    combined.project_date_time_picker(tree, store, mounted, &composite, &labels)
+                );
+            })
+            .unwrap();
+            for width in [180.0, 200.0, 240.0] {
+                for scale in [1.0, 2.0] {
+                    let mut viewport = ViewportMetrics::new([width, 1000.0]);
+                    viewport.root_font_size *= scale;
+                    ui.set_viewport(viewport);
+                    ui.settle(FRAME, 60).unwrap();
+                    for (name, picker) in [("TimePicker", &single), ("DateTimePicker", &combined)] {
+                        let mut previous = 0.0;
+                        for segment in time.segments() {
+                            let node = picker.time_segment_node(*segment).unwrap();
+                            let rect = ui.tree.visual_bounds(node).unwrap();
+                            assert!(
+                                rect.x >= -0.01
+                                    && rect.x + rect.width <= width + 0.01
+                                    && rect.width > 0.0
+                                    && rect.height > 0.0,
+                                "{name} {segment:?} {hour_cycle:?} {direction} {width}dp {scale}x: {rect:?}"
+                            );
+                            if *segment != TimeSegment::Meridiem {
+                                assert!(rect.x >= previous - 0.01, "digits must stay in LTR order");
+                                previous = rect.x + rect.width;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn capture_narrow_time_picker_in_both_directions() {
+    let Some(directory) = std::env::var_os("FRET_CAPTURE_P45_DATETIME_PNG_DIR") else {
+        return;
+    };
+    let state = TimePickerState::new(
+        Time::new(13, 7, 5, 0).unwrap(),
+        TimePickerOptions {
+            format: TimeFormatSpec {
+                hour_cycle: HourCycle::Hour12,
+                show_seconds: true,
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut store = DataStore::new();
+    put_time(&mut store, &state);
+    let mut ui = mount(
+        "light",
+        false,
+        (220.0, 340.0),
+        r#"col(w: 180dp, gap: 16dp) {
+        TimePicker(view: time, direction: .ltr, label: "Time LTR")
+        TimePicker(view: time, direction: .rtl, label: "Time RTL")
+    }"#,
+        store,
+    );
+    let mut viewport = ViewportMetrics::new([220.0, 340.0]);
+    viewport.root_font_size *= 2.0;
+    ui.set_viewport(viewport);
+    ui.settle(FRAME, 60).unwrap();
+    fret_test::golden::CpuGoldenRenderer::default()
+        .capture(&ui)
+        .unwrap()
+        .image
+        .save_png(&std::path::PathBuf::from(directory).join("timepicker-narrow-180dp-2x.png"))
+        .unwrap();
 }
 
 #[test]
