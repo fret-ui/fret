@@ -421,6 +421,7 @@ const STORIES: [Story; 24] = [
             "CanvasEditors",
             "DevTools",
             "DevToolsElement",
+            "StudioScrollArea",
             "LogRow",
         ],
         viewport: [720, 800],

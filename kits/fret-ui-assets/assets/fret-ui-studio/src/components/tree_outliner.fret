@@ -3,6 +3,8 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
+import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioIconButtonSkin } from "./icon_button.fret"
@@ -86,7 +88,14 @@ skin OutlinerActionSkin {
 }
 
 component OutlinerActionGlyph(glyph: AssetRef<Icon>, ink: Color) {
-    icon(glyph, size: 12dp, anchor: .center, color: ink, a11y: .decorative, hit: .none)
+    icon(
+        glyph,
+        size: $StudioTokens.control.icon_size_small,
+        anchor: .center,
+        color: ink,
+        a11y: .decorative,
+        hit: .none,
+    )
 }
 
 export(package) component OutlinerActionToggle(
@@ -337,10 +346,10 @@ export component TreeOutliner(
             align_y: .center,
             gap: $StudioTokens.space.sm,
             bg: $StudioTokens.surface.section,
-            border_bottom_width: 1px,
+            border_bottom_width: $StudioTokens.border.divider_width,
             border_color: $StudioTokens.border.default,
         ) as export part header: Skin<Paint> @visual_from(&outliner, .focused) {
-            when .focused { border_color: $StudioTokens.border.focus }
+            when .focused { border_color: $StudioTokens.focus.color }
             text(
                 label,
                 key: "title",
@@ -353,25 +362,29 @@ export component TreeOutliner(
             slot tools
         }
         if inline_rows && !suspended {
-            scroll_view(
-                w: 1fr,
-                h: view_height,
-                axis: .y,
-                overscroll: .contain,
-                bg: $StudioTokens.surface.track,
-                key: "rows",
-                focusable: false,
-            ) as export part viewport: Skin<Paint> {
-                OutlinerInlineRows(label: label, selection <=>? selection)
-                    as export part content = content: Skin<Layout, Paint> {
-                    on change(keys) => emit self::select(keys)
-                    fill {
-                        slot rows {
-                            for item in items ?? [] key item.id {
-                                TreeOutlinerRow(item: item) as part option {
-                                    on rename(key, label) => emit self::rename(key, label)
-                                    on cancel_rename(key) => emit self::cancel_rename(key)
-                                    on expand(key) => emit self::expand(key)
+            StudioScrollArea(w: 1fr, h: view_height, label: label) {
+                fill viewport {
+                    scroll_view(
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        overscroll: .contain,
+                        bg: $StudioTokens.surface.track,
+                        key: "rows",
+                        focusable: false,
+                    ) as export part viewport: Skin<Paint> {
+                        OutlinerInlineRows(label: label, selection <=>? selection)
+                            as export part content = content: Skin<Layout, Paint> {
+                            on change(keys) => emit self::select(keys)
+                            fill {
+                                slot rows {
+                                    for item in items ?? [] key item.id {
+                                        TreeOutlinerRow(item: item) as part option {
+                                            on rename(key, label) => emit self::rename(key, label)
+                                            on cancel_rename(key) => emit self::cancel_rename(key)
+                                            on expand(key) => emit self::expand(key)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -430,6 +443,7 @@ export component TreeOutliner(
                     }
                 }
                 scroll_view(
+                    skin: StudioScrollViewportSkin,
                     w: 1fr,
                     h: 100%,
                     axis: .y,

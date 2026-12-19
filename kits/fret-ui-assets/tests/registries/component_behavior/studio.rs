@@ -761,8 +761,9 @@ WorkbenchInspector(model: {
         let style = ui.tree.style(checkbox).unwrap();
         let decoration = style.decoration.unwrap();
         let palette = registry_palette("studio", theme);
-        assert_eq!(decoration.ring_width, 2.0);
-        assert_eq!(decoration.ring_offset, -2.0);
+        let width = if theme == "high-contrast" { 3.0 } else { 2.0 };
+        assert_eq!(decoration.ring_width, width);
+        assert_eq!(decoration.ring_offset, -width);
         assert_eq!(decoration.ring_color, palette("$text.on-accent"));
         assert!(
             contrast_over(decoration.ring_color, style.background) >= 3.0,
@@ -1791,7 +1792,7 @@ PropertyRow(label: "Roughness", reason: reason, disabled: is_disabled) {
     assert_eq!(input_before, input_after, "slot control must not remount");
     assert_eq!(
         ui.tree.node_foreground(label),
-        Color::from_srgb8(0x61, 0x61, 0x61, 0xFF)
+        Color::from_srgb8(0xA4, 0xA4, 0xA4, 0xFF)
     );
     assert_ne!(ui.tree.node_foreground(label), enabled_ink);
     assert!(ui.store.set(reason, "".into()));

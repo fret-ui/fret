@@ -16,10 +16,16 @@ export(package) skin StudioInputSkin {
     bg: $StudioTokens.surface.input
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
-    border: { width: 1px, color: $StudioTokens.border.control }
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     radius: $StudioTokens.radius.sm
     when .hover && !.disabled { border_color: $StudioTokens.border.strong }
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
     when .invalid {
         color: $StudioTokens.status.danger
         border_color: $StudioTokens.status.danger

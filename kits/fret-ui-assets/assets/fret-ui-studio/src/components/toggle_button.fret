@@ -17,7 +17,7 @@ skin ToggleSkin {
             @transition(prop: .bg, duration: 0ms, curve: .linear)
         }
     }
-    when .focus_visible { border_color: $StudioTokens.border.focus }
+    when .focus_visible { border_color: $StudioTokens.focus.color }
 }
 
 skin ToggleIconSkin(disabled: Bool = false) {

@@ -2,6 +2,7 @@ mod contrast;
 mod inspector;
 mod layout;
 mod overlays;
+cpu_only! { mod studio_foundations; }
 gpu_only! { mod pixels; }
 mod studio_panels;
 mod surface_updates;

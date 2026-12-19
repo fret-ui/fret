@@ -135,16 +135,22 @@ export component DevToolsElement(
 }
 
 skin DevToolsElementFocusSkin {
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
 }
 
 skin DevToolsElementChevronSkin {
     ...DevToolsElementFocusSkin
     radius: $StudioTokens.radius.xs
     color: $StudioTokens.text.secondary
-    border: { width: 1px, color: #0000 }
+    border: { width: $StudioTokens.border.control_width, color: #0000 }
 
-    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
@@ -605,7 +611,7 @@ export component DevTools(
                         gap: $StudioTokens.space.xs,
                         pad: $StudioTokens.space.sm,
                         bg: $StudioTokens.surface.section,
-                        border_bottom_width: 1px,
+                        border_bottom_width: $StudioTokens.border.divider_width,
                         border_color: $StudioTokens.border.default,
                         a11y_label: "Event filter",
                     ) {

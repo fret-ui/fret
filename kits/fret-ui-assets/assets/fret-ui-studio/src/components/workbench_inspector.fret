@@ -164,7 +164,10 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
             skin: StudioSelectionSkin,
             a11y_label: label,
             a11y_description: reason,
-            border: { width: 1px, color: $StudioTokens.border.control },
+            border: {
+                width: $StudioTokens.border.control_width,
+                color: $StudioTokens.border.control,
+            },
         ) as part trigger {
             when .checked || value == true || value == null {
                 bg: $StudioTokens.accent.primary
@@ -173,15 +176,17 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
             }
             when .focus_visible {
                 outline: {
-                    width: 2px,
-                    offset: -2px,
-                    color: value != false ? $StudioTokens.text.on_accent : $StudioTokens.border.focus,
+                    width: $StudioTokens.focus.width,
+                    offset: -$StudioTokens.focus.width,
+                    color: value != false ? $StudioTokens.text.on_accent : $StudioTokens.focus.color,
                 }
             }
             if value == true {
-                icon($Icons.check, size: 14dp, a11y: .decorative) as part glyph
+                icon($Icons.check, size: $StudioTokens.control.icon_size, a11y: .decorative)
+                    as part glyph
             } else if value == null {
-                icon($Icons.minus, size: 14dp, a11y: .decorative) as part glyph
+                icon($Icons.minus, size: $StudioTokens.control.icon_size, a11y: .decorative)
+                    as part glyph
             }
         }
     }
@@ -194,7 +199,7 @@ skin InspectorOptionSkin(high_contrast: Bool) {
     when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.text } }
     when .active && !.pressed {
         bg: $StudioTokens.surface.hover
-        border_color: $StudioTokens.border.focus
+        border_color: $StudioTokens.focus.color
     }
 }
 
@@ -225,16 +230,19 @@ component InspectorChoiceField(
             ) as part value_label {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            icon($Icons.chevron_down, size: 14dp, a11y: .decorative)
+            icon($Icons.chevron_down, size: $StudioTokens.control.icon_size, a11y: .decorative)
         }
         scroll_view(
             w: clamp(0dp, max(176dp, pct(100.0)), 100vw),
             radius: $StudioTokens.radius.md,
-            h: clamp(24dp, .fit, 220dp),
+            h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 220dp),
             axis: .y,
             overscroll: .contain,
             bg: $StudioTokens.surface.overlay,
-            border: { width: 1px, color: $StudioTokens.border.control },
+            border: {
+                width: $StudioTokens.border.control_width,
+                color: $StudioTokens.border.control,
+            },
             pad: $StudioTokens.space.xs,
         )
             as part content

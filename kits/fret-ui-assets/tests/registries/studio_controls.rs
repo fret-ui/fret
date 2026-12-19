@@ -670,8 +670,13 @@ fn studio_log_console_filters_rows_and_exports_virtual_body_state() {
     });
     tester.pump(Duration::ZERO).unwrap();
     let projection = keyed(&tester, "projection");
+    let area = tester
+        .tree
+        .find_by_key(external, "studio_scroll_area")
+        .unwrap();
+    assert_eq!(tester.tree.parent(area), Some(external));
     let viewport = package_fixtures::parts(&tester, "viewport")
-        .find(|&node| tester.tree.parent(node) == Some(external))
+        .find(|&node| tester.tree.parent(node) == Some(area))
         .unwrap();
     assert_eq!(
         tester.tree.find_by_key(viewport, "projection"),

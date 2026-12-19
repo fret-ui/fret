@@ -77,7 +77,7 @@ const hex_error: String = "Enter #RRGGBB or #RRGGBBAA."
 
 skin ColorMarkerSkin {
     border: { width: 2px, color: $StudioTokens.picker.marker_light }
-    outline: { width: 1px, color: $StudioTokens.picker.marker_dark }
+    outline: { width: $StudioTokens.border.divider_width, color: $StudioTokens.picker.marker_dark }
     radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill)
 }
 
@@ -124,7 +124,7 @@ component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
         w: $StudioDensityTokens.density.row,
         h: $StudioDensityTokens.density.row,
         bg: swatch.display,
-        border: { width: 1px, color: $StudioTokens.border.control },
+        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control },
         radius: $StudioTokens.radius.xs,
         a11y_label: swatch.label,
         disabled: disabled,
@@ -334,7 +334,9 @@ component PickerHueSlider(hue_label: String = "Hue", hue: Number, disabled: Bool
             a11y_label: hue_label,
             aria_valuetext: f"{round(hue):.0}°",
         ) as part thumb {
-            when .focus_visible { outline: { width: 2px, color: $StudioTokens.border.focus } }
+            when .focus_visible {
+                outline: { width: $StudioTokens.focus.width, color: $StudioTokens.focus.color }
+            }
         }
     }
 }
@@ -352,7 +354,9 @@ component PickerAlphaSlider(opacity_label: String = "Opacity", alpha: Number, di
             a11y_label: opacity_label,
             aria_valuetext: f"{round(alpha * 100.0):.0}%",
         ) as part thumb {
-            when .focus_visible { outline: { width: 2px, color: $StudioTokens.border.focus } }
+            when .focus_visible {
+                outline: { width: $StudioTokens.focus.width, color: $StudioTokens.focus.color }
+            }
         }
     }
 }
@@ -557,9 +561,9 @@ export component ColorPickerPopover(
                         ) as export part hue_track: Skin<Paint> {
                             when .focus_visible {
                                 outline: {
-                                    width: 2px,
-                                    offset: -2px,
-                                    color: $StudioTokens.border.focus,
+                                    width: $StudioTokens.focus.width,
+                                    offset: -$StudioTokens.focus.width,
+                                    color: $StudioTokens.focus.color,
                                 }
                             }
                         }
@@ -592,7 +596,11 @@ export component ColorPickerPopover(
                         a11y_label: has_projection ? opacity_label : "",
                     ) as export part alpha_track: Skin<Paint> {
                         when .focus_visible {
-                            outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
+                            outline: {
+                                width: $StudioTokens.focus.width,
+                                offset: -$StudioTokens.focus.width,
+                                color: $StudioTokens.focus.color,
+                            }
                         }
                         AlphaRamp(color: view.linear ?? view.plane_color)
                         slot alpha_track
@@ -637,9 +645,9 @@ export component ColorPickerPopover(
                         ) as export part exposure_track: Skin<Paint> {
                             when .focus_visible {
                                 outline: {
-                                    width: 2px,
-                                    offset: -2px,
-                                    color: $StudioTokens.border.focus,
+                                    width: $StudioTokens.focus.width,
+                                    offset: -$StudioTokens.focus.width,
+                                    color: $StudioTokens.focus.color,
                                 }
                             }
                             slot exposure_track

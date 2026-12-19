@@ -5,17 +5,27 @@ export enum SplitOrientation { Horizontal, Vertical }
 
 skin SplitHandleSkin(vertical: Bool = false) {
     border_color: $StudioTokens.border.separator
-    border_top_width: vertical ? 1px : 0px
-    border_start_width: vertical ? 0px : 1px
+    border_top_width: vertical ? $StudioTokens.border.divider_width : 0px
+    border_start_width: vertical ? 0px : $StudioTokens.border.divider_width
     when .hover && !.disabled {
         border_color: $StudioTokens.accent.text
-        @transition(prop: .border_color, duration: 90ms, curve: .ease_out)
+        @transition(
+            prop: .border_color,
+            duration: $StudioTokens.motion.hover_duration,
+            curve: .ease_out,
+        )
     }
     when (.pressed || .active) && !.disabled {
-        border_color: $StudioTokens.border.focus
+        border_color: $StudioTokens.focus.color
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }
-    when .focus_visible { outline: { width: 2px, offset: 1px, color: $StudioTokens.border.focus } }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: $StudioTokens.focus.offset,
+            color: $StudioTokens.focus.color,
+        }
+    }
     when .disabled { border_color: $StudioTokens.border.subtle }
 }
 
@@ -51,8 +61,8 @@ export component SplitPanel(
             slot first
         }
         frame(
-            w: vertical ? 1fr : 1px,
-            h: vertical ? 1px : 1fr,
+            w: vertical ? 1fr : $StudioTokens.border.divider_width,
+            h: vertical ? $StudioTokens.border.divider_width : 1fr,
             hit_slop: handle_hit_slop,
             cursor: vertical ? .row_resize : .col_resize,
             a11y_label: label,

@@ -1,0 +1,119 @@
+@fret(1)
+import { StudioTokens } from "../themes/dark.fret"
+
+export enum StudioScrollOrientation { Horizontal, Vertical, Both }
+
+export enum StudioScrollVisibility { Overlay, Always, Hover, Scrolling }
+
+export enum StudioOverscroll { Contain, Propagate }
+
+// A nested headless control would own the collection's content and option
+// parts. Keep those viewports in their owner's scope and share the same skin.
+export(package) skin StudioScrollViewportSkin {
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+}
+
+export skin StudioScrollTrackSkin {
+    bg: $StudioTokens.scrollbar.track
+    radius: $StudioTokens.scrollbar.radius
+    when .hover { bg: $StudioTokens.scrollbar.track_hover }
+}
+
+export skin StudioScrollThumbSkin {
+    ...StudioScrollViewportSkin
+    bg: $StudioTokens.scrollbar.thumb
+    radius: $StudioTokens.scrollbar.radius
+    when .hover { bg: $StudioTokens.scrollbar.thumb_hover }
+    when .pressed || .active { bg: $StudioTokens.scrollbar.thumb_dragging }
+}
+
+export component StudioScrollArea(
+    label: String = "Scroll area",
+    orientation: StudioScrollOrientation = .Vertical,
+    visibility: StudioScrollVisibility = .Overlay,
+    reverse: Bool = false,
+    content_padding: Length = 0dp,
+    overscroll: StudioOverscroll = .Contain,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::ScrollArea {
+    stack(
+        key: "studio_scroll_area",
+        w: 100%,
+        h: 240dp,
+        text_style: $StudioTokens.font.body,
+        ...root,
+        visibility: visibility == .Always ? "always" : visibility == .Scrolling ? "scrolling" : "hover",
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp,
+    ) {
+        // Hosts can supply the native viewport itself to keep virtual adapters
+        // and collection parts on their original scroll owner.
+        slot viewport(part: viewport) {
+            scroll_view(
+                key: "studio_scroll_area_viewport",
+                w: 100%,
+                h: 100%,
+                skin: StudioScrollViewportSkin,
+                axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
+                overscroll: overscroll == .Contain ? .contain : .propagate,
+                align_x: .stretch,
+                pad: content_padding,
+                a11y_label: label,
+            ) as export part viewport: Skin<Paint> {
+                flow(
+                    w: orientation == .Vertical ? 100% : .fit,
+                    h: orientation == .Horizontal ? 100% : .fit,
+                    dir: orientation == .Horizontal ? .row : .col,
+                    wrap: false,
+                    reverse: reverse,
+                    cross_stretch: true,
+                ) {
+                    slot
+                }
+            }
+        }
+        if orientation != .Horizontal {
+            frame(
+                key: "studio_scroll_area_track",
+                w: $StudioTokens.scrollbar.track_width,
+                h: orientation == .Both ? 100% - $StudioTokens.scrollbar.track_width : 100%,
+                anchor: .top_end,
+                hit: .opaque,
+                skin: StudioScrollTrackSkin,
+            ) as export part vertical_track: Skin<Paint> {
+                frame(
+                    key: "studio_scroll_area_thumb",
+                    w: $StudioTokens.scrollbar.thumb_width,
+                    h: $StudioTokens.scrollbar.min_thumb_length,
+                    hit_slop: $StudioTokens.scrollbar.hit_slop,
+                    skin: StudioScrollThumbSkin,
+                    a11y_label: label,
+                ) as export part vertical_thumb: Skin<Paint>
+            }
+        }
+        if orientation != .Vertical {
+            frame(
+                key: "studio_scroll_area_horizontal_track",
+                w: orientation == .Both ? 100% - $StudioTokens.scrollbar.track_width : 100%,
+                h: $StudioTokens.scrollbar.track_width,
+                anchor: .bottom_start,
+                hit: .opaque,
+                skin: StudioScrollTrackSkin,
+            ) as export part horizontal_track: Skin<Paint> {
+                frame(
+                    key: "studio_scroll_area_horizontal_thumb",
+                    w: $StudioTokens.scrollbar.min_thumb_length,
+                    h: $StudioTokens.scrollbar.thumb_width,
+                    hit_slop: $StudioTokens.scrollbar.hit_slop,
+                    skin: StudioScrollThumbSkin,
+                    a11y_label: label,
+                ) as export part horizontal_thumb: Skin<Paint>
+            }
+        }
+    }
+}

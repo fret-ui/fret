@@ -343,7 +343,10 @@ export component ColorField(
             h: 14dp,
             bg: swatch,
             radius: $StudioTokens.radius.xs,
-            border: { width: 1px, color: $StudioTokens.border.control },
+            border: {
+                width: $StudioTokens.border.control_width,
+                color: $StudioTokens.border.control,
+            },
             a11y: .decorative,
             hit: .none,
         ) as export part swatch: Skin<Paint> {}
@@ -397,7 +400,7 @@ export component AssetReferenceField(
         on press => emit self::activate()
         Icon(
             glyph: $Icons.folder,
-            size: 14dp,
+            size: $StudioTokens.control.icon_size,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
             a11y: .decorative,
         )

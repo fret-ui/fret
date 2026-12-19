@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Studio commands and chrome", "symbols": ["MenuBar", "Breadcrumb", "IconButton", "ToggleButton", "CommandPalette", "ContextMenu", "Submenu", "SplitPanel", "CanvasEditors", "DevTools", "DevToolsElement", "LogRow"], "viewport": [720, 800]}
+// fret-story {"schema": 1, "title": "Studio commands and chrome", "symbols": ["MenuBar", "Breadcrumb", "IconButton", "ToggleButton", "CommandPalette", "ContextMenu", "Submenu", "SplitPanel", "CanvasEditors", "DevTools", "DevToolsElement", "StudioScrollArea", "LogRow"], "viewport": [720, 800]}
 @fret(1)
 @story("studio.tools")
 
@@ -115,6 +115,12 @@ export component Story() {
         }
         studio::DevTools()
         studio::DevToolsElement()
-        studio::LogRow(entry: { level: .Info, message: "Scene loaded", time: "00:00" })
+        studio::StudioScrollArea(label: "Activity", h: 48dp, visibility: .Always) {
+            fill {
+                studio::LogRow(entry: { level: .Info, message: "Scene loaded", time: "00:00" })
+                studio::LogRow(entry: { level: .Info, message: "Preview ready", time: "00:01" })
+                studio::LogRow(entry: { level: .Info, message: "Saved", time: "00:02" })
+            }
+        }
     }
 }

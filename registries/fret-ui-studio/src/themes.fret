@@ -1,4 +1,6 @@
 @fret(1)
+export import "./themes/app_bridge.fret"
+
 export import "./themes/dark.fret"
 
 export import "./themes/density.fret"

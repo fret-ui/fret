@@ -3,6 +3,8 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
+import { StudioScrollArea } from "./scroll_area.fret"
+
 import { StudioDensityTokens } from "../themes/density.fret"
 
 import { StudioAction, StudioSelectionSkin } from "./icon_button.fret"
@@ -250,7 +252,7 @@ skin LogHeaderSkin(compact: Bool = false) {
     pad_x: $StudioTokens.space.sm
     gap: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section
-    border_bottom_width: 1px
+    border_bottom_width: $StudioTokens.border.divider_width
     border_color: $StudioTokens.border.default
     when compact {
         pad_x: $StudioTokens.space.xs
@@ -263,7 +265,12 @@ skin LogFiltersSkin(compact: Bool = false) {
     gap: $StudioTokens.space.sm
     pad_y: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section
-    when !compact { border_top: { width: 1px, color: $StudioTokens.border.default } }
+    when !compact {
+        border_top: {
+            width: $StudioTokens.border.divider_width,
+            color: $StudioTokens.border.default,
+        }
+    }
     when compact {
         w: clamp(5.5rem, 1fr, 100%)
         gap: $StudioTokens.space.xs
@@ -465,81 +472,87 @@ export component LogConsole(
                 slot tools
             }
         }
-        scroll_view(
-            w: 1fr,
-            h: view_height,
-            axis: .y,
-            overscroll: .contain,
-            bg: $StudioTokens.surface.input,
-            a11y_label: label,
-        ) as export part viewport: Skin<Layout, Paint> {
-            col(w: 1fr, h: .fit) {
-                slot rows(
-                    query: search,
-                    info: info,
-                    warning: warning,
-                    error: error,
-                    success: success,
-                    collapse: collapse,
-                ) {
-                    // Keep the trailing gutter on the last line. With no visible rows
-                    // the empty state has a full line to itself, even without counts.
-                    flow(w: 1fr, dir: .row, wrap: true, align_y: .stretch) {
-                        if !show_empty {
-                            for entry, index in rows key (
-                                entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
-                            ) {
-                                if log_visible(entry.level, levels) {
-                                    let offset = index % 16
-                                    LogScan(
-                                        rows: rows,
-                                        entry: entry,
-                                        levels: levels,
-                                        index: index,
-                                        step: -1,
-                                        limit: collapse ? offset : 0,
+        StudioScrollArea(w: 1fr, h: view_height, label: label) {
+            fill viewport {
+                scroll_view(
+                    w: 1fr,
+                    h: 100%,
+                    axis: .y,
+                    overscroll: .contain,
+                    bg: $StudioTokens.surface.input,
+                    a11y_label: label,
+                ) as export part viewport: Skin<Layout, Paint> {
+                    col(w: 1fr, h: .fit) {
+                        slot rows(
+                            query: search,
+                            info: info,
+                            warning: warning,
+                            error: error,
+                            success: success,
+                            collapse: collapse,
+                        ) {
+                            // Keep the trailing gutter on the last line. With no visible rows
+                            // the empty state has a full line to itself, even without counts.
+                            flow(w: 1fr, dir: .row, wrap: true, align_y: .stretch) {
+                                if !show_empty {
+                                    for entry, index in rows key (
+                                        entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
                                     ) {
-                                        fill result(previous) {
-                                            if previous == 0 {
-                                                LogScan(
-                                                    rows: rows,
-                                                    entry: entry,
-                                                    levels: levels,
-                                                    index: index,
-                                                    step: 1,
-                                                    limit: collapse ? 15 - offset : 0,
-                                                ) {
-                                                    fill result(following) {
-                                                        let repeats = max(1, entry.repeats) + following
-                                                        LogRow(
+                                        if log_visible(entry.level, levels) {
+                                            let offset = index % 16
+                                            LogScan(
+                                                rows: rows,
+                                                entry: entry,
+                                                levels: levels,
+                                                index: index,
+                                                step: -1,
+                                                limit: collapse ? offset : 0,
+                                            ) {
+                                                fill result(previous) {
+                                                    if previous == 0 {
+                                                        LogScan(
+                                                            rows: rows,
                                                             entry: entry,
-                                                            w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
-                                                            pad_end: check_filtered ? 0dp : $StudioTokens.space.sm,
-                                                            repeat_label: repeats > 1 ? f"×{repeats}" : "",
-                                                        )
+                                                            levels: levels,
+                                                            index: index,
+                                                            step: 1,
+                                                            limit: collapse ? 15 - offset : 0,
+                                                        ) {
+                                                            fill result(following) {
+                                                                let repeats = max(1, entry.repeats) + following
+                                                                LogRow(
+                                                                    entry: entry,
+                                                                    w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
+                                                                    pad_end: check_filtered ? 0dp : $StudioTokens.space.sm,
+                                                                    repeat_label: repeats > 1 ? f"×{repeats}" : "",
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
-                        if show_empty || check_filtered {
-                            col(w: 1fr) @container(axis: .inline) {
-                                col(w: 1fr) {
-                                    when container.w <= $StudioTokens.space.sm { display: .none }
-                                    slot empty {
-                                        text(
-                                            empty_label,
-                                            w: 1fr,
-                                            pad: $StudioTokens.space.lg,
-                                            color: $StudioTokens.text.secondary,
-                                            a11y_role: .status,
-                                            a11y_live: .polite,
-                                            aria_valuetext: empty_label,
-                                            selectable: false,
-                                        )
+                                if show_empty || check_filtered {
+                                    col(w: 1fr) @container(axis: .inline) {
+                                        col(w: 1fr) {
+                                            when container.w <= $StudioTokens.space.sm {
+                                                display: .none
+                                            }
+                                            slot empty {
+                                                text(
+                                                    empty_label,
+                                                    w: 1fr,
+                                                    pad: $StudioTokens.space.lg,
+                                                    color: $StudioTokens.text.secondary,
+                                                    a11y_role: .status,
+                                                    a11y_live: .polite,
+                                                    aria_valuetext: empty_label,
+                                                    selectable: false,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

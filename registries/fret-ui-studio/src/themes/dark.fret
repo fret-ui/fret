@@ -19,14 +19,14 @@ export tokens StudioTokens as studio {
     text {
         primary: Color = #ECECEC
         secondary: Color = #B4B4B4
-        muted: Color = #A1A1A1
-        disabled: Color = #616161
-        on_accent: Color = #FFFFFF
+        muted: Color = #A9A9A9
+        disabled: Color = #A4A4A4
+        on_accent: Color = #091426
     }
     accent {
-        primary: Color = #2E6FD8
-        hover: Color = #3273DC
-        active: Color = #255DB8
+        primary: Color = #70ACFF
+        hover: Color = #8ABDFF
+        active: Color = #5999EE
         text: Color = #7CB4FF
         subtle: Color = #1E2634
     }
@@ -35,17 +35,55 @@ export tokens StudioTokens as studio {
         range: Color = #7CB4FF
     }
     control {
+        icon_size: Length = 14dp
+        icon_size_small: Length = 12dp
+        padding_x: Length = 6dp
+        padding_y: Length = 3dp
+        minimum_hit_extent: Length = 24dp
         disabled_opacity: Ratio = 0.5
     }
     border {
-        hairline: Color = #2C2C2C
-        subtle: Color = #333333
-        separator: Color = #393939
-        default: Color = #434343
-        control: Color = #797979
-        strong: Color = #8C8C8C
+        hairline_width: Length = 1px
+        control_width: Length = 1px
+        divider_width: Length = 1px
+        hairline: Color = #818181
+        subtle: Color = #848484
+        separator: Color = #878787
+        default: Color = #898989
+        control: Color = #929292
+        strong: Color = #A8A8A8
         focus: Color = #66A6FF
         choice_focus_width: Length = 0px
+    }
+    focus {
+        width: Length = 2px
+        offset: Length = 1px
+        color: Color = $studio.border.focus
+        invalid_color: Color = $studio.status.danger
+    }
+    motion {
+        hover_duration: Duration = 80ms
+        popup_duration: Duration = 90ms
+        tooltip_delay: Duration = 450ms
+        tooltip_close_delay: Duration = 120ms
+    }
+    scrollbar {
+        track_width: Length = 8dp
+        thumb_width: Length = 6dp
+        min_thumb_length: Length = 24dp
+        hit_slop: Length = 6dp
+        radius: Length = $studio.radius.full
+        track: Color = #00000000
+        track_hover: Color = $studio.surface.overlay
+        thumb: Color = $studio.border.control
+        thumb_hover: Color = $studio.text.secondary
+        thumb_dragging: Color = $studio.border.focus
+    }
+    elevation {
+        control: String = "0 1 2 #00000026"
+        menu: String = "0 4 12 #00000052"
+        popover: String = "0 6 16 #00000066"
+        dialog: String = "0 12 28 #00000080"
     }
     rim {
         highlight: Color = #FFFFFF0F
@@ -134,7 +172,7 @@ export tokens StudioTokens as studio {
     }
     font {
         sans: String = "Inter Variable, Inter, Noto Sans, system-ui, sans-serif"
-        ui: String = $studio.font.sans
+        ui: String = "Inter Variable"
         mono: String = "JetBrains Mono, ui-monospace, monospace"
         size_2xs: Length = 0.6875rem
         xs: Length = $studio.font.size_2xs
@@ -142,7 +180,11 @@ export tokens StudioTokens as studio {
         size_md: Length = 0.75rem
         size_lg: Length = 1rem
         line_height: RatioScale = 1.4x
-        body: TextStyle = { font_size: $studio.font.size_md, line_height: $studio.font.line_height }
+        body: TextStyle = {
+            font_family: $studio.font.ui,
+            font_size: $studio.font.size_md,
+            line_height: $studio.font.line_height,
+        }
     }
 }
 
