@@ -270,3 +270,48 @@ fn environment_changes_restyle_a_mounted_surface_and_preserve_a_wayland_theme_ev
         .unwrap();
     assert_eq!(token(&ui, "$env.bp"), Some("xl".into()));
 }
+
+#[test]
+fn app_hud_scale_survives_resize_dpi_and_theme_changes() {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = parse_blueprint("@fret(1)\nexport component Main() { frame(w: 24dp) }")
+        .unwrap()
+        .compile(&[])
+        .unwrap()
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let root = mount.root();
+    let child = tree.children(root)[0];
+    let viewport = ViewportMetrics::new([240.0, 120.0]);
+    store.set_surface_environment(
+        &tree,
+        root,
+        SurfaceEnvironment::new(viewport, 1.0, 1.0).with_hud_scale(1.5),
+    );
+    let mut ui = HostedSurface::new(tree, store, Default::default(), root);
+    let mut app = App {
+        mount,
+        breakpoints: Breakpoints::default(),
+    };
+    let mut text = TextLayoutCache::new();
+    let mut input = SurfaceFrameInput::new(root, viewport, 1.0, 0.0);
+    let mut env = HostEnvironment::default();
+    for (pixels, dpi, theme) in [
+        ([320, 180], 1.0, None),
+        ([640, 360], 2.0, None),
+        ([640, 360], 2.0, Some(Theme::Dark)),
+    ] {
+        env.refresh(HostEnvironment::default(), theme);
+        env.sync(
+            SurfaceId::ROOT,
+            &mut ui,
+            &mut app,
+            &mut input,
+            SurfaceCoordinates::new(pixels, dpi, 1.0),
+        );
+        ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
+            .unwrap();
+        assert_eq!(ui.store.surface_hud_scale(ui.tree.id(), root), 1.5);
+        assert_eq!(ui.tree.bounds(child).unwrap().width, 36.0);
+    }
+}

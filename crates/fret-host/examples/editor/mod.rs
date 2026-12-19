@@ -805,6 +805,7 @@ impl Workspace {
             payload,
             source,
             source_kind,
+            seat,
             ..
         } = action
         else {
@@ -883,9 +884,12 @@ impl Workspace {
             Some("editor.asset_zoom_out") => self.assets.zoom_by(-1)?,
             Some("editor.select_asset") => {
                 if let Some(key) = payload.as_ref().and_then(UiValue::as_u64) {
-                    self.assets
-                        .select(&RowKey::Uint(key), ui.tree.input_modifiers());
-                    self.assets.publish_selection(&mut ui.store);
+                    self.assets.select(
+                        seat,
+                        &RowKey::Uint(key),
+                        ui.tree.input_modifiers_for_seat(ui.root, seat),
+                    );
+                    self.assets.publish_selection(seat, &mut ui.store);
                 }
             }
             Some("editor.select_assets") => {
@@ -902,11 +906,15 @@ impl Workspace {
                         .and_then(|id| ui.controls.collection(id))
                         .and_then(fret_base::Collection::highlighted_row_key)
                     {
-                        self.assets.select(key, ui.tree.input_modifiers());
+                        self.assets.select(
+                            seat,
+                            key,
+                            ui.tree.input_modifiers_for_seat(ui.root, seat),
+                        );
                     } else {
-                        self.assets.merge_visible_selection(keys);
+                        self.assets.merge_visible_selection(seat, keys);
                     }
-                    let canonical = self.assets.publish_selection(&mut ui.store);
+                    let canonical = self.assets.publish_selection(seat, &mut ui.store);
                     let path = ui.store.path("editor.grid_selection");
                     if let Some(key) = edit_key
                         && let Some(revision) = ui.store.revision(path)
@@ -1765,17 +1773,14 @@ impl HostApp for Editor {
                     return Ok(());
                 }
 
-                let scale = runtime
+                let hud_scale = runtime
                     .frame
                     .store
-                    .surface_environment_path(runtime.frame.tree.id(), mount.root(), "$env.scale")
-                    .and_then(|path| runtime.frame.store.get(path))
-                    .and_then(UiValue::as_f64)
-                    .unwrap_or(1.0);
+                    .surface_hud_scale(runtime.frame.tree.id(), mount.root());
                 report(palette::fit_results(
                     runtime.frame.tree,
                     *palette_results,
-                    scale as f32,
+                    hud_scale,
                 ));
                 report(hierarchy.project(runtime.frame.tree, runtime.frame.store, document));
                 if inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)? {

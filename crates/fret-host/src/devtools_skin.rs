@@ -44,11 +44,7 @@ impl Appearance {
         } else {
             "dark"
         };
-        let density = preference("$env.scale")
-            .and_then(UiValue::as_f64)
-            .map(|scale| scale as f32)
-            .filter(|scale| scale.is_finite() && *scale > 0.0)
-            .unwrap_or(1.0);
+        let density = store.surface_hud_scale(tree.id(), root);
         Self {
             theme,
             row_height: ROW_HEIGHT_DP * density,
@@ -467,11 +463,19 @@ export component CustomRow() {
 
         let mut env = fret_data::SurfaceEnvironment::new(
             fret_core::layout::ViewportMetrics::new([320.0, 240.0]),
-            96.0,
+            2.0,
             2.0,
         );
         env.color_scheme = Some(fret_data::ColorScheme::Light);
         store.set_surface_environment(&tree, root, env);
+        appearance
+            .refresh_with_skin(&mut tools, &mut tree, &mut store, root, &mut [], &skin)
+            .unwrap();
+        assert_eq!(
+            store.get(store.find_path(Appearance::HEIGHT).unwrap()),
+            Some(&UiValue::Length(Length::Px(24.0)))
+        );
+        store.set_surface_environment(&tree, root, env.with_hud_scale(2.0));
         let scaled = custom_skin(40.0);
         appearance
             .refresh_with_skin(&mut tools, &mut tree, &mut store, root, &mut [], &scaled)
@@ -520,7 +524,7 @@ export component CustomRow() {
         let prior = appearance;
         let mut env = fret_data::SurfaceEnvironment::new(
             fret_core::layout::ViewportMetrics::new([320.0, 240.0]),
-            96.0,
+            1.0,
             1.0,
         );
         env.high_contrast = true;

@@ -673,7 +673,9 @@ export component Main() {{ TimelineEditor(mode: "Split", w: 1100px, h: {height}p
         )
     };
     let mut ui = studio_fixture(&source(190), (1100.0, 190.0));
-    ui.set_scale_factor(2.0).unwrap();
+    ui.set_environment(
+        fret_data::SurfaceEnvironment::new(ui.viewport(), 2.0, 2.0).with_hud_scale(2.0),
+    );
     ui.pump_until_settled().unwrap();
     let divider = fret_test::Finder::Role(SemanticsRole::Splitter).find(&ui.snapshot())[0];
     let tight = ui.tree.semantic_node(divider).unwrap().numeric.unwrap();
@@ -685,17 +687,21 @@ export component Main() {{ TimelineEditor(mode: "Split", w: 1100px, h: {height}p
         assert!(rect.y + rect.height <= 190.0, "{rect:?}");
     }
     let mut ui = studio_fixture(&source(650), (1100.0, 650.0));
-    ui.set_scale_factor(2.0).unwrap();
-    ui.pump_until_settled().unwrap();
-    let divider = fret_test::Finder::Role(SemanticsRole::Splitter).find(&ui.snapshot())[0];
-    let range = ui.tree.semantic_node(divider).unwrap().numeric.unwrap();
-    let panel = ui.tree.bounds(ui.tree.parent(divider).unwrap()).unwrap();
-    let available = f64::from(panel.height - ui.tree.bounds(divider).unwrap().height);
-    assert!(
-        (range.min * available - 128.0).abs() < 0.01,
-        "{range:?} {available}"
-    );
-    assert!(((1.0 - range.max) * available - 128.0).abs() < 0.01);
+    for (hud, minimum) in [(1.0, 64.0), (2.0, 128.0)] {
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(ui.viewport(), 2.0, 2.0).with_hud_scale(hud),
+        );
+        ui.pump_until_settled().unwrap();
+        let divider = fret_test::Finder::Role(SemanticsRole::Splitter).find(&ui.snapshot())[0];
+        let range = ui.tree.semantic_node(divider).unwrap().numeric.unwrap();
+        let panel = ui.tree.bounds(ui.tree.parent(divider).unwrap()).unwrap();
+        let available = f64::from(panel.height - ui.tree.bounds(divider).unwrap().height);
+        assert!(
+            (range.min * available - minimum).abs() < 0.01,
+            "{range:?} {available}"
+        );
+        assert!(((1.0 - range.max) * available - minimum).abs() < 0.01);
+    }
 }
 
 #[test]

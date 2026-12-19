@@ -374,7 +374,7 @@ fn public_key(key: &ValueKey) -> Result<u64, BundleError> {
 #[derive(Clone, PartialEq)]
 struct Constraints {
     cross: f32,
-    scale: [f32; 3],
+    scale: [f32; 4],
     estimate: [Option<f32>; 2],
     locale: Option<u64>,
     catalog: super::dirty::LocaleKey,
@@ -1311,8 +1311,9 @@ impl MountedBundle {
                 };
                 let constraints = Constraints {
                     cross,
-                    scale: environment.map_or([1.0, 1.0, 16.0], |env| {
+                    scale: environment.map_or([1.0, 1.0, 1.0, 16.0], |env| {
                         [
+                            env.scale, // Text shaping quantizes row heights in physical pixels.
                             env.effective_hud_scale(),
                             env.font_scale,
                             env.viewport.root_font_size,

@@ -2503,11 +2503,11 @@ fn host_value_inner(
         return None;
     }
     if let Some(length) = value.as_length() {
-        return length.to_core(1.0).map(UiValue::Length);
+        return length.to_core(value.density()).map(UiValue::Length);
     }
     match value.as_size() {
         Some(vm::SizeValue::Simple(vm::SizeAtom::Length(length))) => {
-            return length.to_core(1.0).map(UiValue::Length);
+            return length.to_core(value.density()).map(UiValue::Length);
         }
         Some(vm::SizeValue::Simple(vm::SizeAtom::Auto)) => {
             return Some(UiValue::Length(Length::Auto));
@@ -2879,6 +2879,57 @@ mod tests {
     }
 
     #[test]
+    fn action_and_controller_lengths_use_the_surface_hud_scale() {
+        use fret_core::layout::Length;
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+action resize(Length)
+export component Main() {
+    button &trigger(w: 24dp, gap: 24dp) {
+        on click => emit resize(24dp)
+    }
+}"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let env = SurfaceEnvironment::new(ViewportMetrics::new([240.0, 120.0]), 2.0, 2.0);
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_actions(&["resize"])
+                    .with_environment(env.with_hud_scale(1.5))
+                    .with(|options| options.capture_properties = true),
+            )
+            .unwrap();
+        let button = mount.named_node("trigger").unwrap();
+        for (hud, px) in [(1.5, 36.0), (1.0, 24.0)] {
+            mount.set_surface_environment(env.with_hud_scale(hud));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let expected = UiValue::Length(Length::Px(px));
+            for prop in ["gap", "w"] {
+                assert_eq!(
+                    mount.active_property(&store, button, prop),
+                    Some(&expected),
+                    "{prop}"
+                );
+            }
+            assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+            let actions: Vec<_> = store
+                .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+                .unwrap()
+                .into_actions()
+                .collect();
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger {payload: Some(value), ..}] if *value == expected),
+                "{actions:?}"
+            );
+        }
+    }
+
+    #[test]
     fn dispatch_pins_one_snapshot_across_reentrant_and_concurrent_publication() {
         let bundle = FretBundle::compile_single_module(
             r#"@fret(1)
@@ -2900,7 +2951,7 @@ export component Main() {
         )
         .unwrap();
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-        let environment = SurfaceEnvironment::new(ViewportMetrics::new([240.0, 120.0]), 96.0, 1.0);
+        let environment = SurfaceEnvironment::new(ViewportMetrics::new([240.0, 120.0]), 1.0, 1.0);
         let mut mount = bundle
             .mount(
                 "Main",

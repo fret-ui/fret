@@ -522,12 +522,14 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
     let s3 = SurfaceId(12);
     let s4 = SurfaceId(13);
     let items = [s1, s2, s3, s4].map(|s| ItemId::try_new(s.0).unwrap());
-    let dock = Dockspace::from_layout(
-        DockLayout::single(DockNode::tabs(items)),
+    let hidden = ItemId::const_new::<14>();
+    let mut dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::tabs(items.into_iter().chain([hidden]))),
         DockPolicy::default(),
     )
     .unwrap();
     let mut chrome = DockChromeState::new();
+    assert!(dock.set_item_visibility(hidden, false).unwrap());
     chrome.strip_config.min_tab_width = 120.0;
     chrome.strip_config.max_tab_width = 120.0;
     let mut text = TextLayoutCache::new();
@@ -605,7 +607,20 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
     assert_eq!(
         tabs.len(),
         4,
-        "all tabs including overflowed members must be exposed to AT"
+        "visible tabs including overflowed members must be exposed to AT"
+    );
+    let group = dock.item_location(hidden).unwrap().node;
+    let key = TabKey::Item(hidden);
+    assert!(
+        a11y.published_chrome_node(DockChromeAction::ActivateTab {
+            tabs_node: group,
+            key
+        })
+        .is_none()
+    );
+    assert!(
+        a11y.published_chrome_node(DockChromeAction::CloseTab { key })
+            .is_none()
     );
     assert!(
         tabs.iter()
@@ -991,6 +1006,101 @@ fn dropped_chrome_candidate_keeps_modal_fence_until_visibility_commit() {
 }
 
 #[test]
+fn floating_header_click_accepts_only_its_own_raise_and_hides_occluded_actions() {
+    use crate::session::{PointerClearance, docking::dock_metrics};
+    use dockspace::{DockRoot, DockSurface, FloatingId, FloatingSpec, LogicalRect, RootId};
+    use fret_dockspace::dockspace_chrome::{HeaderActionId, HeaderActionSlot};
+    let [back, front] = [SURFACE, SIBLING].map(|s| ItemId::try_new(s.0).unwrap());
+    let mapping = SurfaceCoordinates::new([800, 600], 1., 1.).mapping();
+    for (covered, external_change) in [(true, false), (false, false), (false, true)] {
+        let mut host = session(DockNode::tabs([back, front]));
+        let mut surface = DockSurface::new(
+            dockspace::MAIN_SURFACE,
+            DockRoot::new(RootId::const_new::<3>(), DockNode::pane(back)),
+        );
+        surface.main = None;
+        for (item, x) in [(back, 20.), (front, if covered { 20. } else { 400. })] {
+            surface.floating.push(FloatingSpec::new(
+                FloatingId::try_new(item.get()).unwrap(),
+                DockRoot::new(RootId::try_new(item.get()).unwrap(), DockNode::pane(item)),
+                LogicalRect::new(x, 50., 280., 190.).unwrap(),
+            ));
+        }
+        host.set_dockspace(DockLayout::new([surface]).unwrap())
+            .unwrap();
+        let dock = host.dock.as_mut().unwrap();
+        let group = dock.dock.item_location(back).unwrap().node;
+        let action = HeaderActionId::Pin;
+        dock.chrome
+            .set_header_actions(group, &[], &[HeaderActionSlot::new(action, 28., 1)]);
+        let frame = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        let point = frame
+            .floating_header(FloatingId::try_new(back.get()).unwrap())
+            .unwrap()
+            .header()
+            .action_bounds(action)
+            .unwrap()
+            .center();
+        dock.present_for_test(frame, mapping).unwrap();
+        dock.a11y.set_active(true);
+        publish_accessibility(&mut host, SURFACE);
+        let dock = host.dock.as_mut().unwrap();
+        let published = dock
+            .a11y
+            .published_chrome_node(DockChromeAction::HeaderAction { group, action });
+        assert_eq!(published.is_some(), !covered);
+        if covered {
+            continue;
+        }
+        let frame = &dock.presented.as_ref().unwrap().surface;
+        let (_, press) = dock
+            .input
+            .pointer_down(
+                &mut dock.dock,
+                &mut dock.chrome,
+                frame,
+                point,
+                PointerButton::Primary,
+                PointerClearance::Unobstructed,
+                &dock_metrics(),
+            )
+            .unwrap();
+        assert!(press.manipulating && !frame.matches(&dock.dock));
+        assert!(dock.published_chrome_action(published.unwrap()).is_none());
+        if external_change {
+            assert!(
+                dock.dock
+                    .bring_floating_to_front(
+                        dockspace::MAIN_SURFACE,
+                        FloatingId::try_new(front.get()).unwrap()
+                    )
+                    .unwrap()
+            );
+        }
+        let release = dock
+            .input
+            .pointer_up(
+                &mut dock.dock,
+                &mut dock.chrome,
+                frame,
+                point,
+                PointerButton::Primary,
+                &dock_metrics(),
+            )
+            .unwrap();
+        assert_eq!(
+            release.header_action,
+            (!external_change).then_some((group, action))
+        );
+        if !external_change {
+            assert!(dock.header_action_visible(group, action));
+        }
+    }
+}
+
+#[test]
 fn dock_08_accesskit_click_switches_only_the_presented_edge_mode() {
     use crate::session::{
         DockMetrics,
@@ -1049,6 +1159,29 @@ fn dock_08_accesskit_click_switches_only_the_presented_edge_mode() {
                 driver.dispatch_dock_chrome(&NoWindows, true, request(Action::Click));
                 assert_eq!(driver.session.edge_dock_mode(side), Some(mode));
                 // A second request against stale geometry cannot immediately undo the change.
+                driver.dispatch_dock_chrome(&NoWindows, true, request(Action::Click));
+                assert_eq!(driver.session.edge_dock_mode(side), Some(mode));
+
+                let present = |host: &mut HostSession, open| {
+                    let dock = host.dock.as_mut().unwrap();
+                    dock.dock
+                        .set_edge_dock_open(dockspace::MAIN_SURFACE, side, open)
+                        .unwrap();
+                    let frame = dock
+                        .prepare(&(), &mut host.text, mapping.logical_size(), mapping.scale())
+                        .unwrap();
+                    dock.present_for_test(frame, mapping).unwrap();
+                    publish_accessibility(host, SURFACE);
+                    host.dock
+                        .as_ref()
+                        .unwrap()
+                        .a11y
+                        .published_chrome_node(action)
+                };
+                assert_eq!(present(&mut driver.session, false), Some(target_node));
+                assert_eq!(present(&mut driver.session, true), None);
+                let replacement = present(&mut driver.session, false).unwrap();
+                assert_ne!(replacement, target_node);
                 driver.dispatch_dock_chrome(&NoWindows, true, request(Action::Click));
                 assert_eq!(driver.session.edge_dock_mode(side), Some(mode));
             }

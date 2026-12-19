@@ -694,6 +694,10 @@ impl<'a> ValueRef<'a> {
         }
     }
 
+    pub(in crate::runtime) fn density(self) -> f32 {
+        self.read.scope.inputs.density()
+    }
+
     pub(in crate::runtime) fn as_length(self) -> Option<LengthValue> {
         match self.public()? {
             Payload::Length(v) => Some(v),

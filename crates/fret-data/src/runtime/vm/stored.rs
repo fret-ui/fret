@@ -201,7 +201,11 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
             Payload::Text(text) => self.text(text)?,
             Payload::Asset(id) => UiValue::U64(u64::from(id)),
             Payload::Length(value) | Payload::Size(SizeAtom::Length(value)) if action => {
-                UiValue::Length(value.to_core(1.0).ok_or(VmFault::Type)?)
+                UiValue::Length(
+                    value
+                        .to_core(read.scope.inputs.density())
+                        .ok_or(VmFault::Type)?,
+                )
             }
             Payload::Size(SizeAtom::Auto) if action => UiValue::Length(Length::Auto),
             Payload::Size(_) | Payload::SizeClamp(_) | Payload::StoredSizeClamp(_) if action => {

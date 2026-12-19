@@ -220,7 +220,7 @@ pub(super) fn is_open(ui: &HostedSurface, panel: NodeId) -> bool {
 pub(super) fn fit_results(
     tree: &mut fret_core::UiTree,
     results: NodeId,
-    scale: f32,
+    hud_scale: f32,
 ) -> std::result::Result<(), fret_core::TreeError> {
     use fret_core::layout::{AxisSizing, Length};
     let Some(AxisSizing::BoundedFit { min, .. }) = tree.style(results).and_then(|s| s.h) else {
@@ -241,7 +241,7 @@ pub(super) fn fit_results(
     };
     // The authored maximum is independent of previous snaps. Reserve the popup's bottom inset.
     let bottom = (popup.y + popup.height - list.y - list.height).max(0.0);
-    let cap = (176.0 * scale).min((view.y + view.height - list.y - bottom).max(0.0));
+    let cap = (176.0 * hud_scale).min((view.y + view.height - list.y - bottom).max(0.0));
     let mut origin = None;
     let mut snapped = cap;
     for &child in tree.children(results) {

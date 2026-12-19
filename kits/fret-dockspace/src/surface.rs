@@ -57,6 +57,7 @@ pub struct SolvedOpenPopup {
 
 /// Front-to-back hit-test result on a [`SolvedSurface`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum SurfaceHit {
     /// A selectable overflow entry.
     PopupRow {
@@ -804,7 +805,11 @@ impl SolvedSurface {
 
     /// Checks the engine version and geometry configuration against this frame.
     pub fn matches(&self, dock: &Dockspace) -> bool {
-        dock.version() == self.0.version && dock.config() == &self.0.config
+        dock.version() == self.0.version && self.config_matches(dock)
+    }
+
+    pub(crate) fn config_matches(&self, dock: &Dockspace) -> bool {
+        dock.config() == &self.0.config
     }
 
     /// Engine geometry used for both drawing and hit testing.
@@ -1089,8 +1094,12 @@ impl SolvedSurface {
         if self.popup().is_some() {
             return (None, true);
         }
-        let Some(SurfaceHit::TabStrip { tabs_node, .. }) = self.hit_test(point) else {
-            return (None, false);
+        let tabs_node = match self.hit_test(point) {
+            Some(SurfaceHit::TabStrip { tabs_node, .. }) => tabs_node,
+            Some(SurfaceHit::EdgeDockMode { .. } | SurfaceHit::EdgeDockStrip { .. }) => {
+                return (None, true);
+            }
+            _ => return (None, false),
         };
         let Some(strip) = self.strip(tabs_node) else {
             return (None, true);

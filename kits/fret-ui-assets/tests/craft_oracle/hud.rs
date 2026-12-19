@@ -1142,7 +1142,7 @@ fn assert_hud_contains(host: fret_render::Rect, rect: fret_render::Rect) {
 }
 
 #[test]
-fn hud_local_markers_use_the_offset_pool_center_at_both_densities() {
+fn hud_local_markers_use_the_offset_pool_center_across_raster_and_hud_scales() {
     let source = r#"@fret(1)
 import { WorldMarkerPool } from "@fret_ui/hud_recipes"
 export component Scene() {
@@ -1157,14 +1157,13 @@ export component Scene() {
         }
     }
 }"#;
-    for scale in [1., 1.5] {
-        let size = [640. * scale, 400. * scale];
+    for (raster_scale, hud_scale) in [(1.0, 1.0), (1.5, 1.0), (1.0, 1.5), (2.0, 1.5), (1.25, 2.0)] {
+        let size = [640. * hud_scale, 400. * hud_scale];
         let mut ui = SceneBuilder::new(source, size.map(|v| v as u32)).mount();
-        ui.set_environment(fret_data::SurfaceEnvironment::new(
-            ViewportMetrics::new(size),
-            96.,
-            scale,
-        ));
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(ViewportMetrics::new(size), 1.0, raster_scale)
+                .with_hud_scale(hud_scale),
+        );
         ui.pump(Duration::ZERO).unwrap();
         for dir in [Direction::Ltr, Direction::Rtl] {
             craft_harness::set_fixture_locale(&mut ui.store, dir);
@@ -1173,7 +1172,7 @@ export component Scene() {
             let pool = required_bounds(&ui, keyed(&ui, "hud-world-markers"));
             assert_eq!(
                 [pool.x, pool.y, pool.width, pool.height],
-                [220., 110., 200., 180.].map(|v| v * scale)
+                [220., 110., 200., 180.].map(|v| v * hud_scale)
             );
             let mut labels = Vec::new();
             for (index, (x, y, dx, dy)) in [
@@ -1187,13 +1186,13 @@ export component Scene() {
             {
                 let pin = keyed(&ui, &format!("hud-marker-{index}"));
                 let bounds = ui.tree.paint_bounds(pin).unwrap();
-                assert!((bounds.x + bounds.width / 2. - pool.x - x * scale).abs() < 0.01);
-                assert!((bounds.y + bounds.height / 2. - pool.y - y * scale).abs() < 0.01);
+                assert!((bounds.x + bounds.width / 2. - pool.x - x * hud_scale).abs() < 0.01);
+                assert!((bounds.y + bounds.height / 2. - pool.y - y * hud_scale).abs() < 0.01);
                 let [glyph, label]: [_; 2] = ui.tree.children(pin).try_into().unwrap();
                 let angle = ui.tree.transform(glyph).unwrap_or_default().rotation;
                 assert!(
                     (angle.cos() - dx).abs() < 1e-5 && (angle.sin() - dy).abs() < 1e-5,
-                    "{dir:?} {scale}x marker {index}: {angle}"
+                    "{dir:?} {hud_scale}x marker {index}: {angle}"
                 );
                 assert_eq!(ui.tree.resolved_layout_direction(label), dir);
                 let label = ui.tree.paint_bounds(label).unwrap();
@@ -1207,7 +1206,7 @@ export component Scene() {
                 );
                 labels.push(label);
             }
-            if scale == 1. && dir == Direction::Ltr {
+            if raster_scale == 1. && hud_scale == 1. && dir == Direction::Ltr {
                 capture_local_hud(&ui, "world-markers-local-200x180.png");
             }
         }

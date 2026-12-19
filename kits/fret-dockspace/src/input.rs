@@ -109,13 +109,20 @@ impl PendingDrag {
     }
 }
 
+#[derive(Debug)]
+struct HeaderPress {
+    target: (SurfaceId, NodeId, HeaderActionId),
+    presented: u64,
+    raised: u64,
+}
+
 /// Hostless pointer/gesture state machine driving [`Dockspace`] and [`DockChromeState`].
 #[derive(Debug, Default)]
 pub struct DockInputController {
     pending_drag: Option<PendingDrag>,
     primary_press: Option<(SeatId, DockPointerButton)>,
     pressed_mode: Option<(SurfaceId, dockspace::DockSide)>,
-    pressed_action: Option<(SurfaceId, NodeId, HeaderActionId)>,
+    pressed_action: Option<HeaderPress>,
     pressed_close: Option<(SurfaceId, TabPress)>,
     splitter_click: Option<SplitterClick>,
     keyboard: Option<KeyboardResize>,
@@ -340,8 +347,24 @@ impl DockInputController {
             return Ok((PointerRoute::Blocked, outcome));
         }
 
-        if self.keyboard.take().is_some() {
+        if let Some(resize) = self.keyboard {
+            if resize.seat != press.seat || resize.surface != surface.surface() {
+                return Ok((PointerRoute::Blocked, outcome));
+            }
             outcome.repaint |= dock.commit_resize()?;
+            self.keyboard = None;
+            self.geometry = None;
+        }
+        // Only a raise originating from a current frame can bridge two revisions.
+        if matches!(
+            hit,
+            SurfaceHit::TabStrip {
+                hit: TabStripHit::Action(_),
+                ..
+            }
+        ) && !surface.matches(dock)
+        {
+            return Ok((PointerRoute::Blocked, outcome));
         }
         let previous = self.splitter_click.take();
         let sid = surface.surface();
@@ -518,7 +541,11 @@ impl DockInputController {
                     Ok((PointerRoute::Dock, outcome))
                 }
                 TabStripHit::Action(id) => {
-                    self.pressed_action = Some((sid, tabs_node, id));
+                    self.pressed_action = Some(HeaderPress {
+                        target: (sid, tabs_node, id),
+                        presented: surface.version(),
+                        raised: dock.version(),
+                    });
                     outcome.manipulating = true;
                     Ok((PointerRoute::Dock, outcome))
                 }
@@ -765,7 +792,11 @@ impl DockInputController {
                 hit: TabStripHit::Action(id),
                 ..
             }) = surface.hit_test(point)
-                && pressed == (surface.surface(), tabs_node, id)
+                && pressed.target == (surface.surface(), tabs_node, id)
+                && dock.version() == pressed.raised
+                && (surface.version() == pressed.presented || surface.version() == pressed.raised)
+                && surface.config_matches(dock)
+                && chrome.has_header_action(tabs_node, id)
             {
                 outcome.header_action = Some((tabs_node, id));
             }

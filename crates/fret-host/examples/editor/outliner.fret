@@ -115,7 +115,7 @@ component Outline() wraps headless::TreeView {
             $view.text_a11y_scale,
             $view.hud_scale,
         ),
-        indentation: 12dp * $view.hud_scale,
+        indentation: 12dp,
         row_capacity: 160,
         drag_kind: 1179796820,
     ) {

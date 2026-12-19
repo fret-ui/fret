@@ -117,6 +117,7 @@ impl HostEnvironment {
             SurfaceEnvironment::for_mapping(mapping)
         };
         let mut environment = environment
+            .with_hud_scale(ui.store.surface_hud_scale(ui.tree.id(), ui.root))
             .with_breakpoints(preferences.breakpoints)
             .with_font_scale(preferences.text_scale_factor);
         environment.color_scheme = Some(match preferences.theme {

@@ -723,12 +723,8 @@ impl Hierarchy {
             tree.node_mut(self.sticky_label)?
                 .set_text(sticky.label.as_str())?;
             let top = Length::Px(sticky.offset as f32);
-            let scale = store
-                .surface_environment_path(tree.id(), self.surface, "$env.scale")
-                .and_then(|path| store.get(path))
-                .and_then(UiValue::as_f64)
-                .unwrap_or(1.0) as f32;
-            let start = Length::Px((16.0 + INDENT * sticky.depth as f32) * scale);
+            let hud_scale = store.surface_hud_scale(tree.id(), self.surface);
+            let start = Length::Px((16.0 + INDENT * sticky.depth as f32) * hud_scale);
             if tree.style(self.sticky).is_some_and(|style| {
                 style.inset.top != top || style.padding.start != start || style.opacity != 1.0
             }) {

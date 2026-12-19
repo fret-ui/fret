@@ -2656,6 +2656,125 @@ fn dock_08_collapsed_edges_separate_expand_and_release_to_toggle() {
 }
 
 #[test]
+fn edge_mode_blocks_tab_tear_off_and_foreign_keyboard_resize_commit() {
+    use fret_dockspace::dockspace::{DockSide, DragHoverState, EdgeDockSpec};
+    let side = DockSide::Right;
+    let split = DockNode::split(
+        Axis::Horizontal,
+        [
+            (DockNode::tabs([MAIN, ItemId::const_new::<2>()]), 0.5),
+            (DockNode::pane(FRONT), 0.5),
+        ],
+    )
+    .unwrap();
+    let edge = EdgeDockSpec::new(
+        side,
+        DockRoot::new(RootId::const_new::<2>(), DockNode::tabs([FLOAT])),
+        160.,
+    )
+    .with_open(false)
+    .with_collapsed_strip(28.);
+    let surface = DockSurface::new(SURFACE, DockRoot::new(RootId::const_new::<1>(), split))
+        .with_edge_dock(edge);
+    let mut dock =
+        Dockspace::from_layout(DockLayout::new([surface]).unwrap(), DockPolicy::default()).unwrap();
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let frame = solve(
+        &dock,
+        &mut chrome,
+        &mut TabTextNodes::new(),
+        &mut TextLayoutCache::new(),
+        720.,
+    );
+    let toggle = frame
+        .edge_strip(side)
+        .unwrap()
+        .mode_bounds
+        .unwrap()
+        .center();
+    let before = dock.to_layout();
+    let primary = PointerButton::Primary;
+    input
+        .pointer_down(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            tab_center(&frame, MAIN),
+            primary,
+            CLEAR,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    let moved = input
+        .pointer_move(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            toggle,
+            DragModifiers::default(),
+            Duration::from_millis(25),
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert_eq!(moved.drag_hover, Some(DragHoverState::OwnChrome));
+    input
+        .pointer_up(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            toggle,
+            primary,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert_eq!(dock.to_layout(), before);
+
+    for key in [KeyCode::Function(6), KeyCode::Arrow(NavDirection::Right)] {
+        assert!(
+            input
+                .handle_key(&mut dock, &mut chrome, &frame, SeatId::PRIMARY, &key)
+                .unwrap()
+                .is_some()
+        );
+    }
+    let other = DockPress::new(primary, SeatId(2), Duration::ZERO);
+    let (route, _) = input
+        .pointer_down(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            toggle,
+            other,
+            CLEAR,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert_eq!(route, PointerRoute::Blocked);
+    input
+        .pointer_up(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            toggle,
+            other,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert!(input.focused_splitter().is_some() && dock.is_resizing());
+    input
+        .handle_key(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            SeatId::PRIMARY,
+            &KeyCode::Escape,
+        )
+        .unwrap();
+    assert_eq!(dock.to_layout(), before);
+}
+
+#[test]
 fn dock_08_bare_title_budgets_actions_before_laying_out_content() {
     use fret_dockspace::{
         FloatingTitleTarget,

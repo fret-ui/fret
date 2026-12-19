@@ -1117,8 +1117,9 @@ impl DockContainer {
         else {
             return false;
         };
+        // Pointer release validates the exact press/raise revisions. AccessKit
+        // validates the published revision in published_chrome_action.
         !self.a11y.modal_scope.blocks(None)
-            && surface.matches(&self.dock)
             && self.chrome.has_header_action(group, action)
             && matches!(surface.hit_test(bounds.center()), Some(fret_dockspace::SurfaceHit::TabStrip {
                 tabs_node, hit: fret_dockspace::dockspace_chrome::TabStripHit::Action(id), ..
@@ -1772,7 +1773,7 @@ impl DockContainer {
         }
         self.pane_presentations
             .retain(|_, pane| pane.last_seen == epoch);
-        self.a11y.retain_splitters(&surface);
+        self.a11y.retain_chrome_nodes(&surface);
         self.commit_visuals();
         self.presented = Some(DockPresentation { surface, mapping });
     }
@@ -2184,6 +2185,7 @@ pub(super) struct DockAccessibility {
     focus: Option<(accesskit::NodeId, accesskit::TreeId)>,
     chrome_actions: HashMap<accesskit::NodeId, DockChromeAction>,
     splitter_nodes: HashMap<dockspace::SplitterId, SplitterNode>,
+    edge_mode_nodes: HashMap<dockspace::DockSide, accesskit::NodeId>,
     pub(super) panes: HashMap<SurfaceId, PaneAccessibility>,
 }
 
@@ -2260,8 +2262,35 @@ pub(super) struct DockA11yChrome<'a> {
     pub(super) bindings: &'a HashMap<ItemId, SurfaceId>,
 }
 
+fn edge_mode_bounds(surface: &SolvedSurface, side: dockspace::DockSide) -> Option<LogicalRect> {
+    let bounds = surface.edge_strip(side)?.mode_bounds?;
+    (surface.hit_test(bounds.center()) == Some(fret_dockspace::SurfaceHit::EdgeDockMode { side }))
+        .then_some(bounds)
+}
+
+fn edge_mode_label(side: dockspace::DockSide, mode: dockspace::EdgeDockMode) -> &'static str {
+    use dockspace::{DockSide::*, EdgeDockMode::*};
+    match (side, mode) {
+        (Left, Docked) => "Switch Left drawer to island mode",
+        (Right, Docked) => "Switch Right drawer to island mode",
+        (Top, Docked) => "Switch Top drawer to island mode",
+        (Bottom, Docked) => "Switch Bottom drawer to island mode",
+        (Left, Island) => "Switch Left drawer to docked mode",
+        (Right, Island) => "Switch Right drawer to docked mode",
+        (Top, Island) => "Switch Top drawer to docked mode",
+        (Bottom, Island) => "Switch Bottom drawer to docked mode",
+    }
+}
+
 impl DockAccessibility {
-    fn retain_splitters(&mut self, surface: &SolvedSurface) {
+    fn retain_chrome_nodes(&mut self, surface: &SolvedSurface) {
+        self.edge_mode_nodes.retain(|&side, id| {
+            let live = edge_mode_bounds(surface, side).is_some();
+            if !live {
+                self.chrome_actions.remove(id);
+            }
+            live
+        });
         self.splitter_nodes.retain(|id, node| {
             let live = surface.splitter_neighbors(*id) == Some(&node.neighbors);
             if !live {
@@ -2290,6 +2319,11 @@ impl DockAccessibility {
 
     pub(super) fn set_modal_scope(&mut self, scope: DockModalScope) -> bool {
         let changed = self.active && self.modal_scope != scope;
+        if scope.blocks(None) {
+            for (_, id) in self.edge_mode_nodes.drain() {
+                self.chrome_actions.remove(&id);
+            }
+        }
         self.modal_scope = scope;
         self.projection_dirty |= changed;
         changed
@@ -2371,6 +2405,9 @@ impl DockAccessibility {
         let mut focus = None;
         let scale = f64::from(mapping.scale());
 
+        if chrome.is_none() {
+            self.edge_mode_nodes.clear();
+        }
         // Publish native Dock tab strips (including overflowed tabs, close actions, and overflow trigger).
         if let Some(DockA11yChrome {
             surface: dock_surface,
@@ -2379,30 +2416,19 @@ impl DockAccessibility {
         }) = chrome.filter(|_| !scope.blocks(None))
         {
             let layout = dock_surface.layout();
-            self.retain_splitters(dock_surface);
+            self.retain_chrome_nodes(dock_surface);
             for edge in &layout.edge_docks {
                 let side = edge.side;
-                let Some(bounds) = dock_surface
-                    .edge_strip(side)
-                    .and_then(|strip| strip.mode_bounds)
-                else {
+                let Some(bounds) = edge_mode_bounds(dock_surface, side) else {
                     continue;
                 };
-                if dock_surface.hit_test(bounds.center())
-                    != Some(fret_dockspace::SurfaceHit::EdgeDockMode { side })
-                {
-                    continue;
-                }
-                let id = NodeId((1 << 62) | (7 << 56) | side as u64);
+                let id = *self.edge_mode_nodes.entry(side).or_insert_with(|| {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static NEXT: AtomicU64 = AtomicU64::new((1 << 62) | (7 << 56));
+                    NodeId(NEXT.fetch_add(1, Ordering::Relaxed))
+                });
                 let mut button = Node::new(Role::Button);
-                let target = match edge.mode {
-                    dockspace::EdgeDockMode::Docked => "island",
-                    dockspace::EdgeDockMode::Island => "docked",
-                };
-                button.set_label(format!(
-                    "Switch {:?} drawer to {target} mode",
-                    edge.physical_side
-                ));
+                button.set_label(edge_mode_label(edge.physical_side, edge.mode));
                 button.set_bounds(dock_rect(bounds, mapping));
                 button.add_action(Action::Click);
                 self.chrome_actions
@@ -2424,6 +2450,12 @@ impl DockAccessibility {
                     let Some(bounds) = action.bounds.intersect(frame.clip_bounds) else {
                         continue;
                     };
+                    if !matches!(dock_surface.hit_test(bounds.center()), Some(fret_dockspace::SurfaceHit::TabStrip {
+                        tabs_node, hit: fret_dockspace::dockspace_chrome::TabStripHit::Action(id), ..
+                    }) if tabs_node == group && id == action.id)
+                    {
+                        continue;
+                    }
                     let (id, mut button) = native_dock::header_button(
                         group,
                         action,
@@ -2488,7 +2520,7 @@ impl DockAccessibility {
                 };
                 let list_id = dock_chrome_node_id(1, solved_tabs.node, None);
                 let mut list_children = Vec::new();
-                for member in &solved_tabs.members {
+                for member in solved_tabs.visible_members() {
                     let title = match member.key {
                         TabKey::Item(item) => {
                             let surface = bindings
@@ -3276,6 +3308,26 @@ mod chrome_tests {
                 )
                 .unwrap();
                 host.dock.as_mut().unwrap().commit_visuals();
+            }
+        });
+        assert_eq!(allocations.count_total, 0);
+    }
+
+    #[test]
+    fn edge_mode_labels_need_no_formatting_allocations_on_redraw() {
+        use dockspace::{DockSide, EdgeDockMode};
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..32 {
+                for side in [
+                    DockSide::Left,
+                    DockSide::Right,
+                    DockSide::Top,
+                    DockSide::Bottom,
+                ] {
+                    for mode in [EdgeDockMode::Docked, EdgeDockMode::Island] {
+                        std::hint::black_box(edge_mode_label(side, mode));
+                    }
+                }
             }
         });
         assert_eq!(allocations.count_total, 0);
