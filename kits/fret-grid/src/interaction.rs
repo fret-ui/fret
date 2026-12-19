@@ -48,6 +48,7 @@ pub(crate) struct Slots {
     buffers: SyncBuffers,
     instance: u32,
     pool: NodePool<SlotKey>,
+    dirty_items: HashSet<NodeId>,
     tree: Option<TreeId>,
     parent: Option<OccupantId>,
     pub(super) placeholder: Option<OccupantId>,
@@ -132,6 +133,7 @@ impl Default for Slots {
         Self {
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             pool: NodePool::default(),
+            dirty_items: HashSet::new(),
             buffers: SyncBuffers::default(),
             tree: None,
             parent: None,
@@ -315,6 +317,18 @@ impl Grid {
                 self.resident_item(tree, node)?;
                 Some(self.slots.targets.get(&node)?.token.occupant())
             })
+    }
+
+    /// Requests one content refresh for a resident key. Offscreen items
+    /// bind fresh content on entry. Returns false for unknown keys.
+    pub fn invalidate_item(&mut self, key: &RowKey) -> bool {
+        if !self.locations.contains_key(key) {
+            return false;
+        }
+        if let Some(node) = self.node(&GridSlot::Item(key.clone())) {
+            self.slots.dirty_items.insert(node);
+        }
+        true
     }
 
     pub fn node(&self, slot: &GridSlot) -> Option<NodeId> {
@@ -658,6 +672,11 @@ impl Grid {
             slot_keys.iter().cloned(),
             self.content_revision,
             |tree, change| {
+                // A full refresh, recycling or retirement supersedes keyed work.
+                let node = match &change {
+                    PoolChange::Bind { node, .. } | PoolChange::Remove { node, .. } => *node,
+                };
+                self.slots.dirty_items.remove(&node);
                 match &change {
                     PoolChange::Bind {
                         key,
@@ -710,6 +729,23 @@ impl Grid {
             },
         );
         self.slots.pool = pool;
+        if !self.slots.dirty_items.is_empty() {
+            for slot in &slot_keys[..] {
+                if let Some(node) = self.slots.pool.get(slot)
+                    && self.slots.dirty_items.remove(&node)
+                {
+                    bind(
+                        tree,
+                        PoolChange::Bind {
+                            key: &slot.slot,
+                            node,
+                            previous: Some(&slot.slot),
+                        },
+                    );
+                }
+            }
+            self.slots.dirty_items.clear();
+        }
         self.slots.targets.clear();
         let total = if responsive {
             self.locations.len()
@@ -1108,6 +1144,7 @@ impl Grid {
             let _ = tree.remove_subtree(row);
         }
         self.slots.pool = NodePool::default();
+        self.slots.dirty_items.clear();
         self.slots.tree = None;
         self.slots.targets.clear();
         self.slots.payloads.clear();

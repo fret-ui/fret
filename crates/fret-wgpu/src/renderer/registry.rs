@@ -76,7 +76,95 @@ impl TextureRegistry {
     }
 }
 
+/// A viewport registration scoped to a single renderer and producer lifetime.
+/// Resolve it immediately before emitting a draw or processing a queued update.
+/// Clones retain only the identity, never the device or texture lease.
+#[derive(Debug, Clone)]
+pub struct ExternalTextureHandle {
+    renderer_id: Arc<()>,
+    id: TextureId,
+    registration: u64,
+}
+
+impl ExternalTextureHandle {
+    fn matches(&self, renderer_id: &Arc<()>, registration: Option<u64>) -> bool {
+        Arc::ptr_eq(&self.renderer_id, renderer_id) && registration == Some(self.registration)
+    }
+
+    /// Resolves the current draw ID, rejecting stale and foreign registrations.
+    pub fn resolve(&self, renderer: &WgpuUiRenderer) -> Result<TextureId, RenderError> {
+        let registration = renderer
+            .textures
+            .get(&self.id)
+            .and_then(|slot| slot.registration);
+        if self.matches(&renderer.id, registration) {
+            Ok(self.id)
+        } else {
+            Err(RenderError::StaleExternalTexture(self.id))
+        }
+    }
+
+    /// Replaces this viewport's view while retaining its registration.
+    pub fn update(
+        &self,
+        renderer: &mut WgpuUiRenderer,
+        desc: ExternalTextureDesc,
+    ) -> Result<(), RenderError> {
+        immediate_texture_validation(self.update_async(renderer, desc))
+    }
+
+    /// Asynchronous replacement for browser WebGPU.
+    pub async fn update_async(
+        &self,
+        renderer: &mut WgpuUiRenderer,
+        desc: ExternalTextureDesc,
+    ) -> Result<(), RenderError> {
+        let id = self.resolve(renderer)?;
+        renderer
+            .install_texture(id, desc, Some(self.registration))
+            .await
+    }
+
+    /// Marks an in-place producer write if the viewport still owns its ID.
+    pub fn mark_updated(&self, renderer: &WgpuUiRenderer) -> bool {
+        self.resolve(renderer)
+            .is_ok_and(|id| renderer.mark_texture_updated(id))
+    }
+
+    /// Removes this registration only while the viewport owns it.
+    #[must_use]
+    pub fn unregister(&self, renderer: &mut WgpuUiRenderer) -> bool {
+        self.resolve(renderer)
+            .is_ok_and(|id| renderer.unregister_external_texture(id))
+    }
+}
+
 impl WgpuUiRenderer {
+    /// Starts a new viewport lifetime. A successful registration retires any
+    /// previous handle for this ID, even with identical sampling parameters.
+    pub fn register_external_texture_handle(
+        &mut self,
+        id: TextureId,
+        desc: ExternalTextureDesc,
+    ) -> Result<ExternalTextureHandle, RenderError> {
+        immediate_texture_validation(self.register_external_texture_handle_async(id, desc))
+    }
+
+    /// Asynchronous viewport registration for browser WebGPU.
+    pub async fn register_external_texture_handle_async(
+        &mut self,
+        id: TextureId,
+        desc: ExternalTextureDesc,
+    ) -> Result<ExternalTextureHandle, RenderError> {
+        let registration = self.next_registration();
+        self.install_texture(id, desc, Some(registration)).await?;
+        Ok(ExternalTextureHandle {
+            renderer_id: Arc::clone(&self.id),
+            id,
+            registration,
+        })
+    }
+
     /// Registers or replaces a filterable 2D view for a viewport or sprite atlas.
     /// Supply resources created on this renderer's device and wgpu instance.
     /// A rejected replacement preserves the published binding and lease. On browser WebGPU,
@@ -95,9 +183,22 @@ impl WgpuUiRenderer {
         id: TextureId,
         desc: ExternalTextureDesc,
     ) -> Result<(), RenderError> {
+        self.install_texture(id, desc, None).await
+    }
+
+    async fn install_texture(
+        &mut self,
+        id: TextureId,
+        desc: ExternalTextureDesc,
+        registration: Option<u64>,
+    ) -> Result<(), RenderError> {
         self.check_texture_mutation(id)?;
         let (flags, binding) = self.validate_external_texture(id, desc).await?;
-        if let Some(slot) = self.textures.get(&id).filter(|slot| slot.flags == flags) {
+        if let Some(slot) = self
+            .textures
+            .get(&id)
+            .filter(|slot| slot.flags == flags && slot.registration == registration)
+        {
             slot.replace_binding(binding)
                 .map_err(|()| RenderError::PendingTextureMutation(id))?;
         } else {
@@ -105,7 +206,12 @@ impl WgpuUiRenderer {
             self.textures.edit(|entries| {
                 entries.slots.insert(
                     id,
-                    Arc::new(TextureSlot::new(geometry_revision, flags, binding)),
+                    Arc::new(TextureSlot::new(
+                        geometry_revision,
+                        flags,
+                        binding,
+                        registration,
+                    )),
                 )
             });
         }
@@ -117,6 +223,13 @@ impl WgpuUiRenderer {
         id: TextureId,
         desc: ExternalTextureDesc,
     ) -> Result<(u32, TextureBinding), RenderError> {
+        if desc
+            .renderer_id
+            .as_ref()
+            .is_some_and(|owner| !Arc::ptr_eq(owner, &self.id))
+        {
+            return Err(RenderError::StaleExternalTexture(id));
+        }
         let texture = desc.texture();
         check_texture_properties(
             texture.dimension(),
@@ -182,13 +295,10 @@ impl WgpuUiRenderer {
         desc: ExternalTextureDesc,
     ) -> Result<bool, RenderError> {
         self.check_texture_mutation(id)?;
-        if !self
-            .textures
-            .read(|entries| entries.slots.contains_key(&id))
-        {
+        let Some(slot) = self.textures.get(&id) else {
             return Ok(false);
-        }
-        self.register_external_texture_async(id, desc).await?;
+        };
+        self.install_texture(id, desc, slot.registration).await?;
         Ok(true)
     }
 
@@ -842,6 +952,20 @@ fn check_texture_properties(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_requires_both_renderer_and_registration_identity() {
+        let renderer_id = Arc::new(());
+        let handle = ExternalTextureHandle {
+            renderer_id: Arc::clone(&renderer_id),
+            id: TextureId(4),
+            registration: 8,
+        };
+        assert!(handle.matches(&renderer_id, Some(8)));
+        assert!(!handle.matches(&Arc::new(()), Some(8)));
+        assert!(!handle.matches(&renderer_id, Some(9)));
+        assert!(!handle.matches(&renderer_id, None));
+    }
 
     #[test]
     fn external_texture_requires_a_single_sample_2d_sampleable_backing() {

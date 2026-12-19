@@ -14,12 +14,14 @@ use fret_core::{
 };
 
 use crate::{
-    Band, Cell, Data, Geometry, Grid, GridItem, ItemLocation, Place, RowKey, interaction::Slots,
+    Band, Cell, Data, Geometry, Grid, GridItem, GridSelectionExpr, ItemLocation, Place, RowKey,
+    interaction::Slots,
 };
 
 #[derive(Debug)]
 pub(super) struct GridSelection {
     core: SelectionCore<RowKey>,
+    scope: Option<u64>,
     delta: SelectionDelta<RowKey>,
     pub(super) revision: u64,
     active: HashMap<SeatId, ActiveItem>,
@@ -43,6 +45,7 @@ impl Default for GridSelection {
     fn default() -> Self {
         Self {
             core: SelectionCore::new(SelectionMode::Multiple),
+            scope: None,
             delta: SelectionDelta::default(),
             revision: 0,
             active: HashMap::new(),
@@ -489,14 +492,103 @@ impl Grid {
                 self.read_selection(&value);
             }
         }
+        if !bound || !multiple {
+            self.selection.scope = None;
+        }
         self.selection.bound = bound;
         self.selection.mounted = true;
     }
 
     pub(super) fn read_selection(&mut self, value: &UiValue) {
+        let expr = GridSelectionExpr::from_value(value)
+            .filter(|_| self.selected().mode() == SelectionMode::Multiple);
+        if let Some(expr) = expr {
+            self.apply_expression(&expr);
+            return;
+        }
+        self.set_selection_scope(None);
         let keys: Vec<_> = selection_keys(value).collect();
         self.selection
             .update(|core, delta| core.select_all(&SelectionKeys(&keys), delta));
+    }
+
+    /// Captures only explicit keys or exceptions, including offscreen identities.
+    pub fn selection_expr(&self, scope: u64) -> GridSelectionExpr {
+        if let Some(excluded) = self.selected().exceptions() {
+            GridSelectionExpr::all_except(scope, excluded.iter().cloned())
+        } else {
+            GridSelectionExpr::explicit(scope, self.selected().iter().cloned())
+        }
+    }
+
+    /// Applies a host snapshot to a standalone multiple-selection grid.
+    /// Mounted controlled ports receive the same snapshot through their value.
+    pub fn set_selection_expr(&mut self, expr: &GridSelectionExpr) -> bool {
+        if self.selection.bound || self.selected().mode() != SelectionMode::Multiple {
+            return false;
+        }
+        self.apply_expression(expr)
+    }
+
+    fn set_selection_scope(&mut self, scope: Option<u64>) {
+        if self.selection.scope != scope {
+            self.selection.update(SelectionCore::clear);
+            self.selection.active.clear();
+            self.selection.marquees.clear();
+            self.selection.scope = scope;
+        }
+    }
+
+    fn matches_expression(&self, expr: &GridSelectionExpr) -> bool {
+        let keys = expr.stored_keys();
+        match self.selected().exceptions() {
+            Some(excluded) => {
+                expr.is_all_except()
+                    && excluded.len() == keys.len()
+                    && keys.iter().all(|key| excluded.contains(key))
+            }
+            None => {
+                !expr.is_all_except()
+                    && self.selected().len() == keys.len()
+                    && keys.iter().all(|key| self.selected().contains(key))
+            }
+        }
+    }
+
+    fn apply_expression(&mut self, expr: &GridSelectionExpr) -> bool {
+        if self
+            .selection
+            .scope
+            .is_some_and(|scope| scope > expr.scope())
+        {
+            return false;
+        }
+        self.set_selection_scope(Some(expr.scope()));
+        if self.matches_expression(expr) {
+            return true;
+        }
+        if expr.is_all_except() {
+            let selection = &mut self.selection;
+            selection.core.select_all_except();
+            for key in expr.stored_keys() {
+                selection.core.remove(key, &mut selection.delta);
+            }
+            selection.revision = selection.revision.wrapping_add(1);
+        } else {
+            let keys: Vec<_> = expr.stored_keys().iter().cloned().collect();
+            self.selection
+                .update(|core, delta| core.select_all(&SelectionKeys(&keys), delta));
+        }
+        true
+    }
+
+    pub(super) fn current_scope(&self, value: &UiValue) -> bool {
+        match self.selection.scope {
+            Some(scope) => {
+                GridSelectionExpr::from_value(value).is_some_and(|expr| expr.scope() == scope)
+            }
+            None => !matches!(value, UiValue::Object(_)),
+        }
     }
 
     pub(super) fn settle_selection_cursor(
@@ -506,6 +598,9 @@ impl Grid {
         cursor: SeatSelectionCursor<RowKey>,
         proposal: &UiValue,
     ) {
+        if !self.current_scope(proposal) {
+            return;
+        }
         self.set_selection_anchor(seat, cursor);
         if self.selection_matches(proposal) {
             return;
@@ -525,13 +620,24 @@ impl Grid {
     }
 
     pub(super) fn selection_matches(&self, proposal: &UiValue) -> bool {
+        if let Some(scope) = self.selection.scope {
+            return GridSelectionExpr::from_value(proposal)
+                .is_some_and(|expr| expr.scope() == scope && self.matches_expression(&expr));
+        }
         // Proposals contain each selected key once and use the presentation order.
         selection_keys(proposal).try_fold(0, |count, key| {
             self.selected_view().contains(&key).then_some(count + 1)
         }) == Some(self.selected_view().len())
     }
 
-    pub(super) fn valid_selection_value(&self, value: &UiValue, list_port: bool) -> bool {
+    pub(super) fn valid_selection_value(&self, value: &UiValue, proposal: &UiValue) -> bool {
+        if !self.current_scope(proposal) {
+            return false;
+        }
+        if matches!(proposal, UiValue::Object(_)) {
+            return self.current_scope(value);
+        }
+        let list_port = matches!(proposal, UiValue::List(_));
         let is_key =
             |value: &UiValue| matches!(value, UiValue::I64(_) | UiValue::U64(_) | UiValue::Str(_));
         match (list_port, value) {
@@ -546,6 +652,11 @@ impl Grid {
     }
 
     pub(super) fn selection_value(&self) -> UiValue {
+        if self.selection.bound
+            && let Some(scope) = self.selection.scope
+        {
+            return self.selection_expr(scope).to_value();
+        }
         if self.selection.core.is_all_except() {
             return UiValue::List(self.selected_view().iter().map(RowKey::to_value).collect());
         }

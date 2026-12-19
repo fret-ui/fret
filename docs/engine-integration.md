@@ -37,6 +37,85 @@ Mount controls with `BaseRuntime::mount` or compile with `fret_base::CONTROL_TAG
 `MountOptions::track_changes`, and attach the mount with `BaseRuntime::attach`. Use the built-in
 `scroll_view` for scroll regions and register the `scroll_area` control for authored scroll bars.
 
+## Fast debug iteration with `[profile.dev.package]`
+
+Cargo reads profiles from the consuming workspace root. Fret's workspace overrides do
+not propagate to downstream applications. To address 10×–20× slowdowns in unoptimized
+layout and shaping, merge these entries into the application's root `Cargo.toml`. Level 0
+keeps application rebuilds fast and preserves source-level debugging. Include the packages
+present in your lockfile, especially for optional backends such as `vello_cpu`.
+
+```toml
+[profile.dev]
+opt-level = 0
+
+[profile.dev.package]
+taffy = { opt-level = 3 }
+parley = { opt-level = 2 }
+parley_engine = { opt-level = 2 }
+fontique = { opt-level = 2 }
+harfrust = { opt-level = 2 }
+skrifa = { opt-level = 2 }
+read-fonts = { opt-level = 2 }
+font-types = { opt-level = 2 }
+zeno = { opt-level = 2 }
+kurbo = { opt-level = 2 }
+peniko = { opt-level = 2 }
+vello_common = { opt-level = 2 }
+vello_cpu = { opt-level = 2 }
+wgpu-core = { opt-level = 2 }
+wgpu-hal = { opt-level = 2 }
+naga = { opt-level = 2 }
+```
+
+Compare the same warmed scroll and search trace before and after rebuilding dependencies.
+The gain depends on the number of shaped runs, layout changes and active backends.
+
+## Targeted multi-pane invalidation and wake verification
+
+Attach a `fret_data::SharedReadStore` once with `host.set_shared_store(Some(&shared))`.
+Existing surfaces and newly added tabs receive the same fallback. Intern shared paths only
+in their readers. Publish a changed document value once with `shared.set("selection", value)`.
+Each reader settles it on its next flush. A local value shadows the fallback.
+
+Return `PaneScheduling::OnDirty` from `HostApp::pane_scheduling` for panes that can reuse
+settled output. While orbiting, return `FrameRequests::new(RedrawPolicy::Continuous, Vec::new())`
+for the viewport and switch back to `OnDemand` on release. Replace `all_siblings()` broadcasts
+with `HostCommand::Redraw(viewport)` for a one-off external frame. Signal app-owned work
+through `pane_has_pending_work`. Patch an existing field with `DataStore::update_in_place`
+on the owning surface.
+
+```rust,ignore
+use fret_data::{UiValue, ValueStep};
+
+let ui = host.surface_mut(viewport).unwrap();
+let path = [ValueStep::Index(row), ValueStep::Field("x")];
+if ui.store.update_in_place(rows, &path, UiValue::F64(x)) {
+    commands.push(HostCommand::Redraw(viewport));
+}
+```
+
+Enable the host's `devtools` feature to collect `PaneWakeStats`. In a headless dock test,
+present the initial layout and reset counters after subscriptions and geometry settle.
+Drive every visible pane on each tick so the test checks actual display list reuse.
+
+```rust,ignore
+for pane in [viewport, idle] {
+    host.reset_pane_wake_stats(pane).unwrap();
+}
+for _ in 0..60 {
+    drive_dock_frame(&mut host, &mut app); // Test harness drives the visible dock.
+}
+assert!(host.pane_wake_stats(viewport).unwrap().wake_count() > 0);
+let stats = host.pane_wake_stats(idle).unwrap();
+assert_eq!(stats.wake_count(), 0);
+assert_eq!(stats.skipped_frames(), 60);
+assert_eq!(stats.rebuilt_slots(), 0);
+```
+
+If the idle pane wakes, inspect `stats.wake_reason()` for a store key, sibling request,
+input, or geometry change. [Headless dock example](../crates/fret-host/src/shell/driver/test_support/pane_scheduling.rs)
+
 ## The four-stage frame loop
 
 ### 1. Route input
@@ -343,6 +422,13 @@ renderer.register_external_texture(
     .with_owner(pool_lease.clone()),
 );
 ```
+
+For independent viewports, stamp each descriptor with `desc.for_renderer(&renderer)` when
+the producer creates it. Call `register_external_texture_handle` and retain the returned
+`ExternalTextureHandle` per viewport. Call `handle.resolve(&renderer)?` before emitting the
+draw, `handle.update(&mut renderer, desc)?` on resize, and `handle.unregister(&mut renderer)`
+on close. A new registration or renderer retires the old identity. Rebuild retained lists
+and pass states that contain retired IDs. A raw `TextureId` carries only the lookup key.
 
 The `transfer` describes the samples returned by the view. A hardware-decoding sRGB view returns
 linear samples. An UNORM view of encoded pixels needs `ColorTransfer::Srgb`. Set `alpha` to the

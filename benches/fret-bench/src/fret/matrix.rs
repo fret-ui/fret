@@ -52,6 +52,7 @@ pub(super) fn run(reports: &mut Vec<Report>) {
         ("A11yScroll100kOff", scroll),
         ("A11yScroll100kOn", scroll),
         ("List10k", scroll),
+        ("Interactive10k", super::interactive::run),
         ("Retained10k", retained),
         ("Wires1000", wires),
     ] {

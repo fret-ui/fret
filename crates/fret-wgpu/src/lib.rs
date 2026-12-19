@@ -30,12 +30,12 @@ pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readb
 #[cfg(feature = "vello")]
 pub use renderer::VelloRingRecording;
 pub use renderer::{
-    BackdropCapabilities, BackdropSource, ExternalTextureDesc, FrameStats, GammaParams,
-    GpuAdmissionLimits, GpuAdmissionResource, LayerPrepass, MaterialDesc, PassTargetKey,
-    PrepareFallbackReason, PrepareReuseOutcome, RecordStats, RenderError, RenderSlotCall,
-    RendererCapabilities, SandboxRenderQuota, SdrPresentationAlpha, StagedRecording,
-    StagingUploadToken, TextureLease, TextureSamplerDesc, TextureTransaction, UiPassState,
-    UiRenderPass, WgpuUiRenderer, ortho_projection,
+    BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
+    GammaParams, GpuAdmissionLimits, GpuAdmissionResource, LayerPrepass, MaterialDesc,
+    PassTargetKey, PrepareFallbackReason, PrepareReuseOutcome, RecordStats, RenderError,
+    RenderSlotCall, RendererCapabilities, SandboxRenderQuota, SdrPresentationAlpha,
+    StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc, TextureTransaction,
+    UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
 };
 pub use sprite::{SpriteUploadError, upload_srgb_sprite};
 pub use staging::{

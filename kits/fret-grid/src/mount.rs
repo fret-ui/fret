@@ -176,7 +176,10 @@ impl Entry {
         else {
             return false;
         };
-        if !self.parts.owns(tree, origin.target) || !tree.is_seat_stamp_live(seat) {
+        if !self.parts.owns(tree, origin.target)
+            || !tree.is_seat_stamp_live(seat)
+            || !self.grid.current_scope(&value)
+        {
             return false;
         }
         if self.grid.selection_matches(&value) {
@@ -377,7 +380,7 @@ impl GridMounts {
         if matches!(&outcome,
             WriteOutcome::Accepted { canonical: value, .. }
                 | WriteOutcome::Conflict { current: value, .. }
-                if !entry.grid.valid_selection_value(value, matches!(pending.value, UiValue::List(_)))
+                if !entry.grid.valid_selection_value(value, &pending.value)
         ) {
             return false;
         }

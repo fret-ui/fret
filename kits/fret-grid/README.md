@@ -26,7 +26,7 @@ The host provides content, viewport dimensions, scroll offsets, and the visual s
 | `sticky-headers` | `Bool` | Enables responsive category push-off. Defaults to `true`. |
 | `anchor-end` | `Bool` | Follows the vertical end during extent changes when already at the end. Defaults to `false`. |
 | `multiple` | `Bool` | Enables range and additive selection. Defaults to `false` on mounted grids. |
-| `selection` | `Value?` | An optional `RowKey` or `null` in single mode, or a list of `RowKey`s in multiple mode. Signed integers, unsigned integers, and strings are distinct keys. |
+| `selection` | `Value?` | An optional `RowKey` or `null` in single mode, or a list of `RowKey`s or a scoped selection record in multiple mode. Signed integers, unsigned integers, and strings are distinct keys. |
 
 ```fret
 @fret(1)
@@ -61,12 +61,29 @@ pins active drag sources, including those temporarily detached for transfer.
 Within the same `z-index`, ordinary slots paint below the sticky header, which
 paints below skin siblings such as the marquee and scrollbars.
 
+For streaming updates, call `update_item(&key, value)` on an existing flow or matrix
+item, or `invalidate_item(&key)` when the host owns its content. Repeated writes
+coalesce into one `Bind` with `previous == Some(key)` on the next sync. Preserve
+the occupant's editing state during this refresh. Offscreen rows read their latest
+value on entry. Reserve `invalidate_content()` for changes affecting every slot.
+
 For mounted selection, call `GridMounts::handle_selection_input` after
 `UiTree::dispatch`. An omitted `selection` belongs to the grid. A one-way binding
 keeps host membership and routes one `select(value)` request per change. A
 two-way binding settles selection through its connected path. Use
 `selection_edit_key` and `acknowledge_selection_write` to
 settle a host write, and continue delivering mount deltas for external updates.
+
+For large collections, bind a multiple-selection port to a record with fields
+`scope: u64`, `all: Bool`, and `keys: List<RowKey>`. Initialize it with
+`GridSelectionExpr::explicit(epoch, []).to_value()` and decode requests with
+`GridSelectionExpr::from_value`. The keys are explicit members when `all` is false
+and exclusions when true. Use `is_selected` on eligible keys and pass the eligible
+total to `selected_count`. Keep the epoch stable across sorts and page eviction.
+Call `reconcile(epoch, removed_keys)` on permanent removal and advance the epoch
+for a new filter. Publish the reconciled value through the bound port. Standalone
+hosts can apply the same expression with `set_selection_expr`.
+
 An independently constructed grid can call `Grid::handle_selection_input`
 and then sync its nodes. Click replaces the selection, Shift extends it in
 row-major order, and Ctrl or Command toggles it. Make the grid root focusable so

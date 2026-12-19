@@ -450,6 +450,7 @@ mod sampler_tests;
 #[non_exhaustive]
 pub struct ExternalTextureDesc {
     source: TextureSource,
+    pub(super) renderer_id: Option<Arc<()>>,
     view_format: Option<wgpu::TextureFormat>,
     #[cfg(feature = "vello")]
     pub(super) producer_revision: Option<Arc<AtomicU64>>,
@@ -488,6 +489,7 @@ impl ExternalTextureDesc {
         sampler: TextureSamplerDesc,
     ) -> Self {
         Self {
+            renderer_id: None,
             source: TextureSource::View(view),
             view_format: None,
             #[cfg(feature = "vello")]
@@ -499,6 +501,15 @@ impl ExternalTextureDesc {
             sampler,
             owner: None,
         }
+    }
+
+    /// Stamp a descriptor at production time, before queuing it for registration.
+    /// Clones retain this identity, including across device and instance rebuilds.
+    #[must_use]
+    pub fn for_renderer(mut self, renderer: &super::WgpuUiRenderer) -> Self {
+        self.renderer_id
+            .get_or_insert_with(|| Arc::clone(&renderer.id));
+        self
     }
 
     /// Returns the caller-supplied view, if one was supplied at construction.
@@ -585,6 +596,7 @@ impl ExternalTextureDesc {
             .format
             .or_else(|| texture.format().aspect_specific_format(view.aspect));
         Self {
+            renderer_id: None,
             source: TextureSource::Descriptor { texture, view },
             view_format,
             #[cfg(feature = "vello")]
@@ -673,6 +685,7 @@ pub(super) struct ProducerWrite {
 
 #[derive(Debug)]
 pub(super) struct TextureSlot {
+    pub registration: Option<u64>,
     pub geometry_revision: u64,
     pub flags: u32,
     binding: SlotBinding,
@@ -740,8 +753,14 @@ pub(super) enum CandidateBinding {
 }
 
 impl TextureSlot {
-    pub(super) fn new(geometry_revision: u64, flags: u32, binding: TextureBinding) -> Self {
+    pub(super) fn new(
+        geometry_revision: u64,
+        flags: u32,
+        binding: TextureBinding,
+        registration: Option<u64>,
+    ) -> Self {
         Self {
+            registration,
             geometry_revision,
             flags,
             binding: SlotBinding::Published(Arc::new(Mutex::new(RegisteredBinding::new(
@@ -752,6 +771,7 @@ impl TextureSlot {
 
     pub(super) fn staged(geometry_revision: u64, flags: u32, binding: TextureBinding) -> Self {
         Self {
+            registration: None,
             geometry_revision,
             flags,
             binding: SlotBinding::Candidate(Mutex::new(CandidateBinding::Pending(binding))),
