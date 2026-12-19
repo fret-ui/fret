@@ -2,7 +2,8 @@ use std::{ops::Range, sync::Arc};
 
 use fret_base::{BaseRuntime, CollectionItem, ReadingAnchor, ScrollAnchor, SizeModel, VirtualAxis};
 use fret_core::{
-    DirtyFlags, InputEvent, InputResponse, Modifiers, NodeId, PointerButton, UiTree, UiValue,
+    DirtyFlags, InputEvent, InputResponse, Modifiers, NodeId, PointerButton, SeatId, UiTree,
+    UiValue,
     layout::{Length, OverflowAnchor, Position, RootSizing},
     paint::{PaintOverlay, PaintOverlayContext},
     runtime::ThemeContextId,
@@ -162,11 +163,11 @@ impl AssetBrowser {
         Ok(())
     }
 
-    pub fn select(&mut self, key: &RowKey, modifiers: Modifiers) {
-        self.grid.select_item(key, modifiers);
+    pub fn select(&mut self, seat: SeatId, key: &RowKey, modifiers: Modifiers) {
+        self.grid.select_item_for_seat(seat, key, modifiers);
     }
 
-    pub fn merge_visible_selection(&mut self, keys: &[UiValue]) {
+    pub fn merge_visible_selection(&mut self, seat: SeatId, keys: &[UiValue]) {
         let toggle = Modifiers {
             ctrl: true,
             ..Default::default()
@@ -175,17 +176,17 @@ impl AssetBrowser {
         for key in &self.window_keys {
             let requested = keys.contains(&key.to_value());
             if self.grid.selected().contains(key) != requested {
-                self.grid.select_item(key, toggle);
+                self.grid.select_item_for_seat(seat, key, toggle);
             }
         }
     }
 
-    pub fn publish_selection(&self, store: &mut DataStore) -> UiValue {
+    pub fn publish_selection(&self, seat: SeatId, store: &mut DataStore) -> UiValue {
         let selection = self.selection_value();
         set_value(store, "editor.grid_selection", selection.clone());
         let active = self
             .grid
-            .selection_cursor()
+            .selection_cursor_for_seat(seat)
             .map_or(UiValue::Null, RowKey::to_value);
         set_value(store, "editor.active_asset", active);
         selection
@@ -396,7 +397,7 @@ impl AssetBrowser {
                 })
                 .collect(),
         }])?;
-        self.publish_selection(store);
+        self.publish_selection(SeatId::PRIMARY, store);
         let previous = self.inventory.replace(rows);
         self.window_rows = None;
         self.restore_anchor(anchor, previous.as_deref().unwrap_or_default());
@@ -424,8 +425,10 @@ impl AssetBrowser {
                 if drag.pointer.released_to_owner(&ui.tree, response)
                     && let Some(end) = self.content_point(&ui.tree, point)
                 {
-                    self.grid.select_marquee(drag.anchor, end, drag.additive);
-                    self.publish_selection(&mut ui.store);
+                    let seat = drag.pointer.seat.seat;
+                    self.grid
+                        .select_marquee_for_seat(seat, drag.anchor, end, drag.additive);
+                    self.publish_selection(seat, &mut ui.store);
                     response.consumed = true;
                 }
                 self.cancel_marquee(&mut ui.tree);
@@ -455,7 +458,7 @@ impl AssetBrowser {
             && let Some(anchor) = self.content_point(&ui.tree, point)
             && let Some(pointer) = CapturedPointer::begin(&mut ui.tree, device, id, self.view)
         {
-            let keys = ui.tree.input_modifiers();
+            let keys = ui.tree.input_modifiers_for_seat(ui.root, pointer.seat.seat);
             self.marquee = Some(Marquee {
                 pointer,
                 anchor,
@@ -579,7 +582,7 @@ mod tests {
         browser.viewport = [99.0, 100.0];
         browser.grid.set_viewport(browser.viewport)?;
         browser.replace_inventory(inventory(0..20), None, &mut store)?;
-        browser.select(&RowKey::Uint(6), Modifiers::default());
+        browser.select(SeatId::PRIMARY, &RowKey::Uint(6), Modifiers::default());
         let row = tile_height(browser.zoom);
         browser.grid.scroll_to([0.0, row * 6.0 + 10.0]);
         let anchor = browser.scroll_anchor();

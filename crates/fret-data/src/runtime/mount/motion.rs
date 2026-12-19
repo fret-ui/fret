@@ -644,7 +644,7 @@ export component Main() {
     let bundle = FretBundle::compile_single_module(source).unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let environment = |size| {
-        let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size), 96.0, 1.0);
+        let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size), 1.0, 1.0);
         environment.reduced_motion = Some(true);
         environment
     };

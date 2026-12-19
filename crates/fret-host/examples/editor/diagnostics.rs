@@ -476,7 +476,7 @@ mod tests {
             (ColorScheme::Light, false, "#ececef", "#192238"),
             (ColorScheme::Dark, true, "#111114", "#ffffff"),
         ] {
-            let mut environment = SurfaceEnvironment::new(Scene::viewport(), 96.0, 1.0);
+            let mut environment = SurfaceEnvironment::new(Scene::viewport(), 1.0, 1.0);
             environment.color_scheme = Some(scheme);
             environment.high_contrast = high_contrast;
             scene
@@ -502,7 +502,7 @@ mod tests {
         }
 
         let viewport = ViewportMetrics::new([960.0, 880.0]);
-        let environment = SurfaceEnvironment::new(viewport, 96.0, 2.0);
+        let environment = SurfaceEnvironment::new(viewport, 2.0, 2.0).with_hud_scale(2.0);
         scene
             .ui
             .store

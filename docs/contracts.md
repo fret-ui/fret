@@ -230,8 +230,9 @@ which mount and tooling paths have adopted those APIs.
   `.contents` preserves lexical ownership while splicing flow children into the
   effective layout parent. `@container`, `split_scope`, and `@portal` have bounded
   layout proofs. Exact container size reads use only axes whose settled extent
-  was assigned independently of descendant content. `dp` scales with density
-  and `rem` follows accessibility text scaling. The 64-bit 10,000-node heap
+  was assigned independently of descendant content.
+  `1dp = 1px * hud_scale` is independent of display `scale`, and
+  `1rem = root_font_size * font_scale` is independent of `hud_scale`. The 64-bit 10,000-node heap
   limits are 8,350,000 B before layout
   and 8,600,000 B after layout. The v1 SoA and scope-pool addition stays within
   200 KiB. Warmed no-op frames and steady-state update paths reuse storage.

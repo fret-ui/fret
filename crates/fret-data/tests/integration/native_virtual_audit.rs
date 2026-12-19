@@ -1734,6 +1734,62 @@ export component Main() {
 }
 
 #[test]
+fn raster_scale_change_invalidates_offscreen_estimated_row_heights() {
+    let oracle = Arc::new(AdvancingKeys {
+        current: Mutex::new(Keys(
+            VirtualRevision {
+                generation: 1,
+                revision: 1,
+            },
+            (0..12).collect(),
+        )),
+        reads: AtomicUsize::new(0),
+    });
+    let snapshot = |start| {
+        sparse_rows(
+            oracle.clone(),
+            start..start + 2,
+            vec![],
+            VirtualAxisSize::Estimated {
+                estimate: 20.0,
+                measured: Default::default(),
+            },
+        )
+    };
+    let (mut tree, mut store, mut mount) = mount_binary_rows(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 40px) {
+        for item in @virtual(rows, capacity: 2, overscan: 0) {
+            row(key: f"{item}", h: 30px)
+        }
+    }
+}
+"#,
+        snapshot(0),
+    );
+    let list = mount.named_node("list").unwrap();
+    let viewport = ViewportMetrics::new([120.0, 40.0]);
+    for (start, scale, cached) in [(0, 1.0, 2), (2, 1.0, 4), (2, 1.5, 2)] {
+        if start == 2 && scale == 1.0 {
+            assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, 60.0]));
+            oracle.current.lock().unwrap().0.revision += 1;
+            mount
+                .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(start))
+                .unwrap();
+        }
+        mount.set_surface_environment(fret_data::SurfaceEnvironment::new(viewport, 1.0, scale));
+        for _ in 0..3 {
+            tree.layout(LayoutPass::new(viewport));
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+        // Only the visible rows keep their 10px correction after the DPI switch.
+        assert_eq!(tree.scroll_limit(list)[1], 200.0 + 10.0 * cached as f32);
+    }
+}
+
+#[test]
 fn estimated_heights_follow_keys_and_evict_away_from_the_reading_window() {
     let oracle = Arc::new(AdvancingKeys {
         current: Mutex::new(Keys(

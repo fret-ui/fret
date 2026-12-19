@@ -158,8 +158,9 @@ impl HeadlessEditor {
         hud: f32,
     ) -> Result<()> {
         let mut input = frame_input(ui.root, size);
-        let env =
-            fret_data::SurfaceEnvironment::new(input.viewport, hud, hud).with_font_scale(text);
+        let env = fret_data::SurfaceEnvironment::new(input.viewport, 1.0, 1.0)
+            .with_hud_scale(hud)
+            .with_font_scale(text);
         ui.store.set_surface_environment(&ui.tree, ui.root, env);
         input.viewport = env.viewport;
         for _ in 0..3 {
@@ -3514,6 +3515,90 @@ mod tests {
             }
             _ => None,
         })
+    }
+
+    #[test]
+    fn asset_click_range_and_marquee_follow_the_pointer_seat() -> Result<()> {
+        use fret_core::{SeatId, UiValue};
+        let (mut editor, mut scene) = mounted_asset_grid()?;
+        let assets = &editor.app.workspace.assets;
+        let view = assets.view;
+        let last = assets.grid.lanes() as u64 - 1;
+        let seat = SeatId(2);
+        let device = InputDeviceId(22);
+        let root = scene.root;
+        scene.tree.set_pointer_device_seat(device, seat);
+        let primary_tile = labelled(&scene, "Test asset 0")?;
+        click(&mut editor, SCENE, &mut scene, primary_tile)?;
+        let button = PointerButton::Primary;
+        let mut gesture = |scene: &mut HostedSurface, start, end| -> Result<()> {
+            for (phase, point) in [
+                (PointerPhase::Down(button), start),
+                (PointerPhase::Up(button), end),
+            ] {
+                let event = phase.at(PointerId::Mouse, point);
+                editor.dispatch_pointer_input(
+                    SCENE,
+                    scene,
+                    frame_input(root, SIZE),
+                    mouse_sample(device.0, &event),
+                    event,
+                )?;
+            }
+            editor.frame(SCENE, scene, SIZE, Duration::ZERO)?;
+            Ok(())
+        };
+        scene.tree.set_input_modifiers(primary());
+        let selection = |ui: &HostedSurface| {
+            ui.store
+                .get(ui.store.find_path("editor.grid_selection").unwrap())
+                .unwrap()
+                .clone()
+        };
+        let tile = center(&scene, labelled(&scene, "Test asset 1")?);
+        gesture(&mut scene, tile, tile)?;
+        assert_eq!(selection(&scene), UiValue::List([1u64.into()].into()));
+        assert_eq!(
+            scene
+                .store
+                .get(scene.store.find_path("editor.active_asset").unwrap()),
+            Some(&UiValue::U64(1))
+        );
+        scene.tree.set_input_modifiers(Default::default());
+        scene.tree.set_input_modifiers_for_device(
+            root,
+            device,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        let tile = center(&scene, labelled(&scene, "Test asset 3")?);
+        gesture(&mut scene, tile, tile)?;
+        assert_eq!(
+            selection(&scene),
+            UiValue::List((1u64..=3).map(UiValue::from).collect())
+        );
+        let area = asset_viewport(&scene, view);
+        let start = [area.x + area.width - 24.0, area.y + 18.0];
+        let end = center(&scene, labelled(&scene, &format!("Test asset {last}"))?);
+        gesture(&mut scene, start, end)?;
+        let grid = &editor.app.workspace.assets.grid;
+        assert_eq!(grid.selection_cursor(), Some(&RowKey::Uint(0)));
+        assert!(grid.selected().contains(&RowKey::Uint(1)));
+        assert_eq!(
+            grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor,
+            Some(RowKey::Uint(0))
+        );
+        assert_eq!(
+            grid.selected().cursor(seat).unwrap().anchor,
+            Some(RowKey::Uint(last))
+        );
+        assert_eq!(
+            grid.selection_cursor_for_seat(seat),
+            Some(&RowKey::Uint(last))
+        );
+        Ok(())
     }
 
     #[test]

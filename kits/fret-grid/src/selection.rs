@@ -1005,8 +1005,18 @@ impl Grid {
     /// Selects a model item by key without consulting any skin. Shift extends in row-major
     /// order; Ctrl or Command toggles. Use `handle_selection_input` for live input eligibility.
     pub fn select_item(&mut self, key: &RowKey, modifiers: Modifiers) -> bool {
+        self.select_item_for_seat(SeatId::PRIMARY, key, modifiers)
+    }
+
+    /// Selects a standalone item using this seat's cursor and range anchor.
+    pub fn select_item_for_seat(
+        &mut self,
+        seat: SeatId,
+        key: &RowKey,
+        modifiers: Modifiers,
+    ) -> bool {
         !self.selection.bound
-            && self.select_for_seat(None, SeatId::PRIMARY, key, self.click_op(modifiers), None)
+            && self.select_for_seat(None, seat, key, self.click_op(modifiers), None)
     }
 
     /// Opt into checklist behavior. Desktop clicks replace by default. Space and
@@ -1296,7 +1306,18 @@ impl Grid {
     /// Commits a standalone content-space marquee. Mounted selection ports use
     /// [`crate::GridMounts::select_marquee`]. Returns whether the rectangle was handled.
     pub fn select_marquee(&mut self, start: [f64; 2], end: [f64; 2], additive: bool) -> bool {
-        !self.selection.bound && self.commit_marquee(None, SeatId::PRIMARY, start, end, additive)
+        self.select_marquee_for_seat(SeatId::PRIMARY, start, end, additive)
+    }
+
+    /// Commits a standalone marquee and updates the initiating seat's range anchor.
+    pub fn select_marquee_for_seat(
+        &mut self,
+        seat: SeatId,
+        start: [f64; 2],
+        end: [f64; 2],
+        additive: bool,
+    ) -> bool {
+        !self.selection.bound && self.commit_marquee(None, seat, start, end, additive)
     }
 
     pub(super) fn commit_marquee(
