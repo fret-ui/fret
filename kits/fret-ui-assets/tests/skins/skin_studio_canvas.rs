@@ -374,19 +374,27 @@ state rotation: Vec4 = initial_rotation
             assert_eq!(first.y, second.y, "{theme}/{direction}");
             assert!(first.x < second.x, "{theme}/{direction}");
             for axis in [first, second] {
-                assert_eq!(axis.height, 22.0, "{theme}/{direction}");
+                assert_eq!(axis.height, 24.0, "{theme}/{direction}");
                 assert!(
                     axis.x >= 0.0 && axis.x + axis.width <= 280.0 && axis.width > 42.0,
                     "{theme}/{direction}: {axis:?}"
                 );
             }
         }
-        for frame in offsets.into_iter().chain(axes) {
-            let axis = bounds(&ui, frame);
-            let stripe = ui.tree.find_by_key(frame, "axis-stripe").unwrap();
-            let stripe = bounds(&ui, stripe);
-            assert_eq!(stripe.width, 2.0, "{theme}/{direction}");
-            assert_eq!(stripe.x, axis.x, "{theme}/{direction}");
+        let inks = axes.map(|frame| {
+            let control = ui.base.control(ui.tree.parent(frame).unwrap()).unwrap();
+            let state = ui.base.state(control).unwrap();
+            let handle = state.part(PartId("handle")).unwrap();
+            let input = state.part(PartId("input")).unwrap();
+            assert_eq!(ui.tree.style(input).unwrap().border_color.a, 0.0);
+            assert_eq!(ui.tree.style(frame).unwrap().border_color.a, 1.0);
+            ui.tree.style(handle).unwrap().text_color
+        });
+        for (index, ink) in inks.iter().enumerate() {
+            assert!(
+                !inks[..index].contains(ink),
+                "{theme}/{direction}: {inks:?}"
+            );
         }
 
         for frame in [offsets[0], axes[3]] {

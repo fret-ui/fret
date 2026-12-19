@@ -34,6 +34,8 @@ export(package) skin StudioButtonSkin {
 
 export(package) skin StudioIconButtonSkin {
     ...StudioButtonSkin
+    bg: $StudioTokens.action.idle
+    border_color: $StudioTokens.border.quiet_edge
     w: $StudioDensityTokens.density.row
     h: $StudioDensityTokens.density.row
     pad_start: 0px

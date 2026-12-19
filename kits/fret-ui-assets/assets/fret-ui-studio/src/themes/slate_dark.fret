@@ -2,6 +2,9 @@
 import { StudioTokens } from "./dark.fret"
 
 export theme slate_dark for StudioTokens {
+    action {
+        idle = #00000000
+    }
     surface {
         viewport = #111112
         track = #141416
@@ -27,6 +30,8 @@ export theme slate_dark for StudioTokens {
         separator = #393940
         default = #43434B
         control = #797984
+        field_edge = #50505A
+        quiet_edge = #00000000
         strong = #8C8C98
     }
     picker {

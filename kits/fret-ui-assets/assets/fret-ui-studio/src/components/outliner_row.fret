@@ -32,6 +32,14 @@ skin OutlinerDisclosureSkin {
     }
 }
 
+// Preserve action geometry and keyboard access while hiding resting ink.
+skin AccessoryReveal(always: Bool, persistent: Bool) {
+    opacity: 0.0
+    when always || .hover || .selected || .focused || persistent || $StudioDensityTokens.density.input >= 40dp || $StudioTokens.border.choice_focus_width > 0dp {
+        opacity: 1.0
+    }
+}
+
 skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
     h: clamp($StudioDensityTokens.density.row, .fit, 64dp)
     pad_start: $StudioTokens.space.sm
@@ -129,6 +137,8 @@ component RenameEditor(label: String, disabled: Bool) {
 
 /// Supply the stem as label and the protected ending as label_suffix.
 export component OutlinerRow(
+    lock_visible: Bool = false,
+    layer_visible: Bool = false,
     label: String = "Object",
     row_key: RowKey = 0u64,
     compact: Bool = false,
@@ -147,7 +157,7 @@ export component OutlinerRow(
     event cancel_rename(key: RowKey)
     let full_label = f"{label}{label_suffix}"
 
-    row(
+    row &item(
         w: 1fr,
         align_y: .center,
         h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 64dp),
@@ -177,11 +187,12 @@ export component OutlinerRow(
                 a11y: .decorative,
             )
         }
-        stack(w: 1fr, h: .fit) {
+        stack(w: 1fr, h: .fit, pad_start: glyph != null ? $StudioTokens.space.xs : 0dp) {
             if label_suffix == "" {
                 text(
                     label,
                     w: 1fr,
+                    text_align: .start,
                     display: editing ? .none : .auto,
                     truncate: true,
                     max_lines: 1,
@@ -215,6 +226,24 @@ export component OutlinerRow(
             }
         }
         slot accessories
+        row(
+            w: .fit,
+            skin: AccessoryReveal(
+                always: lock_visible,
+                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+            ),
+        ) @visual_from(&item, .hover, .selected, .focused) {
+            slot lock_action
+        }
+        row(
+            w: .fit,
+            skin: AccessoryReveal(
+                always: layer_visible,
+                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+            ),
+        ) @visual_from(&item, .hover, .selected, .focused) {
+            slot layer_action
+        }
     }
 }
 
@@ -224,6 +253,8 @@ export(package) fn outliner_pool_row_height(text_scale: Number, coarse: Bool) ->
 }
 
 export(package) component OutlinerPoolRow(
+    lock_visible: Bool = false,
+    layer_visible: Bool = false,
     label: String = "Object",
     label_stem: String = "",
     label_suffix: String = "",
@@ -302,5 +333,23 @@ export(package) component OutlinerPoolRow(
             ) as export part input: Skin<Paint, Typography>
         }
         slot accessories
+        row(
+            w: .fit,
+            skin: AccessoryReveal(
+                always: lock_visible,
+                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+            ),
+        ) @visual_from(&item, .hover, .selected, .focused) {
+            slot lock_action
+        }
+        row(
+            w: .fit,
+            skin: AccessoryReveal(
+                always: layer_visible,
+                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+            ),
+        ) @visual_from(&item, .hover, .selected, .focused) {
+            slot layer_action
+        }
     }
 }

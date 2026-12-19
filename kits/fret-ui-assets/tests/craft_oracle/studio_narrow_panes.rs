@@ -15,8 +15,10 @@ export component Scene() {
 "#;
     let cases = [
         (180, [1, 1, 1]),
-        (255, [2, 1, 2]),
+        (255, [2, 3, 2]),
         (256, [2, 3, 2]),
+        (295, [2, 3, 2]),
+        (320, [2, 3, 2]),
         (480, [2, 3, 4]),
         (180, [1, 1, 1]),
     ];
@@ -133,7 +135,12 @@ export component Scene() {
             let reveal = ui.tree.parent(id).unwrap();
             assert_eq!(ui.tree.style(reveal).unwrap().opacity, 1.0);
             assert_eq!(ui.tree.style(id).unwrap().opacity, 1.0);
-            assert!(required_bounds(&ui, id).y >= rest.y + rest.height);
+            assert!(
+                required_bounds(&ui, id).y >= rest.y + rest.height,
+                "action {:?} overlaps editor {:?}",
+                required_bounds(&ui, id),
+                rest,
+            );
         }
         if direction == Direction::Ltr {
             capture_fixture(&mut ui, "studio-property-rest.png");
@@ -209,5 +216,165 @@ fn property_row_control_slot_accepts_a_new_field_without_editing_consumers() {
             &ui,
             Finder::Label("Object name").and(Finder::Key("inspector-text")),
         );
+    }
+}
+
+#[test]
+fn studio_priority_overflow_routes_the_original_tool_key() {
+    let source = r#"@fret(1)
+import { ToolStrip } from "@fret_ui/studio"
+action activate_tool(RowKey)
+export component Scene() {
+    ToolStrip(w: 100vw, priority_count: 1, tools: [
+        {id: 11u64, label: "Select", icon: null, checked: null, shortcut: null},
+        {id: 12u64, label: "Move", icon: null, checked: null, shortcut: null},
+        {id: 13u64, label: "Rotate", icon: null, checked: null, shortcut: null},
+    ]) {
+        on activate(key) => emit activate_tool(key)
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [295, 240]).mount();
+    let trigger = Finder::Label("More tools").and(Finder::Role(SemanticsRole::Button));
+    ui.click(&trigger, true).unwrap();
+    ui.pump_until_settled().unwrap();
+    let rotate = Finder::Label("Rotate").and(Finder::Role(SemanticsRole::MenuItem));
+    ui.click(&rotate, true).unwrap();
+    ui.pump_until_settled().unwrap();
+    assert_action(&mut ui, "activate_tool", Some(13u64.into()));
+    ui.set_viewport(ViewportMetrics::new([1280.0, 240.0]));
+    ui.pump_until_settled().unwrap();
+    ui.click(
+        &Finder::Label("Move").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    assert_action(&mut ui, "activate_tool", Some(12u64.into()));
+}
+
+#[test]
+fn studio_transform_columns_align_across_actions_and_inspector_paths() {
+    const HAND: &str = r#"
+        PropertyGroup(label: "Transform", w: 100%) {
+            Vec3Row(label: "Position", value <=> position, keyframe_state: .Keyed, can_keyframe: true)
+            Vec3Row(label: "Rotation", value <=> rotation, keyframe_state: .Animated, overridden: true, can_reset: true)
+            Vec3Row(label: "Scale", value <=> scale, read_only: true, can_copy: true)
+        }"#;
+    const REFLECTED: &str = r#"
+        WorkbenchInspector(w: 100%, h: 1fr, model: {targets: [1u64], groups: [{id: 1u64, label: "Transform", fields: [
+            {id: 1u64, label: "Position", channels: axes, status: {keyframed: true}},
+            {id: 2u64, label: "Rotation", path: "rotation", channels: axes, status: {animated_unkeyed: true, overridden: true}},
+            {id: 3u64, label: "Scale", channels: axes, status: {read_only: true, can_copy: true}},
+        ]}]})"#;
+    const SOURCE: &str = r#"@fret(1)
+import "@fret_ui/studio"
+import { Icons } from "@fret_ui/icons"
+const axes: List<InspectorChannel> = [
+    {id: 1u64, label: "X", axis: .X, value: 1.25},
+    {id: 2u64, label: "Y", axis: .Y, value: 0.0},
+    {id: 3u64, label: "Z", axis: .Z, value: -2.5},
+]
+export component Scene() {
+    state position: Vec3 = {x: 1.25, y: 0.0, z: -2.5}
+    state rotation: Vec3 = {x: 0.0, y: 45.0, z: 0.0}
+    state scale: Vec3 = {x: 1.0, y: 1.0, z: 1.0}
+    col(w: 100vw, h: 100vh, gap: 4dp, bg: $StudioTokens.surface.panel, text_style: $StudioTokens.font.body) @theme(apply: [PALETTE, DENSITY]) {
+        ToolStrip(active_key: 1u64, exclusive: true, priority_count: 1, tools: [
+            {id: 1u64, label: "Select", icon: $Icons.check, checked: false, shortcut: "Q"},
+            {id: 2u64, label: "Move", icon: $Icons.arrow_right, checked: false, shortcut: "W"},
+            {id: 3u64, label: "Rotate", icon: $Icons.refresh, checked: false, shortcut: "E"},
+        ])
+        WorkbenchOutlinerRow(item: {id: 1u64, label: "Camera", glyph: $Icons.camera})
+        WorkbenchOutlinerRow(item: {id: 2u64, label: "Key light", glyph: $Icons.light}, locked: true)
+        WorkbenchOutlinerRow(item: {id: 3u64, label: "Mesh", glyph: $Icons.mesh, selected: true})
+        INSPECTOR
+    }
+}"#;
+    for (name, width, palette, density, scale, direction) in [
+        (
+            "wide-dark",
+            1280,
+            "studio_dark",
+            "studio_standard",
+            1.0,
+            Direction::Ltr,
+        ),
+        (
+            "narrow-light",
+            295,
+            "studio_light",
+            "studio_standard",
+            1.0,
+            Direction::Ltr,
+        ),
+        (
+            "contrast",
+            295,
+            "studio_high_contrast",
+            "studio_standard",
+            1.0,
+            Direction::Ltr,
+        ),
+        ("touch", 295, "studio_dark", "touch", 1.0, Direction::Ltr),
+        (
+            "rtl-2x",
+            1280,
+            "slate_dark",
+            "studio_standard",
+            2.0,
+            Direction::Rtl,
+        ),
+    ] {
+        for (path, body) in [("vector", HAND), ("reflected", REFLECTED)] {
+            let source = SOURCE
+                .replace("INSPECTOR", body)
+                .replace("PALETTE", palette)
+                .replace("DENSITY", density);
+            let mut ui = SceneBuilder::new(&source, [width, 640])
+                .direction(direction)
+                .font_scale(scale)
+                .mount();
+            let mut columns = None;
+            for label in ["Position", "Rotation", "Scale"] {
+                let fields = ["X", "Y", "Z"].map(|axis| {
+                    let node = only(&ui, Finder::Label(&format!("{label} {axis}")));
+                    required_bounds(&ui, node)
+                });
+                let title = required_bounds(&ui, required_text(&ui, label));
+                assert_eq!(
+                    fields.map(|rect| rect.y),
+                    [fields[0].y; 3],
+                    "{name}/{path}/{label}: {fields:?}"
+                );
+                assert!(
+                    fields
+                        .windows(2)
+                        .all(|pair| pair[0].x + pair[0].width <= pair[1].x)
+                );
+                assert!(
+                    fields.iter().all(|rect| rect.width > 24.0
+                        && rect.x >= 0.0
+                        && rect.x + rect.width <= width as f32),
+                    "{name}/{path}/{label}: {fields:?}"
+                );
+                let actual = fields.map(|rect| (rect.x, rect.width));
+                assert_eq!(
+                    *columns.get_or_insert(actual),
+                    actual,
+                    "{name}/{path}/{label}"
+                );
+                if width == 295 {
+                    assert!(
+                        title.y + title.height <= fields[0].y,
+                        "{name}/{path}/{label}: {title:?} {fields:?}"
+                    );
+                } else {
+                    assert!(
+                        title.y < fields[0].y + fields[0].height
+                            && fields[0].y < title.y + title.height
+                    );
+                }
+            }
+            capture_fixture(&mut ui, &format!("{path}-{name}.png"));
+        }
     }
 }

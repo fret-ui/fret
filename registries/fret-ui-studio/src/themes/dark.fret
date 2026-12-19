@@ -42,6 +42,9 @@ export tokens StudioTokens as studio {
         minimum_hit_extent: Length = 24dp
         disabled_opacity: Ratio = 0.5
     }
+    action {
+        idle: Color = #00000000
+    }
     border {
         hairline_width: Length = 1px
         control_width: Length = 1px
@@ -51,6 +54,8 @@ export tokens StudioTokens as studio {
         separator: Color = #393939
         default: Color = #434343
         control: Color = #797979
+        field_edge: Color = #4F4F4F
+        quiet_edge: Color = #00000000
         strong: Color = #8C8C8C
         focus: Color = #66A6FF
         choice_focus_width: Length = 0px

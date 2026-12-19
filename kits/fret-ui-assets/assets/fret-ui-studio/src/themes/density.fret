@@ -16,6 +16,8 @@ export(package) fn studio_target(coarse: Bool, size: Length) -> Length {
     coarse || $StudioDensityTokens.density.input >= 40dp ? max(size, 44dp) : size
 }
 
+export theme studio_standard for StudioDensityTokens {}
+
 export theme compact for StudioDensityTokens {
     density {
         row = 20dp

@@ -129,6 +129,7 @@ export(package) component VectorRow(
     }
 
     PropertyRow(
+        channels: dimensions,
         label: label,
         disabled: disabled,
         read_only: read_only,
@@ -166,9 +167,8 @@ export(package) component VectorRow(
                     gap: $StudioTokens.space.xs,
                     font_numeric: .tabular,
                 ) {
-                    when dimensions == 3 {
-                        when container.w >= 180dp && container.w >= 11.25rem { dir: .row }
-                    }
+                    // Keep the vertical sweep gesture available below three 72dp targets.
+                    when dimensions == 3 { when container.w >= 216dp { dir: .row } }
                     when dimensions != 3 {
                         when container.w >= 120dp && container.w >= 7.5rem { dir: .row }
                     }

@@ -3,7 +3,18 @@ import { AppTokens, Badge, Button, CardFrame, Dialog, Input, Switch } from "@fre
 
 import { Gallery as StudioGallery } from "@fret_ui/stories/studio/workspace.fret"
 
-import { StudioTokens, studio_dark, studio_high_contrast, studio_light } from "@fret_ui/studio"
+import {
+    StudioTokens,
+    studio_dark,
+    studio_high_contrast,
+    studio_light,
+    studio_standard,
+    compact,
+    studio_comfortable,
+    touch,
+    GalleryDensity,
+    GalleryDensityPicker,
+} from "@fret_ui/studio"
 
 import { GalleryCommandPalette } from "@fret_ui/stories/app/_command_palette.fret"
 
@@ -37,14 +48,17 @@ action settings_saved() = "preview.settings.save"
 action settings_undone() = "preview.settings.undo"
 
 export component StudioShowcase() {
+    state density: GalleryDensity = .Standard
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $StudioTokens.surface.base)
         @theme(
             apply: [
                 current_theme == "light" ? app_light : current_theme == "high-contrast" ? app_high_contrast : app_dark,
                 current_theme == "light" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
+                density == .Compact ? compact : density == .Comfortable ? studio_comfortable : density == .Touch ? touch : studio_standard,
             ],
         ) {
         ShowcaseBar(view: "studio")
+        GalleryDensityPicker(density <=> density)
         col(w: .fill, h: 1fr, pad: 8dp) {
             StudioGallery()
         }

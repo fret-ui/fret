@@ -9,7 +9,7 @@ import { slate_dark } from "./themes/slate_dark.fret"
 
 import { studio_high_contrast } from "./themes/high_contrast.fret"
 
-import { compact, studio_comfortable, touch } from "./themes/density.fret"
+import { compact, studio_standard, studio_comfortable, touch } from "./themes/density.fret"
 
 import { AssetGrid, AssetItem } from "./components/asset_grid.fret"
 
@@ -98,7 +98,7 @@ action search_preview(String) = "studio.gallery.preview.search"
 
 export enum GalleryPalette { Dark, Light, Slate, HighContrast }
 
-export enum GalleryDensity { Compact, Comfortable, Touch }
+export enum GalleryDensity { Compact, Comfortable, Touch, Standard }
 
 struct PaletteChoice {
     id: GalleryPalette;
@@ -119,6 +119,7 @@ const palettes: List<PaletteChoice> = [
 
 const densities: List<DensityChoice> = [
     { id: .Compact, label: "Compact" },
+    { id: .Standard, label: "Standard" },
     { id: .Comfortable, label: "Comfortable" },
     { id: .Touch, label: "Touch" },
 ]
@@ -241,9 +242,24 @@ export component GalleryTint() {
     }
 }
 
+export component GalleryDensityPicker(inout density: GalleryDensity = .Standard) {
+    flow(wrap: true, gap: $StudioTokens.space.xs, role: .group, a11y_label: "Density") {
+        for choice in densities key choice.id {
+            StudioAction(
+                label: choice.label,
+                bg: density == choice.id ? $StudioTokens.accent.subtle : #0000,
+                border_width: 1px,
+                border_color: density == choice.id ? $StudioTokens.border.control : #0000,
+            ) {
+                on activate => set density = choice.id
+            }
+        }
+    }
+}
+
 export component Gallery(
     inout palette: GalleryPalette = .Dark,
-    inout density: GalleryDensity = .Compact,
+    inout density: GalleryDensity = .Standard,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     state inspector_split: Number = 0.72
@@ -268,6 +284,7 @@ export component Gallery(
         ],
     }
     state preview_open: Bool = false
+    let stacked = $view.w < 560dp
 
     col(
         w: 1fr,
@@ -282,7 +299,7 @@ export component Gallery(
         @theme(
             apply: [
                 palette == .Light ? studio_light : palette == .Slate ? slate_dark : palette == .HighContrast ? studio_high_contrast : studio_dark,
-                density == .Comfortable ? studio_comfortable : density == .Touch ? touch : compact,
+                density == .Comfortable ? studio_comfortable : density == .Touch ? touch : density == .Compact ? compact : studio_standard,
             ],
         ) {
         row(w: 1fr, align_y: .center, pad_end: $StudioTokens.space.sm) {
@@ -324,30 +341,22 @@ export component Gallery(
                     }
                 }
             }
-            flow(wrap: true, gap: $StudioTokens.space.xs, role: .group, a11y_label: "Density") {
-                for choice in densities key choice.id {
-                    StudioAction(
-                        label: choice.label,
-                        bg: density == choice.id ? $StudioTokens.accent.subtle : #0000,
-                        border_width: 1px,
-                        border_color: density == choice.id ? $StudioTokens.border.control : #0000,
-                    ) {
-                        on activate => set density = choice.id
-                    }
-                }
-            }
+            GalleryDensityPicker(density <=>? density)
         }
         SplitPanel(
             value <=> inspector_split,
+            orientation: stacked ? .Vertical : .Horizontal,
             min_first: 320.0,
             min_second: 228.0,
+            max_first: stacked ? 500.0 : null,
             h: 1fr,
             label: "Resize inspector",
         ) {
             fill first {
                 SplitPanel(
                     value <=> outliner_split,
-                    min_first: 164.0,
+                    orientation: stacked ? .Vertical : .Horizontal,
+                    min_first: stacked ? 128.0 : density == .Touch ? 304.0 : 164.0,
                     min_second: 240.0,
                     label: "Resize outliner",
                 ) {
@@ -373,6 +382,7 @@ export component Gallery(
                                     } else {
                                         ToolStrip(
                                             tools: viewport_tools,
+                                            priority_count: 1,
                                             active_key: active_tool,
                                             exclusive: true,
                                             pad_x: $StudioTokens.space.sm,
