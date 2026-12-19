@@ -709,30 +709,18 @@ impl DockHeaderActionVisual {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct TabInsets {
-    pub(super) icon: f64,
-    pub(super) dot: f64,
-}
-
-impl TabInsets {
-    pub(super) fn new(tab: &DockTabDecoration, icon_size: f32, height: f64) -> Self {
-        Self {
-            icon: if tab.icon.is_some() {
-                f64::from(icon_size).min(height)
-            } else {
-                0.
-            },
-            dot: if tab.dirty { 6.0_f64.min(height) } else { 0. },
-        }
-    }
-
-    pub(super) fn leading(self) -> f64 {
-        if self.icon > 0. { self.icon + 5. } else { 0. }
-    }
-    pub(super) fn trailing(self) -> f64 {
-        if self.dot > 0. { self.dot + 6. } else { 0. }
-    }
+fn strip_config(factor: f64) -> fret_dockspace::dockspace_chrome::TabStripConfig {
+    use fret_dockspace::dockspace_chrome::{TabStripConfig, TabStripConfigPatch};
+    let base = TabStripConfig::default();
+    base.with_patch(&TabStripConfigPatch {
+        min_tab_width: Some(base.min_tab_width * factor),
+        max_tab_width: Some(base.max_tab_width * factor),
+        close_button_extent: Some(base.close_button_extent * factor),
+        overflow_button_extent: Some(base.overflow_button_extent * factor),
+        leading_slot_spacing: Some(5. * factor),
+        status_slot_spacing: Some(6. * factor),
+        ..Default::default()
+    })
 }
 
 #[derive(Clone, Default)]
@@ -947,7 +935,7 @@ impl DockContainer {
             solve_cache: DockSolveCache::default(),
             slots: ChromeBindings::default(),
             pending_slots: ChromeBindings::default(),
-            chrome: DockChromeState::new(),
+            chrome: DockChromeState::new().with_strip_config(strip_config(1.)),
             input: DockInputController::new(),
             middle_input: DockInputController::new(),
             keys,
@@ -1098,7 +1086,9 @@ impl DockContainer {
         if !self.presented.as_ref()?.surface.matches(&self.dock) {
             return None;
         }
-        self.a11y.chrome_action(node)
+        self.a11y
+            .chrome_action(node)
+            .filter(|_| !self.a11y.modal_scope.blocks(None))
     }
 
     pub(super) fn header_action_visible(
@@ -1113,6 +1103,17 @@ impl DockContainer {
         let Some(bounds) = surface
             .strip(group)
             .and_then(|strip| strip.action_bounds(action))
+            .or_else(|| {
+                surface.layout().contained.iter().find_map(|frame| {
+                    let title = surface.floating_header(frame.id)?;
+                    if title.node() != group {
+                        return None;
+                    }
+                    title
+                        .header()
+                        .visible_action_bounds(action, frame.clip_bounds)
+                })
+            })
         else {
             return false;
         };
@@ -1560,13 +1561,7 @@ impl DockContainer {
             self.titles.clear(text);
             self.titles.metrics = environment;
             self.chrome.reset_interaction();
-            self.chrome.strip_config = Default::default();
-            let cfg = &mut self.chrome.strip_config;
-            cfg.min_tab_width *= factor;
-            cfg.max_tab_width *= factor;
-            cfg.close_button_extent *= factor;
-            cfg.overflow_button_extent *= factor;
-            cfg.action_spacing *= factor;
+            self.chrome.strip_config = strip_config(factor);
             self.dock.config_mut().tabs_chrome.header_height =
                 environment.header_height.max(20.) * factor;
             self.popup_highlight = None;
@@ -1595,23 +1590,19 @@ impl DockContainer {
             } else {
                 fallback
             };
-            let insets = self
-                .titles
-                .visuals
-                .tabs
-                .get(&item)
-                .map(|tab| {
-                    TabInsets::new(
-                        tab,
-                        palette.resolved_tab_icon_size(),
-                        self.dock.config().tabs_chrome.header_height,
-                    )
-                })
-                .unwrap_or_default();
-            if self
-                .titles
-                .set_decoration_width(item, insets.leading() + insets.trailing())
-            {
+            let tab = self.titles.visuals.tabs.get(&item);
+            let height = self.dock.config().tabs_chrome.header_height;
+            let icon = if tab.and_then(|v| v.icon()).is_some() {
+                f64::from(palette.resolved_tab_icon_size()).min(height)
+            } else {
+                0.
+            };
+            let dot = if tab.is_some_and(|v| v.dirty) {
+                6.0_f64.min(height)
+            } else {
+                0.
+            };
+            if self.titles.set_tab_slots(item, icon, dot) {
                 self.solve_cache.solved = None;
             }
             self.solve_cache.metrics.set(item, sizing);
@@ -1663,19 +1654,9 @@ impl DockContainer {
         }
         if std::mem::take(&mut self.reveal_popup_highlight)
             && let Some(popup) = solved.popup()
-            && let Some(row) = popup
-                .menu
-                .rows
-                .iter()
-                .find(|row| Some(row.key) == self.popup_highlight)
+            && let Some(key) = self.popup_highlight
         {
-            let viewport = popup.menu.viewport;
-            let delta = if row.bounds.y() < viewport.y() || row.bounds.height() > viewport.height()
-            {
-                row.bounds.y() - viewport.y()
-            } else {
-                (row.bounds.max().y() - viewport.max().y()).max(0.0)
-            };
+            let delta = popup.menu.ensure_row_visible(key) - popup.menu.scroll_offset;
             revealed |= self.chrome.scroll_popup(delta, &popup.menu);
         }
         if revealed {
@@ -1982,7 +1963,14 @@ impl HostSession {
         trailing: &[HeaderActionSlot],
     ) -> Result<(), HostError> {
         let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
-        if !(leading.is_empty() && trailing.is_empty()) && dock.dock.tabs_members(node).is_none() {
+        if !(leading.is_empty() && trailing.is_empty())
+            && dock.dock.tabs_members(node).is_none()
+            && !dock.dock.items_in_node(node).into_iter().any(|item| {
+                dock.dock
+                    .item_location(item)
+                    .is_some_and(|loc| loc.node == node && loc.tab_index.is_none())
+            })
+        {
             return Err(HostError::Dock);
         }
         dock.chrome.set_header_actions(node, leading, trailing);
@@ -2144,6 +2132,9 @@ impl HostSession {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DockChromeAction {
+    ToggleEdgeMode {
+        side: dockspace::DockSide,
+    },
     HeaderAction {
         group: dockspace::NodeId,
         action: HeaderActionId,
@@ -2389,6 +2380,68 @@ impl DockAccessibility {
         {
             let layout = dock_surface.layout();
             self.retain_splitters(dock_surface);
+            for edge in &layout.edge_docks {
+                let side = edge.side;
+                let Some(bounds) = dock_surface
+                    .edge_strip(side)
+                    .and_then(|strip| strip.mode_bounds)
+                else {
+                    continue;
+                };
+                if dock_surface.hit_test(bounds.center())
+                    != Some(fret_dockspace::SurfaceHit::EdgeDockMode { side })
+                {
+                    continue;
+                }
+                let id = NodeId((1 << 62) | (7 << 56) | side as u64);
+                let mut button = Node::new(Role::Button);
+                let target = match edge.mode {
+                    dockspace::EdgeDockMode::Docked => "island",
+                    dockspace::EdgeDockMode::Island => "docked",
+                };
+                button.set_label(format!(
+                    "Switch {:?} drawer to {target} mode",
+                    edge.physical_side
+                ));
+                button.set_bounds(dock_rect(bounds, mapping));
+                button.add_action(Action::Click);
+                self.chrome_actions
+                    .insert(id, DockChromeAction::ToggleEdgeMode { side });
+                children.push(id);
+                nodes.push((id, button));
+            }
+            for frame in &layout.contained {
+                let Some(title) = dock_surface.floating_header(frame.id) else {
+                    continue;
+                };
+                let group = title.node();
+                let header = title.header();
+                for action in header
+                    .leading_actions
+                    .iter()
+                    .chain(&header.trailing_actions)
+                {
+                    let Some(bounds) = action.bounds.intersect(frame.clip_bounds) else {
+                        continue;
+                    };
+                    let (id, mut button) = native_dock::header_button(
+                        group,
+                        action,
+                        self.actions.get(group, action.id),
+                        mapping,
+                    );
+                    button.set_bounds(dock_rect(bounds, mapping));
+                    self.chrome_actions.insert(
+                        id,
+                        DockChromeAction::HeaderAction {
+                            group,
+                            action: action.id,
+                        },
+                    );
+                    children.push(id);
+                    nodes.push((id, button));
+                }
+            }
             for split in layout.all_splitters() {
                 let Some(neighbors) = dock_surface.splitter_neighbors(split.id) else {
                     continue;
@@ -2480,7 +2533,7 @@ impl DockAccessibility {
                     if closable {
                         let close_id = dock_chrome_node_id(3, solved_tabs.node, Some(member.key));
                         let close_bounds = visible_tab
-                            .and_then(|entry| entry.close_bounds)
+                            .and_then(|entry| entry.close_bounds())
                             .unwrap_or(bounds);
                         let mut close = Node::new(Role::Button);
                         close.set_label(format!("Close {title}"));
@@ -3330,7 +3383,7 @@ mod chrome_tests {
                     assert_eq!(*bounds, dock_rect(tab.visible_bounds, mapping));
                 }
                 for tab in &strip.tabs {
-                    let close = tab.close_bounds.unwrap();
+                    let close = tab.close_bounds().unwrap();
                     assert!(
                         matches!(frame.hit_test(close.center()),Some(fret_dockspace::SurfaceHit::TabStrip{hit:fret_dockspace::dockspace_chrome::TabStripHit::TabClose(key),..}) if key==tab.key)
                     );

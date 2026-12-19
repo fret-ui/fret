@@ -163,7 +163,7 @@ fn single_tab_floating_pane_paints_its_title_and_offers_close() {
     };
     assert_eq!(tab.key, key);
     assert_eq!(dock.titles.title(&tabs.members[0]), "Floating tools");
-    let close = tab.close_bounds.unwrap().center();
+    let close = tab.close_bounds().unwrap().center();
     assert!(matches!(
         frame.hit_test(close),
         Some(SurfaceHit::TabStrip { hit: TabStripHit::TabClose(hit), .. }) if hit == key
@@ -988,4 +988,70 @@ fn dropped_chrome_candidate_keeps_modal_fence_until_visibility_commit() {
     dock.commit_presentation(frame, mapping);
     assert!(host.dock_modal_pane().is_none());
     assert!(host.dock.as_ref().unwrap().placement(SIBLING).is_none());
+}
+
+#[test]
+fn dock_08_accesskit_click_switches_only_the_presented_edge_mode() {
+    use crate::session::{
+        DockMetrics,
+        driver::{Driver, native_shutdown::NoWindows},
+    };
+    use dockspace::{
+        DockRoot, DockSide, DockSurface, EdgeDockMode, EdgeDockSpec, LayoutDirection, RootId,
+    };
+    let [main, drawer] = [SURFACE, SIBLING].map(|s| ItemId::try_new(s.0).unwrap());
+    let mut driver = Driver::new(session(DockNode::tabs([main, drawer])), ());
+    for side in [DockSide::Right, DockSide::Bottom] {
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            let edge = EdgeDockSpec::new(
+                side,
+                DockRoot::new(RootId::const_new::<2>(), DockNode::tabs([drawer])),
+                160.,
+            )
+            .with_collapsed_strip(28.)
+            .with_open(false);
+            let surface = DockSurface::new(
+                dockspace::MAIN_SURFACE,
+                DockRoot::new(RootId::const_new::<1>(), DockNode::tabs([main])),
+            )
+            .with_edge_dock(edge);
+            let host = &mut driver.session;
+            host.set_dockspace(DockLayout::new([surface]).unwrap())
+                .unwrap();
+            let metrics = DockMetrics {
+                direction,
+                ..Default::default()
+            };
+            host.set_dock_chrome(None, metrics).unwrap();
+            let mapping = SurfaceCoordinates::new([800, 600], 2., 1.).mapping();
+            for mode in [EdgeDockMode::Island, EdgeDockMode::Docked] {
+                let host = &mut driver.session;
+                let dock = host.dock.as_mut().unwrap();
+                let frame = dock
+                    .prepare(&(), &mut host.text, mapping.logical_size(), mapping.scale())
+                    .unwrap();
+                assert!(frame.edge_strip(side).unwrap().mode_bounds.is_some());
+                dock.present_for_test(frame, mapping).unwrap();
+                dock.a11y.set_active(true);
+                publish_accessibility(host, SURFACE);
+                let dock = host.dock.as_mut().unwrap();
+                let action = DockChromeAction::ToggleEdgeMode { side };
+                let target_node = dock.a11y.published_chrome_node(action).unwrap();
+                let request = |action| ActionRequest {
+                    action,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node,
+                    data: None,
+                };
+                let previous = host.edge_dock_mode(side);
+                driver.dispatch_dock_chrome(&NoWindows, true, request(Action::Focus));
+                assert_eq!(driver.session.edge_dock_mode(side), previous);
+                driver.dispatch_dock_chrome(&NoWindows, true, request(Action::Click));
+                assert_eq!(driver.session.edge_dock_mode(side), Some(mode));
+                // A second request against stale geometry cannot immediately undo the change.
+                driver.dispatch_dock_chrome(&NoWindows, true, request(Action::Click));
+                assert_eq!(driver.session.edge_dock_mode(side), Some(mode));
+            }
+        }
+    }
 }

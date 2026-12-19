@@ -134,9 +134,9 @@ dependencies = [
 
 [[package]]
 name = "dockspace"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "934c61594c56c08a757dcb781cbf3a1f743709104e4f3b15bae84de4d83e9635"
+checksum = "65c0d958205a8860881bb3920db2540f99814e869eb589ac1b42cfc24a3e340b"
 dependencies = [
  "serde",
  "serde_json",
@@ -145,9 +145,9 @@ dependencies = [
 
 [[package]]
 name = "dockspace_chrome"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66711b72a50e2ef2497f7499c26eb15641c2710e538a4d5f6db68a85fad2e2d3"
+checksum = "2e118a4e2b9cc269f2cf7c1e8caa6b40bd0c900f6f4f6cef4a0de37d1e900651"
 dependencies = [
  "dockspace",
 ]

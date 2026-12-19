@@ -189,7 +189,8 @@ use crate::driver_core::{DriverClockSample, EditLeases, HostSessionDriver, Surfa
 use crate::{HostWindowId, SurfaceId, accessors, records};
 use docking::DockContainer;
 pub use fret_dockspace::{
-    PointerClearance, SolvedSurface,
+    EdgeStripHit, FloatingTitleTarget, PlacementOptions, PointerClearance, ResolvedPlacement,
+    SolvedContentSlots, SolvedEdgeStrip, SolvedHeader, SolvedSurface, TabStripConfigPatch,
     dockspace::{DockSide, EdgeDockMode, EdgeInsets, LayoutConfig, NodeId as DockNodeId},
     dockspace_chrome::{HeaderActionId, HeaderActionSlot},
 };

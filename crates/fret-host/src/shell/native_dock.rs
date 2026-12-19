@@ -41,6 +41,8 @@ pub(super) fn header_button(
         button.set_label(label);
     } else {
         match action.id {
+            Id::Close => button.set_label("Close pane"),
+            Id::TabList => button.set_label("More tabs"),
             Id::Zoom => button.set_label("Zoom pane"),
             Id::PaneMenu => button.set_label("More actions"),
             Id::Pin => button.set_label("Pin pane"),
@@ -481,19 +483,6 @@ pub fn move_preview(window: &dyn Window, bounds: PhysicalRect) {
     }
 }
 
-fn scale_rect(rect: PhysicalRect, factor: f64) -> Option<PhysicalRect> {
-    if !factor.is_finite() || factor <= 0.0 {
-        return None;
-    }
-    PhysicalRect::new(
-        rect.x() * factor,
-        rect.y() * factor,
-        rect.width() * factor,
-        rect.height() * factor,
-    )
-    .ok()
-}
-
 pub fn platform_coordinate_space() -> ViewportCoordinateSpace {
     if cfg!(target_os = "macos") {
         ViewportCoordinateSpace::Logical
@@ -502,32 +491,20 @@ pub fn platform_coordinate_space() -> ViewportCoordinateSpace {
     }
 }
 
-/// Converts a saved `ViewportPlacement` into the current platform's desktop coordinates
-/// (logical points on AppKit, physical pixels on Win32/X11).
-pub fn placement_desktop_bounds(
+/// Unpositioned backends accept logical sizes even on physical desktops.
+pub fn resolve_placement(
     placement: ViewportPlacement,
+    monitors: &[MonitorWorkArea],
     target_scale: f64,
-) -> Option<PhysicalRect> {
-    match (placement.coordinate_space, platform_coordinate_space()) {
-        (saved, current) if saved == current => Some(placement.bounds),
-        (ViewportCoordinateSpace::Physical, ViewportCoordinateSpace::Logical) => {
-            scale_rect(placement.bounds, 1.0 / placement.scale_factor)
-        }
-        (ViewportCoordinateSpace::Logical, ViewportCoordinateSpace::Physical) => {
-            scale_rect(placement.bounds, target_scale)
-        }
-        _ => Some(placement.bounds),
-    }
-}
-
-/// Converts a saved `ViewportPlacement` into logical pixels for unpositioned platforms (e.g. Wayland).
-pub fn placement_logical_bounds(placement: ViewportPlacement) -> Option<PhysicalRect> {
-    match placement.coordinate_space {
-        ViewportCoordinateSpace::Logical => Some(placement.bounds),
-        ViewportCoordinateSpace::Physical => {
-            scale_rect(placement.bounds, 1.0 / placement.scale_factor)
-        }
-    }
+) -> Option<dockspace::ResolvedPlacement> {
+    let space = if monitors.is_empty() {
+        ViewportCoordinateSpace::Logical
+    } else {
+        platform_coordinate_space()
+    };
+    let options = dockspace::PlacementOptions::new(space)
+        .with_default_scale(ScaleFactor::new(target_scale).ok()?);
+    placement.resolve_for_monitors(monitors, options).ok()
 }
 
 #[cfg(test)]
@@ -562,20 +539,30 @@ mod tests {
             .with_scale_factor(1.5)
             .unwrap();
         assert_eq!(
-            placement_logical_bounds(saved_phys),
+            resolve_placement(saved_phys, &[], 2.).map(|r| r.bounds),
             Some(PhysicalRect::new(200.0, 100.0, 600.0, 400.0).unwrap())
         );
 
         let logical = PhysicalRect::new(200.0, 100.0, 600.0, 400.0).unwrap();
         let saved_logical = ViewportPlacement::logical(logical, 2.0).unwrap();
-        assert_eq!(placement_logical_bounds(saved_logical), Some(logical));
+        assert_eq!(
+            resolve_placement(saved_logical, &[], 2.).map(|r| r.bounds),
+            Some(logical)
+        );
+        let area = PhysicalRect::new(0., 0., 2400., 1600.).unwrap();
+        let scale = ScaleFactor::new(2.).unwrap();
+        let monitor = if cfg!(target_os = "macos") {
+            MonitorWorkArea::logical_desktop(area, area, scale, true)
+        } else {
+            MonitorWorkArea::physical(area, area, scale, true)
+        };
         let expected_desktop = if cfg!(target_os = "macos") {
             logical
         } else {
             PhysicalRect::new(400.0, 200.0, 1200.0, 800.0).unwrap()
         };
         assert_eq!(
-            placement_desktop_bounds(saved_logical, 2.0),
+            resolve_placement(saved_logical, &[monitor], 1.).map(|r| r.bounds),
             Some(expected_desktop)
         );
     }

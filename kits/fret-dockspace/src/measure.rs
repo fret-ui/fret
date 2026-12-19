@@ -153,6 +153,7 @@ pub struct TabTextNodes {
     nodes: HashMap<TabKey, NodeId>,
     titles: HashMap<ItemId, String>,
     adornments: HashMap<ItemId, f64>,
+    slots: HashMap<ItemId, (f64, f64)>,
 }
 
 impl TabTextNodes {
@@ -185,6 +186,18 @@ impl TabTextNodes {
         }
     }
 
+    /// Registers independent leading icon and status extents, excluding solver spacing.
+    /// Returns whether the cached geometry needs to be refreshed.
+    pub fn set_tab_slots(&mut self, item: ItemId, leading: f64, status: f64) -> bool {
+        let extent = |v: f64| if v.is_finite() { v.max(0.) } else { 0. };
+        let sizes = (extent(leading), extent(status));
+        if sizes == (0., 0.) {
+            self.slots.remove(&item).is_some()
+        } else {
+            self.slots.insert(item, sizes) != Some(sizes)
+        }
+    }
+
     /// Resolves the display title for a `dockspace` [`TabMemberInfo`].
     pub fn title<'a>(&'a self, member: &'a TabMemberInfo) -> &'a str {
         match member.key {
@@ -197,6 +210,7 @@ impl TabTextNodes {
     pub fn remove(&mut self, text: &mut TextLayoutCache, key: TabKey) {
         if let TabKey::Item(item) = key {
             self.titles.remove(&item);
+            self.slots.remove(&item);
             self.adornments.remove(&item);
         }
         if let Some(node) = self.nodes.remove(&key) {
@@ -259,6 +273,13 @@ impl<'a> TabLabelMeasurer<'a> {
             style,
             scale,
         }
+    }
+
+    pub(crate) fn slots(&self, key: TabKey) -> (f64, f64) {
+        key.item()
+            .and_then(|item| self.nodes.slots.get(&item))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Returns the max-content title width for `member`, without tab padding or controls.

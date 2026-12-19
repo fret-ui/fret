@@ -334,7 +334,7 @@ fn closing_last_tab_on_native_surface_via_input_surfaces_close_surface_effect() 
         .tabs
         .iter()
         .find(|entry| entry.key == tab.key)
-        .and_then(|entry| entry.close_bounds)
+        .and_then(|entry| entry.close_bounds())
         .expect("closable tab close button");
     let close_center = LogicalPoint::new(
         close_rect.x() + close_rect.width() * 0.5,
@@ -441,4 +441,34 @@ fn monitor_coordinate_space_is_explicit_even_at_unit_density() {
     assert_eq!(physical.desktop_unit_scale, logical.desktop_unit_scale);
     assert_eq!(physical.coordinate_space, ViewportCoordinateSpace::Physical);
     assert_eq!(logical.coordinate_space, ViewportCoordinateSpace::Logical);
+}
+
+#[test]
+fn dock_08_restore_selects_destination_dpi_and_clamps_in_desktop_units() {
+    use fret_dockspace::dockspace::{
+        MonitorWorkArea, PlacementOptions, ResolvedPlacement, ScaleFactor, ViewportCoordinateSpace,
+        ViewportPlacement, ViewportWindowState,
+    };
+    let left = PhysicalRect::new(-1500., 0., 1500., 1000.).unwrap();
+    let right = PhysicalRect::new(0., 0., 1920., 1080.).unwrap();
+    let monitors = [
+        MonitorWorkArea::physical(right, right, ScaleFactor::ONE, true),
+        MonitorWorkArea::physical(left, left, ScaleFactor::new(2.).unwrap(), false),
+    ];
+    let placement =
+        ViewportPlacement::physical(PhysicalRect::new(-900., 550., 600., 400.).unwrap())
+            .with_state(ViewportWindowState::Maximized);
+    let resolved: ResolvedPlacement = placement
+        .resolve_for_monitors(
+            &monitors,
+            PlacementOptions::new(ViewportCoordinateSpace::Physical),
+        )
+        .unwrap();
+    assert_eq!(resolved.monitor_index, Some(1));
+    assert_eq!(
+        resolved.bounds,
+        PhysicalRect::new(-1200., 200., 1200., 800.).unwrap()
+    );
+    assert_eq!(resolved.desktop_unit_scale.get(), 2.);
+    assert_eq!(resolved.state, ViewportWindowState::Maximized);
 }

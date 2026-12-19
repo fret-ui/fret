@@ -429,7 +429,7 @@ mod support {
                 .expect("tab entry present");
             TabRegion {
                 visible: entry.visible_bounds,
-                text: entry.text_bounds,
+                text: entry.text_bounds(),
             }
         };
         let splitter = solved
@@ -1068,4 +1068,147 @@ fn card_workspace_mirrors_decorations_actions_and_clips_opaque_panes() {
     host.set_dock_tab_decoration(SCENE, Default::default())
         .unwrap();
     assert!(host.dock_tab_decoration(SCENE).is_none());
+}
+
+#[cfg(feature = "backend-cpu")]
+#[test]
+fn dock_08_cpu_cards_and_edge_modes() {
+    use dockspace::{
+        DockLayout, DockNode, DockRoot, DockSide, DockSurface, EdgeDockMode, EdgeDockSpec,
+        LayoutDirection, RootId,
+    };
+    use fret_host::{
+        DockComposite, DockTabDecoration,
+        session::{DockMetrics, SurfaceCoordinates},
+    };
+    use fret_render::{Icon, IconPath, IconStyle};
+    use support::*;
+
+    // Preserve the exact CPU pixels. Rows are LTR then RTL, separated by a dark gutter.
+    fn sheet(name: &str, rows: &[Vec<DockComposite>]) {
+        let Some(dir) = std::env::var_os("FRET_CAPTURE_P46_DOCK08_PNG_DIR") else {
+            return;
+        };
+        let gap = 12;
+        let width = rows[0]
+            .iter()
+            .map(|image| image.size()[0] + gap)
+            .sum::<u32>()
+            + gap;
+        let height = rows.iter().map(|row| row[0].size()[1] + gap).sum::<u32>() + gap;
+        let mut pixels = [13, 16, 21, 255].repeat((width * height) as usize);
+        let mut y = gap;
+        for row in rows {
+            let mut x = gap;
+            for image in row {
+                let [w, h] = image.size();
+                assert_eq!(h, row[0].size()[1]);
+                for (i, line) in image.rgba().chunks_exact(w as usize * 4).enumerate() {
+                    let start = ((y as usize + i) * width as usize + x as usize) * 4;
+                    pixels[start..start + line.len()].copy_from_slice(line);
+                }
+                x += w + gap;
+            }
+            assert_eq!(x, width);
+            y += row[0].size()[1] + gap;
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(std::path::Path::new(&dir).join(name)).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+    }
+    let mut theme = DockChromeTheme::dark();
+    theme.group_corner_radius = 6.;
+    theme.group_border = Some(color([77, 86, 103]));
+    theme.chrome = color([37, 43, 53]);
+    theme.selected = color([51, 66, 88]);
+    theme.active_tab_ink = Some(color([192, 224, 255]));
+    theme.canvas_backdrop = Some(color([13, 16, 21]));
+    let mut app = ThemeApp { theme };
+    let mut cards = Vec::new();
+    let mut edges = Vec::new();
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        let mut metrics = DockMetrics::default();
+        metrics.direction = direction;
+        let mut host = build_session();
+        let mut row = Vec::new();
+        for width in [344, 32, 48, 64] {
+            let tabs = if width == 344 {
+                DockNode::tabs([item(SCENE), item(ASSETS), item(INSPECTOR)])
+            } else {
+                DockNode::tabs([item(SCENE)])
+            };
+            host.set_dockspace(DockLayout::single(tabs)).unwrap();
+            host.set_dock_chrome(Some(theme), metrics).unwrap();
+            for (pane, path) in [
+                (
+                    SCENE,
+                    "M12 2L22 7V17L12 22L2 17V7Z M2 7L12 12L22 7 M12 12V22",
+                ),
+                (ASSETS, "M2 5H10L13 8H22V20H2Z M2 10H22"),
+            ] {
+                if width != 344 && pane != SCENE {
+                    continue;
+                }
+                let icon = Icon::new([IconPath::new(path, IconStyle::Stroke { width: 2. })]);
+                host.set_dock_tab_decoration(
+                    pane,
+                    DockTabDecoration::default()
+                        .with_icon(Some(icon))
+                        .with_dirty(true),
+                )
+                .unwrap();
+            }
+            row.push(
+                host.capture_dock_composite(
+                    &mut app,
+                    SurfaceCoordinates::new([width * 2, 144], 2., 1.),
+                )
+                .unwrap(),
+            );
+        }
+        cards.push(row);
+        let mut surface = DockSurface::new(
+            dockspace::MAIN_SURFACE,
+            DockRoot::new(RootId::const_new::<1>(), DockNode::tabs([item(SCENE)])),
+        );
+        for (side, pane) in [(DockSide::Bottom, ASSETS), (DockSide::Left, INSPECTOR)] {
+            let root = DockRoot::new(
+                RootId::try_new(pane.0).unwrap(),
+                DockNode::tabs([item(pane)]),
+            );
+            surface = surface.with_edge_dock(
+                EdgeDockSpec::new(side, root, 160.)
+                    .with_open(false)
+                    .with_collapsed_strip(28.),
+            );
+        }
+        host.set_dockspace(DockLayout::new([surface]).unwrap())
+            .unwrap();
+        host.set_dock_chrome(Some(theme), metrics).unwrap();
+        // The island overlays the main pane. Keep its stage below the document header.
+        let mut config = host.dock_layout_config().unwrap().clone();
+        config.island_inset.top = config.tabs_chrome.header_height + 4.;
+        host.set_dock_layout_config(config).unwrap();
+        let mut row = Vec::new();
+        for mode in [EdgeDockMode::Docked, EdgeDockMode::Island] {
+            for side in [DockSide::Bottom, DockSide::Left] {
+                host.set_edge_dock_mode(side, mode).unwrap();
+            }
+            row.push(
+                host.capture_dock_composite(&mut app, SurfaceCoordinates::new([480, 284], 2., 1.))
+                    .unwrap(),
+            );
+        }
+        assert_ne!(row[0].rgba(), row[1].rgba());
+        edges.push(row);
+    }
+    sheet("dock-08-cards-and-slots.png", &cards);
+    sheet("dock-08-edge-strip-mode.png", &edges);
 }

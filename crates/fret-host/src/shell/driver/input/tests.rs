@@ -104,7 +104,7 @@ fn overflow_keyboard_visits_visible_members_and_reveals_clipped_rows() {
         })
         .unwrap();
     let partial_key = partial.key;
-    let ordinal = partial.ordinal;
+    let ordinal = partial.row_index;
     for _ in 1..ordinal {
         key(&mut driver, KeyCode::Arrow(NavDirection::Down));
     }
