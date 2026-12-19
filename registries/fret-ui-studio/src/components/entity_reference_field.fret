@@ -22,6 +22,7 @@ export component EntityReferenceField(
     disabled: Bool = false,
     mixed: Bool = false,
     can_reveal: Bool = false,
+    can_clear: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event activate()
@@ -42,6 +43,7 @@ export component EntityReferenceField(
         disabled: disabled,
         mixed: mixed,
         can_reveal: can_reveal,
+        can_clear: can_clear,
         ...root,
     ) as export part surface = surface: Skin<Paint> {
         export part picker = picker: Skin<Paint>

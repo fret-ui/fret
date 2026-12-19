@@ -1,5 +1,5 @@
 @fret(1)
-import { StudioTokens } from "../themes/dark.fret"
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
 export enum StudioScrollOrientation { Horizontal, Vertical, Both }
 
@@ -7,8 +7,6 @@ export enum StudioScrollVisibility { Overlay, Always, Hover, Scrolling }
 
 export enum StudioOverscroll { Contain, Propagate }
 
-// A nested headless control would own the collection's content and option
-// parts. Keep those viewports in their owner's scope and share the same skin.
 export(package) skin StudioScrollViewportSkin {
     when .focus_visible {
         outline: {
@@ -46,10 +44,10 @@ export component StudioScrollArea(
         key: "studio_scroll_area",
         w: 100%,
         h: 240dp,
-        text_style: $StudioTokens.font.body,
+        skin: StudioPaneTypography,
         ...root,
         visibility: visibility == .Always ? "always" : visibility == .Scrolling ? "scrolling" : "hover",
-        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp,
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
     ) {
         // Hosts can supply the native viewport itself to keep virtual adapters
         // and collection parts on their original scroll owner.
@@ -114,6 +112,79 @@ export component StudioScrollArea(
                     a11y_label: label,
                 ) as export part horizontal_thumb: Skin<Paint>
             }
+        }
+    }
+}
+
+// Pooled rows and menu options must stay inside their owner's part boundary.
+// A sibling ScrollBar requests a keyed reveal without taking ownership of the rows.
+export(package) component StudioCollectionScrollBar(
+    label: String,
+    count: Int,
+    page: Number,
+    offset: Number,
+) wraps headless::ScrollBar {
+    event change(value: Number)
+    frame(
+        key: "studio_collection_scroll_bar",
+        hit: .opaque,
+        w: $StudioTokens.scrollbar.track_width,
+        h: 100%,
+        anchor: .top_end,
+        orientation: "vertical",
+        visibility: page == 0.0 ? "hover" : "always",
+        content_size: count,
+        viewport_size: page,
+        step: 1,
+        value: offset,
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
+    ) {
+        on change(next) => emit self::change(next)
+        frame(
+            key: "studio_scroll_area_track",
+            size: 100%,
+            hit: .opaque,
+            skin: StudioScrollTrackSkin,
+        ) as part track {
+            frame(
+                key: "studio_scroll_area_thumb",
+                w: $StudioTokens.scrollbar.thumb_width,
+                h: $StudioTokens.scrollbar.min_thumb_length,
+                hit_slop: $StudioTokens.scrollbar.hit_slop,
+                skin: StudioScrollThumbSkin,
+                a11y_label: label,
+            ) as part thumb
+        }
+    }
+}
+
+// ScrollBar leaves the viewport focus mode under the table kit's control.
+export(package) component TableScrollBar(label: String, height: Size) wraps headless::ScrollBar {
+    stack(
+        key: "studio_scroll_area",
+        w: 1fr,
+        h: height,
+        orientation: "vertical",
+        visibility: "hover",
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
+    ) {
+        slot viewport(part: viewport)
+        frame(
+            key: "studio_scroll_area_track",
+            w: $StudioTokens.scrollbar.track_width,
+            h: 100%,
+            anchor: .top_end,
+            hit: .opaque,
+            skin: StudioScrollTrackSkin,
+        ) as part track {
+            frame(
+                key: "studio_scroll_area_thumb",
+                w: $StudioTokens.scrollbar.thumb_width,
+                h: $StudioTokens.scrollbar.min_thumb_length,
+                hit_slop: $StudioTokens.scrollbar.hit_slop,
+                skin: StudioScrollThumbSkin,
+                a11y_label: label,
+            ) as part thumb
         }
     }
 }

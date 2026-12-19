@@ -18,16 +18,16 @@ export theme slate_dark for StudioTokens {
     text {
         primary = #ECECF0
         secondary = #B2B4BE
-        muted = #ADAFBA
-        disabled = #A5A7B1
+        muted = #9A9CA8
+        disabled = #60626E
     }
     border {
-        hairline = #83838E
-        subtle = #868692
-        separator = #898994
-        default = #8B8B96
-        control = #94949F
-        strong = #A8A8B4
+        hairline = #2C2C31
+        subtle = #333339
+        separator = #393940
+        default = #43434B
+        control = #797984
+        strong = #8C8C98
     }
     picker {
         marker_dark = #111214

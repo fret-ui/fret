@@ -277,10 +277,15 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                                     label: "Preview mesh",
                                     reference: preview_mesh,
                                     placeholder: "Choose mesh...",
+                                    compact_empty: true,
                                 ) {
                                     on activate => {
                                         set preview_open = !preview_open
                                         emit fret_ui_studio_asset_choose("preview_mesh")
+                                    }
+                                    on clear => {
+                                        set preview_mesh = ""
+                                        set preview_open = false
                                     }
                                 }
                             }
