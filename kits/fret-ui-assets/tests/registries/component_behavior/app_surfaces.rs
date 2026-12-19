@@ -1,13 +1,19 @@
+#![forbid(unsafe_code)]
+
 use std::time::Duration;
 
-use fret_core::{UiAction, layout::Direction, semantics::SemanticsRole};
-use fret_render::{Color, Corners};
+use fret_core::{
+    EditMode, KeyCode, NavDirection, NodeId, UiAction, UiValue, input::EditPhase,
+    layout::Direction, semantics::SemanticsRole,
+};
+use fret_data::DataStore;
+use fret_render::{Color, Corners, Rect};
 use fret_test::{Finder, FretTester};
 
-use super::capture_projection;
+use super::{capture_projection, key};
 use crate::{
     craft_harness::{SceneBuilder, contrast_over, keyed, only},
-    package_fixtures::{part, parts},
+    package_fixtures::{field_editor, part, parts},
     visual_qa::quad,
 };
 
@@ -24,17 +30,85 @@ export component Scene() {{
     )
 }
 
+fn capture_overlay(ui: &FretTester, name: &str) {
+    if let Some(dir) = std::env::var_os("FRET_CAPTURE_P45_OVERLAYS_PNG_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        fret_test::golden::CpuGoldenRenderer::default()
+            .capture(ui)
+            .unwrap()
+            .image
+            .save_png(&std::path::Path::new(&dir).join(name))
+            .unwrap();
+    }
+}
+
+#[track_caller]
+fn inside(ui: &FretTester, id: NodeId, outer: Rect) -> Rect {
+    let rect = ui.tree.visual_bounds(id).unwrap();
+    assert!(
+        rect.width > 0.0
+            && rect.height > 0.0
+            && rect.x >= outer.x - 0.01
+            && rect.y >= outer.y - 0.01
+            && rect.x + rect.width <= outer.x + outer.width + 0.01
+            && rect.y + rect.height <= outer.y + outer.height + 0.01,
+        "{id:?} {rect:?} outside {outer:?}"
+    );
+    rect
+}
+
+fn scroll_parent(ui: &FretTester, id: NodeId) -> NodeId {
+    std::iter::successors(Some(id), |&node| ui.tree.parent(node))
+        .find(|&node| ui.tree.node_scrolls(node))
+        .unwrap()
+}
+
+const PLACEMENTS: [&str; 6] = [
+    "TopStart",
+    "TopCenter",
+    "TopEnd",
+    "BottomStart",
+    "BottomCenter",
+    "BottomEnd",
+];
+
+fn toast_group() -> String {
+    PLACEMENTS.map(|name| format!(r#"Toast(open: true, presentation: .Floating, placement: .{name}, title: "{name}", message: "Changes saved")"#)).join("\n")
+}
+
+fn assert_toast_positions(ui: &FretTester, direction: Direction, surface: Rect) {
+    for (index, name) in PLACEMENTS.iter().enumerate() {
+        let panel = parts(ui, "panel")
+            .find(|&node| {
+                ui.tree
+                    .authored_semantics(node)
+                    .and_then(|s| s.labelled_by)
+                    .and_then(|id| ui.tree.text_content(id))
+                    .is_some_and(|text| text.as_str() == *name)
+            })
+            .unwrap();
+        let rect = inside(ui, panel, surface);
+        let col = if direction == Direction::Ltr {
+            index % 3
+        } else {
+            2 - index % 3
+        };
+        let x = [16.0, (surface.width - 320.0) / 2.0, surface.width - 336.0][col];
+        let y = if index < 3 {
+            16.0
+        } else {
+            surface.height - 16.0 - rect.height
+        };
+        assert!(
+            (rect.x - x).abs() < 0.1 && (rect.y - y).abs() < 0.1 && rect.width == 320.0,
+            "{direction:?} {name}: {rect:?}, expected ({x}, {y})"
+        );
+    }
+}
+
 #[test]
 fn floating_toasts_use_six_logical_positions_and_pass_outside_clicks_through() {
-    let placements = [
-        "TopStart",
-        "TopCenter",
-        "TopEnd",
-        "BottomStart",
-        "BottomCenter",
-        "BottomEnd",
-    ];
-    let toasts = placements.map(|p| format!(r#"Toast(open: true, presentation: .Floating, placement: .{p}, title: "{p}", message: "Changes saved")"#)).join("\n");
+    let toasts = toast_group();
     let source = format!(
         r#"@fret(1)
 import {{ Toast }} from "@fret_ui/app/core"
@@ -53,29 +127,7 @@ export component Scene() {{
         let mut ui = SceneBuilder::new(&source, [1080, 360])
             .direction(direction)
             .mount();
-        for (index, name) in placements.iter().enumerate() {
-            let panel = parts(&ui, "panel")
-                .find(|&node| {
-                    ui.tree
-                        .authored_semantics(node)
-                        .and_then(|s| s.labelled_by)
-                        .and_then(|id| ui.tree.text_content(id))
-                        .is_some_and(|text| text.as_str() == *name)
-                })
-                .unwrap();
-            let rect = ui.tree.visual_bounds(panel).unwrap();
-            let col = if direction == Direction::Ltr {
-                index % 3
-            } else {
-                2 - index % 3
-            };
-            let x = [16.0, 380.0, 744.0][col];
-            let y = if index < 3 { 16.0 } else { 344.0 - rect.height };
-            assert!(
-                (rect.x - x).abs() < 0.1 && (rect.y - y).abs() < 0.1 && rect.width == 320.0,
-                "{direction:?} {name}: {rect:?}, expected ({x}, {y})"
-            );
-        }
+        assert_toast_positions(&ui, direction, Rect::new(0.0, 0.0, 1080.0, 360.0));
         capture_projection(
             &ui,
             if direction == Direction::Ltr {
@@ -92,17 +144,66 @@ export component Scene() {{
 }
 
 #[test]
+fn floating_toasts_follow_the_surface_from_offset_hosts() {
+    let offset = |toasts: &str| {
+        format!(
+            r#"col(w: 800dp, h: 600dp, bg: #F5F5F5) {{
+        frame(w: 100%, h: 300dp, bg: #DBEAFE)
+        col(key: "host", w: 100%) {{ {toasts} }}
+    }}"#
+        )
+    };
+    let toasts = toast_group();
+    let sidebar = format!(
+        r#"row(w: 800dp, h: 600dp) {{
+        frame(w: 240dp, h: 100%)
+        col(key: "host", w: 200dp, h: 100%) {{ {toasts} }}
+    }}"#
+    );
+    let mount = |body: &str, direction| {
+        let mut ui = scene(body, [800, 600])
+            .direction(direction)
+            .reduced_motion(false)
+            .mount();
+        ui.pump(Duration::from_millis(200)).unwrap();
+        ui
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let offset_ui = mount(&offset(&toasts), direction);
+        let sidebar_ui = mount(&sidebar, direction);
+        let host = |ui: &FretTester| ui.tree.visual_bounds(keyed(ui, "host")).unwrap();
+        assert_eq!(host(&offset_ui).y, 300.0);
+        assert_eq!(host(&sidebar_ui).width, 200.0);
+        assert_eq!(
+            host(&sidebar_ui).x,
+            if direction == Direction::Ltr {
+                240.0
+            } else {
+                360.0
+            }
+        );
+        for ui in [&offset_ui, &sidebar_ui] {
+            assert_toast_positions(ui, direction, Rect::new(0.0, 0.0, 800.0, 600.0));
+        }
+    }
+    if std::env::var_os("FRET_CAPTURE_P45_OVERLAYS_PNG_DIR").is_some() {
+        let toast = r#"Toast(open: true, presentation: .Floating, placement: .BottomEnd, title: "Saved", message: "Changes saved")"#;
+        capture_overlay(
+            &mount(&offset(toast), Direction::Ltr),
+            "toast-offset-host.png",
+        );
+    }
+}
+
+#[test]
 fn short_overlays_keep_a_scrollable_body_at_double_font_scale() {
-    for component in ["Popover", "ConfirmDialog"] {
+    for component in ["Popover", "ConfirmDialog", "AlertDialog"] {
         let mut ui = scene(&format!(r#"{component}(title: "Details", description: "A long description that spans several lines and requires the body to scroll.") {{
             fill body {{ row(key: "end", w: 100%, h: 480dp) }}
         }}"#), [480, 320]).font_scale(2.0).mount();
         ui.click(&Finder::Id(part(&ui, "trigger")), true).unwrap();
         ui.pump(Duration::from_millis(200)).unwrap();
-        let mut viewport = keyed(&ui, "end");
-        while !ui.tree.node_scrolls(viewport) {
-            viewport = ui.tree.parent(viewport).unwrap();
-        }
+        let viewport = scroll_parent(&ui, keyed(&ui, "end"));
         let body = ui.tree.visual_bounds(viewport).unwrap();
         let visible = (body.y + body.height).min(320.0) - body.y.max(0.0);
         assert!(
@@ -112,6 +213,179 @@ fn short_overlays_keep_a_scrollable_body_at_double_font_scale() {
         capture_projection(&ui, &format!("{component}-2x.png"));
         let panel = ui.tree.visual_bounds(part(&ui, "content")).unwrap();
         assert!(panel.height <= 296.0, "{component} {panel:?}");
+    }
+}
+
+#[test]
+fn dialog_body_uses_remaining_height_below_the_header() {
+    for (height, scale, content) in [
+        (280, 2.0, 480),
+        (320, 2.0, 480),
+        (800, 1.0, 480),
+        (800, 1.0, 64),
+    ] {
+        let ui = scene(
+            &format!(
+                r#"Dialog(open: true, title: "Details") {{
+            fill body {{ col(w: 100%, h: {content}dp, gap: 12dp, text_style: $AppTokens.font.body) {{
+                text("Project settings")
+                text("Review your changes.")
+            }} }}
+        }}"#
+            ),
+            [480, height],
+        )
+        .font_scale(scale)
+        .mount();
+        let panel = inside(
+            &ui,
+            part(&ui, "content"),
+            Rect::new(0.0, 0.0, 480.0, height as f32),
+        );
+        let title = inside(&ui, part(&ui, "title"), panel);
+        let close = inside(&ui, part(&ui, "close"), panel);
+        let viewport = part(&ui, "body");
+        let body = inside(&ui, viewport, panel);
+        assert!(body.y >= (title.y + title.height).max(close.y + close.height));
+        assert_eq!(ui.tree.scroll_limit(viewport)[1] > 0.0, content > 420);
+        if height == 800 {
+            assert_eq!(body.height, content.min(420) as f32);
+        }
+        if height == 280 {
+            capture_overlay(&ui, "dialog-short-2x.png");
+        }
+    }
+}
+
+#[test]
+fn edge_overlays_scroll_long_descriptions_and_keep_close_pinned() {
+    let description = (1..=20)
+        .map(|i| format!("Detail {i}"))
+        .collect::<Vec<_>>()
+        .join("\\n");
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (component, side) in [
+            ("Sheet", "End"),
+            ("Sheet", "Start"),
+            ("Drawer", "Bottom"),
+            ("Drawer", "Top"),
+        ] {
+            let mut ui = scene(&format!(r#"state opened: Bool = true
+                {component}(open <=> opened, title: "Details", side: .{side}, description: "{description}") {{
+                    Button(label: "Apply")
+                }}"#), [320, 320]).direction(direction).font_scale(2.0).mount();
+            let panel_id = part(&ui, "content");
+            let panel = inside(&ui, panel_id, Rect::new(0.0, 0.0, 320.0, 320.0));
+            let close = part(&ui, "close");
+            let pinned = inside(&ui, close, panel);
+            let viewport = part(&ui, "body");
+            let body = inside(&ui, viewport, panel);
+            let description = ui
+                .tree
+                .authored_semantics(panel_id)
+                .unwrap()
+                .described_by
+                .unwrap();
+            assert_eq!(scroll_parent(&ui, description), viewport);
+            let start = ui.tree.visual_bounds(description).unwrap();
+            assert!(start.y >= body.y && start.y < body.y + body.height);
+            if side == "End" && direction == Direction::Ltr {
+                capture_overlay(&ui, "sheet-long-desc-2x.png");
+            }
+            let limit = ui.tree.scroll_limit(viewport);
+            assert!(limit[1] > 0.0 && ui.tree.set_scroll_offset(viewport, limit));
+            ui.pump(Duration::ZERO).unwrap();
+            let apply = only(
+                &ui,
+                Finder::Label("Apply").and(Finder::Role(SemanticsRole::Button)),
+            );
+            inside(&ui, apply, body);
+            assert_eq!(inside(&ui, close, panel), pinned);
+            ui.click(&Finder::Id(apply), true).unwrap();
+            ui.click(&Finder::Id(close), true).unwrap();
+            ui.pump(Duration::from_millis(250)).unwrap();
+            assert!(!ui.tree.is_painted(panel_id));
+        }
+    }
+}
+
+#[test]
+fn choice_popups_reveal_and_commit_the_last_row_at_extreme_heights() {
+    for component in ["Select", "Combobox", "TagInput", "Autocomplete"] {
+        let (ty, initial, expected) = match component {
+            "TagInput" => (
+                "List<RowKey>",
+                UiValue::List(vec![].into()),
+                UiValue::List(vec![2u64.into()].into()),
+            ),
+            "Autocomplete" => ("String", "".into(), "Last".into()),
+            _ => ("RowKey?", UiValue::Null, 2u64.into()),
+        };
+        let (items, parameter) = match component {
+            "Select" => ("options", "max_popup_height"),
+            "Autocomplete" => ("options", "results_height"),
+            _ => ("items", "results_height"),
+        };
+        let option = |id, label: &str, disabled| {
+            let value = if component == "Autocomplete" {
+                format!(r#", value: "{label}""#)
+            } else {
+                String::new()
+            };
+            format!(r#"{{ id: {id}u64, label: "{label}", disabled: {disabled}{value} }}"#)
+        };
+        for (height, scale) in [(0, 1.0), (-10, 1.0), (0, 2.0), (44, 1.0), (1200, 1.0)] {
+            let unit = if component == "TagInput" { "dp" } else { "" };
+            let mut rows = vec![option(1, "First", false)];
+            if height == 1200 {
+                rows.extend((3..=22).map(|id| option(id, &format!("Skip {id}"), true)));
+            }
+            rows.push(option(2, "Last", false));
+            let rows = rows.join(", ");
+            let source = format!(
+                r#"@fret(1)
+import "@fret_ui/app/core"
+extern chosen: {ty}
+export component Scene() {{
+    {component}(w: 280dp, value <=> chosen, {parameter}: {height}{unit}, {items}: [{rows}])
+}}"#
+            );
+            let mut store = DataStore::new();
+            let chosen = store.path("chosen");
+            let _ = store.set(chosen, initial.clone());
+            let mut ui = SceneBuilder::new(&source, [800, 600])
+                .font_scale(scale)
+                .store(store)
+                .mount();
+            let target = match component {
+                "TagInput" => field_editor(&ui),
+                "Autocomplete" => part(&ui, "input"),
+                _ => part(&ui, "trigger"),
+            };
+            assert!(ui.tree.set_focus_in(ui.root(), target));
+            key(&mut ui, KeyCode::Arrow(NavDirection::Down));
+            ui.pump(Duration::from_millis(200)).unwrap();
+            let panel = inside(&ui, part(&ui, "content"), Rect::new(0.0, 0.0, 800.0, 600.0));
+            let [first, last] = ["First", "Last"].map(|label| {
+                only(
+                    &ui,
+                    Finder::Label(label).and(Finder::Role(SemanticsRole::Option)),
+                )
+            });
+            let viewport = inside(&ui, scroll_parent(&ui, first), panel);
+            if height > 0 {
+                assert_eq!(viewport.height, height.min(480) as f32, "{component}");
+            }
+            inside(&ui, first, viewport);
+            key(&mut ui, KeyCode::Arrow(NavDirection::Down));
+            ui.pump(Duration::ZERO).unwrap();
+            inside(&ui, last, viewport);
+            key(&mut ui, KeyCode::Enter);
+            let actions = ui.take_output().actions;
+            assert!(actions.iter().any(|action| matches!(action,
+                UiAction::SetPath { path, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
+                if *path == chosen && *value == expected)), "{component} {height}: {actions:?}");
+        }
     }
 }
 

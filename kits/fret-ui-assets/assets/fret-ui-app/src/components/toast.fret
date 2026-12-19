@@ -187,8 +187,24 @@ export component Toast(
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         if open {
             if presentation == .Floating {
+                // Shift along each edge in turn so the viewport stack starts at the surface origin.
+                frame &inline_axis(w: 100vw, h: 1dp, hit: .passthrough)
+                    @portal(to: &host)
+                    @anchor_to(
+                        &host,
+                        placement: .bottom_start,
+                        collision: .shift,
+                        hide_when_clipped: .keep,
+                    )
                 stack(w: 100vw, h: 100vh, pad: $AppTokens.space.lg, hit: .passthrough)
-                    @portal(to: &host) {
+                    @portal(to: &host)
+                    @anchor_to(
+                        &inline_axis,
+                        placement: .end_top,
+                        gap: -100vw,
+                        collision: .shift,
+                        hide_when_clipped: .keep,
+                    ) {
                     ToastPanel(
                         title: title,
                         tone: tone,
