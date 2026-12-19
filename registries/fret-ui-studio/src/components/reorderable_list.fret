@@ -1,0 +1,140 @@
+@fret(1)
+import { NamedIcon } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import { StudioSelectionSkin } from "./icon_button.fret"
+
+import { StudioScrollViewportSkin } from "./scroll_area.fret"
+
+fn reorder_height(scale: Number, coarse: Bool) -> Length {
+    studio_target(coarse, max($StudioDensityTokens.density.row, 18dp * scale + 6dp))
+}
+
+// TreeView recycles this fixed template. Keep its label and grip mounted even
+// when the host changes the logical key or the current drop zone.
+export(package) component ReorderRow() {
+    state row_key: String = ""
+    state label: String = ""
+    state drop_zone: String = ""
+    row &item(
+        key: "row",
+        item_key: row_key,
+        w: 1fr,
+        h: reorder_height($view.text_a11y_scale, $env.pointer_coarse),
+        align_y: .center,
+        skin: StudioSelectionSkin,
+        a11y_label: label,
+    ) as export part item: Skin<Paint> {
+        when .dragging { bg: $StudioTokens.surface.pressed }
+        when .drop_target && drop_zone == "before" {
+            box_shadow: { inset: true, offset_y: 2px, color: $StudioTokens.focus.color }
+        }
+        when .drop_target && (drop_zone == "after" || drop_zone == "inside") {
+            box_shadow: { inset: true, offset_y: -2px, color: $StudioTokens.focus.color }
+        }
+        frame(w: 0dp, h: 1fr, hit: .none) as part indent {}
+        row(
+            w: 24dp,
+            h: 1fr,
+            align_x: .center,
+            align_y: .center,
+            hit: .passthrough,
+            a11y: .decorative,
+        ) as export part handle: Skin<Paint> {
+            icon(
+                path: "M8 5h1 M15 5h1 M8 12h1 M15 12h1 M8 19h1 M15 19h1",
+                view_box: (0.0, 0.0, 24.0, 24.0),
+                stroke_width: 3dp,
+                size: 18dp,
+                color: $StudioTokens.text.secondary,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+        text(label, key: "label", w: 1fr, truncate: true, selectable: false, hit: .none)
+            as export part label: Skin<Paint, Typography>
+    }
+}
+
+/// Bind sibling TreeRows with RowKey::Uint via set_tree_view_rows_by_key. Commit the
+/// reorder request in the model and refresh rows by key to preserve focus.
+/// For flat siblings both the center ("inside") and lower zone insert after.
+export component ReorderableList(
+    label: String = "Reorder items",
+    icon_name: String? = null,
+    inout selection: List<RowKey> = [],
+    drag_kind: Int = 1,
+    row_capacity: Int = 32,
+    view_height: Size = 160dp,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(keys: List<RowKey>)
+    event reorder(sources: List<RowKey>, target: RowKey, zone: String)
+    col(
+        w: 1fr,
+        bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        ...root,
+    ) as export part list: Skin<Paint> {
+        slot heading {
+            row(
+                w: 1fr,
+                h: clamp($StudioDensityTokens.density.section, .fit, .unbounded),
+                align_y: .center,
+                pad_x: $StudioTokens.space.md,
+                gap: $StudioTokens.space.sm,
+                bg: $StudioTokens.surface.section,
+            ) {
+                if let name = icon_name {
+                    NamedIcon(name: name, color: $StudioTokens.text.secondary, a11y: .decorative)
+                }
+                text(label, w: 1fr, truncate: true, font_weight: 600, selectable: false)
+                text(
+                    "Alt+↑ / ↓",
+                    direction: .ltr,
+                    font_size: $StudioTokens.font.size_sm,
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                )
+            }
+        }
+        tree_view &items(
+            w: 1fr,
+            h: view_height,
+            key: "reorder-list",
+            value <=>? selection,
+            selection_mode: .multiple,
+            row_template: "ReorderRow",
+            row_capacity: row_capacity,
+            row_overscan: 2,
+            row_height: reorder_height($view.text_a11y_scale, $env.pointer_coarse),
+            indentation: 0dp,
+            drag_kind: drag_kind,
+            a11y_label: label,
+            a11y_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
+        ) {
+            on select(keys) => emit self::select(keys)
+            on drop(sources: rows, target: destination, zone: placement) => emit self::reorder(
+                rows,
+                destination,
+                placement == "before" ? "before" : "after",
+            )
+            scroll_view(
+                key: "rows",
+                skin: StudioScrollViewportSkin,
+                w: 1fr,
+                h: 100%,
+                axis: .y,
+                overscroll: .contain,
+                focusable: false,
+            ) as export part viewport: Skin<Paint> {
+                host_slot(key: "reorder-content", w: 1fr, h: .fit)
+                    as export part content: Skin<Layout, Paint>
+            }
+        }
+    }
+}

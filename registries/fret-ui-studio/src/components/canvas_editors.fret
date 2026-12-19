@@ -334,3 +334,322 @@ export component CanvasEditors(
         }
     }
 }
+
+export enum CurveHandleSide { Key, In, Out }
+
+export struct CurveHandle {
+    id: u64
+    side: CurveHandleSide
+    x: Number
+    y: Number
+    active: Bool
+}
+
+export struct ActiveCurveKey {
+    id: u64
+    x: Number
+    y: Number
+    linked: Bool
+}
+
+export struct BezierCurveView {
+    curve: String = ""
+    guides: String = ""
+    handles: List<CurveHandle> = []
+    active: ActiveCurveKey? = null
+}
+
+export struct RampStop {
+    id: u64
+    position: Number
+    color: Color
+}
+
+export struct GradientRampView {
+    samples: List<Color> = []
+    stops: List<RampStop> = []
+    active: RampStop? = null
+}
+
+skin EditorSurface {
+    w: 1fr
+    pad: $StudioTokens.space.md
+    gap: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+}
+
+component CanvasHandle(
+    value: Number,
+    label: String,
+    vertical: Bool,
+    ink: Color,
+    disabled: Bool,
+    ...root: Props<Layout, Paint>,
+) wraps headless::Slider {
+    event change(value: Number)
+    event select()
+    stack(
+        ...root,
+        value: value,
+        min: 0.0,
+        max: 1.0,
+        step: 0.001,
+        large_step: 0.05,
+        orientation: vertical ? "vertical" : "horizontal",
+        a11y_label: label,
+        disabled: disabled,
+    ) {
+        on change(next) => emit self::change(next)
+        stack(w: 100%, h: 100%, hit: .opaque) as part track {
+            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) as part fill {}
+            frame(
+                anchor: .center,
+                w: vertical ? 10dp : 16dp,
+                h: vertical ? 10dp : 20dp,
+                hit_slop: 4dp,
+                hit: .opaque,
+                radius: vertical ? $StudioTokens.radius.full : $StudioTokens.radius.sm,
+                border: { width: 2px, color: $StudioTokens.text.primary },
+                bg: ink,
+                a11y_label: label,
+            ) as export part thumb: Skin<Paint> {
+                on click => emit self::select()
+                when .hover || .pressed { border_color: $StudioTokens.accent.text }
+                when .focus_visible {
+                    outline: {
+                        width: $StudioTokens.focus.width,
+                        offset: 1dp,
+                        color: $StudioTokens.focus.color,
+                    }
+                }
+                when .disabled { opacity: 0.5 }
+            }
+        }
+    }
+}
+
+/// Bind BezierCurve::studio_view. Forward vertical handle edits to move_handle,
+/// key coordinates to set_key_positions and lock changes to set_tangent_mode.
+export component BezierCurve(
+    view: BezierCurveView = {},
+    label: String = "Bézier curve",
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(id: u64)
+    event move_handle(id: u64, side: String, fraction: Number)
+    event position(id: u64, x: Number, y: Number)
+    event lock(id: u64, linked: Bool)
+    col(skin: EditorSurface, ...root, a11y_label: label) as export part editor: Skin<Paint> {
+        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
+            text(label, font_weight: 600, selectable: false)
+            if let active = view.active {
+                CanvasModeButton(
+                    label: active.linked ? "Linked" : "Link tangents",
+                    selected: active.linked,
+                    disabled: disabled,
+                ) {
+                    on activate => emit self::lock(active.id, !active.linked)
+                }
+                ScrubNumber(
+                    w: max(80dp, 5rem),
+                    label: "X",
+                    accessible_name: "Key time",
+                    value: active.x,
+                    disabled: disabled,
+                ) {
+                    on change(value) => {
+                        if let x = value {
+                            emit self::position(active.id, x, active.y)
+                        }
+                    }
+                }
+                ScrubNumber(
+                    w: max(80dp, 5rem),
+                    label: "Y",
+                    accessible_name: "Key value",
+                    value: active.y,
+                    disabled: disabled,
+                ) {
+                    on change(value) => {
+                        if let y = value {
+                            emit self::position(active.id, active.x, y)
+                        }
+                    }
+                }
+            }
+        }
+        col(w: 100%, pad: 8dp, bg: $StudioTokens.surface.input) {
+            stack(w: 100%, aspect_ratio: 3.0, direction: .ltr) as export part plot: Skin<Paint> {
+                icon(
+                    path: "M0 0H300V100H0Z M0 25H300 M0 50H300 M0 75H300 M50 0V100 M100 0V100 M150 0V100 M200 0V100 M250 0V100",
+                    view_box: (0.0, 0.0, 300.0, 100.0),
+                    w: 100%,
+                    h: 100%,
+                    stroke_width: 1dp,
+                    color: $StudioTokens.border.separator,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                if view.guides != "" {
+                    icon(
+                        path: view.guides,
+                        view_box: (0.0, 0.0, 300.0, 100.0),
+                        w: 100%,
+                        h: 100%,
+                        stroke_width: 1dp,
+                        color: $StudioTokens.text.secondary,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+                if view.curve != "" {
+                    icon(
+                        path: view.curve,
+                        view_box: (0.0, 0.0, 300.0, 100.0),
+                        w: 100%,
+                        h: 100%,
+                        stroke_width: 2dp,
+                        color: $StudioTokens.accent.text,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) as export part curve: Skin<Paint>
+                }
+                for handle in view.handles key f"{handle.id}-{handle.side == .Key}-{handle.side == .In}" {
+                    let side = match handle.side { .Key => "key", .In => "in", .Out => "out" }
+                    CanvasHandle(
+                        label: f"Curve {side} {handle.id}",
+                        w: 12dp,
+                        h: 100%,
+                        anchor: .top_start,
+                        offset_x: pct(handle.x * 100.0) - 6dp,
+                        vertical: true,
+                        value: handle.y,
+                        ink: handle.active ? $StudioTokens.accent.primary : $StudioTokens.surface.input,
+                        disabled: disabled,
+                    ) {
+                        on select => emit self::select(handle.id)
+                        on change(next) => {
+                            emit self::select(handle.id)
+                            emit self::move_handle(handle.id, side, next)
+                        }
+                    }
+                }
+                slot overlay
+            }
+        }
+    }
+}
+
+/// Bind GradientRamp::studio_view. The selected stop remains draggable and
+/// keyboard adjustable. The host supplies its own color picker on edit_color.
+export component GradientRamp(
+    view: GradientRampView = {},
+    label: String = "Gradient ramp",
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(id: u64)
+    event position(id: u64, value: Number)
+    event edit_color(id: u64)
+    event add_stop()
+    event delete_stop(id: u64)
+    col(skin: EditorSurface, ...root, a11y_label: label) as export part editor: Skin<Paint> {
+        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
+            text(label, font_weight: 600, selectable: false)
+            IconButton(label: "Add stop", icon: $Icons.plus, disabled: disabled) {
+                on activate => emit self::add_stop()
+            }
+            if let active = view.active {
+                IconButton(
+                    label: "Delete stop",
+                    icon: $Icons.minus,
+                    disabled: disabled || len(view.stops) <= 2,
+                ) {
+                    on activate => emit self::delete_stop(active.id)
+                }
+                ScrubNumber(
+                    label: "Pos",
+                    accessible_name: "Stop position",
+                    w: max(100dp, 6.5rem),
+                    value: active.position,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.01,
+                    precision: 3,
+                    disabled: disabled,
+                ) {
+                    on change(value) => {
+                        if let next = value {
+                            emit self::position(active.id, next)
+                        }
+                    }
+                }
+                IconButton(label: "Edit stop color", disabled: disabled) {
+                    on activate => emit self::edit_color(active.id)
+                    fill {
+                        frame(
+                            size: 18dp,
+                            bg: active.color,
+                            hit: .none,
+                            radius: $StudioTokens.radius.xs,
+                            border: { width: 1px, color: $StudioTokens.border.strong },
+                            a11y: .decorative,
+                        ) {}
+                    }
+                }
+            }
+        }
+        col(w: 100%, direction: .ltr, pad_x: 10dp, pad_y: 4dp) {
+            row(w: 100%, h: 36dp, bg: $StudioTokens.surface.input)
+                as export part ramp: Skin<Paint> {
+                for sample, i in view.samples key i {
+                    frame(w: 1fr, h: 100%, bg: sample, hit: .none, a11y: .decorative) {}
+                }
+            }
+            stack(w: 100%, h: 24dp) {
+                if let active = view.active {
+                    CanvasHandle(
+                        w: 100%,
+                        h: 100%,
+                        vertical: false,
+                        label: "Active stop",
+                        value: active.position,
+                        ink: active.color,
+                        disabled: disabled,
+                    ) {
+                        on change(next) => emit self::position(active.id, next)
+                    }
+                }
+                for stop in view.stops key stop.id {
+                    if stop.id != view.active?.id {
+                        button(
+                            w: 14dp,
+                            h: 16dp,
+                            anchor: .top_start,
+                            offset_x: pct(stop.position * 100.0) - 7dp,
+                            offset_y: 4dp,
+                            disabled: disabled,
+                            a11y_label: f"Select stop {stop.id}",
+                            bg: stop.color,
+                            border: { width: 1px, color: $StudioTokens.text.secondary },
+                            radius: $StudioTokens.radius.xs,
+                        ) {
+                            when .hover || .pressed { border_color: $StudioTokens.text.primary }
+                            when .focus_visible {
+                                outline: {
+                                    width: $StudioTokens.focus.width,
+                                    offset: 1dp,
+                                    color: $StudioTokens.focus.color,
+                                }
+                            }
+                            on click => emit self::select(stop.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

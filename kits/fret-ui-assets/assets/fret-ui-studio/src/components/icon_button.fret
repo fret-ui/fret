@@ -1,5 +1,5 @@
 @fret(1)
-import { Icon } from "@fret_ui/icons"
+import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -44,7 +44,8 @@ export(package) skin StudioIconButtonSkin {
 
 export component IconButton(
     label: String,
-    icon: AssetRef<Icon>,
+    icon: AssetRef<Icon> = $Icons.settings,
+    icon_name: String? = null,
     disabled: Bool = false,
     icon_color: Color = $StudioTokens.text.secondary,
     mirror_rtl: Bool = false,
@@ -64,13 +65,23 @@ export component IconButton(
     ) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         slot {
-            Icon(
-                glyph: icon,
-                size: 16dp,
-                color: disabled ? $StudioTokens.text.disabled : icon_color,
-                mirror_rtl: mirror_rtl,
-                a11y: .decorative,
-            )
+            if let name = icon_name {
+                NamedIcon(
+                    name: name,
+                    size: 16dp,
+                    color: disabled ? $StudioTokens.text.disabled : icon_color,
+                    mirror_rtl: mirror_rtl,
+                    a11y: .decorative,
+                )
+            } else {
+                Icon(
+                    glyph: icon,
+                    size: 16dp,
+                    color: disabled ? $StudioTokens.text.disabled : icon_color,
+                    mirror_rtl: mirror_rtl,
+                    a11y: .decorative,
+                )
+            }
         }
     }
 }
@@ -78,6 +89,7 @@ export component IconButton(
 export(package) component StudioAction(
     label: String,
     icon: AssetRef<Icon>? = null,
+    icon_name: String? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Button {
@@ -86,7 +98,14 @@ export(package) component StudioAction(
     row(skin: StudioButtonSkin, align_y: .center, ...root, disabled: disabled, a11y_label: label)
         as export part action: Skin<Paint> {
         on press => emit self::activate()
-        if let glyph = icon {
+        if let name = icon_name {
+            NamedIcon(
+                name: name,
+                size: $StudioTokens.control.icon_size,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                a11y: .decorative,
+            )
+        } else if let glyph = icon {
             Icon(
                 glyph: glyph,
                 size: $StudioTokens.control.icon_size,

@@ -37,12 +37,16 @@ export import "./components/node_graph.fret"
 
 export import "./components/outliner_row.fret"
 
+export import "./components/profiler_charts.fret"
+
 export {
     KeyframeState,
     PropertyGroup,
     PropertyRow,
     ColorField,
 } from "./components/property_row.fret"
+
+export import "./components/reorderable_list.fret"
 
 export import "./components/scrub_number.fret"
 
@@ -71,6 +75,8 @@ export import "./components/workbench_inspector.fret"
 export import "./components/workbench_outliner.fret"
 
 export import "./components/workbench_preview.fret"
+
+export import "./components/workbench_titlebar.fret"
 
 export import "./gallery.fret"
 

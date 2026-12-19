@@ -1,5 +1,5 @@
 @fret(1)
-import { Icons } from "@fret_ui/icons"
+import { Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
@@ -7,7 +7,11 @@ import { TableScrollBar, StudioScrollArea, StudioScrollViewportSkin } from "./sc
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { StudioAction } from "./icon_button.fret"
+import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
+
+import { ScrubNumber } from "./scrub_number.fret"
+
+import { StudioButtonSkin, IconButton, StudioAction } from "./icon_button.fret"
 
 export enum StudioDataTableVariant { Default, Embedded }
 
@@ -54,6 +58,115 @@ component TableWindowViewport(row_height: Length, label: String, ...root: Props<
     }
 }
 
+export struct TableFilterChip {
+    id: RowKey
+    label: String
+    icon_name: String? = null
+}
+
+/// Complete order, including hidden columns. Sizes are logical pixels.
+export struct TableColumnOption {
+    id: RowKey
+    label: String
+    visible: Bool = true
+    width: Number
+    min_width: Number = 24.0
+    max_width: Number = 4096.0
+}
+
+component ColumnPicker(options: List<TableColumnOption>, inout open: Bool = false) wraps headless::Popover {
+    event visibility(id: RowKey, visible: Bool)
+    event move_column(id: RowKey, index: Int)
+    event resize(id: RowKey, width: Number)
+    state local: Bool = false
+    col &host(w: .fit, open <=>? open ?? local)
+        @portal_host(space: .local, clip: .surface, modal: .surface) {
+        row &trigger(skin: StudioButtonSkin, align_y: .center, a11y_label: "Configure columns")
+            as part trigger {
+            icon(
+                $Icons.settings,
+                size: 16dp,
+                color: $StudioTokens.text.secondary,
+                a11y: .decorative,
+            ) {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+            text("Columns", selectable: false)
+        }
+        scroll_view(
+            key: "column-picker",
+            w: clamp(0dp, max(288dp, 19rem), 100vw),
+            h: clamp(0dp, .fit, 296dp),
+            axis: .y,
+            overscroll: .contain,
+            skin: StudioPopupSkin,
+            a11y_label: "Column settings",
+        )
+            as part content
+            @animation(
+                frames: studio_popup_enter,
+                duration: 120ms,
+                track: "studio.columns.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: 100ms,
+                track: "studio.columns.exit",
+                curve: .ease_in,
+                phase: .exit,
+            )
+            @portal(to: &host)
+            @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
+            for option, index in options key option.id {
+                flow(w: 1fr, h: .fit, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
+                    IconButton(
+                        label: option.visible ? f"Hide {option.label}" : f"Show {option.label}",
+                        icon: option.visible ? $Icons.eye : $Icons.eye_off,
+                    ) {
+                        on activate => emit self::visibility(option.id, !option.visible)
+                    }
+                    text(option.label, w: clamp(4rem, 1fr, 100%), truncate: true, selectable: false)
+                    row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                        IconButton(
+                            label: f"Move {option.label} earlier",
+                            icon: $Icons.arrow_up,
+                            disabled: index == 0,
+                        ) {
+                            on activate => emit self::move_column(option.id, index - 1)
+                        }
+                        IconButton(
+                            label: f"Move {option.label} later",
+                            icon: $Icons.arrow_down,
+                            disabled: index + 1 == len(options),
+                        ) {
+                            on activate => emit self::move_column(option.id, index + 1)
+                        }
+                        ScrubNumber(
+                            w: max(76dp, 5rem),
+                            accessible_name: f"{option.label} width",
+                            value: option.width,
+                            min: option.min_width,
+                            max: option.max_width,
+                            step: 1.0,
+                            drag_speed: 1.0,
+                            precision: 0,
+                            unit: "px",
+                        ) {
+                            on change(value) => {
+                                if let width = value {
+                                    emit self::resize(option.id, width)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component DataTable(
     label: String = "Studio data table",
     variant: StudioDataTableVariant = .Default,
@@ -63,6 +176,10 @@ export component DataTable(
     ) * $view.hud_scale * 1px,
     viewport_height: Size = 120dp,
     columns: List<StudioDataTableColumn> = [],
+    icon_names: List<String?> = [],
+    filters: List<TableFilterChip> = [],
+    column_options: List<TableColumnOption> = [],
+    inout columns_open: Bool = false,
     rows: List<StudioDataTableRow>? = null,
     selected: RowKey? = null,
     empty: Bool = false,
@@ -71,6 +188,11 @@ export component DataTable(
     loading_label: String = "Loading entries…",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event remove_filter(id: RowKey)
+    event clear_filters()
+    event column_visibility(id: RowKey, visible: Bool)
+    event move_column(id: RowKey, index: Int)
+    event column_width(id: RowKey, width: Number)
     event sort(column: RowKey)
     event select(row: RowKey)
 
@@ -87,6 +209,60 @@ export component DataTable(
         aria_busy: loading,
     ) as export part table: Skin<Paint> {
         slot header
+        if len(filters) > 0 || len(column_options) > 0 {
+            flow(
+                w: 1fr,
+                pad: $StudioTokens.space.sm,
+                gap: $StudioTokens.space.sm,
+                wrap: true,
+                align_y: .center,
+            ) as export part toolbar: Skin<Paint> {
+                if len(column_options) > 0 {
+                    ColumnPicker(options: column_options, open <=>? columns_open) {
+                        on visibility(id, visible) => emit self::column_visibility(id, visible)
+                        on move_column(id, index) => emit self::move_column(id, index)
+                        on resize(id, width) => emit self::column_width(id, width)
+                    }
+                }
+                for chip in filters key chip.id {
+                    row(
+                        w: clamp(0dp, .fit, 100%),
+                        align_y: .center,
+                        pad_start: $StudioTokens.space.sm,
+                        gap: $StudioTokens.space.xs,
+                        radius: $StudioTokens.radius.sm,
+                        bg: $StudioTokens.accent.subtle,
+                    ) {
+                        if let name = chip.icon_name {
+                            NamedIcon(
+                                name: name,
+                                color: $StudioTokens.accent.text,
+                                a11y: .decorative,
+                            )
+                        }
+                        text(
+                            chip.label,
+                            w: flex_fit(0),
+                            truncate: true,
+                            color: $StudioTokens.accent.text,
+                            selectable: false,
+                        )
+                        IconButton(
+                            label: f"Remove {chip.label}",
+                            icon: $Icons.close,
+                            icon_color: $StudioTokens.accent.text,
+                        ) {
+                            on activate => emit self::remove_filter(chip.id)
+                        }
+                    }
+                }
+                if len(filters) > 0 {
+                    StudioAction(label: "Clear all") {
+                        on activate => emit self::clear_filters()
+                    }
+                }
+            }
+        }
         if len(columns) > 0 {
             let column_height: Size = clamp(row_height, .fit, 60dp)
             row(
@@ -104,7 +280,8 @@ export component DataTable(
                         // The table kit positions clips out of flow. Reserve their height here.
                         frame(w: 0px, h: column_height, hit: .none, a11y: .decorative) {}
                     }
-                    for column in columns key column.id {
+                    for column, index in columns key column.id {
+                        let column_icon = index < len(icon_names) ? icon_names[index] : null
                         row(
                             w: column.width,
                             h: column_height,
@@ -124,11 +301,32 @@ export component DataTable(
                                 if column.sortable {
                                     StudioAction(
                                         label: column.label,
+                                        icon_name: column_icon,
                                         icon: column.sort_direction == .Ascending ? $Icons.arrow_up : column.sort_direction == .Descending ? $Icons.arrow_down : $Icons.sort,
                                         w: 1fr,
                                         align_x: column.numeric ? .end : .start,
                                     ) {
                                         on activate => emit self::sort(column.id)
+                                    }
+                                } else if let name = column_icon {
+                                    row(
+                                        w: 1fr,
+                                        align_y: .center,
+                                        pad_start: $StudioTokens.control.padding_x,
+                                    ) {
+                                        NamedIcon(
+                                            name: name,
+                                            color: $StudioTokens.text.secondary,
+                                            a11y: .decorative,
+                                        )
+                                        text(
+                                            column.label,
+                                            w: 1fr,
+                                            font_weight: 600,
+                                            skin: TableCellSkin(numeric: column.numeric),
+                                            truncate: true,
+                                            selectable: false,
+                                        )
                                     }
                                 } else {
                                     text(

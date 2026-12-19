@@ -1,8 +1,14 @@
-// fret-story {"schema": 1, "title": "Studio canvas workspace", "symbols": ["NodeGraph", "TimelineEditor", "DopeSheet", "CurveEditor", "Vec2Row", "Vec4Row"], "viewport": [720, 540]}
+// fret-story {"schema": 1, "title": "Studio canvas workspace", "symbols": ["NodeGraph", "TimelineEditor", "DopeSheet", "CurveEditor", "Vec2Row", "Vec4Row", "WorkbenchTitlebar", "ReorderableList", "BezierCurve", "GradientRamp", "FrameHistoryBarChart", "ProfilerFlameGraph"], "viewport": [720, 540]}
 @fret(1)
 @story("studio.canvas_workspace")
 
 import {
+    WorkbenchTitlebar,
+    ReorderableList,
+    BezierCurve,
+    GradientRamp,
+    FrameHistoryBarChart,
+    ProfilerFlameGraph,
     NodeGraph,
     StudioDensityTokens,
     StudioTokens,
@@ -87,6 +93,12 @@ component StoryGrid() {
 }
 
 export component Story() {
+    scroll_view(w: 100vw, h: 100vh, axis: .y, a11y_label: "Canvas workspace") {
+        CanvasWorkspace()
+    }
+}
+
+component CanvasWorkspace() {
     state mode: String = "Split"
     state minimap: Bool = false
     state offset: Vec2 = { x: 0.25, y: -0.1 }
@@ -204,5 +216,69 @@ export component Story() {
         }
         Vec2Row(value <=> offset)
         Vec4Row(value <=> rotation, label: "Quaternion")
+        WorkbenchTitlebar(
+            title: "Material graph",
+            menus: [{ id: 1u64, label: "View" }],
+            breadcrumbs: [{ id: 2u64, label: "Shaders" }],
+        )
+        row(w: 1fr, gap: 8dp) {
+            ReorderableList(label: "Passes", view_height: 100dp)
+            BezierCurve(
+                view: {
+                    curve: "M0 90 C90 90 210 10 300 10",
+                    guides: "M0 90 L90 90",
+                    handles: [
+                        { id: 0u64, side: .Key, x: 0.0, y: 0.1, active: true },
+                        { id: 0u64, side: .Out, x: 0.3, y: 0.1, active: true },
+                        { id: 1u64, side: .Key, x: 1.0, y: 0.9, active: false },
+                    ],
+                },
+            )
+        }
+        GradientRamp(
+            view: {
+                samples: [#1f3555, #344775, #525990, #7665a6, #ad739c, #d88a83, #f6b973],
+                stops: [
+                    { id: 1u64, position: 0.0, color: #1f3555 },
+                    { id: 2u64, position: 1.0, color: #f6b973 },
+                ],
+                active: { id: 1u64, position: 0.0, color: #1f3555 },
+            },
+        )
+        FrameHistoryBarChart(
+            view: {
+                lines: [{ ms: 16.67, height: 0.8335 }],
+                bars: [
+                    { frame: 1u64, ms: 12.0, start: 0.0, width: 0.33, height: 0.6, over: false },
+                    { frame: 2u64, ms: 20.0, start: 0.33, width: 0.33, height: 1.0, over: true },
+                    { frame: 3u64, ms: 10.0, start: 0.66, width: 0.33, height: 0.5, over: false },
+                ],
+            },
+        )
+        ProfilerFlameGraph(
+            view: {
+                end_ms: 12.0,
+                bars: [
+                    {
+                        id: "0:0",
+                        label: "Render",
+                        ms: 12.0,
+                        start: 0.0,
+                        width: 1.0,
+                        row: 0,
+                        selected: false,
+                    },
+                    {
+                        id: "0:1",
+                        label: "Paint",
+                        ms: 8.0,
+                        start: 0.2,
+                        width: 0.67,
+                        row: 1,
+                        selected: true,
+                    },
+                ],
+            },
+        )
     }
 }

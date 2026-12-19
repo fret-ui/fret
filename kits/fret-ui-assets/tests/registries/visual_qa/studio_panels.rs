@@ -518,3 +518,418 @@ export component Scene() {
     let legacy_caption = part_in(&ui, legacy_tile, "caption");
     assert!(ui.tree.node_text_leaf_options(legacy_caption).is_none());
 }
+
+fn workspace_image(ui: &FretTester) -> RgbaImage {
+    cpu_only! { let capture = CpuGoldenRenderer::default().capture(ui).unwrap(); }
+    gpu_only! {
+        let size = ui.viewport().size.map(|size| size as u32);
+        let capture = crate::capture_gpu(ui, size).unwrap();
+    }
+    capture.image
+}
+
+fn workspace_capture(ui: &FretTester, name: &str) {
+    let image = workspace_image(ui);
+    if let Some(dir) = std::env::var_os("FRET_STUDIO_CAPTURE_DIR") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_capture(&image, &dir.join(format!("{name}.png")));
+    }
+}
+
+fn workspace_scene(body: &str, size: [u32; 2], theme: &str) -> FretTester {
+    let src = format!(
+        r#"@fret(1)
+import "@fret_ui/studio"
+import {{ Icons }} from "@fret_ui/icons"
+export component Scene() {{
+ col(w: 100vw,h: 100vh,bg: $StudioTokens.surface.panel,color: $StudioTokens.text.primary,text_style: $StudioTokens.font.body,gap: 8dp) @theme(apply: {theme}) {{ {body} }}
+}}"#
+    );
+    SceneBuilder::new(&src, size).reduced_motion(true).mount()
+}
+
+#[test]
+fn workspace_log_details_both_toolbar_densities() {
+    for compact in [false, true] {
+        let body=r#"LogConsole(compact: COMPACT,view_height: 222dp,selected: 2u64,details_open: true,metadata: [{},{category: "Renderer",stack_trace: "Scene::load → Material::resolve"}],rows: [
+ {id: 1u64,time: "14:26:02",message: "Loading scene"},
+ {id: 2u64,time: "14:26:04",level: .Warning,message: "Missing texture on material Brass"},
+ {id: 3u64,time: "14:26:05",level: .Success,message: "Loaded 42 objects"}])"#.replace("COMPACT",&compact.to_string());
+        let ui = workspace_scene(&body, [720, if compact { 256 } else { 296 }], "studio_dark");
+        workspace_capture(
+            &ui,
+            if compact {
+                "log-compact"
+            } else {
+                "log-standard"
+            },
+        );
+        assert!(
+            visual(&ui, required_text(&ui, "Scene::load → Material::resolve")).y
+                > visual(&ui, required_text(&ui, "Loaded 42 objects")).y
+        );
+    }
+}
+
+#[test]
+fn workspace_table_column_popup() {
+    let mut ui = workspace_scene(
+        r#"DataTable(filters: [{id: 1u64,label: "Type = Mesh"},{id: 2u64,label: "Visible"}],columns_open: true,
+ column_options: [{id: 1u64,label: "Asset",width: 240.0},{id: 2u64,label: "Triangles",width: 120.0},{id: 3u64,label: "Material",width: 160.0,visible: false}],
+ columns: [{id: 1u64,label: "Asset"},{id: 2u64,label: "Triangles",numeric: true}],
+ rows: [{id: 1u64,cells: [{id: 1u64,label: "Telescope"},{id: 2u64,label: "21,740",numeric: true}]},{id: 2u64,cells: [{id: 1u64,label: "Mount"},{id: 2u64,label: "8,312",numeric: true}]}])"#,
+        [520, 208],
+        "studio_light",
+    );
+    settle(&mut ui);
+    workspace_capture(&ui, "table-columns");
+    let panel = visual(&ui, keyed(&ui, "column-picker"));
+    assert!(
+        panel.height > 50. && panel.y >= visual(&ui, required_text(&ui, "Type = Mesh")).y,
+        "{panel:?}"
+    );
+}
+
+#[test]
+fn workspace_context_shortcuts() {
+    for mac in [true, false] {
+        let body = r#"ContextMenu(open: true,label: "Object",presentations: [{},{},{disabled_reason: "Layer is locked"}],items: [
+ {id: 1u64,label: "Duplicate",shortcut: format_shortcut("D",MAC,true,false,false)},
+ {id: 2u64,label: "Group",shortcut: format_shortcut("G",MAC,true,true,true)},
+ {id: 3u64,label: "Delete",disabled: true}])"#
+            .replace("MAC", &mac.to_string());
+        let mut ui = workspace_scene(&body, [380, 200], "studio_dark");
+        settle(&mut ui);
+        workspace_capture(
+            &ui,
+            if mac {
+                "context-macos"
+            } else {
+                "context-windows"
+            },
+        );
+        let keys = parts(&ui, "shortcut").collect::<Vec<_>>();
+        assert_eq!(keys.len(), 2);
+        let [a, b] = [0, 1].map(|i| visual(&ui, keys[i]));
+        assert!((a.x + a.width - b.x - b.width).abs() < 0.1);
+        required_text(
+            &ui,
+            if mac {
+                "⌥⇧⌘G"
+            } else {
+                "Ctrl+Alt+Shift+G"
+            },
+        );
+        required_text(&ui, "Layer is locked");
+    }
+}
+
+#[test]
+fn workspace_titlebar_safe_areas_and_light_overflow() {
+    let ui = workspace_scene(
+        r#"WorkbenchTitlebar(title: "Observatory",menus: [{id: 1u64,label: "File"}],breadcrumbs: [{id: 1u64,label: "Scenes"},{id: 2u64,label: "Main"}])
+ WorkbenchTitlebar(title: "Observatory",macos: true,menus: [{id: 1u64,label: "File"}],breadcrumbs: [{id: 1u64,label: "Scenes"},{id: 2u64,label: "Main"}])
+ ToolStrip(w: 280dp,priority_count: 2,compact: true,icon_names: [null,null,"settings"],tools: [
+ {id: 1u64,label: "Select",icon: $Icons.check,shortcut: null,checked: true},
+ {id: 2u64,label: "Move",icon: $Icons.move_tool,shortcut: null,checked: null},
+ {id: 3u64,label: "Settings",shortcut: null,checked: null}])"#,
+        [720, 126],
+        "studio_light",
+    );
+    workspace_capture(&ui, "titlebar-toolstrip-light");
+    let bars = parts(&ui, "drag").collect::<Vec<_>>();
+    assert_eq!(bars.len(), 2);
+    assert_eq!(visual(&ui, keyed(&ui, "titlebar-maximize")).width, 40.);
+    assert!(visual(&ui, bars[1]).x >= 78.);
+}
+
+#[test]
+fn workspace_canvas_models_render_handles_and_stops() {
+    use fret_canvas::{BezierCurve, GradientRamp, TangentMode};
+    let mut curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).unwrap();
+    curve.add_key([0., 0.1]).unwrap();
+    let key = curve.add_key([0.48, 0.56]).unwrap();
+    curve.add_key([1., 0.86]).unwrap();
+    curve.set_tangent_mode(key, TangentMode::Linked);
+    assert!(curve.move_handle(key.raw(), "out", 0.94));
+    let mut ramp = GradientRamp::new(
+        Color::from_srgb8(26, 53, 158, 255),
+        Color::from_srgb8(255, 192, 90, 255),
+    )
+    .unwrap();
+    let stop = ramp.add_stop(0.42).unwrap();
+    ramp.set_color(stop, Color::from_srgb8(202, 74, 146, 255));
+    let mut store = fret_data::DataStore::new();
+    let plot = store.path("plot");
+    let colors = store.path("colors");
+    assert!(store.set(plot, curve.studio_view(Some(key))));
+    assert!(store.set(colors, ramp.studio_view(Some(stop))));
+    let source = r#"@fret(1)
+import "@fret_ui/studio"
+extern plot: BezierCurveView
+extern colors: GradientRampView
+export component Scene() {
+ col(w: 100vw,h: 100vh,bg: $StudioTokens.surface.frame,gap: 8dp) {
+ BezierCurve(view: plot)
+ GradientRamp(view: colors)
+ }
+}"#;
+    let mut ui = SceneBuilder::new(source, [456, 332]).store(store).mount();
+    settle(&mut ui);
+    workspace_capture(&ui, "canvas-editors");
+    assert_eq!(ui.find_all(&Finder::Role(SemanticsRole::Slider)).len(), 6);
+    assert!(visual(&ui, part(&ui, "plot")).height > 100.);
+}
+
+#[test]
+fn workspace_profiler_projects_sparse_history_and_nested_spans() {
+    use fret_devtools::{
+        FrameHistoryBarChart, PerfHistory, ProfilerFlameGraph, TimingDevice, TimingSeries,
+        TimingStage,
+    };
+    use std::{num::NonZeroUsize, time::Duration};
+    let ms = Duration::from_millis;
+    let capacity = NonZeroUsize::new(48).unwrap();
+    let mut history = PerfHistory::new(capacity);
+    let cpu = |stage| TimingSeries {
+        stage,
+        device: TimingDevice::Cpu,
+    };
+    for i in 0..48 {
+        let time = if i % 11 == 0 {
+            23
+        } else {
+            6 + (i * i + 3 * i) % 10
+        };
+        history.record_stage(
+            100 + i,
+            TimingStage::Render,
+            if i == 9 {
+                TimingDevice::Gpu
+            } else {
+                TimingDevice::Cpu
+            },
+            ms(time),
+        );
+    }
+    let budgets = [Duration::from_micros(16667), ms(8)];
+    let chart = FrameHistoryBarChart::new(&history, cpu(TimingStage::Render), &budgets);
+    let mut graph = ProfilerFlameGraph::new(capacity);
+    let root = graph
+        .push(cpu(TimingStage::Render), ms(0)..ms(24), None)
+        .unwrap();
+    graph
+        .push(cpu(TimingStage::Input), ms(0)..ms(6), Some(root))
+        .unwrap();
+    let paint = graph
+        .push(cpu(TimingStage::Paint), ms(6)..ms(24), Some(root))
+        .unwrap();
+    graph
+        .push(cpu(TimingStage::Layout), ms(7)..ms(14), Some(paint))
+        .unwrap();
+    graph
+        .push(cpu(TimingStage::Upload), ms(14)..ms(23), Some(paint))
+        .unwrap();
+    graph.select_at(0.4, 2).unwrap();
+    let mut store = fret_data::DataStore::new();
+    let frames = store.path("frames");
+    let spans = store.path("spans");
+    assert!(store.set(frames, chart.studio_view()));
+    assert!(store.set(spans, graph.studio_view()));
+    let source = r#"@fret(1)
+import "@fret_ui/studio"
+extern frames: FrameHistoryView
+extern spans: FlameGraphView
+export component Scene() {
+ col(w: 100vw,h: 100vh,bg: $StudioTokens.surface.frame,gap: 8dp) {
+ FrameHistoryBarChart(view: frames)
+ ProfilerFlameGraph(view: spans,plot_height: 80dp)
+ }
+}"#;
+    let mut ui = SceneBuilder::new(source, [528, 304]).store(store).mount();
+    let samples = parts(&ui, "sample").collect::<Vec<_>>();
+    assert_eq!(samples.len(), 47);
+    assert_eq!(parts(&ui, "threshold").count(), 2);
+    assert_eq!(parts(&ui, "span").count(), 5);
+    ui.hover(&Finder::Id(samples[17]), true).unwrap();
+    settle(&mut ui);
+    workspace_capture(&ui, "profiler");
+    assert!(graph.zoom_by(2.));
+    assert_eq!(graph.window().end - graph.window().start, ms(12));
+    assert!(ui.store.set(spans, graph.studio_view()));
+    settle(&mut ui);
+    assert!(graph.selected_span().is_some());
+    assert!(graph.zoom_by(0.));
+    assert!(graph.select_bar("0:0"));
+    graph.clear();
+    assert!(!graph.select_bar("0:0"));
+}
+
+#[test]
+fn workspace_reorder_pool_rebinds_in_both_directions() {
+    use fret_base::{RowKey, TreeRow};
+    for (direction, scale, name) in [
+        (Direction::Ltr, 1., "reorder"),
+        (Direction::Rtl, 2., "reorder-rtl-2x"),
+    ] {
+        let source = r#"@fret(1)
+import "@fret_ui/studio"
+action dropped(target: RowKey, zone: String)
+export component Scene() {
+ col(w: 100vw,h: 100vh,bg: $StudioTokens.surface.panel) @theme(apply: studio_light) {
+ ReorderableList(label: "Layers",view_height: 1fr,h: 1fr) {
+    on reorder(rows, dest, placement) => emit dropped(target: dest, zone: placement)
+ }
+ }
+}"#;
+        let mut ui = SceneBuilder::new(source, [295, if scale > 1. { 216 } else { 140 }])
+            .direction(direction)
+            .font_scale(scale)
+            .mount();
+        let control = ui.base.control(keyed(&ui, "reorder-list")).unwrap();
+        let rows = ["Highlights", "Midtones", "Shadows", "Base color"];
+        for base_id in [0, 100] {
+            ui.with_mount(|tree, store, base, _| {
+                base.set_tree_view_rows_by_key(
+                    tree,
+                    store,
+                    control,
+                    rows.iter().enumerate().map(|(i, &label)| {
+                        TreeRow::new_typed(RowKey::Uint(base_id + i as u64), label)
+                    }),
+                )
+            })
+            .unwrap()
+            .unwrap();
+            settle(&mut ui);
+            let row = ui
+                .base
+                .tree_view(control)
+                .unwrap()
+                .row_node_by_key(&RowKey::Uint(base_id + 1))
+                .unwrap();
+            assert!(visual(&ui, row).height >= 24.);
+        }
+        workspace_capture(&ui, name);
+        let row_bounds = |key| {
+            let node = ui
+                .base
+                .tree_view(control)
+                .unwrap()
+                .row_node_by_key(&RowKey::Uint(key))
+                .unwrap();
+            visual(&ui, node)
+        };
+        let first = row_bounds(100);
+        let third = row_bounds(102);
+        let x = if direction == Direction::Ltr {
+            first.x + 16.0
+        } else {
+            first.x + first.width - 16.0
+        };
+        let start = [x, first.y + first.height / 2.0];
+        let end = [x, third.y + third.height * 0.875];
+        use fret_core::{PointerButton, PointerId, input::PointerPhase};
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start));
+        ui.dispatch(PointerPhase::Move([0., end[1] - start[1]]).at(PointerId::Mouse, end));
+        ui.pump(std::time::Duration::from_millis(16)).unwrap();
+        let (target, zone) = ui.tree.drag_over().expect("dragging from the grip");
+        assert_eq!(zone, fret_core::input::DropZone::After);
+        assert_eq!(ui.tree.state_attr(target, "data-drop-zone"), Some("after"));
+        workspace_capture(&ui, &format!("{name}-insert"));
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));
+        assert!(ui.tree.drag_over().is_none());
+        let expected = crate::craft_harness::record([
+            ("target", fret_core::UiValue::U64(102)),
+            ("zone", fret_core::UiValue::from("after")),
+        ]);
+        assert!(ui.take_output().actions.iter().any(|action| {
+            matches!(action, fret_core::UiAction::Trigger {payload: Some(payload), ..} if payload == &expected)
+        }));
+    }
+}
+
+#[test]
+fn workspace_overflow_dots_retain_three_solid_centers_in_all_palettes() {
+    use crate::craft_harness::{contrast_ratio, pixel_luminance};
+    for theme in [
+        "studio_light",
+        "studio_dark",
+        "slate_dark",
+        "studio_high_contrast",
+    ] {
+        let ui = workspace_scene(
+            r#"ToolStrip(w: 220dp,priority_count: 0,tools: [{id: 1u64,label: "Settings",icon: $Icons.settings,checked: null,shortcut: null}])"#,
+            [240, 48],
+            theme,
+        );
+        let image = workspace_image(&ui);
+        let trigger = visual(
+            &ui,
+            only(
+                &ui,
+                Finder::Label("More tools").and(Finder::Role(SemanticsRole::Button)),
+            ),
+        );
+        let background = pixel_luminance(image.pixel(230, 44).unwrap());
+        let x = (trigger.x + trigger.width / 2.) as u32;
+        let y = (trigger.y + trigger.height / 2.) as u32;
+        for center in [x - 6, x, x + 6] {
+            let best = (center - 2..=center + 2)
+                .flat_map(|x| (y - 2..=y + 2).map(move |y| (x, y)))
+                .map(|(x, y)| {
+                    contrast_ratio(background, pixel_luminance(image.pixel(x, y).unwrap()))
+                })
+                .fold(0.0, f32::max);
+            assert!(best >= 4.5, "{theme} {center} {best} {trigger:?}");
+        }
+    }
+}
+
+#[test]
+fn workspace_high_contrast_touch_and_rtl_titlebar_insets() {
+    let scene = r#"@fret(1)
+import "@fret_ui/studio"
+import { Icons } from "@fret_ui/icons"
+export component Scene() {
+    col(w: 100vw, h: 100vh, bg: $StudioTokens.surface.panel) @theme(apply: studio_high_contrast) {
+        col(w: 1fr, gap: 8dp) @theme(apply: touch) {
+            WorkbenchTitlebar(
+                macos: true,
+                title: "Materials",
+                menus: [{ id: 1u64, label: "File" }],
+                breadcrumbs: [{id: 2u64, label: "Assets"}, {id: 3u64, label: "Brass"}],
+            )
+            ToolStrip(compact: true, priority_count: 2, tools: [
+                {id: 1u64, label: "Select", icon: $Icons.select, shortcut: null, checked: true},
+                {id: 2u64, label: "Move", icon: $Icons.move_tool, shortcut: null, checked: null},
+                {id: 3u64, label: "Settings", icon: $Icons.settings, shortcut: null, checked: null},
+            ])
+            DataTable(
+                filters: [{id: 4u64, label: "Mesh"}],
+                column_options: [{id: 1u64, label: "Asset", width: 220.0}],
+                columns: [{id: 1u64, label: "Asset"}],
+                rows: [{id: 1u64, cells: [{id: 1u64, label: "Telescope"}]}],
+            )
+        }
+    }
+}"#;
+    for (direction, scale, size, name) in [
+        (Direction::Ltr, 1., [1280, 272], "workspace-wide-touch"),
+        (Direction::Rtl, 2., [295, 404], "workspace-rtl-touch"),
+    ] {
+        let ui = SceneBuilder::new(scene, size)
+            .direction(direction)
+            .high_contrast(true)
+            .font_scale(scale)
+            .mount();
+        workspace_capture(&ui, name);
+        let drag = visual(&ui, keyed(&ui, "titlebar-drag"));
+        assert!(
+            drag.x >= 78. && drag.width > 0. && drag.height >= 44.,
+            "{drag:?}"
+        );
+        assert!(visual(&ui, required_text(&ui, "Telescope")).y < size[1] as f32);
+    }
+}

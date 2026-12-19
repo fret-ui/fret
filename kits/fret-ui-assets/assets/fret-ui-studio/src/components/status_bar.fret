@@ -1,4 +1,6 @@
 @fret(1)
+import { NamedIcon } from "@fret_ui/icons"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
@@ -30,6 +32,7 @@ skin StatusBarSkin(tone: StatusTone = .Neutral) {
 
 export component StatusBar(
     label: String = "Ready",
+    icon_name: String? = null,
     metric: String = "",
     frame: Number? = null,
     fps: Number? = null,
@@ -38,6 +41,9 @@ export component StatusBar(
 ) {
     row &status_bar(w: 100%, skin: StatusBarSkin(tone: tone), align_y: .center, ...root)
         as export part status: Skin<Paint, Typography> {
+        if let name = icon_name {
+            NamedIcon(name: name, color: status_ink(tone), a11y: .decorative)
+        }
         text(
             label,
             w: 1fr,

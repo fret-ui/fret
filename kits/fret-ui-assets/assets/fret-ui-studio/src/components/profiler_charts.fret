@@ -1,0 +1,218 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { IconButton } from "./icon_button.fret"
+
+export struct FrameColumn {
+    frame: u64
+    ms: Number
+    start: Number
+    width: Number
+    height: Number
+    over: Bool
+}
+
+export struct FrameBudget {
+    ms: Number
+    height: Number
+}
+
+export struct FrameHistoryView {
+    bars: List<FrameColumn> = []
+    lines: List<FrameBudget> = []
+}
+
+skin ChartSurface {
+    w: 1fr
+    pad: $StudioTokens.space.md
+    gap: $StudioTokens.space.sm
+    text_style: $StudioTokens.font.body
+    color: $StudioTokens.text.primary
+    bg: $StudioTokens.surface.panel
+}
+
+/// Supply FrameHistoryBarChart::studio_view after updating the recording.
+export component FrameHistoryBarChart(
+    view: FrameHistoryView = {},
+    label: String = "Frame history",
+    plot_height: Length = 100dp,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    col(skin: ChartSurface, ...root, a11y_label: label) as export part chart: Skin<Paint> {
+        flow(w: 1fr, wrap: true, gap: $StudioTokens.space.md, align_y: .center) {
+            text(label, font_weight: 600, selectable: false)
+            for line, index in view.lines key index {
+                text(
+                    f"{line.ms:.2} ms",
+                    color: $StudioTokens.text.secondary,
+                    direction: .ltr,
+                    font_numeric: .tabular,
+                    selectable: false,
+                )
+            }
+        }
+        stack(
+            w: 1fr,
+            h: plot_height + 1.5rem,
+            direction: .ltr,
+            bg: $StudioTokens.surface.input,
+            overflow: .clip,
+        ) as export part plot: Skin<Paint> {
+            for bar in view.bars key bar.frame {
+                let summary = f"#{bar.frame}   {bar.ms:.2} ms"
+                stack &sample(
+                    w: pct(bar.width * 100.0),
+                    h: 100%,
+                    anchor: .top_start,
+                    offset_x: pct(bar.start * 100.0),
+                    hit: .opaque,
+                    a11y_label: summary,
+                ) as export part sample: Skin<Paint> {
+                    when .hover { bg: $StudioTokens.surface.hover }
+                    frame(
+                        w: 92%,
+                        h: plot_height * bar.height,
+                        bg: bar.over ? $StudioTokens.status.warning : $StudioTokens.accent.primary,
+                        anchor: .bottom_center,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) @visual_from(&sample, .hover) {
+                        when .hover { bg: $StudioTokens.accent.text }
+                    }
+                    text(
+                        summary,
+                        w: 7.2rem,
+                        text_align: .center,
+                        max_lines: 1,
+                        anchor: bar.start < 0.5 ? .top_start : .top_end,
+                        pad_x: $StudioTokens.space.sm,
+                        bg: $StudioTokens.accent.subtle,
+                        color: $StudioTokens.accent.text,
+                        font_numeric: .tabular,
+                        hit: .none,
+                        opacity: 0,
+                        selectable: false,
+                    ) @visual_from(&sample, .hover) {
+                        when .hover { opacity: 1 }
+                    }
+                }
+            }
+            for line, index in view.lines key index {
+                frame(
+                    w: 100%,
+                    h: 1px,
+                    anchor: .bottom_start,
+                    offset_y: -plot_height * line.height,
+                    bg: $StudioTokens.text.secondary,
+                    a11y: .decorative,
+                    hit: .none,
+                ) as export part threshold: Skin<Paint> {}
+            }
+        }
+    }
+}
+
+export struct FlameSpan {
+    id: String
+    label: String
+    ms: Number
+    start: Number
+    width: Number
+    row: Int
+    selected: Bool
+}
+
+export struct FlameGraphView {
+    bars: List<FlameSpan> = []
+    start_ms: Number = 0.0
+    end_ms: Number = 0.0
+}
+
+/// Route select and zoom to ProfilerFlameGraph::select_bar and zoom_by,
+/// then publish studio_view. The timeline always runs left to right.
+export component ProfilerFlameGraph(
+    view: FlameGraphView = {},
+    label: String = "Flame graph",
+    plot_height: Size = 120dp,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(id: String)
+    event zoom(factor: Number)
+    let lane = max(24dp, 1.5rem)
+    col(skin: ChartSurface, ...root, a11y_label: label) as export part chart: Skin<Paint> {
+        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
+            text(label, font_weight: 600, selectable: false)
+            text(
+                f"{view.start_ms:.2} – {view.end_ms:.2} ms",
+                direction: .ltr,
+                font_numeric: .tabular,
+                color: $StudioTokens.text.secondary,
+                selectable: true,
+            )
+            row(w: .fit, align_y: .center) {
+                IconButton(label: "Zoom out", icon: $Icons.minus) {
+                    on activate => emit self::zoom(0.5)
+                }
+                IconButton(label: "Zoom in", icon: $Icons.plus) {
+                    on activate => emit self::zoom(2.0)
+                }
+                IconButton(label: "Fit recording", icon: $Icons.reset) {
+                    on activate => emit self::zoom(0.0)
+                }
+            }
+        }
+        scroll_view(
+            w: 1fr,
+            h: plot_height,
+            axis: .y,
+            overscroll: .contain,
+            direction: .ltr,
+            bg: $StudioTokens.surface.input,
+            a11y_label: label,
+        ) {
+            stack(w: 1fr, h: .fit) as export part plot: Skin<Paint> {
+                for bar in view.bars key bar.id {
+                    frame(w: 1px, h: lane * (bar.row + 1), hit: .none, a11y: .decorative) {}
+                    button(
+                        w: pct(bar.width * 100.0),
+                        h: lane - 1dp,
+                        anchor: .top_start,
+                        offset_x: pct(bar.start * 100.0),
+                        offset_y: lane * bar.row,
+                        overflow: .clip,
+                        align_y: .center,
+                        bg: bar.selected ? $StudioTokens.accent.primary : bar.row % 2 == 0 ? $StudioTokens.accent.subtle : $StudioTokens.surface.section,
+                        border_end_width: 1px,
+                        border_end_color: $StudioTokens.surface.input,
+                        selected: bar.selected,
+                        a11y_label: f"{bar.label} {bar.ms:.2} ms",
+                    ) as export part span: Skin<Paint> {
+                        when .hover && !bar.selected { bg: $StudioTokens.surface.hover }
+                        when .pressed { bg: $StudioTokens.surface.pressed }
+                        when .focus_visible {
+                            outline: {
+                                width: $StudioTokens.focus.width,
+                                offset: -$StudioTokens.focus.width,
+                                color: $StudioTokens.focus.color,
+                            }
+                        }
+                        on click => emit self::select(bar.id)
+                        text(
+                            f"{bar.label}  {bar.ms:.2} ms",
+                            w: 1fr,
+                            pad_x: $StudioTokens.space.sm,
+                            color: bar.selected ? $StudioTokens.text.on_accent : $StudioTokens.text.primary,
+                            truncate: true,
+                            selectable: false,
+                            hit: .none,
+                        ) {
+                            when .disabled { color: $StudioTokens.text.disabled }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

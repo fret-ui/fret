@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 43] = [
+const STUDIO_MODULES: [&str; 46] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -33,7 +33,9 @@ const STUDIO_MODULES: [&str; 43] = [
     "src/components/menu_bar.fret",
     "src/components/node_graph.fret",
     "src/components/outliner_row.fret",
+    "src/components/profiler_charts.fret",
     "src/components/property_row.fret",
+    "src/components/reorderable_list.fret",
     "src/components/scroll_area.fret",
     "src/components/scrub_number.fret",
     "src/components/split_panel.fret",
@@ -48,6 +50,7 @@ const STUDIO_MODULES: [&str; 43] = [
     "src/components/workbench_inspector.fret",
     "src/components/workbench_outliner.fret",
     "src/components/workbench_preview.fret",
+    "src/components/workbench_titlebar.fret",
     "src/gallery.fret",
     "src/index.fret",
     "src/themes.fret",
@@ -76,6 +79,7 @@ import { Icons } from "@fret_ui/icons"
 import { GalleryTint } from "@fret_ui/studio/gallery"
 import {
     AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
+    BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandPalette, ContextMenu,
     CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
     IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
@@ -187,6 +191,12 @@ export component RegistryStudio() {
             WorkbenchOutliner(mode: .Inline, items: [{ id: 1u64, label: "Camera", glyph: $Icons.camera }], h: 160dp)
             WorkbenchOutlinerRow(item: { id: 2u64, label: "Light", glyph: $Icons.light })
             CanvasEditors()
+            BezierCurve()
+            GradientRamp()
+            ReorderableList()
+            FrameHistoryBarChart()
+            ProfilerFlameGraph()
+            WorkbenchTitlebar()
             NodeGraph(h: 160dp, show_minimap_toggle: true, projection: { zoom: 1.25, selection_count: 2u64 })
             TimelineEditor(h: 256dp, mode <=> timeline_mode, snap_enabled: true, fps: 29.97, playhead: 2.0)
             EntityReferenceField(status: .Missing, reference: "Rig")

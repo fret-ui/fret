@@ -30,6 +30,7 @@ fret-syntax.workspace = true
 [dev-dependencies]
 fret-base.workspace = true
 fret-bindgen = { workspace = true }
+fret-canvas.workspace = true
 fret-compiler.workspace = true
 fret-core = { workspace = true }
 fret-data = { workspace = true, features = ["hot-reload"] }
