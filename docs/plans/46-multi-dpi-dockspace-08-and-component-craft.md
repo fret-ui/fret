@@ -1,6 +1,6 @@
 # Plan 46: Multi-DPI Correctness, `dockspace 0.8.0` Convergence & Component Craft Polish
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Parallel Disjoint Waves (`P46-DPI` || `P46-Dock08` || `P46-W1` || `P46-W2` || `P46-W3` || `P46-W4`) -> Scale Semantic Cleanup & CI Hardening -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [`@fret(1)` Language Spec](../fret-language-spec.md), [AGENTS.md](../../AGENTS.md)
