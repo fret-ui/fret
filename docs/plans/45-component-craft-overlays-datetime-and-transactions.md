@@ -1,6 +1,6 @@
 # Plan 45: Component Craft — Overlays, DateTime, Studio Transactions & Narrow Layouts
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Parallel Disjoint Waves (`P45-W1` || `P45-W2` || `P45-W3` || `P45-W4`) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [`@fret(1)` Language Spec](../fret-language-spec.md), [AGENTS.md](../../AGENTS.md)
