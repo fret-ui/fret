@@ -82,26 +82,26 @@ export component HoldAction(
                         as export part hold_ready: Skin<Paint, Typography> {
                         when .checked { opacity: 1.0 }
                     }
-                }
-                stack(w: .fill, h: .fill) @visual_from(&trigger, .checked) {
-                    when .checked { opacity: 0.0 }
-                    row(
-                        w: .fill,
-                        h: .fill,
-                        align_x: .center,
-                        align_y: .center,
-                        bg: $GameTokens.band,
-                        opacity: 0.0,
-                        font_weight: 600,
-                    )
-                        @animation(
-                            frames: show_confirm,
-                            duration: 500ms,
-                            track: "hold_confirm",
-                            restart: confirmations,
-                            reduced_motion: .keep,
-                        ) {
-                        text("Confirmed", truncate: true, selectable: false)
+                    stack(w: .fill, h: .fill) @visual_from(&trigger, .checked) {
+                        when .checked { opacity: 0.0 }
+                        row(
+                            w: .fill,
+                            h: .fill,
+                            align_x: .center,
+                            align_y: .center,
+                            bg: $GameTokens.band,
+                            opacity: 0.0,
+                            font_weight: 600,
+                        )
+                            @animation(
+                                frames: show_confirm,
+                                duration: 500ms,
+                                track: "hold_confirm",
+                                restart: confirmations,
+                                reduced_motion: .keep,
+                            ) {
+                            text("Confirmed", truncate: true, selectable: false)
+                        }
                     }
                 }
             }

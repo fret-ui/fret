@@ -626,22 +626,33 @@ fn hold_prompt_tracks_discrete_confirmation_independently_of_progress() {
                             triggers(&mut ui),
                             [("browse".into(), None, SeatId::PRIMARY)]
                         );
-                        let caption = ui
-                            .tree
-                            .node_ids()
-                            .find(|&id| {
+                        if !ready {
+                            let caption = ui
+                                .tree
+                                .node_ids()
+                                .find(|&id| {
+                                    ui.tree
+                                        .text_content(id)
+                                        .is_some_and(|s| s.as_str() == "Confirmed")
+                                })
+                                .unwrap();
+                            assert_eq!(
                                 ui.tree
-                                    .text_content(id)
-                                    .is_some_and(|s| s.as_str() == "Confirmed")
-                            })
-                            .unwrap();
-                        assert_eq!(
-                            ui.tree
-                                .style(ui.tree.parent(caption).unwrap())
-                                .unwrap()
-                                .opacity,
-                            1.0
-                        );
+                                    .style(ui.tree.parent(caption).unwrap())
+                                    .unwrap()
+                                    .opacity,
+                                1.0
+                            );
+                        } else {
+                            assert!(
+                                !ui.tree.node_ids().any(|id| {
+                                    ui.tree
+                                        .text_content(id)
+                                        .is_some_and(|s| s.as_str() == "Confirmed")
+                                }),
+                                "host-owned ready holds must not start an unrequested confirmation flash"
+                            );
+                        }
                         ui.pump_until_settled().unwrap();
                     }
                     check(&ui, false);
