@@ -3,7 +3,12 @@ import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
-import { ActivationReason, activation_ink, slot_activation } from "./slot_activation.fret"
+import {
+    ActivationReason,
+    SlotActivation,
+    activation_ink,
+    slot_activation_with_labels,
+} from "./slot_activation.fret"
 
 import { HudActionSkin, HudProgress } from "./primitives.fret"
 
@@ -23,9 +28,13 @@ skin InventorySlotSkin(
     rarity: InventoryRarity = .Common,
     selected: Bool = false,
     high_contrast: Bool = false,
+    inline_details: Bool = false,
 ) {
     ...HudActionSkin(high_contrast: high_contrast)
-    h: (5rem + 36dp) * $GameViewportTokens.scale
+    h: max(
+        ((inline_details ? 6.5rem : 5rem) + 40dp) * $GameViewportTokens.scale,
+        92dp * $GameViewportTokens.scale,
+    )
     pad: $GameTokens.space_sm * $GameViewportTokens.scale
     gap: $GameTokens.space_xs * $GameViewportTokens.scale
     bg: $GameTokens.panel
@@ -40,6 +49,7 @@ skin InventorySlotSkin(
 export struct InventorySlot {
     id: RowKey
     label: String
+    icon: AssetRef<Image>? = null
     quantity: Int = 0
     rarity: InventoryRarity = .Common
     disabled: Bool = false
@@ -50,46 +60,76 @@ export struct InventorySlotView {
     show_rarity: Bool = false
     details: String = ""
     cooldown: Number = 0.0
+    queued: Bool = false
     insufficient_resource: Bool = false
     allow_cooldown_queue: Bool = false
 }
 
 export component InventorySlotCard(
     id: RowKey = 0u64,
-    label: String = "Empty",
+    label: String = t("fret-ui-game-empty"),
     quantity: Int = 0,
+    icon: AssetRef<Image>? = null,
     rarity: InventoryRarity = .Common,
     show_rarity: Bool = false,
+    rarity_label: String? = null,
     details: String = "",
     cooldown: Number = 0.0,
     selected: Bool = false,
     disabled: Bool = false,
     insufficient_resource: Bool = false,
     allow_cooldown_queue: Bool = false,
+    resource_shortage_badge: String = t("fret-ui-game-slot-resource-badge"),
+    resource_shortage_label: String = t("fret-ui-game-slot-resource-shortage"),
+    disabled_badge: String = t("fret-ui-game-slot-disabled"),
+    disabled_label: String = t("fret-ui-game-slot-disabled"),
+    queue_ready_label: String = t("fret-ui-game-slot-queue-ready"),
+    queued_label: String = t("fret-ui-game-slot-queued"),
+    cooldown_label: String = t("fret-ui-game-slot-cooldown"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Button {
     event activate()
 
     let fraction = clamp(0.0, cooldown, 1.0)
-    let activation = slot_activation(
+    let activation = slot_activation_with_labels(
         disabled,
         insufficient_resource,
         fraction,
         allow_cooldown_queue,
-        "Cooldown",
+        false,
+        cooldown_label,
+        resource_shortage_badge,
+        resource_shortage_label,
+        disabled_badge,
+        disabled_label,
+        queue_ready_label,
+        queued_label,
     )
     let ink = rarity_ink(rarity)
-    let rarity_name = match rarity {
-        .Legendary => "★ Legendary",
-        .Epic => "◆ Epic",
-        .Rare => "▲ Rare",
-        .Uncommon => "◇ Uncommon",
-        .Common => "● Common",
+    let rarity_glyph = match rarity {
+        .Legendary => "★",
+        .Epic => "◆",
+        .Rare => "▲",
+        .Uncommon => "◇",
+        .Common => "●",
     }
-    let name = show_rarity ? f"{label}, {rarity_name}" : label
+    let rarity_name = rarity_label ?? match rarity {
+        .Legendary => t("fret-ui-game-rarity-legendary"),
+        .Epic => t("fret-ui-game-rarity-epic"),
+        .Rare => t("fret-ui-game-rarity-rare"),
+        .Uncommon => t("fret-ui-game-rarity-uncommon"),
+        .Common => t("fret-ui-game-rarity-common"),
+    }
+    let rarity_text = f"{rarity_glyph} {rarity_name}"
+    let name = show_rarity ? f"{label}, {rarity_text}" : label
+    let stack_description = quantity > 0 ? t(
+        "fret-ui-game-inventory-quantity",
+        args: { count: quantity },
+    ) : null
     col &trigger(
         skin: InventorySlotSkin(
             rarity: rarity,
+            inline_details: details != "",
             selected: selected,
             high_contrast: $env.prefers_high_contrast,
         ),
@@ -99,62 +139,104 @@ export component InventorySlotCard(
         disabled: !activation.enabled,
         arg: id,
         a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",
+        a11y_description: stack_description,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
-        when details != "" { h: (6.5rem + 40dp) * $GameViewportTokens.scale }
         on press => emit self::activate()
-        text(label, truncate: true, font_weight: 600, selectable: false)
-        if show_rarity {
-            text(
-                rarity_name,
-                truncate: true,
-                color: activation.enabled ? ink : $GameTokens.muted,
-                font_weight: 700,
-                selectable: false,
-            ) as export part rarity_badge: Skin<Paint, Typography>
-        }
-        if details != "" {
-            text(
-                selected ? details : "",
-                w: .fill,
-                h: 1.5rem * $GameViewportTokens.scale,
-                truncate: true,
-                max_lines: 1,
-                color: $GameTokens.muted,
-                selectable: false,
-            ) as export part details: Skin<Paint, Typography>
-        }
-        if quantity > 1 {
-            text(
-                f"×{quantity}",
-                truncate: true,
-                direction: .ltr,
-                font_numeric: .tabular,
-                color: $GameTokens.muted,
-                selectable: false,
-            )
-        }
-        if activation.badge != "" {
-            text(
-                activation.badge,
-                color: activation.enabled ? activation_ink(activation.reason) : mix_color(
-                    activation_ink(activation.reason),
-                    $GameTokens.muted,
-                    0.55,
-                ),
-                direction: .ltr,
-                font_numeric: .tabular,
-                truncate: true,
-                selectable: false,
-            ) as export part status: Skin<Paint, Typography>
-        }
-        if activation.reason == ActivationReason::Cooldown {
-            HudProgress(
-                label: "Cooldown",
-                progress: fraction,
-                ink: $GameTokens.signal.warning,
-                h: 3dp,
-            ) as export part cooldown = track: Skin<Paint>
+        stack(w: 100%, h: 100%, hit: .none) {
+            slot face(
+                item: {
+                    id: id,
+                    label: label,
+                    icon: icon,
+                    quantity: quantity,
+                    rarity: rarity,
+                    disabled: disabled,
+                },
+                activation: activation,
+                selected: selected,
+            ) {
+                col(w: .fill, h: .fill, gap: $GameTokens.space_xs, align_y: .space_between) {
+                    if let picture = icon {
+                        image(
+                            picture,
+                            key: "slot-art",
+                            w: .fill,
+                            h: 2.5rem,
+                            fit: .contain,
+                            a11y: .decorative,
+                            hit: .none,
+                        ) as export part art: Skin<Paint>
+                    } else {
+                        frame(w: .fill, h: 2.5rem, align_y: .center) {
+                            text(
+                                label,
+                                key: "slot-label",
+                                w: .fill,
+                                truncate: true,
+                                font_weight: 600,
+                                selectable: false,
+                            ) as export part label: Skin<Paint, Typography>
+                        }
+                    }
+                    if show_rarity {
+                        frame(w: .fill, h: 1.25rem, align_y: .center) {
+                            text(
+                                rarity_text,
+                                w: .fill,
+                                truncate: true,
+                                color: activation.enabled ? ink : $GameTokens.muted,
+                                font_weight: 700,
+                                selectable: false,
+                            ) as export part rarity_badge: Skin<Paint, Typography>
+                        }
+                    }
+                    if details != "" {
+                        frame(w: .fill, h: 1.5rem * $GameViewportTokens.scale, align_y: .center) {
+                            text(
+                                selected ? details : "",
+                                w: .fill,
+                                truncate: true,
+                                max_lines: 1,
+                                color: $GameTokens.muted,
+                                selectable: false,
+                            ) as export part details: Skin<Paint, Typography>
+                        }
+                    }
+                    row(w: .fill, h: 1.25rem, align_x: .space_between, align_y: .center) {
+                        if quantity > 1 {
+                            text(
+                                f"×{quantity}",
+                                truncate: true,
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                color: $GameTokens.muted,
+                                selectable: false,
+                            )
+                        }
+                        text(
+                            activation.badge,
+                            w: .fill,
+                            truncate: true,
+                            color: activation.enabled ? activation_ink(activation.reason) : mix_color(
+                                activation_ink(activation.reason),
+                                $GameTokens.muted,
+                                0.55,
+                            ),
+                            font_numeric: .tabular,
+                            selectable: false,
+                        ) as export part status: Skin<Paint, Typography>
+                    }
+                    if activation.reason == ActivationReason::Cooldown {
+                        HudProgress(
+                            label: cooldown_label,
+                            progress: fraction,
+                            ink: $GameTokens.signal.warning,
+                            h: 3dp,
+                        ) as export part cooldown = track: Skin<Paint>
+                    }
+                }
+            }
         }
     }
 }
@@ -166,6 +248,7 @@ component InventoryGridCard(view: InventorySlotView, selected: RowKey?, card_wid
         InventorySlotCard(
             id: view.item.id,
             label: view.item.label,
+            icon: view.item.icon,
             quantity: view.item.quantity,
             rarity: view.item.rarity,
             selected: selected == view.item.id,
@@ -184,7 +267,7 @@ component InventoryGridCard(view: InventorySlotView, selected: RowKey?, card_wid
 /// Supply `slot_views` for cards with live details or activation status.
 export component InventoryGrid(
     slots: List<InventorySlot> = [],
-    label: String = "Inventory",
+    label: String = t("fret-ui-game-inventory"),
     selected: RowKey? = null,
     slot_views: List<InventorySlotView>? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,

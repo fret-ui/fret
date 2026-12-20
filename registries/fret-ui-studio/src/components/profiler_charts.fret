@@ -209,6 +209,7 @@ export component ProfilerFlameGraph(
                         offset_x: pct(bar.start * 100.0),
                         offset_y: lane * bar.row,
                         overflow: .clip,
+                        align_x: .center,
                         align_y: .center,
                         bg: bar.selected ? $StudioTokens.accent.primary : bar.row % 2 == 0 ? $StudioTokens.accent.subtle : $StudioTokens.surface.section,
                         border_end_width: 1px,

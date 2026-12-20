@@ -5,12 +5,15 @@ use fret_a11y::{
     accesskit::{Role, TreeId},
 };
 use fret_base::{PartId, RowKey, TreeRow};
-use fret_core::{InputEvent, KeyCode, KeyStroke, NodeId, layout::Direction, text::TextLayoutCache};
+use fret_core::{
+    InputEvent, KeyCode, KeyStroke, NodeId, layout::Direction, semantics::SemanticsRole,
+    text::TextLayoutCache,
+};
 use fret_data::{
     DataStore, UiValue,
-    i18n::{L10nRequest, Localizer},
+    i18n::{L10nRequest, Localizer, document_direction},
 };
-use fret_test::FretTester;
+use fret_test::{Finder, FretTester};
 
 const SOURCE: &[u8] = br#"@fret(1)
 
@@ -55,7 +58,7 @@ impl Localizer for Catalog {
     }
 
     fn direction(&self) -> Direction {
-        Direction::Ltr
+        document_direction(Some(self.locale))
     }
 
     fn format(&self, request: &L10nRequest<'_>, out: &mut String) -> bool {
@@ -76,6 +79,346 @@ impl Localizer for Catalog {
             out.push_str(pattern);
         }
         true
+    }
+}
+
+const GAME_SOURCE: &str = r#"@fret(1)
+import "@fret_ui/game" as game
+import "@fret_ui/hud_recipes" as hud
+
+export component Scene() {
+    col(w: 100%, gap: 8dp) {
+        game::VitalBar(current: 0.2, readout: "20/100")
+        game::VitalBar(kind: .Mana, label: "Aether", readout: "12/30")
+        game::InventorySlotCard(label: "Charm", quantity: 1, rarity: .Rare, show_rarity: true)
+        game::InventorySlotCard(label: "Shard", quantity: 3, show_rarity: true, rarity_label: "Relic")
+        game::StatDiffCard(lower_is_better: true, stats: [{id: 1, label: "Weight", equipped: 5, candidate: 4}])
+        hud::HoldAction(ready: true)
+        hud::KeybindCapture(has_conflict: true, w: 248dp)
+        hud::KeybindCapture(action_label: "Dash", conflict: "Reserved for sprint")
+        hud::Hotbar(slots: [
+            {id: 1, label: "Potion", count: 3},
+            {id: 2, label: "Ward", charges: 2, max_charges: 3},
+            {id: 3, label: "Bolt", insufficient_resource: true},
+        ])
+        hud::Hotbar(
+            resource_shortage_badge: "Dry",
+            resource_shortage_label: "Aether depleted",
+            disabled_label: "Requires a relay",
+            slots: [{id: 4, label: "Blink", insufficient_resource: true}, {id: 5, label: "Portal", disabled: true}],
+        )
+        hud::CrossHotbar(left: {north: {id: 1, label: "Jump"}})
+        hud::RadialWheel(items: [{id: "guard", label: "Guard"}], show_cancel: true)
+    }
+}
+"#;
+
+fn assert_texts(ui: &FretTester, labels: &[&str]) {
+    for &label in labels {
+        crate::craft_harness::required_text(ui, label);
+    }
+}
+
+fn assert_names(ui: &FretTester, labels: &[&str]) {
+    for &label in labels {
+        assert!(
+            ui.tree.node_ids().any(|node| ui
+                .tree
+                .semantic_node(node)
+                .is_some_and(|semantic| semantic.label.as_deref() == Some(label))),
+            "missing accessible name {label:?}"
+        );
+    }
+}
+
+fn assert_descriptions(ui: &FretTester, descriptions: &[(&str, &str)]) {
+    for &(label, description) in descriptions {
+        let button = crate::craft_harness::only(
+            ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert_eq!(
+            ui.tree
+                .semantic_node(button)
+                .unwrap()
+                .description
+                .as_deref(),
+            Some(description),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn game_packages_resolve_fluent_plural_messages_and_host_overrides() {
+    let mut ui = crate::package_fixtures::mount(
+        GAME_SOURCE,
+        "Scene",
+        (960.0, 1280.0),
+        fret_base::CONTROL_TAGS,
+        DataStore::new(),
+    );
+    for (locale, texts, names, descriptions) in [
+        (
+            "en",
+            [
+                "Health",
+                "▲ Rare",
+                "Confirm again",
+                "Binding already in use",
+                "▲ Better",
+                "Cancel",
+            ],
+            [
+                "Health, Critical",
+                "Bolt, Insufficient resource",
+                "Cross hotbar",
+                "Action wheel",
+            ],
+            [
+                ("Charm, ▲ Rare", "one item"),
+                ("Shard, ● Relic", "3 items"),
+                ("Potion", "3 items"),
+                ("Ward", "2 of 3 charges"),
+            ],
+        ),
+        (
+            "fr",
+            [
+                "Santé",
+                "▲ Rare",
+                "Confirmer à nouveau",
+                "Raccourci déjà utilisé",
+                "▲ Mieux",
+                "Annuler",
+            ],
+            [
+                "Santé, Critique",
+                "Bolt, Ressource insuffisante",
+                "Barre de raccourcis en croix",
+                "Roue d’actions",
+            ],
+            [
+                ("Charm, ▲ Rare", "un objet"),
+                ("Shard, ● Relic", "3 objets"),
+                ("Potion", "3 objets"),
+                ("Ward", "2 charges sur 3"),
+            ],
+        ),
+        (
+            "de",
+            [
+                "Gesundheit",
+                "▲ Selten",
+                "Erneut bestätigen",
+                "Tastenbelegung bereits vergeben",
+                "▲ Besser",
+                "Abbrechen",
+            ],
+            [
+                "Gesundheit, Kritisch",
+                "Bolt, Nicht genügend Ressourcen",
+                "Kreuzförmige Schnellzugriffsleiste",
+                "Aktionsrad",
+            ],
+            [
+                ("Charm, ▲ Selten", "ein Gegenstand"),
+                ("Shard, ● Relic", "3 Gegenstände"),
+                ("Potion", "3 Gegenstände"),
+                ("Ward", "2 von 3 Ladungen"),
+            ],
+        ),
+    ] {
+        ui.store.set_system_locale(Some(locale), Direction::Ltr);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_texts(&ui, &texts);
+        assert_names(&ui, &names);
+        assert_descriptions(&ui, &descriptions);
+        assert_texts(
+            &ui,
+            &["Aether", "12/30", "Reserved for sprint", "Dry", "● Relic"],
+        );
+        assert_names(
+            &ui,
+            &[
+                "Aether",
+                "Blink, Aether depleted",
+                "Portal, Requires a relay",
+            ],
+        );
+    }
+
+    let conflict = crate::craft_harness::required_text(&ui, "Tastenbelegung bereits vergeben");
+    ui.set_environment(
+        crate::craft_harness::surface_environment([960.0, 1280.0]).with_font_scale(2.0),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let (tree, text_cache) = ui.tree_and_text_cache();
+    let metrics = text_cache.full_text_metrics(tree, conflict).unwrap();
+    let bounds = tree.content_bounds(conflict).unwrap();
+    assert!(metrics.lines >= 2, "{metrics:?}");
+    assert!(metrics.size[0] <= bounds.width + 0.5);
+    assert!(metrics.size[1] <= bounds.height + 0.5);
+    crate::craft_harness::capture_fixture(&mut ui, "p52-game-de-text-2.png");
+}
+
+#[test]
+fn game_packages_link_additional_chinese_and_arabic_catalogs() {
+    use std::path::Path;
+
+    use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, MemoryAssetProvider};
+    use fret_test::test_support::package_fixture;
+    use fret_tooling::project::EmbeddedPackages;
+    use fret_ui_assets::BuiltinAssetProvider;
+
+    let mut builtin = BuiltinAssetProvider::new();
+    let mut fixture = MemoryAssetProvider::new(builtin.package_roots().clone());
+    let mut paths: Vec<_> = builtin
+        .manifest()
+        .packages
+        .iter()
+        .filter(|package| {
+            matches!(
+                package.package_id.as_str(),
+                "@fret_ui/game" | "@fret_ui/hud_recipes"
+            )
+        })
+        .flat_map(|package| package.assets.iter().map(|asset| asset.uri.clone()))
+        .collect();
+    for uri in &paths {
+        let AssetStatus::Ready { mut bytes, .. } = builtin.fetch(uri) else {
+            panic!("missing embedded asset {uri}");
+        };
+        if uri.ends_with("/fret.toml") {
+            let manifest = std::str::from_utf8(bytes.as_ref()).unwrap().replace(
+                r#"locales = ["fr", "de"]"#,
+                r#"locales = ["fr", "de", "zh-CN", "ar"]"#,
+            );
+            bytes = AssetBytes::Shared(manifest.into_bytes().into());
+        }
+        fixture.insert(uri, bytes).unwrap();
+    }
+    for (uri, catalog) in [
+        (
+            "@fret_ui/game/locales/zh-CN.ftl",
+            "fret-ui-game-vital-health = 生命值\n",
+        ),
+        (
+            "@fret_ui/game/locales/ar.ftl",
+            "fret-ui-game-vital-health = الصحة\n",
+        ),
+        (
+            "@fret_ui/hud_recipes/locales/zh-CN.ftl",
+            "fret-ui-hud-hold-confirm-again = 再次确认\n\
+                 fret-ui-hud-keybind-conflict = 按键已被占用\n\
+                 fret-ui-hud-radial-cancel = 取消\n",
+        ),
+        (
+            "@fret_ui/hud_recipes/locales/ar.ftl",
+            "fret-ui-hud-hold-confirm-again = أكد مرة أخرى\n\
+                 fret-ui-hud-keybind-conflict = الزر مستخدم بالفعل\n\
+                 fret-ui-hud-radial-cancel = إلغاء\n",
+        ),
+    ] {
+        let (package, _) = uri.rsplit_once("/locales/").unwrap();
+        let canonical = crate::package_fixtures::source(&format!("{package}/locales/en.ftl"));
+        let catalog = canonical
+            .lines()
+            .map(|line| {
+                line.split_once(" = ")
+                    .and_then(|(key, _)| {
+                        catalog.lines().find(|translated| {
+                            translated
+                                .split_once(" = ")
+                                .is_some_and(|(id, _)| id == key)
+                        })
+                    })
+                    .unwrap_or(line)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        paths.push(uri.into());
+        fixture
+            .insert(uri, AssetBytes::Shared(catalog.into_bytes().into()))
+            .unwrap();
+    }
+    let packages = EmbeddedPackages::new(
+        Path::new("registry"),
+        &mut fixture,
+        paths.iter().map(String::as_str),
+    )
+    .unwrap();
+    let blueprint = package_fixture::load_fixture(&packages, GAME_SOURCE, &[]).unwrap();
+    let mut ui =
+        FretTester::mount(blueprint, "Scene", (960.0, 1280.0), fret_base::CONTROL_TAGS).unwrap();
+    for (locale, direction, texts) in [
+        (
+            "zh-CN",
+            Direction::Ltr,
+            ["生命值", "再次确认", "按键已被占用", "取消"],
+        ),
+        (
+            "ar",
+            Direction::Rtl,
+            ["الصحة", "أكد مرة أخرى", "الزر مستخدم بالفعل", "إلغاء"],
+        ),
+    ] {
+        ui.store.set_system_locale(Some(locale), direction);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.root_locale(), Some(locale));
+        assert_texts(&ui, &texts);
+        assert_texts(&ui, &["Aether", "● Relic", "Reserved for sprint"]);
+        assert_names(&ui, &["Blink, Aether depleted", "Portal, Requires a relay"]);
+    }
+}
+
+#[test]
+fn vital_health_updates_numeric_projection_and_changes_copy_at_the_threshold() {
+    let source = r#"@fret(1)
+import { VitalBar } from "@fret_ui/game"
+extern readonly health: Number
+extern readonly trail: Number
+export component Scene() { VitalBar(current: health, ghost: trail, w: 304dp) }
+"#;
+    let mut store = DataStore::new();
+    let health = store.path("health");
+    let trail = store.path("trail");
+    assert!(store.set(health, 1.0.into()));
+    assert!(store.set(trail, 1.0.into()));
+    store.set_system_locale(Some("de"), Direction::Ltr);
+    let mut ui = crate::package_fixtures::mount(
+        source,
+        "Scene",
+        (400.0, 120.0),
+        fret_base::CONTROL_TAGS,
+        store,
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let bar = crate::craft_harness::only(&ui, Finder::Role(SemanticsRole::ProgressIndicator));
+    let fill = crate::package_fixtures::part(&ui, "current");
+    let mut previous_width = ui.tree.paint_bounds(fill).unwrap().width;
+    for frame in 0..120 {
+        let fraction = (120.0 - f64::from(frame)) / 240.0;
+        assert!(ui.store.set(health, fraction.into()));
+        assert!(
+            ui.store
+                .set(trail, (1.0 - f64::from(frame + 1) / 240.0).into())
+        );
+        ui.pump(Duration::from_nanos(8_333_333)).unwrap();
+        let semantic = ui.tree.semantic_node(bar).unwrap();
+        assert_eq!(semantic.numeric.unwrap().value, fraction * 100.0);
+        let expected = if frame < 60 {
+            "Gesundheit"
+        } else {
+            "Gesundheit, Kritisch"
+        };
+        assert_eq!(semantic.label.as_deref(), Some(expected));
+        let width = ui.tree.paint_bounds(fill).unwrap().width;
+        assert!(
+            width < previous_width,
+            "frame {frame}: {width} >= {previous_width}"
+        );
+        previous_width = width;
     }
 }
 

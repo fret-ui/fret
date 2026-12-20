@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     NodeId, UiTree,
-    semantics::{SemanticsFlags, SemanticsNode, SemanticsRole},
+    semantics::{ControlSemantics, SemanticsFlags, SemanticsNode, SemanticsRole},
     tree::{NodeLinks, next_identity},
 };
 
@@ -25,10 +25,24 @@ pub(crate) struct TextPresentation {
 }
 
 impl TextPresentation {
+    pub(crate) fn optical_ancestor(
+        start: Option<NodeId>,
+        links: &SlotMap<NodeId, NodeLinks>,
+        semantics: &SparseSecondaryMap<NodeId, SemanticsNode>,
+        controls: &SparseSecondaryMap<NodeId, ControlSemantics>,
+    ) -> bool {
+        successors(start, |&node| links.get(node)?.parent)
+            .find_map(|node| {
+                SemanticsRole::effective(semantics.get(node), controls.get(node)).optical_scope()
+            })
+            .unwrap_or(false)
+    }
+
     pub(crate) fn resolve(
         id: NodeId,
         links: &SlotMap<NodeId, NodeLinks>,
         semantics: &SparseSecondaryMap<NodeId, SemanticsNode>,
+        controls: &SparseSecondaryMap<NodeId, ControlSemantics>,
         own: Option<&SemanticsNode>,
         edit: Option<&TextEditState>,
         has_layout_children: impl FnOnce() -> bool,
@@ -57,8 +71,18 @@ impl TextPresentation {
             }),
             single_line,
             optical_control: single_line
-                || own.is_some_and(|node| node.role == SemanticsRole::Button)
-                    && !has_layout_children(),
+                || !has_layout_children()
+                    && match SemanticsRole::effective(own, controls.get(id)) {
+                        SemanticsRole::Text | SemanticsRole::Auto | SemanticsRole::Box => {
+                            Self::optical_ancestor(
+                                links.get(id).and_then(|link| link.parent),
+                                links,
+                                semantics,
+                                controls,
+                            )
+                        }
+                        role => role.optical_scope() == Some(true),
+                    },
             editable: config.is_some() || edit.is_some_and(TextEditState::is_editing),
         }
     }
@@ -130,6 +154,7 @@ impl UiTree {
             id,
             &self.links,
             &self.semantics,
+            &self.control_semantics,
             self.authored_semantics(id),
             self.text_edit(id),
             || self.has_layout_children(id),
@@ -169,7 +194,8 @@ impl UiTree {
         semantic: Option<&SemanticsNode>,
     ) -> TextVerticalAlign {
         TextVerticalAlign::resolve(self.text_alignments.get(id), edit, || {
-            semantic.is_some_and(|s| s.role == crate::semantics::SemanticsRole::Button)
+            SemanticsRole::effective(semantic, self.control_semantics.get(id)).optical_scope()
+                == Some(true)
                 && !self.has_layout_children(id)
         })
     }

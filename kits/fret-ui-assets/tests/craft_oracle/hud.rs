@@ -694,6 +694,7 @@ export component Scene() {
         [
             ("id".into(), 5u64.into()),
             ("label".into(), "Wrench".into()),
+            ("icon".into(), UiValue::Null),
             ("quantity".into(), 2i64.into()),
             ("rarity".into(), 0u64.into()),
             ("disabled".into(), false.into()),
@@ -708,7 +709,7 @@ export component Scene() {
     required_bounds(&ui, only(&ui, button("Wrench")));
     required_text(&ui, "×2");
     let relay = only(&ui, button("Relay, ▲ Rare"));
-    let beacon = only(&ui, button("Beacon, Cooldown, queue available"));
+    let beacon = only(&ui, button("Beacon, Queue ready"));
     let before = required_bounds(&ui, relay);
     assert_eq!(before.height, required_bounds(&ui, beacon).height);
     let grid = ui
@@ -728,7 +729,7 @@ export component Scene() {
     required_text(&ui, "OOM");
     required_text(&ui, "Equipped relay");
     assert!(ui.tree.pseudo_state(relay).contains(PseudoState::SELECTED));
-    ui.by_role(Role::Button, "Beacon, Cooldown, queue available")
+    ui.by_role(Role::Button, "Beacon, Queue ready")
         .invoke()
         .unwrap();
     assert_action(&mut ui, "equip", Some(3u64.into()));
@@ -1614,4 +1615,161 @@ export component Scene() {
         );
     }
     capture_fixture(&mut ui, "scoreboard-320dp-2x.png");
+}
+
+#[test]
+fn hotbar_slots_keep_zero_height_variance_across_activation_states_and_scales() {
+    let source = r#"@fret(1)
+import { Hotbar } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 12dp) {
+        Hotbar(
+            allow_cooldown_queue: true,
+            resource_shortage_badge: "Mana",
+            resource_shortage_label: "Mana",
+            slots: [
+                {id: 1u64, label: "Idle"},
+                {id: 2u64, label: "Cooling", cooldown: 0.4},
+                {id: 3u64, label: "Queued", cooldown: 0.4, queued: true},
+                {id: 4u64, label: "Shortage", insufficient_resource: true},
+                {id: 5u64, label: "Disabled", disabled: true},
+                {id: 6u64, label: "Charged", charges: 1, max_charges: 2, recharge: 0.4}
+            ]
+        )
+    }
+}"#;
+
+    for text_scale in [1.0, 2.0] {
+        let ui = SceneBuilder::new(source, [900, 260])
+            .font_scale(text_scale)
+            .mount();
+        let labels = [
+            "Idle",
+            "Cooling, Queue ready",
+            "Queued, Queued",
+            "Shortage, Mana",
+            "Disabled, Disabled",
+            "Charged",
+        ];
+        let heights = labels.map(|label| {
+            required_bounds(
+                &ui,
+                only(
+                    &ui,
+                    Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+                ),
+            )
+            .height
+        });
+        assert!(
+            heights.iter().all(|height| *height == heights[0]),
+            "{text_scale}x {heights:?}"
+        );
+        assert_eq!(
+            heights.iter().copied().fold(f32::INFINITY, f32::min),
+            heights[0]
+        );
+        assert_eq!(
+            heights.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+            heights[0]
+        );
+        required_text(&ui, "1/2");
+        required_text(&ui, "Mana");
+    }
+}
+
+#[test]
+fn hud_cast_and_telemetry_updates_preserve_hotbar_and_party_tracks() {
+    let source = r#"@fret(1)
+import { FullscreenHud } from "@fret_ui/stories/game/tactical_hud.fret"
+import { CastStatus } from "@fret_ui/game"
+extern readonly debug_on: Bool
+extern readonly phase_id: Int
+export component Scene() {
+    FullscreenHud(viewport: .Handheld, show_perf: debug_on,
+        cast: match phase_id {
+            0 => null,
+            1 => CastStatus::Casting,
+            2 => CastStatus::Completed,
+            3 => CastStatus::Interrupted,
+            _ => CastStatus::Failed,
+        })
+}"#;
+    let module = craft_harness::compile_scene(source, "tactical HUD");
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut store = DataStore::new();
+        let debug = store.path("debug_on");
+        let phase = store.path("phase_id");
+        assert!(store.set(debug, false.into()));
+        assert!(store.set(phase, UiValue::I64(0)));
+        let mut ui = SceneBuilder::from_compiled(module.clone(), [960, 540])
+            .font_scale(scale)
+            .store(store)
+            .mount();
+        let hotbar = only(&ui, Finder::Label("Hotbar"));
+        let idle = required_bounds(&ui, hotbar);
+        let party = keyed(&ui, "party");
+        let mut tracks = Vec::new();
+        for &member in ui.tree.children(party) {
+            let &[bar] = ui.tree.children(member) else {
+                panic!("compact party row")
+            };
+            let &[_, track] = ui.tree.children(bar) else {
+                panic!("vital readout and track")
+            };
+            let rect = required_bounds(&ui, track);
+            assert_hud_contains(required_bounds(&ui, party), rect);
+            tracks.push((rect.x, rect.x + rect.width));
+        }
+        assert_eq!(tracks.len(), 4);
+        assert!(tracks.iter().all(|t| *t == tracks[0]), "{tracks:?}");
+        let mut casting = None;
+        for (index, text) in ["", "1.4 s", "Completed", "Interrupted", "Failed"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(ui.store.set(phase, UiValue::I64(index as i64)), index > 0);
+            ui.pump_until_settled().unwrap();
+            if index == 0 {
+                assert!(ui.tree.find_by_key(ui.root(), "cast").is_none());
+            } else {
+                required_text(&ui, text);
+                let rect = required_bounds(&ui, keyed(&ui, "cast"));
+                assert_eq!(rect, *casting.get_or_insert(rect));
+                assert!(!rects_overlap(rect, idle, 0.));
+            }
+            let combat = |ui: &FretTester| {
+                [
+                    "party",
+                    "toasts",
+                    "auras",
+                    "game-objective",
+                    "relay-pin",
+                    "vitals",
+                    "abilities",
+                    "prompts",
+                ]
+                .map(|key| required_bounds(ui, keyed(ui, key)))
+            };
+            let before = combat(&ui);
+            for enabled in [true, false] {
+                assert!(ui.store.set(debug, enabled.into()));
+                ui.pump_until_settled().unwrap();
+                assert_eq!(required_bounds(&ui, hotbar), idle);
+                assert_eq!(before, combat(&ui));
+                let telemetry = ui.tree.find_by_key(ui.root(), "telemetry");
+                assert_eq!(telemetry.is_some(), enabled);
+                if let Some(id) = telemetry {
+                    let rect = required_bounds(&ui, id);
+                    assert!(
+                        before
+                            .iter()
+                            .all(|&region| !rects_overlap(region, rect, 0.)),
+                        "{rect:?} {before:?}"
+                    );
+                }
+            }
+            assert_eq!(ui.store.evaluation_faults(), Default::default());
+        }
+    }
 }

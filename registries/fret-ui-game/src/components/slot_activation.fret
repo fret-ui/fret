@@ -1,7 +1,7 @@
 @fret(1)
 import { GameTokens } from "../tokens.fret"
 
-export enum ActivationReason { Ready, Disabled, Resource, Cooldown }
+export enum ActivationReason { Ready, Disabled, Resource, Cooldown, Queued }
 
 export struct SlotActivation {
     reason: ActivationReason
@@ -17,33 +17,77 @@ export fn slot_activation(
     allow_cooldown_queue: Bool,
     cooldown_label: String,
 ) -> SlotActivation {
+    slot_activation_with_labels(
+        disabled,
+        insufficient_resource,
+        cooldown,
+        allow_cooldown_queue,
+        false,
+        cooldown_label,
+        "OOM",
+        "Insufficient resource",
+        "Disabled",
+        "Disabled",
+        "Queue ready",
+        "Queued",
+    )
+}
+
+/// Pass resolved display and accessibility copy from the calling component.
+export fn slot_activation_with_labels(
+    disabled: Bool,
+    insufficient_resource: Bool,
+    cooldown: Number,
+    allow_cooldown_queue: Bool,
+    queued: Bool,
+    cooldown_label: String,
+    resource_shortage_badge: String,
+    resource_shortage_label: String,
+    disabled_badge: String,
+    disabled_label: String,
+    queue_ready_label: String,
+    queued_label: String,
+) -> SlotActivation {
     let badge = cooldown_label == "" ? "Cooldown" : cooldown_label
-    let label = allow_cooldown_queue ? f"{badge}, queue available" : badge
     let blocked: SlotActivation = {
         reason: .Disabled,
         enabled: false,
-        label: "Disabled",
-        badge: "Disabled",
+        label: disabled_label,
+        badge: disabled_badge,
     }
     let resource: SlotActivation = {
         reason: .Resource,
         enabled: false,
-        label: "Insufficient resource",
-        badge: "OOM",
+        label: resource_shortage_label,
+        badge: resource_shortage_badge,
+    }
+    let queueable: SlotActivation = {
+        reason: .Cooldown,
+        enabled: true,
+        label: queue_ready_label,
+        badge: queue_ready_label,
+    }
+    let already_queued: SlotActivation = {
+        reason: .Queued,
+        enabled: false,
+        label: queued_label,
+        badge: queued_label,
     }
     let cooling: SlotActivation = {
         reason: .Cooldown,
         enabled: allow_cooldown_queue,
-        label: label,
+        label: badge,
         badge: badge,
     }
     let ready: SlotActivation = { reason: .Ready, enabled: true, label: "", badge: "" }
-    disabled ? blocked : insufficient_resource ? resource : cooldown > 0.0 ? cooling : ready
+    disabled ? blocked : insufficient_resource ? resource : cooldown > 0.0 ? (
+        queued ? already_queued : allow_cooldown_queue ? queueable : cooling
+    ) : ready
 }
 
 export fn activation_ink(reason: ActivationReason) -> Color {
     match reason {
-        .Cooldown => $GameTokens.signal.warning,
+        .Cooldown | .Queued => $GameTokens.signal.warning,
         .Resource => $GameTokens.signal.danger,
         _ => $GameTokens.muted,
     }

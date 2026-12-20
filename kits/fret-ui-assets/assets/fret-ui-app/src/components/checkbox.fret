@@ -8,7 +8,7 @@ import { FocusSkin } from "./button.fret"
 export(package) skin ChoiceControlSkin(invalid: Bool = false) {
     pad_x: $AppTokens.space.xs
     pad_y: $AppTokens.space.xs
-    align_y: .start
+    align_y: .center
     gap: $AppTokens.space.sm
     radius: $AppTokens.radius.sm
     border: { width: 1px, color: #00000000 }
@@ -28,7 +28,11 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false) {
 
 skin ChoiceMarkSkin(invalid: Bool = false) {
     size: 16dp
-    margin_top: max(0px, ($AppTokens.font.size_md * 1.4 - 16dp) / 2)
+    // Reserve a full first line even when a single-line label trims to cap height.
+    let inset = max(0px, ($AppTokens.font.size_md * 1.4 - 16dp) / 2)
+    self_align_y: .start
+    margin_top: inset
+    margin_bottom: inset
     radius: $AppTokens.radius.xs
     border: { width: 1px, color: $AppTokens.border.strong }
     bg: $AppTokens.surface.input

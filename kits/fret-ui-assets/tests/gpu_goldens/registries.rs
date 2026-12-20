@@ -57,6 +57,7 @@ pub(super) fn app_goldens_use_srgb_without_missing_glyphs() {
         &[
             ("light", "light", false),
             ("dark", "dark", false),
+            ("pine-light", "pine_light", false),
             ("rtl", "light", true),
             ("high-contrast", "high-contrast", false),
         ],
@@ -129,14 +130,21 @@ export component Fixture() {
             })
             .expect("visible Checkbox glyph for current state");
         let capture = capture_gpu(&tester, SIZE.map(|side| side * 2)).unwrap();
-        let red_at = |node, x: f32, y: f32| {
+        let pixel_at = |node, x: f32, y: f32| {
             let bounds = tester.tree.content_bounds(node).unwrap();
             let x = 2.0 * (bounds.x + x * bounds.width / 24.0);
             let y = 2.0 * (bounds.y + y * bounds.height / 24.0);
-            capture.image.pixel(x as u32, y as u32).unwrap()[0]
+            capture.image.pixel(x as u32, y as u32).unwrap()
         };
+        let red_at = |node, x, y| pixel_at(node, x, y)[0];
         assert!(red_at(mark, 17.0, stroke_y) > 170);
-        assert!(red_at(mark, 17.0, background_y) < 40);
+        let background = pixel_at(mark, 17.0, background_y);
+        for (channel, expected) in background.into_iter().zip([0x51, 0x46, 0xD6, 255]) {
+            assert!(
+                channel.abs_diff(expected) <= 3,
+                "checkbox fill: {background:?}"
+            );
+        }
         assert!(red_at(close_icon, 8.0, 8.0) < 175);
         assert!(red_at(close_icon, 16.0, 8.0) < 175);
         assert!(red_at(close_icon, 12.0, 6.0) >= 230);
@@ -183,5 +191,81 @@ pub(super) fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
                 },
             )
             .unwrap();
+    }
+}
+
+#[test]
+fn project_settings_action_ink_is_centered_on_the_gpu() {
+    use crate::craft_harness::{keyed, required_bounds, text_glyphs};
+
+    let (mut ui, scheme, _) = dual_registry();
+    assert!(ui.store.set(scheme, false.into()));
+    ui.pump_until_settled().unwrap();
+    let capture = capture_gpu(&ui, DUAL_SIZE).unwrap();
+    let [cancel, save] =
+        ["dialog_cancel", "dialog_confirm"].map(|key| required_bounds(&ui, keyed(&ui, key)));
+    assert!(cancel.width >= 88.0, "{cancel:?}");
+    assert_eq!(cancel.height, save.height);
+    assert_eq!(cancel.y, save.y);
+    for (caption, button) in [("Cancel", cancel), ("Save changes", save)] {
+        // Probe the capital C or S only. The descender in "changes" extends below the baseline.
+        let mut glyphs = text_glyphs(&ui)
+            .map(|(_, glyph)| glyph)
+            .filter(|glyph| button.contains(glyph.x, glyph.y));
+        let left = glyphs.next().unwrap().x.floor() as u32;
+        let right = glyphs.next().unwrap().x.floor() as u32;
+        let top = button.y.round() as u32;
+        let end = (button.y + button.height).round() as u32;
+        let red = |x, y| capture.image.pixel(x, y).unwrap()[0];
+        let fill = red(button.x.round() as u32 + 5, (top + end) / 2);
+        let mut ink =
+            (top + 2..end - 2).filter(|&y| (left..right).any(|x| red(x, y).abs_diff(fill) >= 80));
+        let first = ink.next().expect("capital stroke");
+        let last = ink.next_back().expect("capital baseline");
+        let above = first - top;
+        let below = end - last - 1;
+        assert!(
+            above.abs_diff(below) <= 1,
+            "{caption} top {above}px bottom {below}px in {button:?}"
+        );
+    }
+}
+
+#[test]
+fn studio_light_material_graph_preserves_both_descenders() {
+    use crate::craft_harness::{required_bounds, required_text, text_glyphs};
+
+    let mut pack = RegistryFixture::read("studio");
+    let ui = mount_gallery(
+        revision(&mut pack, "light", STUDIO_SIZE, false),
+        STUDIO_SIZE,
+        false,
+    );
+    let label = required_bounds(&ui, required_text(&ui, "Material graph"));
+    let capture = capture_gpu(&ui, STUDIO_SIZE).unwrap();
+    let glyphs: Vec<_> = text_glyphs(&ui)
+        .map(|(_, glyph)| glyph)
+        .filter(|g| {
+            g.x >= label.x - 0.5
+                && g.x < label.x + label.width
+                && (g.y - label.y - label.height).abs() <= 1.0
+        })
+        .collect();
+    // Use the last five glyphs so the check is independent of whitespace shaping.
+    let [.., g, r, _, p, h] = glyphs.as_slice() else {
+        panic!("missing graph glyphs in {label:?}");
+    };
+    for (letter, glyph, next) in [('g', g, r), ('p', p, h)] {
+        let baseline = glyph.y.round() as u32;
+        let rows = (baseline..baseline + 3)
+            .filter(|&y| {
+                (glyph.x.floor() as u32..next.x.ceil() as u32)
+                    .any(|x| capture.image.pixel(x, y).unwrap()[0] < 140)
+            })
+            .count();
+        assert!(
+            rows >= 2,
+            "{letter} has {rows} ink rows below baseline {baseline}"
+        );
     }
 }

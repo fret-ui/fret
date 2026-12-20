@@ -561,6 +561,41 @@ impl SemanticsNumeric {
     }
 }
 
+impl SemanticsRole {
+    pub(crate) fn effective(
+        authored: Option<&SemanticsNode>,
+        control: Option<&ControlSemantics>,
+    ) -> Self {
+        control
+            .map(|node| node.role)
+            .or_else(|| authored.map(|node| node.role))
+            .unwrap_or_default()
+    }
+
+    // Only structural wrappers pass the nearest label owner's metrics through.
+    // New semantic containers stop inheritance by default.
+    pub(crate) fn optical_scope(self) -> Option<bool> {
+        match self {
+            Self::Auto | Self::Box => None,
+            Self::Button
+            | Self::Tab
+            | Self::MenuItem
+            | Self::MenuItemCheckBox
+            | Self::MenuItemRadio
+            | Self::Option
+            | Self::CheckBox
+            | Self::RadioButton
+            | Self::Switch
+            | Self::Link
+            | Self::ComboBox
+            | Self::SpinButton
+            | Self::TextInput
+            | Self::SearchBox => Some(true),
+            _ => Some(false),
+        }
+    }
+}
+
 macro_rules! authored_roles {
     ($($name:literal => $role:ident),+ $(,)?) => {
         impl SemanticsRole {
@@ -958,6 +993,10 @@ impl UiTree {
         if self.kind(id).is_none() || self.control_semantics.get(id) == next.as_ref() {
             return;
         }
+        let scope = |control| {
+            SemanticsRole::effective(self.authored_semantics(id), control).optical_scope()
+        };
+        let scope_changed = scope(self.control_semantics.get(id)) != scope(next.as_ref());
         let previous = self
             .control_semantics
             .get(id)
@@ -976,6 +1015,9 @@ impl UiTree {
             self.control_semantics.insert(id, next);
         } else {
             self.control_semantics.remove(id);
+        }
+        if scope_changed {
+            self.invalidate_text_presentation(id);
         }
         let changed = self.refresh_pseudo_sources(id);
         self.mark_semantics(id);
@@ -1141,6 +1183,8 @@ impl UiTree {
             let flags = |node: Option<&SemanticsNode>| node.map_or(F::empty(), |n| n.flags);
             let next = flags(semantics.as_ref());
             let changed = flags(current) ^ next;
+            let scope = |node| SemanticsRole::effective(node, self.control_semantics.get(id)).optical_scope();
+            let scope_changed = scope(current) != scope(semantics.as_ref());
             let dirty = DirtyFlags::A11Y | self.text_semantics_dirty(id, current, semantics.as_ref());
             let previous_descendant = current.and_then(|node| node.active_descendant);
             let next_descendant = semantics.as_ref().and_then(|node| node.active_descendant);
@@ -1169,7 +1213,7 @@ impl UiTree {
             if !(hidden_changed && hidden) && self.retire_pseudo_input(id, pseudo) {
                 self.invalidate_pointer_geometry();
             }
-            if changed.contains(F::SECRET) { self.invalidate_text_presentation(id); }
+            if scope_changed || changed.contains(F::SECRET) { self.invalidate_text_presentation(id); }
         };
         /// Resolves semantic state with inherited presentation and authored privacy flags.
         pub fn semantic_flags(&self, id: NodeId) -> SemanticsFlags = {

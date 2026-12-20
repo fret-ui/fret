@@ -6,7 +6,9 @@ import { StudioTokens } from "../themes/dark.fret"
 import { StudioDensityTokens } from "../themes/density.fret"
 
 export(package) skin StudioButtonSkin {
-    h: clamp($StudioDensityTokens.density.row, .fit, 56dp)
+    align_x: .center
+    align_y: .center
+    h: clamp(max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4), .fit, 56dp)
     pad_start: $StudioTokens.space.lg
     pad_end: $StudioTokens.space.lg
     gap: $StudioTokens.space.sm
@@ -124,7 +126,7 @@ export(package) component StudioAction(
 }
 
 export(package) skin StudioSelectionSkin(selected: Bool = false) {
-    h: clamp($StudioDensityTokens.density.row, .fit, 64dp)
+    h: clamp(max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4), .fit, 64dp)
     pad_x: $StudioTokens.space.sm
     gap: $StudioTokens.space.sm
     radius: $StudioTokens.radius.xs

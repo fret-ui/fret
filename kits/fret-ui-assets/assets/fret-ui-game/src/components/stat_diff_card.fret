@@ -21,6 +21,7 @@ component StatNumber(
     header: Bool = false,
     ink: Color = $GameTokens.ink,
     strong: Bool = false,
+    numeric: Bool = !header,
 ) {
     text(
         readout,
@@ -29,7 +30,7 @@ component StatNumber(
         role: header ? .columnheader : .cell,
         color: ink,
         font_weight: strong ? 700 : 500,
-        direction: .ltr,
+        direction: numeric || !$view.is_rtl ? .ltr : .rtl,
         font_numeric: .tabular,
         text_align: .end,
         overflow_wrap: .anywhere,
@@ -38,11 +39,15 @@ component StatNumber(
 }
 
 export component StatDiffCard(
-    label: String = "Equipment comparison",
+    label: String = t("fret-ui-game-stat-comparison"),
     stats: List<StatDiff> = [],
-    equipped_label: String = "Equipped",
-    candidate_label: String = "New",
-    delta_label: String = "Change",
+    lower_is_better: Bool = false,
+    equipped_label: String = t("fret-ui-game-stat-equipped"),
+    candidate_label: String = t("fret-ui-game-stat-candidate"),
+    delta_label: String = t("fret-ui-game-stat-delta"),
+    better_label: String = t("fret-ui-game-stat-better"),
+    worse_label: String = t("fret-ui-game-stat-worse"),
+    unchanged_label: String = t("fret-ui-game-stat-unchanged"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let large_text = $view.text_a11y_scale > 1.0
@@ -103,11 +108,13 @@ export component StatDiffCard(
         for stat in stats key stat.id {
             let raw_delta = stat.candidate - stat.equipped
             let delta = abs(raw_delta) < 0.05 ? 0.0 : raw_delta
-            let improvement = stat.lower_is_better ? -delta : delta
+            let prefer_lower = lower_is_better || stat.lower_is_better
+            let improvement = prefer_lower ? -delta : delta
             let sign = delta > 0.0 ? "+" : ""
             let change = f"{sign}{delta:.1}{stat.unit}"
             let cue = delta == 0.0 ? "" : delta > 0.0 ? "▲ " : "▼ "
-            let meaning = improvement == 0.0 ? "Unchanged" : improvement > 0.0 ? "Better" : "Worse"
+            let meaning = improvement == 0.0 ? unchanged_label : improvement > 0.0 ? better_label : worse_label
+            let signifier = improvement == 0.0 ? "=" : improvement > 0.0 ? "▲" : "▼"
             let ink = improvement == 0.0 ? $GameTokens.muted : improvement > 0.0 ? $GameTokens.resource.health : $GameTokens.signal.danger
             row &stat_row(
                 w: 100%,
@@ -127,13 +134,27 @@ export component StatDiffCard(
                 )
                 StatNumber(readout: f"{stat.equipped}{stat.unit}", width: wide_value_width)
                 StatNumber(readout: f"{stat.candidate}{stat.unit}", width: value_width)
-                StatNumber(
-                    readout: f"{cue}{change}",
-                    description: f"{meaning}, {change}",
-                    width: wide_value_width,
-                    ink: ink,
-                    strong: true,
-                )
+                col(w: wide_value_width, align_x: .end, gap: 2dp) {
+                    StatNumber(
+                        readout: f"{cue}{change}",
+                        description: t(
+                            "fret-ui-game-stat-result",
+                            args: { meaning: meaning, change: change },
+                        ),
+                        width: .fill,
+                        ink: ink,
+                        strong: true,
+                    )
+                    text(
+                        f"{signifier} {meaning}",
+                        w: .fill,
+                        text_align: .end,
+                        overflow_wrap: .anywhere,
+                        color: ink,
+                        selectable: false,
+                        a11y: .decorative,
+                    )
+                }
             }
         }
     }

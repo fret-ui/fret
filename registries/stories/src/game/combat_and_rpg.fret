@@ -1,14 +1,181 @@
-// fret-story {"schema": 1, "title": "Combat and RPG overlays", "symbols": ["CastBar", "AuraStrip", "PromptLegend", "StatDiffCard", "TurnTimeline", "PartyFrame", "SubtitleOverlay", "PerfOverlay", "ToastQueue"], "viewport": [912, 860]}
+// fret-story {"schema": 1, "title": "Combat and RPG overlays", "symbols": ["CastBar", "AuraStrip", "PromptLegend", "StatDiffCard", "TurnTimeline", "PartyFrame", "SubtitleOverlay", "PerfOverlay", "ToastQueue", "InventoryTransfer", "InventorySlotCard"], "viewport": [912, 860]}
 @fret(1)
 @story("game.combat-and-rpg")
 
 import "@fret_ui/game" as game
+
+import "@fret_ui/hud_recipes" as hud
+
+// The host publishes InventoryGrid cells in row-major order with stable 1-based keys.
+// Input events carry cell keys. Occupant IDs follow items when they move.
+struct InventoryShowcaseView {
+    cells: List<hud::TransferCellView>
+    selected: RowKey? = null
+    picked: Bool = false
+    conflict: Bool = false
+    status: String = ""
+}
+
+extern readonly inventory_view: InventoryShowcaseView? = "combat.inventory.view"
+
+action inventory_pickup(RowKey) = "combat.inventory.pickup"
+
+action inventory_preview(hud::TransferIntent) = "combat.inventory.preview"
+
+action inventory_transfer(hud::TransferIntent) = "combat.inventory.transfer"
+
+action inventory_cancel(RowKey) = "combat.inventory.cancel"
+
+action inventory_rotate() = "combat.inventory.rotate"
+
+const blade: RowKey = 7u64
+
+const starter_cells: List<hud::TransferCellView> = [
+    { id: 1u64, label: "Empty, row 1 column 1" },
+    { id: 2u64, label: "Empty, row 1 column 2" },
+    { id: 3u64, label: "Empty, row 1 column 3" },
+    { id: 4u64, label: "Relay blade, row 1 column 4", occupant: blade, item_anchor: true },
+    { id: 5u64, label: "Relay blade, row 1 column 5", occupant: blade },
+    { id: 6u64, label: "Empty, row 2 column 1" },
+    { id: 7u64, label: "Empty, row 2 column 2" },
+    { id: 8u64, label: "Empty, row 2 column 3" },
+    { id: 9u64, label: "Relay blade, row 2 column 4", occupant: blade },
+    { id: 10u64, label: "Relay blade, row 2 column 5", occupant: blade },
+    { id: 11u64, label: "Empty, row 3 column 1" },
+    { id: 12u64, label: "Medkit, row 3 column 2", occupant: 8u64, item_anchor: true },
+    { id: 13u64, label: "Empty, row 3 column 3" },
+    { id: 14u64, label: "Relay blade, row 3 column 4", occupant: blade },
+    { id: 15u64, label: "Relay blade, row 3 column 5", occupant: blade },
+    { id: 16u64, label: "Empty, row 4 column 1" },
+    { id: 17u64, label: "Empty, row 4 column 2" },
+    { id: 18u64, label: "Empty, row 4 column 3" },
+    { id: 19u64, label: "Empty, row 4 column 4" },
+    { id: 20u64, label: "Empty, row 4 column 5" },
+]
 
 const bindings: List<game::PromptBinding> = [
     { id: 1u64, action_label: "Interact", keyboard: "E", gamepad: "A" },
     { id: 2u64, action_label: "Inspect", keyboard: "Tab", gamepad: "Y" },
     { id: 3u64, action_label: "Back", keyboard: "Esc", gamepad: "B" },
 ]
+
+component BladeAppearance(label: String) {
+    col(
+        w: .fill,
+        h: .fill,
+        align_x: .center,
+        align_y: .center,
+        gap: 2dp,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        text("◆", key: "relay-blade-mark", color: $game::GameTokens.rarity.rare, selectable: false)
+        text(
+            label,
+            font_weight: 700,
+            text_align: .center,
+            max_lines: 1,
+            truncate: true,
+            selectable: false,
+        )
+    }
+}
+
+component InventoryShowcase() {
+    let cells = inventory_view?.cells ?? starter_cells
+    let picked = inventory_view?.picked ?? false
+    let status = inventory_view?.status ?? ""
+    let selected = inventory_view != null ? inventory_view?.selected : blade
+    col(w: 100%, gap: 10dp) {
+        game::HudLabel(label: "Field inventory", heading: true, role: .heading)
+        flow(w: 100%, gap: 16dp, wrap: true, align_y: .start) {
+            col(w: clamp(0dp, 100%, 340dp), gap: 8dp) {
+                hud::InventoryTransfer(
+                    key: "field-inventory",
+                    cell_views: cells,
+                    preview_rejected: inventory_view?.conflict ?? false,
+                    w: 100%,
+                    gap: 4dp,
+                    cell_width: clamp(0dp, 18%, 64dp),
+                    cell_height: 52dp,
+                    direction: .ltr,
+                ) {
+                    on pickup(cell) => emit inventory_pickup(cell)
+                    on preview(intent) => emit inventory_preview(intent)
+                    on transfer(intent) => emit inventory_transfer(intent)
+                    on cancel(cell) => emit inventory_cancel(cell)
+                    fill face(item: cell) {
+                        col(w: .fill, align_y: .center, font_size: 0.75rem, hit: .none) {
+                            if cell.conflict {
+                                text(
+                                    "×",
+                                    key: "inventory-conflict",
+                                    color: $game::GameTokens.signal.danger,
+                                    font_weight: 700,
+                                    text_align: .center,
+                                    selectable: false,
+                                    a11y: .decorative,
+                                )
+                            } else if cell.occupant == blade && cell.item_anchor {
+                                BladeAppearance(label: "Blade")
+                            } else if cell.item_anchor {
+                                text(
+                                    "Medkit",
+                                    text_align: .center,
+                                    truncate: true,
+                                    selectable: false,
+                                    a11y: .decorative,
+                                )
+                            }
+                        }
+                    }
+                }
+                row(w: 100%, gap: 8dp, align_y: .center) {
+                    game::HudButton(label: "Rotate", disabled: !picked) {
+                        on press => emit inventory_rotate()
+                    }
+                    game::HudLabel(label: "R / X", color: $game::GameTokens.muted)
+                }
+                text(
+                    status,
+                    w: .fill,
+                    role: .status,
+                    aria_live: .polite,
+                    overflow_wrap: .anywhere,
+                    selectable: false,
+                )
+            }
+            col(w: clamp(0dp, 100%, 376dp), gap: 8dp, align_x: .start) {
+                game::InventorySlotCard(
+                    id: blade,
+                    label: "Relay blade",
+                    rarity: .Rare,
+                    selected: selected == blade,
+                ) {
+                    fill face {
+                        BladeAppearance(label: "Relay blade")
+                    }
+                }
+                game::StatDiffCard(
+                    label: "Equip Relay Blade?",
+                    w: 100%,
+                    stats: [
+                        { id: 13u64, label: "Power", equipped: 42.0, candidate: 51.0 },
+                        { id: 14u64, label: "Armor", equipped: 20.0, candidate: 17.0 },
+                        {
+                            id: 15u64,
+                            label: "Weight",
+                            equipped: 12.0,
+                            candidate: 9.0,
+                            unit: " kg",
+                            lower_is_better: true,
+                        },
+                    ],
+                )
+            }
+        }
+    }
+}
 
 export component Story() {
     scroll_view &story_viewport(
@@ -24,6 +191,7 @@ export component Story() {
                 game::HudLabel(label: "The relay encounter", heading: true, role: .heading)
                 game::PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 28, memory_mib: 312.4)
             }
+            InventoryShowcase()
             game::TurnTimeline(
                 active: 4u64,
                 units: [
@@ -81,15 +249,6 @@ export component Story() {
                     )
                 }
                 col(w: clamp(310dp, 1fr, .unbounded), gap: 12dp) {
-                    game::StatDiffCard(
-                        label: "Equip Relay Blade?",
-                        w: 100%,
-                        stats: [
-                            { id: 13u64, label: "Power", equipped: 42.0, candidate: 51.0 },
-                            { id: 14u64, label: "Armor", equipped: 20.0, candidate: 17.0 },
-                            { id: 15u64, label: "Charge", equipped: 12.0, candidate: 12.0 },
-                        ],
-                    )
                     game::ToastQueue(
                         w: 100%,
                         notifications: [

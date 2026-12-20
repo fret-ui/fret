@@ -3,8 +3,9 @@ import {
     GameTokens,
     GameViewportTokens,
     ActivationReason,
+    SlotActivation,
     activation_ink,
-    slot_activation,
+    slot_activation_with_labels,
     HudActionSkin,
     HudFill,
     HudTypography,
@@ -15,43 +16,204 @@ export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./c
 export struct HotbarSlot {
     id: RowKey
     label: String
+    icon: AssetRef<Image>? = null
     disabled: Bool = false
     cooldown: Number = 0.0
+    charges: Int? = null
+    max_charges: Int? = null
+    recharge: Number = 0.0
+    queued: Bool = false
     binding: String? = null
     cooldown_text: String? = null
     count: Int? = null
     insufficient_resource: Bool = false
+    resource_shortage_badge: String? = null
+    resource_shortage_label: String? = null
+    disabled_badge: String? = null
+    disabled_label: String? = null
+    queue_ready_label: String? = null
+    queued_label: String? = null
 }
 
-component HotbarTrigger(label: String, disabled: Bool, selected: Bool, feedback: HudFeedback?) wraps headless::Button {
+component HotbarContent(item: HotbarSlot, activation: SlotActivation) {
+    slot content(item: item) {
+        if let picture = item.icon {
+            image(
+                picture,
+                key: "slot-art",
+                w: .fill,
+                h: 1fr,
+                fit: .contain,
+                a11y: .decorative,
+                hit: .none,
+            ) as export part art: Skin<Paint>
+        } else {
+            frame(w: .fill, h: 1fr, align_y: .center) {
+                text(
+                    item.label,
+                    key: "slot-label",
+                    w: .fill,
+                    truncate: true,
+                    color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
+                    font_weight: 600,
+                    selectable: false,
+                ) as export part label: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+component HotbarTrigger(
+    item: HotbarSlot,
+    activation: SlotActivation,
+    selected: Bool,
+    cue: HudCueProfile?,
+    feedback: HudFeedback?,
+) wraps headless::Button {
     event press()
 
+    let charges = item.charges
+    let maximum = item.max_charges
+    let count = item.count
+    let description = charges != null && maximum != null ? t(
+        "fret-ui-hud-hotbar-charges",
+        args: { count: charges ?? 0, maximum: maximum ?? 0 },
+    ) : count != null ? t("fret-ui-hud-hotbar-count", args: { count: count ?? 0 }) : null
     col &trigger(
         skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
-        h: clamp(48dp * $GameViewportTokens.scale, .fit, .unbounded),
+        h: max(68dp * $GameViewportTokens.scale, 4.25rem + 24dp),
         w: clamp(68dp * $GameViewportTokens.scale, .fit, 180dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs,
         pad: $GameTokens.space_sm,
-        align_y: .space_between,
+        align_y: .stretch,
         role: .button,
-        a11y_label: label,
+        a11y_label: activation.label == "" ? item.label : f"{item.label}, {activation.label}",
+        a11y_description: description,
         selected: selected,
-        disabled: disabled,
+        disabled: !activation.enabled,
         cue_asset: feedback?.asset,
         cue_haptic: feedback?.haptic ?? "light",
     ) as export part trigger: Skin<Paint, Typography, Motion> {
         on press => emit self::press()
-        slot {}
+        stack(w: 100%, h: 100%, gap: 0dp, hit: .none) {
+            slot face(item: item, activation: activation, selected: selected) {
+                col(w: .fill, h: .fill, gap: $GameTokens.space_xs, pad_bottom: 6dp) {
+                    HotbarContent(item: item, activation: activation) {
+                        fill content(item: item, relay: true) {
+                            slot content(item: item)
+                        }
+                    }
+                    row(
+                        w: .fill,
+                        h: 1.15rem,
+                        align_x: .space_between,
+                        align_y: .center,
+                        gap: $GameTokens.space_xs,
+                    ) {
+                        if (item.binding ?? "") != "" {
+                            text(
+                                item.binding ?? "",
+                                direction: .ltr,
+                                color: activation.enabled ? $GameTokens.accent : $GameTokens.muted,
+                                font_weight: 700,
+                                truncate: true,
+                                selectable: false,
+                            ) as export part binding: Skin<Paint, Typography>
+                        }
+                        if let charges = item.charges {
+                            if let max_charges = item.max_charges {
+                                text(
+                                    f"{charges}/{max_charges}",
+                                    direction: .ltr,
+                                    font_numeric: .tabular,
+                                    color: $GameTokens.muted,
+                                    selectable: false,
+                                ) as export part charges: Skin<Paint, Typography>
+                            }
+                        } else if let count = item.count {
+                            text(
+                                f"×{count}",
+                                color: $GameTokens.muted,
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                selectable: false,
+                            )
+                        }
+                        if (item.cooldown_text ?? "") != "" {
+                            text(
+                                item.cooldown_text ?? "",
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                truncate: true,
+                                color: $GameTokens.muted,
+                                selectable: false,
+                            )
+                        }
+                    }
+                    frame(w: .fill, h: 1.05rem, align_y: .center) {
+                        text(
+                            activation.badge,
+                            key: "slot-status",
+                            w: .fill,
+                            color: activation.enabled ? activation_ink(activation.reason) : mix_color(
+                                activation_ink(activation.reason),
+                                $GameTokens.muted,
+                                0.55,
+                            ),
+                            truncate: true,
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: false,
+                        ) as export part status: Skin<Paint, Typography>
+                    }
+                }
+            }
+            stack(
+                key: "slot-cooldown",
+                anchor: .bottom_start,
+                w: .fill,
+                h: 3dp,
+                bg: $GameTokens.track,
+                overflow: .clip,
+            ) as export part cooldown: Skin<Paint> {
+                if activation.reason == ActivationReason::Cooldown {
+                    HudFill(fraction: item.cooldown, ink: $GameTokens.signal.warning)
+                }
+            }
+            if let charges = item.charges {
+                if let max_charges = item.max_charges {
+                    if charges > 0 && charges < max_charges && item.recharge > 0.0 {
+                        stack(
+                            key: "slot-recharge",
+                            anchor: .bottom_start,
+                            w: .fill,
+                            h: 2dp,
+                            bg: $GameTokens.track,
+                            overflow: .clip,
+                        ) as export part recharge: Skin<Paint> {
+                            HudFill(fraction: item.recharge, ink: $GameTokens.accent)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 export component Hotbar(
     slots: List<HotbarSlot> = [],
     current: RowKey? = null,
-    label: String = "Hotbar",
+    label: String = t("fret-ui-hud-hotbar"),
     cue: HudCueProfile? = null,
     feedback: HudFeedback? = null,
     allow_cooldown_queue: Bool = false,
+    resource_shortage_badge: String = t("fret-ui-hud-slot-resource-badge"),
+    resource_shortage_label: String = t("fret-ui-hud-slot-resource-shortage"),
+    disabled_badge: String = t("fret-ui-hud-slot-disabled"),
+    disabled_label: String = t("fret-ui-hud-slot-disabled"),
+    queue_ready_label: String = t("fret-ui-hud-slot-queue-ready"),
+    queued_label: String = t("fret-ui-hud-slot-queued"),
+    cooldown_label: String = t("fret-ui-hud-slot-cooldown"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event activate(RowKey)
@@ -67,21 +229,27 @@ export component Hotbar(
     ) as export part root: Skin<Paint, Typography, Motion> {
         for item in slots key item.id {
             let cooldown = clamp(0.0, item.cooldown, 1.0)
-            let activation = slot_activation(
+            let activation = slot_activation_with_labels(
                 item.disabled,
                 item.insufficient_resource,
                 cooldown,
                 allow_cooldown_queue,
-                "Cooldown",
+                item.queued,
+                cooldown_label,
+                item.resource_shortage_badge ?? resource_shortage_badge,
+                item.resource_shortage_label ?? resource_shortage_label,
+                item.disabled_badge ?? disabled_badge,
+                item.disabled_label ?? disabled_label,
+                item.queue_ready_label ?? queue_ready_label,
+                item.queued_label ?? queued_label,
             )
-            let cooling_down = activation.reason == ActivationReason::Cooldown
-            let countdown = cooling_down || activation.reason == ActivationReason::Ready ? item.cooldown_text ?? "" : ""
-            let detail = countdown == "" ? "" : f", {countdown}"
-            let badge = cooling_down && countdown != "" ? "" : activation.badge
+            let _face_item = item
+            let face_selected = item.id == current
             HotbarTrigger(
-                label: activation.label == "" ? f"{item.label}{detail}" : f"{item.label}, {activation.label}{detail}",
-                selected: item.id == current,
-                disabled: !activation.enabled,
+                item: item,
+                activation: activation,
+                selected: face_selected,
+                cue: cue,
                 feedback: feedback,
             ) as export part slot = trigger: Skin<Paint, Typography, Motion> {
                 on press => {
@@ -89,69 +257,16 @@ export component Hotbar(
                         emit self::activate(item.id)
                     }
                 }
-                fill {
-                    slot content(item: item) {
-                        text(
-                            item.label,
-                            w: .fill,
-                            truncate: true,
-                            color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
-                            font_weight: 600,
-                            selectable: false,
-                        ) as export part label: Skin<Paint, Typography>
-                    }
-                    if (item.binding ?? "") != "" || countdown != "" || item.count != null {
-                        row(
-                            w: .fill,
-                            align_x: .space_between,
-                            align_y: .center,
-                            gap: $GameTokens.space_xs,
-                        ) {
-                            if (item.binding ?? "") != "" {
-                                text(
-                                    item.binding ?? "",
-                                    direction: .ltr,
-                                    color: cue == HudCueProfile::Click && item.id == current ? $HudCueTokens.click : $GameTokens.accent,
-                                    font_weight: 700,
-                                    selectable: false,
-                                ) as export part binding: Skin<Paint, Typography>
-                            }
-                            if countdown != "" {
-                                text(
-                                    countdown,
-                                    direction: .ltr,
-                                    font_numeric: .tabular,
-                                    truncate: true,
-                                    color: $GameTokens.muted,
-                                    selectable: false,
-                                )
-                            } else if let count = item.count {
-                                text(
-                                    f"×{count}",
-                                    color: $GameTokens.muted,
-                                    direction: .ltr,
-                                    font_numeric: .tabular,
-                                    selectable: false,
-                                )
-                            }
-                        }
-                    }
-                    if badge != "" {
-                        text(
-                            badge,
-                            color: activation_ink(activation.reason),
-                            truncate: true,
-                            direction: .ltr,
-                            font_numeric: .tabular,
-                            selectable: false,
-                        ) as export part status: Skin<Paint, Typography>
-                    }
-                    if cooling_down {
-                        stack(w: .fill, h: 3dp, bg: $GameTokens.track, overflow: .clip) {
-                            HudFill(fraction: cooldown, ink: $GameTokens.signal.warning)
-                                as export part cooldown = ink: Skin<Paint>
-                        }
-                    }
+                fill content(item: _face_item, relay: true) {
+                    slot content(item: _face_item)
+                }
+                fill face(
+                    item: _face_item,
+                    activation: activation,
+                    selected: face_selected,
+                    relay: true,
+                ) {
+                    slot face(item: _face_item, activation: activation, selected: face_selected)
                 }
             }
         }

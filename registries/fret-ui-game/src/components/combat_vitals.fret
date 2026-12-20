@@ -56,7 +56,8 @@ component VitalTrack(
 
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
 export component VitalBar(
-    label: String = "Health",
+    label: String? = null,
+    critical_label: String = t("fret-ui-game-vital-critical"),
     kind: ResourceKind = .Health,
     current: Number = 1.0,
     ghost: Number? = null,
@@ -66,23 +67,31 @@ export component VitalBar(
     backing: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    // Cache localized copy independently of the fraction and the trailing fill.
+    computed name: String = label ?? match kind {
+        .Health => t("fret-ui-game-vital-health"),
+        .Mana => t("fret-ui-game-vital-mana"),
+        .Stamina => t("fret-ui-game-vital-stamina"),
+        .Shield => t("fret-ui-game-vital-shield"),
+    }
+    computed critical_name: String = f"{name}, {critical_label}"
     let fraction = clamp(0.0, current, 1.0)
     let trail = max(fraction, clamp(0.0, ghost ?? fraction, 1.0))
-    let critical = kind == .Health && fraction <= 0.25
+    computed critical: Bool = kind == .Health && fraction <= 0.25
     let ink = critical ? $GameTokens.signal.danger : resource_ink(kind)
     col &vital(
         skin: HudReadoutSkin(backing: backing),
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         hit: .none,
         role: .progressbar,
-        a11y_label: critical ? f"{label}, Critical" : label,
+        a11y_label: critical ? critical_name : name,
         aria_valuenow: fraction * 100.0,
         aria_valuetext: readout,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_sm) {
             text(
-                label,
+                name,
                 w: 1fr,
                 color: critical ? ink : $GameTokens.ink,
                 font_weight: 600,
@@ -137,7 +146,7 @@ export component VitalBar(
 
 export component ActionPromptChip(
     glyph: String = "A",
-    action_label: String = "Interact",
+    action_label: String = t("fret-ui-game-interact"),
     tone: PromptTone = .Default,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {

@@ -32,7 +32,7 @@ export(package) skin SingleLineEditorInk {
 }
 
 export skin FieldSkin(invalid: Bool = false, high_contrast: Bool = false) {
-    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    let contrast = high_contrast || $AppTokens.contrast.high
     ...EditorInk
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
     pad_x: $AppTokens.space.sm
@@ -40,7 +40,7 @@ export skin FieldSkin(invalid: Bool = false, high_contrast: Bool = false) {
     radius: $AppTokens.radius.md
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
-    border: { width: 1px, color: $AppTokens.border.strong }
+    border: { width: 1px, color: $AppTokens.border.input }
     when .hover && !.disabled && !.focused { border_color: $AppTokens.border.focus }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }

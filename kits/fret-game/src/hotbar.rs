@@ -25,6 +25,30 @@ pub struct CooldownProjection {
     pub selected: bool,
 }
 
+impl CooldownProjection {
+    /// Returns the fraction that still blocks activation.
+    pub fn blocking_fraction(&self) -> f32 {
+        if self.ready {
+            return 0.0;
+        }
+
+        if self.charges == 0 {
+            1.0 - self.recharge_progress.min(self.gcd_progress)
+        } else {
+            1.0 - self.gcd_progress
+        }
+    }
+
+    /// Returns the secondary recharge fraction when another charge is usable.
+    pub fn recharge_remaining_fraction(&self) -> f32 {
+        if self.charges > 0 && self.charges < self.max_charges.get() {
+            1.0 - self.recharge_progress
+        } else {
+            0.0
+        }
+    }
+}
+
 /// A fully charged slot at creation. Spent charges recharge one at a time.
 #[derive(Debug)]
 pub struct CooldownSlot {

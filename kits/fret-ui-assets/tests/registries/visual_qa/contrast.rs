@@ -17,7 +17,7 @@ gpu_only! { use crate::fixtures::text; }
 use crate::{
     craft_harness::{color_contrast, composite_over, luminance, only},
     fixtures::keyed,
-    palette::registry_palette,
+    palette::{APP_THEMES, registry_palette},
 };
 
 fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
@@ -87,7 +87,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
             );
         }
     }
-    if theme == "light" {
+    if matches!(theme, "light" | "pine_light") {
         assert_ne!(base, raised, "{registry}: canvas and raised surface");
     } else if theme == "dark" {
         assert!(
@@ -108,9 +108,9 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     };
     gpu_only! { let image = pixels::capture(&ui); }
     for (surface, app_light_ground) in SURFACES.into_iter().zip([
-        Color::from_srgb8(250, 250, 250, 255),
+        Color::from_srgb8(246, 247, 250, 255),
         Color::WHITE,
-        Color::from_srgb8(245, 245, 245, 255),
+        Color::from_srgb8(238, 241, 246, 255),
     ]) {
         let ground = palette(&format!("$surface.{surface}"));
         let surrounding_minimum = match (registry, theme, surface) {
@@ -137,14 +137,18 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
         if app {
             assert_eq!(
                 background_clip,
-                if theme == "light" {
+                if matches!(theme, "light" | "pine_light") {
                     BackgroundClip::PaddingBox
                 } else {
                     BackgroundClip::BorderBox
                 }
             );
             if !high_contrast {
-                let ground = if theme == "light" { ground } else { input };
+                let ground = if background_clip == BackgroundClip::PaddingBox {
+                    ground
+                } else {
+                    input
+                };
                 let edge = composite_over(border, ground);
                 assert!(
                     (1.15..=1.75).contains(&color_contrast(edge, ground)),
@@ -254,8 +258,11 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
 gpu_only! {
     #[test]
     fn visual_qa_straight_edge_border_contrast_across_themes() {
-        for registry in ["app", "studio"] {
-            for theme in ["light", "dark", "high-contrast"] {
+        for (registry, themes) in [
+            ("app", APP_THEMES.as_slice()),
+            ("studio", &["light", "dark", "high-contrast"][..]),
+        ] {
+            for &theme in themes {
                 assert_straight_edge_border_contrast(registry, theme);
             }
         }
@@ -273,6 +280,7 @@ cpu_only! {
     }
 
     straight_edge_case!(app_light_straight_edge_border_contrast, "app", "light");
+    straight_edge_case!(app_pine_light_straight_edge_border_contrast, "app", "pine_light");
     straight_edge_case!(app_dark_straight_edge_border_contrast, "app", "dark");
     straight_edge_case!(app_high_contrast_straight_edge_border_contrast, "app", "high-contrast");
     straight_edge_case!(studio_light_straight_edge_border_contrast, "studio", "light");
@@ -359,7 +367,7 @@ fn assert_disabled_button_contrast(theme: &str) {
 gpu_only! {
     #[test]
     fn visual_qa_disabled_button_contrast() {
-        for theme in ["light", "dark", "high-contrast"] {
+        for theme in APP_THEMES {
             assert_disabled_button_contrast(theme);
         }
     }
@@ -369,6 +377,11 @@ cpu_only! {
     #[test]
     fn app_light_disabled_button_contrast() {
         assert_disabled_button_contrast("light");
+    }
+
+    #[test]
+    fn app_pine_light_disabled_button_contrast() {
+        assert_disabled_button_contrast("pine_light");
     }
 
     #[test]
@@ -452,7 +465,7 @@ fn assert_ancestor_disabled_button_contrast(theme: &str) {
 
 #[test]
 fn visual_qa_ancestor_disabled_button_contrast_across_themes() {
-    for theme in ["light", "dark", "high-contrast"] {
+    for theme in APP_THEMES {
         assert_ancestor_disabled_button_contrast(theme);
     }
 }
@@ -575,7 +588,7 @@ cpu_only! {
         let mut cpu = CpuGoldenRenderer::default();
         let capture_dir = std::env::var_os("FRET_CAPTURE_P44_APP_PNG_DIR");
         let mut strips = Vec::new();
-        for theme in ["light", "dark", "high-contrast"] {
+        for theme in APP_THEMES {
             let palette = registry_palette("app", theme);
             let ink = palette("$accent.selection_mark");
             let minimum = if theme == "dark" { 4.5 } else { 3.0 };
@@ -679,7 +692,7 @@ cpu_only! {
     #[test]
     fn app_selected_rating_star_contrast() {
         let mut cpu = CpuGoldenRenderer::default();
-        for theme in ["light", "dark", "high-contrast"] {
+        for theme in APP_THEMES {
             let palette = registry_palette("app", theme);
             let mut ui = mount("app", theme, &["Rating"], "Rating(count: 1.0)", DataStore::new());
             settle(&mut ui);

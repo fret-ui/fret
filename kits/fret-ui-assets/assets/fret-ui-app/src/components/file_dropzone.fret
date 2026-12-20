@@ -28,6 +28,8 @@ export component FileDropzone(
         as export part root: Skin<Paint> {
         button &target(
             key: "file_dropzone",
+            align_x: .center,
+            align_y: .center,
             w: 100%,
             pad: $AppTokens.space.lg,
             bg: $AppTokens.surface.elevated,
