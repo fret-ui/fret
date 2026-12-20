@@ -35,6 +35,18 @@ const formats: List<app::ChoiceItem> = [
     { id: 3u64, label: "WebP" },
 ]
 
+component ExportCancel(busy: Bool) {
+    event cancel()
+    app::Button(
+        label: "Cancel",
+        variant: .Outline,
+        disabled: !busy,
+        display: busy ? .auto : .none,
+    ) {
+        on activate => emit self::cancel()
+    }
+}
+
 export component ExportPreviewWorkbench() {
     state filename: String = "Atlas preview"
     state format: RowKey? = 1u64
@@ -43,17 +55,20 @@ export component ExportPreviewWorkbench() {
     state profile: Bool = true
     state attempt: Int = 0
     state submitted: Bool = false
-    let update = submitted && export_update?.attempt == attempt ? export_update : null
-    let error = update?.error ?? ""
-    let complete = submitted && (export_update == null || (update?.complete ?? false))
+    state accepted: ExportUpdate? = null
+    let error = accepted?.error ?? ""
+    let complete = submitted && error == "" && (accepted?.complete ?? false)
     let busy = submitted && !complete && error == ""
+    let progress = accepted?.progress ?? 0.0
+    let update = busy && export_update?.attempt == attempt ? export_update : null
     let extension = match format { 2u64 => "jpeg", 3u64 => "webp", _ => "png" }
     let supports_alpha = format != 2u64
 
     app::Form(
+        key: "export_workbench",
         label: "Export settings",
         show_label: false,
-        w: 100%,
+        w: 100vw,
         h: 100vh,
         pad: $app::AppTokens.space.lg,
         gap: $app::AppTokens.space.md,
@@ -64,6 +79,7 @@ export component ExportPreviewWorkbench() {
             if !busy && filename != "" {
                 set attempt = attempt + 1
                 set submitted = true
+                set accepted = export_update == null ? { attempt: attempt, complete: true } : null
                 emit request_export(
                     attempt: attempt,
                     filename: filename,
@@ -75,6 +91,25 @@ export component ExportPreviewWorkbench() {
             }
         }
         fill {
+            // Commit each published reply once using the native completion event.
+            if let next = update {
+                if next.complete || next.error != "" || next.progress > progress {
+                    typewriter(
+                        text: "Reply",
+                        reduced_motion: true,
+                        size: 0dp,
+                        overflow: .clip,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {
+                        on complete => set accepted = {
+                            ...next,
+                            progress: max(progress, next.progress),
+                        }
+                        text(selectable: false, a11y: .decorative) as part text
+                    }
+                }
+            }
             app::PageHeader(
                 title: "Export preview",
                 description: "Prepare a shareable image of the Atlas project.",
@@ -113,9 +148,11 @@ export component ExportPreviewWorkbench() {
                     ) {
                         app::Switch(
                             label: "Transparent",
-                            checked <=> alpha,
+                            checked: supports_alpha && alpha,
                             disabled: busy || !supports_alpha,
-                        )
+                        ) {
+                            on change(next) => set alpha = next
+                        }
                     }
                     app::SettingsRow(
                         label: "Color profile",
@@ -127,7 +164,7 @@ export component ExportPreviewWorkbench() {
                         fieldset(a11y_label: "Export status") {
                             app::ProgressBar(
                                 label: "Export progress",
-                                value: complete ? 100.0 : update?.progress ?? 0.0,
+                                value: complete ? 100.0 : progress,
                             )
                         }
                     }
@@ -155,14 +192,11 @@ export component ExportPreviewWorkbench() {
                     }
                 }
                 fill secondary {
-                    if busy {
-                        col(w: clamp(0dp, 8rem, 100%)) {
-                            app::Button(label: "Cancel", variant: .Outline, block: true) {
-                                on activate => {
-                                    set submitted = false
-                                    emit cancel_export(attempt)
-                                }
-                            }
+                    ExportCancel(busy: busy) {
+                        on cancel => {
+                            emit cancel_export(attempt: attempt)
+                            set submitted = false
+                            set accepted = null
                         }
                     }
                 }

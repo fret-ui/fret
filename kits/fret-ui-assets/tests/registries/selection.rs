@@ -13,7 +13,7 @@ use fret_test::{Finder, FretTester};
 
 use crate::{
     fixtures::{ExpectedWrite, accept_write, mount_registry_fixture},
-    package_fixtures::part,
+    package_fixtures::{field_editor, part},
 };
 
 const SELECT: &str = r#"@fret(1)
@@ -471,7 +471,7 @@ fn combobox_filters_once_and_keyboard_selects_the_first_enabled_match() {
     );
     let mut ui = mount(COMBOBOX, store);
     let popup = part(&ui, "content");
-    let search = part(&ui, "input");
+    let search = field_editor(&ui);
     let trigger = part(&ui, "trigger");
     ui.click(
         &Finder::Label("Quality").and(Finder::Role(SemanticsRole::ComboBox)),

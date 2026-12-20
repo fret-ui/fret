@@ -16,6 +16,7 @@ action save()
 
 export component Story() {
     state name: String = "Atlas"
+    state workspace_name: String = ""
     state workspace: RowKey = 1u64
     state current_step: RowKey? = 1u64
     state checked: List<RowKey> = [1u64]
@@ -34,7 +35,12 @@ export component Story() {
     ) {
         app::Input(label: "Project name", value <=> name)
         app::InputGroup(prefix_text: "Workspace") {
-            text_input(w: 1fr, a11y_label: "Workspace name", placeholder: "Project name")
+            text_input(
+                w: 1fr,
+                value <=> workspace_name using .change,
+                a11y_label: "Workspace name",
+                placeholder: "Project name",
+            )
         }
         app::Autocomplete(items: choices, value <=> workspace, label: "Workspace")
         app::CheckboxGroup(items: choices, selected <=> checked)
@@ -61,6 +67,18 @@ export component Story() {
                 }
             }
         }
-        app::IconButton(icon: $Icons.close, a11y_label: "Reset controls", variant: .Outline)
+        app::IconButton(icon: $Icons.close, a11y_label: "Reset controls", variant: .Outline) {
+            on activate => {
+                set name = "Atlas"
+                set workspace_name = ""
+                set workspace = 1u64
+                set current_step = 1u64
+                set checked = [1u64]
+                set selected = [1u64]
+                set enabled = false
+                set score = 3.5
+                set range = [25.0, 75.0]
+            }
+        }
     }
 }

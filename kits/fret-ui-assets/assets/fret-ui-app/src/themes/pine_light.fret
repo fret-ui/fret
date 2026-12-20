@@ -15,12 +15,13 @@ export theme pine_light for AppTokens {
     }
     slider {
         track = #758478
+        fill = #063328
     }
     text {
         primary = #111914
         secondary = #3E5047
         muted = #536359
-        disabled = #627267
+        disabled = #5C6C61
         on_accent = #FFFFFF
         selection = #508D7C
     }
@@ -34,6 +35,7 @@ export theme pine_light for AppTokens {
         selection_active = #084437
         selection_subtle = #D8ECE1
         selection_on_solid = #000000
+        solid_selected = #166B59
     }
     border {
         subtle = #162D2129

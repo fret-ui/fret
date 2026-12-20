@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_row_min_height } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -40,7 +40,7 @@ skin MenuEntrySkin(selected: Bool = false, validates: Bool = true) {
     ...FocusSkin(validates: validates)
     border: { width: 1px, color: #00000000 }
     w: 100%
-    h: clamp($AppDensityTokens.control.menu_row_height, .fit, .unbounded)
+    h: clamp(app_row_min_height($AppDensityTokens.control.menu_row_height), .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.sm

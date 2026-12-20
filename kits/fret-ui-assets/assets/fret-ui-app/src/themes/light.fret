@@ -16,6 +16,7 @@ export tokens AppTokens as app {
     }
     slider {
         track: Color = #798298
+        fill: Color = #26196E
     }
     text {
         primary: Color = #111421
@@ -41,6 +42,7 @@ export tokens AppTokens as app {
         selection_subtle: Color = #E9E7FF
         selection_mark: Color = $app.accent.selection
         selection_on_solid: Color = #010110
+        solid_selected: Color = $app.accent.primary
     }
     border {
         subtle: Color = #121A3529

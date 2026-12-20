@@ -194,6 +194,68 @@ pub(super) fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
     }
 }
 
+mod flagship_registries {
+    use super::*;
+    use crate::{
+        craft_harness::{APP_FONTS, register_fonts},
+        package_fixtures,
+    };
+    use fret_data::DataStore;
+    use fret_test::{FretTester, check_a11y_invariants};
+    use fret_tooling::stories::{STORY_ENTRY, StoryCatalog};
+    use fret_ui_assets::BuiltinAssetProvider;
+
+    fn compare_story(id: &str, name: &str) {
+        let provider = BuiltinAssetProvider::new();
+        let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
+        let story = catalog.get(id).unwrap();
+        let size = story.header.viewport;
+        let mut tester = FretTester::mount_with_store(
+            package_fixtures::load(story.uri.as_str()),
+            STORY_ENTRY,
+            (size[0] as f32, size[1] as f32),
+            package_fixtures::standard_tags(),
+            DataStore::new(),
+        )
+        .unwrap();
+        register_fonts(&mut tester, APP_FONTS);
+        tester.set_screen_overlay(true);
+        tester.pump_until_settled().unwrap();
+        check_a11y_invariants(&tester.snapshot()).unwrap();
+        let glyphs = tester.draw_list().glyphs();
+        assert!(!glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.key.glyph_id != 0));
+        let capture = capture_gpu(&tester, size).unwrap();
+        assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+        for x in [0, size[0] - 1] {
+            assert_eq!(capture.image.pixel(x, size[1] / 2).unwrap()[3], 255, "{id}");
+        }
+        capture
+            .assert_golden(
+                &path(&format!("../fret-test/tests/goldens/{name}.png")),
+                GoldenTolerance {
+                    max_channel_delta: 3,
+                    max_differing_pixels: 96,
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn export_preview_gpu_golden() {
+        compare_story("app.export-preview", "app-export-preview");
+    }
+
+    #[test]
+    fn preferences_workbench_gpu_golden() {
+        compare_story("app.preferences-workbench", "app-preferences-workbench");
+    }
+
+    #[test]
+    fn list_detail_gpu_golden() {
+        compare_story("app.list-detail", "app-list-detail");
+    }
+}
+
 #[test]
 fn project_settings_action_ink_is_centered_on_the_gpu() {
     use crate::craft_harness::{keyed, required_bounds, text_glyphs};

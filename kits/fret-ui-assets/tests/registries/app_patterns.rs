@@ -17,7 +17,10 @@ use fret_data::{
 };
 use fret_render::Rect;
 use fret_test::{Finder, FretTester};
-use fret_tooling::oracle::{LayoutInput, LayoutPolicy, inspect_layout_in_viewport};
+use fret_tooling::{
+    Severity,
+    oracle::{LayoutInput, LayoutPolicy, inspect_layout_in_viewport},
+};
 
 use crate::{
     craft_harness::{
@@ -94,7 +97,16 @@ fn pattern_store() -> DataStore {
 }
 
 fn story(uri: &str) -> Arc<CompiledModule> {
-    package_fixtures::load(uri)
+    let project = package_fixtures::project(uri, |_| None);
+    assert!(
+        project
+            .diagnostics
+            .iter()
+            .all(|item| item.severity != Severity::Warning || !item.uri.ends_with(".fret")),
+        "{uri}: {:?}",
+        project.diagnostics
+    );
+    package_fixtures::blueprint(&project)
         .compile(standard_tags())
         .unwrap()
 }
@@ -108,7 +120,7 @@ fn mount_story(
     virtual_adapters: Option<VirtualAdapters>,
 ) -> FretTester {
     set_fixture_locale(&mut store, direction);
-    let environment = SurfaceEnvironment::new(ViewportMetrics::new(size), 96.0, 1.0)
+    let environment = SurfaceEnvironment::new(ViewportMetrics::new(size), scale, scale)
         .with_font_scale(scale)
         .with(|environment| environment.reduced_motion = Some(true));
     let mut ui = FretTester::mount_compiled(
@@ -119,6 +131,7 @@ fn mount_story(
         MountOptions {
             virtual_adapters,
             environment: EnvironmentScope::Initial(environment),
+            track_changes: true,
             ..MountOptions::default()
         },
     )
@@ -131,6 +144,13 @@ fn mount_story(
 
 fn pump(ui: &mut FretTester) {
     ui.pump(Duration::ZERO).unwrap();
+}
+
+fn publish_reply(ui: &mut FretTester, path: &str, value: UiValue) {
+    write(&mut ui.store, path, value);
+    // Publish the host snapshot, then drain the local completion it queues.
+    pump(ui);
+    pump(ui);
 }
 
 fn label(ui: &FretTester, role: Role, label: &str) -> NodeId {
@@ -355,6 +375,41 @@ fn composition_geometry_wraps_and_mirrors_at_every_scale() {
 }
 
 #[test]
+fn settings_row_wraps_a_wide_control_without_collapsing_the_label_at_2x() {
+    const SOURCE: &str = r#"@fret(1)
+import { SettingsRow, Button } from "@fret_ui/app"
+export component Story() {
+    col(w: 100%, pad: 12dp) {
+        SettingsRow(label: "Render quality", description: "Sets the sampling budget.", key: "settings") {
+            Button(label: "High quality", w: 320dp, block: true)
+        }
+    }
+}
+"#;
+    let module = package_fixtures::compile(SOURCE, standard_tags());
+    for direction in DIRECTIONS {
+        let size = [380.0, 260.0];
+        let mut ui = mount_story(module.clone(), size, 2.0, direction, DataStore::new(), None);
+        let row = keyed(&ui, "settings");
+        let caption = required_bounds(&ui, text_leaf(&ui, row, "Render quality"));
+        let trailing = required_bounds(&ui, label(&ui, Role::Button, "High quality"));
+        assert_eq!(ui.scale_factor(), 2.0);
+        assert!(
+            caption.width >= 128.0 && caption.height > 0.0,
+            "{direction:?}: {caption:?}"
+        );
+        assert!(trailing.width >= 320.0 && trailing.y >= caption.y + caption.height);
+        separate(caption, trailing);
+        layout_clean(
+            &mut ui,
+            size,
+            2.0,
+            "Settings row with wide trailing control",
+        );
+    }
+}
+
+#[test]
 fn list_row_separates_keyboard_and_pointer_activation_from_accessories() {
     let mut ui = SceneBuilder::new(PATTERNS, [900, 1280])
         .store(pattern_store())
@@ -408,12 +463,15 @@ fn list_row_separates_keyboard_and_pointer_activation_from_accessories() {
 
 #[test]
 fn flagship_layouts_hold_at_every_scale_in_both_directions() {
-    for uri in [EXPORT, PREFERENCES, LIBRARY] {
+    for (uri, workbench, declared) in [
+        (EXPORT, "export_workbench", [720.0, 760.0]),
+        (PREFERENCES, "preferences_workbench", [720.0, 740.0]),
+        (LIBRARY, "library_workbench", [960.0, 640.0]),
+    ] {
         let module = story(uri);
         for scale in SCALES {
             for direction in DIRECTIONS {
-                for width in [380.0, 1120.0] {
-                    let size = [width, 1440.0];
+                for size in [declared, [380.0, declared[1]]] {
                     let mut ui = mount_story(
                         module.clone(),
                         size,
@@ -422,6 +480,18 @@ fn flagship_layouts_hold_at_every_scale_in_both_directions() {
                         DataStore::new(),
                         None,
                     );
+                    assert_eq!(ui.scale_factor(), scale);
+                    let bounds = required_bounds(&ui, keyed(&ui, workbench));
+                    assert_eq!([bounds.width, bounds.height], size, "{uri}/{direction:?}");
+                    if uri == LIBRARY && size[0] == 380.0 {
+                        let list = required_bounds(&ui, keyed(&ui, "library_list"));
+                        let field =
+                            required_bounds(&ui, label(&ui, Role::TextInput, "Display name"));
+                        assert!(
+                            list.y + list.height <= field.y,
+                            "{direction:?}: {list:?} and {field:?}"
+                        );
+                    }
                     layout_clean(&mut ui, size, scale, &format!("{uri} {direction:?}"));
                     fret_test::check_a11y_invariants(&ui.snapshot()).unwrap();
                 }
@@ -441,20 +511,20 @@ fn export_update(attempt: i64, progress: f64, complete: bool, error: &str) -> Ui
 
 #[test]
 fn export_keeps_its_draft_through_ime_validation_failure_and_retry() {
+    let module = story(EXPORT);
+    for direction in DIRECTIONS {
+        replay_export_replies(module.clone(), direction);
+    }
+}
+
+fn replay_export_replies(module: Arc<CompiledModule>, direction: Direction) {
     let mut store = DataStore::new();
     write(
         &mut store,
         "export_preview.update",
         export_update(0, 0.0, false, ""),
     );
-    let mut ui = mount_story(
-        story(EXPORT),
-        [700.0, 850.0],
-        1.0,
-        Direction::Ltr,
-        store,
-        None,
-    );
+    let mut ui = mount_story(module, [700.0, 850.0], 1.0, direction, store, None);
     let editor = label(&ui, Role::TextInput, "File name");
     tab_to(&mut ui, editor);
     preedit(&mut ui, "書き出し");
@@ -474,14 +544,19 @@ fn export_keeps_its_draft_through_ime_validation_failure_and_retry() {
     replace_text(&mut ui, "Atlas proof");
     let png = label(&ui, Role::RadioButton, "PNG");
     tab_to(&mut ui, png);
-    key(&mut ui, KeyCode::Arrow(NavDirection::Right));
+    let next = if direction == Direction::Ltr {
+        NavDirection::Right
+    } else {
+        NavDirection::Left
+    };
+    key(&mut ui, KeyCode::Arrow(next));
     assert_eq!(
         ui.tree.focused(),
         Some(label(&ui, Role::RadioButton, "JPEG"))
     );
     let quality = label(&ui, Role::Slider, "Quality");
     tab_to(&mut ui, quality);
-    key(&mut ui, KeyCode::Arrow(NavDirection::Right));
+    key(&mut ui, KeyCode::Arrow(next));
     assert!(contains_text(&ui, "86%"));
     assert!(
         contains_text(&ui, "Atlas proof.jpeg"),
@@ -507,22 +582,38 @@ fn export_keeps_its_draft_through_ime_validation_failure_and_retry() {
         actions(&mut ui, "export_preview.export"),
         vec![export_request(1)]
     );
-    write(
-        &mut ui.store,
+    publish_reply(
+        &mut ui,
         "export_preview.update",
         export_update(1, 42.0, false, ""),
     );
-    pump(&mut ui);
     assert!(contains_text(&ui, "42%"));
-    write(
-        &mut ui.store,
+    for progress in [17.0, 42.0] {
+        publish_reply(
+            &mut ui,
+            "export_preview.update",
+            export_update(1, progress, false, ""),
+        );
+        assert!(contains_text(&ui, "42%"));
+    }
+    publish_reply(
+        &mut ui,
         "export_preview.update",
         export_update(1, 42.0, false, "The export disk is full."),
     );
-    pump(&mut ui);
     assert!(contains_text(&ui, "The export disk is full."));
     assert!(contains_text(&ui, "Atlas proof.jpeg"));
     assert!(contains_text(&ui, "86%"));
+    for late in [
+        export_update(0, 100.0, true, ""),
+        export_update(1, 42.0, false, "The export disk is full."),
+        export_update(1, 60.0, false, ""),
+    ] {
+        write(&mut ui.store, "export_preview.update", late);
+        pump(&mut ui);
+        assert!(contains_text(&ui, "The export disk is full."));
+        assert!(!contains_text(&ui, "Exporting…"));
+    }
     let retry = label(&ui, Role::Button, "Retry export");
     tab_to(&mut ui, retry);
     key(&mut ui, KeyCode::Enter);
@@ -538,13 +629,111 @@ fn export_keeps_its_draft_through_ime_validation_failure_and_retry() {
     );
     pump(&mut ui);
     assert!(!contains_text(&ui, "Export complete"));
-    write(
-        &mut ui.store,
+    publish_reply(
+        &mut ui,
         "export_preview.update",
         export_update(2, 100.0, true, ""),
     );
-    pump(&mut ui);
     assert!(contains_text(&ui, "Export complete"));
+    for late in [
+        export_update(1, 99.0, false, ""),
+        export_update(2, 100.0, true, ""),
+        export_update(2, 90.0, false, "Duplicate failure"),
+    ] {
+        write(&mut ui.store, "export_preview.update", late);
+        pump(&mut ui);
+        assert!(contains_text(&ui, "Export complete"));
+        assert!(!contains_text(&ui, "Duplicate failure"));
+    }
+    let export = label(&ui, Role::Button, "Export image");
+    tab_to(&mut ui, export);
+    key(&mut ui, KeyCode::Enter);
+    assert_eq!(
+        actions(&mut ui, "export_preview.export"),
+        vec![export_request(3)]
+    );
+    let cancel = label(&ui, Role::Button, "Cancel");
+    ui.click(
+        &Finder::Role(Role::Button).and(Finder::Label("Cancel")),
+        true,
+    )
+    .unwrap();
+    pump(&mut ui);
+    assert_eq!(
+        actions(&mut ui, "export_preview.cancel"),
+        vec![record([("attempt", 3_i64.into())])],
+        "{direction:?}: {cancel:?}; {:?}",
+        painted_text(&ui)
+    );
+    for late in [
+        export_update(3, 50.0, false, ""),
+        export_update(3, 100.0, true, ""),
+    ] {
+        write(&mut ui.store, "export_preview.update", late);
+        pump(&mut ui);
+        assert!(!contains_text(&ui, "Export complete"));
+        assert!(!contains_text(&ui, "Exporting…"));
+    }
+}
+
+#[test]
+fn export_transparency_preserves_the_png_preference_and_projects_jpeg_disabled() {
+    let module = story(EXPORT);
+    for direction in DIRECTIONS {
+        let mut store = DataStore::new();
+        write(
+            &mut store,
+            "export_preview.update",
+            export_update(0, 0.0, false, ""),
+        );
+        let mut ui = mount_story(module.clone(), [380.0, 960.0], 2.0, direction, store, None);
+        let transparent = label(&ui, Role::Switch, "Transparent");
+        for (caption, extension, checked, disabled) in [
+            ("PNG", "png", true, false),
+            ("JPEG", "jpeg", false, true),
+            ("PNG", "png", true, false),
+        ] {
+            ui.click(
+                &Finder::Role(Role::RadioButton).and(Finder::Label(caption)),
+                true,
+            )
+            .unwrap();
+            pump(&mut ui);
+            let option = label(&ui, Role::RadioButton, caption);
+            assert!(
+                ui.tree.pseudo_state(option).contains(PseudoState::CHECKED),
+                "{direction:?}/{caption}"
+            );
+            let state = ui.tree.pseudo_state(transparent);
+            assert_eq!(
+                state.contains(PseudoState::CHECKED),
+                checked,
+                "{direction:?}/{caption}"
+            );
+            assert_eq!(
+                state.contains(PseudoState::DISABLED),
+                disabled,
+                "{direction:?}/{caption}"
+            );
+            let export = label(&ui, Role::Button, "Export image");
+            tab_to(&mut ui, export);
+            key(&mut ui, KeyCode::Enter);
+            let [payload] = actions(&mut ui, "export_preview.export")
+                .try_into()
+                .unwrap();
+            let UiValue::Object(payload) = payload else {
+                panic!("expected export payload");
+            };
+            assert_eq!(payload.get("format"), Some(&extension.into()));
+            assert_eq!(payload.get("alpha"), Some(&checked.into()));
+            let cancel = label(&ui, Role::Button, "Cancel");
+            tab_to(&mut ui, cancel);
+            key(&mut ui, KeyCode::Enter);
+            ui.pump_until_settled().unwrap();
+            assert_eq!(actions(&mut ui, "export_preview.cancel").len(), 1);
+            assert!(!contains_text(&ui, "Exporting…"));
+        }
+    }
 }
 
 fn preferences(density: u64, palette: u64, autosave: bool, restore: bool) -> UiValue {
@@ -570,13 +759,14 @@ fn preference_proposal(action: UiAction, draft: fret_core::PathId) -> UiValue {
     value
 }
 
-fn accept_preferences(ui: &mut FretTester, expected: UiValue) {
+fn accept_preferences(ui: &mut FretTester, path: &str, proposal: UiValue, expected: UiValue) {
     let draft = ui.store.find_path("preferences.draft").unwrap();
+    let target = ui.store.find_path(path).unwrap();
     let actions = ui.take_output().actions;
     assert_eq!(actions.len(), 1, "{actions:?}");
-    let value = preference_proposal(actions.into_iter().next().unwrap(), draft);
-    assert_eq!(value, expected);
-    assert!(ui.store.set(draft, value));
+    let value = preference_proposal(actions.into_iter().next().unwrap(), target);
+    assert_eq!(value, proposal);
+    assert!(ui.store.set(draft, expected));
     pump(ui);
 }
 
@@ -610,6 +800,40 @@ fn focus_cycle(ui: &mut FretTester) -> Vec<NodeId> {
         order.push(next);
     }
     panic!("focus cycle did not close: {order:?}");
+}
+
+#[test]
+fn default_density_matches_explicit_regular_geometry_and_focus_order() {
+    let source = PATTERNS.replace("@theme(apply: app::regular)", "");
+    let default = package_fixtures::compile(&source, standard_tags());
+    let regular = package_fixtures::compile(PATTERNS, standard_tags());
+    for direction in DIRECTIONS {
+        for scale in [1.0, 2.0] {
+            let [mut default, mut regular] = [default.clone(), regular.clone()].map(|module| {
+                SceneBuilder::from_compiled(module, [380, 1600])
+                    .direction(direction)
+                    .font_scale(scale)
+                    .store(pattern_store())
+                    .mount()
+            });
+            let geometry = |ui: &FretTester| {
+                descendants(&ui.tree, ui.root())
+                    .into_iter()
+                    .map(|node| (node, ui.tree.parent(node), ui.tree.bounds(node)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                geometry(&default),
+                geometry(&regular),
+                "{direction:?}/{scale}x"
+            );
+            for ui in [&mut default, &mut regular] {
+                let first = label(ui, Role::Button, "Review");
+                tab_to(ui, first);
+            }
+            assert_eq!(focus_cycle(&mut default), focus_cycle(&mut regular));
+        }
+    }
 }
 
 #[test]
@@ -672,14 +896,25 @@ fn densities_preserve_nodes_values_and_keyboard_order() {
     let comfortable = label(&ui, Role::RadioButton, "Comfortable");
     tab_to(&mut ui, comfortable);
     key(&mut ui, KeyCode::Arrow(NavDirection::Left));
-    accept_preferences(&mut ui, preferences(2, 2, false, true));
+    accept_preferences(
+        &mut ui,
+        "preferences.draft.density",
+        2u64.into(),
+        preferences(2, 2, false, true),
+    );
     tab_to(&mut ui, switch);
     key(&mut ui, KeyCode::Space);
-    accept_preferences(&mut ui, preferences(2, 2, true, true));
+    accept_preferences(
+        &mut ui,
+        "preferences.draft.autosave",
+        true.into(),
+        preferences(2, 2, true, true),
+    );
     let reset = label(&ui, Role::Button, "Reset");
     tab_to(&mut ui, reset);
     key(&mut ui, KeyCode::Enter);
-    accept_preferences(&mut ui, preferences(2, 1, true, true));
+    let defaults = preferences(2, 1, true, true);
+    accept_preferences(&mut ui, "preferences.draft", defaults.clone(), defaults);
 }
 
 #[test]
@@ -709,8 +944,67 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
             base.attach(tree, &mut store, mount).unwrap();
             base
         });
-    let pending = preferences(3, 3, false, true);
     let draft_path = store.find_path("preferences.draft").unwrap();
+    let activate = |tree: &mut UiTree,
+                    store: &mut DataStore,
+                    base: &mut fret_base::BaseRuntime,
+                    root,
+                    caption| {
+        let target = descendants(tree, root)
+            .into_iter()
+            .find(|&node| {
+                tree.semantic_node(node)
+                    .is_some_and(|sem| sem.label.as_deref() == Some(caption))
+            })
+            .unwrap();
+        let request = fret_core::semantics::SemanticActionRequest::new(
+            tree,
+            target,
+            fret_core::semantics::SemanticsActions::ACTIVATE,
+            None,
+        );
+        assert!(
+            base.dispatch_semantic_detailed(tree, store, root, fret_core::SeatId::PRIMARY, request)
+                .handled
+        );
+    };
+    activate(
+        &mut left,
+        &mut store,
+        &mut left_base,
+        first.root(),
+        "Auto-save",
+    );
+    activate(
+        &mut right,
+        &mut store,
+        &mut right_base,
+        second.root(),
+        "Comfortable",
+    );
+    let edited = store
+        .publish_frames([(&mut left, [&mut first]), (&mut right, [&mut second])])
+        .unwrap();
+    assert_eq!(edited[0].id, edited[1].id);
+    assert_eq!(store.get(draft_path), Some(&saved));
+    let UiValue::List(snapshot) = &saved else {
+        panic!("expected preferences record");
+    };
+    let mut merged = snapshot.to_vec();
+    for (batch, field, index, expected) in [
+        (0, "preferences.draft.autosave", 2, false.into()),
+        (1, "preferences.draft.density", 0, 3u64.into()),
+    ] {
+        let path = store.find_path(field).unwrap();
+        let [intent] = edited[batch].actions.as_slice() else {
+            panic!("expected one field edit");
+        };
+        let value = preference_proposal(intent.action.clone(), path);
+        assert_eq!(value, expected);
+        merged[index] = value;
+    }
+    let pending = UiValue::from(merged);
+    assert_eq!(pending, preferences(3, 1, false, false));
     store.enable_ingress().submit(draft_path, pending.clone());
     let batches = store
         .publish_frames([(&mut left, [&mut first]), (&mut right, [&mut second])])
@@ -742,32 +1036,21 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
         let delta = mount.take_delta(&mut store);
         base.reconcile(tree, &mut store, mount, &delta);
         assert_preferences(tree, mount.root(), "Uncommitted preferences", false);
+        let comfortable = descendants(tree, mount.root())
+            .into_iter()
+            .find(|&node| {
+                tree.semantic_node(node).is_some_and(|sem| {
+                    sem.role == Role::RadioButton && sem.label.as_deref() == Some("Comfortable")
+                })
+            })
+            .unwrap();
+        assert!(
+            tree.pseudo_state(comfortable)
+                .contains(PseudoState::CHECKED)
+        );
     }
     assert_eq!(store.get(draft_path), Some(&pending));
-    let reset = descendants(&left, first.root())
-        .into_iter()
-        .find(|&node| {
-            left.semantic_node(node)
-                .is_some_and(|node| node.label.as_deref() == Some("Reset"))
-        })
-        .unwrap();
-    let request = fret_core::semantics::SemanticActionRequest::new(
-        &left,
-        reset,
-        fret_core::semantics::SemanticsActions::ACTIVATE,
-        None,
-    );
-    assert!(
-        left_base
-            .dispatch_semantic_detailed(
-                &mut left,
-                &mut store,
-                first.root(),
-                fret_core::SeatId::PRIMARY,
-                request,
-            )
-            .handled
-    );
+    activate(&mut left, &mut store, &mut left_base, first.root(), "Reset");
     let [source, peer]: [_; 2] = store
         .publish_frames([(&mut left, [&mut first]), (&mut right, [&mut second])])
         .unwrap()
@@ -841,7 +1124,15 @@ fn asset_item(id: u64, title: &str) -> UiValue {
     ])
 }
 
-fn asset_window(revision: u64, visible: Range<usize>) -> VirtualWindowSnapshot {
+fn save_reply(attempt: i64, id: u64, error: &str) -> UiValue {
+    record([
+        ("attempt", attempt.into()),
+        ("id", id.into()),
+        ("error", error.into()),
+    ])
+}
+
+fn asset_window(revision: u64, visible: Range<usize>, row_extent: f32) -> VirtualWindowSnapshot {
     let revision = VirtualRevision {
         generation: 1,
         revision,
@@ -861,10 +1152,7 @@ fn asset_window(revision: u64, visible: Range<usize>) -> VirtualWindowSnapshot {
             visible,
             sticky: vec![],
             pinned: vec![],
-            sizes: VirtualAxisSize::Estimated {
-                estimate: 68.0,
-                measured: Default::default(),
-            },
+            sizes: VirtualAxisSize::Fixed(row_extent),
         },
         None,
         items,
@@ -874,17 +1162,24 @@ fn asset_window(revision: u64, visible: Range<usize>) -> VirtualWindowSnapshot {
 
 #[test]
 fn list_detail_realizes_a_bounded_keyed_window_and_recycles_it() {
+    let module = story(LIBRARY);
+    for direction in DIRECTIONS {
+        replay_library_windows(module.clone(), direction);
+    }
+}
+
+fn replay_library_windows(module: Arc<CompiledModule>, direction: Direction) {
     let mut adapters = VirtualAdapters::default();
     adapters
-        .insert("list_detail.items", asset_window(1, 0..8))
+        .insert("list_detail.items", asset_window(1, 0..8, 136.0))
         .unwrap();
     let mut store = DataStore::new();
     write(&mut store, "list_detail.selection", 1u64.into());
     let mut ui = mount_story(
-        story(LIBRARY),
-        [900.0, 850.0],
-        1.0,
-        Direction::Ltr,
+        module,
+        [380.0, 850.0],
+        2.0,
+        direction,
         store,
         Some(adapters),
     );
@@ -892,38 +1187,23 @@ fn list_detail_realizes_a_bounded_keyed_window_and_recycles_it() {
     let realized = |ui: &FretTester| descendants(&ui.tree, list).len();
     assert!(realized(&ui) < 150);
     let first = label(&ui, Role::Option, "Preview 1");
-    tab_to(&mut ui, list);
-    key(&mut ui, KeyCode::Arrow(NavDirection::Down));
-    key(&mut ui, KeyCode::Enter);
-    let selection = ui.store.find_path("list_detail.selection").unwrap();
-    let proposals = ui.take_output().actions;
-    assert!(
-        proposals
-            .iter()
-            .any(|proposal| matches!(proposal, UiAction::SetPath {
-        path, mode: EditMode::Absolute(UiValue::U64(2)), phase: fret_core::EditPhase::Commit, ..
-    } if *path == selection)),
-        "{proposals:?}"
-    );
-    assert!(ui.store.set(selection, 2u64.into()));
-    let commit = proposals.last().unwrap();
-    assert!(ui.acknowledge_base_write(
-        commit,
-        fret_base::WriteOutcome::Accepted {
-            canonical: 2u64.into(),
-            revision: ui.store.revision(selection).unwrap(),
-        },
-    ));
-    pump(&mut ui);
     let second = label(&ui, Role::Option, "Preview 2");
+    ui.click(&Finder::Id(second), true).unwrap();
+    pump(&mut ui);
+    accept_selection(&mut ui, 2);
     assert!(ui.tree.pseudo_state(second).contains(PseudoState::SELECTED));
+    // Publish the final window after the viewport reaches its range.
+    let view = keyed(&ui, "library_rows");
+    let bottom = ui.tree.scroll_limit(view)[1];
+    assert!(bottom > 0.0 && ui.tree.set_scroll_offset(view, [0.0, bottom]));
+    pump(&mut ui);
     ui.with_mount(|_, _, _, mount| {
         mount
-            .set_virtual_adapter("list_detail.items", asset_window(2, 9988..10_000))
+            .set_virtual_adapter("list_detail.items", asset_window(2, 9988..10_000, 136.0))
             .unwrap()
     })
     .unwrap();
-    pump(&mut ui);
+    ui.pump_until_settled().unwrap();
     assert!(realized(&ui) < 200);
     assert!(
         ui.snapshot()
@@ -931,14 +1211,62 @@ fn list_detail_realizes_a_bounded_keyed_window_and_recycles_it() {
             .iter()
             .all(|node| node.id != first || node.semantics.label.as_deref() != Some("Preview 1"))
     );
-    assert_ne!(label(&ui, Role::Option, "Preview 10000"), list);
+    let last = label(&ui, Role::Option, "Preview 10000");
+    assert_ne!(last, list);
+    tab_to(&mut ui, list);
+    key(&mut ui, KeyCode::End);
+    key(&mut ui, KeyCode::Enter);
+    accept_selection(&mut ui, ITEM_COUNT as u64);
+    assert!(ui.tree.pseudo_state(last).contains(PseudoState::SELECTED));
+    assert!(contains_text(&ui, "Preview 10000"));
+    assert_eq!(
+        ui.tree
+            .text_edit(label(&ui, Role::TextInput, "Display name"))
+            .unwrap()
+            .draft(),
+        "Preview 10000"
+    );
+}
+
+fn accept_selection(ui: &mut FretTester, id: u64) {
+    let selection = ui.store.find_path("list_detail.selection").unwrap();
+    let proposals = ui.take_output().actions;
+    let commit = proposals
+        .iter()
+        .find(|proposal| {
+            matches!(proposal, UiAction::SetPath {
+        path, mode: EditMode::Absolute(UiValue::U64(key)), phase: fret_core::EditPhase::Commit, ..
+    } if *path == selection && *key == id)
+        })
+        .unwrap_or_else(|| panic!("no proposal for {id}: {proposals:?}"));
+    assert!(ui.store.set(selection, id.into()));
+    write(
+        &mut ui.store,
+        "list_detail.active_item",
+        asset_item(id, &format!("Preview {id}")),
+    );
+    assert!(ui.acknowledge_base_write(
+        commit,
+        fret_base::WriteOutcome::Accepted {
+            canonical: id.into(),
+            revision: ui.store.revision(selection).unwrap(),
+        }
+    ));
+    pump(ui);
 }
 
 #[test]
 fn list_detail_ime_does_not_search_or_save_until_committed_and_save_can_retry() {
+    let module = story(LIBRARY);
+    for direction in DIRECTIONS {
+        replay_library_replies(module.clone(), direction);
+    }
+}
+
+fn replay_library_replies(module: Arc<CompiledModule>, direction: Direction) {
     let mut adapters = VirtualAdapters::default();
     adapters
-        .insert("list_detail.items", asset_window(1, 0..8))
+        .insert("list_detail.items", asset_window(1, 0..8, 68.0))
         .unwrap();
     let mut store = DataStore::new();
     write(&mut store, "list_detail.selection", 1u64.into());
@@ -948,10 +1276,10 @@ fn list_detail_ime_does_not_search_or_save_until_committed_and_save_can_retry() 
         asset_item(1, "Preview 1"),
     );
     let mut ui = mount_story(
-        story(LIBRARY),
+        module,
         [900.0, 850.0],
         1.0,
-        Direction::Ltr,
+        direction,
         store,
         Some(adapters),
     );
@@ -987,20 +1315,25 @@ fn list_detail_ime_does_not_search_or_save_until_committed_and_save_can_retry() 
         ])]
     );
     assert!(contains_text(&ui, "Saving…"), "{:?}", painted_text(&ui));
-    write(
-        &mut ui.store,
+    publish_reply(
+        &mut ui,
         "list_detail.save_reply",
-        record([
-            ("attempt", 1_i64.into()),
-            ("error", "The library is offline.".into()),
-        ]),
+        save_reply(1, 1, "The library is offline."),
     );
-    pump(&mut ui);
     assert!(
         contains_text(&ui, "The library is offline."),
         "{:?}",
         painted_text(&ui),
     );
+    for late in [
+        save_reply(0, 1, ""),
+        save_reply(1, 1, "The library is offline."),
+        save_reply(1, 2, "Other asset"),
+    ] {
+        publish_reply(&mut ui, "list_detail.save_reply", late);
+        assert!(contains_text(&ui, "The library is offline."));
+        assert!(!contains_text(&ui, "Saving…"));
+    }
     let retry = label(&ui, Role::Button, "Retry save");
     tab_to(&mut ui, retry);
     key(&mut ui, KeyCode::Space);
@@ -1018,13 +1351,18 @@ fn list_detail_ime_does_not_search_or_save_until_committed_and_save_can_retry() 
         "list_detail.active_item",
         asset_item(1, "Final proof"),
     );
-    write(
-        &mut ui.store,
-        "list_detail.save_reply",
-        record([("attempt", 2_i64.into()), ("error", "".into())]),
-    );
-    pump(&mut ui);
+    publish_reply(&mut ui, "list_detail.save_reply", save_reply(2, 1, ""));
     assert!(contains_text(&ui, "All changes saved"));
+    for late in [
+        save_reply(1, 1, "Stale reply"),
+        save_reply(2, 1, ""),
+        save_reply(2, 1, "Stale reply"),
+    ] {
+        publish_reply(&mut ui, "list_detail.save_reply", late);
+        assert!(contains_text(&ui, "All changes saved"));
+        assert!(!contains_text(&ui, "Stale reply"));
+        assert!(!contains_text(&ui, "Saving…"));
+    }
     tab_to(&mut ui, editor);
     replace_text(&mut ui, "Discarded edit");
     let revert = label(&ui, Role::Button, "Revert");
@@ -1032,4 +1370,52 @@ fn list_detail_ime_does_not_search_or_save_until_committed_and_save_can_retry() 
     key(&mut ui, KeyCode::Enter);
     assert!(contains_text(&ui, "All changes saved"));
     assert!(actions(&mut ui, "list_detail.save").is_empty());
+
+    tab_to(&mut ui, editor);
+    replace_text(&mut ui, "Changed title");
+    key(&mut ui, KeyCode::Enter);
+    assert_eq!(actions(&mut ui, "list_detail.save").len(), 1);
+    let cancel = label(&ui, Role::Button, "Cancel save");
+    tab_to(&mut ui, cancel);
+    key(&mut ui, KeyCode::Enter);
+    ui.pump_until_settled().unwrap();
+    assert_eq!(
+        actions(&mut ui, "list_detail.cancel"),
+        vec![record([("attempt", 3_i64.into()), ("id", 1u64.into())])]
+    );
+    publish_reply(
+        &mut ui,
+        "list_detail.save_reply",
+        save_reply(3, 1, "Cancelled request failed"),
+    );
+    assert!(!contains_text(&ui, "Cancelled request failed"));
+    assert!(contains_text(&ui, "Unsaved changes"));
+
+    ui.click(&Finder::Label("Save").and(Finder::Role(Role::Button)), true)
+        .unwrap();
+    assert_eq!(actions(&mut ui, "list_detail.save").len(), 1);
+    publish_reply(
+        &mut ui,
+        "list_detail.save_reply",
+        save_reply(4, 2, "Wrong record"),
+    );
+    assert!(contains_text(&ui, "Saving…"));
+    publish_reply(
+        &mut ui,
+        "list_detail.save_reply",
+        save_reply(4, 1, "Title was rejected"),
+    );
+    assert!(contains_text(&ui, "Title was rejected"));
+    ui.click(
+        &Finder::Role(Role::TextInput).and(Finder::Label("Display name")),
+        true,
+    )
+    .unwrap();
+    replace_text(&mut ui, "Final proof");
+    pump(&mut ui);
+    assert!(contains_text(&ui, "All changes saved"));
+    assert!(!contains_text(&ui, "Title was rejected"));
+    replace_text(&mut ui, "Changed title");
+    assert!(contains_text(&ui, "Unsaved changes"));
+    assert!(!contains_text(&ui, "Title was rejected"));
 }

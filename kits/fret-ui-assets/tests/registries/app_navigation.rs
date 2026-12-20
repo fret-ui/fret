@@ -1103,9 +1103,8 @@ export component Fixture() {
     // Phase 3: Reopen menu at regular density + 2x text zoom -> controls expand cleanly.
     let _ = ui.store.set(tier, 1i64.into());
     let _ = ui.store.set(menu_open, true.into());
-    let mut zoomed = fret_core::layout::ViewportMetrics::new([460.0, 640.0]);
-    zoomed.root_font_size *= 2.0;
-    ui.set_viewport(zoomed);
+    let zoomed = fret_core::layout::ViewportMetrics::new([460.0, 640.0]);
+    ui.set_environment(fret_data::SurfaceEnvironment::new(zoomed, 1.0, 1.0).with_font_scale(2.0));
     ui.pump(Duration::ZERO).unwrap();
     let (_, _, _, audio_tab, grid_seg, _, _, menu_item) = baseline_ids;
     assert!(

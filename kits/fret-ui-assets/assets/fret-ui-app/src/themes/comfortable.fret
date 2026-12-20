@@ -1,13 +1,13 @@
 @fret(1)
 export tokens AppDensityTokens as app_density {
     control {
-        height: Length = 32dp
+        height: Length = 36dp
         height_xs: Length = 24dp
-        height_sm: Length = 28dp
-        height_md: Length = 32dp
-        height_lg: Length = 36dp
-        height_xl: Length = 40dp
-        row_height: Length = 28dp
+        height_sm: Length = 30dp
+        height_md: Length = 36dp
+        height_lg: Length = 40dp
+        height_xl: Length = 44dp
+        row_height: Length = 32dp
         menu_row_height: Length = $app_density.control.row_height
         segment_height: Length = $app_density.control.height_sm
         tab_height: Length = $app_density.control.height_sm
@@ -16,6 +16,14 @@ export tokens AppDensityTokens as app_density {
         tray_pad: Length = 4dp
         tray_gap: Length = 4dp
     }
+}
+
+export(package) fn app_target(coarse: Bool, size: Length) -> Length {
+    coarse ? max(44dp, size) : size
+}
+
+export(package) fn app_row_min_height(tier_height: Length) -> Length {
+    max(tier_height, 1.125rem + 2 * $AppDensityTokens.control.pad_y)
 }
 
 export theme app_compact for AppDensityTokens {
@@ -34,6 +42,7 @@ export theme app_compact for AppDensityTokens {
     }
 }
 
+// Explicit regular also restores these defaults inside a different density scope.
 export theme app_regular for AppDensityTokens {
     control {
         height = 36dp

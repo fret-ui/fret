@@ -275,7 +275,7 @@ export component Scene() {{
                     let label = if index == 0 {
                         hub_caption.to_owned()
                     } else if count > 4 && index == count - 1 {
-                        "Map".to_owned()
+                        "Map, Unavailable".to_owned()
                     } else {
                         format!("Action {index}")
                     };
@@ -299,9 +299,9 @@ export component Scene() {{
                 if count > 4 {
                     let disabled = index == count - 1;
                     assert_eq!(
-                        ui.tree
-                            .semantic_flags(sector)
-                            .contains(SemanticsFlags::DISABLED),
+                        ui.mounted()
+                            .unwrap()
+                            .is_authored_read_only(&ui.store, sector),
                         disabled
                     );
                     let caption = if disabled {
@@ -353,8 +353,18 @@ export component Scene() {{
                         [disabled_angle.cos(), disabled_angle.sin()],
                         0.0,
                     ),
-                    None,
-                    "{fixture}: disabled sector accepted aim"
+                    Some(sectors[count - 1]),
+                    "{fixture}: unavailable sector must remain aimable"
+                );
+                ui.pump(Duration::ZERO).unwrap();
+                let reason = ui
+                    .tree
+                    .find_by_key(sectors[count - 1], "radial-hub-label")
+                    .unwrap();
+                assert!(ui.tree.is_painted(reason));
+                assert_eq!(
+                    ui.tree.text_content(reason).unwrap().as_str(),
+                    "Unavailable"
                 );
             }
             assert_eq!(

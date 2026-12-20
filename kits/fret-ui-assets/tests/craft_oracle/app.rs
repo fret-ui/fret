@@ -98,7 +98,7 @@ export component Scene() {
             .semantic_flags(disabled)
             .contains(SemanticsFlags::DISABLED)
     );
-    assert!(disabled_style.opacity < enabled_style.opacity);
+    assert_eq!(disabled_style.opacity, 1.0);
     assert_eq!(enabled_style.cursor, Some(CursorIcon::Default));
     assert_ne!(disabled_style.cursor, Some(CursorIcon::Pointer));
 
@@ -1235,7 +1235,8 @@ export component Scene() {
             assert_ne!(current.1, initial.1);
         }
         if mode == 3 {
-            assert!(current.2 < initial.2);
+            assert_ne!(current.1, initial.1);
+            assert_eq!(current.2, 1.0);
         }
         if mode == 0 {
             assert_eq!(current.3, initial.3);
@@ -1571,7 +1572,7 @@ export component Scene() {{
         save_frames("tooltip-hovercard-220x240-2x.png", &frames);
     }
 
-    const THEMES: [&str; 3] = ["light", "dark", "high_contrast"];
+    const THEMES: [&str; 4] = ["light", "dark", "pine_light", "high_contrast"];
 
     fn themed(theme: &str, controls: &str, height: u32) -> FretTester {
         let source = format!(
@@ -1670,9 +1671,147 @@ export component Scene() {{
                     let fill = craft_harness::composite_over(style.background, surface);
                     contrast(style.border_color, fill, 3.0, &context);
                     contrast(style.border_color, surface, 3.0, &context);
+                    let button = required_bounds(&ui, node);
+                    let (ink, _) = craft_harness::text_glyphs(&ui)
+                        .find(|(_, glyph)| button.contains(glyph.x, glyph.y))
+                        .expect("button caption glyph");
+                    contrast(ink, fill, 4.5, &context);
                 }
                 ui.dispatch(
                     PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [1.0; 2]),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn effective_high_contrast_paints_solid_focus_rings_and_disabled_dashes() {
+        use fret_render::BorderStyle;
+
+        for (theme, host_high, alpha) in [
+            ("light", false, 0.24),
+            ("light", true, 1.0),
+            ("high_contrast", false, 1.0),
+            ("high_contrast", true, 1.0),
+        ] {
+            let source = format!(
+                r#"@fret(1)
+import {{ AppTokens, Button, Input, Slider, Switch, Tabs, SegmentedControl, {theme} }} from "@fret_ui/app"
+export component Scene() {{
+    state value: Number = 40.0
+    col(key: "paper", w: 100%, h: 100%, pad: 8dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+        Button(label: "Action", variant: .Ghost)
+        Button(label: "Invalid action", variant: .DestructiveSolid, aria_invalid: true)
+        Input(label: "Field", value: "Draft", error: "Enter a valid value")
+        Slider(value <=> value, label: "Gain", aria_invalid: true)
+        Switch(label: "Shared ring")
+        Button(label: "Ghost", variant: .Ghost, disabled: true)
+        Button(label: "Outline", variant: .Outline, disabled: true)
+        Tabs(items: [{{id: 1u64, label: "First tab"}}, {{id: 2u64, label: "Unavailable tab", disabled: true}}])
+        SegmentedControl(items: [{{id: 1u64, label: "Unavailable segment", disabled: true}}])
+    }}
+}}
+"#
+            );
+            let mut ui = SceneBuilder::new(&source, [420, 620])
+                .high_contrast(host_high)
+                .mount();
+            key_down(&mut ui, KeyCode::Tab);
+            for (label, role) in [
+                ("Action", SemanticsRole::Button),
+                ("Invalid action", SemanticsRole::Button),
+                ("Field", SemanticsRole::TextInput),
+                ("Gain", SemanticsRole::Slider),
+                ("Shared ring", SemanticsRole::Switch),
+            ] {
+                let node = only(&ui, Finder::Role(role).and(Finder::Label(label)));
+                assert!(ui.tree.set_focus_in(ui.root(), node));
+                ui.pump(Duration::ZERO).unwrap();
+                let surface = if label == "Field" {
+                    keyed(&ui, "input_frame")
+                } else {
+                    node
+                };
+                let ring = ui.tree.style(surface).unwrap().decoration.unwrap();
+                assert!(ring.ring_width > 0.0, "{theme}/{host_high}/{label}");
+                assert_eq!(ring.ring_color.a, alpha, "{theme}/{host_high}/{label}");
+                if alpha == 1.0 {
+                    contrast(ring.ring_color, background(&ui, "paper"), 3.0, label);
+                }
+            }
+            for (label, role) in [
+                ("Ghost", SemanticsRole::Button),
+                ("Outline", SemanticsRole::Button),
+                ("Unavailable tab", SemanticsRole::Tab),
+                ("Unavailable segment", SemanticsRole::RadioButton),
+            ] {
+                let node = only(&ui, Finder::Role(role).and(Finder::Label(label)));
+                let style = ui.tree.style(node).unwrap();
+                let border = style
+                    .decoration
+                    .map_or(BorderStyle::Solid, |paint| paint.border_style);
+                if alpha == 1.0 {
+                    assert_eq!(border, BorderStyle::Dashed, "{theme}/{host_high}/{label}");
+                    assert_eq!(style.border_color.a, 1.0, "{theme}/{host_high}/{label}");
+                } else {
+                    assert_eq!(border, BorderStyle::Solid, "{label}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_switch_and_field_keep_readable_composited_text() {
+        for theme in ["light", "dark", "pine_light"] {
+            let source = format!(
+                r#"@fret(1)
+import {{ AppTokens, Input, Switch, {theme} }} from "@fret_ui/app"
+export component Scene() {{
+    col(w: 100%, h: 100%, pad: 16dp, gap: 16dp, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+        Switch(label: "Inactive", checked: true, disabled: true)
+        Input(label: "Locked", value: "Read only", disabled: true)
+    }}
+}}
+"#
+            );
+            let mut ui = SceneBuilder::new(&source, [360, 240])
+                .font_scale(2.0)
+                .mount();
+            let switch = only(
+                &ui,
+                Finder::Role(SemanticsRole::Switch).and(Finder::Label("Inactive")),
+            );
+            let field = keyed(&ui, "input_frame");
+            let image = capture(&mut ui);
+            let editor = keyed(&ui, "input");
+            let field_bounds = required_bounds(&ui, field);
+            for (label, node, surface, ground) in [
+                ("switch", required_text(&ui, "Inactive"), switch, [2, 2]),
+                (
+                    "field",
+                    editor,
+                    field,
+                    [
+                        (field_bounds.x + field_bounds.width - 12.0) as u32,
+                        (field_bounds.y + field_bounds.height / 2.0) as u32,
+                    ],
+                ),
+            ] {
+                assert_eq!(ui.tree.style(surface).unwrap().opacity, 1.0);
+                let rect = required_bounds(&ui, node);
+                let background = pixel_luminance(image.pixel(ground[0], ground[1]).unwrap());
+                let strongest = (rect.y.ceil() as u32..(rect.y + rect.height).floor() as u32)
+                    .flat_map(|y| {
+                        (rect.x.ceil() as u32..(rect.x + rect.width).floor() as u32)
+                            .map(move |x| (x, y))
+                    })
+                    .map(|(x, y)| {
+                        contrast_ratio(pixel_luminance(image.pixel(x, y).unwrap()), background)
+                    })
+                    .fold(1.0, f32::max);
+                assert!(
+                    strongest >= 4.5,
+                    "{theme}/{label}: composited text {strongest:.2}:1"
                 );
             }
         }
@@ -1996,6 +2135,170 @@ mod app_p51_geometry {
     use super::*;
     use fret_core::{PointerButton, input::PointerPhase};
 
+    fn coarse_target(ui: &FretTester, node: NodeId) -> fret_render::Rect {
+        let bounds = required_bounds(ui, node);
+        assert!(
+            bounds.width >= 44.0 && bounds.height >= 44.0,
+            "{node:?}: {bounds:?}"
+        );
+        for point in [
+            [bounds.x + bounds.width / 2.0, bounds.y + 1.0],
+            [
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height - 1.0,
+            ],
+        ] {
+            let hit = ui.tree.hit_test(ui.root(), point);
+            assert!(
+                std::iter::successors(hit, |&id| ui.tree.parent(id)).any(|id| id == node),
+                "{node:?} at {point:?} hit {hit:?}"
+            );
+        }
+        bounds
+    }
+
+    #[test]
+    fn app_coarse_pointer_targets_are_44dp_with_no_sibling_overlap() {
+        let source = r#"@fret(1)
+import { Button, HoldButton, Switch, Checkbox, ChoiceItem, RadioGroup, SegmentedControl, Slider, RangeSlider, Tabs, compact } from "@fret_ui/app"
+import "@fret_ui/studio" as studio
+const choices: List<ChoiceItem> = [{ id: 1u64, label: "First" }, { id: 2u64, label: "Second" }]
+export component Scene() {
+    state level: Number = 40.0
+    state limits: List<Number> = [20.0, 80.0]
+    col(w: 100%, pad: 8dp, gap: 4dp) @theme(apply: compact) {
+        row(gap: 4dp) {
+            Button(label: "A", size: .Xs, test_id: "short")
+            HoldButton(label: "B", size: .Xs, test_id: "hold")
+            studio::IconButton(label: "Studio action", key: "studio_action")
+        }
+        Switch(label: "Toggle")
+        Checkbox(label: "Enable")
+        RadioGroup(label: "Radio", items: choices, orientation: .Horizontal)
+        SegmentedControl(label: "Segments", items: choices)
+        Tabs(items: [{id: 1u64, label: "Notes", closable: true}, {id: 2u64, label: "Assets", closable: true}])
+        Slider(value <=> level, test_id: "single")
+        RangeSlider(value <=> limits, test_id: "range")
+    }
+}
+"#;
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut ui = SceneBuilder::new(source, [420, 520])
+                .pointer_coarse()
+                .direction(direction)
+                .mount();
+            let mut rects = [
+                only(&ui, Finder::TestId("short")),
+                only(&ui, Finder::TestId("hold")),
+                keyed(&ui, "studio_action"),
+                only(&ui, Finder::Role(SemanticsRole::Switch)),
+                only(&ui, Finder::Role(SemanticsRole::CheckBox)),
+            ]
+            .map(|node| coarse_target(&ui, node))
+            .to_vec();
+            for node in Finder::Role(SemanticsRole::RadioButton).find(&ui.snapshot()) {
+                rects.push(coarse_target(&ui, node));
+            }
+            for label in ["Close Notes", "Close Assets"] {
+                let node = only(
+                    &ui,
+                    Finder::Role(SemanticsRole::Button).and(Finder::Label(label)),
+                );
+                rects.push(coarse_target(&ui, node));
+            }
+            for (id, value) in [("single", "level"), ("range", "limits")] {
+                let root = only(&ui, Finder::TestId(id));
+                let rail = ui.tree.find_by_key(root, "slider_track").unwrap();
+                let track = ui.tree.parent(rail).unwrap();
+                let target = ui.tree.parent(track).unwrap();
+                let bounds = required_bounds(&ui, target);
+                let track_bounds = required_bounds(&ui, rail);
+                assert!(bounds.height >= 44.0);
+                assert_eq!(track_bounds.height, 5.0);
+                for key in ["slider_thumb", "slider_upper_thumb"] {
+                    if let Some(thumb) = ui.tree.find_by_key(root, key) {
+                        let thumb = required_bounds(&ui, thumb);
+                        assert_eq!([thumb.width, thumb.height], [18.0; 2]);
+                    }
+                }
+                let value_path = ui.mounted().unwrap().state_path(None, value).unwrap();
+                let before = ui.store.get(value_path).cloned();
+                for (offset, y) in [
+                    (0.45, bounds.y + 1.0),
+                    (0.55, bounds.y + bounds.height - 1.0),
+                ] {
+                    let point = [bounds.x + bounds.width * offset, y];
+                    assert_eq!(
+                        ui.tree.hit_test(ui.root(), point),
+                        Some(track),
+                        "{direction:?}/{id}/{point:?}"
+                    );
+                    for phase in [
+                        PointerPhase::Down(PointerButton::Primary),
+                        PointerPhase::Up(PointerButton::Primary),
+                    ] {
+                        ui.dispatch(phase.at(PointerId::Mouse, point));
+                    }
+                    ui.pump(Duration::ZERO).unwrap();
+                }
+                assert_ne!(
+                    ui.store.get(value_path),
+                    before.as_ref(),
+                    "{direction:?}/{id}"
+                );
+                rects.push(bounds);
+            }
+            for (index, rect) in rects.iter().enumerate() {
+                for other in &rects[index + 1..] {
+                    assert!(
+                        !rects_overlap(*rect, *other, 0.01),
+                        "{direction:?}: {rect:?} vs {other:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn app_coarse_dialog_actions_are_independent_hit_targets() {
+        for (control, cancel_key, confirm) in [
+            (
+                r#"Dialog(open <=> dialog_open, presentation: .Embedded, show_cancel: true, show_confirm: true)"#,
+                "dialog_cancel",
+                "Save changes",
+            ),
+            (
+                r#"ConfirmDialog(open <=> dialog_open)"#,
+                "confirm_dialog_cancel",
+                "Confirm",
+            ),
+        ] {
+            let source = format!(
+                r#"@fret(1)
+import {{ Dialog, ConfirmDialog, compact }} from "@fret_ui/app"
+export component Scene() {{
+    state dialog_open: Bool = true
+    col(w: 100%, h: 100%) @theme(apply: compact) {{ {control} }}
+}}
+"#
+            );
+            let mut ui = SceneBuilder::new(&source, [400, 420])
+                .pointer_coarse()
+                .reduced_motion(true)
+                .mount();
+            ui.pump_until_settled().unwrap();
+            let cancel = coarse_target(&ui, keyed(&ui, cancel_key));
+            let confirm = coarse_target(
+                &ui,
+                only(
+                    &ui,
+                    Finder::Role(SemanticsRole::Button).and(Finder::Label(confirm)),
+                ),
+            );
+            assert!(!rects_overlap(cancel, confirm, 0.0), "{control}");
+        }
+    }
+
     #[test]
     fn switch_sibling_tracks_align_trailing_in_ltr_and_rtl_and_inline_stays_compact() {
         let source = r#"@fret(1)
@@ -2162,7 +2465,8 @@ export component Scene() {
 
                 // 18dp circular pill thumb with 9dp corner radius centered on 5dp track.
                 assert!(
-                    (thumb_rect.width - 18.0).abs() < 0.01 && (thumb_rect.height - 18.0).abs() < 0.01,
+                    (thumb_rect.width - 18.0).abs() < 0.01
+                        && (thumb_rect.height - 18.0).abs() < 0.01,
                     "{direction:?}@{scale}x: thumb must be 18x18dp, got {thumb_rect:?}"
                 );
                 let corners = ui.tree.style(thumb).unwrap().corners;
@@ -2248,9 +2552,7 @@ export component Scene() {
                     ui.dispatch(
                         PointerPhase::Move([end[0] - start[0], 0.0]).at(PointerId::Mouse, end),
                     );
-                    ui.dispatch(
-                        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end),
-                    );
+                    ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));
                     ui.pump(Duration::ZERO).unwrap();
                     let val = ui.tree.semantic_node(thumb).unwrap().numeric.unwrap().value;
                     assert!(

@@ -290,13 +290,16 @@ cpu_only! {
 
 fn assert_disabled_button_contrast(theme: &str) {
     const VARIANTS: [&str; 5] = ["Solid", "Secondary", "Outline", "Ghost", "Destructive"];
-    let body = VARIANTS
-        .map(|variant| {
-            format!(
-                r#"Button(label: "MMMM {variant}", variant: .{variant}, disabled: true, w: 172px)"#,
-            )
-        })
-        .join("\n");
+    let body = format!(
+        "flow(w: 100%, dir: .row, wrap: true, gap: 12dp) {{\n{}\n}}",
+        VARIANTS
+            .map(|variant| {
+                format!(
+                    r#"Button(label: "MMMM {variant}", variant: .{variant}, disabled: true, w: 172px)"#,
+                )
+            })
+            .join("\n")
+    );
     let mut ui = mount("app", theme, &["Button"], &body, DataStore::new());
     settle(&mut ui);
     assert!(
@@ -327,7 +330,10 @@ fn assert_disabled_button_contrast(theme: &str) {
         let ink = ui.tree.style(caption).unwrap().text_color;
         if variant == "Ghost" {
             assert_eq!(style.background.a, 0.0);
-            assert_eq!(style.border_color.a, 0.0);
+            assert_eq!(
+                style.border_color.a,
+                if theme == "high-contrast" { 1.0 } else { 0.0 }
+            );
         } else {
             assert_eq!(style.background.a, 1.0);
         }

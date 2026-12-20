@@ -15,7 +15,8 @@ export theme dark for AppTokens {
         clip = .BorderBox
     }
     slider {
-        track = #828DA5
+        track = #68768F
+        fill = #E4DFFF
     }
     text {
         primary = #F9FAFF

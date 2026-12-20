@@ -754,7 +754,7 @@ import "@fret_ui/app/core"
             &tester,
             Finder::Label("Ghost").and(Finder::Role(SemanticsRole::Button)),
         );
-        assert_eq!(tester.tree.bounds(ghost).unwrap().height, 36.0);
+        assert_eq!(tester.tree.bounds(ghost).unwrap().height, 40.0);
         let outline = only(
             &tester,
             Finder::Label("Outline").and(Finder::Role(SemanticsRole::Button)),

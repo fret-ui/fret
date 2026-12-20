@@ -260,7 +260,7 @@ PasswordInput(value <=> password, label: "Preview password", error: "Password is
         Finder::Role(SemanticsRole::Button).and(Finder::Label("Submit")),
     );
     let label = one(&ui, Finder::Key("field_label"));
-    let error = one(&ui, Finder::Key("field_hint"));
+    let error_text = part(&ui, "error_text");
     let error_message = part(&ui, "error");
     assert!(ui.tree.set_focus_in(ui.root(), input));
     assert!(ui.dispatch(InputEvent::TextCommit(SECRET.into())).consumed);
@@ -272,17 +272,17 @@ PasswordInput(value <=> password, label: "Preview password", error: "Password is
     let editor = published(&update, &a11y, input);
     assert_eq!(editor.role(), Role::PasswordInput);
     assert_eq!(editor.labelled_by(), [access_id(&a11y, label)]);
-    assert_eq!(
-        editor.described_by(),
-        [access_id(&a11y, error), access_id(&a11y, error_message)]
-    );
+    // With no separate hint, both relations target the same alert exactly once.
+    let alert = access_id(&a11y, error_message);
+    assert_eq!(editor.described_by(), [alert]);
+    assert_eq!(editor.error_message(), Some(alert));
     assert_eq!(published(&update, &a11y, error_message).role(), Role::Alert);
     assert_eq!(
         published(&update, &a11y, label).value(),
         Some("Preview password")
     );
     assert_eq!(
-        published(&update, &a11y, error).value(),
+        published(&update, &a11y, error_text).value(),
         Some("Password is required")
     );
     assert_eq!(editor.invalid(), Some(accesskit::Invalid::True));

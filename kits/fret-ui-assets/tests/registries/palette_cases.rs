@@ -31,7 +31,12 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
             .unwrap();
     let studio_row_height = tester.tree.bounds(studio_row).unwrap().height;
     assert_eq!(studio_row_height, 24.0, "keyed exposure stays on one line");
-    assert!(tester.tree.find_by_key(studio_row, "keyframe-diamond").is_some());
+    assert!(
+        tester
+            .tree
+            .find_by_key(studio_row, "keyframe-diamond")
+            .is_some()
+    );
     let frame = tester.tree.parent(project).unwrap();
     for (dark, app_rgb, studio_rgb) in [
         (true, [36, 40, 54], [27, 27, 27]),
@@ -50,7 +55,7 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
             tester.tree.style(studio).unwrap().background,
             color(studio_rgb)
         );
-        assert_eq!(tester.tree.bounds(frame).unwrap().height, 32.0);
+        assert_eq!(tester.tree.bounds(frame).unwrap().height, 36.0);
         assert_eq!(
             tester.tree.bounds(studio_row).unwrap().height,
             studio_row_height
@@ -477,6 +482,137 @@ export component Fixture() {
 }
 
 #[test]
+fn app_slider_ranges_and_invalid_thumbs_have_adjacent_contrast() {
+    use crate::craft_harness::{SceneBuilder, only, required_bounds};
+
+    for palette in APP_THEMES {
+        let theme = palette.replace('-', "_");
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, Slider, RangeSlider, {theme} }} from "@fret_ui/app"
+export component Scene() {{
+    state level: Number = 55.0
+    state range: List<Number> = [25.0, 75.0]
+    col(key: "surface", w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $AppTokens.surface.raised, color: $AppTokens.status.danger)
+        @theme(apply: {theme}) {{
+        Slider(value <=> level, aria_invalid: true, test_id: "single")
+        RangeSlider(value <=> range, aria_invalid: true, test_id: "range")
+    }}
+}}
+"#
+        );
+        let ui = SceneBuilder::new(&source, [300, 190]).mount();
+        let surface = keyed(&ui, "surface");
+        let danger = ui.tree.node_foreground(surface);
+        let background = ui.tree.style(surface).unwrap().background;
+        for (name, thumb_keys) in [
+            ("single", &["slider_thumb"][..]),
+            ("range", &["slider_thumb", "slider_upper_thumb"][..]),
+        ] {
+            let root = only(&ui, Finder::TestId(name));
+            let child = |key| ui.tree.find_by_key(root, key).unwrap();
+            let fill = required_bounds(&ui, child("slider_fill"));
+            let track = required_bounds(&ui, child("slider_track"));
+            assert!(fill.width > 0.0 && fill.width < track.width);
+            let track_ink = visual_qa::quad(&ui, track).0;
+            let (fill_ink, _, paint) = visual_qa::quad(&ui, fill);
+            if palette == "high-contrast" {
+                let decoration = ui
+                    .draw_list()
+                    .decoration(paint.unwrap().decoration.unwrap())
+                    .unwrap();
+                let [edge] = decoration.shadows else {
+                    panic!("expected one range separator");
+                };
+                assert!(edge.inset && edge.blur == 0.0 && edge.spread >= 1.0);
+                for adjacent in [fill_ink, track_ink] {
+                    assert!(
+                        contrast_over(edge.color, adjacent) >= 3.0,
+                        "{palette}/{name}"
+                    );
+                }
+            } else {
+                assert!(
+                    contrast_over(fill_ink, track_ink) >= 3.0,
+                    "{palette}/{name}"
+                );
+            }
+
+            let thumb_centers = thumb_keys
+                .iter()
+                .map(|key| {
+                    let node = child(key);
+                    let style = ui.tree.style(node).unwrap();
+                    assert_eq!(style.border_color, danger, "{palette}/{name}/{key}");
+                    for adjacent in [style.background, background] {
+                        assert!(
+                            contrast_over(style.border_color, adjacent) >= 3.0,
+                            "{palette}/{name}/{key}"
+                        );
+                    }
+                    let bounds = required_bounds(&ui, node);
+                    bounds.x + bounds.width / 2.0
+                })
+                .collect::<Vec<_>>();
+            let last = thumb_centers.last().unwrap();
+            assert!(
+                (fill.x + fill.width - last).abs() <= 1.0,
+                "{palette}/{name}: {fill:?}, {thumb_centers:?}"
+            );
+            if let [lower, _] = thumb_centers.as_slice() {
+                assert!(
+                    (fill.x - lower).abs() <= 1.0,
+                    "{palette}/{name}: {fill:?}, {thumb_centers:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn app_progress_contrast_holds_through_pulse_and_reduced_motion() {
+    use crate::craft_harness::{SceneBuilder, contrast_ratio, pixel_luminance, required_bounds};
+    use fret_test::golden::CpuGoldenRenderer;
+
+    for palette in APP_THEMES {
+        let theme = palette.replace('-', "_");
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, ProgressBar, {theme} }} from "@fret_ui/app"
+export component Scene() {{
+    col(w: 100%, h: 100%, pad: 12dp, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+        ProgressBar(label: "Analyzing")
+    }}
+}}
+"#
+        );
+        for reduced in [false, true] {
+            let mut ui = SceneBuilder::new(&source, [260, 80])
+                .reduced_motion(reduced)
+                .mount();
+            let fill = required_bounds(&ui, package_fixtures::part(&ui, "fill"));
+            let track = required_bounds(&ui, package_fixtures::part(&ui, "track"));
+            let mut renderer = CpuGoldenRenderer::default();
+            let samples = [0, 300, 300, 300, 300].map(|ms| {
+                ui.pump(Duration::from_millis(ms)).unwrap();
+                let image = renderer.capture(&ui).unwrap().image;
+                let sample = |x, y| pixel_luminance(image.pixel(x as u32, y as u32).unwrap());
+                let filled = sample(fill.x + fill.width / 2.0, fill.y + fill.height / 2.0);
+                let unfilled = sample(track.x + track.width * 0.75, track.y + track.height / 2.0);
+                let ratio = contrast_ratio(filled, unfilled);
+                assert!(ratio >= 3.0, "{palette}/reduced={reduced}: {ratio:.2}:1");
+                filled
+            });
+            assert_eq!(
+                samples.iter().all(|&value| value == samples[0]),
+                reduced,
+                "{palette}: {samples:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn studio_high_contrast_theme_matches_the_surface_preference_and_contrast_targets() {
     let size = [160, 32];
     let mut pack = RegistryFixture::read("studio");
@@ -713,11 +849,27 @@ export component Fixture() {{
         for (name, node) in [("tab", selected_tab), ("segment", checked_seg)] {
             let style = ui.tree.style(node).unwrap();
             if expected_hc {
-                assert_eq!(style.background, palette("$accent.primary"), "{theme_expr}/{name}");
-                assert_eq!(style.text_color, palette("$text.on-accent"), "{theme_expr}/{name}");
+                assert_eq!(
+                    style.background,
+                    palette("$accent.primary"),
+                    "{theme_expr}/{name}"
+                );
+                assert_eq!(
+                    style.text_color,
+                    palette("$text.on-accent"),
+                    "{theme_expr}/{name}"
+                );
             } else {
-                assert_eq!(style.background, palette("$surface.raised"), "{theme_expr}/{name}");
-                assert_eq!(style.text_color, palette("$accent.primary"), "{theme_expr}/{name}");
+                assert_eq!(
+                    style.background,
+                    palette("$surface.raised"),
+                    "{theme_expr}/{name}"
+                );
+                assert_eq!(
+                    style.text_color,
+                    palette("$accent.primary"),
+                    "{theme_expr}/{name}"
+                );
             }
         }
     }

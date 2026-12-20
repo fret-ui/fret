@@ -371,6 +371,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
         let pack = &pack;
         let stories = [
             ("@fret_ui/stories/app/controls.fret", (720.0, 760.0)),
+            ("@fret_ui/stories/src/app/list_detail.fret", (960.0, 640.0)),
             ("@fret_ui/stories/app/datetime.fret", (768.0, 440.0)),
             ("@fret_ui/stories/app/pin_input.fret", (560.0, 544.0)),
             ("@fret_ui/stories/app/tag_input.fret", (560.0, 420.0)),
@@ -413,13 +414,15 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { Empty, HoldButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
+import { Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
+import { Icons } from "@fret_ui/icons"
 
 export component Story() {
     state secret: Secret<String> = ""
     state limits: List<Number> = [20.0, 80.0]
     col(w: 640px, gap: 8px) @theme(apply: light) {
         HoldButton(label: "Hold to export")
+        IconButton &close(icon: $Icons.close, a11y_label: "Close")
         Empty &empty(title: "No exports")
         NumberField &number(label: "Retries", value: 2)
         PinInput &pin(label: "Code")
@@ -443,6 +446,7 @@ export component Story() {
     components.extend(live_component_names(&pack, &ui, &catalog));
     let mount = ui.mounted().unwrap();
     for (path, name, handle) in [
+        ("components/button.fret", "IconButton", "close"),
         ("components/empty_state.fret", "Empty", "empty"),
         ("components/field.fret", "NumberField", "number"),
         ("components/pin_input.fret", "PinInput", "pin"),

@@ -248,7 +248,7 @@ fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
             "light",
             "data_table_viewport",
             "DataTable(viewport_height: 120)",
-            [30.0, 47.2],
+            [32.0, 47.2],
         ),
         (
             "studio",

@@ -3,7 +3,7 @@ import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 export(package) skin StudioButtonSkin {
     align_x: .center
@@ -59,6 +59,7 @@ export component IconButton(
     row &trigger(
         key: key,
         skin: StudioIconButtonSkin,
+        size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
         align_x: .center,
         align_y: .center,
         ...root,

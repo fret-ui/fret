@@ -205,7 +205,9 @@ export component Scene() {
     };
     let [width, height] = editors(&scaled);
     assert!(width > 0.0 && width < viewport[0] as f32);
-    assert!(height > editors(&normal)[1] * 1.5);
+    // Regular density reserves 36dp minus two 4dp insets. At 2x, 1.25rem wins.
+    assert_eq!(editors(&normal)[1], 28.0);
+    assert_eq!(height, 40.0);
     let draw = scaled.draw_list();
     let mut masked_glyphs = 0;
     for command in draw.commands() {

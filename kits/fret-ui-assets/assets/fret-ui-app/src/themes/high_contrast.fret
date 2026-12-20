@@ -16,6 +16,7 @@ export theme high_contrast for AppTokens {
     }
     slider {
         track = #A2A2A2
+        fill = $AppTokens.accent.primary
     }
     text {
         primary = #FFFFFF

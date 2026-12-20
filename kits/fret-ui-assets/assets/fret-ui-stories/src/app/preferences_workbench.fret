@@ -13,8 +13,17 @@ export struct Preferences {
     restore: Bool = true
 }
 
-// Share the draft and committed baseline across windows. A reset writes the whole draft at once.
+// Apply field intents to the host draft, then publish one authoritative snapshot to all windows.
+// Reset replaces the draft as a group.
 extern shared_preferences: Preferences? = "preferences.draft"
+
+extern draft_density: RowKey? = "preferences.draft.density"
+
+extern draft_palette: RowKey? = "preferences.draft.palette"
+
+extern draft_autosave: Bool = "preferences.draft.autosave"
+
+extern draft_restore: Bool = "preferences.draft.restore"
 
 extern readonly saved_preferences: Preferences? = "preferences.saved"
 
@@ -32,11 +41,14 @@ const palettes: List<app::ChoiceItem> = [
     { id: 3u64, label: "High contrast" },
 ]
 
-component PreferencesPage(current: Preferences, saved: Preferences) {
-    event change(Preferences)
+export component PreferencesWorkbench() {
+    state local: Preferences = defaults
+    let current = shared_preferences ?? local
+    let saved = saved_preferences ?? defaults
     let dirty = current.density != saved.density || current.palette != saved.palette || current.autosave != saved.autosave || current.restore != saved.restore
     col(
-        w: 100%,
+        key: "preferences_workbench",
+        w: 100vw,
         h: 100vh,
         pad: $app::AppTokens.space.lg,
         gap: $app::AppTokens.space.md,
@@ -77,7 +89,13 @@ component PreferencesPage(current: Preferences, saved: Preferences) {
                         selected: current.palette,
                         w: 100%,
                     ) {
-                        on change(key) => emit self::change({ ...current, palette: key })
+                        on change(key) => {
+                            if shared_preferences != null {
+                                emit write_intent(draft_palette, key)
+                            } else {
+                                set local.palette = key
+                            }
+                        }
                     }
                 }
                 app::SettingsRow(label: "Density", stacked: true) {
@@ -87,7 +105,13 @@ component PreferencesPage(current: Preferences, saved: Preferences) {
                         selected: current.density,
                         w: 100%,
                     ) {
-                        on change(key) => emit self::change({ ...current, density: key })
+                        on change(key) => {
+                            if shared_preferences != null {
+                                emit write_intent(draft_density, key)
+                            } else {
+                                set local.density = key
+                            }
+                        }
                     }
                 }
             }
@@ -98,7 +122,13 @@ component PreferencesPage(current: Preferences, saved: Preferences) {
                     divider: true,
                 ) {
                     app::Switch(label: "Auto-save", checked: current.autosave) {
-                        on change(value) => emit self::change({ ...current, autosave: value })
+                        on change(value) => {
+                            if shared_preferences != null {
+                                emit write_intent(draft_autosave, value)
+                            } else {
+                                set local.autosave = value
+                            }
+                        }
                     }
                 }
                 app::SettingsRow(
@@ -106,7 +136,13 @@ component PreferencesPage(current: Preferences, saved: Preferences) {
                     description: "Reopen your workspace on launch.",
                 ) {
                     app::Switch(label: "Restore windows", checked: current.restore) {
-                        on change(value) => emit self::change({ ...current, restore: value })
+                        on change(value) => {
+                            if shared_preferences != null {
+                                emit write_intent(draft_restore, value)
+                            } else {
+                                set local.restore = value
+                            }
+                        }
                     }
                 }
             }
@@ -124,22 +160,15 @@ component PreferencesPage(current: Preferences, saved: Preferences) {
             fill primary {
                 col(w: clamp(0dp, 7rem, 100%)) {
                     app::Button(label: "Reset", variant: .Outline, block: true, disabled: !dirty) {
-                        on activate => emit self::change(saved)
+                        on activate => {
+                            if shared_preferences != null {
+                                emit write_intent(shared_preferences, saved)
+                            } else {
+                                set local = saved
+                            }
+                        }
                     }
                 }
-            }
-        }
-    }
-}
-
-export component PreferencesWorkbench() {
-    state local: Preferences = defaults
-    PreferencesPage(current: shared_preferences ?? local, saved: saved_preferences ?? defaults) {
-        on change(next) => {
-            if shared_preferences != null {
-                emit write_intent(shared_preferences, next)
-            } else {
-                set local = next
             }
         }
     }

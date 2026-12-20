@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, ActionButtonSkin } from "./button.fret"
+import { AppTextSkin, ActionButtonSkin, action_button_height } from "./button.fret"
 
 import { FieldMessageMode, form_message_mode } from "./field.fret"
 
@@ -45,6 +45,7 @@ export component Form(
             if show_reset {
                 row(
                     skin: ActionButtonSkin(variant: .Outline),
+                    h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
                     a11y_label: reset_label,
                     disabled: disabled,
                 ) as export part reset: Skin<Paint, Typography> {
@@ -54,8 +55,12 @@ export component Form(
         }
         slot submit {
             if show_submit {
-                row(skin: ActionButtonSkin, a11y_label: submit_label, disabled: disabled)
-                    as export part trigger: Skin<Paint, Typography> {
+                row(
+                    skin: ActionButtonSkin,
+                    h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
+                    a11y_label: submit_label,
+                    disabled: disabled,
+                ) as export part trigger: Skin<Paint, Typography> {
                     text(submit_label, selectable: false)
                 }
             }

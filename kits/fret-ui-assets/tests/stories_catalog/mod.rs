@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use fret_core::{
-    SeatId, UiAction,
+    InputEvent, KeyCode, KeyStroke, SeatId, UiAction,
     layout::ViewportMetrics,
     semantics::{SemanticsFlags, SemanticsRole},
 };
@@ -205,6 +205,82 @@ fn mount_story_batch(batch: usize, batches: usize) {
 }
 
 story_batches!(mount_story_batch);
+
+#[test]
+fn controls_story_resets_every_draft_by_keyboard_and_pointer() {
+    let provider = BuiltinAssetProvider::new();
+    let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
+    let story = catalog.get("app.controls").unwrap();
+    let source = r#"@fret(1)
+import "@fret_ui/stories/app/controls.fret" as controls
+export component Story() {
+    col(key: "story_scope", w: 100%, h: 100%) { controls::Story() }
+}
+"#;
+    let mut ui = mount(package_fixtures::fixture(source), story);
+    let scope = ui.tree.find_by_key(ui.root(), "story_scope").unwrap();
+    let [controls] = ui.tree.children(scope) else {
+        panic!("expected the controls story inside its wrapper");
+    };
+    let controls = *controls;
+    let reset = Finder::Label("Reset controls").and(Finder::Role(SemanticsRole::Button));
+    let [reset_id] = reset.find(&ui.snapshot())[..] else {
+        panic!("expected one reset button");
+    };
+    let fixtures = [
+        ("name", "Atlas".into(), "New project".into()),
+        ("workspace_name", "".into(), "New workspace".into()),
+        ("workspace", 1u64.into(), 2u64.into()),
+        ("current_step", 1u64.into(), 2u64.into()),
+        (
+            "checked",
+            UiValue::List([1u64.into()].into()),
+            UiValue::List([2u64.into()].into()),
+        ),
+        (
+            "selected",
+            UiValue::List([1u64.into()].into()),
+            UiValue::List([2u64.into()].into()),
+        ),
+        ("enabled", false.into(), true.into()),
+        ("score", 3.5.into(), 1.5.into()),
+        (
+            "range",
+            UiValue::List([25.0.into(), 75.0.into()].into()),
+            UiValue::List([10.0.into(), 45.0.into()].into()),
+        ),
+    ];
+    let drafts = fixtures.map(|(name, initial, edited)| {
+        let path = ui
+            .mounted()
+            .unwrap()
+            .state_path(Some(controls), name)
+            .unwrap_or_else(|| panic!("missing Controls state {name}"));
+        assert_eq!(ui.store.get(path), Some(&initial), "{name}");
+        (path, initial, edited)
+    });
+    for keyboard in [true, false] {
+        for (path, _, edited) in &drafts {
+            assert!(ui.store.set(*path, edited.clone()));
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        if keyboard {
+            assert!(ui.tree.set_focus_in(ui.root(), reset_id));
+            let stroke = KeyStroke::logical(KeyCode::Enter, Default::default());
+            ui.dispatch(InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            });
+            ui.dispatch(InputEvent::KeyUp { stroke });
+        } else {
+            ui.click(&reset, true).unwrap();
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        for (path, initial, _) in &drafts {
+            assert_eq!(ui.store.get(*path), Some(initial));
+        }
+    }
+}
 
 #[test]
 fn controls_story_drags_the_range_and_switches_palettes() {

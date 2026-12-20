@@ -15,7 +15,8 @@ export component SettingsRow(
         w: 100%,
         h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
         dir: stacked ? .col : .row,
-        align_x: stacked ? .stretch : .start,
+        wrap: !stacked,
+        align_x: stacked ? .stretch : .end,
         align_y: stacked ? .start : .center,
         gap: $AppDensityTokens.control.pad_x,
         pad_y: $AppDensityTokens.control.pad_y,
@@ -29,7 +30,7 @@ export component SettingsRow(
         ...root,
     ) as export part root: Skin<Layout, Paint, Typography> {
         row(
-            w: stacked ? 100% : clamp(0dp, 1fr, .unbounded),
+            w: stacked ? 100% : clamp(8rem, 1fr, .unbounded),
             gap: $AppTokens.space.sm,
             align_y: .center,
         ) {
@@ -59,8 +60,10 @@ export component SettingsRow(
                 ) as export part unit: Skin<Paint, Typography>
             }
         }
-        slot trailing {
-            slot
+        row(w: clamp(0dp, .fit, 100%), wrap: true, align_y: .center) {
+            slot trailing {
+                slot
+            }
         }
     }
 }

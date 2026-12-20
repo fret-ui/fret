@@ -3,11 +3,12 @@ import { LayoutOrientation } from "./separator.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
+    let contrast = $AppTokens.contrast.high
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.strong }
     radius: $AppTokens.radius.md == 0dp ? 0dp : min($AppTokens.radius.pill, 9dp)
@@ -17,7 +18,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
     when (.pressed || .active) && !.disabled {
         bg: $AppTokens.accent.primary
         border_color: $AppTokens.accent.primary
-        when $AppTokens.contrast.high {
+        when contrast || .high_contrast {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }
@@ -52,6 +53,9 @@ export component Slider<T>(
 ) wraps headless::Slider {
     event change(T)
     let vertical = orientation == .Vertical
+    let coarse = $env.pointer_coarse
+    let cross_size = app_target(coarse, $AppDensityTokens.control.height)
+    let track_thickness = 5dp
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -90,14 +94,16 @@ export component Slider<T>(
             }
         }
         stack(
-            w: vertical ? $AppDensityTokens.control.height : 100%,
-            h: vertical ? 160dp : $AppDensityTokens.control.height,
+            w: vertical ? cross_size : 100%,
+            h: vertical ? 160dp : cross_size,
+            overflow: coarse ? .clip : .visible,
         ) {
             // Base uses the track's cross-axis size for the fill and centers thumbs on it.
             stack(
-                w: vertical ? 5dp : 100%,
-                h: vertical ? 100% : 5dp,
-                hit_slop: 8dp,
+                w: vertical ? track_thickness : 100%,
+                h: vertical ? 100% : track_thickness,
+                // The outer box reserves the expanded target and clips slop at adjacent controls.
+                hit_slop: coarse ? (app_target(coarse, 0dp) - track_thickness) / 2 : 8dp,
                 anchor: .center,
             ) as export part track: Skin<Paint> {
                 frame(
@@ -113,7 +119,7 @@ export component Slider<T>(
                     w: vertical ? 100% : 0px,
                     h: vertical ? 0px : 100%,
                     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                    bg: $AppTokens.accent.primary,
+                    bg: $AppTokens.slider.fill,
                     a11y: .decorative,
                     hit: .none,
                 ) as export part fill: Skin<Paint> {
