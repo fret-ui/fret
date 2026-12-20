@@ -25,14 +25,16 @@ pub(super) const TABLE_SKINS: [(&str, &str, &str, &str); 2] = [
     (
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes"
+import { compact } from "@fret_ui/app/themes"
 
 import { DataTable, DataTableColumn } from "@fret_ui/app"
 
 extern headings: List<DataTableColumn>
 
 export component Main() {
-    DataTable(label: "Files", viewport_height: 90, columns: headings, w: 300px)
+    // Both replay skins use three 30px bands. Compact allows the requested row height.
+    DataTable(label: "Files", row_height: 30, viewport_height: 90, columns: headings, w: 300px)
+        @theme(apply: compact)
 }
 "#,
         "data_table",

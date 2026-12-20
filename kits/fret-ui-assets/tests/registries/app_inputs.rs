@@ -18,6 +18,197 @@ use crate::{
     palette::registry_palette,
 };
 
+#[test]
+fn combobox_field_blocks_submit_and_focuses_the_trigger() {
+    let mut store = DataStore::new();
+    let error = store.path("error");
+    assert!(store.set(error, text("")));
+    let mut ui = mount_registry_fixture(
+        "app",
+        "Fixture",
+        r#"@fret(1)
+import { Combobox, Form, Input } from "@fret_ui/app/core"
+extern readonly error: String
+action submitted()
+export component Fixture() {
+    state region: RowKey? = null
+    Form(label: "Deploy", show_submit: true) {
+        on submit => emit submitted()
+        Combobox(label: "Region", value <=> region, error: error, required: true,
+            items: [{id: 1u64, label: "East"}], test_id: "region") {
+            fill error { text("Check the region", key: "region_error", selectable: true) }
+        }
+        Input(label: "Name", required: true, value: "Atlas")
+    }
+}
+"#
+        .into(),
+        (320.0, 300.0),
+        store,
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let submit = Finder::Label("Submit").and(Finder::Role(SemanticsRole::Button));
+    let [field] = Finder::TestId("region").find(&ui.snapshot())[..] else {
+        panic!("missing Combobox Field");
+    };
+    let [trigger] = Finder::Label("Region")
+        .and(Finder::Role(SemanticsRole::ComboBox))
+        .find(&ui.snapshot())[..]
+    else {
+        panic!("missing Combobox trigger");
+    };
+    let alert = ui.tree.find_by_key(field, "field_error").unwrap();
+    let assert_error = |ui: &FretTester, visible| {
+        let alerts = Finder::Role(SemanticsRole::Alert).find(&ui.snapshot());
+        assert_eq!(alerts, if visible { vec![alert] } else { vec![] });
+        assert_eq!(
+            ui.tree.style(alert).unwrap().opacity,
+            if visible { 1.0 } else { 0.0 }
+        );
+        assert_eq!(
+            ui.tree.semantic_error_message_target(trigger),
+            visible.then_some(alert)
+        );
+        assert_eq!(
+            ui.tree.semantic_node(trigger).unwrap().described_by,
+            visible.then_some(alert)
+        );
+        check_a11y_invariants(&ui.snapshot()).unwrap();
+    };
+    assert_error(&ui, false);
+    ui.click(&submit, true).unwrap();
+    assert!(ui.take_output().actions.is_empty());
+    assert_eq!(ui.tree.focused(), Some(trigger));
+    assert_error(&ui, true);
+
+    key(&mut ui, KeyCode::Arrow(fret_core::NavDirection::Down));
+    ui.pump_until_settled().unwrap();
+    ui.click(
+        &Finder::Label("East").and(Finder::Role(SemanticsRole::Option)),
+        true,
+    )
+    .unwrap();
+    ui.pump_until_settled().unwrap();
+    assert_error(&ui, false);
+
+    assert!(ui.store.set(error, text("Region is unavailable")));
+    ui.pump(Duration::ZERO).unwrap();
+    ui.click(&submit, true).unwrap();
+    assert!(ui.take_output().actions.is_empty());
+    assert_error(&ui, true);
+    assert_eq!(ui.tree.focused(), Some(trigger));
+    assert!(ui.store.set(error, text("")));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_error(&ui, false);
+
+    let control = ui.base.control(field).unwrap();
+    let validation = ui
+        .base
+        .begin_field_validation(&mut ui.tree, control)
+        .unwrap();
+    ui.click(&submit, true).unwrap();
+    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.base.resolve_field_validation(
+        &mut ui.tree,
+        validation,
+        Err(fret_base::WriteRejection {
+            code: "server".into(),
+            message: "Region could not be validated".into(),
+        })
+    ));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_error(&ui, true);
+    let validation = ui
+        .base
+        .begin_field_validation(&mut ui.tree, control)
+        .unwrap();
+    assert!(
+        ui.base
+            .resolve_field_validation(&mut ui.tree, validation, Ok(()))
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    assert_error(&ui, false);
+    ui.click(&submit, true).unwrap();
+    let output = ui.take_output();
+    let [submission] = output.actions.as_slice() else {
+        panic!("{output:?}");
+    };
+    assert!(
+        matches!(submission, fret_core::UiAction::Trigger { action, .. }
+        if ui.store.action_interner().resolve(*action) == Some("submitted"))
+    );
+}
+
+#[test]
+fn reserve_message_mode_hides_custom_errors_until_invalid() {
+    let mut store = DataStore::new();
+    let error = store.path("error");
+    assert!(store.set(error, text("")));
+    let mut ui = mount_registry_fixture(
+        "app",
+        "Fixture",
+        r#"@fret(1)
+import { Field, FieldGroup, Form } from "@fret_ui/app/core"
+extern readonly error: String
+component Custom(mode: FieldMessageMode?, id: String) {
+    Field(label: id, message_mode: mode, error: error, test_id: id) {
+        fill error {
+            col(key: "custom_reserve_error") {
+                text("Fix this field", selectable: true)
+                text("Review the supplied value", selectable: true)
+            }
+        }
+        text_input(w: 100%, h: 32dp, a11y_label: id)
+    }
+}
+import { FieldMessageMode } from "@fret_ui/app/core"
+export component Fixture() {
+    col(w: 100%, gap: 8dp) {
+        Custom(mode: .Reserve, id: "direct")
+        Form(label: "Form", show_submit: true) {
+            Custom(mode: null, id: "form")
+            FieldGroup(title: "Inherit") { Custom(mode: null, id: "inherited_group") }
+        }
+        FieldGroup(title: "Group", message_mode: .Reserve) { Custom(mode: null, id: "group") }
+    }
+}
+"#
+        .into(),
+        (380.0, 640.0),
+        store,
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let fields = ["direct", "form", "inherited_group", "group"]
+        .map(|id| Finder::TestId(id).find(&ui.snapshot())[0]);
+    let heights = fields.map(|field| ui.tree.bounds(field).unwrap().height);
+    let glyphs_without_errors = ui.draw_list().glyphs().len();
+    for (message, visible) in [("", false), ("Invalid", true), ("", false)] {
+        let _ = ui.store.set(error, text(message));
+        ui.pump(Duration::ZERO).unwrap();
+        for (field, height) in fields.into_iter().zip(heights) {
+            let alert = ui.tree.find_by_key(field, "field_error").unwrap();
+            assert_eq!(
+                ui.tree.style(alert).unwrap().opacity,
+                if visible { 1.0 } else { 0.0 }
+            );
+            assert_eq!(ui.tree.bounds(field).unwrap().height, height);
+        }
+        let glyphs = ui.draw_list().glyphs().len();
+        if visible {
+            assert!(glyphs > glyphs_without_errors);
+        } else {
+            assert_eq!(glyphs, glyphs_without_errors);
+        }
+        assert_eq!(
+            Finder::Role(SemanticsRole::Alert)
+                .find(&ui.snapshot())
+                .len(),
+            if visible { 4 } else { 0 }
+        );
+        check_a11y_invariants(&ui.snapshot()).unwrap();
+    }
+}
+
 fn check_pointer_cue(tester: &mut FretTester, label: &str, action: &str, uri: &str) -> NodeId {
     let finder = Finder::Label(label).and(Finder::Role(SemanticsRole::Button));
     let [node] = finder.find(&tester.snapshot()).try_into().unwrap();
@@ -621,8 +812,8 @@ export component Fixture() {
     );
     let icon_rect = ui.tree.bounds(icon_trigger).unwrap();
     assert!(
-        (icon_rect.width - icon_rect.height).abs() < 0.01 && (icon_rect.width - 32.0).abs() < 0.01,
-        "ButtonSize::Icon must stay square, got {icon_rect:?}"
+        (icon_rect.width - icon_rect.height).abs() < 0.01 && (icon_rect.width - 36.0).abs() < 0.01,
+        "Regular ButtonSize::Icon must be a 36dp square, got {icon_rect:?}"
     );
 
     // Clickable left edge (x + 4) and right edge (x + w - 4) on PressButton.
@@ -913,15 +1104,12 @@ export component Fixture() {
     }
     let replace_editor = ui.tree.find_by_key(replace_root, "input").unwrap();
     let replace_sem = ui.tree.semantic_node(replace_editor).unwrap();
-    let replace_err_text = ui
-        .tree
-        .find_by_key(replace_root, "field_error_text")
-        .unwrap();
+    let replace_error = ui.tree.find_by_key(replace_root, "field_error").unwrap();
     assert_eq!(
         replace_sem.labelled_by,
         ui.tree.find_by_key(replace_root, "field_label")
     );
-    assert_eq!(replace_sem.described_by, Some(replace_err_text));
+    assert_eq!(replace_sem.described_by, Some(replace_error));
     assert!(
         ui.tree
             .semantic_error_message_target(replace_editor)
@@ -971,7 +1159,7 @@ export component Fixture() {
     );
     assert_eq!(
         ui.tree.semantic_node(async_root).unwrap().described_by,
-        Some(async_err_text)
+        Some(async_error)
     );
     assert!(
         ui.tree

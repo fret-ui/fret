@@ -6,6 +6,7 @@ import {
     ValidatedAppControl,
     Button,
     ActionButtonSkin,
+    action_button_height,
     ButtonValidationSkin,
 } from "./button.fret"
 
@@ -20,6 +21,7 @@ component SafeAction(label: String, request_cancel: Bool) {
     event cancel()
     row(
         key: "confirm_dialog_cancel",
+        h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
         skin: [ActionButtonSkin(variant: .Outline), ButtonValidationSkin(variant: .Outline)],
         a11y_label: label,
     ) as export part safe_action: Skin<Paint, Typography> {

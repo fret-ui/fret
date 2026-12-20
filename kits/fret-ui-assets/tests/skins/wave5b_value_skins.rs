@@ -609,8 +609,15 @@ col(w: 164px, gap: 8px, direction: .{direction}) {{
                 (marker(short) - marker(long)).abs() <= 1.0,
                 "{direction}/{role:?}"
             );
+            let short_bounds = ui.tree.bounds(short).unwrap();
+            let long_bounds = ui.tree.bounds(long).unwrap();
             assert!(
-                ui.tree.bounds(long).unwrap().height > ui.tree.bounds(short).unwrap().height + 12.0
+                long_bounds.width <= 164.0,
+                "{direction}/{role:?}, {long_bounds:?}"
+            );
+            assert!(
+                long_bounds.height > short_bounds.height + 12.0,
+                "{direction}/{role:?}, short={short_bounds:?}, long={long_bounds:?}"
             );
         }
         for label in [

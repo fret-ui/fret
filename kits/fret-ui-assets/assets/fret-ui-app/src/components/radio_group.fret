@@ -5,6 +5,8 @@ import { ActivationMode } from "./tabs.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
+import { app_target } from "../themes/comfortable.fret"
+
 import { AppTextSkin } from "./button.fret"
 
 import { ChoiceItem } from "./select.fret"
@@ -54,8 +56,12 @@ export component RadioGroup(
             for item in items key item.id {
                 row &option(
                     key: "radio_option",
-                    w: orientation == .Vertical ? 100% : clamp(0px, .fit, 100%),
-                    skin: ChoiceControlSkin(invalid: aria_invalid),
+                    w: orientation == .Vertical ? 100% : clamp(
+                        app_target($env.pointer_coarse, 0dp),
+                        .fit,
+                        100%,
+                    ),
+                    skin: ChoiceControlSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
                     item_key: item.id,
                     a11y_label: item.label,
                     disabled: item.disabled,

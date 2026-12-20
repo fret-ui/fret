@@ -111,7 +111,7 @@ fn app_select_and_command_results_keep_their_chrome() {
     // The label fills the space between the leading gutter and the chevron.
     assert_eq!(tree.style(value).unwrap().w, Some(AxisSizing::Fr(1.0)));
     assert_eq!(style.background, palette("$surface.input"));
-    assert_eq!(style.border_color, palette("$border.strong"));
+    assert_eq!(style.border_color, palette("$border.input"));
     assert_eq!(style.border_width, 1.0);
     let trigger_bounds = tree.bounds(trigger).unwrap();
     let value_bounds = tree.bounds(value).unwrap();
@@ -186,7 +186,7 @@ fn app_select_and_command_results_keep_their_chrome() {
             matches!(
                 style.h,
                 Some(AxisSizing::BoundedFit {
-                    min: Length::Px(28.0),
+                    min: Length::Px(32.0),
                     ..
                 })
             ),

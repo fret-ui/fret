@@ -233,7 +233,7 @@ export component Scene() {{
         capture_fixture(&mut ui, &format!("app_{name}.png"));
         let point = center(visual(&ui, button));
         for (phase, fill) in [
-            (None, "$accent.primary"),
+            (None, "$accent.solid_selected"),
             (Some(PointerPhase::Move([0.0; 2])), "$accent.hover"),
             (
                 Some(PointerPhase::Down(PointerButton::Primary)),

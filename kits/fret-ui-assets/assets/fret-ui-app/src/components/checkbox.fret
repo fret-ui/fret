@@ -1,11 +1,13 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { app_target } from "../themes/comfortable.fret"
+
 import { Icons } from "@fret_ui/icons"
 
 import { FocusSkin } from "./button.fret"
 
-export(package) skin ChoiceControlSkin(invalid: Bool = false) {
+export(package) skin ChoiceControlSkin(invalid: Bool = false, coarse: Bool = false) {
     pad_x: $AppTokens.space.xs
     pad_y: $AppTokens.space.xs
     align_y: .center
@@ -16,6 +18,7 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false) {
     line_height: 1.4x
     color: $AppTokens.text.primary
     cursor: .default
+    when coarse { h: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled {
@@ -78,8 +81,8 @@ export component Checkbox(
     event change(Bool?)
     row &trigger(
         key: "checkbox",
-        w: 100%,
-        skin: ChoiceControlSkin(invalid: aria_invalid),
+        w: clamp(app_target($env.pointer_coarse, 0dp), .fit, 100%),
+        skin: ChoiceControlSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
         ...root,
         value <=>? checked,
         a11y_label: label,

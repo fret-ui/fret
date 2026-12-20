@@ -3,15 +3,19 @@ import { ActivationMode } from "./tabs.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
 
 import { ChoiceItem } from "./select.fret"
 
 import { FocusSkin } from "./button.fret"
 
-skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false) {
+skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Bool = false) {
     let contrast = high_contrast || $AppTokens.contrast.high
-    h: clamp($AppDensityTokens.control.segment_height, .fit, .unbounded)
+    h: clamp(
+        app_target(coarse, app_row_min_height($AppDensityTokens.control.segment_height)),
+        .fit,
+        .unbounded,
+    )
     align_x: .center
     align_y: .center
     pad_x: $AppDensityTokens.control.pad_x
@@ -66,7 +70,10 @@ skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false) {
             border_color: contrast ? $AppTokens.border.strong : $AppTokens.border.default
         }
         when !.checked { bg: $AppTokens.surface.elevated }
-        when contrast { border_style: .dashed }
+        when contrast {
+            border_style: .dashed
+            border_color: $AppTokens.border.strong
+        }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     ...FocusSkin(invalid: invalid)
@@ -91,6 +98,7 @@ export component SegmentedControl(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::RadioGroup {
     event change(RowKey)
+    let minimum = app_target($env.pointer_coarse, 0dp)
     row(
         w: equal_width ? 100% : clamp(0dp, .fit, 100%),
         wrap: true,
@@ -114,15 +122,19 @@ export component SegmentedControl(
         }
         for item in items key item.id {
             frame(
-                skin: SegmentSkin(invalid: aria_invalid, high_contrast: $env.prefers_high_contrast),
-                w: clamp(0dp, .fit, 100%),
+                skin: SegmentSkin(
+                    invalid: aria_invalid,
+                    high_contrast: $env.prefers_high_contrast,
+                    coarse: $env.pointer_coarse,
+                ),
+                w: clamp(minimum, .fit, 100%),
                 item_key: item.id,
                 a11y_label: item.label,
                 disabled: item.disabled,
                 aria_invalid: aria_invalid,
             ) as export part item: Skin<Paint, Typography> {
                 when equal_width {
-                    w: 1fr
+                    w: clamp(minimum, 1fr, .unbounded)
                     self_align_y: .stretch
                 }
                 text(item.label, overflow_wrap: .anywhere, selectable: false)

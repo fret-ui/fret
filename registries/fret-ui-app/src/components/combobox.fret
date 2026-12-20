@@ -9,7 +9,13 @@ import { TagBorder } from "./tag.fret"
 
 import { AppTextSkin, AppControl } from "./button.fret"
 
-import { FieldMessageMode, FieldSkin, SingleLineEditorInk, form_message_mode } from "./field.fret"
+import {
+    Field,
+    FieldMessageMode,
+    FieldSkin,
+    SingleLineEditorInk,
+    form_message_mode,
+} from "./field.fret"
 
 import {
     ChoiceItem,
@@ -52,6 +58,7 @@ export component Combobox(
     description: String = "",
     error: String = "",
     required: Bool = false,
+    required_message: String = "",
     message_mode: FieldMessageMode? = null,
     placeholder: String = "Choose an option",
     search_label: String = "Filter options",
@@ -67,21 +74,119 @@ export component Combobox(
     inout open: Bool? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::Combobox {
+) {
     event retry()
     event dismiss()
-    consume form_message_mode as inherited_mode
-    let resolved_mode = message_mode ?? inherited_mode ?? .Auto
-    let results_limit = choice_results_limit(results_height * 1dp)
-    let has_error = error != ""
-    let replace_hint = resolved_mode == .ReplaceHint
-    let hide_hint = replace_hint && has_error
-    col &host(
-        w: 100%,
-        gap: $AppTokens.space.xs,
-        skin: AppTextSkin,
-        text_style: $AppTokens.font.body,
+
+    Field(
+        label: label,
+        description: description,
+        error: error,
+        required: required,
+        required_message: required_message,
+        message_mode: message_mode,
+        disabled: disabled,
         ...root,
+    ) as export part root = root: Skin<Paint> {
+        fill(invalid) {
+            ComboboxControl(
+                items: items,
+                virtualized: virtualized,
+                local_filter: local_filter,
+                adapter: adapter,
+                value <=>? value,
+                label: label,
+                invalid: invalid,
+                placeholder: placeholder,
+                search_label: search_label,
+                selected_items: selected_items,
+                loading: loading,
+                load_error: load_error,
+                results_revision: results_revision,
+                query_revision: query_revision,
+                results_height: results_height,
+                open <=>? open,
+                disabled: disabled,
+            ) {
+                on dismiss => emit self::dismiss()
+                export part trigger = trigger
+                export part value_label = value_label
+                export part content = content
+                export part input = input
+                export part option = option
+                export part option_label = option_label
+                fill loading(relay: true) {
+                    slot loading {
+                        text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+                            as export part loading: Skin<Paint, Typography>
+                    }
+                }
+                fill load_error(relay: true) {
+                    slot load_error {
+                        text(
+                            load_error,
+                            role: .alert,
+                            color: $AppTokens.status.danger_ink,
+                            overflow_wrap: .anywhere,
+                            selectable: true,
+                        ) as export part load_error: Skin<Paint, Typography>
+                    }
+                }
+                fill retry(relay: true) {
+                    slot retry {
+                        button(
+                            a11y_label: retry_label,
+                            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                            h: clamp(32dp, .fit, .unbounded),
+                            disabled: disabled,
+                        ) as export part retry: Skin<Paint> {
+                            on click => emit self::retry()
+                            text(retry_label, selectable: false)
+                        }
+                    }
+                }
+                fill empty(relay: true) {
+                    slot empty {
+                        text(
+                            empty_label,
+                            color: $AppTokens.text.muted,
+                            role: .status,
+                            a11y_live: .polite,
+                            selectable: false,
+                        ) as export part empty: Skin<Paint, Typography>
+                    }
+                }
+            }
+        }
+        fill error(relay: true) {
+            slot error
+        }
+    }
+}
+
+component ComboboxControl(
+    items: List<ChoiceItem> = [],
+    virtualized: Bool = false,
+    local_filter: Bool = true,
+    adapter: VirtualAdapter<ChoiceItem>? = null,
+    inout value: RowKey? = null,
+    label: String = "Option",
+    invalid: Bool = false,
+    placeholder: String = "Choose an option",
+    search_label: String = "Filter options",
+    selected_items: List<SelectedItem> = [],
+    loading: Bool = false,
+    load_error: String = "",
+    results_revision: Int? = null,
+    query_revision: Int? = null,
+    results_height: Int = 144,
+    inout open: Bool? = null,
+    disabled: Bool = false,
+) wraps headless::Combobox {
+    event dismiss()
+    let results_limit = choice_results_limit(results_height * 1dp)
+    col(
+        w: 100%,
         selected_items: selected_items,
         error: load_error != "",
         local_filter: local_filter,
@@ -89,35 +194,16 @@ export component Combobox(
         value <=>? value,
         open <=>? open,
         disabled: disabled,
-        aria_invalid: has_error,
         a11y_label: label,
-    ) as export part root: Skin<Paint> {
+    ) {
         when results_revision != null { results_revision: results_revision }
-        if label != "" {
-            text &combo_label(
-                label,
-                key: "field_label",
-                font_weight: 500,
-                overflow_wrap: .anywhere,
-                selectable: false,
-            ) @visual_from(&host, .invalid, .disabled) {
-                when .invalid { color: $AppTokens.status.danger_ink }
-                when .disabled { color: $AppTokens.text.disabled }
-            }
-        }
         row &trigger(
             w: 100%,
-            skin: FieldSkin(invalid: has_error, high_contrast: $env.prefers_high_contrast),
+            skin: FieldSkin(invalid: invalid, high_contrast: $env.prefers_high_contrast),
             align_y: .center,
             disabled: disabled,
             a11y_label: label,
-            labelled_by: label != "" ? &combo_label : null,
-            described_by: description != "" && !hide_hint ? &combo_hint : (
-                has_error ? &combo_error_text : null
-            ),
-            aria_errormessage: has_error ? &combo_error_text : null,
-            aria_invalid: has_error,
-            aria_required: required,
+            aria_invalid: invalid,
             placeholder: placeholder,
         ) as export part trigger: Skin<Paint, Typography> {
             text(placeholder, w: 1fr, truncate: true, selectable: false)
@@ -130,46 +216,6 @@ export component Combobox(
             ) @visual_from(&trigger, .disabled) {
                 when .disabled { color: $AppTokens.text.disabled }
             }
-        }
-        if description != "" {
-            text &combo_hint(
-                description,
-                key: "field_hint",
-                display: hide_hint ? .none : .auto,
-                color: $AppTokens.text.secondary,
-                font_size: $AppTokens.font.size_sm,
-                overflow_wrap: .anywhere,
-                selectable: true,
-            ) @visual_from(&host, .invalid, .disabled) {
-                when .invalid { color: $AppTokens.status.danger_ink }
-                when replace_hint && .invalid { display: .none }
-                when .disabled { color: $AppTokens.text.disabled }
-            }
-        }
-        if has_error {
-            col(
-                key: "field_error",
-                w: 100%,
-                h: clamp(1.375rem, .fit, .unbounded),
-                color: $AppTokens.status.danger_ink,
-                font_size: $AppTokens.font.size_sm,
-                line_height: 1.2x,
-                role: .alert,
-            ) {
-                slot error {
-                    text &combo_error_text(
-                        error,
-                        key: description == "" ? "field_hint" : "field_error_text",
-                        w: 100%,
-                        font_size: $AppTokens.font.size_sm,
-                        line_height: 1.2x,
-                        overflow_wrap: .anywhere,
-                        selectable: true,
-                    )
-                }
-            }
-        } else if resolved_mode == .Reserve {
-            frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
         col(
             w: clamp(0dp, 272dp, 100vw),
@@ -218,43 +264,14 @@ export component Combobox(
                         }
                     }
                 }
-                slot loading(part: loading) {
-                    text(loading_label, role: .status, a11y_live: .polite, selectable: false)
-                        as export part loading: Skin<Paint, Typography>
-                }
+                slot loading(part: loading)
                 if load_error != "" {
                     col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
-                        slot load_error {
-                            text(
-                                load_error,
-                                role: .alert,
-                                color: $AppTokens.status.danger_ink,
-                                overflow_wrap: .anywhere,
-                                selectable: true,
-                            ) as export part load_error: Skin<Paint, Typography>
-                        }
-                        slot retry {
-                            button(
-                                a11y_label: retry_label,
-                                skin: AppControl(high_contrast: $env.prefers_high_contrast),
-                                h: clamp(32dp, .fit, .unbounded),
-                                disabled: disabled,
-                            ) as export part retry: Skin<Paint> {
-                                on click => emit self::retry()
-                                text(retry_label, selectable: false)
-                            }
-                        }
+                        slot load_error
+                        slot retry
                     }
                 }
-                slot empty(part: empty) {
-                    text(
-                        empty_label,
-                        color: $AppTokens.text.muted,
-                        role: .status,
-                        a11y_live: .polite,
-                        selectable: false,
-                    ) as export part empty: Skin<Paint, Typography>
-                }
+                slot empty(part: empty)
             }
         }
     }

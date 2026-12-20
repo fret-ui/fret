@@ -3,7 +3,7 @@ import { LayoutOrientation } from "./separator.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -26,7 +26,7 @@ export enum TabKeepLifecycle { Keep, Release, Destroy }
 
 skin TabSkin(high_contrast: Bool = false) {
     let contrast = high_contrast || $AppTokens.contrast.high
-    h: clamp($AppDensityTokens.control.tab_height, .fit, .unbounded)
+    h: clamp(app_row_min_height($AppDensityTokens.control.tab_height), .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.xs
@@ -83,7 +83,10 @@ skin TabSkin(high_contrast: Bool = false) {
             color: $AppTokens.text.secondary
             border_color: contrast ? $AppTokens.border.strong : $AppTokens.border.default
         }
-        when contrast { border_style: .dashed }
+        when contrast {
+            border_style: .dashed
+            border_color: $AppTokens.border.strong
+        }
     }
     ...FocusSkin
     when .focus_visible && !.disabled && !.pressed { box_shadow: null }
@@ -196,8 +199,7 @@ export component Tabs(
                                 frame &close_button(
                                     key: "tab_close",
                                     disabled: tab.disabled,
-                                    w: 24dp,
-                                    h: 24dp,
+                                    size: app_target($env.pointer_coarse, 24dp),
                                     skin: FocusOutlineSkin(validates: false),
                                     item_key: tab.id,
                                     a11y_label: f"{close_prefix} {tab.label}",

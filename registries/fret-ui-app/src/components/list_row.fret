@@ -31,9 +31,15 @@ skin ListRowSkin(selected: Bool, disabled: Bool) {
 }
 
 component ListRowText(title: String, subtitle: String, disabled: Bool) {
-    col(w: 1fr, gap: $AppTokens.space.xs, a11y: .decorative) {
-        text(title, w: 100%, font_weight: 550, overflow_wrap: .anywhere, selectable: false)
-            as export part title: Skin<Paint, Typography>
+    col(w: 1fr, gap: $AppTokens.space.xs, a11y: .decorative, hit: .none) {
+        text(
+            title,
+            w: 100%,
+            font_weight: 550,
+            overflow_wrap: .anywhere,
+            selectable: false,
+            hit: .none,
+        ) as export part title: Skin<Paint, Typography>
         if subtitle != "" {
             text(
                 subtitle,
@@ -42,6 +48,7 @@ component ListRowText(title: String, subtitle: String, disabled: Bool) {
                 font_size: $AppTokens.font.size_sm,
                 overflow_wrap: .anywhere,
                 selectable: false,
+                hit: .none,
             ) as export part subtitle: Skin<Paint, Typography>
         }
     }

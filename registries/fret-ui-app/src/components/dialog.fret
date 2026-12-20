@@ -8,6 +8,7 @@ import {
     ButtonSurfaceSkin,
     ButtonSizeSkin,
     ActionButtonSkin,
+    action_button_height,
     PressButton,
     ValidatedAppControl,
 } from "./button.fret"
@@ -329,6 +330,7 @@ component DialogActions(
         button(
             key: "dialog_cancel",
             skin: ActionButtonSkin(variant: .Outline),
+            h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
             a11y_label: cancel_label,
             autofocus: true,
         ) as export part close: Skin<Paint> {

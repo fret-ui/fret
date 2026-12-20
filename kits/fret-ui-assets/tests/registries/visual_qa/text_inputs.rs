@@ -50,7 +50,7 @@ fn visual_qa_password_input_symmetric_inset() {
         ];
         let smallest = insets.into_iter().fold(f32::INFINITY, f32::min);
         let largest = insets.into_iter().fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!(button.height, 24.0 * SCALE, "{theme}");
+        assert_eq!(button.height, 28.0 * SCALE, "{theme}");
         assert!(
             smallest > 0.0 && largest - smallest <= 1.5,
             "{theme}: top, bottom and right insets {insets:?}"
