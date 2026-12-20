@@ -220,3 +220,39 @@ fn exercise_consumer(fretb: &[u8]) -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[test]
+fn modular_workbench_recipe_generates_stable_typed_bindings() -> Result<(), Box<dyn Error>> {
+    let readme = include_str!("../../README.md").replace("\r\n", "\n");
+    let (_, recipe) = readme.split_once("## Build a modular workbench").unwrap();
+    let mut sources = snippets(recipe, "fret");
+    let mut files = vec![(
+        "fret.toml".to_owned(),
+        snippets(recipe, "toml").next().unwrap().as_bytes().to_vec(),
+    )];
+    for name in ["main", "panels", "inspector"] {
+        files.push((
+            format!("src/{name}.fret"),
+            sources.next().unwrap().as_bytes().to_vec(),
+        ));
+    }
+    assert!(sources.next().is_none());
+    let blueprint = fret_data::UiBlueprint::from_package_files("", files)?;
+    let options = Options::default().with(|o| o.module = Some("workbench".into()));
+    let generated = generate(&blueprint, &options)?;
+    for token in [
+        "pub mod workbench",
+        "fn get_document_title",
+        "fn set_document_title",
+        "pub enum Action",
+        "DocumentSave",
+    ] {
+        assert!(generated.code.contains(token), "{token}");
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("ui.rs");
+    assert!(generated.write_if_changed(&path)?);
+    generate(&blueprint, &options)?.assert_bindings_in_sync(&path)?;
+    assert!(!generated.write_if_changed(&path)?);
+    Ok(())
+}

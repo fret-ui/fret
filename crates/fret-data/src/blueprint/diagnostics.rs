@@ -22,6 +22,7 @@ pub struct Diagnostic {
     pub message: String,
     /// Suggested replacement or remediation, when available.
     pub suggestion: Option<SmolStr>,
+    related: Vec<Diagnostic>,
     source: Arc<SourceSnapshot>,
 }
 
@@ -41,8 +42,20 @@ impl Diagnostic {
             snippet,
             message,
             suggestion,
+            related: Vec::new(),
             source,
         }
+    }
+
+    /// Secondary locations in the linked source snapshots.
+    pub fn related(&self) -> &[Diagnostic] {
+        &self.related
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn with_related(mut self, related: Vec<Self>) -> Self {
+        self.related = related;
+        self
     }
 
     /// The exact source pinned by this diagnostic, even after subsequent saves.

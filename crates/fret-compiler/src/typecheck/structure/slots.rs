@@ -13,6 +13,8 @@ pub(super) struct SlotConfig {
 #[derive(Clone, Debug)]
 pub(super) struct Slot {
     pub(super) config: SlotConfig,
+    name: String,
+    shadowed_by: BTreeSet<String>,
     params: Vec<(String, Option<String>)>,
     repeated: bool,
     exact: bool,
@@ -24,6 +26,16 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    fn signature(&self) -> String {
+        let params = self
+            .params
+            .iter()
+            .map(|(name, ty)| format!("{name}: {}", ty.as_deref().unwrap_or("_")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("slot {}({params})", slot_label(&self.name))
+    }
+
     fn required(&self) -> bool {
         self.exact && !self.can_omit
     }
@@ -321,6 +333,11 @@ fn slot_from_decl(
         })
         .collect();
     Slot {
+        name: key(declaration.key()).unwrap_or_default(),
+        shadowed_by: std::iter::successors(declaration.syntax().parent(), |node| node.parent())
+            .filter_map(|node| ast::Slot::cast(node.clone()))
+            .map(|outer| key(outer.key()).unwrap_or_default())
+            .collect(),
         config,
         params,
         exact,
@@ -365,6 +382,10 @@ fn merge_slots(
                     *lhs = rhs.take();
                 }
             }
+            // A fill is unreachable only if every alternative has the same ancestor.
+            known
+                .shadowed_by
+                .retain(|outer| incoming.shadowed_by.contains(outer));
             known.repeated |= incoming.repeated;
             known.exact |= incoming.exact;
             known.can_omit &= incoming.can_omit;
@@ -439,12 +460,28 @@ fn validate_fill_params(
     }
     let exact = relay || (count > 0 && named.is_empty());
     if !valid || (has_parens && count == 0 && !relay) || (exact && count != slot.params.len()) {
-        source.error(
-            diagnostics,
-            "E410",
-            fill.syntax(),
-            "fill binders do not match the slot parameters",
+        let mut message = format!(
+            "fill binders do not match the slot parameters of {}",
+            slot.signature()
         );
+        if !relay
+            && count > 0
+            && count <= slot.params.len()
+            && (named.is_empty() || slot.params.len() == 1)
+        {
+            let bindings = slot
+                .params
+                .iter()
+                .zip(fill.arguments())
+                .filter_map(|((param, _), arg)| {
+                    Some(format!("{param}: {}", arg.binder()?.syntax().text()))
+                })
+                .collect::<Vec<_>>();
+            if bindings.len() == count {
+                message.push_str(&format!(". Try named binders: ({})", bindings.join(", ")));
+            }
+        }
+        source.error(diagnostics, "E410", fill.syntax(), message);
         return false;
     }
     // One positional binder also requires exact arity when a field is added.
@@ -471,7 +508,10 @@ pub(super) fn check_slot_root(
             diagnostics,
             "E410",
             owner,
-            "this slot requires exactly one flow root",
+            format!(
+                "this slot requires exactly one flow root for {}",
+                slot.signature()
+            ),
         );
     }
     if !slot.parts.is_empty() {
@@ -528,7 +568,13 @@ pub(super) fn check_fills(
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) {
     let mut supplied = BTreeSet::new();
-    for fill in fills(node) {
+    let fills = fills(node);
+    let targets: BTreeSet<_> = fills
+        .iter()
+        .filter(|fill| !fill.relay() && (fill.explicit.is_some() || !fill.nodes.is_empty()))
+        .map(|fill| fill.name.as_str())
+        .collect();
+    for fill in &fills {
         let report = fill
             .explicit
             .as_ref()
@@ -549,12 +595,41 @@ pub(super) fn check_fills(
             }
             continue;
         };
-        if !supplied.insert(fill.name.clone()) {
+        let duplicate = !supplied.insert(fill.name.clone());
+        let shadow = slot
+            .shadowed_by
+            .iter()
+            .find(|outer| targets.contains(outer.as_str()));
+        if let Some(outer) = shadow.or_else(|| duplicate.then_some(&fill.name)) {
+            let caller = &flow.source.program.modules[flow.source.module];
+            let (start, end) = fill
+                .explicit
+                .is_none()
+                .then(|| fill.span())
+                .flatten()
+                .unwrap_or((report.range().start, report.range().end));
+            diagnostics.extend(CompilerDiagnostic::from_lint(
+                &flow.source.program.packages[caller.package].manifest.lints,
+                "shadowed_slot_fill",
+                &caller.path,
+                Some((start, end)),
+                format!(
+                    "fill for slot `{}` is shadowed by the fill for `{}`",
+                    slot_label(&fill.name),
+                    slot_label(outer)
+                ),
+            ));
+        }
+        if duplicate {
             flow.source.error(
                 diagnostics,
                 "E410",
                 report,
-                format!("slot `{}` is filled more than once", slot_label(&fill.name)),
+                format!(
+                    "slot `{}` is filled more than once ({})",
+                    slot_label(&fill.name),
+                    slot.signature()
+                ),
             );
         }
         if let Some(explicit) = &fill.explicit
@@ -588,7 +663,11 @@ pub(super) fn check_fills(
                 diagnostics,
                 "E410",
                 node.syntax(),
-                format!("slot `{}` requires a fill", slot_label(name)),
+                format!(
+                    "slot `{}` requires a fill ({})",
+                    slot_label(name),
+                    slot.signature()
+                ),
             );
         }
     }
@@ -605,7 +684,15 @@ pub(super) fn root_style(
         .root_caps
         .filter(|_| callee.roots == Cardinality::ONE)
     {
-        subset(source, diagnostics, node.syntax(), caps, grant);
+        subset(
+            source,
+            diagnostics,
+            node.syntax(),
+            caps,
+            grant,
+            "",
+            Some(callee),
+        );
     } else {
         source.error(
             diagnostics,

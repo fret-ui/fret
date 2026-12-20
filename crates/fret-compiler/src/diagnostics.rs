@@ -101,6 +101,42 @@ pub struct LintRuleSpec {
 /// Complete registry of built-in `@fret(1)` lint rules.
 pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     LintRuleSpec {
+        name: "unused_extern",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a private host binding is never read or written",
+    },
+    LintRuleSpec {
+        name: "dead_action",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a private host action is never emitted",
+    },
+    LintRuleSpec {
+        name: "unused_import",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "an imported name is never used in this module",
+    },
+    LintRuleSpec {
+        name: "dead_skin",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a private skin is never applied or spread",
+    },
+    LintRuleSpec {
+        name: "dead_component",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a private component is never instantiated",
+    },
+    LintRuleSpec {
+        name: "shadowed_slot_fill",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "a fill is shadowed by another fill on the same call",
+    },
+    LintRuleSpec {
         name: "library_breaking_export",
         group: LintGroup::ApiCompat,
         default_level: LintLevel::Deny,
@@ -662,9 +698,49 @@ impl ResolvedLintConfig {
     }
 }
 
+/// A secondary source location explaining a compiler diagnostic.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RelatedSpan {
+    /// Linked module path.
+    pub path: String,
+    /// Half-open UTF-8 byte range.
+    pub span: (u32, u32),
+    /// Why this declaration is relevant.
+    pub message: String,
+}
+
+/// Secondary locations. Keep the common empty case pointer-sized because
+/// manifest helpers return compiler diagnostics directly as errors.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelatedSpans(Option<Box<RelatedSpan>>);
+
+impl RelatedSpans {
+    /// Borrow all related locations in source order.
+    pub fn as_slice(&self) -> &[RelatedSpan] {
+        self.0.as_deref().map_or(&[], std::slice::from_ref)
+    }
+}
+
+impl std::ops::Deref for RelatedSpans {
+    type Target = [RelatedSpan];
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl From<RelatedSpan> for RelatedSpans {
+    fn from(span: RelatedSpan) -> Self {
+        Self(Some(Box::new(span)))
+    }
+}
+
 /// Structured compiler, manifest, or lint diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CompilerDiagnostic {
+    /// Declarations related to the primary location.
+    pub related_spans: RelatedSpans,
     /// Normative code (`E1xx`–`E6xx`, `W601`–`W603`, or lint rule name).
     pub code: String,
     /// Resolved severity.
@@ -677,6 +753,12 @@ pub struct CompilerDiagnostic {
     pub message: String,
     /// Suggested corrective action, when available.
     pub suggestion: Option<String>,
+}
+
+impl Default for CompilerDiagnostic {
+    fn default() -> Self {
+        Self::error("", "", None, "")
+    }
 }
 
 impl CompilerDiagnostic {
@@ -694,6 +776,7 @@ impl CompilerDiagnostic {
             span,
             message: message.into(),
             suggestion: None,
+            related_spans: RelatedSpans::default(),
         }
     }
 
@@ -723,6 +806,7 @@ impl CompilerDiagnostic {
             span,
             message: message.into(),
             suggestion: None,
+            related_spans: RelatedSpans::default(),
         })
     }
 }

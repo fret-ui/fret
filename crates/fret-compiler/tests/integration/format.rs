@@ -1,6 +1,6 @@
 use fret_compiler::{
-    CompileOptions, FormatError, FormatOptions, MemoryPackageFs, Severity, TextEdit,
-    WorkspaceManifest, compile_package, format_edits, format_edits_with_options, format_source,
+    CompileOptions, FormatError, FormatOptions, MemoryPackageFs, TextEdit, WorkspaceManifest,
+    compile_package, format_edits, format_edits_with_options, format_source,
     format_source_with_options,
 };
 use fret_syntax::{
@@ -104,11 +104,23 @@ fn verified(source: &str, options: FormatOptions) -> String {
 
 #[test]
 fn frozen_exemplars_format_and_compile() {
-    let sources: Vec<_> = exemplars()
-        .map(|source| verified(source, FormatOptions::default()))
-        .collect();
-    let [studio, inventory, hud] = sources.as_slice() else {
-        panic!("expected three §6 exemplars")
+    for formatted in [false, true] {
+        let sources: Vec<_> = exemplars()
+            .map(|source| {
+                if formatted {
+                    verified(source, FormatOptions::default())
+                } else {
+                    source.to_owned()
+                }
+            })
+            .collect();
+        compile_exemplars(&sources);
+    }
+}
+
+fn compile_exemplars(sources: &[String]) {
+    let [studio, inventory, patch, hud] = sources else {
+        panic!("expected four §6 modules")
     };
     assert!(studio.contains("component StudioWorkbench"));
     assert!(inventory.contains("component InventoryTransfer"));
@@ -119,24 +131,14 @@ fn frozen_exemplars_format_and_compile() {
     insert_studio(&mut fs, studio);
     assert_compiles(&fs, "studio", None);
 
-    let parsed = parse(inventory);
-    let range = parsed
-        .root()
-        .children()
-        .find(|node| node.kind() == K::ModOverride)
-        .unwrap()
-        .range();
-    let (start, end) = (range.start as usize, range.end as usize);
-    let app = [&inventory[..start], &inventory[end..]].concat();
-    let patch = format!("@fret(1)\n{}\n", &inventory[start..end]);
     let game_dep = "[dependencies]\n\"@fret_ui/game\" = { path = \"../game\" }\n";
     insert_game(&mut fs);
     insert_app(
         &mut fs,
         "workshop/inventory",
         "@phantom_rpg/hud",
-        &app,
-        &(font("HUD Sans") + game_dep),
+        inventory,
+        game_dep,
     );
     fs.insert_text(
         "workshop/patch/fret.toml",
@@ -171,7 +173,7 @@ target_version = ">=1.0, <2.0"
             r#"
 {game_dep}
 [assets]
-include = ["phantom/cutin.wav"]
+include = ["phantom/cutin.wav", "assets/threat_arc.png"]
 
 [i18n]
 canonical = "locales/en-US.ftl"
@@ -189,10 +191,7 @@ canonical = "locales/en-US.ftl"
 fn assert_compiles(fs: &MemoryPackageFs, path: &str, workspace: Option<&WorkspaceManifest>) {
     let output = compile_package(fs, path, workspace, &CompileOptions::default());
     assert!(
-        !output
-            .diagnostics
-            .iter()
-            .any(|diag| diag.severity == Severity::Error),
+        output.diagnostics.is_empty(),
         "{path}: {:#?}",
         output.diagnostics
     );
@@ -220,7 +219,9 @@ entry = "src/main.fret"
 }
 
 fn font(family: &str) -> String {
-    format!("\n[fonts.families]\n\"{family}\" = {{ files = [\"fixture.ttf\"] }}\n")
+    format!(
+        "\n[fonts.families]\n\"{family}\" = {{ files = [\"fixture.ttf\"], fallback = [\"system-ui\"] }}\n"
+    )
 }
 
 const TEST_FONT: &[u8] =
@@ -233,7 +234,7 @@ fn insert_studio(fs: &mut MemoryPackageFs, source: &str) {
         "studio_workbench",
         source,
         &format!(
-            "{}\"JetBrains Mono\" = {{ files = [\"fixture.ttf\"] }}\n",
+            "{}\"JetBrains Mono\" = {{ files = [\"fixture.ttf\"], fallback = [\"system-ui\"] }}\n",
             font("Inter")
         ),
     );
@@ -281,73 +282,14 @@ export component TextInput(inout! value: String, ...root: Props<Layout>) {
 }
 
 fn insert_game(fs: &mut MemoryPackageFs) {
-    fs.insert_bytes("workshop/game/fixture.ttf", TEST_FONT.to_vec());
-    fs.insert_bytes("workshop/inventory/fixture.ttf", TEST_FONT.to_vec());
     fs.insert_bytes(
-        "workshop/game/threat_arc.png",
-        include_bytes!("../../../../examples/hud_assets/hud_atlas.png").to_vec(),
+        "workshop/phantom/assets/threat_arc.png",
+        super::exemplars::PNG.to_vec(),
     );
+    fs.insert_text("workshop/game/fret.toml", super::exemplars::GAME_MANIFEST);
     fs.insert_text(
-        "workshop/game/fret.toml",
-        format!(
-            r#"
-[package]
-name = "@fret_ui/game"
-version = "1.0.0"
-role = "library"
-
-[exports]
-"./tokens" = "src/tokens.fret"
-"./types.fret" = "src/types.fret"
-"./controls.fret" = "src/controls.fret"
-
-[assets]
-include = ["threat_arc.png"]
-{}"#,
-            font("HUD Sans")
-        ),
-    );
-    fs.insert_text(
-        "workshop/game/src/tokens.fret",
-        r#"@fret(1)
-export tokens GameTokens {
-    panel: Color = #141922
-    panel_hover: Color = #29313c
-    radius: Length = 6dp
-    outline: Color = #384456
-    ink: Color = #e8edf4
-    ink_muted: Color = #9caac1
-    font: String = "HUD Sans"
-    focus_ring: Color = #41b6ef
-    rarity { epic: Color = #aa75e6; legendary: Color = #ffd166 }
-    type { compass: TextStyle = { font_family: "HUD Sans", font_size: 0.85rem } }
-    icons { threat_arc: AssetRef<Icon> = "threat_arc.png" }
-}
-"#,
-    );
-    fs.insert_text(
-        "workshop/game/src/types.fret",
-        r#"@fret(1)
-export enum Rarity { Common, Rare, Epic, Legendary }
-export enum SlotState { Ready, Cooldown, Oom, Locked }
-export struct TransferSlotItem {
-    id: RowKey
-    rarity: Rarity
-    state: SlotState
-    icon: AssetRef<Icon>
-    stacks: Int
-    hotkey: String
-    reservation_code: Secret<String>
-}
-"#,
-    );
-    fs.insert_text(
-        "workshop/game/src/controls.fret",
-        r#"@fret(1)
-export component ProgressBar(value: Ratio, ...root: Props<Layout>) {
-    row(...root) { frame(w: fr(value), h: 1fr) }
-}
-"#,
+        "workshop/game/src/index.fret",
+        super::exemplars::GAME_TOKENS,
     );
 }
 

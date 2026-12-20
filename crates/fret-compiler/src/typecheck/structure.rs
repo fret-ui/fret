@@ -319,21 +319,89 @@ pub(super) fn property_caps(property: &str, expression: Option<&Expr>) -> u8 {
     }
 }
 
+fn capability_names(mask: u8) -> String {
+    if mask == 0 {
+        return "none".into();
+    }
+    [
+        (CAP_LAYOUT, "Layout"),
+        (CAP_PAINT, "Paint"),
+        (CAP_COMPOSITE, "Composite"),
+        (CAP_TYPOGRAPHY, "Typography"),
+        (CAP_TRANSFORM, "Transform"),
+        (CAP_MOTION, "Motion"),
+        (CAP_A11Y, "A11y"),
+        (CAP_HIT, "Hit"),
+    ]
+    .into_iter()
+    .filter_map(|(bit, label)| (mask & bit != 0).then_some(label))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
 fn subset(
     source: Source<'_>,
     diagnostics: &mut Vec<CompilerDiagnostic>,
     node: &SyntaxNode,
     requested: u8,
     granted: u8,
+    part: &str,
+    callee: Option<&Component>,
 ) {
-    if requested & !granted != 0 {
-        source.error(
-            diagnostics,
-            "E412",
-            node,
-            format!("style capabilities {requested:#04x} exceed the granted set {granted:#04x}"),
-        );
+    let missing = requested & !granted;
+    if missing == 0 {
+        return;
     }
+    let property = node
+        .descendants()
+        .find_map(|item| {
+            let (name, value) = if let Some(prop) = ast::Property::cast(item.clone()) {
+                (key(prop.key())?, prop.value())
+            } else {
+                let actual = ast::Actual::cast(item)?;
+                (key(actual.key())?, actual_value(&actual))
+            };
+            (property_caps(&name, value.as_ref()) & missing != 0)
+                .then(|| format!(" property `{name}`"))
+        })
+        .unwrap_or_default();
+    let label = if part.is_empty() { "root" } else { part };
+    let mut error = CompilerDiagnostic::error(
+        "E412",
+        &source.program.modules[source.module].path,
+        super::span(node),
+        format!(
+            "part `{label}`{property} requires {} but the granted capabilities are {}",
+            capability_names(missing),
+            capability_names(granted)
+        ),
+    );
+    if let Some(callee) = callee {
+        let declaration = callee.declaration.syntax().descendants().find(|item| {
+            if part.is_empty() {
+                return ast::Param::cast(item.clone())
+                    .is_some_and(|p| p.root_capabilities().is_some());
+            }
+            if let Some(spec) = ast::PartSpec::cast(item.clone()) {
+                return spec.is_exported() && key(spec.name()).as_deref() == Some(part);
+            }
+            ast::ExportPart::cast(item.clone())
+                .is_some_and(|p| key(p.name()).as_deref() == Some(part))
+        });
+        if let Some(site) = declaration {
+            error.related_spans = crate::RelatedSpan {
+                path: source.program.modules[callee.module].path.clone(),
+                span: (site.range().start, site.range().end),
+                message: if part.is_empty() {
+                    "root Props grant declared here".into()
+                } else {
+                    format!("export part `{part}` declared here")
+                },
+            }
+            .into();
+        }
+    }
+    diagnostics.push(error);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,6 +432,8 @@ impl Cardinality {
 
 #[derive(Debug)]
 struct Component {
+    module: usize,
+    declaration: ast::Component,
     params: BTreeMap<String, ParamMode>,
     root_caps: Option<u8>,
     verified_root: Option<u32>,
@@ -805,7 +875,15 @@ impl ComponentCheck<'_, '_> {
             return None;
         };
         let requested = requested.unwrap_or(inner);
-        subset(self.source, self.diagnostics, node, requested, inner);
+        subset(
+            self.source,
+            self.diagnostics,
+            node,
+            requested,
+            inner,
+            part,
+            callee,
+        );
         Some(requested)
     }
 
@@ -839,6 +917,8 @@ impl ComponentCheck<'_, '_> {
                     part.syntax(),
                     ancestor_caps,
                     caps,
+                    &inner,
+                    callee,
                 );
                 caps
             } else if let Some(callee) = callee {
@@ -882,6 +962,8 @@ impl ComponentCheck<'_, '_> {
                     part.syntax(),
                     ancestor_caps,
                     caps,
+                    &inner,
+                    callee,
                 );
                 self.record_part(part.syntax(), exported, name, caps);
             }
@@ -971,6 +1053,8 @@ impl ComponentCheck<'_, '_> {
                         body.syntax(),
                         requested,
                         granted,
+                        &name,
+                        callee,
                     );
                 } else {
                     self.source.error(
@@ -1234,6 +1318,8 @@ impl ComponentCheck<'_, '_> {
             }
         }
         Some(Component {
+            module: self.source.module,
+            declaration: component.clone(),
             params,
             root_caps,
             verified_root: verified_root.map(|node| node.syntax().range().start),
@@ -1329,7 +1415,15 @@ fn check_overrides(
                 );
                 let peak = mod_track_peak(program, module, body.syntax());
                 check_track_limit(source, body.syntax(), peak, diagnostics);
-                subset(source, diagnostics, body.syntax(), caps, MOD_CAPS);
+                subset(
+                    source,
+                    diagnostics,
+                    body.syntax(),
+                    caps,
+                    MOD_CAPS,
+                    &part_name,
+                    resolved.as_ref().and_then(|(_, site)| components.get(site)),
+                );
                 if container_query(body.syntax()) {
                     source.error(
                         diagnostics,
@@ -1351,7 +1445,15 @@ fn check_overrides(
                         );
                         continue;
                     };
-                    subset(source, diagnostics, body.syntax(), caps, granted);
+                    subset(
+                        source,
+                        diagnostics,
+                        body.syntax(),
+                        caps,
+                        granted,
+                        &part_name,
+                        components.get(site),
+                    );
                     (*canonical).clone()
                 } else if root.target.is_none() {
                     target.clone()

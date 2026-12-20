@@ -872,6 +872,50 @@ mod tests {
     }
 
     #[test]
+    fn unseeded_externs_follow_the_selected_entry_and_distinguish_explicit_null() {
+        let (bundle, _, _) = app_and_mod(
+            r#"@fret(1)
+extern readonly title: String = "host.title"
+extern readonly hint: String? = "host.hint"
+extern readonly other: String = "other"
+component Child() { text(hint ?? title) }
+export component App() { col as export part root { Child(); Child() } }
+export component Other() { text(other) }
+"#,
+            "@fret(1)\n@mod override App { part root { opacity: 0.8 } }",
+        );
+        let mut store = DataStore::new();
+        let title = store.path("host.title");
+        let missing = bundle.unseeded_externs("App", &store).unwrap();
+        assert_eq!(missing.len(), 2);
+        assert_eq!(missing[0].name(), "host.hint");
+        assert!(missing[0].is_nullable());
+        assert_eq!(missing[1].name(), "host.title");
+        assert!(missing[1].is_required());
+        assert_eq!(missing[1].type_id(), fret_loader::TY_STRING_ID);
+        assert!(store.find_path("host.hint").is_none());
+        assert_eq!(
+            bundle.unseeded_externs("Other", &store).unwrap()[0].name(),
+            "other"
+        );
+        let hint = store.path("host.hint");
+        let mut tree = UiTree::new();
+        let mount = bundle
+            .mount(
+                "App",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[title, hint]),
+            )
+            .unwrap();
+        assert_eq!(mount.unseeded_externs(&store).unwrap(), missing);
+        let _ = store.set(hint, UiValue::Null);
+        assert_eq!(mount.unseeded_externs(&store).unwrap(), &missing[1..]);
+        assert!(store.set(title, "Title".into()));
+        assert!(mount.unseeded_externs(&store).unwrap().is_empty());
+    }
+
+    #[test]
     fn style_trace_follows_visual_projection_mods_and_runtime_redaction() {
         let (bundle, archive, _) = app_and_mod(
             r#"@fret(1)

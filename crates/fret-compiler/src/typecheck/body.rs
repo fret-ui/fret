@@ -249,6 +249,15 @@ impl Checker<'_> {
     pub(super) fn global(&mut self, site: Site, module: usize, node: &SyntaxNode) -> Option<Expr> {
         self.reference_origin(site, module, node);
         let k = (module, node.range().start);
+        if node.kind() == K::Extern
+            && self.program.packages[self.program.root]
+                .manifest
+                .lints
+                .effective_level("unused_extern")
+                != Some(crate::LintLevel::Allow)
+        {
+            self.used_externs.insert(k);
+        }
         if let Some(value) = self.globals.get(&k) {
             return Some(value.clone());
         }
@@ -1817,12 +1826,34 @@ impl Checker<'_> {
             env.parent_axes = self.slot_parent_axes(component, name.clone(), parent);
             let fields = self
                 .slots
-                .get(&(component, name))
+                .get(&(component, name.clone()))
                 .map(|slot| slot.fields.clone())
                 .unwrap_or_default();
+            let signature = |types: &super::types::Types| {
+                let params = fields
+                    .iter()
+                    .map(|(key, ty)| {
+                        format!(
+                            "{}: {}",
+                            key.as_deref().unwrap_or("_"),
+                            ty.map_or_else(|| "_".to_owned(), |t| types.type_label(t))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("slot {name}({params})")
+            };
             for (position, bind) in fill.arguments().filter(|a| !a.is_relay()).enumerate() {
                 let Some((field, ty)) = port_argument(&fields, bind.key(), position) else {
-                    self.error(site, bind.syntax(), "E410", "unknown slot payload field");
+                    self.error(
+                        site,
+                        bind.syntax(),
+                        "E410",
+                        format!(
+                            "unknown slot payload field for {}",
+                            signature(&self.checked.types)
+                        ),
+                    );
                     continue;
                 };
                 let Some(ty) = ty else {
@@ -1830,7 +1861,10 @@ impl Checker<'_> {
                         site,
                         bind.syntax(),
                         "E410",
-                        "unresolved slot payload field type",
+                        format!(
+                            "unresolved slot payload field type for {}",
+                            signature(&self.checked.types)
+                        ),
                     );
                     continue;
                 };

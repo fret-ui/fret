@@ -747,6 +747,7 @@ impl Checker<'_> {
                 span: span(reference),
                 message: note,
                 suggestion: None,
+                related_spans: Default::default(),
             };
             if !self.diagnostics.contains(&warning) {
                 self.diagnostics.push(warning);

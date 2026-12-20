@@ -251,6 +251,8 @@ pub(crate) fn finish_compilation<'a>(
         span,
         message,
         suggestion,
+        related_spans,
+        ..
     } in &output.diagnostics
     {
         let range = span.unwrap_or_default();
@@ -270,6 +272,21 @@ pub(crate) fn finish_compilation<'a>(
                 location,
                 message,
                 suggestion.as_deref().map(SmolStr::from),
+            )
+            .with_related(
+                related_spans
+                    .iter()
+                    .filter_map(|related| {
+                        let (id, snapshot) = snapshot(&related.path)?;
+                        let (start, end) = related.span;
+                        Some(Diagnostic::new(
+                            Arc::clone(snapshot),
+                            source_span(id, start as usize, (end - start) as usize),
+                            related.message.clone(),
+                            None,
+                        ))
+                    })
+                    .collect(),
             );
             if *severity == Severity::Error {
                 errors.push(diagnostic);

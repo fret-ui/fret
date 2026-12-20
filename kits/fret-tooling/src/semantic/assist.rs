@@ -1223,3 +1223,185 @@ fn symbol_detail(symbol: &Symbol) -> String {
     }
     text
 }
+
+impl DocumentIndex {
+    /// Forward missing inputs and exported parts of the selected child component.
+    /// With the cursor on the wrapper header, require a single direct component call.
+    pub fn wrapper_forwarding_edit<'a>(
+        &'a self,
+        byte: usize,
+        resolve: impl Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
+    ) -> Option<TextEdit> {
+        if !self.parse().is_ok() {
+            return None;
+        }
+        let wrapper = self
+            .parse()
+            .root()
+            .children()
+            .filter_map(ast::Component::cast)
+            .find(|c| hits(bytes(c.syntax().range()), byte))?;
+        let mut calls = wrapper
+            .syntax()
+            .descendants()
+            .filter_map(ast::Node::cast)
+            .filter_map(|call| {
+                let tag = bytes(call.name()?.syntax().range());
+                let reference = self
+                    .references()
+                    .iter()
+                    .find(|r| r.kind == ReferenceKind::Node && covers(tag, r.span.bytes.start))?;
+                let (origin, _) = self.resolve_reference(reference, &resolve).ok()??;
+                let inner = ast::Component::cast(origin.syntax()?)?;
+                if origin.index.uri() == self.uri()
+                    && inner.syntax().range() == wrapper.syntax().range()
+                {
+                    return None;
+                }
+                Some((call, inner))
+            })
+            .collect::<Vec<_>>();
+        let (call, inner) = if calls.len() == 1 {
+            calls.pop()?
+        } else {
+            calls
+                .into_iter()
+                .filter(|(c, _)| hits(bytes(c.syntax().range()), byte))
+                .min_by_key(|(c, _)| c.syntax().text().len())?
+        };
+        if inner.type_params().is_some() {
+            return None;
+        }
+        forwarding_edit(self.source(), wrapper, call, inner)
+    }
+}
+
+fn exported_parts(component: &ast::Component) -> impl Iterator<Item = String> + '_ {
+    component.syntax().descendants().filter_map(|node| {
+        let part = if let Some(spec) = ast::PartSpec::cast(node.clone()) {
+            if !spec.is_exported() {
+                return None;
+            }
+            spec.name()?
+        } else {
+            ast::ExportPart::cast(node)?.name()?
+        };
+        Some(part.syntax().text().to_owned())
+    })
+}
+
+fn forwarding_edit(
+    source: &str,
+    wrapper: ast::Component,
+    call: ast::Node,
+    inner: ast::Component,
+) -> Option<TextEdit> {
+    use ast::ParamMode;
+    use std::collections::BTreeSet;
+    let mut declarations = Vec::new();
+    let mut actuals = Vec::new();
+    let params = wrapper.parameters()?;
+    let arguments = call.actuals();
+    // Inserting named actuals before positional arguments would change their meaning.
+    if arguments
+        .iter()
+        .flat_map(ast::Actuals::arguments)
+        .any(|a| a.key().is_none())
+    {
+        return None;
+    }
+    for param in inner.parameters()?.parameters() {
+        let op = match param.mode() {
+            ParamMode::Input => ": ",
+            ParamMode::Inout => " <=>? ",
+            ParamMode::RequiredInout => " <=> ",
+            ParamMode::RootProps => continue,
+        };
+        let key = param.name()?.syntax().text().to_owned();
+        if arguments
+            .iter()
+            .flat_map(ast::Actuals::arguments)
+            .any(|a| a.key().is_some_and(|k| k.syntax().text() == key))
+        {
+            continue;
+        }
+        if let Some(existing) = params
+            .parameters()
+            .find(|p| p.name().is_some_and(|n| n.syntax().text() == key))
+        {
+            if existing.type_expr()?.syntax().text() != param.type_expr()?.syntax().text()
+                || existing.mode() != param.mode()
+            {
+                continue;
+            }
+        } else {
+            declarations.push(param.syntax().text().to_owned());
+        }
+        actuals.push(format!("{key}{op}{key}"));
+    }
+    let mut taken: BTreeSet<_> = exported_parts(&wrapper).collect();
+    for part in call.parts() {
+        taken.extend(part.inner_part().map(|p| p.syntax().text().to_owned()));
+    }
+    for part in call
+        .items()
+        .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()))
+    {
+        taken.extend(part.inner_part().map(|p| p.syntax().text().to_owned()));
+    }
+    let parts = exported_parts(&inner)
+        .filter(|name| taken.insert(name.clone()))
+        .map(|name| format!("export part {name} = {name}\n"))
+        .collect::<String>();
+    if actuals.is_empty() && parts.is_empty() {
+        return None;
+    }
+    let ByteSpan { start, end } = bytes(wrapper.syntax().range());
+    let mut replacement = source.get(start..end)?.to_owned();
+    // Insert from the end so all offsets refer to the original document revision.
+    if !parts.is_empty() {
+        if let Some(body) = call.body() {
+            replacement.insert_str(
+                body.syntax().range().start as usize + 1 - start,
+                &format!("\n{parts}"),
+            );
+        } else {
+            replacement.insert_str(
+                call.syntax().range().end as usize - start,
+                &format!(" {{\n{parts}}}"),
+            );
+        }
+    }
+    if !actuals.is_empty() {
+        let joined = actuals.join(", ");
+        if let Some(args) = arguments {
+            replacement.insert_str(
+                args.syntax().range().start as usize + 1 - start,
+                &format!("{joined}, "),
+            );
+        } else {
+            let after = call
+                .reference()
+                .map_or(call.name()?.syntax().range().end, |r| {
+                    r.syntax().range().end
+                });
+            replacement.insert_str(after as usize - start, &format!("({joined})"));
+        }
+    }
+    if !declarations.is_empty() {
+        replacement.insert_str(
+            params.syntax().range().start as usize + 1 - start,
+            &format!("{}, ", declarations.join(", ")),
+        );
+    }
+    let formatted = fret_compiler::format_source(&format!("@fret(1)\n{replacement}\n")).ok()?;
+    let mut replacement = formatted.strip_prefix("@fret(1)")?.trim().to_owned();
+    if source.contains("\r\n") {
+        replacement = replacement.replace('\n', "\r\n");
+    }
+    Some(TextEdit {
+        start,
+        end,
+        replacement,
+    })
+}

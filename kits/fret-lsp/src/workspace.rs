@@ -640,11 +640,13 @@ impl Workspace {
     }
 
     pub(crate) fn code_actions(&mut self, params: CodeActionParams) -> CodeActionResponse {
-        if params.context.only.as_ref().is_some_and(|only| {
-            !only.contains(&CodeActionKind::QUICKFIX) && !only.contains(&CodeActionKind::EMPTY)
-        }) {
-            return Vec::new();
-        }
+        let wants = |kind: &CodeActionKind| {
+            params
+                .context
+                .only
+                .as_ref()
+                .is_none_or(|only| only.contains(kind) || only.contains(&CodeActionKind::EMPTY))
+        };
         let client_uri = &params.text_document.uri;
         let Some(open) = self.open.get(client_uri) else {
             return Vec::new();
@@ -660,8 +662,37 @@ impl Workspace {
         let Some(selected) = span(&source, params.range) else {
             return Vec::new();
         };
+        let mut actions = CodeActionResponse::new();
+        if (wants(&CodeActionKind::REFACTOR) || wants(&CodeActionKind::REFACTOR_REWRITE))
+            && !open.desynced
+            && let Some(index) = project.index.semantic(&entry)
+            && index.source() == source.text()
+            && let Some(edit) = index.wrapper_forwarding_edit(selected.start, |from, path| {
+                project.index.imported_document(from, path)
+            })
+            && let Some(workspace) = workspace_edit(
+                &source,
+                client_uri,
+                open.version,
+                &[edit],
+                self.capabilities.document_changes,
+            )
+        {
+            actions.push(
+                CodeAction {
+                    title: "Forward component parameters and exported parts".into(),
+                    kind: Some(CodeActionKind::REFACTOR_REWRITE),
+                    edit: Some(workspace),
+                    ..CodeAction::default()
+                }
+                .into(),
+            );
+        }
+        if !wants(&CodeActionKind::QUICKFIX) {
+            return actions;
+        }
         let Some(report) = self.published.get(client_uri) else {
-            return Vec::new();
+            return actions;
         };
         if self.capabilities.rename_files
             && let Some(path) = project.mis_cased_input()
@@ -703,11 +734,8 @@ impl Workspace {
                     })
                     .collect::<Vec<_>>()
             });
-        fresh
-            .as_deref()
-            .unwrap_or(&report.fixes)
-            .iter()
-            .filter_map(|(diagnostic, issue)| {
+        actions.extend(fresh.as_deref().unwrap_or(&report.fixes).iter().filter_map(
+            |(diagnostic, issue)| {
                 let matches = params.context.diagnostics.iter().any(|received| {
                     received.code == diagnostic.code
                         && received.range == diagnostic.range
@@ -727,28 +755,13 @@ impl Workspace {
                 {
                     return None;
                 }
-                let edit = if self.capabilities.document_changes {
-                    let edit = document_edit(
-                        &source,
-                        client_uri.clone(),
-                        Some(open.version),
-                        &issue.edits,
-                    )?;
-                    WorkspaceEdit {
-                        document_changes: Some(DocumentChanges::Edits(vec![edit])),
-                        ..WorkspaceEdit::default()
-                    }
-                } else {
-                    let edits = issue
-                        .edits
-                        .iter()
-                        .map(|edit| text_edit(&source, edit))
-                        .collect::<Option<Vec<_>>>()?;
-                    WorkspaceEdit {
-                        changes: Some(HashMap::from([(client_uri.clone(), edits)])),
-                        ..WorkspaceEdit::default()
-                    }
-                };
+                let edit = workspace_edit(
+                    &source,
+                    client_uri,
+                    open.version,
+                    &issue.edits,
+                    self.capabilities.document_changes,
+                )?;
                 Some(
                     CodeAction {
                         title: issue.fix.clone()?,
@@ -763,8 +776,9 @@ impl Workspace {
                     }
                     .into(),
                 )
-            })
-            .collect()
+            },
+        ));
+        actions
     }
 
     pub(crate) fn prepare(&self, params: &TextDocumentPositionParams) -> Option<Range> {
@@ -1030,6 +1044,31 @@ impl Workspace {
             return Ok(None);
         }
         Err(Error::content_modified())
+    }
+}
+
+fn workspace_edit(
+    source: &Source,
+    uri: &Uri,
+    version: i32,
+    edits: &[TextEdit],
+    versioned: bool,
+) -> Option<WorkspaceEdit> {
+    if versioned {
+        let document = document_edit(source, uri.clone(), Some(version), edits)?;
+        Some(WorkspaceEdit {
+            document_changes: Some(DocumentChanges::Edits(vec![document])),
+            ..WorkspaceEdit::default()
+        })
+    } else {
+        let changes = edits
+            .iter()
+            .map(|edit| text_edit(source, edit))
+            .collect::<Option<Vec<_>>>()?;
+        Some(WorkspaceEdit {
+            changes: Some(HashMap::from([(uri.clone(), changes)])),
+            ..WorkspaceEdit::default()
+        })
     }
 }
 

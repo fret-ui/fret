@@ -443,3 +443,33 @@ async fn future_revision_gets_token_tree_outline_and_versioned_diagnostics() {
     assert_eq!(outline[0]["name"], "Status");
     assert_eq!(outline[0]["children"][1]["name"], "Failed");
 }
+
+#[tokio::test]
+async fn override_capability_error_links_to_the_exported_part() {
+    let (_dir, root) = temp_workspace();
+    let main = "@fret(1)\nimport { Child } from \"./child.fret\"\nexport component Main() { Child() { override part face { w: 10dp } } }\n";
+    let child = "@fret(1)\nexport component Child() { frame as export part face: Skin<Paint> }\n";
+    package(
+        &root,
+        APP_MANIFEST,
+        &[("main.fret", main), ("child.fret", child)],
+    );
+    let file = uri(&root.join("src/main.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, main).await;
+    let issues = lsp.diagnostics(&file, Some(1)).await;
+    let issue = issues
+        .iter()
+        .find(|issue| issue["code"] == "E412")
+        .unwrap_or_else(|| panic!("{issues:?}"));
+    let location = &issue["relatedInformation"][0]["location"];
+    assert_eq!(
+        location["uri"],
+        uri(&root.join("src/child.fret")).as_str(),
+        "{issue}"
+    );
+    assert_eq!(
+        location["range"]["start"],
+        position(child, child.find("as export part").unwrap())
+    );
+}

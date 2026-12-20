@@ -9,7 +9,7 @@ pub use fret_core::behaviors::PortalSpec;
 pub(crate) use mount::ExternType;
 pub use mount::{
     AnchorPlacementOverrides, BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding,
-    BundleMountOptions, ModMount, MountedBundle,
+    BundleMountOptions, ModMount, MountedBundle, UnseededExtern,
 };
 pub(crate) use vm::is_portable_length;
 

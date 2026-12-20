@@ -899,3 +899,186 @@ state global_count: Int = 3
     clean(&output);
     assert!(output.fretb.is_some());
 }
+
+#[test]
+fn capability_failure_points_to_the_grant_in_the_imported_component() {
+    let mut fs = app_fs(
+        r#"import { Child } from "./child.fret"
+export component App() { Child() { override part face { w: 10dp } } }"#,
+        "",
+    );
+    let child = "export component Child() { frame as export part face: Skin<Paint, Typography> }";
+    module(&mut fs, "app/src/child.fret", child);
+    let out = compile_package(&fs, "app", None, &CompileOptions::default());
+    let error = out.diagnostics.iter().find(|d| d.code == "E412").unwrap();
+    for text in ["face", "`w`", "Layout", "Paint", "Typography"] {
+        assert!(error.message.contains(text), "{error:?}");
+    }
+    assert!(!error.message.contains("0x"));
+    let [grant] = error.related_spans.as_slice() else {
+        panic!("{error:?}")
+    };
+    assert_eq!(grant.path, "app/src/child.fret");
+    assert!(grant.message.contains("export part"));
+    assert_eq!(
+        &format!("@fret(1)\n{child}")[grant.span.0 as usize..grant.span.1 as usize],
+        "as export part face: Skin<Paint, Typography>"
+    );
+}
+
+#[test]
+fn partial_positional_fill_shows_the_signature_and_a_named_fix() {
+    let output = app(
+        r#"component Panel() { row { slot header(title: "Hello", count: 1) } }
+export component App() { Panel() { fill header(x) { text(x) } } }"#,
+    );
+    assert!(
+        output.diagnostics.iter().any(|d| d.code == "E410"
+            && d.message.contains("slot header(title: String, count: Int)")
+            && d.message.contains("(title: x)")),
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+fn usage(source: &str, level: &str) -> CompileOutput {
+    let mut manifest = String::from("[lints]\n");
+    for name in [
+        "unused_extern",
+        "dead_action",
+        "unused_import",
+        "dead_skin",
+        "dead_component",
+        "shadowed_slot_fill",
+    ] {
+        manifest.push_str(&format!("{name} = '{level}'\n"));
+    }
+    let mut fs = app_fs(source, &manifest);
+    module(
+        &mut fs,
+        "app/src/lib.fret",
+        r#"export type Label = String
+export tokens Palette { ink: Color = #fff }
+export enum Tone { Light, Dark }
+export skin Base { pad: 2dp }
+export component Child() { frame }"#,
+    );
+    compile_package(&fs, "app", None, &CompileOptions::default())
+}
+
+#[test]
+fn usage_lints_have_exact_locations_and_respect_individual_levels() {
+    let source = r#"import { Label as Unused } from "./lib.fret"
+import "./lib.fret" as unused_ns
+extern readonly missing: String = "host.missing"
+action forgotten() = "host.forgotten"
+skin UnusedSkin { pad: 8dp }
+component Dormant() { frame }
+component Panel() { row { slot face { slot content {} } } }
+export component Main() { Panel() { fill face { row }; fill content { frame } } }"#;
+    let full = format!("@fret(1)\n{source}");
+    for (level, severity) in [("warn", Severity::Warning), ("deny", Severity::Error)] {
+        let out = usage(source, level);
+        for (code, expected) in [
+            ("unused_extern", "missing"),
+            ("dead_action", "forgotten"),
+            ("unused_import", "Unused"),
+            ("unused_import", "unused_ns"),
+            ("dead_skin", "UnusedSkin"),
+            ("dead_component", "Dormant"),
+            ("shadowed_slot_fill", "fill content { frame }"),
+        ] {
+            assert!(
+                out.diagnostics.iter().any(|d| d.code == code
+                    && d.severity == severity
+                    && d.message
+                        .contains(expected.split_whitespace().nth(1).unwrap_or(expected))
+                    && d.span
+                        .is_some_and(|(a, b)| &full[a as usize..b as usize] == expected)),
+                "{code}: {:?}",
+                out.diagnostics
+            );
+        }
+    }
+    let allowed = usage(source, "allow");
+    assert!(allowed.diagnostics.is_empty(), "{:?}", allowed.diagnostics);
+}
+
+#[test]
+fn linked_usage_includes_types_tokens_spreads_exports_writes_and_shortcuts() {
+    let output = usage(
+        r#"import { Label, Palette as Colors, Base, Tone } from "./lib.fret"
+import "./lib.fret" as lib
+export { Child as PublicChild } from "./lib.fret"
+export(package) extern readonly shared: String
+export(package) action public_action()
+extern value: String
+action save()
+keymap { @shortcut("F2", save) }
+skin Local { ...Base }
+component Content() { lib::Child() }
+export component Main(label: Label, tone: Tone = Tone::Light) {
+    col(skin: Local, color: $Colors.ink) {
+        on press => set value = label
+        Content()
+    }
+}"#,
+        "deny",
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}
+
+#[test]
+fn slots_distinguish_shadowed_defaults_from_siblings_and_alternatives() {
+    let nested = "component Panel() { row { slot face { slot } } }\nexport component Main() { Panel() { fill face { row }; text(\"hidden\") } }";
+    let out = usage(nested, "warn");
+    assert!(
+        out.diagnostics
+            .iter()
+            .any(|d| d.code == "shadowed_slot_fill" && d.message.contains("(default)")),
+        "{:?}",
+        out.diagnostics
+    );
+    for declaration in [
+        "slot face {}; slot content {}",
+        "if true { slot face { slot content {} } } else { slot content {} }",
+    ] {
+        let source = format!(
+            "component Panel() {{ row {{ {declaration} }} }}\nexport component Main() {{ Panel() {{ fill content {{ frame }}; fill face {{ row }} }} }}"
+        );
+        let out = usage(&source, "deny");
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    }
+    let duplicate = "component Panel() { row { slot face {} } }\nexport component Main() { Panel() { fill face { frame }; fill face { row } } }";
+    for level in ["warn", "allow"] {
+        let out = usage(duplicate, level);
+        contains(&out, "E410");
+        assert_eq!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.code == "shadowed_slot_fill"),
+            level == "warn"
+        );
+    }
+}
+
+#[test]
+fn mod_and_forwarded_capability_errors_name_the_original_grant() {
+    for out in [
+        patch(HOST, "@mod override Host { part card { color: #fff } }"),
+        app(&format!(
+            "{HOST}export component Wrapper() {{ Host() {{ export part front = card: Skin<Typography> }} }}"
+        )),
+    ] {
+        let error = out
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E412")
+            .unwrap_or_else(|| panic!("{:?}", out.diagnostics));
+        for label in ["card", "Paint", "Motion", "Typography"] {
+            assert!(error.message.contains(label), "{error:?}");
+        }
+        assert!(!error.message.contains("0x"));
+        assert_eq!(error.related_spans[0].path, "app/src/main.fret");
+    }
+}

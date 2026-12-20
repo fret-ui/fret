@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod import_suggestions;
+mod usage;
 
 pub(crate) use import_suggestions::ImportSuggestions;
 

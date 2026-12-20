@@ -14,7 +14,7 @@ mod public_interface;
 
 pub use diagnostics::{
     BUILTIN_LINT_RULES, CompilerDiagnostic, LintGroup, LintLevel, LintRuleSpec, LintSetting,
-    ResolvedLintConfig, Severity, find_lint_rule, is_hard_error_code,
+    RelatedSpan, RelatedSpans, ResolvedLintConfig, Severity, find_lint_rule, is_hard_error_code,
 };
 pub use fmt::{
     FormatError, FormatOptions, MAX_INDENT_WIDTH, TextEdit, format_edits,

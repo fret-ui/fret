@@ -72,3 +72,53 @@ fn hover_treats_nested_comments_as_trivia() {
     assert!(hover(text.rfind("row").unwrap() + 1).is_some());
     assert!(hover(text.find("opacity:").unwrap() + 1).is_some());
 }
+
+#[test]
+fn wrapper_forwarding_resolves_imports_preserves_aliases_and_is_idempotent() {
+    let child = r#"@fret(1)
+export component Field(label: String, active: Bool = false, count: Int = 0) {
+    row as export part surface: Skin<Paint> {
+        text(label) as export part caption: Skin<Typography>
+    }
+}"#;
+    let wrapper = r#"@fret(1)
+import { Field as Inner } from "./field.fret"
+export component Wrapper(label: String) {
+    Inner(active: true) { export part body = surface }
+}
+"#;
+    let inner = DocumentIndex::new("field.fret", child);
+    let edit = |text: &str| {
+        let document = DocumentIndex::new(URI, text);
+        document.wrapper_forwarding_edit(text.find("Inner(").unwrap(), |_, path| {
+            (path == "./field.fret").then_some(&inner)
+        })
+    };
+    let source = Source::new(URI, wrapper);
+    let result = source
+        .apply(source.version(), &[edit(wrapper).unwrap()])
+        .unwrap();
+    let text = result.text();
+    for snippet in [
+        "count: Int = 0",
+        "count: count",
+        "label: String",
+        "label: label",
+        "active: true",
+        "export part body = surface",
+        "export part caption = caption",
+    ] {
+        assert_eq!(text.matches(snippet).count(), 1, "{text}");
+    }
+    assert!(!text.contains("active: Bool") && !text.contains("surface = surface"));
+    assert!(edit(text).is_none());
+    let mut files = fret_compiler::MemoryPackageFs::new();
+    files.insert_text(
+        "fret.toml",
+        "[package]\nname='demo'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'\n",
+    );
+    files.insert_text("src/main.fret", text);
+    files.insert_text("src/field.fret", child);
+    let output = fret_compiler::compile_package(&files, "", None, &Default::default());
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}

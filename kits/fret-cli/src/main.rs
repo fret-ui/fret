@@ -40,7 +40,7 @@ use files::Sources;
 
 type CliResult<T> = Result<T, Box<dyn Error>>;
 
-const BINDGEN_USAGE: &str = "<source.fret> [-o|--output|--out <bindings.rs>] [--root <dir>] \
+const BINDGEN_USAGE: &str = "<source.fret> [-o|--output|--out <bindings.rs>] [--check] [--root <dir>] \
 [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>] [--entry <component>] [--module <identifier>] \
 [--edition 2015|2018|2021|2024] [--path-type <path=RustType>] [--path-name <path=identifier>] [--action-name <action=identifier>]";
 const CHECK_USAGE: &str = "Usage: fret check <source.fret|dir> [--root <dir>] \
@@ -161,6 +161,7 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
     let mut options = Options::default();
     let mut check_options = check::Options::default();
     let mut edition = None;
+    let mut verify_bindings = false;
     while let Some(arg) = args.next() {
         let flag = arg.to_str();
         match flag {
@@ -179,6 +180,7 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
             Some("--entry") => {
                 set_once(&mut options.entry, utf8(next(&mut args, &arg)?)?, "--entry")?
             }
+            Some("--check") if !check => verify_bindings = true,
             Some("--module") if !check => set_once(
                 &mut options.module,
                 utf8(next(&mut args, &arg)?)?,
@@ -262,6 +264,9 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
         }
         check::run(&input, &sources, options.entry.as_deref(), check_options)
     } else {
+        if verify_bindings && output.is_none() {
+            return Err("fret bindgen --check requires -o/--output/--out <bindings.rs>".into());
+        }
         let (files, input) = sources.resolve(&input)?;
         let uri = files.project_uri(&input)?;
         options.custom_tags = files.catalog().tags().to_vec();
@@ -274,7 +279,11 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
                 .ok_or("waiting for an imported asset")?
         };
         if let Some(path) = output {
-            generated.write_if_changed(path)?;
+            if verify_bindings {
+                generated.assert_bindings_in_sync(&path)?;
+            } else {
+                generated.write_if_changed(path)?;
+            }
         } else {
             io::stdout().lock().write_all(generated.code.as_bytes())?;
         }

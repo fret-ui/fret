@@ -9,7 +9,7 @@ use fret_data::parse_blueprint;
 let blueprint = parse_blueprint(r#"@fret(1)
 extern readonly hp: Number = "player.hp"
 action cast(u64) = "hud.cast"
-export component Hud() { text(f"HP {hp}") }
+export component Hud() { row { on press => emit cast(1u64); text(f"HP {hp}") } }
 "#)?;
 let generated = generate(&blueprint, &Options::default())?;
 assert!(generated.code.contains("pub const PLAYER_HP"));
@@ -52,3 +52,117 @@ fret bindgen ui/hud.fret --entry Hud --module hud_ui -o src/generated/hud.rs
 ```
 
 For native hosts, select `TargetLanguage::C99`, `Cpp20` or `CSharp`. Each output embeds the full hash and the verified `EntryPortDesc` records. C and C++ headers expose `EntryPortCount` and emit `EntryPorts` when the count is positive. C# exposes a read-only `EntryPorts` span. Supported public read-only records produce POD declarations that follow the verified `ExternSlotDesc`. Booleans occupy one byte, integers and numbers occupy eight bytes, and colors contain four premultiplied linear `f32` channels. C and C++ headers check size, alignment and field offsets. C# uses explicit field offsets and reports storage alignment in `AbiAlignment`.
+
+
+## Build a modular workbench
+
+Keep the package under `ui/`. The entry owns the host bus. A facade re-exports the panels, so moving a panel only changes its facade import. Cargo reads the files independently and Fret resolves their imports.
+
+Save `ui/fret.toml` with this entry.
+
+```toml
+[package]
+name = "workbench"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+```
+
+In `ui/src/main.fret`, expose a writable title and a typed save action.
+
+```fret
+@fret(1)
+import { Inspector } from "./panels.fret"
+extern title: String = "document.title"
+action save() = "document.save"
+export component Workbench() {
+    col {
+        Inspector(title: title)
+        row(role: .button, a11y_label: "Save") {
+            on press => emit save()
+            text("Save")
+        }
+    }
+}
+```
+
+In `ui/src/panels.fret`, expose only the panel API.
+
+```fret
+@fret(1)
+export { Inspector } from "./inspector.fret"
+```
+
+In `ui/src/inspector.fret`, receive the title as a parameter.
+
+```fret
+@fret(1)
+export component Inspector(title: String) { text(title) }
+```
+
+For a Rust application next to a checkout named `fret`, use these dependencies in `Cargo.toml`.
+
+```toml
+[dependencies]
+fret-data = { path = "../fret/crates/fret-data" }
+fret-core = { path = "../fret/crates/fret-core" }
+
+[build-dependencies]
+fret-data = { path = "../fret/crates/fret-data", features = ["source"] }
+fret-bindgen = { path = "../fret/kits/fret-bindgen" }
+```
+
+In `build.rs`, list every source file and manifest. Add new modules to the list as the project grows.
+
+```rust
+use std::{env, fs, path::PathBuf};
+use fret_bindgen::{Options, generate};
+use fret_data::UiBlueprint;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut files = Vec::new();
+    for path in ["fret.toml", "src/main.fret", "src/panels.fret", "src/inspector.fret"] {
+        let input = format!("ui/{path}");
+        println!("cargo:rerun-if-changed={input}");
+        files.push((path.to_owned(), fs::read(input)?));
+    }
+    let blueprint = UiBlueprint::from_package_files("", files)?;
+    let options = Options::default().with(|o| o.module = Some("workbench".into()));
+    let generated = generate(&blueprint, &options)?;
+    generated.write_if_changed(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ui.rs"))?;
+    Ok(())
+}
+```
+
+Include the generated module at crate scope in `src/main.rs`.
+
+```rust
+include!(concat!(env!("OUT_DIR"), "/ui.rs"));
+
+fn main() {
+    println!("{:?}", workbench::HOST_SCHEMA_HASH);
+}
+```
+
+For checked-in bindings, generate once locally and run the second command in CI. Both commands must use the same flags. Keep the file in LF form on checkout, since `--check` compares exact bytes and never writes. If the check fails, rerun the first command and review the diff.
+
+```sh
+fret bindgen ui/src/main.fret --module workbench -o src/generated/ui.rs
+fret bindgen ui/src/main.fret --module workbench -o src/generated/ui.rs --check
+```
+
+### Check the host contract
+
+Enable the five opt-in usage checks in `ui/fret.toml`. Private declarations can be intentional in shared modules. Use `export(package)` for host declarations shared across modules. The separate `shadowed_slot_fill` check warns by default.
+
+```toml
+[lints]
+unused_extern = "warn"
+dead_action = "warn"
+unused_import = "warn"
+dead_skin = "warn"
+dead_component = "warn"
+shadowed_slot_fill = "deny"
+```
+
+Before mounting, call `bundle.unseeded_externs("Workbench", &store)?` to find missing keys for this entry. After mounting, `mount.unseeded_externs(&store)?` checks the same template closure. Each result exposes `name()`, `type_id()` and `is_nullable()`. Explicit null counts as a seed.
