@@ -10,13 +10,15 @@ export component SubtitleOverlay(
     caption: String = "",
     label: String = "Subtitles",
     reduced_transparency: Bool = $env.prefers_reduced_transparency,
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col &subtitles(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 640dp * $GameViewportTokens.scale),
         gap: 2dp * $GameViewportTokens.scale,
-        bg: reduced_transparency ? $GameTokens.curtain : $GameTokens.scrim,
+        bg: reduced_transparency ? $GameTokens.curtain : $GameTokens.panel,
+        pad_y: compact ? 3dp : $GameTokens.space_md * $GameViewportTokens.scale,
         display: caption == "" ? .none : .auto,
         hit: .none,
         role: .group,
@@ -33,8 +35,14 @@ export component SubtitleOverlay(
             caption,
             aria_live: .polite,
             w: .fill,
-            font_size: $GameTokens.title_size * $GameViewportTokens.scale,
+            font_size: compact ? 1rem : $GameTokens.title_size * $GameViewportTokens.scale,
+            line_height: compact ? 1.2x : $GameTokens.line_height,
             selectable: false,
-        ) as export part caption: Skin<Paint, Typography>
+        ) as export part caption: Skin<Paint, Typography> {
+            when compact {
+                max_lines: 2
+                truncate: true
+            }
+        }
     }
 }
