@@ -1674,7 +1674,7 @@ export component Scene() {
     }
 }"#;
     for (width, height, palette, density, name) in [
-        (295, 242, "studio_dark", "", "inspector-295"),
+        (295, 408, "studio_dark", "", "inspector-295"),
         (1280, 182, "studio_light", "", "inspector-wide"),
         (
             495,
@@ -1721,7 +1721,10 @@ export component Scene() {
             let bounds = required_bounds(&ui, input);
             let reference = required_bounds(&ui, position);
             assert_eq!((bounds.x, bounds.width), (reference.x, reference.width));
-            assert_eq!(*first.get_or_insert(bounds.y), bounds.y);
+            assert!(bounds.width >= 38., "{name} {label}: {bounds:?}");
+            if width != 295 {
+                assert_eq!(*first.get_or_insert(bounds.y), bounds.y);
+            }
             assert!(
                 ui.tree
                     .semantic_flags(input)
@@ -1849,6 +1852,12 @@ export component Scene() {
                 let view = ui.base.tree_view(control).unwrap();
                 let origin = required_bounds(&ui, view.row_node("light").unwrap());
                 let mesh = view.row_node("mesh").unwrap();
+                assert_eq!(
+                    view.row_mount(&"mesh".into())
+                        .unwrap()
+                        .host_slot("indent-guides"),
+                    ui.tree.find_by_key(mesh, "indent-guides")
+                );
                 ui.dispatch(InputEvent::PointerDown {
                     id: PointerId::Mouse,
                     button: PointerButton::Primary,
@@ -1867,19 +1876,18 @@ export component Scene() {
             assert_eq!(indent.width, 32.);
             assert_eq!(indent.height, row.height);
             assert_eq!(indent.x > 170., direction == Direction::Rtl);
-            let guides = ui.tree.children(guide)[0];
+            let guides = ui.tree.find_by_key(target, "guide-strokes").unwrap();
             assert_eq!(ui.tree.style(guides).unwrap().opacity, 1.0);
-            // Unused columns stay mounted at zero width in the fixed pool template.
             let strokes: Vec<_> = ui
                 .tree
                 .children(guides)
                 .iter()
-                .filter_map(|&column| ui.tree.visual_bounds(ui.tree.children(column)[0]))
+                .filter_map(|&column| ui.tree.visual_bounds(column))
                 .filter(|stroke| stroke.width > 0.)
                 .collect();
             assert_eq!(strokes.len(), 2);
-            for stroke in &strokes {
-                assert_eq!((stroke.width, stroke.height), (1., row.height));
+            for (stroke, fraction) in strokes.iter().zip([1., 0.5]) {
+                assert_eq!((stroke.width, stroke.height), (1., row.height * fraction));
                 assert!(stroke.x >= indent.x && stroke.x + stroke.width <= indent.x + indent.width);
             }
             assert_eq!(strokes[0].x > strokes[1].x, direction == Direction::Rtl);
@@ -1914,4 +1922,90 @@ export component Scene() {
             }
         }
     }
+}
+
+#[test]
+fn p49_conflict_keeps_authored_error() {
+    let source = r#"@fret(1)
+import { ScrubNumber } from "@fret_ui/studio"
+extern amount: Number?
+export component Scene() {
+    ScrubNumber(value <=> amount, show_steppers: true, error: "External error", step: 1.0)
+}"#;
+    let mut store = DataStore::new();
+    let path = store.path("amount");
+    assert!(store.set(path, 2.0.into()));
+    let mut ui = SceneBuilder::new(source, [320, 120]).store(store).mount();
+    ui.click(&Finder::Label("Increase Value"), true).unwrap();
+    let output = ui.take_output();
+    let action = output
+        .actions
+        .iter()
+        .find(|a| {
+            matches!(
+                a,
+                UiAction::SetPath {
+                    phase: EditPhase::Commit,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(ui.acknowledge_base_write(
+        action,
+        WriteOutcome::Conflict {
+            current: 4.0.into(),
+            revision: 10
+        }
+    ));
+    ui.pump(Duration::ZERO).unwrap();
+    let editor = only(&ui, Finder::Role(SemanticsRole::SpinButton));
+    assert_eq!(
+        ui.tree.semantic_error_message_target(editor),
+        Some(required_text(&ui, "External error"))
+    );
+}
+
+#[test]
+fn p49_narrow_touch_vector_editors_keep_numeric_space() {
+    let source = r#"@fret(1)
+import "@fret_ui/studio"
+export component Scene() {
+    col(w: 100vw,h: 100vh) {
+        PropertyGroup(label: "Transform", label_ratio: 0.25, w: 100%) {
+            Vec2Row(label: "Offset", show_steppers: true)
+            Vec3Row(label: "Position", show_steppers: true)
+            Vec4Row(label: "Rotation", show_steppers: true)
+        }
+        PropertyGroup(label: "Camera", label_ratio: 0.64, w: 100%) @theme(apply: touch) {
+            PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: true) {
+                fill control { button(w: 1fr,h: 44dp,key: "editor") }
+            }
+        }
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [295, 1400])
+        .font_scale(2.)
+        .pointer_coarse()
+        .mount();
+    for (name, axes) in [("Offset", "XY"), ("Position", "XYZ"), ("Rotation", "XYZW")] {
+        for axis in axes.chars() {
+            let input = only(&ui, Finder::Label(&format!("{name} {axis}")));
+            let bounds = required_bounds(&ui, input);
+            assert!(
+                bounds.width >= 72. && bounds.x + bounds.width <= 295.,
+                "{name} {axis} {bounds:?}"
+            );
+            assert_eq!(
+                required_bounds(
+                    &ui,
+                    only(&ui, Finder::Label(&format!("Increase {name} {axis}")))
+                )
+                .width,
+                44.
+            );
+        }
+    }
+    assert!(required_bounds(&ui, keyed(&ui, "editor")).width >= 72.);
+    capture_fixture(&mut ui, "p49-coarse.png");
 }

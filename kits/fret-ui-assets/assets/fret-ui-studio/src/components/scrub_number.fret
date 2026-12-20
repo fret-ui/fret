@@ -114,6 +114,8 @@ export(package) struct ScrubSettings {
     disabled: Bool = false
     read_only: Bool = false
     compact: Bool = false
+    increase_label: String = "Increase"
+    decrease_label: String = "Decrease"
     show_steppers: Bool = false
     invalid: Bool = false
     error: String = ""
@@ -254,14 +256,14 @@ export(package) component ScrubField<Value>(
                     col {
                         row(
                             skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
-                            a11y_label: f"Increase {accessible_name}",
+                            a11y_label: f"{settings.increase_label} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
                         ) as export part increase: Skin<Paint> {
                             icon($Icons.plus, size: 12dp, hit: .none, a11y: .decorative)
                         }
                         row(
                             skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
-                            a11y_label: f"Decrease {accessible_name}",
+                            a11y_label: f"{settings.decrease_label} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
                         ) as export part decrease: Skin<Paint> {
                             icon($Icons.minus, size: 12dp, hit: .none, a11y: .decorative)
@@ -320,6 +322,8 @@ export component ScrubNumber(
     default_value: Number? = null,
     scrub_group: String? = null,
     unit: String? = null,
+    increase_label: String = "Increase",
+    decrease_label: String = "Decrease",
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,
@@ -356,6 +360,8 @@ export component ScrubNumber(
             default_value: default_value,
             scrub_group: scrub_group,
             unit: unit,
+            increase_label: increase_label,
+            decrease_label: decrease_label,
             show_steppers: show_steppers,
             error: error,
             invalid: invalid || error != "",

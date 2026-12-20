@@ -522,7 +522,8 @@ export component BezierCurve(
                     CanvasHandle(
                         label: f"Curve {side} {handle.id}",
                         w: 12dp,
-                        h: 100%,
+                        h: 100% + 10dp,
+                        offset_y: -5dp,
                         anchor: .top_start,
                         offset_x: pct(handle.x * 100.0) - 6dp,
                         vertical: true,
@@ -612,7 +613,9 @@ export component GradientRamp(
             stack(w: 100%, h: 24dp) {
                 if let active = view.active {
                     CanvasHandle(
-                        w: 100%,
+                        w: 100% + 16dp,
+                        anchor: .top_start,
+                        offset_x: -8dp,
                         h: 100%,
                         vertical: false,
                         label: "Active stop",

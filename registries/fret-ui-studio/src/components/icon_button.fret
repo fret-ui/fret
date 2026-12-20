@@ -105,7 +105,8 @@ export(package) component StudioAction(
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 a11y: .decorative,
             )
-        } else if let glyph = icon {
+        }
+        if let glyph = icon {
             Icon(
                 glyph: glyph,
                 size: $StudioTokens.control.icon_size,

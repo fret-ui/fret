@@ -23,7 +23,11 @@ export fn primary_shortcut(key: String, macos: Bool) -> String {
     key == "" ? "" : macos ? f"⌘{key}" : f"Ctrl+{key}"
 }
 
-skin ToolItemSkin(selected: Bool = false) {
+fn tool_selected(item: ToolItem, exclusive: Bool, active_key: RowKey?) -> Bool {
+    exclusive || item.checked == null ? item.id == active_key : item.checked == true
+}
+
+skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
     pad_start: $StudioTokens.space.md
     pad_end: $StudioTokens.space.md
     gap: $StudioTokens.space.md
@@ -32,6 +36,9 @@ skin ToolItemSkin(selected: Bool = false) {
     bg: $StudioTokens.action.idle
     color: $StudioTokens.text.secondary
     when selected {
+        when compact && $StudioTokens.border.choice_focus_width > 0dp {
+            border_color: $StudioTokens.accent.text
+        }
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
     }
@@ -105,7 +112,7 @@ component ToolButton(
         align_x: .center,
         align_y: .center,
         item_key: item.id,
-        skin: ToolItemSkin(selected: selected),
+        skin: ToolItemSkin(selected: selected, compact: compact),
         ...root,
         disabled: item.disabled,
         a11y_label: item.label,
@@ -140,7 +147,7 @@ component ToolToggle(
             ),
             align_x: .center,
             align_y: .center,
-            skin: ToolItemSkin(selected: selected),
+            skin: ToolItemSkin(selected: selected, compact: compact),
             a11y_label: item.label,
             a11y_keyshortcuts: item.shortcut,
         ) as export part trigger: Skin<Paint> {
@@ -283,7 +290,7 @@ component ToolGroupItem(
                     ToolToggle(
                         item: item,
                         icon_name: icon_name,
-                        selected: exclusive ? selected : item.checked == true,
+                        selected: selected,
                         compact: compact,
                     ) {
                         on activate => emit self::activate()
@@ -303,6 +310,66 @@ component ToolGroupItem(
     }
 }
 
+component OverflowCheckbox(
+    icon_name: String?,
+    item: ToolItem,
+    selected: Bool,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::MenuItemCheckbox {
+    event activate()
+    row(
+        w: 1fr,
+        skin: StudioSelectionSkin(selected: selected),
+        h: clamp(
+            studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+            .fit,
+            .unbounded,
+        ),
+        align_y: .center,
+        ...root,
+        item_key: item.id,
+        value: selected,
+        close_on_select: true,
+        disabled: item.disabled,
+        a11y_label: item.label,
+        a11y_keyshortcuts: item.shortcut,
+    ) {
+        on click => emit self::activate()
+        ToolCaption(item: item, icon_name: icon_name, selected: selected, compact: false)
+    }
+}
+
+component OverflowRadio(
+    icon_name: String?,
+    item: ToolItem,
+    selected: Bool,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::MenuItemRadio {
+    event activate()
+    row(
+        w: 1fr,
+        skin: StudioSelectionSkin(selected: selected),
+        h: clamp(
+            studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+            .fit,
+            .unbounded,
+        ),
+        align_y: .center,
+        ...root,
+        item_key: item.id,
+        value: selected,
+        close_on_select: true,
+        group: "tools",
+        host_owned_group: true,
+        disabled: item.disabled,
+        a11y_label: item.label,
+        a11y_keyshortcuts: item.shortcut,
+    ) {
+        on click => emit self::activate()
+        ToolCaption(item: item, icon_name: icon_name, selected: selected, compact: false)
+    }
+}
+
 component OverflowTool(
     icon_name: String?,
     item: ToolItem,
@@ -313,6 +380,11 @@ component OverflowTool(
     row(
         w: 1fr,
         skin: StudioSelectionSkin(selected: selected),
+        h: clamp(
+            studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+            .fit,
+            .unbounded,
+        ),
         align_y: .center,
         ...root,
         item_key: item.id,
@@ -366,12 +438,30 @@ component ToolOverflow(
         ) as part content {
             for item, index in tools key item.id {
                 if index >= first {
-                    OverflowTool(
-                        item: item,
-                        icon_name: index < len(icon_names) ? icon_names[index] : null,
-                        selected: exclusive ? item.id == active_key : item.checked == true,
-                    ) as part entry {
-                        on activate => emit self::activate(item.id)
+                    if exclusive {
+                        OverflowRadio(
+                            item: item,
+                            icon_name: index < len(icon_names) ? icon_names[index] : null,
+                            selected: tool_selected(item, exclusive, active_key),
+                        ) as part entry {
+                            on activate => emit self::activate(item.id)
+                        }
+                    } else if item.checked != null {
+                        OverflowCheckbox(
+                            item: item,
+                            icon_name: index < len(icon_names) ? icon_names[index] : null,
+                            selected: tool_selected(item, exclusive, active_key),
+                        ) as part entry {
+                            on activate => emit self::activate(item.id)
+                        }
+                    } else {
+                        OverflowTool(
+                            item: item,
+                            icon_name: index < len(icon_names) ? icon_names[index] : null,
+                            selected: tool_selected(item, exclusive, active_key),
+                        ) as part entry {
+                            on activate => emit self::activate(item.id)
+                        }
                     }
                 }
             }
@@ -411,7 +501,7 @@ export component ToolStrip(
                     ToolGroupItem(
                         item: item,
                         icon_name: index < len(icon_names) ? icon_names[index] : null,
-                        selected: item.id == active_key,
+                        selected: tool_selected(item, exclusive, active_key),
                         exclusive: exclusive,
                         compact: compact,
                         vertical: vertical,
@@ -437,7 +527,7 @@ export component ToolStrip(
                             ToolGroupItem(
                                 item: item,
                                 icon_name: index < len(icon_names) ? icon_names[index] : null,
-                                selected: item.id == active_key,
+                                selected: tool_selected(item, exclusive, active_key),
                                 exclusive: exclusive,
                                 compact: compact,
                                 vertical: false,

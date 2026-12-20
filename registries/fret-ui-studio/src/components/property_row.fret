@@ -166,6 +166,8 @@ export component PropertyRow(
     let revealed_extent = (show_reset ? action_extent : 0dp) + (has_mark ? action_extent : 0dp) + (
         read_only ? action_extent : 0dp
     )
+    let field_min = max(72dp, 4.5rem) + revealed_extent + $StudioTokens.space.sm
+    let accessory_min = field_min + min(220dp, max(72dp, field_min * ratio / max(0.1, 1.0 - ratio)))
     let action_budget = channels == 3 ? action_extent * 3 : revealed_extent
     // Round the required inline space up to a static container query band.
     let editor_min = max(216dp, 180dp * $view.text_a11y_scale) + action_budget + $StudioTokens.space.sm
@@ -184,7 +186,9 @@ export component PropertyRow(
                 pad_end: channels == 3 ? 0dp : action_budget,
             ) {
                 when channels != 3 && revealed_extent > 0dp {
-                    when container.w < 280dp {
+                    when container.w < 224dp || (container.w < 280dp && accessory_min > 224dp) || (
+                        container.w < 380dp && accessory_min > 280dp
+                    ) || (container.w < 560dp && accessory_min > 380dp) {
                         pad_end: 0dp
                         pad_bottom: action_extent
                     }
@@ -193,8 +197,8 @@ export component PropertyRow(
                     when (container.w >= 360dp && inline_min <= 360dp) || (
                         container.w >= 420dp && inline_min <= 420dp
                     ) || (container.w >= 480dp && inline_min <= 480dp) || (
-                        container.w >= 560dp && inline_min <= 560dp
-                    ) || (container.w >= 640dp && inline_min <= 640dp) || container.w >= 760dp {
+                        container.w >= 760dp && inline_min <= 760dp
+                    ) {
                         dir: .row
                         pad_end: action_budget
                     }
@@ -241,7 +245,11 @@ export component PropertyRow(
                     opacity: show_actions ? 1.0 : 0.0,
                 ) @visual_from(&property, .hover, .focused, .selected, .active) {
                     when channels == 3 { anchor: .top_end }
-                    when channels != 3 { when container.w < 280dp { anchor: .bottom_end } }
+                    when channels != 3 {
+                        when container.w < 224dp || (container.w < 280dp && accessory_min > 224dp) || (
+                            container.w < 380dp && accessory_min > 280dp
+                        ) || (container.w < 560dp && accessory_min > 380dp) { anchor: .bottom_end }
+                    }
                     when .hover || .focused || .selected || .active {
                         opacity: 1.0;
                         hit: .passthrough

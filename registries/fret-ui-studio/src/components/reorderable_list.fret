@@ -28,6 +28,13 @@ export(package) component ReorderRow() {
         skin: StudioSelectionSkin,
         a11y_label: label,
     ) as export part item: Skin<Paint> {
+        when .active {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
         when .dragging { bg: $StudioTokens.surface.pressed }
         when .drop_target && drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 2px, color: $StudioTokens.focus.color }
@@ -117,6 +124,13 @@ export component ReorderableList(
             a11y_label: label,
             a11y_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
         ) {
+            when .focus_visible {
+                outline: {
+                    width: $StudioTokens.focus.width,
+                    offset: -$StudioTokens.focus.width,
+                    color: $StudioTokens.focus.color,
+                }
+            }
             on select(keys) => emit self::select(keys)
             on drop(sources: rows, target: destination, zone: placement) => emit self::reorder(
                 rows,

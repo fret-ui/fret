@@ -64,6 +64,7 @@ export struct MenuItem {
 
 /// Optional presentation data in menu order, including nested menus.
 export struct MenuPresentation {
+    a11y_keyshortcuts: String? = null
     icon_name: String? = null
     disabled_reason: String? = null
     children: List<MenuPresentation> = []
@@ -74,8 +75,13 @@ export struct MenuCheckRequest {
     checked: Bool
 }
 
-skin MenuTriggerSkin {
+skin MenuTriggerSkin(nested: Bool = false) {
     ...StudioButtonSkin
+    when nested {
+        pad_start: $StudioTokens.space.sm
+        pad_end: $StudioTokens.space.sm
+        h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
+    }
     when .open && !.disabled && !.pressed {
         bg: $StudioTokens.accent.subtle
         border_color: $StudioTokens.accent.text
@@ -201,7 +207,7 @@ component CheckMenuOption(
         default_value: item.default_checked,
         close_on_select: close_on_select,
         a11y_label: item.label,
-        a11y_keyshortcuts: item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
     ) {
@@ -254,7 +260,7 @@ component RadioMenuOption(
         default_value: item.default_checked,
         close_on_select: close_on_select,
         a11y_label: item.label,
-        a11y_keyshortcuts: item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
         group: item.group,
@@ -334,7 +340,7 @@ component ActionMenuOption(
         ...root,
         close_on_select: close_on_select,
         a11y_label: item.label,
-        a11y_keyshortcuts: item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
     ) {
@@ -409,6 +415,7 @@ component MenuFlyout(
     icon_name: String? = null,
     disabled_reason: String? = null,
     shortcut: String? = null,
+    a11y_keyshortcuts: String? = null,
     disabled: Bool = false,
     menu_group: String? = null,
     nested: Bool = false,
@@ -419,11 +426,11 @@ component MenuFlyout(
         row(
             w: nested ? 1fr : clamp($StudioDensityTokens.density.row * 2, .fit, 100vw),
             align_y: .center,
-            skin: MenuTriggerSkin,
+            skin: MenuTriggerSkin(nested: nested),
             item_key: item_key,
             a11y_label: label,
             a11y_description: disabled ? disabled_reason : null,
-            a11y_keyshortcuts: shortcut,
+            a11y_keyshortcuts: a11y_keyshortcuts,
             disabled: disabled,
         ) as export part trigger: Skin<Paint> {
             slot trigger {
@@ -504,6 +511,7 @@ component MenuItems(
                     icon_name: presentation.icon_name,
                     disabled_reason: presentation.disabled_reason,
                     shortcut: entry.shortcut,
+                    a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? entry.shortcut,
                     disabled: entry.disabled,
                     nested: true,
                     w: 1fr,
@@ -551,6 +559,7 @@ export component Submenu(
         icon_name: presentation.icon_name,
         disabled_reason: presentation.disabled_reason,
         shortcut: item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         disabled: item.disabled,
         nested: true,
         ...root,
@@ -613,9 +622,8 @@ export component ContextMenu(
     state offset: Number = 0.0
     state reveal: String = ""
     let count = len(plugin_menus) + len(items)
-    let page = floor(
-        284dp / (max($StudioDensityTokens.density.row, 1.05rem + 2px) + $StudioTokens.space.sm),
-    )
+    // Use entry indices only for keyed reveal. The portal viewport supplies overflow.
+    let page = 1.0
 
     col(
         w: .fit,
@@ -695,11 +703,11 @@ export component ContextMenu(
                     on check(request) => emit self::check(request)
                 }
             }
-            if count > page {
+            if count > 1 || len(presentations) > 0 {
                 stack(size: 100%, hit: .passthrough) @portal(to: &panel) {
                     StudioCollectionScrollBar(
                         label: label,
-                        count: count,
+                        count: max(2, count),
                         page: page,
                         offset: offset,
                     ) {
@@ -730,6 +738,7 @@ export(package) component StudioBarMenu(
         icon_name: presentation.icon_name,
         disabled_reason: presentation.disabled_reason,
         shortcut: item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         disabled: item.disabled,
         menu_group: menu_group,
         ...root,

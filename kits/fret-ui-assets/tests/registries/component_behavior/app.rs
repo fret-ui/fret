@@ -2075,7 +2075,7 @@ import { AppTokens, TagInput, light } from "@fret_ui/app"
 action retry_tags()
 export component Scene() {
     col(w: 100vw, h: 100vh, pad: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {
-        TagInput(label: "Project tags", items: [], error: "Tags could not be saved. Check your connection.", retry_label: "Retry") {
+        TagInput(label: "Project tags", items: [], error: "Tags could not be saved. Check your connection.", show_error_retry: true, retry_label: "Retry") {
             on retry => emit retry_tags()
         }
     }
@@ -2113,5 +2113,41 @@ export component Scene() {
         assert!(
             matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger { action, .. }] if ui.store.action_interner().resolve(*action) == Some("retry_tags"))
         );
+    }
+}
+
+#[test]
+fn p49_narrow_rating_wraps_value_and_plain_tag_error_has_no_retry() {
+    use crate::craft_harness::{SceneBuilder, required_bounds, required_text};
+    let source = r#"@fret(1)
+import { Rating, TagInput } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100vw, h: 100vh) {
+        Rating(w: 100%, count: 9, show_value: true, value: 2.0)
+        TagInput(items: [], error: "Invalid tags")
+    }
+}"#;
+    for scale in [1., 2.] {
+        let ui = SceneBuilder::new(source, [295, 440])
+            .font_scale(scale)
+            .mount();
+        let slider = only(&ui, Finder::Role(SemanticsRole::Slider));
+        let value = required_bounds(&ui, required_text(&ui, "2 / 9"));
+        let stars = parts(&ui, "item")
+            .map(|node| required_bounds(&ui, node))
+            .collect::<Vec<_>>();
+        assert_eq!(stars.len(), 9);
+        assert!(
+            stars
+                .iter()
+                .all(|star| star.y == stars[0].y && star.y + star.height <= value.y + 0.5),
+            "{stars:?} {value:?}"
+        );
+        assert!(
+            value.x + value.width <= 295.
+                && value.y + value.height <= required_bounds(&ui, slider).height + 0.5
+        );
+        required_text(&ui, "Invalid tags");
+        assert!(Finder::Label("Retry").find(&ui.snapshot()).is_empty());
     }
 }

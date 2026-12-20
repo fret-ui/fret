@@ -30,7 +30,8 @@ fn vector_scene(baseline: UiValue, locked: bool, overrides: &[&str]) -> Scene {
             ) {{
                 col {{
                     row(key: "{axis}_handle", w: 60px, h: 30px) as export part handle
-                    text_input(w: 60px, h: 30px) as export part input
+                    text_input(key: "{axis}_editor", w: 60px, h: 30px) as export part input
+                    button(key: "{axis}_up", w: 30px, h: 20px) as export part increase
                 }}
             }}
         "#
@@ -287,4 +288,96 @@ fn horizontal_proportional_scrub_rejection_or_escape_rolls_back_every_axis() {
         scene.send(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));
         assert!(edits(&mut scene).is_empty());
     }
+}
+
+#[test]
+fn linked_discrete_steps_share_receipts_and_reject_atomically() {
+    use fret_core::{
+        NavDirection, SeatId,
+        semantics::{SemanticActionRequest, SemanticsActions},
+    };
+    for source in ["button", "keyboard", "semantic"] {
+        let axes = ["x", "y", "z"];
+        let mut scene = vector_scene(
+            UiValue::Vec3([2., 4., 6.]),
+            true,
+            &["step: 1", "", "max: 8"],
+        );
+        match source {
+            "button" => scene.click("x_up"),
+            "keyboard" => {
+                scene.focus("x_editor");
+                scene.key(KeyCode::Arrow(NavDirection::Up));
+            }
+            _ => {
+                let request = SemanticActionRequest::new(
+                    &scene.tree,
+                    scene.node("x_editor"),
+                    SemanticsActions::INCREMENT,
+                    None,
+                );
+                assert!(
+                    scene
+                        .base
+                        .dispatch_semantic(
+                            &mut scene.tree,
+                            &mut scene.store,
+                            scene.mount.root(),
+                            SeatId::PRIMARY,
+                            request
+                        )
+                        .is_some()
+                );
+            }
+        }
+        assert_eq!(vector(&scene, &axes, true), [3., 6., 8.], "{source}");
+        let actions = edits(&mut scene);
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|edit| edit.phase == EditPhase::Commit)
+                .count(),
+            3
+        );
+        assert!(actions.iter().all(|edit| edit.tx == actions[0].tx));
+        let key = scene.state("y").edit_key().unwrap();
+        assert!(scene.base.acknowledge_write(
+            &mut scene.tree,
+            &mut scene.store,
+            key,
+            WriteOutcome::Rejected(WriteRejection {
+                code: "locked".into(),
+                message: "Locked".into()
+            })
+        ));
+        assert_eq!(vector(&scene, &axes, true), [2., 4., 6.]);
+        assert_eq!(vector(&scene, &axes, false), [2., 4., 6.]);
+    }
+}
+
+#[test]
+fn linked_step_hold_rebases_after_zero_and_waits_for_each_receipt() {
+    let mut scene = vector_scene(UiValue::Vec3([0., 4., 6.]), true, &["step: 1", "", ""]);
+    scene.sample_time(0);
+    scene.pointer("x_up", PointerPhase::Down(PointerButton::Primary));
+    let axes = ["x", "y", "z"];
+    for (time, expected) in [(400, [1., 4., 6.]), (460, [2., 8., 12.])] {
+        assert_eq!(vector(&scene, &axes, true), expected);
+        for (axis, value) in axes.into_iter().zip(expected) {
+            if let Some(key) = scene.state(axis).edit_key() {
+                assert!(scene.base.acknowledge_write(
+                    &mut scene.tree,
+                    &mut scene.store,
+                    key,
+                    WriteOutcome::Accepted {
+                        canonical: value.into(),
+                        revision: time
+                    }
+                ));
+            }
+        }
+        assert_eq!(vector(&scene, &axes, false), expected);
+        scene.advance_to(time);
+    }
+    assert_eq!(vector(&scene, &axes, true), [3., 12., 18.]);
 }

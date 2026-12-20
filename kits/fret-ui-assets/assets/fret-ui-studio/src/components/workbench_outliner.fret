@@ -146,6 +146,7 @@ export component WorkbenchOutliner(
         loading: loading,
         view_height: 1fr,
         compact: true,
+        show_guides: show_guides,
         row_capacity: 160,
         drag_kind: 1179796820,
         content_key: "outline-content",

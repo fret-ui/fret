@@ -673,6 +673,113 @@ impl BaseRuntime {
         number.button_step(control, owner.part)
     }
 
+    pub(in crate::runtime) fn commit_number_step(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        id: ControlId,
+        origin: EditOrigin,
+        proposal: EditProposal,
+    ) -> Option<crate::EditKey> {
+        let control = &self.controls[id];
+        let Behavior::DragNumber(number) = &control.behavior else {
+            return None;
+        };
+        if !number.can_step(control) {
+            return None;
+        }
+        let retry = number.rejected_step(control);
+        if retry
+            && control
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.source != origin.source || draft.key.seat != origin.seat)
+        {
+            return None;
+        }
+        let mut peers = SmallVec::<[_; 3]>::new();
+        // A zero leader has no finite scale. Step it independently until it has a baseline.
+        if number.proportional
+            && !number.scrub_group.is_empty()
+            && let Some(parent) = tree.parent(control.root)
+            && let Some(baseline) = number
+                .scrub_baseline(&control.accepted)
+                .filter(|v| *v != 0.0)
+        {
+            let ratio = super::scalar(&proposal.value)? / baseline;
+            if !ratio.is_finite() {
+                return None;
+            }
+            for &root in tree.children(parent) {
+                let Some(peer) = self.control(root).filter(|peer| *peer != id) else {
+                    continue;
+                };
+                let sibling = &self.controls[peer];
+                let Behavior::DragNumber(axis) = &sibling.behavior else {
+                    continue;
+                };
+                if axis.scrub_group != number.scrub_group {
+                    continue;
+                }
+                let target = sibling.part(INPUT)?;
+                let peer_origin = EditOrigin { target, ..origin };
+                let value = axis.value(axis.scrub_baseline(&sibling.accepted)? * ratio);
+                if sibling.draft.is_some()
+                    || !axis.can_step(sibling)
+                    || tree.interaction_root(root) != origin.surface
+                    || !self.value_edit_allowed(tree, store, peer, peer_origin, Some(&value))
+                {
+                    return None;
+                }
+                peers.push((
+                    peer,
+                    peer_origin,
+                    EditProposal::absolute(value, EditPhase::Commit, ChangeReason::StepKey),
+                ));
+            }
+        }
+        if retry {
+            self.cancel_edit(tree, id, false, ChangeReason::StepKey);
+        }
+        if peers.is_empty() {
+            return self.commit_atomic_edit_with(
+                tree,
+                store,
+                id,
+                origin,
+                proposal,
+                |_, _, _, _| {},
+            );
+        }
+        let key = self.begin_edit(tree, id, origin, ChangeReason::StepKey)?;
+        let mut ids: SmallVec<[ControlId; 4]> = smallvec![id];
+        let staged = self.preview_edit(tree, id, proposal).is_some()
+            && peers.into_iter().all(|(peer, origin, proposal)| {
+                if self
+                    .begin_edit_in(
+                        tree,
+                        peer,
+                        origin,
+                        proposal.reason,
+                        Some(TransactionId(key.tx)),
+                    )
+                    .is_none()
+                {
+                    return false;
+                }
+                ids.push(peer);
+                self.preview_edit(tree, peer, proposal).is_some()
+            });
+        if staged && self.submit_scrub_group(tree, store, &ids) {
+            return Some(key);
+        }
+        for member in ids {
+            self.cancel_edit(tree, member, false, ChangeReason::StepKey);
+            self.project(tree, member);
+        }
+        None
+    }
+
     fn run_number_step(
         &mut self,
         tree: &mut UiTree,
@@ -885,6 +992,8 @@ impl BaseRuntime {
                 if linked {
                     crossed.push((0.0, id, target));
                 } else if let Some(bounds) = tree.visual_bounds(root)
+                    && let Some(start) = tree.visual_bounds(self.controls[group.members[0]].root)
+                    && (bounds.y + bounds.height <= start.y || start.y + start.height <= bounds.y)
                     && let Some((entry, inside)) =
                         pointer_segment_crossing(bounds, group.last, point)
                     && context
@@ -1191,7 +1300,8 @@ impl BaseRuntime {
             KeyCode::End => drag_number::Event::Endpoint(true),
             _ => return false,
         };
-        let Some(proposal) = drag_number::step(number, event, control.read_view()).proposal else {
+        let Some(proposal) = drag_number::step(number, event, number.step_view(control)).proposal
+        else {
             return false;
         };
         self.commit_atomic_edit(

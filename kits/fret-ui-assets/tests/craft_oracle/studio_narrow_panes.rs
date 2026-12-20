@@ -261,13 +261,14 @@ fn studio_transform_columns_align_across_actions_and_inspector_paths() {
         }"#;
     const REFLECTED: &str = r#"
         WorkbenchInspector(w: 100%, h: 1fr, model: {targets: [1u64], groups: [{id: 1u64, label: "Transform", fields: [
-            {id: 1u64, label: "Position", channels: axes, status: {keyframed: true}},
-            {id: 2u64, label: "Rotation", path: "rotation", channels: axes, status: {animated_unkeyed: true, overridden: true}},
-            {id: 3u64, label: "Scale", channels: axes, status: {read_only: true, can_copy: true}},
-        ]}]})"#;
+            {id: 1u64, label: "Position", address: "position", channels: axes, status: {keyframed: true}},
+            {id: 2u64, label: "Rotation", address: "rotation", path: "rotation", channels: axes, status: {animated_unkeyed: true, overridden: true}},
+            {id: 3u64, label: "Scale", address: "scale", channels: axes, status: {read_only: true, can_copy: true}},
+        ]}]} ) { on edit(request) => emit update_field(request) }"#;
     const SOURCE: &str = r#"@fret(1)
 import "@fret_ui/studio"
 import { Icons } from "@fret_ui/icons"
+action update_field(InspectorEditRequest)
 const axes: List<InspectorChannel> = [
     {id: 1u64, label: "X", axis: .X, value: 1.25},
     {id: 2u64, label: "Y", axis: .Y, value: 0.0},
@@ -333,6 +334,41 @@ export component Scene() {
                 .direction(direction)
                 .font_scale(scale)
                 .mount();
+            if name == "wide-dark" {
+                use fret_core::{PointerButton, input::PointerPhase};
+                let [x, y, z] = ["Position X", "Position Y", "Position Z"]
+                    .map(|label| only(&ui, Finder::Label(label)));
+                let handle = |node| {
+                    let id = ui.base.part_owner(node).unwrap().control;
+                    ui.base
+                        .state(id)
+                        .unwrap()
+                        .part(fret_base::PartId("handle"))
+                        .unwrap()
+                };
+                let [first, last] = [x, z].map(|node| ui.tree.visual_bounds(handle(node)).unwrap());
+                let start = [first.x + first.width / 2., first.y + first.height / 2.];
+                let end = [last.x + last.width / 2., start[1] + 1.];
+                let target = handle(x);
+                let hit = ui.tree.hit_test(ui.root(), start);
+                ui.dispatch(PointerPhase::Move([0., 0.]).at(PointerId::Mouse, start));
+                ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start));
+                ui.dispatch(PointerPhase::Move([end[0] - start[0], 1.]).at(PointerId::Mouse, end));
+                for node in [x, y, z] {
+                    let id = ui.base.part_owner(node).unwrap().control;
+                    assert_eq!(
+                        ui.base.state(id).unwrap().edit_key().is_some(),
+                        node == x,
+                        "{path} {target:?} {hit:?} {:?} {:?}",
+                        ui.tree.pseudo_state(target),
+                        ui.base.state(id).unwrap().displayed_value()
+                    );
+                }
+                ui.dispatch(InputEvent::PointerCancel {
+                    id: PointerId::Mouse,
+                });
+                ui.pump(Duration::ZERO).unwrap();
+            }
             let mut columns = None;
             for label in ["Position", "Rotation", "Scale"] {
                 let fields = ["X", "Y", "Z"].map(|axis| {
@@ -376,5 +412,104 @@ export component Scene() {
             }
             capture_fixture(&mut ui, &format!("{path}-{name}.png"));
         }
+    }
+}
+
+#[test]
+fn workspace_overflow_preserves_toggle_and_radio_activation_on_coarse_pointers() {
+    for (exclusive, role) in [
+        (true, SemanticsRole::MenuItemRadio),
+        (false, SemanticsRole::MenuItemCheckBox),
+    ] {
+        let source = r#"@fret(1)
+import "@fret_ui/studio"
+action activate_tool(RowKey)
+export component Scene() {
+ col(w: 100vw,h: 100vh) {
+ ToolStrip(w: 100%,priority_count: 0,exclusive: EXCLUSIVE,active_key: 1u64,tools: [
+ {id: 1u64,label: "Move",checked: null,shortcut: null},
+ {id: 2u64,label: "Pin",checked: false,shortcut: null}]) {
+ on activate(key) => emit activate_tool(key)
+ }
+ DataTable(filters: [{id: 1u64,label: "Mesh"}])
+ }
+}"#
+        .replace("EXCLUSIVE", &exclusive.to_string());
+        let mut ui = SceneBuilder::new(&source, [295, 440])
+            .pointer_coarse()
+            .mount();
+        let remove = required_bounds(&ui, only(&ui, Finder::Label("Remove Mesh")));
+        assert!(remove.width >= 44. && remove.height >= 44., "{remove:?}");
+        ui.click(
+            &Finder::Label("More tools").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        let pin = only(&ui, Finder::Label("Pin").and(Finder::Role(role)));
+        assert!(required_bounds(&ui, pin).height >= 44.);
+        ui.click(&Finder::Id(pin), true).unwrap();
+        ui.pump_until_settled().unwrap();
+        assert_action(&mut ui, "activate_tool", Some(2u64.into()));
+    }
+}
+
+#[test]
+fn p49_log_details_follow_live_ids_and_severity() {
+    for compact in [false, true] {
+        let source=r#"@fret(1)
+import "@fret_ui/studio"
+extern warning: Bool
+extern present: Bool
+export component Scene() {
+ col(w: 100vw, h: 100vh) {
+ LogConsole(compact: COMPACT, warning: warning, view_height: 220dp, selected: 5u64, details_open: true,
+    rows: present ? [{id: 5u64, level: .Warning, message: "Compile"}] : [{id: 9u64, message: "Other"}])
+ }
+}"#.replace("COMPACT",&compact.to_string());
+        let mut store = DataStore::new();
+        let warning = store.path("warning");
+        let present = store.path("present");
+        assert!(store.set(warning, true.into()));
+        assert!(store.set(present, true.into()));
+        let mut ui = SceneBuilder::new(&source, [720, 340]).store(store).mount();
+        for (path, visible) in [
+            (warning, false),
+            (warning, true),
+            (present, false),
+            (present, true),
+        ] {
+            assert!(ui.store.set(path, visible.into()));
+            ui.pump_until_settled().unwrap();
+            for label in ["Hide details", "Resize log details"] {
+                assert_eq!(
+                    !ui.find_all(&Finder::Label(label)).is_empty(),
+                    visible,
+                    "{compact} {label}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p49_linked_vec3_stepper_commits_all_channels() {
+    let source = r#"@fret(1)
+import "@fret_ui/studio"
+export component Scene() {
+    state position: Vec3 = {x: 2.0,y: 4.0,z: 6.0}
+    Vec3Row(w: 100vw,value <=> position, step: 1.0, linked: true, show_steppers: true)
+}"#;
+    let mut ui = SceneBuilder::new(source, [720, 240]).mount();
+    ui.click(&Finder::Label("Increase Position X"), true)
+        .unwrap();
+    ui.pump_until_settled().unwrap();
+    for (label, expected) in [("Position X", 3.), ("Position Y", 6.), ("Position Z", 9.)] {
+        let input = only(&ui, Finder::Label(label));
+        assert_eq!(
+            ui.tree.semantic_node(input).unwrap().numeric.unwrap().value,
+            expected,
+            "{label}"
+        );
     }
 }

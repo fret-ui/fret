@@ -63,7 +63,9 @@ export component Rating(
 ) wraps headless::Rating {
     event change(Number)
     let extent = max(32dp, 2rem)
-    row(
+    flow(
+        dir: .row,
+        wrap: show_value,
         skin: RatingSkin(invalid: aria_invalid),
         w: .fit,
         h: .fit,
@@ -80,8 +82,12 @@ export component Rating(
     ) as export part root: Skin<Paint> {
         for index in rating_indices key index {
             if index == 1 || index <= count {
-                stack &star(size: extent, hit: .none, a11y: .decorative)
-                    as export part item: Skin<Paint, Typography> {
+                stack &star(
+                    w: show_value ? clamp(0dp, extent, pct(100.0 / max(count, 1.0))) : extent,
+                    h: extent,
+                    hit: .none,
+                    a11y: .decorative,
+                ) as export part item: Skin<Paint, Typography> {
                     text(
                         "☆",
                         anchor: .center,
@@ -94,14 +100,14 @@ export component Rating(
                     }
                     frame(
                         anchor: .start,
-                        w: extent,
+                        w: 100%,
                         h: extent,
                         overflow: .clip,
                         visible: false,
                         a11y: .decorative,
                     ) @visual_from(&star, .checked, .indeterminate) {
                         when .checked || .indeterminate { visible: true }
-                        when .indeterminate { w: extent / 2 }
+                        when .indeterminate { w: 50% }
                         text(
                             "★",
                             skin: RatingItemSkin,

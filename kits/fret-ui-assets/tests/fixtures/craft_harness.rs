@@ -155,6 +155,11 @@ impl SceneBuilder {
         self
     }
 
+    pub fn pointer_coarse(mut self) -> Self {
+        self.environment.pointer_coarse = true;
+        self
+    }
+
     pub fn high_contrast(mut self, enabled: bool) -> Self {
         self.environment.high_contrast = enabled;
         self

@@ -774,6 +774,11 @@ impl BaseRuntime {
         if !self.value_edit_allowed(tree, store, id, origin, Some(&proposal.value)) {
             return None;
         }
+        if proposal.reason == ChangeReason::StepKey
+            && matches!(self.controls[id].behavior, Behavior::DragNumber(_))
+        {
+            return self.commit_number_step(tree, store, id, origin, proposal);
+        }
         self.commit_atomic_edit_with(tree, store, id, origin, proposal, |_, _, _, _| {})
     }
 

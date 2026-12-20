@@ -622,6 +622,29 @@ fn workspace_context_shortcuts() {
             },
         );
         required_text(&ui, "Layer is locked");
+        for (name, expected) in [
+            ("Duplicate", if mac { "Meta+D" } else { "Control+D" }),
+            (
+                "Group",
+                if mac {
+                    "Alt+Shift+Meta+G"
+                } else {
+                    "Control+Alt+Shift+G"
+                },
+            ),
+        ] {
+            let node = only(
+                &ui,
+                Finder::Label(name).and(Finder::Role(SemanticsRole::MenuItem)),
+            );
+            let entry = ui.tree.semantic_node(node).unwrap();
+            assert_eq!(
+                entry.properties.as_ref().unwrap().keyshortcuts.as_deref(),
+                Some(expected)
+            );
+        }
+        let bar = keyed(&ui, "studio_collection_scroll_bar");
+        assert!(!ui.tree.eligibility(bar).is_painted());
     }
 }
 
@@ -679,7 +702,19 @@ export component Scene() {
     settle(&mut ui);
     workspace_capture(&ui, "canvas-editors");
     assert_eq!(ui.find_all(&Finder::Role(SemanticsRole::Slider)).len(), 6);
-    assert!(visual(&ui, part(&ui, "plot")).height > 100.);
+    let plot = visual(&ui, part(&ui, "curve"));
+    assert!(plot.height > 100.);
+    let ramp = visual(&ui, part(&ui, "ramp"));
+    for node in ui.find_all(&Finder::Role(SemanticsRole::Slider)) {
+        let thumb = visual(&ui, node);
+        let value = ui.tree.semantic_node(node).unwrap().numeric.unwrap().value as f32;
+        let delta = if thumb.width > 12. {
+            thumb.x + thumb.width / 2. - (ramp.x + value * ramp.width)
+        } else {
+            thumb.y + thumb.height / 2. - (plot.y + (1. - value) * plot.height)
+        };
+        assert!(delta.abs() < 0.6, "{thumb:?} {plot:?} {ramp:?} {value}");
+    }
 }
 
 #[test]
@@ -931,5 +966,49 @@ export component Scene() {
             "{drag:?}"
         );
         assert!(visual(&ui, required_text(&ui, "Telescope")).y < size[1] as f32);
+    }
+}
+
+#[test]
+fn workspace_profiler_pressed_contrast_and_maximum_frame() {
+    use fret_core::{PointerButton, PointerId, input::PointerPhase};
+    for theme in [
+        "studio_dark",
+        "studio_light",
+        "slate_dark",
+        "studio_high_contrast",
+    ] {
+        let mut ui = workspace_scene(
+            r#"
+            FrameHistoryBarChart(view: {bars: [{frame: 18446744073709551615u64,ms: 12345.67,start: 0.9,width: 0.1,height: 0.8,over: true}]})
+            ProfilerFlameGraph(stages: {layout: "Disposition"},stage_ids: ["layout"],view: {bars: [{id: "1",label: "Layout", ms: 12.0,start: 0.0,width: 1.0,row: 0,selected: true}]})
+        "#,
+            [295, 400],
+            theme,
+        );
+        let sample = part(&ui, "sample");
+        ui.hover(&Finder::Id(sample), true).unwrap();
+        settle(&mut ui);
+        let tooltip = required_text(&ui, "#18446744073709551615   12345.67 ms");
+        let plot = visual(&ui, ui.tree.parent(sample).unwrap());
+        let bounds = visual(&ui, tooltip);
+        assert!(
+            bounds.x >= plot.x
+                && bounds.x + bounds.width <= plot.x + plot.width + 0.5
+                && bounds.y + bounds.height <= plot.y + plot.height
+        );
+        let span = part(&ui, "span");
+        let ink = required_text(&ui, "Disposition  12.00 ms");
+        let rect = visual(&ui, span);
+        ui.dispatch(
+            PointerPhase::Down(PointerButton::Primary)
+                .at(PointerId::Mouse, [rect.x + 12., rect.y + 8.]),
+        );
+        settle(&mut ui);
+        let contrast = crate::craft_harness::color_contrast(
+            ui.tree.style(ink).unwrap().text_color,
+            ui.tree.style(span).unwrap().background,
+        );
+        assert!(contrast >= 4.5, "{theme} {contrast}");
     }
 }

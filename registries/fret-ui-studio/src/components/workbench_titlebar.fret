@@ -25,6 +25,10 @@ export component WorkbenchTitlebar(
     safe_trailing: Length = macos && $view.is_rtl ? 78dp : 0dp,
     controls: Bool = !macos,
     maximized: Bool = false,
+    minimize_label: String = "Minimize",
+    restore_label: String = "Restore",
+    maximize_label: String = "Maximize",
+    close_label: String = "Close window",
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event command(key: RowKey)
@@ -73,7 +77,7 @@ export component WorkbenchTitlebar(
         if controls {
             IconButton(
                 key: "titlebar-minimize",
-                label: "Minimize",
+                label: minimize_label,
                 icon: $Icons.minus,
                 w: 40dp,
                 h: 1fr,
@@ -82,7 +86,7 @@ export component WorkbenchTitlebar(
             }
             IconButton(
                 key: "titlebar-maximize",
-                label: maximized ? "Restore" : "Maximize",
+                label: maximized ? restore_label : maximize_label,
                 icon: $Icons.copy,
                 w: 40dp,
                 h: 1fr,
@@ -109,7 +113,7 @@ export component WorkbenchTitlebar(
             }
             IconButton(
                 key: "titlebar-close",
-                label: "Close window",
+                label: close_label,
                 icon: $Icons.close,
                 w: 40dp,
                 h: 1fr,

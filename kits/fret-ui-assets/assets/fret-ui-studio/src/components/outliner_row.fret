@@ -44,7 +44,7 @@ skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
     h: clamp($StudioDensityTokens.density.row, .fit, 64dp)
     pad_start: $StudioTokens.space.sm
     pad_end: compact ? $StudioTokens.space.xs : $StudioTokens.space.lg
-    gap: compact ? 0dp : $StudioTokens.space.sm
+    gap: 0dp
     color: $StudioTokens.text.primary
     border_width: 0px
     border_start_width: compact ? 0px : 2px
@@ -135,27 +135,17 @@ component RenameEditor(label: String, disabled: Bool) {
     }
 }
 
-// The pool sets the indent width on each bind. Each column takes up to one
-// indentation step and collapses to zero when there is no corresponding ancestor.
-component GuideStroke(offset: Length) {
-    frame(
-        w: clamp(0dp, 100% - offset, 16dp),
-        h: 1fr,
-        align_x: .center,
+// The headless row projects the ancestor spans into this decorative layer.
+component OutlinerGuides(visible: Bool) {
+    stack(
+        key: "guide-strokes",
+        w: 100%,
+        h: 100%,
         hit: .none,
+        color: $StudioTokens.border.strong,
+        opacity: visible ? 1.0 : 0.0,
         a11y: .decorative,
-    ) {
-        frame(w: clamp(0dp, 100%, 1px), h: 1fr, bg: $StudioTokens.border.strong)
-    }
-}
-
-component OutlinerGuides(visible: Bool = true) {
-    row(w: 100%, h: 1fr, hit: .none, opacity: visible ? 1.0 : 0.0, a11y: .decorative) {
-        GuideStroke(offset: 0dp)
-        GuideStroke(offset: 16dp)
-        GuideStroke(offset: 32dp)
-        GuideStroke(offset: 48dp)
-    }
+    ) {}
 }
 
 /// Supply the stem as label and the protected ending as label_suffix.
@@ -206,12 +196,13 @@ export component OutlinerRow(
                 color: $StudioTokens.focus.color,
             }
         }
-        row(key: "indent-guides", w: indent, h: 1fr, hit: .none, a11y: .decorative)
+        stack(key: "indent-guides", w: indent, h: 1fr, hit: .none, a11y: .decorative)
             as export part indent: Skin<Paint> {
             slot guides {
                 OutlinerGuides(visible: show_guides)
             }
         }
+        spacer(compact ? 0dp : $StudioTokens.space.sm)
         if branch {
             OutlinerDisclosure(expanded: expanded, compact: compact, disabled: disabled)
                 as export part trigger = trigger: Skin<Paint> {
@@ -228,12 +219,18 @@ export component OutlinerRow(
                 a11y: .decorative,
             )
         }
-        stack(w: 1fr, h: .fit, pad_start: glyph != null ? $StudioTokens.space.xs : 0dp) {
+        stack(
+            w: 1fr,
+            h: .fit,
+            pad_start: (compact ? 0dp : $StudioTokens.space.sm) + (
+                glyph != null ? $StudioTokens.space.xs : 0dp
+            ),
+        ) {
             if label_suffix == "" {
                 text(
                     label,
                     w: 1fr,
-                    text_align: show_guides && $view.is_rtl ? .end : .start,
+                    text_align: .start,
                     display: editing ? .none : .auto,
                     truncate: true,
                     max_lines: 1,
@@ -302,7 +299,6 @@ export(package) component OutlinerPoolRow(
     row_key: String = "",
     compact: Bool = false,
     drop_zone: String = "",
-    show_guides: Bool = false,
 ) {
     row &item(
         w: 1fr,
@@ -327,9 +323,11 @@ export(package) component OutlinerPoolRow(
                 color: $StudioTokens.focus.color,
             }
         }
-        row(key: "indent-guides", h: 1fr, hit: .none) as export part indent: Skin<Paint> {
-            OutlinerGuides(visible: show_guides)
+        stack(h: 1fr, hit: .none) as export part indent: Skin<Paint> {
+            OutlinerGuides(visible: true)
+            host_slot(key: "indent-guides", w: 100%, h: 100%)
         }
+        spacer(compact ? 0dp : $StudioTokens.space.sm)
         frame(
             w: studio_target($env.pointer_coarse, compact ? 16dp : 20dp),
             h: 1fr,
@@ -356,7 +354,7 @@ export(package) component OutlinerPoolRow(
                 }
             }
         }
-        stack(w: 1fr, h: .fit) {
+        stack(w: 1fr, h: .fit, pad_start: compact ? 0dp : $StudioTokens.space.sm) {
             row(
                 w: 1fr,
                 direction: label_suffix == "" && $view.is_rtl ? .rtl : .ltr,
