@@ -160,9 +160,12 @@ component InlinePickerResults(
     matches_label: String = t("fret-ui-studio-matching-assets"),
     hidden: Bool,
     selected: RowKey?,
+    adapter: VirtualAdapter<AssetPickerItem>?,
+    expanded: Bool,
     disabled: Bool = false,
 ) wraps headless::Listbox {
     event pick(key: RowKey)
+    let windows: List<VirtualAdapter<AssetPickerItem>?> = expanded && adapter != null ? [adapter] : []
 
     col(
         w: 1fr,
@@ -187,13 +190,35 @@ component InlinePickerResults(
         }
         scroll_view(
             w: 1fr,
-            h: clamp(32dp, .fit, 168dp),
+            h: adapter != null ? 168dp : clamp(32dp, .fit, 168dp),
             axis: .y,
             overscroll: .contain,
             focusable: false,
         ) as part content {
-            col(w: 1fr, h: .fit) as export part results: Skin<Layout, Paint> {
-                slot
+            for candidate in windows key 0 {
+                if let window = candidate {
+                    for item in @virtual(
+                        window,
+                        extent: option_height(
+                            $StudioDensityTokens.density.row,
+                            $view.text_a11y_scale,
+                            $view.hud_scale,
+                        ) * 1px,
+                        capacity: 64,
+                        overscan: 4,
+                    ) {
+                        AssetPickerRow(
+                            row_key: item.id,
+                            label: item.label,
+                            disabled: disabled || item.disabled,
+                        ) as part option = item
+                    }
+                }
+            }
+            if adapter == null {
+                col(w: 1fr, h: .fit) as export part results: Skin<Layout, Paint> {
+                    slot
+                }
             }
         }
     }
@@ -216,6 +241,7 @@ export component AssetPickerPopover(
     label: String = t("fret-ui-studio-asset"),
     reference: String = "",
     can_clear: Bool = true,
+    adapter: VirtualAdapter<AssetPickerItem>? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Popover {
@@ -228,7 +254,7 @@ export component AssetPickerPopover(
     state local_open: Bool = false
     state last_pick: RowKey? = null
     let expanded = is_provided(open) ? open : local_open
-    let is_empty = empty ?? (items != null && len(items ?? []) == 0)
+    let is_empty = empty ?? (adapter == null && items != null && len(items ?? []) == 0)
 
     col &host(
         w: 1fr,
@@ -308,7 +334,7 @@ export component AssetPickerPopover(
                     disabled: disabled,
                     a11y_label: search_label,
                     placeholder: t("fret-ui-studio-search-assets-placeholder"),
-                    autofocus: !disabled && (items == null || is_empty),
+                    autofocus: !disabled && ((items == null && adapter == null) || is_empty),
                 ) as export part search: Skin<Paint, Typography> {
                     on change(value) => emit self::search(value)
                 }
@@ -329,10 +355,12 @@ export component AssetPickerPopover(
                     a11y_live: .polite,
                 )
             }
-            if let inline_items = items {
+            if items != null || adapter != null {
                 InlinePickerResults(
                     matches_label: matches_label,
                     hidden: is_empty,
+                    adapter: adapter,
+                    expanded: expanded,
                     selected: expanded ? null : last_pick,
                     disabled: disabled,
                 ) as export part results = results: Skin<Layout, Paint> {
@@ -351,7 +379,7 @@ export component AssetPickerPopover(
                     fill {
                         if expanded {
                             slot results {
-                                for item in inline_items key item.id {
+                                for item in (items ?? []) key item.id {
                                     AssetPickerRow(
                                         row_key: item.id,
                                         label: item.label,

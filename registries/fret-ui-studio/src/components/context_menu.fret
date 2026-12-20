@@ -187,6 +187,47 @@ component MenuCaption(
     }
 }
 
+component MenuOptionRow(item: MenuOption, presentation: MenuPresentation) {
+    if item.kind == .Checkbox {
+        icon(
+            $Icons.check,
+            size: $StudioTokens.control.icon_size,
+            skin: MenuCheckSkin,
+            a11y: .decorative,
+        ) as export part indicator: Skin<Paint>
+    } else if item.kind == .Radio {
+        icon(
+            path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
+            view_box: (0.0, 0.0, 24.0, 24.0),
+            stroke_width: 0px,
+            color: $StudioTokens.accent.text,
+            size: $StudioTokens.control.icon_size,
+            skin: MenuCheckSkin,
+            a11y: .decorative,
+        ) as export part indicator: Skin<Paint>
+    }
+    MenuOptionCaption(item: item, presentation: presentation)
+}
+
+component MenuOptionCaption(
+    item: MenuOption,
+    presentation: MenuPresentation,
+    trigger: Bool = false,
+    nested: Bool = false,
+) {
+    MenuCaption(
+        label: item.label,
+        glyph: item.icon,
+        icon_name: presentation.icon_name,
+        disabled_reason: presentation.disabled_reason,
+        shortcut: item.shortcut,
+        destructive: !trigger && item.destructive,
+        disabled: item.disabled,
+        nested: nested,
+        fit: trigger && !nested,
+    )
+}
+
 component CheckMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
@@ -203,13 +244,13 @@ component CheckMenuOption(
         skin: MenuRowSkin(destructive: item.destructive),
         ...root,
         item_key: item.id,
-        value <=>? checked,
-        default_value: item.default_checked,
-        close_on_select: close_on_select,
         a11y_label: item.label,
         a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
+        value <=>? checked,
+        default_value: item.default_checked,
+        close_on_select: close_on_select,
     ) {
         on change(value) => {
             emit self::change(value == true)
@@ -222,21 +263,9 @@ component CheckMenuOption(
                 emit self::select(item.id)
             }
         }
-        icon(
-            $Icons.check,
-            size: $StudioTokens.control.icon_size,
-            skin: MenuCheckSkin,
-            a11y: .decorative,
-        ) as part indicator
-        MenuCaption(
-            label: item.label,
-            disabled: item.disabled,
-            destructive: item.destructive,
-            glyph: item.icon,
-            icon_name: presentation.icon_name,
-            disabled_reason: presentation.disabled_reason,
-            shortcut: item.shortcut,
-        )
+        MenuOptionRow(item: item, presentation: presentation) {
+            export part indicator = indicator
+        }
     }
 }
 
@@ -256,13 +285,13 @@ component RadioMenuOption(
         skin: MenuRowSkin(destructive: item.destructive),
         ...root,
         item_key: item.id,
-        value <=>? checked,
-        default_value: item.default_checked,
-        close_on_select: close_on_select,
         a11y_label: item.label,
         a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
+        value <=>? checked,
+        default_value: item.default_checked,
+        close_on_select: close_on_select,
         group: item.group,
         host_owned_group: item.checked != null,
     ) {
@@ -271,24 +300,9 @@ component RadioMenuOption(
         }
         // Activation also fires for the current winner, unlike a value change.
         on click => emit self::select(item.id)
-        icon(
-            path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
-            view_box: (0.0, 0.0, 24.0, 24.0),
-            stroke_width: 0px,
-            color: $StudioTokens.accent.text,
-            size: $StudioTokens.control.icon_size,
-            skin: MenuCheckSkin,
-            a11y: .decorative,
-        ) as part indicator
-        MenuCaption(
-            label: item.label,
-            disabled: item.disabled,
-            destructive: item.destructive,
-            glyph: item.icon,
-            icon_name: presentation.icon_name,
-            disabled_reason: presentation.disabled_reason,
-            shortcut: item.shortcut,
-        )
+        MenuOptionRow(item: item, presentation: presentation) {
+            export part indicator = indicator
+        }
     }
 }
 
@@ -336,24 +350,16 @@ component ActionMenuOption(
         w: 1fr,
         align_y: .center,
         skin: MenuRowSkin(destructive: item.destructive),
-        item_key: item.id,
         ...root,
-        close_on_select: close_on_select,
+        item_key: item.id,
         a11y_label: item.label,
         a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
+        close_on_select: close_on_select,
     ) {
         on select => emit self::select(item.id)
-        MenuCaption(
-            label: item.label,
-            glyph: item.icon,
-            icon_name: presentation.icon_name,
-            disabled_reason: presentation.disabled_reason,
-            shortcut: item.shortcut,
-            destructive: item.destructive,
-            disabled: item.disabled,
-        )
+        MenuOptionRow(item: item, presentation: presentation)
     }
 }
 
@@ -409,40 +415,30 @@ component MenuLeaf(
 }
 
 component MenuFlyout(
-    label: String,
-    item_key: RowKey,
-    glyph: AssetRef<Icon>? = null,
-    icon_name: String? = null,
-    disabled_reason: String? = null,
-    shortcut: String? = null,
-    a11y_keyshortcuts: String? = null,
-    disabled: Bool = false,
+    item: MenuOption,
+    presentation: MenuPresentation = {},
     menu_group: String? = null,
     nested: Bool = false,
     inout open: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Menu {
-    col(w: .fit, ...root, open <=>? open, disabled: disabled, menu_group: menu_group) {
+    col(w: .fit, ...root, open <=>? open, disabled: item.disabled, menu_group: menu_group) {
         row(
             w: nested ? 1fr : clamp($StudioDensityTokens.density.row * 2, .fit, 100vw),
             align_y: .center,
             skin: MenuTriggerSkin(nested: nested),
-            item_key: item_key,
-            a11y_label: label,
-            a11y_description: disabled ? disabled_reason : null,
-            a11y_keyshortcuts: a11y_keyshortcuts,
-            disabled: disabled,
+            item_key: item.id,
+            a11y_label: item.label,
+            a11y_description: item.disabled ? presentation.disabled_reason : null,
+            a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
+            disabled: item.disabled,
         ) as export part trigger: Skin<Paint> {
             slot trigger {
-                MenuCaption(
-                    label: label,
-                    glyph: glyph,
-                    icon_name: icon_name,
-                    disabled_reason: disabled_reason,
-                    shortcut: shortcut,
+                MenuOptionCaption(
+                    item: item,
+                    presentation: presentation,
+                    trigger: true,
                     nested: nested,
-                    disabled: disabled,
-                    fit: !nested,
                 )
             }
         }
@@ -452,7 +448,7 @@ component MenuFlyout(
             axis: .y,
             overscroll: .contain,
             skin: StudioPopupSkin,
-            a11y_label: label,
+            a11y_label: item.label,
         )
             as export part content: Skin<Paint>
             @animation(
@@ -472,6 +468,20 @@ component MenuFlyout(
             slot items
         }
     }
+}
+
+fn menu_trigger(item: MenuItem) -> MenuOption {
+    {
+        id: item.id,
+        label: item.label,
+        icon: item.icon,
+        shortcut: item.shortcut,
+        disabled: item.disabled,
+    }
+}
+
+fn plugin_option(item: PluginMenu) -> MenuOption {
+    { id: item.id, label: item.label, disabled: item.disabled }
 }
 
 fn leaf(entry: MenuEntry) -> MenuOption {
@@ -504,18 +514,8 @@ component MenuItems(
         let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
         col(w: 1fr, h: .fit, key: f"entry-{start + index}") {
             if len(entry.items) > 0 {
-                MenuFlyout(
-                    label: entry.label,
-                    item_key: entry.id,
-                    glyph: entry.icon,
-                    icon_name: presentation.icon_name,
-                    disabled_reason: presentation.disabled_reason,
-                    shortcut: entry.shortcut,
-                    a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? entry.shortcut,
-                    disabled: entry.disabled,
-                    nested: true,
-                    w: 1fr,
-                ) as part entry {
+                MenuFlyout(item: leaf(entry), presentation: presentation, nested: true, w: 1fr)
+                    as part entry {
                     fill items {
                         for option, child in entry.items key option.id {
                             MenuLeaf(
@@ -552,27 +552,14 @@ export component Submenu(
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    MenuFlyout(
-        label: item.label,
-        item_key: item.id,
-        glyph: item.icon,
-        icon_name: presentation.icon_name,
-        disabled_reason: presentation.disabled_reason,
-        shortcut: item.shortcut,
-        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
-        disabled: item.disabled,
-        nested: true,
-        ...root,
-    ) as export part panel = content: Skin<Paint> {
+    MenuFlyout(item: menu_trigger(item), presentation: presentation, nested: true, ...root)
+        as export part panel = content: Skin<Paint> {
         fill trigger {
             slot trigger {
-                MenuCaption(
-                    label: item.label,
-                    glyph: item.icon,
-                    icon_name: presentation.icon_name,
-                    disabled_reason: presentation.disabled_reason,
-                    shortcut: item.shortcut,
-                    disabled: item.disabled,
+                MenuOptionCaption(
+                    item: menu_trigger(item),
+                    presentation: presentation,
+                    trigger: true,
                     nested: true,
                 )
             }
@@ -635,7 +622,7 @@ export component ContextMenu(
         placement_point: placement_point,
     ) {
         if show_trigger {
-            row(skin: StudioButtonSkin, align_y: .center, a11y_label: label, disabled: disabled)
+            row(skin: MenuTriggerSkin, align_y: .center, a11y_label: label, disabled: disabled)
                 as export part trigger: Skin<Paint> {
                 on context_menu => {
                     if !disabled {
@@ -722,40 +709,6 @@ export component ContextMenu(
     }
 }
 
-export(package) component StudioBarMenu(
-    presentation: MenuPresentation = {},
-    item: MenuItem,
-    menu_group: String,
-    ...root: Props<Layout, Paint, A11y>,
-) {
-    event select(key: RowKey)
-    event check(request: MenuCheckRequest)
-
-    MenuFlyout(
-        label: item.label,
-        item_key: item.id,
-        glyph: item.icon,
-        icon_name: presentation.icon_name,
-        disabled_reason: presentation.disabled_reason,
-        shortcut: item.shortcut,
-        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
-        disabled: item.disabled,
-        menu_group: menu_group,
-        ...root,
-    ) as part entry {
-        fill items {
-            MenuItems(
-                presentations: presentation.children,
-                items: item.items,
-                close_on_select: item.close_on_select,
-            ) {
-                on select(key) => emit self::select(key)
-                on check(request) => emit self::check(request)
-            }
-        }
-    }
-}
-
 // Keep the host record shapes of MenuItem, MenuEntry and MenuOption stable.
 export struct PluginMenu {
     id: RowKey
@@ -769,22 +722,14 @@ component PluginLevel(items: List<PluginMenu>, close_on_select: Bool? = null) {
     for entry, index in items key entry.id {
         col(w: 1fr, h: .fit, key: f"entry-{index}") {
             if len(entry.items) > 0 {
-                MenuFlyout(
-                    label: entry.label,
-                    item_key: entry.id,
-                    disabled: entry.disabled,
-                    nested: true,
-                    w: 1fr,
-                ) as part entry {
+                MenuFlyout(item: plugin_option(entry), nested: true, w: 1fr) as part entry {
                     fill items {
                         slot branch(children: entry.items)
                     }
                 }
             } else {
-                ActionMenuOption(
-                    close_on_select: close_on_select,
-                    item: { id: entry.id, label: entry.label, disabled: entry.disabled },
-                ) as part entry {
+                ActionMenuOption(close_on_select: close_on_select, item: plugin_option(entry))
+                    as part entry {
                     on select(key) => emit self::select(key)
                 }
             }
@@ -838,11 +783,7 @@ component PluginBranches(
                                 } else {
                                     ActionMenuOption(
                                         close_on_select: close_on_select,
-                                        item: {
-                                            id: command.id,
-                                            label: command.label,
-                                            disabled: command.disabled,
-                                        },
+                                        item: plugin_option(command),
                                     ) as part entry {
                                         on select(key) => emit self::select(key)
                                     }
@@ -856,30 +797,44 @@ component PluginBranches(
     }
 }
 
-export(package) component PluginBarMenu(
-    item: PluginMenu,
-    menu_group: String,
+export(package) component MenuBarEntries(
+    menus: List<MenuItem>,
+    presentations: List<MenuPresentation>,
+    plugin_menus: List<PluginMenu>,
+    group: String,
     depth_label: String,
     palette_label: String,
-    ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
     event fallback(key: RowKey)
-    MenuFlyout(
-        label: item.label,
-        item_key: item.id,
-        disabled: item.disabled,
-        menu_group: menu_group,
-        ...root,
-    ) as part entry {
-        fill items {
-            PluginBranches(
-                items: item.items,
-                depth_label: depth_label,
-                palette_label: palette_label,
-            ) {
-                on select(key) => emit self::select(key)
-                on fallback(key) => emit self::fallback(key)
+    event check(request: MenuCheckRequest)
+    for item, index in menus key item.id {
+        let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+        MenuFlyout(item: menu_trigger(item), presentation: presentation, menu_group: group)
+            as part entry {
+            fill items {
+                MenuItems(
+                    presentations: presentation.children,
+                    items: item.items,
+                    close_on_select: item.close_on_select,
+                ) {
+                    on select(key) => emit self::select(key)
+                    on check(request) => emit self::check(request)
+                }
+            }
+        }
+    }
+    for item in plugin_menus key item.id {
+        MenuFlyout(item: plugin_option(item), menu_group: group) as part entry {
+            fill items {
+                PluginBranches(
+                    items: item.items,
+                    depth_label: depth_label,
+                    palette_label: palette_label,
+                ) {
+                    on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
+                }
             }
         }
     }

@@ -50,6 +50,8 @@ mod studio_controls;
 mod studio_editors;
 #[path = "registries/studio_tokens.rs"]
 mod studio_tokens;
+#[path = "registries/studio_virtual.rs"]
+mod studio_virtual;
 #[path = "registries/style_scope.rs"]
 mod style_scope;
 #[path = "registries/visual_qa/mod.rs"]

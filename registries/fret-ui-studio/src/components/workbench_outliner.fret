@@ -112,6 +112,7 @@ export component WorkbenchOutlinerRow(
 /// For virtual rows, publish `WorkbenchOutlinerRowProjection` to the live row mount's
 /// `projection` state. Use the row's `focus_key()` for both the projection key and
 /// the `studio.outliner.*` action payloads.
+/// The default TreeView pool holds at most 160 rows, independent of the dataset size.
 /// Pass `mode: .Inline` with `items` or `projected_items` for inline rows.
 export component WorkbenchOutliner(
     label: String = t("fret-ui-studio-outliner"),

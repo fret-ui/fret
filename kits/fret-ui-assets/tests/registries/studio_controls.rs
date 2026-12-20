@@ -809,7 +809,7 @@ ToggleButton(key: "toggle_button", label: "Snap orbit", icon: $Icons.pin, checke
     let output = tester.take_output();
     assert_trigger(&tester, &output.actions, reset, "camera.reset");
     let segment = package_fixtures::part(&tester, "segment");
-    let segment_target = Finder::Label("Assets").and(Finder::Role(SemanticsRole::Button));
+    let segment_target = Finder::Label("Assets").and(Finder::Role(SemanticsRole::Link));
     tester.click(&segment_target, true).unwrap();
     let output = tester.take_output();
     assert!(matches!(output.actions.as_slice(),

@@ -261,6 +261,18 @@ struct StateCommand {
     label: String
 }
 
+component StorePathRow(path: DevToolsStorePath, selected: RowKey?) {
+    event select(RowKey)
+    StudioAction(
+        label: path.redacted ? t("fret-ui-studio-redacted") : path.label,
+        w: 1fr,
+        disabled: path.disabled || path.redacted,
+        bg: path.id == selected ? $StudioTokens.accent.subtle : $StudioTokens.surface.control,
+    ) {
+        on activate => emit self::select(path.id)
+    }
+}
+
 export component DevTools(
     tools_label: String = t("fret-ui-studio-devtools"),
     paths_label: String = t("fret-ui-studio-find-paths"),
@@ -298,6 +310,8 @@ export component DevTools(
     gpu_color: Color = $StudioTokens.axis.y.ink,
     performance: List<StudioDataTableRow> = [],
     summary: String = "",
+    elements_adapter: VirtualAdapter<DevToolsNode>? = null,
+    store_paths_adapter: VirtualAdapter<DevToolsStorePath>? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::DevToolsPanel {
     event close()
@@ -479,13 +493,32 @@ export component DevTools(
                         overscroll: .contain,
                         bg: $StudioTokens.surface.input,
                     ) {
-                        host_slot(w: 1fr, h: .fit, key: "element_rows")
-                            as export part element_rows: Skin<Paint> {
-                            slot elements {
-                                for node in elements key node.id {
-                                    DevToolsElement(node: node) {
-                                        on select(key) => emit self::select_element(key)
-                                        on toggle_branch(key) => emit self::toggle_branch(key)
+                        if let window = elements_adapter {
+                            for node in @virtual(
+                                window,
+                                extent: max($StudioDensityTokens.density.row, 1.4rem),
+                                capacity: 128,
+                                overscan: 4,
+                            ) {
+                                DevToolsElement(node: node) {
+                                    on select(key) => emit self::select_element(key)
+                                    on toggle_branch(key) => emit self::toggle_branch(key)
+                                }
+                            }
+                        }
+                        host_slot(
+                            w: 1fr,
+                            h: .fit,
+                            key: "element_rows",
+                            display: elements_adapter == null ? .auto : .none,
+                        ) as export part element_rows: Skin<Paint> {
+                            if elements_adapter == null {
+                                slot elements {
+                                    for node in elements key node.id {
+                                        DevToolsElement(node: node) {
+                                            on select(key) => emit self::select_element(key)
+                                            on toggle_branch(key) => emit self::toggle_branch(key)
+                                        }
                                     }
                                 }
                             }
@@ -560,14 +593,25 @@ export component DevTools(
                         overscroll: .contain,
                         bg: $StudioTokens.surface.input,
                     ) {
-                        for path in store_paths key path.id {
-                            StudioAction(
-                                label: path.redacted ? t("fret-ui-studio-redacted") : path.label,
-                                w: 1fr,
-                                disabled: path.disabled || path.redacted,
-                                bg: path.id == store_selected?.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.control,
+                        if let window = store_paths_adapter {
+                            for path in @virtual(
+                                window,
+                                extent: max($StudioDensityTokens.density.row, 1.4rem),
+                                capacity: 128,
+                                overscan: 4,
                             ) {
-                                on activate => emit self::select_path(path.id)
+                                StorePathRow(path: path, selected: store_selected?.id) {
+                                    on select(key) => emit self::select_path(key)
+                                }
+                            }
+                        } else {
+                            // Match the DevTools store inspector's page size.
+                            for paths in [store_paths] key 0 {
+                                for path in paths key path.id @bounded(max: 128) {
+                                    StorePathRow(path: path, selected: store_selected?.id) {
+                                        on select(key) => emit self::select_path(key)
+                                    }
+                                }
                             }
                         }
                     }
