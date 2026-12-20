@@ -1,0 +1,53 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+export component PageHeader(
+    title: String,
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    flow(
+        w: 100%,
+        dir: .row,
+        wrap: true,
+        align_y: .center,
+        distribute: .space_between,
+        gap: $AppTokens.space.md,
+        pad_y: $AppDensityTokens.control.pad_y,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        text_align: .start,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        col(w: clamp(0dp, .fit, 100%), gap: $AppTokens.space.xs) {
+            slot leading
+            flow(w: 100%, dir: .row, wrap: true, gap: $AppTokens.space.sm, align_y: .center) {
+                text(
+                    title,
+                    w: clamp(0dp, .fit, 100%),
+                    role: .heading,
+                    font_size: $AppTokens.font.size_3xl,
+                    font_weight: 650,
+                    overflow_wrap: .anywhere,
+                    selectable: false,
+                ) as export part title: Skin<Paint, Typography>
+                slot status
+            }
+            if description != "" {
+                text(
+                    description,
+                    w: 100%,
+                    color: $AppTokens.text.secondary,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                ) as export part description: Skin<Paint, Typography>
+            }
+        }
+        flow(w: clamp(0dp, .fit, 100%), dir: .row, wrap: true, gap: $AppTokens.space.sm)
+            as export part actions: Skin<Layout, Paint> {
+            slot actions
+        }
+    }
+}

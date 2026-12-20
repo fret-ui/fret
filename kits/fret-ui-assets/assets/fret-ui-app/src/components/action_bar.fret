@@ -1,0 +1,43 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+/// Place the bar after a bounded scroll body to keep its actions visible.
+export component ActionBar(divider: Bool = true, ...root: Props<Layout, Paint, Typography, A11y>) {
+    flow(
+        w: 100%,
+        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
+        dir: .row,
+        wrap: true,
+        align_y: .center,
+        distribute: .space_between,
+        gap: $AppDensityTokens.control.pad_x,
+        pad_y: $AppDensityTokens.control.pad_y,
+        border_top: {
+            width: divider ? $AppTokens.space.hairline : 0px,
+            color: $AppTokens.border.default,
+        },
+        bg: $AppTokens.surface.base,
+        text_style: $AppTokens.font.body,
+        color: $AppTokens.text.secondary,
+        text_align: .start,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        col(w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere)
+            as export part meta: Skin<Paint, Typography> {
+            slot leading
+        }
+        flow(
+            w: clamp(0dp, .fit, 100%),
+            dir: .row,
+            wrap: true,
+            gap: $AppDensityTokens.control.pad_x,
+        ) {
+            slot secondary
+            slot primary {
+                slot
+            }
+        }
+    }
+}

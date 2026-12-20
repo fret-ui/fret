@@ -1,0 +1,271 @@
+// fret-story {"schema": 1, "title": "Asset Library", "symbols": ["PageHeader", "Input", "ListRow", "FieldGroup", "SettingsRow", "ActionBar"], "viewport": [960, 640]}
+@fret(1)
+@story("app.list-detail")
+
+import "@fret_ui/app/core" as app
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+export import "./support/themes/index.fret"
+
+export struct LibraryItem {
+    id: RowKey
+    title: String
+    kind: String
+    subtitle: String = ""
+}
+
+export struct SaveReply {
+    attempt: Int
+    error: String = ""
+}
+
+// The host supplies a search window, accepts selection writes, and publishes the saved item with its reply.
+extern readonly library: VirtualAdapter<LibraryItem>? = "list_detail.items"
+
+extern selection: RowKey? = "list_detail.selection"
+
+extern readonly active_item: LibraryItem? = "list_detail.active_item"
+
+extern readonly save_reply: SaveReply? = "list_detail.save_reply"
+
+action search_library(query: String) = "list_detail.search"
+
+action save_item(attempt: Int, id: RowKey, title: String) = "list_detail.save"
+
+const examples: List<LibraryItem> = [
+    { id: 1u64, title: "Atlas cover", kind: "Image", subtitle: "Brand assets" },
+    { id: 2u64, title: "Production brief", kind: "Document", subtitle: "Project notes" },
+    { id: 3u64, title: "Color reference", kind: "Image", subtitle: "Brand assets" },
+]
+
+fn example_index(id: RowKey?) -> Int = match id { 2u64 => 1, 3u64 => 2, _ => 0 }
+
+component LibraryRow(item: LibraryItem, ...root: Props<Layout>) {
+    app::ListRow(title: item.title, subtitle: item.subtitle, item_key: item.id, ...root)
+        as export part root = root {
+        fill leading {
+            Icon(
+                glyph: $Icons.file,
+                size: 16dp,
+                color: $app::AppTokens.text.secondary,
+                a11y: .decorative,
+            )
+        }
+        fill trailing {
+            text(
+                item.kind,
+                w: clamp(0dp, .fit, 28%),
+                font_size: $app::AppTokens.font.size_sm,
+                color: $app::AppTokens.text.secondary,
+                overflow_wrap: .anywhere,
+                selectable: false,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+component LibraryList(
+    inout selected: RowKey? = null,
+    items: List<LibraryItem>,
+    query: String,
+    busy: Bool,
+) wraps headless::Listbox {
+    scroll_view(
+        key: "library_list",
+        w: 100%,
+        h: 14rem,
+        axis: .y,
+        overscroll: .contain,
+        pad: $app::AppTokens.space.xs,
+        bg: $app::AppTokens.surface.raised,
+        border: { width: $app::AppTokens.space.hairline, color: $app::AppTokens.border.default },
+        radius: $app::AppTokens.radius.md,
+        a11y_label: "Library items",
+        value <=>? selected,
+        disabled: busy,
+    ) {
+        if let window = library {
+            for item in @virtual(
+                window,
+                extent: max(4.25rem, $app::AppDensityTokens.control.row_height),
+                capacity: 24,
+                overscan: 3,
+            ) {
+                LibraryRow(item: item) as part option = root
+            }
+        } else {
+            for item in items key item.id {
+                if query == "" || query == item.title || query == item.kind {
+                    LibraryRow(item: item, h: .fit) as part option = root
+                }
+            }
+        }
+    }
+}
+
+component ItemEditor(item: LibraryItem, busy: Bool, error: String, ...root: Props<Layout>) {
+    event save(title: String)
+    event revert()
+    state title: String = item.title
+    let dirty = title != item.title
+    app::Form(label: "Asset details", show_label: false, gap: $app::AppTokens.space.md, ...root) {
+        on submit => {
+            if dirty && title != "" && !busy {
+                emit self::save(title)
+            }
+        }
+        fill {
+            app::FieldGroup(title: "Asset details", message_mode: .Auto, error: error) {
+                app::SettingsRow(label: "File type", unit: item.kind, divider: true)
+                app::Input(
+                    label: "Display name",
+                    description: "Shown in the library and on shared previews.",
+                    value <=> title,
+                    read_only: busy,
+                    required: true,
+                    required_message: "Enter a display name.",
+                )
+            }
+        }
+        fill submit {
+            app::ActionBar() {
+                fill leading {
+                    text(
+                        busy ? "Saving…" : (dirty ? "Unsaved changes" : "All changes saved"),
+                        w: 100%,
+                        role: .status,
+                        overflow_wrap: .anywhere,
+                        selectable: false,
+                    )
+                }
+                fill secondary {
+                    app::Button(label: "Revert", variant: .Outline, disabled: busy || !dirty) {
+                        on activate => {
+                            set title = item.title
+                            emit self::revert()
+                        }
+                    }
+                }
+                fill primary {
+                    let caption = error == "" ? "Save" : "Retry save"
+                    button(
+                        w: .fit,
+                        skin: [app::ButtonSurfaceSkin, app::ButtonSizeSkin],
+                        align_x: .center,
+                        align_y: .center,
+                        a11y_label: caption,
+                        disabled: busy || !dirty,
+                    ) as part trigger {
+                        text(caption, selectable: false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+component LibraryWorkspace(hosted: Bool, inout selected: RowKey? = 1u64) {
+    state query: String = ""
+    state submitted_query: String = ""
+    state items: List<LibraryItem> = examples
+    state attempt: Int = 0
+    state saving_key: RowKey? = null
+    let index = example_index(selected)
+    let item = hosted ? (active_item?.id == selected ? active_item : null) : items[index]
+    let reply = saving_key != null && save_reply?.attempt == attempt ? save_reply : null
+    let busy = saving_key != null && reply == null
+
+    col(
+        w: 100%,
+        h: 100vh,
+        pad: $app::AppTokens.space.lg,
+        gap: $app::AppTokens.space.md,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) @theme(apply: app::regular) {
+        app::PageHeader(
+            title: "Asset library",
+            description: "Find assets and edit how they appear in shared previews.",
+        )
+        scroll_view(w: 100%, h: 1fr, axis: .y, a11y_label: "Library workspace") {
+            flow(w: 100%, h: .fit, dir: .row, align_y: .start, gap: $app::AppTokens.space.lg)
+                @container(axis: .inline) {
+                when container.w < 45rem { dir: .col }
+                col(w: 1fr, gap: $app::AppTokens.space.sm) {
+                    when container.w < 45rem { w: 100% }
+                    app::Form(
+                        label: "Search assets",
+                        show_label: false,
+                        show_submit: true,
+                        submit_label: "Search",
+                        message_mode: .Auto,
+                        gap: $app::AppTokens.space.xs,
+                    ) {
+                        on submit => {
+                            set submitted_query = query
+                            emit search_library(query: query)
+                        }
+                        app::Input(
+                            label: "Search library",
+                            placeholder: hosted ? "Search by name" : "Try Image or Document",
+                            value <=> query,
+                            input_mode: .Search,
+                            ime_purpose: .Search,
+                            enter_key_hint: .Search,
+                        )
+                    }
+                    LibraryList(
+                        selected <=>? selected,
+                        items: items,
+                        query: submitted_query,
+                        busy: busy,
+                    )
+                }
+                col(w: 1fr) {
+                    when container.w < 45rem { w: 100% }
+                    if let record = item {
+                        ItemEditor(
+                            key: record.id,
+                            item: record,
+                            busy: busy,
+                            error: record.id == saving_key ? (reply?.error ?? "") : "",
+                        ) {
+                            on save(title) => {
+                                set attempt = attempt + 1
+                                if hosted {
+                                    set saving_key = record.id
+                                } else {
+                                    set items[index] = { ...record, title: title }
+                                }
+                                emit save_item(attempt: attempt, id: record.id, title: title)
+                            }
+                            on revert => set saving_key = null
+                        }
+                    } else {
+                        text(
+                            "Select an asset to edit its details.",
+                            w: 100%,
+                            role: .status,
+                            overflow_wrap: .anywhere,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ListDetailWorkbench() {
+    if library == null {
+        LibraryWorkspace(hosted: false)
+    } else {
+        LibraryWorkspace(hosted: true, selected <=> selection)
+    }
+}
+
+export component Story() {
+    ListDetailWorkbench()
+}

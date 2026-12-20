@@ -1,0 +1,66 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+export component SettingsRow(
+    label: String,
+    description: String = "",
+    unit: String = "",
+    divider: Bool = false,
+    stacked: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    flow(
+        w: 100%,
+        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
+        dir: stacked ? .col : .row,
+        align_x: stacked ? .stretch : .start,
+        align_y: stacked ? .start : .center,
+        gap: $AppDensityTokens.control.pad_x,
+        pad_y: $AppDensityTokens.control.pad_y,
+        border_bottom: {
+            width: divider ? $AppTokens.space.hairline : 0px,
+            color: $AppTokens.border.default,
+        },
+        text_style: $AppTokens.font.body,
+        color: $AppTokens.text.primary,
+        text_align: .start,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        row(
+            w: stacked ? 100% : clamp(0dp, 1fr, .unbounded),
+            gap: $AppTokens.space.sm,
+            align_y: .center,
+        ) {
+            slot leading
+            col(w: clamp(0dp, 1fr, .unbounded), gap: $AppTokens.space.xs) {
+                text(label, w: 100%, font_weight: 550, overflow_wrap: .anywhere, selectable: false)
+                    as export part caption: Skin<Paint, Typography>
+                if description != "" {
+                    text(
+                        description,
+                        w: 100%,
+                        font_size: $AppTokens.font.size_sm,
+                        color: $AppTokens.text.secondary,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    ) as export part description: Skin<Paint, Typography>
+                }
+            }
+            if unit != "" {
+                text(
+                    unit,
+                    w: clamp(0dp, .fit, 30%),
+                    font_size: $AppTokens.font.size_sm,
+                    color: $AppTokens.text.secondary,
+                    overflow_wrap: .anywhere,
+                    selectable: false,
+                ) as export part unit: Skin<Paint, Typography>
+            }
+        }
+        slot trailing {
+            slot
+        }
+    }
+}

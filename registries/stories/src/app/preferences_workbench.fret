@@ -1,0 +1,150 @@
+// fret-story {"schema": 1, "title": "Preferences", "symbols": ["PageHeader", "FieldGroup", "SettingsRow", "ActionBar", "SegmentedControl", "Switch"], "viewport": [720, 740]}
+@fret(1)
+@story("app.preferences-workbench")
+
+import "@fret_ui/app/core" as app
+
+export import "./support/themes/index.fret"
+
+export struct Preferences {
+    density: RowKey? = 2u64
+    palette: RowKey? = 1u64
+    autosave: Bool = true
+    restore: Bool = true
+}
+
+// Share the draft and committed baseline across windows. A reset writes the whole draft at once.
+extern shared_preferences: Preferences? = "preferences.draft"
+
+extern readonly saved_preferences: Preferences? = "preferences.saved"
+
+const defaults: Preferences = {}
+
+const densities: List<app::ChoiceItem> = [
+    { id: 1u64, label: "Compact" },
+    { id: 2u64, label: "Regular" },
+    { id: 3u64, label: "Comfortable" },
+]
+
+const palettes: List<app::ChoiceItem> = [
+    { id: 1u64, label: "Light" },
+    { id: 2u64, label: "Dark" },
+    { id: 3u64, label: "High contrast" },
+]
+
+component PreferencesPage(current: Preferences, saved: Preferences) {
+    event change(Preferences)
+    let dirty = current.density != saved.density || current.palette != saved.palette || current.autosave != saved.autosave || current.restore != saved.restore
+    col(
+        w: 100%,
+        h: 100vh,
+        pad: $app::AppTokens.space.lg,
+        gap: $app::AppTokens.space.md,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                match current.palette {
+                    2u64 => app::dark,
+                    3u64 => app::high_contrast,
+                    _ => app::light,
+                },
+                match current.density {
+                    1u64 => app::compact,
+                    3u64 => app::comfortable,
+                    _ => app::regular,
+                },
+            ],
+        ) {
+        app::PageHeader(
+            title: "Preferences",
+            description: "Appearance and workspace changes apply to every window immediately.",
+        )
+        scroll_view(
+            w: 100%,
+            h: 1fr,
+            axis: .y,
+            gap: $app::AppTokens.space.lg,
+            a11y_label: "Preference sections",
+        ) {
+            app::FieldGroup(title: "Appearance") {
+                app::SettingsRow(label: "Theme", stacked: true) {
+                    app::SegmentedControl(
+                        label: "Theme",
+                        items: palettes,
+                        selected: current.palette,
+                        w: 100%,
+                    ) {
+                        on change(key) => emit self::change({ ...current, palette: key })
+                    }
+                }
+                app::SettingsRow(label: "Density", stacked: true) {
+                    app::SegmentedControl(
+                        label: "Density",
+                        items: densities,
+                        selected: current.density,
+                        w: 100%,
+                    ) {
+                        on change(key) => emit self::change({ ...current, density: key })
+                    }
+                }
+            }
+            app::FieldGroup(title: "Workspace") {
+                app::SettingsRow(
+                    label: "Recovery",
+                    description: "Write a recovery copy while you work.",
+                    divider: true,
+                ) {
+                    app::Switch(label: "Auto-save", checked: current.autosave) {
+                        on change(value) => emit self::change({ ...current, autosave: value })
+                    }
+                }
+                app::SettingsRow(
+                    label: "Startup",
+                    description: "Reopen your workspace on launch.",
+                ) {
+                    app::Switch(label: "Restore windows", checked: current.restore) {
+                        on change(value) => emit self::change({ ...current, restore: value })
+                    }
+                }
+            }
+        }
+        app::ActionBar() {
+            fill leading {
+                text(
+                    dirty ? "Uncommitted preferences" : "Using saved preferences",
+                    w: 100%,
+                    role: .status,
+                    overflow_wrap: .anywhere,
+                    selectable: false,
+                )
+            }
+            fill primary {
+                col(w: clamp(0dp, 7rem, 100%)) {
+                    app::Button(label: "Reset", variant: .Outline, block: true, disabled: !dirty) {
+                        on activate => emit self::change(saved)
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PreferencesWorkbench() {
+    state local: Preferences = defaults
+    PreferencesPage(current: shared_preferences ?? local, saved: saved_preferences ?? defaults) {
+        on change(next) => {
+            if shared_preferences != null {
+                emit write_intent(shared_preferences, next)
+            } else {
+                set local = next
+            }
+        }
+    }
+}
+
+export component Story() {
+    PreferencesWorkbench()
+}
