@@ -1254,6 +1254,11 @@ impl UiTree {
             .filter(|source| route_is_live(&source.owner))
     }
 
+    /// Reports whether this node currently has a live drop-target registration.
+    pub fn has_drop_target(&self, id: NodeId) -> bool {
+        self.drop_target(id).is_some()
+    }
+
     pub(super) fn drop_target(&self, id: NodeId) -> Option<&DropTarget> {
         self.input
             .drop_targets

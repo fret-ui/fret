@@ -187,6 +187,17 @@ impl ShortcutEntry {
         self.when.as_deref()
     }
 
+    fn is_hover_routable(&self) -> bool {
+        self.binding()
+            .is_some_and(|binding| binding.route == KeyRoutePolicy::HoverThenFocus)
+            && self.chord().is_some_and(|chord| {
+                !chord
+                    .strokes()
+                    .iter()
+                    .any(|stroke| stroke.stroke.key.is_gamepad())
+            })
+    }
+
     fn overlaps(&self, other: &Self, catalog: &ShortcutCatalog) -> bool {
         if self.editor_only
             && other
@@ -200,11 +211,8 @@ impl ShortcutEntry {
             return false;
         }
         // Hover and focus may read different values for the same context slot.
-        if [self, other].iter().any(|entry| {
-            entry
-                .binding()
-                .is_some_and(|binding| binding.route == KeyRoutePolicy::HoverThenFocus)
-        }) {
+        // Gamepad chords never dispatch on the hover route at runtime.
+        if self.is_hover_routable() || other.is_hover_routable() {
             return true;
         }
         if let (ShortcutOwner::MountedBinding(left), ShortcutOwner::MountedBinding(right)) =
@@ -369,17 +377,28 @@ impl ShortcutCatalog {
             if !mount.is_live() {
                 continue;
             }
-            let mut route: Vec<_> = std::iter::successors(Some(root), |&node| tree.parent(node))
-                .filter(|node| map.mounts.contains_key(node))
-                .collect();
-            if tree.containing_layer(root).is_some() {
-                route.extend(
-                    map.mounts
-                        .keys()
-                        .copied()
-                        .filter(|&node| tree.scope_contains(node, root)),
-                );
-                route.push(tree.interaction_root(root));
+            let surface = tree.interaction_root(root);
+            let mut route = Vec::new();
+            let mut push = |node: NodeId| {
+                if map.mounts.get(&node).is_some_and(|m| m.is_live()) && !route.contains(&node) {
+                    route.push(node);
+                }
+            };
+            // Mirror runtime `keymap_route`: stop at overlay/layer roots rather than walking
+            // declared DOM ancestors above an overlay, then follow captured opener chains.
+            for node in tree.routed_ancestors(surface, root) {
+                push(node);
+            }
+            if let Some(layer) = tree.routed_layer_scope(surface, root) {
+                for opener in tree.layer_command_contexts(layer.node) {
+                    for context in std::iter::successors(Some(opener), |ctx| ctx.opener()) {
+                        for node in tree.routed_ancestors(context.surface, context.target) {
+                            push(node);
+                        }
+                        push(context.surface);
+                    }
+                }
+                push(surface);
             }
             catalog.mount_routes.insert(root, route);
         }
@@ -664,99 +683,564 @@ fn strokes_overlap(left: &KeyStroke, right: &KeyStroke) -> bool {
     PhysicalKey::from_ascii(ascii) == Some(physical)
 }
 
-fn disjoint(left: &WhenExpr, negate_left: bool, right: &WhenExpr, negate_right: bool) -> bool {
-    use WhenExpr::{And, Not, Or};
-    if left == right {
-        return negate_left != negate_right;
-    }
-    if let Not(inner) = left {
-        return disjoint(inner, !negate_left, right, negate_right);
-    }
-    if let Not(inner) = right {
-        return disjoint(left, negate_left, inner, !negate_right);
-    }
-    let excludes_left = |expr| disjoint(expr, negate_left, right, negate_right);
-    let excludes_right = |expr| disjoint(left, negate_left, expr, negate_right);
-    if let And(first, second) | Or(first, second) = left
-        && matches!(left, Or(..)) != negate_left
-    {
-        return excludes_left(first) && excludes_left(second);
-    }
-    if let And(first, second) | Or(first, second) = right
-        && matches!(right, Or(..)) != negate_right
-    {
-        return excludes_right(first) && excludes_right(second);
-    }
-    if let And(first, second) | Or(first, second) = left {
-        return excludes_left(first) || excludes_left(second);
-    }
-    if let And(first, second) | Or(first, second) = right {
-        return excludes_right(first) || excludes_right(second);
-    }
-    let (Some(left), Some(right)) = (
-        comparison(left, negate_left),
-        comparison(right, negate_right),
-    ) else {
-        return false;
-    };
-    if left.0 != right.0 {
-        return false;
-    }
-    if left.1 == right.1 {
-        return left.2 & right.2 == 0;
-    }
-    let (WhenOperand::Value(first), WhenOperand::Value(second)) = (left.1, right.1) else {
-        return false;
-    };
-    let Some(ordering) = super::when::value_order(first, second) else {
-        return true;
-    };
-    if ordering.is_eq() {
-        return left.2 & right.2 == 0;
-    }
-    let (lower, upper) = if ordering.is_lt() {
-        (left.2, right.2)
-    } else {
-        (right.2, left.2)
-    };
-    lower & GREATER == 0 && upper & LESS == 0
-}
-
 const LESS: u8 = 1;
 const EQUAL: u8 = 2;
 const GREATER: u8 = 4;
+const ALL_ORDERS: u8 = LESS | EQUAL | GREATER;
 
-fn comparison(expr: &WhenExpr, negated: bool) -> Option<(&WhenOperand, &WhenOperand, u8)> {
-    use WhenExpr::*;
-    let (left, right, mask) = match expr {
-        Eq(left, right) => (left, right, EQUAL),
-        Ne(left, right) => (left, right, LESS | GREATER),
-        Lt(left, right) => (left, right, LESS),
-        Le(left, right) => (left, right, LESS | EQUAL),
-        Gt(left, right) => (left, right, GREATER),
-        Ge(left, right) => (left, right, GREATER | EQUAL),
-        _ => return None,
+const MAX_SAT_NODES: usize = 256;
+const MAX_SAT_DEPTH: usize = 32;
+const MAX_SAT_BRANCHES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CanonicalCmp {
+    Eq,
+    Lt,
+    Gt,
+}
+
+impl CanonicalCmp {
+    fn from_mask(mask: u8) -> Option<(Self, bool)> {
+        match mask {
+            EQUAL => Some((Self::Eq, false)),
+            m if m == LESS | GREATER => Some((Self::Eq, true)),
+            LESS => Some((Self::Lt, false)),
+            m if m == GREATER | EQUAL => Some((Self::Lt, true)),
+            GREATER => Some((Self::Gt, false)),
+            m if m == LESS | EQUAL => Some((Self::Gt, true)),
+            _ => None,
+        }
+    }
+
+    fn mask(self, truth: bool) -> u8 {
+        let positive = match self {
+            Self::Eq => EQUAL,
+            Self::Lt => LESS,
+            Self::Gt => GREATER,
+        };
+        if truth {
+            positive
+        } else {
+            positive ^ ALL_ORDERS
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BoolNode {
+    Const(bool),
+    Atom(usize),
+    Not(usize),
+    And(usize, usize),
+    Or(usize, usize),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum SatAtom<'a> {
+    Defined(&'a crate::ContextKey),
+    SlotValue {
+        slot: &'a crate::ContextKey,
+        value: &'a crate::UiValue,
+        cmp: CanonicalCmp,
+    },
+    SlotPair {
+        left: &'a crate::ContextKey,
+        right: &'a crate::ContextKey,
+        cmp: CanonicalCmp,
+    },
+    Opaque(&'a WhenExpr),
+}
+
+struct SatBuilder<'a> {
+    nodes: Vec<BoolNode>,
+    atoms: Vec<SatAtom<'a>>,
+}
+
+impl<'a> SatBuilder<'a> {
+    fn new() -> Self {
+        Self {
+            nodes: Vec::new(),
+            atoms: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, node: BoolNode) -> Result<usize, ()> {
+        if self.nodes.len() >= MAX_SAT_NODES {
+            return Err(());
+        }
+        let id = self.nodes.len();
+        self.nodes.push(node);
+        Ok(id)
+    }
+
+    fn atom(&mut self, atom: SatAtom<'a>) -> Result<usize, ()> {
+        let index = match self.atoms.iter().position(|existing| existing == &atom) {
+            Some(index) => index,
+            None => {
+                if self.atoms.len() >= MAX_SAT_NODES {
+                    return Err(());
+                }
+                let index = self.atoms.len();
+                self.atoms.push(atom);
+                index
+            }
+        };
+        self.push(BoolNode::Atom(index))
+    }
+
+    fn lower(&mut self, expr: &'a WhenExpr, depth: usize) -> Result<usize, ()> {
+        use WhenExpr::*;
+        if depth > MAX_SAT_DEPTH {
+            return Err(());
+        }
+        match expr {
+            Defined(key) => self.atom(SatAtom::Defined(key)),
+            Not(inner) => {
+                let child = self.lower(inner, depth + 1)?;
+                self.push(BoolNode::Not(child))
+            }
+            And(left, right) => {
+                let l = self.lower(left, depth + 1)?;
+                let r = self.lower(right, depth + 1)?;
+                self.push(BoolNode::And(l, r))
+            }
+            Or(left, right) => {
+                let l = self.lower(left, depth + 1)?;
+                let r = self.lower(right, depth + 1)?;
+                self.push(BoolNode::Or(l, r))
+            }
+            Eq(left, right)
+            | Ne(left, right)
+            | Lt(left, right)
+            | Le(left, right)
+            | Gt(left, right)
+            | Ge(left, right) => {
+                let raw_mask = match expr {
+                    Eq(..) => EQUAL,
+                    Ne(..) => LESS | GREATER,
+                    Lt(..) => LESS,
+                    Le(..) => LESS | EQUAL,
+                    Gt(..) => GREATER,
+                    Ge(..) => GREATER | EQUAL,
+                    _ => unreachable!(),
+                };
+                self.lower_comparison(expr, left, right, raw_mask)
+            }
+        }
+    }
+
+    fn lower_comparison(
+        &mut self,
+        expr: &'a WhenExpr,
+        left: &'a WhenOperand,
+        right: &'a WhenOperand,
+        raw_mask: u8,
+    ) -> Result<usize, ()> {
+        let order_only = raw_mask != EQUAL && raw_mask != (LESS | GREATER);
+        match (left, right) {
+            (WhenOperand::Value(a), WhenOperand::Value(b)) => {
+                let Some(ord) = super::when::value_order(a, b) else {
+                    return self.atom(SatAtom::Opaque(expr));
+                };
+                if order_only && matches!(a, crate::UiValue::Null | crate::UiValue::Bool(_)) {
+                    return self.atom(SatAtom::Opaque(expr));
+                }
+                let bit = match ord {
+                    std::cmp::Ordering::Less => LESS,
+                    std::cmp::Ordering::Equal => EQUAL,
+                    std::cmp::Ordering::Greater => GREATER,
+                };
+                self.push(BoolNode::Const(raw_mask & bit != 0))
+            }
+            (WhenOperand::Slot(slot), WhenOperand::Value(value)) => {
+                self.lower_slot_value(expr, slot, value, raw_mask, order_only)
+            }
+            (WhenOperand::Value(value), WhenOperand::Slot(slot)) => {
+                let flipped = flip_mask(raw_mask);
+                self.lower_slot_value(expr, slot, value, flipped, order_only)
+            }
+            (WhenOperand::Slot(a), WhenOperand::Slot(b)) => {
+                if a == b {
+                    return self.push(BoolNode::Const(raw_mask & EQUAL != 0));
+                }
+                let (first, second, mask) = if a.0 <= b.0 {
+                    (a, b, raw_mask)
+                } else {
+                    (b, a, flip_mask(raw_mask))
+                };
+                let Some((cmp, negated)) = CanonicalCmp::from_mask(mask) else {
+                    return self.atom(SatAtom::Opaque(expr));
+                };
+                let node = self.atom(SatAtom::SlotPair {
+                    left: first,
+                    right: second,
+                    cmp,
+                })?;
+                if negated {
+                    self.push(BoolNode::Not(node))
+                } else {
+                    Ok(node)
+                }
+            }
+        }
+    }
+
+    fn lower_slot_value(
+        &mut self,
+        expr: &'a WhenExpr,
+        slot: &'a crate::ContextKey,
+        value: &'a crate::UiValue,
+        mask: u8,
+        order_only: bool,
+    ) -> Result<usize, ()> {
+        if super::when::value_order(value, value).is_none()
+            || (order_only && matches!(value, crate::UiValue::Null | crate::UiValue::Bool(_)))
+        {
+            return self.atom(SatAtom::Opaque(expr));
+        }
+        let Some((cmp, negated)) = CanonicalCmp::from_mask(mask) else {
+            return self.atom(SatAtom::Opaque(expr));
+        };
+        let node = self.atom(SatAtom::SlotValue { slot, value, cmp })?;
+        if negated {
+            self.push(BoolNode::Not(node))
+        } else {
+            Ok(node)
+        }
+    }
+}
+
+fn flip_mask(mask: u8) -> u8 {
+    ((mask & LESS) << 2) | (mask & EQUAL) | ((mask & GREATER) >> 2)
+}
+
+fn disjoint(left: &WhenExpr, negate_left: bool, right: &WhenExpr, negate_right: bool) -> bool {
+    let Ok((builder, root)) = (|| -> Result<_, ()> {
+        let mut builder = SatBuilder::new();
+        let mut l = builder.lower(left, 0)?;
+        if negate_left {
+            l = builder.push(BoolNode::Not(l))?;
+        }
+        let mut r = builder.lower(right, 0)?;
+        if negate_right {
+            r = builder.push(BoolNode::Not(r))?;
+        }
+        let root = builder.push(BoolNode::And(l, r))?;
+        Ok((builder, root))
+    })() else {
+        return false;
     };
-    let mask = if negated {
-        mask ^ (LESS | EQUAL | GREATER)
-    } else {
-        mask
+    let mut assignment = vec![None; builder.atoms.len()];
+    let mut forced = vec![None; builder.nodes.len()];
+    forced[root] = Some(true);
+    let mut budget = MAX_SAT_BRANCHES;
+    match sat_solve(
+        root,
+        &builder.nodes,
+        &builder.atoms,
+        &mut assignment,
+        &mut forced,
+        &mut budget,
+    ) {
+        Ok(false) => true,
+        Ok(true) | Err(()) => false,
+    }
+}
+
+/// Returns `Ok(true)` when a consistent satisfying assignment exists, `Ok(false)` when
+/// proven unsatisfiable, or `Err(())` when the deterministic branch budget is exhausted.
+fn sat_solve(
+    root: usize,
+    nodes: &[BoolNode],
+    atoms: &[SatAtom<'_>],
+    assignment: &mut [Option<bool>],
+    forced: &mut [Option<bool>],
+    budget: &mut usize,
+) -> Result<bool, ()> {
+    let mut eval = vec![None; nodes.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (index, &node) in nodes.iter().enumerate() {
+            eval[index] = match node {
+                BoolNode::Const(value) => Some(value),
+                BoolNode::Atom(atom) => assignment[atom],
+                BoolNode::Not(child) => eval[child].map(|v| !v),
+                BoolNode::And(a, b) => match (eval[a], eval[b]) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                },
+                BoolNode::Or(a, b) => match (eval[a], eval[b]) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                },
+            };
+        }
+        for index in (0..nodes.len()).rev() {
+            let Some(req) = forced[index] else {
+                continue;
+            };
+            if eval[index] == Some(!req) {
+                return Ok(false);
+            }
+            let mut set_forced = |target: usize, value: bool| -> Result<(), ()> {
+                match forced[target] {
+                    Some(existing) if existing != value => Err(()),
+                    Some(_) => Ok(()),
+                    None => {
+                        forced[target] = Some(value);
+                        changed = true;
+                        Ok(())
+                    }
+                }
+            };
+            let ok = match nodes[index] {
+                BoolNode::Const(value) => {
+                    if value == req {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                }
+                BoolNode::Atom(atom) => match assignment[atom] {
+                    Some(existing) if existing != req => Err(()),
+                    Some(_) => Ok(()),
+                    None => {
+                        assignment[atom] = Some(req);
+                        changed = true;
+                        Ok(())
+                    }
+                },
+                BoolNode::Not(child) => set_forced(child, !req),
+                BoolNode::And(a, b) => {
+                    if req {
+                        set_forced(a, true).and_then(|()| set_forced(b, true))
+                    } else if eval[a] == Some(true) {
+                        set_forced(b, false)
+                    } else if eval[b] == Some(true) {
+                        set_forced(a, false)
+                    } else {
+                        Ok(())
+                    }
+                }
+                BoolNode::Or(a, b) => {
+                    if !req {
+                        set_forced(a, false).and_then(|()| set_forced(b, false))
+                    } else if eval[a] == Some(false) {
+                        set_forced(b, true)
+                    } else if eval[b] == Some(false) {
+                        set_forced(a, true)
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
+            if ok.is_err() {
+                return Ok(false);
+            }
+        }
+    }
+    if !theory_consistent(atoms, assignment) {
+        return Ok(false);
+    }
+    match eval[root] {
+        Some(false) => return Ok(false),
+        Some(true) => return Ok(true),
+        None => {}
+    }
+    let Some(branch_atom) = pick_branch_atom(root, nodes, &eval, assignment) else {
+        return Ok(true);
     };
-    if matches!(left, WhenOperand::Value(_)) {
-        Some((
-            right,
-            left,
-            (mask & LESS) << 2 | (mask & EQUAL) | (mask & GREATER) >> 2,
-        ))
-    } else {
-        Some((left, right, mask))
+    if *budget == 0 {
+        return Err(());
+    }
+    *budget -= 1;
+    let saved_assignment = assignment.to_vec();
+    let saved_forced = forced.to_vec();
+    assignment[branch_atom] = Some(true);
+    if sat_solve(root, nodes, atoms, assignment, forced, budget)? {
+        return Ok(true);
+    }
+    assignment.copy_from_slice(&saved_assignment);
+    forced.copy_from_slice(&saved_forced);
+    assignment[branch_atom] = Some(false);
+    sat_solve(root, nodes, atoms, assignment, forced, budget)
+}
+
+fn pick_branch_atom(
+    node: usize,
+    nodes: &[BoolNode],
+    eval: &[Option<bool>],
+    assignment: &[Option<bool>],
+) -> Option<usize> {
+    if eval[node].is_some() {
+        return None;
+    }
+    match nodes[node] {
+        BoolNode::Const(_) => None,
+        BoolNode::Atom(atom) => assignment[atom].is_none().then_some(atom),
+        BoolNode::Not(child) => pick_branch_atom(child, nodes, eval, assignment),
+        BoolNode::And(a, b) | BoolNode::Or(a, b) => pick_branch_atom(a, nodes, eval, assignment)
+            .or_else(|| pick_branch_atom(b, nodes, eval, assignment)),
+    }
+}
+
+fn theory_consistent(atoms: &[SatAtom<'_>], assignment: &[Option<bool>]) -> bool {
+    let mut slot_constraints: Vec<(&crate::ContextKey, Vec<(&crate::UiValue, u8)>)> = Vec::new();
+    let mut pair_masks: Vec<(&crate::ContextKey, &crate::ContextKey, u8)> = Vec::new();
+    for (atom, truth) in atoms.iter().zip(assignment.iter().copied()) {
+        let Some(truth) = truth else {
+            continue;
+        };
+        match *atom {
+            SatAtom::SlotValue { slot, value, cmp } => {
+                let mask = cmp.mask(truth);
+                if let Some((_, list)) = slot_constraints.iter_mut().find(|(s, _)| *s == slot) {
+                    list.push((value, mask));
+                } else {
+                    slot_constraints.push((slot, vec![(value, mask)]));
+                }
+            }
+            SatAtom::SlotPair { left, right, cmp } => {
+                let mask = cmp.mask(truth);
+                if let Some((_, _, existing)) = pair_masks
+                    .iter_mut()
+                    .find(|(l, r, _)| *l == left && *r == right)
+                {
+                    *existing &= mask;
+                    if *existing == 0 {
+                        return false;
+                    }
+                } else {
+                    pair_masks.push((left, right, mask));
+                }
+            }
+            SatAtom::Defined(_) | SatAtom::Opaque(_) => {}
+        }
+    }
+    let mut pinned: Vec<(&crate::ContextKey, &crate::UiValue)> = Vec::new();
+    for (slot, constraints) in &slot_constraints {
+        if !slot_domain_satisfiable(constraints) {
+            return false;
+        }
+        if let Some((value, _)) = constraints.iter().find(|&&(_, mask)| mask == EQUAL) {
+            pinned.push((slot, value));
+        }
+    }
+    for (left, right, mask) in pair_masks {
+        if let (Some((_, a)), Some((_, b))) = (
+            pinned.iter().find(|(s, _)| *s == left),
+            pinned.iter().find(|(s, _)| *s == right),
+        ) {
+            let Some(ord) = super::when::value_order(a, b) else {
+                return false;
+            };
+            let bit = match ord {
+                std::cmp::Ordering::Less => LESS,
+                std::cmp::Ordering::Equal => EQUAL,
+                std::cmp::Ordering::Greater => GREATER,
+            };
+            if mask & bit == 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn slot_domain_satisfiable(constraints: &[(&crate::UiValue, u8)]) -> bool {
+    let Some(&(first, _)) = constraints.first() else {
+        return true;
+    };
+    let mut values: Vec<&crate::UiValue> = Vec::with_capacity(constraints.len());
+    for &(value, _) in constraints {
+        if super::when::value_order(first, value).is_none() {
+            return false;
+        }
+        values.push(value);
+    }
+    values.sort_unstable_by(|a, b| {
+        super::when::value_order(a, b).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    values.dedup_by(|a, b| super::when::value_order(a, b) == Some(std::cmp::Ordering::Equal));
+    let satisfies = |order_against: &dyn Fn(&crate::UiValue) -> u8| {
+        constraints
+            .iter()
+            .all(|&(value, mask)| mask & order_against(value) != 0)
+    };
+    if has_value_below(values[0]) && satisfies(&|_| LESS) {
+        return true;
+    }
+    for (index, &pivot) in values.iter().enumerate() {
+        if satisfies(&|value| match super::when::value_order(pivot, value) {
+            Some(std::cmp::Ordering::Less) => LESS,
+            Some(std::cmp::Ordering::Equal) => EQUAL,
+            Some(std::cmp::Ordering::Greater) => GREATER,
+            None => 0,
+        }) {
+            return true;
+        }
+        if let Some(&next) = values.get(index + 1)
+            && has_value_between(pivot, next)
+            && satisfies(&|value| {
+                if matches!(
+                    super::when::value_order(pivot, value),
+                    Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                ) {
+                    GREATER
+                } else {
+                    LESS
+                }
+            })
+        {
+            return true;
+        }
+    }
+    has_value_above(values[values.len() - 1]) && satisfies(&|_| GREATER)
+}
+
+fn has_value_below(value: &crate::UiValue) -> bool {
+    match value {
+        crate::UiValue::Null => false,
+        crate::UiValue::Bool(b) => *b,
+        crate::UiValue::I64(n) => *n > i64::MIN,
+        crate::UiValue::U64(n) => *n > 0,
+        crate::UiValue::Str(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+fn has_value_above(value: &crate::UiValue) -> bool {
+    match value {
+        crate::UiValue::Null => false,
+        crate::UiValue::Bool(b) => !*b,
+        crate::UiValue::I64(n) => *n < i64::MAX,
+        crate::UiValue::U64(n) => *n < u64::MAX,
+        _ => true,
+    }
+}
+
+fn has_value_between(lower: &crate::UiValue, upper: &crate::UiValue) -> bool {
+    match (lower, upper) {
+        (crate::UiValue::Null, crate::UiValue::Null)
+        | (crate::UiValue::Bool(_), crate::UiValue::Bool(_)) => false,
+        (crate::UiValue::I64(a), crate::UiValue::I64(b)) => {
+            a.checked_add(1).is_some_and(|next| next < *b)
+        }
+        (crate::UiValue::U64(a), crate::UiValue::U64(b)) => {
+            a.checked_add(1).is_some_and(|next| next < *b)
+        }
+        _ => true,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use WhenExpr::{And, Defined, Not, Or};
+    use WhenExpr::{And, Defined, Ge, Le, Ne, Not, Or};
+    use WhenOperand::{Slot, Value};
 
     #[test]
     fn different_conjuncts_can_exclude_each_alternative_in_either_order() {
@@ -767,5 +1251,37 @@ mod tests {
         assert!(disjoint(&both, false, &either_missing, false));
         assert!(disjoint(&either_missing, false, &both, false));
         assert!(!disjoint(&both, false, &either_missing, true));
+    }
+
+    #[test]
+    fn joint_sat_proves_distributive_and_interval_mutual_exclusion() {
+        let a = Box::new(Defined("a".into()));
+        let b = Box::new(Defined("b".into()));
+        let distributive = And(
+            Box::new(Or(a.clone(), b.clone())),
+            Box::new(Or(a.clone(), Box::new(Not(b)))),
+        );
+        let not_a = Not(a.clone());
+        assert!(disjoint(&distributive, false, &not_a, false));
+        assert!(disjoint(&not_a, false, &distributive, false));
+        assert!(!disjoint(&distributive, false, &a, false));
+
+        let slot = || Slot("count".into());
+        let pinned = And(
+            Box::new(Ge(slot(), Value(crate::UiValue::I64(1)))),
+            Box::new(Le(slot(), Value(crate::UiValue::I64(1)))),
+        );
+        let excluded = Ne(slot(), Value(crate::UiValue::I64(1)));
+        assert!(disjoint(&pinned, false, &excluded, false));
+        assert!(disjoint(&excluded, false, &pinned, false));
+    }
+
+    #[test]
+    fn oversized_when_expr_falls_back_conservatively_without_panicking() {
+        let mut expr = Defined("k0".into());
+        for i in 1..=300 {
+            expr = And(Box::new(expr), Box::new(Defined(format!("k{i}").into())));
+        }
+        assert!(!disjoint(&expr, false, &Not(Box::new(expr.clone())), false));
     }
 }

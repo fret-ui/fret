@@ -1963,9 +1963,9 @@ impl TextLayoutCache {
         &mut self,
         tree: &UiTree,
         id: NodeId,
-        for_inline_boxes: bool,
+        prepare_ellipsis: bool,
     ) -> Option<(&CachedTextLayout, Rect)> {
-        self.presented_geometry(tree, id, tree.text_presentation(id), for_inline_boxes)
+        self.presented_geometry(tree, id, tree.text_presentation(id), prepare_ellipsis)
     }
 
     fn presented_geometry(
@@ -1973,7 +1973,7 @@ impl TextLayoutCache {
         tree: &UiTree,
         id: NodeId,
         presentation: TextPresentation,
-        for_inline_boxes: bool,
+        prepare_ellipsis: bool,
     ) -> Option<(&CachedTextLayout, Rect)> {
         let content = tree.shaping_text_content(id)?;
         let key = (tree.id(), id);
@@ -2002,7 +2002,7 @@ impl TextLayoutCache {
         );
         let width = entry.width_key(Some(bounds.width), entry.layout.scale());
         self.shaper.reflow(entry, width);
-        if for_inline_boxes && entry.rich.is_some() && tree.text_edit(id).is_none() {
+        if prepare_ellipsis && tree.text_edit(id).is_none() {
             self.shaper.prepare_ellipsis(key, entry, width);
         }
         Some((self.entries.finish(key), bounds))
@@ -2075,6 +2075,183 @@ impl TextLayoutCache {
             tree.reveal_in_scroll_ancestors(root, id, caret);
             tree.reconcile_active_pointer_hover();
         }
+    }
+
+    /// Measures the retained display text block height in logical pixels,
+    /// honoring `max_lines` and active `text-box-trim` (such as `CapAlphabetic`).
+    /// Private/masked text is excluded.
+    pub fn display_block_height(&mut self, tree: &UiTree, id: NodeId) -> Option<f32> {
+        let (entry, _) = self.geometry(tree, id, false)?;
+        let height = (!entry.presentation.is_masked())
+            .then(|| entry.block(tree.text_edit(id).is_some()).height);
+        self.entries.discard_transient();
+        height
+    }
+
+    /// Reconstructs the public visible string displayed for a truncated or elided
+    /// text node directly from Core's retained line and elision layout, independent
+    /// of accessibility projection. Strictly excludes private/masked (`Secret`) text.
+    ///
+    /// Normalizes collapsed whitespace (`WhiteSpace::Normal` / `NoWrap` / `PreLine`)
+    /// to match rendered output, supports `Ellipsis`, `MiddleEllipsis`, and `max_lines`
+    /// `Clip`, inspects only retained visible clusters so cut-off RTL tails do not cause
+    /// false rejections, and returns `None` for ambiguous mixed-bidi retained cuts.
+    pub fn truncated_display_text(&mut self, tree: &UiTree, id: NodeId) -> Option<String> {
+        if tree.text_edit(id).is_some()
+            || tree.semantic_flags(id).intersects(
+                crate::semantics::SemanticsFlags::SECRET
+                    | crate::semantics::SemanticsFlags::AGENT_HIDDEN
+                    | crate::semantics::SemanticsFlags::DEBUG_OVERLAY,
+            )
+            || tree
+                .text_style(id)
+                .is_some_and(|style| style.visible_chars.is_some() || style.visible_ratio.is_some())
+        {
+            return None;
+        }
+        let result = (|| {
+            let (entry, _) = self.geometry(tree, id, true)?;
+            if entry.presentation.is_private() {
+                return None;
+            }
+            let (rendered_text, isolates) = match entry.map.as_deref() {
+                Some(DisplayMap::Collapsed { spaces, isolates }) => {
+                    (spaces.text(), isolates.as_ref())
+                }
+                Some(DisplayMap::Isolates(isolates)) => (entry.text.as_str(), Some(isolates)),
+                Some(DisplayMap::Mask(_)) => return None,
+                None => (entry.text.as_str(), None),
+            };
+            let to_rendered = |range: Range<usize>| -> Range<usize> {
+                match isolates {
+                    Some(map) => map.source_byte(range.start)..map.source_byte(range.end),
+                    None => range,
+                }
+            };
+            let limit = entry.style.max_lines;
+            let width = entry.line_width.flatten().map(f32::from_bits);
+            let marker = entry.ellipsis.as_deref().map(TextLayout::width);
+            let overflow = entry.style.text_overflow;
+            let count = line_count(&entry.layout, limit);
+            if count == 0 {
+                return None;
+            }
+            let layout_rtl = entry.layout.is_rtl();
+            let mut visible = String::new();
+            let mut truncated = false;
+            for (line_index, (line, cut)) in display_lines(
+                &entry.layout,
+                (&entry.text, entry.map.as_deref()),
+                limit,
+                width,
+                marker,
+                overflow,
+            )
+            .enumerate()
+            {
+                if let Some(cut) = cut {
+                    cut.marker_x?;
+                    truncated = true;
+                    let groups: SmallVec<[VisualGroup; 32]> = visual_groups(line).collect();
+                    let in_part = |part: &Range<usize>, group: &VisualGroup| {
+                        if part.is_empty() {
+                            return false;
+                        }
+                        if group.glyphs.is_empty() {
+                            part.start < group.glyphs.start && group.glyphs.start < part.end
+                        } else {
+                            part.start <= group.glyphs.start && group.glyphs.end <= part.end
+                        }
+                    };
+                    let mut elided_ranges = SmallVec::<[Range<usize>; 16]>::new();
+                    let mut part0 = SmallVec::<[&VisualGroup; 16]>::new();
+                    let mut part1 = SmallVec::<[&VisualGroup; 16]>::new();
+                    for group in &groups {
+                        if in_part(&cut.parts[0].glyphs, group) {
+                            part0.push(group);
+                        } else if in_part(&cut.parts[1].glyphs, group) {
+                            part1.push(group);
+                        } else {
+                            let range = to_rendered(group.text.clone());
+                            if !range.is_empty() {
+                                elided_ranges.push(range);
+                            }
+                        }
+                    }
+                    let extract_part = |part: &[&VisualGroup]| -> Option<&str> {
+                        if part.is_empty() {
+                            return Some("");
+                        }
+                        let mut min_start = usize::MAX;
+                        let mut max_end = 0usize;
+                        for group in part {
+                            let range = to_rendered(group.text.clone());
+                            if range.is_empty() {
+                                continue;
+                            }
+                            if group.is_rtl != layout_rtl {
+                                return None;
+                            }
+                            min_start = min_start.min(range.start);
+                            max_end = max_end.max(range.end);
+                        }
+                        if min_start == usize::MAX {
+                            return Some("");
+                        }
+                        if min_start > max_end
+                            || max_end > rendered_text.len()
+                            || super::grapheme_floor(rendered_text, min_start) != min_start
+                            || super::grapheme_floor(rendered_text, max_end) != max_end
+                        {
+                            return None;
+                        }
+                        if elided_ranges
+                            .iter()
+                            .any(|elided| elided.start < max_end && elided.end > min_start)
+                        {
+                            return None;
+                        }
+                        rendered_text.get(min_start..max_end)
+                    };
+                    let left = extract_part(&part0)?;
+                    let right = extract_part(&part1)?;
+                    if layout_rtl {
+                        visible.push_str(right);
+                        visible.push('…');
+                        visible.push_str(left);
+                    } else {
+                        visible.push_str(left);
+                        visible.push('…');
+                        visible.push_str(right);
+                    }
+                } else {
+                    if width.is_some_and(|w| line_advance(line) > w + 0.05) {
+                        return None;
+                    }
+                    let range = to_rendered(line.text_range());
+                    visible.push_str(rendered_text.get(range.clone())?);
+                    if line_index + 1 == count
+                        && count < entry.layout.len()
+                        && range.end < rendered_text.len()
+                    {
+                        truncated = true;
+                    }
+                }
+            }
+            if !truncated {
+                return None;
+            }
+            if overflow == TextOverflow::Clip {
+                let trimmed_len = visible.trim_end().len();
+                visible.truncate(trimmed_len);
+            }
+            if visible.is_empty() || visible == rendered_text {
+                return None;
+            }
+            Some(visible)
+        })();
+        self.entries.discard_transient();
+        result
     }
 
     /// Measures public text before elision in the same logical units as layout.

@@ -105,6 +105,10 @@ pub(super) struct PreviewOptions {
     pub probe_first_focus: bool,
     #[serde(skip)]
     pub check_interactive: bool,
+    /// Run mount, layout, and layout/truncation oracle extraction without allocating
+    /// pixel framebuffers or running contrast/accessibility/interaction passes.
+    #[serde(skip)]
+    pub layout_only: bool,
     /// Emit the same per-step work counts in human output as in the check report.
     #[serde(skip)]
     pub trace: bool,
@@ -133,6 +137,7 @@ impl Default for PreviewOptions {
             resting_border: None,
             probe_first_focus: false,
             check_interactive: false,
+            layout_only: false,
             trace: false,
         }
     }
@@ -273,6 +278,16 @@ struct CoverageLimit {
     node: Option<NodeLocation>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct LayoutCoverageLimit {
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage_limit: Option<oracle::CoverageLimit>,
+    pub resource: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 const RUNTIME_PHASES: &[Phase] = &[Phase::Layout, Phase::Semantics, Phase::Pixels];
 const PIXEL_PHASE: &[Phase] = &[Phase::Pixels];
 
@@ -284,7 +299,8 @@ impl PreviewReport {
             backend: options.backend,
             fixture: Fixture::new(options)?,
             oracle: OracleReport::default(),
-            metrics: (options.check_interactive || options.audit || options.trace)
+            metrics: (!options.layout_only
+                && (options.check_interactive || options.audit || options.trace))
                 .then(Metrics::default),
             trace: options.trace,
             overlay: None,
@@ -331,6 +347,58 @@ impl PreviewReport {
             && !self.has_runtime_limits()
             && self.phases.pixels == Status::Passed
             && self.diagnostics.is_empty()
+    }
+
+    /// Collects every layout-affecting coverage limit for this preview run.
+    pub(super) fn layout_coverage_limits(&self) -> Vec<LayoutCoverageLimit> {
+        let mut limits = Vec::new();
+        for limit in &self.coverage {
+            if !limit.phases.contains(&Phase::Layout) {
+                continue;
+            }
+            let coverage_limit = match limit.kind {
+                "pending_source" => Some(oracle::CoverageLimit::SurfaceUnavailable),
+                _ => Some(oracle::CoverageLimit::HostFixtureIncomplete),
+            };
+            limits.push(LayoutCoverageLimit {
+                kind: limit.kind,
+                coverage_limit,
+                resource: limit.resource.clone(),
+                message: None,
+            });
+        }
+        let had_phase_limits = !limits.is_empty();
+        for finding in &self.oracle.findings {
+            let Some(coverage_limit) = finding.coverage_limit else {
+                continue;
+            };
+            let layout_relevant = finding.layout_rule_id().is_some()
+                || matches!(
+                    coverage_limit,
+                    oracle::CoverageLimit::NonScalablePxFonts
+                        | oracle::CoverageLimit::SurfaceUnavailable
+                )
+                || (coverage_limit == oracle::CoverageLimit::HostFixtureIncomplete
+                    && self.phases.layout == Status::Limited
+                    && !had_phase_limits);
+            if layout_relevant {
+                limits.push(LayoutCoverageLimit {
+                    kind: "oracle",
+                    coverage_limit: Some(coverage_limit),
+                    resource: finding.rule_id.clone(),
+                    message: Some(finding.message.clone()),
+                });
+            }
+        }
+        if self.phases.layout == Status::Limited && limits.is_empty() {
+            limits.push(LayoutCoverageLimit {
+                kind: "layout",
+                coverage_limit: Some(oracle::CoverageLimit::HostFixtureIncomplete),
+                resource: self.uri.clone(),
+                message: Some("Layout coverage is incomplete".into()),
+            });
+        }
+        limits
     }
 
     pub(super) fn unprovided_parameters(
@@ -639,6 +707,94 @@ pub(super) fn diff<'a>(before: &'a PreviewReport, after: &'a PreviewReport) -> P
         layout: changed(&before.layout, &after.layout),
         semantics: changed(&before.semantics, &after.semantics),
     }
+}
+
+/// Retains a checked standalone blueprint so multi-viewport matrices compile it once.
+pub(super) struct PreparedSource<'a> {
+    uri: &'a AssetUri,
+    state: PreparedSourceState,
+}
+
+enum PreparedSourceState {
+    Ready {
+        blueprint: Box<UiBlueprint>,
+        compiled: Option<Arc<CompiledModule>>,
+        diagnostics: Vec<Diagnostic>,
+    },
+    Pending(Vec<AssetUri>),
+    Error(Vec<Diagnostic>),
+}
+
+impl PreparedSource<'_> {
+    pub(super) fn render(&self, options: &PreviewOptions) -> CliResult<PreviewResult> {
+        match &self.state {
+            PreparedSourceState::Ready {
+                blueprint,
+                compiled,
+                diagnostics,
+            } => preview_checked(
+                self.uri,
+                Candidate::Source(blueprint),
+                compiled.as_ref(),
+                diagnostics.clone(),
+                options,
+                None,
+            ),
+            PreparedSourceState::Pending(uris) => {
+                let mut report = PreviewReport::new(self.uri, options)?;
+                report.fail(
+                    Phase::Static,
+                    "pending_source",
+                    "waiting for source bytes",
+                    None,
+                );
+                for uri in uris {
+                    report.limit(&Phase::ALL, "pending_source", uri.to_string(), None);
+                }
+                report.oracle.limit(
+                    oracle::CoverageLimit::SurfaceUnavailable,
+                    "The source could not be loaded for runtime inspection",
+                );
+                Ok(PreviewResult { report, png: None })
+            }
+            PreparedSourceState::Error(diagnostics) => {
+                let mut report = PreviewReport::new(self.uri, options)?;
+                report.diagnostics.clone_from(diagnostics);
+                report.phases.static_check = Status::Failed;
+                report.oracle.limit(
+                    oracle::CoverageLimit::SurfaceUnavailable,
+                    "The source could not be loaded for runtime inspection",
+                );
+                Ok(PreviewResult { report, png: None })
+            }
+        }
+    }
+}
+
+/// Loads, checks, and compiles a standalone `.fret` entry once for reuse across fixtures.
+pub(super) fn prepare_uri<'a>(
+    provider: &mut dyn AssetProvider,
+    uri: &'a AssetUri,
+    options: &PreviewOptions,
+) -> CliResult<PreparedSource<'a>> {
+    let state = match crate::files::load_blueprint(provider, uri, options.catalog.tags()) {
+        Ok(LoadOutcome::Ready(blueprint)) => {
+            let (compiled, diagnostics) =
+                crate::check::inspect_blueprint(&blueprint, provider, &options.catalog);
+            PreparedSourceState::Ready {
+                blueprint: Box::new(blueprint),
+                compiled,
+                diagnostics,
+            }
+        }
+        Ok(LoadOutcome::Pending { uris, .. }) => PreparedSourceState::Pending(uris),
+        Err(error) => PreparedSourceState::Error(crate::check::load_diagnostics(
+            &error,
+            uri,
+            &options.catalog,
+        )),
+    };
+    Ok(PreparedSource { uri, state })
 }
 
 /// Loads the entry and its imports through the caller's provider, including any overlay.
@@ -978,7 +1134,7 @@ fn preview_checked(
                             return Ok(PreviewResult { report, png: None });
                         }
                     }
-                    let check_text_scale = options.text_scale == 2.0;
+                    let check_text_scale = !options.layout_only && options.text_scale == 2.0;
                     let mut unscaled = None;
                     if check_text_scale {
                         let control_options = PreviewOptions {
@@ -1347,14 +1503,15 @@ fn render_entry(
             );
         }
     }
-    let probes_focus = options.focus.is_some() || options.probe_first_focus;
+    let probes_focus =
+        !options.layout_only && (options.focus.is_some() || options.probe_first_focus);
     let mut public_paint = PaintCache::new();
     let mut public_draw = DrawList::new();
     let mut public_extracted = probes_focus || (report.metrics.is_some() && renderer_warm);
     if public_extracted {
         probe.extract_public(&mut public_paint, &mut public_draw);
     }
-    if renderer_warm {
+    if renderer_warm && !options.layout_only {
         report.inspect_resting(&mut probe, &public_draw);
     }
     let mut focus_sample = None;
@@ -1418,7 +1575,7 @@ fn render_entry(
     if focus_sample.is_some() {
         public_paint.enable_damage_tracking();
     }
-    if !public_extracted && (!skin_suite || focus_sample.is_some()) {
+    if !public_extracted && !options.layout_only && (!skin_suite || focus_sample.is_some()) {
         probe.extract_public(&mut public_paint, &mut public_draw);
     }
     if let Some((baseline, resting_draw, repro)) = focus_sample {
@@ -1495,9 +1652,14 @@ fn render_entry(
             root_font_size: viewport.root_font_size,
             text_scale: options.text_scale,
             audit_bounds: options.audit.then(|| Rect::new(0.0, 0.0, width, height)),
+            check_contrast: !options.layout_only,
             high_contrast: matches!(options.theme, PreviewTheme::HighContrast),
         },
     );
+    if options.layout_only {
+        report.limit(PIXEL_PHASE, "layout_only", "rasterization", None);
+        return Ok(None);
+    }
     for finding in oracle::inspect_geometry(probe.runtime.tree, root, probe.base) {
         report.record_oracle(finding);
     }
@@ -2030,5 +2192,52 @@ export component Main() {
         );
         assert!(permitted.png.is_some());
         assert_eq!(assets.revision(uri.as_str()), None);
+    }
+
+    #[test]
+    fn prepared_standalone_layout_only_skips_cpu_framebuffer_and_detects_layout_issues() {
+        let mut assets = MemoryAssetProvider::default();
+        let uri = AssetUri::new("matrix.fret").unwrap();
+        assets
+            .insert(
+                uri.as_str(),
+                AssetBytes::Static(
+                    br#"@fret(1)
+export component Main() {
+    col(w: .fill, h: .fill) {
+        text("Power cell A", w: 65dp, font_size: 16px, truncate: true, max_lines: 1)
+        text("Power cell B", w: 65dp, font_size: 16px, truncate: true, max_lines: 1)
+    }
+}
+"#,
+                ),
+            )
+            .unwrap();
+        let mut options = PreviewOptions {
+            audit: true,
+            layout_only: true,
+            ..PreviewOptions::default()
+        };
+        let prepared = prepare_uri(&mut assets, &uri, &options).unwrap();
+        for [width, height] in [[1280, 800], [1920, 1080]] {
+            options.size = [width, height];
+            options.scale = 2.0;
+            let result = prepared.render(&options).unwrap();
+            assert!(result.png.is_none());
+            assert!(
+                result.report.cpu.is_none(),
+                "layout_only path must skip CPU RGBA framebuffer allocation"
+            );
+            assert_eq!(result.report.phases.mount, Status::Passed);
+            assert_eq!(result.report.phases.pixels, Status::Limited);
+            assert!(result.report.layout_coverage_limits().is_empty());
+            assert!(
+                result.report.oracle.findings.iter().any(|finding| {
+                    finding.rule_id == fret_tooling::oracle::SIBLING_TRUNCATION_COLLISION_RULE
+                }),
+                "{:#?}",
+                result.report.oracle.findings
+            );
+        }
     }
 }

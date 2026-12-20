@@ -1016,3 +1016,120 @@ fn unrelated_overlays_leave_the_prefix_in_its_own_surface() {
     assert!(key(&mut tree, surface, KeyCode::Function(3)).consumed);
     assert_eq!(action_ids(&mut tree), [action]);
 }
+
+#[test]
+fn catalog_overlay_routes_stop_at_layer_root_and_follow_captured_opener_chain() {
+    use fret_core::{ShortcutCatalog, behaviors::OpenPresentation};
+    let (mut tree, surface, declared_parent) = setup();
+    let focused_panel = focusable(&mut tree, surface);
+    let popover = focusable(&mut tree, declared_parent);
+    let nested = focusable(&mut tree, declared_parent);
+    commands(
+        &mut tree,
+        &[ActionId(1), ActionId(2), ActionId(3), ActionId(4)],
+    );
+    let bind = |id| KeyBinding::new(KeyChord::from_hint("Primary+S").unwrap(), ActionId(id));
+    assert!(tree.install_keymap(declared_parent, vec![bind(1)]));
+    assert!(tree.install_keymap(focused_panel, vec![bind(2)]));
+    assert!(tree.install_keymap(popover, vec![bind(3)]));
+    assert!(tree.install_keymap(nested, vec![bind(4)]));
+
+    // Focus panel B before opening popover (which is a DOM child of declared_parent).
+    tree.set_focus(Some(focused_panel));
+    tree.open_presentation(OpenPresentation::surface(
+        surface,
+        Layer::new(popover, LayerKind::Popover).with(|layer| layer.initial_focus = Some(popover)),
+    ))
+    .unwrap();
+    assert_eq!(tree.focused(), Some(popover));
+
+    // Open a nested popover from the first popover so its opener chain spans popover -> focused_panel.
+    tree.open_presentation(OpenPresentation::surface(
+        surface,
+        Layer::new(nested, LayerKind::Popover).with(|layer| layer.initial_focus = Some(nested)),
+    ))
+    .unwrap();
+    assert_eq!(tree.focused(), Some(nested));
+
+    let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);
+    let pairs: Vec<_> = catalog
+        .conflicts()
+        .iter()
+        .map(|pair| {
+            (
+                pair.first().action().unwrap().0,
+                pair.second().action().unwrap().0,
+            )
+        })
+        .collect();
+    // declared_parent (1) is cut off at the overlay layer roots (3, 4);
+    // focused_panel (2) is reached via the captured focus opener chain of (3) and (4);
+    // (3) is reached via (4)'s captured opener.
+    assert_eq!(pairs, [(2, 3), (2, 4), (3, 4)]);
+}
+
+#[test]
+fn catalog_does_not_treat_gamepad_hover_then_focus_chords_as_hover_routable() {
+    use fret_core::{KeyRoutePolicy, ShortcutCatalog, WhenExpr};
+    let (mut tree, surface, left) = setup();
+    let right = focusable(&mut tree, surface);
+    commands(&mut tree, &[ActionId(1), ActionId(2)]);
+    let active = WhenExpr::Defined("active".into());
+    let inactive = WhenExpr::Not(Box::new(active.clone()));
+
+    let mut pad_left = KeyBinding::new(shortcut(&[KeyCode::GamepadL1]), ActionId(1));
+    pad_left.route = KeyRoutePolicy::HoverThenFocus;
+    let mut pad_right = KeyBinding::new(shortcut(&[KeyCode::GamepadL1]), ActionId(2));
+    pad_right.route = KeyRoutePolicy::HoverThenFocus;
+    assert!(tree.install_keymap(left, vec![pad_left]));
+    assert!(tree.install_keymap(right, vec![pad_right]));
+
+    let mut host_active = KeyBinding::new(
+        shortcut(&[KeyCode::GamepadL1, KeyCode::GamepadR1]),
+        ActionId(10),
+    );
+    host_active.route = KeyRoutePolicy::HoverThenFocus;
+    host_active.when = Some(tree.keymap_mut().compile_when(&active).unwrap());
+    let mut host_inactive = KeyBinding::new(
+        shortcut(&[KeyCode::GamepadL1, KeyCode::GamepadR1]),
+        ActionId(11),
+    );
+    host_inactive.route = KeyRoutePolicy::HoverThenFocus;
+    host_inactive.when = Some(tree.keymap_mut().compile_when(&inactive).unwrap());
+    tree.keymap_mut().bind(host_active);
+    tree.keymap_mut().bind(host_inactive);
+
+    let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);
+    assert!(
+        catalog.conflicts().is_empty(),
+        "gamepad chords never route via hover: {:?}",
+        catalog.conflicts()
+    );
+}
+
+#[test]
+fn catalog_joint_sat_proves_distributive_when_exclusion_without_false_positives() {
+    use fret_core::{ShortcutCatalog, WhenExpr::*};
+    let a = Box::new(Defined("a".into()));
+    let b = Box::new(Defined("b".into()));
+    let distributive = And(
+        Box::new(Or(a.clone(), b.clone())),
+        Box::new(Or(a.clone(), Box::new(Not(b)))),
+    );
+    let not_a = Not(a.clone());
+
+    for (first, second, expected) in [
+        (&distributive, &not_a, 0),
+        (&not_a, &distributive, 0),
+        (&distributive, a.as_ref(), 1),
+    ] {
+        let (mut tree, _, _) = setup();
+        for (id, expr) in [(ActionId(1), first), (ActionId(2), second)] {
+            let mut binding = KeyBinding::new(KeyChord::from_hint("Primary+S").unwrap(), id);
+            binding.when = Some(tree.keymap_mut().compile_when(expr).unwrap());
+            tree.keymap_mut().bind(binding);
+        }
+        let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);
+        assert_eq!(catalog.conflicts().len(), expected);
+    }
+}
