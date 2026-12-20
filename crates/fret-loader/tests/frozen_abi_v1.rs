@@ -201,8 +201,10 @@ fn operator_modes_preserve_v1_immediates() {
         SIZE_TRACK_FR = 4,
         SIZE_FROM_LENGTH = 5,
         SIZE_REPEAT = 6,
+        SIZE_AUTO_FILL = 7,
+        SIZE_AUTO_FIT = 8,
         ARITH_SIZE_MODE_BASE = 32,
-        ARITH_SIZE_MODE_END = 38,
+        ARITH_SIZE_MODE_END = 40,
         FMT_PRECISION_FLAG = 0x0100,
         FMT_MAX_PRECISION = 18,
     }
