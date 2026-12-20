@@ -1516,6 +1516,46 @@ fn cooldown_catches_up_multiple_charges_and_ignores_invalid_deltas() {
 }
 
 #[test]
+fn cooldown_projection_separates_blocking_gcd_from_secondary_recharge() {
+    let mut bar = Hotbar::new(vec![slot(CooldownFill::Linear, 2, 2.0)], 1.0);
+
+    assert!(bar.try_use(0));
+    bar.tick(0.25);
+    let gcd = bar.project(0).unwrap();
+    assert_eq!(gcd.charges, 1);
+    assert_eq!(gcd.blocking_fraction(), 0.75);
+    assert_eq!(gcd.recharge_remaining_fraction(), 0.875);
+
+    bar.tick(0.75);
+    let ready_with_recharge = bar.project(0).unwrap();
+    assert!(ready_with_recharge.ready);
+    assert_eq!(ready_with_recharge.blocking_fraction(), 0.0);
+    assert_eq!(ready_with_recharge.recharge_remaining_fraction(), 0.5);
+}
+
+#[test]
+fn cooldown_projection_uses_the_longer_zero_charge_blocker() {
+    let mut bar = Hotbar::new(vec![slot(CooldownFill::Linear, 1, 2.0)], 1.0);
+
+    assert!(bar.try_use(0));
+    bar.tick(0.25);
+    let projection = bar.project(0).unwrap();
+    assert_eq!(projection.charges, 0);
+    assert_eq!(projection.blocking_fraction(), 0.875);
+    assert_eq!(projection.recharge_remaining_fraction(), 0.0);
+
+    bar.tick(0.75);
+    let still_recharging = bar.project(0).unwrap();
+    assert!(!still_recharging.ready);
+    assert_eq!(still_recharging.blocking_fraction(), 0.5);
+
+    bar.tick(1.0);
+    let restored = bar.project(0).unwrap();
+    assert!(restored.ready);
+    assert_eq!(restored.blocking_fraction(), 0.0);
+}
+
+#[test]
 fn chat_fades_as_passive_and_resumes_or_closes_beneath_a_modal() {
     let mut tree = UiTree::new();
     let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);

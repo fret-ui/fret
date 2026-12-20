@@ -1,4 +1,6 @@
-use crate::craft_harness::{publish_environment, surface_environment};
+use crate::craft_harness::{
+    SceneBuilder, only, publish_environment, required_bounds, required_text, surface_environment,
+};
 
 use std::time::Duration;
 
@@ -402,4 +404,60 @@ fn inventory_slot_card_stacks_label_quantity_and_cooldown_vertically() {
         qty.y >= label.y + label.height,
         "InventorySlotCard must stack quantity below label vertically instead of squishing horizontally (label={label:?}, qty={qty:?})"
     );
+}
+
+#[test]
+fn game_slot_skin_ladder_preserves_hotbar_hitboxes_focus_and_actions() {
+    let source = r#"@fret(1)
+import { Hotbar } from "@fret_ui/hud_recipes"
+action activate(RowKey)
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 12dp) {
+        Hotbar(slots: [{id: 1u64, label: "Blade"}, {id: 2u64, label: "Ward", disabled: true}]) {
+            override part slot { border_color: #7DD3FC }
+            fill content(item: content_item) {
+                text(content_item.label, key: "custom-content", selectable: false)
+            }
+            fill face(item: face_item, activation: face_activation, selected: face_selected) {
+                frame(key: "custom-face", w: 100%, h: 100%, hit: .none) {
+                    text(f"{face_item.label}:{face_activation.label}", key: "custom-face-label", selectable: false)
+                }
+            }
+            on activate(id) => emit activate(id)
+        }
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [420, 180]).mount();
+
+    let blade = only(
+        &ui,
+        Finder::Label("Blade").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let ward = only(
+        &ui,
+        Finder::Label("Ward, Disabled").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let blade_bounds = required_bounds(&ui, blade);
+    let ward_bounds = required_bounds(&ui, ward);
+    assert_eq!(blade_bounds.height, ward_bounds.height);
+    assert_eq!(
+        ui.tree.hit_test(
+            ui.root(),
+            [
+                blade_bounds.x + blade_bounds.width / 2.0,
+                blade_bounds.y + blade_bounds.height / 2.0,
+            ],
+        ),
+        Some(blade),
+    );
+    assert!(ui.tree.set_focus_in(ui.root(), blade));
+    assert_eq!(ui.tree.focused(), Some(blade));
+    ui.click(&Finder::Id(blade), true).unwrap();
+    assert!(matches!(
+        ui.take_output().actions.as_slice(),
+        [fret_core::UiAction::Trigger { action, payload: Some(fret_core::UiValue::U64(1)), .. }]
+            if ui.store.action_interner().resolve(*action) == Some("activate")
+    ));
+    required_text(&ui, "Blade:");
+    required_text(&ui, "Ward:Disabled");
 }

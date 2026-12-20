@@ -1615,3 +1615,55 @@ export component Scene() {
     }
     capture_fixture(&mut ui, "scoreboard-320dp-2x.png");
 }
+
+#[test]
+fn hotbar_slots_keep_zero_height_variance_across_activation_states_and_scales() {
+    let source = r#"@fret(1)
+import { Hotbar } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 12dp) {
+        Hotbar(
+            allow_cooldown_queue: true,
+            resource_shortage_badge: "Mana",
+            resource_shortage_label: "Mana",
+            slots: [
+                {id: 1u64, label: "Idle"},
+                {id: 2u64, label: "Cooling", cooldown: 0.4},
+                {id: 3u64, label: "Queued", cooldown: 0.4, queued: true},
+                {id: 4u64, label: "Shortage", insufficient_resource: true},
+                {id: 5u64, label: "Disabled", disabled: true},
+                {id: 6u64, label: "Charged", charges: 1, max_charges: 2, recharge: 0.4}
+            ]
+        )
+    }
+}"#;
+
+    for text_scale in [1.0, 2.0] {
+        let ui = SceneBuilder::new(source, [900, 260])
+            .font_scale(text_scale)
+            .mount();
+        let labels = [
+            "Idle",
+            "Cooling, Queue ready",
+            "Queued, Queued",
+            "Shortage, Mana",
+            "Disabled, Disabled",
+            "Charged",
+        ];
+        let heights = labels.map(|label| {
+            required_bounds(
+                &ui,
+                only(
+                    &ui,
+                    Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+                ),
+            )
+            .height
+        });
+        assert!(heights.iter().all(|height| *height == heights[0]), "{text_scale}x {heights:?}");
+        assert_eq!(heights.iter().copied().fold(f32::INFINITY, f32::min), heights[0]);
+        assert_eq!(heights.iter().copied().fold(f32::NEG_INFINITY, f32::max), heights[0]);
+        required_text(&ui, "1/2");
+        required_text(&ui, "Mana");
+    }
+}
