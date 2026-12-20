@@ -1453,9 +1453,18 @@ fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
     } else {
         (r#"scroll_view(w: .fill, h: 1fr, axis: .y) { Story() }"#, "")
     };
+    // The workbenches publish named aliases at the package root only.
+    let (entry, module) = match story.uri.rel_path() {
+        "app/export_preview.fret" => ("AppExportPreview as Story", "@fret_ui/stories"),
+        "app/list_detail.fret" => ("AppListDetail as Story", "@fret_ui/stories"),
+        "app/preferences_workbench.fret" => {
+            ("AppPreferencesWorkbench as Story", "@fret_ui/stories")
+        }
+        _ => ("Story", story.uri.as_str()),
+    };
     let shell = format!(
         r#"@fret(1)
-import {{ Story }} from {:?}
+import {{ {entry} }} from {module:?}
 import {{ ShowcaseBar, current_theme }} from "./chrome.fret"
 import {{ AppTokens, ToastViewport }} from "@fret_ui/app"
 import {{ GalleryCommandPalette }} from "@fret_ui/stories/app/_command_palette.fret"
@@ -1475,7 +1484,6 @@ export component Showcase() {{
     }}
 }}
 "#,
-        story.uri.as_str(),
     );
     package::compile(
         "story.fret",
@@ -3648,7 +3656,7 @@ mod tests {
                     format!("showcases painted on a 1 MiB stack, catalog mount: {error}")
                 })?;
                 assert_eq!(stories.len(), catalog.iter().count());
-                assert_eq!(stories.len(), 24);
+                assert_eq!(stories.len(), 27);
                 for ((id, ui), story) in stories.iter_mut().zip(catalog.iter()) {
                     let [width, height] = story.header.viewport;
                     let screen = UiSurface::Offscreen {
@@ -4532,7 +4540,8 @@ mod tests {
         let viewport = ui.tree.visual_bounds(grid).unwrap();
         let before = ui.tree.visual_bounds(depth).unwrap();
         assert!(
-            before.y >= viewport.y + viewport.height,
+            // The independently accumulated edges can round one ULP apart.
+            before.y.next_up() >= viewport.y + viewport.height,
             "{before:?}, {viewport:?}"
         );
 
