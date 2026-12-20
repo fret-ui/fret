@@ -9,8 +9,8 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-egui = { version = "0.37.0", features = ["default_fonts"] }
-egui-wgpu = { version = "0.37.0", default-features = false }
+egui = { version = "0.38.1", features = ["default_fonts"] }
+egui-wgpu = { version = "0.38.1", default-features = false }
 fret-core = { path = "../../crates/fret-core", features = ["bundled-fonts"] }
 fret-render = { path = "../../crates/fret-render" }
 fret-wgpu = { path = "../../crates/fret-wgpu" }

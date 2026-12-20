@@ -18,7 +18,7 @@ otio = ["dopesheet/otio"]
 parallel = ["dopesheet/parallel"]
 
 [dependencies]
-dopesheet = { version = "0.3.0", default-features = false, features = ["edit", "binary", "std"] }
+dopesheet = { version = "0.4.0", default-features = false, features = ["edit", "binary", "std"] }
 fret-base.workspace = true
 fret-canvas.workspace = true
 fret-core.workspace = true

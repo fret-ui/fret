@@ -85,7 +85,7 @@ accesskit_xplat = "0.2.2"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 dockspace = { version = "0.9.0", default-features = false, features = ["serde"] }
 fontique = { version = "0.14", default-features = false, features = ["std"], optional = true }
-fonttide = { version = "0.3.0", default-features = false, features = ["platform-query"], optional = true }
+fonttide = { version = "0.4.0", default-features = false, features = ["platform-query"], optional = true }
 fret-devtools = { workspace = true, optional = true }
 fret-dockspace = { version = "0.1.0", path = "../../kits/fret-dockspace" }
 # Keep PNG bitmap-glyph decoding enabled on desktop for system emoji fonts (e.g. sbix/CBDT).
@@ -126,12 +126,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = "0.9"
-x11rb = { version = "0.13", default-features = false }
-zbus = "5.19"
+x11rb = { version = "0.14", default-features = false }
+zbus = "6.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-clipboard-win = "5.4"
-windows-registry = "0.6"
+clipboard-win = "5.5"
+windows-registry = "0.101"
 winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 
 [dev-dependencies]

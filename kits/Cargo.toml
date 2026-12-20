@@ -59,7 +59,7 @@ fret-tooling = { version = "0.1.0", path = "fret-tooling" }
 fret-ui-assets = { version = "0.1.0", path = "fret-ui-assets" }
 fret-wgpu = { version = "0.1.0", path = "../crates/fret-wgpu" }
 allocation-counter = "0.8"
-accesskit_consumer = "0.39.2"
+accesskit_consumer = "0.39.3"
 arbitrary = "1.5"
 base64 = "0.23"
 bitflags = "2"
