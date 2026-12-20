@@ -563,6 +563,8 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
         ("overflow_y", "auto"),
         ("overscroll", "contain"),
         ("dir", "col"),
+        ("wrap", "balance"),
+        ("fit_tolerance", "infinite"),
         ("axis", "row"),
         ("align", "end"),
         ("align_x", "center"),
@@ -631,7 +633,8 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
             "{prop}: .{keyword}"
         );
         let (tag, args) = match prop {
-            "dir" => ("flow", ""),
+            "dir" | "wrap" => ("flow", ""),
+            "fit_tolerance" => ("grid_lanes", ""),
             "axis" => ("scroll_view", ""),
             "fit" | "sampling" => ("image", "asset(\"assets/photo.png\"), "),
             "nine_slice_x" | "nine_slice_y" => {
@@ -684,6 +687,14 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
     }
     assert!(mismatches.is_empty(), "{mismatches:?}");
     assert_eq!(scene.style("case_display").display_mode, DisplayMode::None);
+    assert_eq!(
+        scene.style("case_wrap").flex_wrap,
+        fret_core::layout::FlexWrap::Balance
+    );
+    assert_eq!(
+        scene.style("case_fit_tolerance").fit_tolerance,
+        fret_core::layout::FitTolerance::Infinite
+    );
     assert_eq!(scene.style("case_overflow").overflow_x, Overflow::Clip);
     assert_eq!(scene.style("case_overflow").overflow_y, Overflow::Clip);
     assert_eq!(scene.style("case_overflow_x").overflow_x, Overflow::Scroll);

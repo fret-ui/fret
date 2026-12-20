@@ -143,6 +143,9 @@ impl Checker<'_> {
                 }
                 self.composite(site, &node, NominalTypeKind::Tuple, values)?
             }
+            ("fit_tolerance", ast) if literal_percent(&ast) => {
+                self.expr(site, env, ast, Some(TY_LENGTH_ID))?
+            }
             ("cursor", ast::Expr::Literal(literal)) => {
                 let value = self.literal(site, &literal, None)?;
                 if let Some(path) = text(&value)

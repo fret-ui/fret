@@ -379,6 +379,9 @@ impl Checker<'_> {
                 let Some(value) = value else {
                     continue;
                 };
+                if matches!(k.as_str(), "cols" | "rows") && !params.contains_key(&k) {
+                    self.validate_auto_repeats(site, actual.syntax(), node_properties, &value);
+                }
                 if let Some(native) = native
                     && secret_sink.is_none()
                     && !self.validate_native_property(site, actual.syntax(), &k, native, &value)

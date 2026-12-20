@@ -46,6 +46,8 @@ mod publication;
 mod send_sync;
 mod serialization;
 #[cfg(not(target_arch = "wasm32"))]
+mod taffy_017_visual;
+#[cfg(not(target_arch = "wasm32"))]
 mod transfer_drags;
 #[cfg(not(target_arch = "wasm32"))]
 mod w1b_host_scrub;

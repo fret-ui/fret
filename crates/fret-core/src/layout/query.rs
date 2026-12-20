@@ -75,6 +75,7 @@ macro_rules! query_layout {
     ($($field:ident: $ty:ty => $doc:literal),+ $(,)?) => {
         /// Layout values contributed by a matching breakpoint. Empty slots use the resting style.
         #[derive(Debug, Default, Clone, Copy, PartialEq)]
+        #[non_exhaustive]
         pub struct ContainerQueryLayout {
             $(#[doc = $doc] pub $field: Option<$ty>,)+
         }

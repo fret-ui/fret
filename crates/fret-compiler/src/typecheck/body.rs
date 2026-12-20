@@ -1181,6 +1181,9 @@ impl Checker<'_> {
                             .filter(|value| self.public(site, prop.syntax(), value, &n, true))
                     };
                     if let Some(value) = value {
+                        if matches!(n.as_str(), "cols" | "rows") {
+                            self.validate_auto_repeats(site, prop.syntax(), properties, &value);
+                        }
                         let canonical = properties
                             .catalog_property(self.catalogs, &n)
                             .map_or(n, |(_, property)| crate::catalog::source_key(&property.key));

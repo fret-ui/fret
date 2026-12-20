@@ -465,6 +465,8 @@ impl<A: HostApp> Driver<A> {
                 surface_size_writer,
             } => {
                 self.session.monitor_work_areas.invalidate();
+                #[cfg(feature = "system-fonts")]
+                self.session.update_font_density(id, scale_factor as f32);
                 let limit = self.session.max_surface_extent();
                 if let Some(window) = live_window(&mut self.session.windows, id) {
                     let previous_dpi = window.coordinates.dpi();

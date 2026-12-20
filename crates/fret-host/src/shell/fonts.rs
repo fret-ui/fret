@@ -128,9 +128,6 @@ pub(super) mod system {
     type Sources = HashMap<ContentDigest, Vec<(u32, FamilyId)>>;
 
     fn paths_match(left: &std::path::Path, right: &std::path::Path) -> bool {
-        if left == right {
-            return true;
-        }
         #[cfg(windows)]
         {
             fn normalize_windows_path(path: &std::path::Path) -> String {
@@ -144,11 +141,11 @@ pub(super) mod system {
                 };
                 stripped.replace('/', r"\").to_lowercase()
             }
-            normalize_windows_path(left) == normalize_windows_path(right)
+            left == right || normalize_windows_path(left) == normalize_windows_path(right)
         }
         #[cfg(not(windows))]
         {
-            false
+            left == right
         }
     }
 
@@ -219,13 +216,21 @@ pub(super) mod system {
         query
     }
 
-    pub(in crate::session) fn apply_display_scale(text: &mut TextLayoutCache, scale: f32) {
+    pub(in crate::session) fn apply_display_scale(
+        text: &mut TextLayoutCache,
+        scale: f32,
+        applied: &mut Option<DisplayDensity>,
+    ) -> bool {
         let preset = CjkFallbackPreset::for_current_platform_scale(scale);
-        if preset.density() == DisplayDensity::High
-            && let Ok(registry) = registry_for_density(preset.density())
-        {
-            install_regional(text, &registry, &mut Sources::new(), preset);
+        if *applied == Some(preset.density()) {
+            return false;
         }
+        let Ok(registry) = registry_for_density(preset.density()) else {
+            return false;
+        };
+        install_regional(text, &registry, &mut Sources::new(), preset);
+        *applied = Some(preset.density());
+        true
     }
 
     fn install_regional(
@@ -242,9 +247,8 @@ pub(super) mod system {
             (locale, family)
         });
         for (locale, family) in regional {
-            if let Some(family) = family {
-                text.set_fallback_families(locale, &[family.name()]);
-            }
+            let preferred = family.as_ref().map(|family| family.name());
+            text.set_fallback_families(locale, preferred.as_slice());
         }
     }
 
@@ -303,6 +307,36 @@ pub(super) mod system {
             assert!(paths_match(plain, verbatim));
             #[cfg(not(windows))]
             assert!(!paths_match(plain, verbatim));
+        }
+
+        #[test]
+        fn display_density_reinstalls_regional_faces_only_on_transitions() {
+            let mut text = text_cache();
+            let mut applied = Some(DisplayDensity::Standard);
+            for (scale, density, changed) in [
+                (1.0, DisplayDensity::Standard, false),
+                (2.0, DisplayDensity::High, true),
+                (2.0, DisplayDensity::High, false),
+                (1.0, DisplayDensity::Standard, true),
+                (1.0, DisplayDensity::Standard, false),
+            ] {
+                let before = text.font_scope();
+                assert_eq!(apply_display_scale(&mut text, scale, &mut applied), changed);
+                assert_eq!(applied, Some(density));
+                assert_eq!(before != text.font_scope(), changed);
+                if changed {
+                    let preset = CjkFallbackPreset::for_current_platform_scale(scale);
+                    let registry = registry_for_density(density).unwrap();
+                    let mut expected = TextLayoutCache::with_system_fonts();
+                    install_regional(&mut expected, &registry, &mut Sources::new(), preset);
+                    for (locale, _, _) in REGIONS {
+                        assert_eq!(
+                            text.fallback_families(locale).next(),
+                            expected.fallback_families(locale).next()
+                        );
+                    }
+                }
+            }
         }
 
         #[test]

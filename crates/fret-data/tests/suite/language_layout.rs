@@ -517,8 +517,8 @@ export component Main() {
     let bundle = FretBundle::compile_single_module(source).unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let paths = [store.path("tolerance"), store.path("pack")];
-    store.set(paths[0], Length::Px(0.).into());
-    store.set(paths[1], false.into());
+    assert!(store.set(paths[0], Length::Px(0.).into()));
+    assert!(store.set(paths[1], false.into()));
     let options = BundleMountOptions::default().with_extern_paths(&paths);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
@@ -537,11 +537,11 @@ export component Main() {
         tree.local_bounds(third),
         Some(Rect::new(50., 20., 10., 10.))
     );
-    store.set(paths[0], Length::Px(12.).into());
+    assert!(store.set(paths[0], Length::Px(12.).into()));
     mount.flush(&mut tree, &mut store).unwrap();
     resize(&mut tree, 100.);
     assert_eq!(tree.local_bounds(third), Some(Rect::new(0., 30., 10., 10.)));
-    store.set(paths[1], true.into());
+    assert!(store.set(paths[1], true.into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         tree.style(wall).unwrap().grid_auto_flow,
@@ -559,6 +559,85 @@ export component Main() {
         tree.style(wall).unwrap().fit_tolerance,
         FitTolerance::Infinite
     );
+}
+
+#[test]
+fn auto_placed_lane_children_supply_the_grid_axis_to_container_queries() {
+    for (tracks, size, axis, dimension) in [
+        ("cols", "w: 100%, h: 40px", "inline", "w"),
+        ("rows", "w: 40px, h: 100%", "block", "h"),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+export component Main() {{
+    grid_lanes(w: 400px, h: 400px, {tracks}: [200px, 200px]) {{
+        col &host({size}) @container(axis: .{axis}) {{
+            frame &leaf(size: 10px) {{
+                when container.{dimension} > 150px {{ w: 48px }}
+                when container.{dimension} > 250px {{ w: 96px }}
+            }}
+        }}
+    }}
+}}"#
+        );
+        let mut tree = UiTree::new();
+        let mount = mount_blueprint(
+            &mut tree,
+            &mut DataStore::new(),
+            parse_blueprint(&source).unwrap(),
+            "Main",
+            None,
+        )
+        .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400., 400.])));
+        assert_eq!(
+            tree.container_query_matches(mount.named_node("host").unwrap()),
+            Some(1),
+            "{axis}"
+        );
+        assert_eq!(
+            tree.bounds(mount.named_node("leaf").unwrap())
+                .unwrap()
+                .width,
+            48.
+        );
+    }
+}
+
+#[test]
+fn mixed_fit_tolerance_queries_cascade_in_source_order() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    col(w: 100vw, h: 100px) @container(axis: .inline) {
+        grid_lanes(w: 200px, cols: [100px, 100px]) {
+            when container.w > 100px { fit_tolerance: 0px }
+            when container.w > 200px { fit_tolerance: 5% + 2px }
+            frame(h: 31px)
+            frame(h: 20px)
+            frame &last(h: 10px)
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let last = mount.named_node("last").unwrap();
+    for (width, expected) in [(180., 100.), (240., 0.), (180., 100.)] {
+        let viewport = ViewportMetrics::new([width, 100.]);
+        tree.layout(LayoutPass::new(viewport));
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(viewport));
+        assert_eq!(
+            tree.local_bounds(last).unwrap().x,
+            expected,
+            "width {width}"
+        );
+    }
 }
 
 #[test]
@@ -592,8 +671,8 @@ export component Main() {
     .unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let paths = [store.path("minimum"), store.path("balanced")];
-    store.set(paths[0], 0_i64.into());
-    store.set(paths[1], false.into());
+    assert!(store.set(paths[0], 0_i64.into()));
+    assert!(store.set(paths[1], false.into()));
     let mut mount = bundle
         .mount(
             "Main",
@@ -615,8 +694,8 @@ export component Main() {
         (true, 0, 200., 4, 2),
         (true, 3, 100., 3, 3),
     ] {
-        store.set(paths[0], minimum.into());
-        store.set(paths[1], balanced.into());
+        let _ = store.set(paths[0], minimum.into());
+        let _ = store.set(paths[1], balanced.into());
         mount.flush(&mut tree, &mut store).unwrap();
         tree.layout(LayoutPass::new(ViewportMetrics::new([width, 120.])));
         assert_eq!(starts(&tree, chips), lines);

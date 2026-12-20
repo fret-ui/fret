@@ -1860,7 +1860,7 @@ records! {
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
         #[cfg(feature = "system-fonts")]
-        pending_font_density: bool,
+        applied_font_density: Option<fonttide::DisplayDensity>,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
         gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
         platform_services: Option<Box<crate::services::PlatformServices>>,
@@ -2218,7 +2218,8 @@ impl HostSession {
         ) -> Self = {
             let primary = primary.into();
             #[cfg(feature = "system-fonts")]
-            let pending_font_density = text.is_none() && policy == FontPolicy::SystemFallback;
+            let applied_font_density = (text.is_none() && policy == FontPolicy::SystemFallback)
+                .then_some(fonttide::DisplayDensity::Standard);
             let text = text.map_or_else(|| fonts::text_cache(policy), |text| *text);
             Self {
                 #[cfg(feature = "backend-wgpu")]
@@ -2236,7 +2237,7 @@ impl HostSession {
                 headless_active: SurfaceId::ROOT,
                 text,
                 #[cfg(feature = "system-fonts")]
-                pending_font_density,
+                applied_font_density,
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),

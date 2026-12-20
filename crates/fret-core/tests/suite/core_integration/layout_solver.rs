@@ -58,6 +58,12 @@ fn bottom_start_floating(target: PlacementTarget, steps: &[PlacementStep]) -> Fl
     spec
 }
 
+fn query_layout(configure: impl FnOnce(&mut ContainerQueryLayout)) -> ContainerQueryLayout {
+    let mut layout = ContainerQueryLayout::default();
+    configure(&mut layout);
+    layout
+}
+
 fn query(
     comparison: ContainerComparison,
     threshold: f32,
@@ -176,10 +182,7 @@ fn fractional_grid_tracks_keep_zero_minima_and_supply_automatic_slots() {
                 breakpoint: 0,
                 priority: 0,
                 target: item,
-                layout: ContainerQueryLayout {
-                    w: Some(Fixed(Px(18.))),
-                    ..ContainerQueryLayout::default()
-                },
+                layout: query_layout(|layout| layout.w = Some(Fixed(Px(18.)))),
             }],
         }),
     )
@@ -235,10 +238,7 @@ fn hidden_and_exiting_grid_items_do_not_consume_definite_slots() {
                 ContainerComparison::AtLeast,
                 100.,
                 item,
-                ContainerQueryLayout {
-                    w: Some(Fixed(Px(25.))),
-                    ..ContainerQueryLayout::default()
-                },
+                query_layout(|layout| layout.w = Some(Fixed(Px(25.)))),
             )),
         )
         .unwrap();
@@ -966,10 +966,7 @@ fn query_activates_a_hoisted_split_lead_in_the_current_probe() {
             ContainerComparison::AtLeast,
             200.,
             lead,
-            ContainerQueryLayout {
-                w: Some(AxisSizing::SplitLead),
-                ..ContainerQueryLayout::default()
-            },
+            query_layout(|layout| layout.w = Some(AxisSizing::SplitLead)),
         )),
     )
     .unwrap();
@@ -2574,27 +2571,12 @@ fn query_crosses_breakpoint_in_preorder_and_reveals_hidden_subscribers() {
                 }),
             }],
             rules: vec![
-                rule(
-                    item,
-                    ContainerQueryLayout {
-                        w: Some(Fixed(Px(45.))),
-                        ..ContainerQueryLayout::default()
-                    },
-                ),
+                rule(item, query_layout(|layout| layout.w = Some(Fixed(Px(45.))))),
                 rule(
                     group,
-                    ContainerQueryLayout {
-                        display: Some(DisplayMode::Auto),
-                        ..ContainerQueryLayout::default()
-                    },
+                    query_layout(|layout| layout.display = Some(DisplayMode::Auto)),
                 ),
-                rule(
-                    host,
-                    ContainerQueryLayout {
-                        gap: Some(Px(9.)),
-                        ..ContainerQueryLayout::default()
-                    },
-                ),
+                rule(host, query_layout(|layout| layout.gap = Some(Px(9.)))),
             ],
         }),
     )
@@ -2651,19 +2633,10 @@ fn outer_query_reprojects_a_nested_query_before_its_children_are_measured() {
         Some(scope(
             140.,
             vec![
-                rule(
-                    item,
-                    ContainerQueryLayout {
-                        w: Some(Fixed(Px(22.))),
-                        ..ContainerQueryLayout::default()
-                    },
-                ),
+                rule(item, query_layout(|layout| layout.w = Some(Fixed(Px(22.))))),
                 rule(
                     nested,
-                    ContainerQueryLayout {
-                        padding: Some(EdgeInsets::all(Px(6.))),
-                        ..ContainerQueryLayout::default()
-                    },
+                    query_layout(|layout| layout.padding = Some(EdgeInsets::all(Px(6.)))),
                 ),
             ],
         )),
@@ -2675,10 +2648,7 @@ fn outer_query_reprojects_a_nested_query_before_its_children_are_measured() {
             200.,
             vec![rule(
                 nested,
-                ContainerQueryLayout {
-                    w: Some(Fixed(Px(160.))),
-                    ..ContainerQueryLayout::default()
-                },
+                query_layout(|layout| layout.w = Some(Fixed(Px(160.)))),
             )],
         )),
     )
@@ -2728,14 +2698,13 @@ fn self_query_padding_does_not_oscillate_the_host_breakpoint() {
                 ContainerComparison::Less,
                 120.,
                 host,
-                ContainerQueryLayout {
-                    padding: Some(EdgeInsets {
+                query_layout(|layout| {
+                    layout.padding = Some(EdgeInsets {
                         start: Px(70.),
                         end: Px(70.),
                         ..EdgeInsets::ZERO
-                    }),
-                    ..ContainerQueryLayout::default()
-                },
+                    })
+                }),
             )),
         )
         .unwrap();
@@ -2765,10 +2734,7 @@ fn cancelling_exit_restores_the_latest_query_layout_on_descendants() {
             ContainerComparison::AtLeast,
             200.,
             item,
-            ContainerQueryLayout {
-                w: Some(Fixed(Px(45.))),
-                ..ContainerQueryLayout::default()
-            },
+            query_layout(|layout| layout.w = Some(Fixed(Px(45.)))),
         )),
     )
     .unwrap();

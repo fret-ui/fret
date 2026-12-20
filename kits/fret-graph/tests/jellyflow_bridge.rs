@@ -129,6 +129,41 @@ fn spring_frames_the_safe_area_and_yields_to_direct_navigation() {
 }
 
 #[test]
+fn tab_reveal_interrupts_a_spring_in_both_directions() {
+    use fret_core::{KeyCode, Modifiers};
+    use fret_graph::{ViewInsets, ViewportTransition};
+
+    let nodes = [card(SOURCE, [-500., 60.]), card(TARGET, [500., 60.])];
+    let mut graph = controller(GraphSnapshot::new(nodes, [], []).unwrap());
+    let mut host = Host::default();
+    for (shift, center) in [(false, -485.), (false, 515.), (true, -485.)] {
+        assert!(graph.frame_bounds(
+            Rect::new(0., 0., 120., 120.),
+            ViewInsets::ZERO,
+            ViewportTransition::SPRING
+        ));
+        assert!(graph.advance_viewport(0.016));
+        send(
+            &mut graph,
+            GraphInput::Key {
+                key: KeyCode::Tab,
+                modifiers: Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                },
+                pressed: true,
+            },
+            &Rules,
+            &mut host,
+        );
+        assert_eq!(graph.view().center(), [center, 80.]);
+        assert!(!graph.is_viewport_moving());
+        assert!(!graph.advance_viewport(0.016));
+        assert_eq!(graph.view().center(), [center, 80.]);
+    }
+}
+
+#[test]
 fn viewport_culls_geometry_in_paint_order_and_picks_overhanging_ports() {
     let upper = GraphNodeId(8);
     let overhang = GraphNodeId(9);

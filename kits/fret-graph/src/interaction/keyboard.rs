@@ -210,9 +210,7 @@ impl GraphController {
             .is_none_or(|pane_rect| pane_rect.bounds != pane_rect.clipped)
         {
             let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
-            self.view
-                .set_view([x + width * 0.5, y + height * 0.5], self.view.zoom());
-            self.hover = GraphHit::Canvas;
+            self.set_view([x + width * 0.5, y + height * 0.5], self.view.zoom());
         }
     }
 

@@ -77,6 +77,27 @@ pub(in crate::session) fn window_attributes(config: &HostConfig) -> WindowAttrib
 }
 
 impl HostSession {
+    #[cfg(feature = "system-fonts")]
+    pub(in crate::session) fn update_font_density(&mut self, id: HostWindowId, scale: f32) {
+        // The primary window owns the shared system cache. Custom and bundled caches opt out.
+        if id != HostWindowId::PRIMARY || self.applied_font_density.is_none() {
+            return;
+        }
+        if crate::session::fonts::system::apply_display_scale(
+            &mut self.text,
+            scale,
+            &mut self.applied_font_density,
+        ) {
+            for (ui, _) in self.surfaces.values_mut() {
+                ui.tree.invalidate_text_measurements();
+                ui.pane.redraw();
+            }
+            for window in self.windows.values() {
+                window.request_redraw();
+            }
+        }
+    }
+
     pub(in crate::session) fn open(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -112,13 +133,7 @@ impl HostSession {
         };
         let mut window = window;
         #[cfg(feature = "system-fonts")]
-        if id == HostWindowId::PRIMARY && self.pending_font_density {
-            crate::session::fonts::system::apply_display_scale(
-                &mut self.text,
-                window.window.scale_factor() as f32,
-            );
-            self.pending_font_density = false;
-        }
+        self.update_font_density(id, window.window.scale_factor() as f32);
         window.titlebar.window = id;
         setup(&mut window);
         if !DEFER_WINDOW_REVEAL {

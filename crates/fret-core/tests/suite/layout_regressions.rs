@@ -204,58 +204,74 @@ fn explicit_grid_auto_repeats_expand_and_only_auto_fit_collapses_empty_tracks() 
 #[test]
 fn wide_explicit_auto_repeat_wraps_at_track_64_and_auto_fit_collapses_empty_tracks() {
     use fret_core::layout::{
-        ContainerTopology, GridMax, GridMin, GridTrack, RepetitionCount, TrackSize,
+        AlignItems, ContainerTopology, GridMax, GridMin, GridTrack, RepetitionCount, TrackSize,
     };
 
-    for count in [RepetitionCount::AutoFill, RepetitionCount::AutoFit] {
-        let mut tree = UiTree::new();
-        let grid = tree.spawn(
-            NodeKind::Box,
-            fixed(2_560.0, 80.0).with(|style| {
-                style.topology = Some(ContainerTopology::Grid);
-                style.grid_template_columns = vec![GridTrack::Repeat {
-                    count,
-                    tracks: vec![TrackSize {
-                        min: GridMin::Length(Length::Px(2.0)),
-                        max: GridMax::Fraction(1.0),
-                    }],
-                    line_names: Vec::new(),
-                }];
-                style.grid_auto_rows = vec![TrackSize {
-                    min: GridMin::Length(Length::Px(20.0)),
-                    max: GridMax::Length(Length::Px(20.0)),
-                }];
-            }),
-        );
-        let children: Vec<_> = (0..65)
-            .map(|_| {
-                tree.spawn_child(grid, NodeKind::Box, fixed(1.0, 10.0))
-                    .unwrap()
-            })
-            .collect();
-        tree.layout(pass());
-        assert_eq!(
-            tree.local_bounds(children[63]).unwrap().x,
-            2_520.0,
-            "{count:?}"
-        );
-        let wrapped = tree.local_bounds(children[64]).unwrap();
-        assert_eq!([wrapped.x, wrapped.y], [0.0, 20.0], "{count:?}");
+    for topology in [ContainerTopology::Grid, ContainerTopology::GridLanes] {
+        for count in [RepetitionCount::AutoFill, RepetitionCount::AutoFit] {
+            let mut tree = UiTree::new();
+            let grid = tree.spawn(
+                NodeKind::Box,
+                fixed(2_560.0, 80.0).with(|style| {
+                    style.topology = Some(topology);
+                    style.justify_items = Some(AlignItems::STRETCH);
+                    style.grid_template_columns = vec![GridTrack::Repeat {
+                        count,
+                        tracks: vec![TrackSize {
+                            min: GridMin::Length(Length::Px(2.0)),
+                            max: GridMax::Fraction(1.0),
+                        }],
+                        line_names: Vec::new(),
+                    }];
+                    style.grid_auto_rows = vec![TrackSize {
+                        min: GridMin::Length(Length::Px(20.0)),
+                        max: GridMax::Length(Length::Px(20.0)),
+                    }];
+                }),
+            );
+            let children: Vec<_> = (0..65)
+                .map(|_| {
+                    let card = fixed(1., 10.).with(|style| style.width = Length::Auto);
+                    tree.spawn_child(grid, NodeKind::Box, card).unwrap()
+                })
+                .collect();
+            tree.layout(pass());
+            assert_eq!(
+                tree.local_bounds(children[63]).unwrap().x,
+                2_520.0,
+                "{count:?}"
+            );
+            let wrapped = tree.local_bounds(children[64]).unwrap();
+            assert_eq!(
+                [wrapped.x, wrapped.y],
+                [
+                    0.0,
+                    if topology == ContainerTopology::Grid {
+                        20.
+                    } else {
+                        10.
+                    }
+                ],
+                "{count:?}"
+            );
 
-        for &child in &children[2..] {
-            assert!(tree.remove_subtree(child));
+            for &child in &children[2..] {
+                assert!(tree.remove_subtree(child));
+            }
+            tree.layout(pass());
+            let second_x = if count == RepetitionCount::AutoFit {
+                1_280.0
+            } else {
+                40.0
+            };
+            let first = tree.local_bounds(children[0]).unwrap();
+            let second = tree.local_bounds(children[1]).unwrap();
+            assert_eq!(
+                [first.width, second.width, second.x],
+                [second_x; 3],
+                "{topology:?} {count:?}"
+            );
         }
-        tree.layout(pass());
-        let second_x = if count == RepetitionCount::AutoFit {
-            1_280.0
-        } else {
-            40.0
-        };
-        assert_eq!(
-            tree.local_bounds(children[1]).unwrap().x,
-            second_x,
-            "{count:?}"
-        );
     }
 }
 
@@ -800,6 +816,194 @@ mod masonry {
                 assert!(boxes[1].x >= 40., "{count:?} {max:?} {boxes:?}");
                 assert_eq!(boxes[2].y, 10., "{count:?} {max:?} {boxes:?}");
             }
+        }
+    }
+
+    fn intrinsic_pattern(count: RepetitionCount) -> GridTrack {
+        GridTrack::Repeat {
+            count,
+            tracks: vec![TrackSize {
+                min: GridMin::MinContent,
+                max: GridMax::MaxContent,
+            }],
+            line_names: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn spanning_intrinsic_lanes_charge_each_track_its_share_on_both_axes() {
+        for rows in [false, true] {
+            let style = fixed(1000., 1000.).with(|style| {
+                style.topology = Some(ContainerTopology::GridLanes);
+                let pattern = vec![intrinsic_pattern(RepetitionCount::AutoFill)];
+                if rows {
+                    style.grid_template_rows = pattern;
+                } else {
+                    style.grid_template_columns = pattern;
+                }
+            });
+            let children = [(); 33].map(|()| {
+                fixed(20., 20.).with(|style| {
+                    let placement = Some(Line {
+                        start: GridPlacement::Auto,
+                        end: GridPlacement::Span(2),
+                    });
+                    if rows {
+                        style.grid_row = placement;
+                    } else {
+                        style.grid_column = placement;
+                    }
+                })
+            });
+            let boxes = positions(style, children);
+            let stacking = |rect: Rect| if rows { rect.x } else { rect.y };
+            assert_eq!(stacking(boxes[31]), 0.);
+            assert_eq!(stacking(boxes[32]), 20.);
+        }
+    }
+
+    #[test]
+    fn intrinsic_fit_caps_and_margins_bound_the_pattern_before_counting() {
+        use fret_core::layout::EdgeInsets;
+        let fit = TrackSize {
+            min: GridMin::MinContent,
+            max: GridMax::MaxContent,
+        };
+        let capped = TrackSize {
+            min: GridMin::Length(Length::Auto),
+            max: GridMax::FitContent(Length::Px(4.)),
+        };
+        for (tracks, margin) in [
+            (vec![fit], -8.),
+            (vec![capped], 0.),
+            (vec![fit, capped], 0.),
+        ] {
+            let style = fixed(1000., 200.).with(|style| {
+                style.topology = Some(ContainerTopology::GridLanes);
+                style.grid_template_columns = vec![GridTrack::Repeat {
+                    count: RepetitionCount::AutoFill,
+                    tracks,
+                    line_names: Vec::new(),
+                }];
+            });
+            let children = [(); 65].map(|()| {
+                fixed(20., 10.).with(|style| {
+                    style.margin = EdgeInsets {
+                        end: Length::Px(margin),
+                        ..EdgeInsets::ZERO
+                    };
+                })
+            });
+            let boxes = positions(style, children);
+            assert_eq!(boxes[63].y, 0.);
+            assert_eq!(boxes[64].y, 10.);
+        }
+    }
+
+    #[test]
+    fn capped_intrinsic_auto_fit_restores_authored_sizing_and_collapses_empty_lanes() {
+        use fret_core::layout::JustifyContent;
+        let style = fixed(2560., 100.).with(|style| {
+            style.topology = Some(ContainerTopology::GridLanes);
+            style.justify_content = JustifyContent::STRETCH;
+            style.grid_template_columns = vec![GridTrack::Repeat {
+                count: RepetitionCount::AutoFit,
+                tracks: vec![TrackSize {
+                    min: GridMin::Length(Length::Auto),
+                    max: GridMax::Length(Length::Auto),
+                }],
+                line_names: Vec::new(),
+            }];
+        });
+        let boxes = positions(style, [fixed(2., 10.), fixed(2., 10.)]);
+        assert_eq!(boxes[1].x, 1280.);
+    }
+
+    #[test]
+    fn layout_enum_discriminants_preserve_existing_values() {
+        assert_eq!(
+            [
+                FlexWrap::NoWrap,
+                FlexWrap::Wrap,
+                FlexWrap::WrapReverse,
+                FlexWrap::Auto,
+                FlexWrap::Balance,
+                FlexWrap::BalanceReverse
+            ]
+            .map(|v| v as u8),
+            [0, 1, 2, 3, 4, 5]
+        );
+        use ContainerTopology::*;
+        assert_eq!(
+            [Frame, Row, Col, Flow, Grid, Stack, GridLanes].map(|v| v as u8),
+            [0, 1, 2, 3, 4, 5, 6]
+        );
+    }
+
+    #[test]
+    fn intrinsic_lane_probe_adds_no_scratch_allocations_during_resize() {
+        fn resize_bytes(count: RepetitionCount) -> u64 {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                fixed(1000., 100.).with(|style| {
+                    style.width = Length::Vw(100.);
+                    style.topology = Some(ContainerTopology::GridLanes);
+                    style.grid_template_columns = vec![intrinsic_pattern(count)];
+                }),
+            );
+            for _ in 0..20 {
+                tree.spawn_child(root, NodeKind::Box, fixed(2., 10.))
+                    .unwrap();
+            }
+            let mut resize = || {
+                for width in [1000., 1024., 1050.] {
+                    tree.layout(LayoutPass::new(ViewportMetrics::new([width, 100.])));
+                    assert_eq!(tree.bounds(root).unwrap().width, width);
+                }
+            };
+            resize();
+            let bytes = allocation_counter::measure(resize).bytes_total;
+            assert_eq!(
+                allocation_counter::measure(|| {
+                    tree.layout(LayoutPass::new(ViewportMetrics::new([1050., 100.])));
+                })
+                .bytes_total,
+                0
+            );
+            bytes
+        }
+        // Both solves initialize the same 64 tracks. Account for the solver's
+        // own per-layout allocations independently of the adapter's probe.
+        assert_eq!(
+            resize_bytes(RepetitionCount::AutoFill),
+            resize_bytes(RepetitionCount::Count(64))
+        );
+    }
+
+    #[test]
+    fn dynamic_invalid_auto_repeat_keeps_the_valid_suffix() {
+        for topology in [ContainerTopology::Grid, ContainerTopology::GridLanes] {
+            let mut style = fixed(400., 200.).with(|style| {
+                style.topology = Some(topology);
+                style.grid_template_columns = vec![
+                    GridTrack::Repeat {
+                        count: RepetitionCount::AutoFill,
+                        tracks: vec![TrackSize {
+                            min: GridMin::Length(Length::Px(0.)),
+                            max: GridMax::Fraction(1.),
+                        }],
+                        line_names: Vec::new(),
+                    },
+                    GridTrack::length(Length::Px(80.)),
+                    GridTrack::length(Length::Px(60.)),
+                ];
+            });
+            if topology == ContainerTopology::Grid {
+                style.grid_template_columns[0] = intrinsic_pattern(RepetitionCount::AutoFit);
+            }
+            let boxes = positions(style, [fixed(10., 10.), fixed(10., 10.)]);
+            assert_eq!(boxes[1].x, 80.);
         }
     }
 

@@ -242,6 +242,49 @@ export component App(pick: Bool) {
 }
 
 #[test]
+fn auto_repeat_bounds_follow_the_container_track_algebra() {
+    for keyword in [".auto_fill", ".auto_fit"] {
+        for tag in ["grid", "grid_lanes"] {
+            let app = |track: &str| {
+                package(
+                    "app",
+                    &format!(
+                        "export component App() {{ {tag}(cols: [repeat({keyword}, {track}), 80px]) }}"
+                    ),
+                )
+            };
+            for track in [
+                "1fr",
+                "fr(2)",
+                "minmax(.fit, 1fr)",
+                "minmax(0px, 1fr)",
+                "0px",
+            ] {
+                rejects(&app(track), "E205", "positive fixed bound");
+            }
+            for track in ["10px", "minmax(2px, 1fr)", "minmax(.fit, 20%)"] {
+                clean(&app(track));
+            }
+            for track in [".fit", "fit_content(50px)", "minmax(.fit, .fit)"] {
+                if tag == "grid_lanes" {
+                    clean(&app(track));
+                } else {
+                    rejects(&app(track), "E205", "positive fixed bound");
+                }
+            }
+        }
+    }
+    rejects(
+        &package(
+            "app",
+            "export component App() { grid(rows: repeat(.auto_fit, .fit)) }",
+        ),
+        "E205",
+        "positive fixed bound",
+    );
+}
+
+#[test]
 fn grid_tracks_admit_only_the_closed_track_algebra() {
     let grid = |axis: &str, value: &str| {
         package(

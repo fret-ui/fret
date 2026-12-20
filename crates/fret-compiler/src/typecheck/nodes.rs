@@ -31,6 +31,7 @@ pub(super) struct NodeProperties {
     pub(super) controller: Option<Controller>,
     pub(super) custom: Option<ControlId>,
     pub(super) closed: bool,
+    pub(super) requires_fixed_repeat: bool,
 }
 
 impl NodeProperties {
@@ -52,6 +53,7 @@ impl NodeProperties {
         };
         Self {
             element: element.unwrap_or_default(),
+            requires_fixed_repeat: tag == "grid",
             controller,
             custom,
             closed: match wrapped {
@@ -63,6 +65,7 @@ impl NodeProperties {
 
     pub(super) const STYLES: Self = Self {
         element: AuthoringSchema::STYLE_PROPERTIES,
+        requires_fixed_repeat: false,
         controller: None,
         custom: None,
         closed: true,

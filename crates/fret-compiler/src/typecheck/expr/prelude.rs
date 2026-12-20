@@ -317,6 +317,49 @@ impl Checker<'_> {
         Some(values)
     }
 
+    pub(in crate::typecheck) fn validate_auto_repeats(
+        &mut self,
+        site: Site,
+        syntax: &SyntaxNode,
+        properties: crate::typecheck::nodes::NodeProperties,
+        list: &Expr,
+    ) {
+        let analysis = self.static_values();
+        let invalid = analysis.origins(list).flatten().any(|list| {
+            let ExprKind::Composite { slots } = &list.kind else {
+                return false;
+            };
+            slots.iter().any(|(_, value)| {
+                analysis.origins(value).flatten().any(|track| {
+                    let ExprKind::Apply {
+                        opcode: OP_CONSTRUCT_SIZE,
+                        mode: SIZE_AUTO_FILL | SIZE_AUTO_FIT,
+                        args,
+                    } = &track.kind
+                    else {
+                        return false;
+                    };
+                    args.iter().any(|track| {
+                        !analysis.valid_repeat_track(track, properties.requires_fixed_repeat)
+                    })
+                })
+            })
+        });
+        if invalid {
+            let bound = if properties.requires_fixed_repeat {
+                "a positive fixed bound"
+            } else {
+                "a positive fixed bound or an intrinsic track"
+            };
+            self.error(
+                site,
+                syntax,
+                "E205",
+                format!("automatic repetition requires {bound}"),
+            );
+        }
+    }
+
     fn track_constructor(
         &mut self,
         site: Site,
@@ -449,6 +492,49 @@ impl Checker<'_> {
 }
 
 impl<'a> StaticValues<'a> {
+    // Dynamic lengths are checked again after projection by the layout engine.
+    fn valid_repeat_track(&self, track: &'a Expr, fixed_only: bool) -> bool {
+        self.origins(track)
+            .flatten()
+            .all(|track| match &track.kind {
+                ExprKind::Apply {
+                    opcode: OP_CONSTRUCT_SIZE,
+                    mode: SIZE_FIT_CONTENT,
+                    ..
+                } => !fixed_only,
+                ExprKind::Apply {
+                    opcode: OP_CONSTRUCT_SIZE,
+                    mode: SIZE_REPEAT,
+                    args,
+                } => args
+                    .last()
+                    .is_some_and(|track| self.valid_repeat_track(track, fixed_only)),
+                ExprKind::Apply {
+                    opcode: OP_CONSTRUCT_SIZE,
+                    mode: SIZE_MINMAX,
+                    args,
+                } => {
+                    args.iter()
+                        .any(|bound| self.valid_repeat_track(bound, true))
+                        || !fixed_only && args.iter().all(is_fit_track)
+                }
+                ExprKind::Apply {
+                    opcode: OP_CONSTRUCT_SIZE,
+                    mode: SIZE_TRACK_FR,
+                    ..
+                } => false,
+                ExprKind::Constant(Constant::Bits(bits)) => {
+                    let (tag, raw) = length_parts(*bits);
+                    match tag {
+                        1 => !fixed_only,
+                        SIZE_TAG_FR => false,
+                        _ => f32::from_bits(raw) > 0.,
+                    }
+                }
+                _ => true,
+            })
+    }
+
     pub(super) fn has_auto_repeat(&self, track: &'a Expr) -> bool {
         self.origins(track).flatten().any(|track| {
             matches!(
@@ -489,6 +575,10 @@ impl<'a> StaticValues<'a> {
                     if base(value.ty) == TY_SIZE_SPEC_ID && args.iter().any(|arg| self.contains_size_clamp(arg)))
         })
     }
+}
+
+fn is_fit_track(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Constant(Constant::Bits(bits)) if length_parts(bits).0 == 1)
 }
 
 fn track_breadth(value: &Expr, allow_fraction: bool) -> bool {

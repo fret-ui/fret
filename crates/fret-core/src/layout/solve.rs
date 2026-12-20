@@ -1335,12 +1335,17 @@ impl Solve<'_> {
             self.flags[parent].topology,
             Some(ContainerTopology::Grid | ContainerTopology::GridLanes)
         ) {
+            let lanes = style.display == TaffyDisplay::GridLanes;
+            if lanes {
+                axes[1 - super::grid::lanes_axis(style)] = false;
+            }
             axes = super::grid::supplied_axes(
                 self.authored,
                 parent,
                 node,
                 axes,
                 self.active_grid_auto_fit,
+                lanes,
             );
         }
         axes
@@ -1437,6 +1442,116 @@ impl Solve<'_> {
         LayoutOutput::HIDDEN
     }
 
+    fn grid_participant(&self, child: NodeId) -> bool {
+        let style = self.outer_style(child);
+        style.display != TaffyDisplay::None
+            && !self.nodes[child].flags.contains(LayoutFlags::EXITING)
+            && !style.position.is_out_of_flow()
+    }
+
+    fn intrinsic_repeat_floor(&mut self, id: TaffyId, probe: super::grid::IntrinsicProbe) -> f32 {
+        use taffy::style::GridPlacement as Placement;
+        use taffy::util::{MaybeMath, MaybeResolve};
+        let mut floor = 1.0_f32;
+        for index in 0..self.child_count(id) {
+            let child = node_id(self.get_child_id(id, index));
+            if !self.grid_participant(child) {
+                continue;
+            }
+            let style = self.outer_style(child);
+            let placement = if probe.axis == 0 {
+                &style.grid_column
+            } else {
+                &style.grid_row
+            };
+            let span = match (&placement.start, &placement.end) {
+                (Placement::NamedSpan(..) | Placement::NamedLine(..), _)
+                | (_, Placement::NamedSpan(..) | Placement::NamedLine(..)) => continue,
+                (Placement::Line(start), Placement::Line(end)) => {
+                    let (start, end) = (start.as_i16(), end.as_i16());
+                    if start.signum() != end.signum() {
+                        continue;
+                    }
+                    start.abs_diff(end).max(1)
+                }
+                (Placement::Span(n), _) | (_, Placement::Span(n)) => (*n).max(1),
+                _ => 1,
+            };
+            // As in collect_item_groups, percentages on inline margins
+            // resolve against zero, block margins use the grid area's width.
+            let calc = |handle, basis| self.resolve_calc_value(handle, basis);
+            let margin = if probe.axis == 0 {
+                style.margin.left.resolve_or_zero(Some(0.), calc)
+                    + style.margin.right.resolve_or_zero(Some(0.), calc)
+            } else {
+                style.margin.top.resolve_or_zero(probe.area.width, calc)
+                    + style.margin.bottom.resolve_or_zero(probe.area.width, calc)
+            };
+            let ratio = style.aspect_ratio;
+            let min = style
+                .min_size()
+                .maybe_resolve(probe.area, calc)
+                .maybe_apply_aspect_ratio(ratio);
+            let max = style
+                .max_size()
+                .maybe_resolve(probe.area, calc)
+                .maybe_apply_aspect_ratio(ratio);
+            let known = style
+                .size()
+                .maybe_resolve(probe.area, calc)
+                .maybe_apply_aspect_ratio(ratio)
+                .maybe_clamp(min, max);
+            let extent = if let Some(length) = [known.width, known.height][probe.axis] {
+                length
+            } else {
+                // Keyword sizing and dependent aspect ratios require the solver's
+                // full item context. Keep the universal floor for those items.
+                if ratio.is_some()
+                    || style.size().width.is_sizing_keyword()
+                    || style.size().height.is_sizing_keyword()
+                {
+                    continue;
+                }
+                let margins = style
+                    .margin()
+                    .resolve_or_zero(probe.area.width, calc)
+                    .sum_axes();
+                let out = self.compute_child_layout(
+                    taffy_id(child),
+                    LayoutInput {
+                        run_mode: RunMode::ComputeSize,
+                        sizing_mode: SizingMode::InherentSize,
+                        axis: if probe.axis == 0 {
+                            taffy::RequestedAxis::Horizontal
+                        } else {
+                            taffy::RequestedAxis::Vertical
+                        },
+                        known_dimensions: known,
+                        known_dimensions_are_definite: Size {
+                            width: true,
+                            height: true,
+                        },
+                        parent_size: probe.area,
+                        available_space: Size {
+                            width: probe.area.width.map_or(AvailableSpace::MinContent, |v| {
+                                AvailableSpace::Definite((v - margins.width).max(0.))
+                            }),
+                            height: probe.area.height.map_or(AvailableSpace::MinContent, |v| {
+                                AvailableSpace::Definite((v - margins.height).max(0.))
+                            }),
+                        },
+                        vertical_margins_are_collapsible: taffy::Line::FALSE,
+                    },
+                );
+                [out.size.width, out.size.height][probe.axis]
+            };
+            if extent.is_finite() {
+                floor = floor.max(probe.contribution(extent, margin, span));
+            }
+        }
+        floor
+    }
+
     fn layout_node(&mut self, id: TaffyId, node: NodeId, input: LayoutInput) -> LayoutOutput {
         let display = self.style(node).display;
         let contents = self.nodes[node].contents;
@@ -1447,95 +1562,59 @@ impl Solve<'_> {
             (TaffyDisplay::None, _) => self.hide_branch(id),
             (TaffyDisplay::Flex, true) => self.layout_flex(id, node, input),
             (TaffyDisplay::Grid | TaffyDisplay::GridLanes, true) => {
-                let children = self.children(id);
-                let participates = |child| {
-                    let style = self.outer_style(child);
-                    style.display != TaffyDisplay::None
-                        && !self.nodes[child].flags.contains(LayoutFlags::EXITING)
-                        && !style.position.is_out_of_flow()
-                };
-                let count = children
+                let style = self.container_style(node);
+                let mut children = self
+                    .children(id)
                     .iter()
-                    .filter(|&&child| participates(child))
-                    .count();
-                let auto_fits = self.flags[node].topology == Some(ContainerTopology::Grid)
-                    && super::grid::auto_placement_fits(self.container_style(node), count)
-                    && children
-                        .iter()
-                        .copied()
-                        .filter(|&child| participates(child))
-                        .all(|child| {
+                    .copied()
+                    .filter(|&child| self.grid_participant(child));
+                self.active_grid_auto_fit = match self.flags[node].topology {
+                    Some(ContainerTopology::GridLanes) => {
+                        // Auto-placed items stack indefinitely. Only grid-axis
+                        // placements that can add implicit tracks affect supply.
+                        let axis = super::grid::lanes_axis(style);
+                        children.all(|child| {
                             let child = self.outer_style(child);
-                            child.grid_column == Default::default()
-                                && child.grid_row == Default::default()
-                        });
-                self.active_grid_auto_fit = auto_fits;
-                let needs_floor = super::grid::needs_intrinsic_repeat_floor(
-                    self.container_style(node),
-                    input,
-                    |handle, basis| self.resolve_calc_value(handle, basis),
-                );
-                let mut intrinsic_floors = [None; 2];
-                for axis in [0, 1] {
-                    if needs_floor[axis] {
-                        let mut floor: f32 = 1.0;
-                        let child_ids: SmallVec<[NodeId; 16]> = self
-                            .children(id)
-                            .iter()
-                            .copied()
-                            .filter(|&child| {
-                                let style = self.outer_style(child);
-                                style.display != TaffyDisplay::None
-                                    && !self.nodes[child].flags.contains(LayoutFlags::EXITING)
-                                    && !style.position.is_out_of_flow()
-                            })
-                            .collect();
-                        for child in child_ids {
-                            let child_input = LayoutInput {
-                                run_mode: RunMode::ComputeSize,
-                                sizing_mode: SizingMode::InherentSize,
-                                axis: if axis == 0 {
-                                    taffy::RequestedAxis::Horizontal
-                                } else {
-                                    taffy::RequestedAxis::Vertical
-                                },
-                                known_dimensions: Size::NONE,
-                                known_dimensions_are_definite: Size {
-                                    width: true,
-                                    height: true,
-                                },
-                                parent_size: input.known_dimensions,
-                                available_space: Size {
-                                    width: AvailableSpace::MinContent,
-                                    height: AvailableSpace::MinContent,
-                                },
-                                vertical_margins_are_collapsible: taffy::Line::FALSE,
-                            };
-                            let out = self.compute_child_layout(taffy_id(child), child_input);
-                            let extent = if axis == 0 {
-                                out.size.width
+                            let placement = if axis == 0 {
+                                &child.grid_column
                             } else {
-                                out.size.height
+                                &child.grid_row
                             };
-                            if extent.is_finite() {
-                                floor = floor.max(extent);
-                            }
-                        }
-                        intrinsic_floors[axis] = Some(floor);
+                            *placement == Default::default()
+                        })
                     }
-                }
-                let budgets = if self.flags[node].topology == Some(ContainerTopology::Grid)
-                    || display == TaffyDisplay::GridLanes
+                    Some(ContainerTopology::Grid) => {
+                        super::grid::auto_placement_fits(style, children.clone().count())
+                            && children.all(|child| {
+                                let child = self.outer_style(child);
+                                child.grid_column == Default::default()
+                                    && child.grid_row == Default::default()
+                            })
+                    }
+                    _ => false,
+                };
+                let (mut budgets, probe) = if display == TaffyDisplay::GridLanes
+                    || self.flags[node].topology == Some(ContainerTopology::Grid)
                 {
                     super::grid::repeat_budgets(
                         self.container_style(node),
                         input,
-                        intrinsic_floors,
+                        None,
                         |handle, basis| self.resolve_calc_value(handle, basis),
                     )
                 } else {
-                    [RepeatBudget::Native; 2]
+                    ([RepeatBudget::Native; 2], None)
                 };
+                if let Some(probe) = probe {
+                    let floor = self.intrinsic_repeat_floor(id, probe);
+                    budgets = super::grid::repeat_budgets(
+                        self.container_style(node),
+                        input,
+                        Some(floor),
+                        |handle, basis| self.resolve_calc_value(handle, basis),
+                    )
+                    .0;
+                }
                 let previous = std::mem::replace(&mut self.grid_repeat_budgets, budgets);
                 let result = if display == TaffyDisplay::GridLanes {
                     taffy::compute_grid_lanes_layout(self, id, input)

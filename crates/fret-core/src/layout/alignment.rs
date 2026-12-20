@@ -57,13 +57,13 @@ pub enum FlexWrap {
     Wrap,
     /// Wrap in reversed cross-axis order.
     WrapReverse,
+    /// Use the topology's default wrapping behavior.
+    #[default]
+    Auto,
     /// Balance line lengths in cross-axis order.
     Balance,
     /// Balance line lengths in reversed cross-axis order.
     BalanceReverse,
-    /// Use the topology's default wrapping behavior.
-    #[default]
-    Auto,
 }
 
 impl FlexWrap {

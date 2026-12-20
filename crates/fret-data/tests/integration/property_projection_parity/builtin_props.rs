@@ -27,7 +27,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | BorderEndWidth | BorderLeftWidth | BorderRightWidth | BorderTopWidth
         | BorderBottomWidth | Radius | RadiusTopStart | RadiusTopEnd | RadiusBottomStart
         | RadiusBottomEnd | BackdropBlur | X | Y | FontSize | LetterSpacing | HitSlop | Len
-        | StrokeWidth | Min | Max => "8px",
+        | StrokeWidth | Min | Max | FitTolerance => "8px",
         Bg | Tint | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
         | BorderRightColor | BorderTopColor | BorderBottomColor | Color | FallbackColor | Fill
         | CaretColor | SelectionColor | PlaceholderColor => "#369",
@@ -36,9 +36,10 @@ fn authored_value(prop: BuiltinProp) -> String {
         AriaValuemin => "1",
         AriaValuemax => "10",
         GridCol | GridRow | ColSpan | RowSpan | ZIndex | AriaValuenow | TabIndex | MaxLines
-        | VisibleChars | DragHandle | DragKind => "2",
+        | VisibleChars | DragHandle | DragKind | MinLines => "2",
         Id => "7",
         Wrap
+        | Dense
         | CrossStretch
         | Visible
         | MirrorRtl

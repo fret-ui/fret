@@ -554,6 +554,7 @@ impl Subscriber {
         let mut size_declared = false;
         let mut normal_padding = partial_padding;
         let mut normal_gap = 0u8;
+        let mut normal_fit_tolerance = false;
         let mut dynamic_flow_axis = false;
         let mut layouts: SmallVec<[ContainerQueryLayout; 4]> = self
             .declarations
@@ -594,6 +595,7 @@ impl Subscriber {
                     normal_axes |= size_axes(name);
                     normal_padding |= matches!(name, "pad" | "padding");
                     normal_gap |= gap_axes(name);
+                    normal_fit_tolerance |= name == "fit_tolerance";
                 }
                 layout
             })
@@ -610,6 +612,11 @@ impl Subscriber {
         if normal_padding {
             for layout in &mut layouts {
                 layout.padding = None;
+            }
+        }
+        if normal_fit_tolerance {
+            for layout in &mut layouts {
+                layout.fit_tolerance = None;
             }
         }
         if normal_gap != 0 {
