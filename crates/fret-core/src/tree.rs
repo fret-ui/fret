@@ -27,7 +27,7 @@ use crate::layout::{Direction, Display, LayoutDirection, LayoutState};
 use crate::lifecycle::Transition;
 use crate::observe::{InvalidationCause, Observation};
 use crate::removals::Removals;
-use crate::semantics::{A11yChange, A11yChanges, SemanticsNode};
+use crate::semantics::{A11yChange, A11yChanges, SemanticsNode, SemanticsRole};
 use crate::state::{DiagnosticBuffer, OccupantTable};
 pub use crate::state::{PseudoChange, PseudoState};
 use crate::{
@@ -831,37 +831,101 @@ pub(crate) fn update_sparse<T: PartialEq>(
 }
 
 impl UiTree {
-    pub(crate) fn text_semantics_dirty(
+    pub(crate) fn text_placeholder_dirty(
         &self,
         id: NodeId,
         old: Option<&SemanticsNode>,
         new: Option<&SemanticsNode>,
     ) -> DirtyFlags {
-        if self.text_content(id).is_none() {
+        let edit = self.text_edit(id);
+        if edit.is_none() || self.text_content(id).is_none() {
             return DirtyFlags::empty();
         }
-        let edit = self.text_edit(id);
-        let align = |semantics| self.text_alignment(id, edit, semantics);
-        let presentation = |own| {
-            TextPresentation::resolve(
-                id,
-                &self.links,
-                &self.semantics,
-                &self.control_semantics,
-                own,
-                edit,
-                || self.has_layout_children(id),
-            )
-        };
-        let previous = presentation(old);
-        let next = presentation(new);
-        let changed = previous != next
-            || align(old) != align(new)
-            || previous.layout_placeholder(edit, old) != next.layout_placeholder(edit, new);
-        if changed {
+        let presentation = self.text_presentation(id);
+        if presentation.layout_placeholder(edit, old) != presentation.layout_placeholder(edit, new)
+        {
             TEXT_LAYOUT
         } else {
             DirtyFlags::empty()
+        }
+    }
+
+    fn inherited_optical_scope(&self, start: Option<NodeId>) -> bool {
+        TextPresentation::optical_ancestor(
+            start,
+            &self.links,
+            &self.semantics,
+            &self.control_semantics,
+        )
+    }
+
+    fn invalidate_optical_leaf(&mut self, id: NodeId) {
+        if let Some(edit) = self.text_edits.get_mut(id) {
+            edit.invalidate_geometry();
+        }
+        self.mark_dirty(id, TEXT_LAYOUT);
+    }
+
+    pub(crate) fn invalidate_optical_role(
+        &mut self,
+        id: NodeId,
+        old: SemanticsRole,
+        new: SemanticsRole,
+    ) {
+        if old == new {
+            return;
+        }
+        let inherited = self.inherited_optical_scope(self.parent(id));
+        if self.kinds[id].text_content().is_some() && !self.has_layout_children(id) {
+            let edit = self.text_edit(id);
+            let geometry = |role: SemanticsRole| {
+                let optical = edit
+                    .and_then(TextEditState::config)
+                    .is_some_and(|config| !config.multiline)
+                    || role.optical_leaf().unwrap_or(inherited);
+                let align = TextVerticalAlign::resolve(self.text_alignments.get(id), edit, || {
+                    role.optical_scope() == Some(true)
+                });
+                (optical, align)
+            };
+            if geometry(old) != geometry(new) {
+                self.invalidate_optical_leaf(id);
+            }
+        }
+        if old.optical_scope().unwrap_or(inherited) != new.optical_scope().unwrap_or(inherited) {
+            self.invalidate_inherited_optics(id);
+        }
+    }
+
+    fn invalidate_inheriting_node(&mut self, id: NodeId) -> bool {
+        let role =
+            SemanticsRole::effective(self.authored_semantics(id), self.control_semantics.get(id));
+        if role.optical_leaf().is_none()
+            && self.kinds[id].text_content().is_some()
+            && !self.has_layout_children(id)
+            && self
+                .text_edit(id)
+                .and_then(TextEditState::config)
+                .is_none_or(|config| config.multiline)
+        {
+            self.invalidate_optical_leaf(id);
+        }
+        role.optical_scope().is_none()
+    }
+
+    // Keep one cursor per level, regardless of how many siblings share the scope.
+    fn invalidate_inherited_optics(&mut self, root: NodeId) {
+        let mut path = SmallVec::<[(NodeId, usize); 16]>::new();
+        path.push((root, 0));
+        while let Some((parent, index)) = path.last_mut() {
+            if let Some(&child) = self.children(*parent).get(*index) {
+                *index += 1;
+                if self.invalidate_inheriting_node(child) {
+                    path.push((child, 0));
+                }
+            } else {
+                path.pop();
+            }
         }
     }
 
@@ -1034,7 +1098,7 @@ impl UiTree {
                 self.mark_dirty(id, TEXT_LAYOUT | Dirty::A11Y);
             }
         };
-        pub(crate) fn invalidate_text_presentation(&mut self, root: NodeId) -> () = {
+        pub(crate) fn invalidate_secret_presentation(&mut self, root: NodeId) -> () = {
             self.clear_document_selections_in(root);
             let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![root];
             while let Some(id) = pending.pop() {
@@ -1443,18 +1507,12 @@ impl UiTree {
             self.invalidate_inheriting_direction_descendants(child);
         }
         let masked = |id| self.text_presentation(id).is_masked();
-        let optical = |start| {
-            TextPresentation::optical_ancestor(
-                start,
-                &self.links,
-                &self.semantics,
-                &self.control_semantics,
-            )
-        };
-        if (!self.semantics.is_empty() && old.is_some_and(masked) != parent.is_some_and(masked))
-            || optical(old) != optical(parent)
+        if !self.semantics.is_empty() && old.is_some_and(masked) != parent.is_some_and(masked) {
+            self.invalidate_secret_presentation(child);
+        } else if self.inherited_optical_scope(old) != self.inherited_optical_scope(parent)
+            && self.invalidate_inheriting_node(child)
         {
-            self.invalidate_text_presentation(child);
+            self.invalidate_inherited_optics(child);
         }
     }
 

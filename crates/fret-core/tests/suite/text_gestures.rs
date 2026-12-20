@@ -1337,3 +1337,40 @@ fn readonly_shift_click_preserves_keyboard_selection_anchor() {
     );
     assert_eq!(tree.copy_selection(input), Some("hello world"));
 }
+
+#[test]
+fn optical_scope_changes_keep_document_selection_and_copy() {
+    use fret_core::semantics::{ControlSemantics, SemanticsNode, SemanticsRole};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    assert!(tree.set_text_selection_scope(root, true));
+    let row = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let first = document_leaf(&mut tree, row, NodeKind::Text("Alpha".into()));
+    document_leaf(&mut tree, row, NodeKind::Text("Beta".into()));
+    let mut cache = view(&mut tree);
+    assert!(tree.set_focus_in(root, first));
+    assert!(document_key(&mut tree, root, "a").consumed);
+    let selection = tree.document_selection(root).unwrap();
+    for role in [SemanticsRole::Button, SemanticsRole::Group] {
+        tree.node_mut(row)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(role)))
+            .unwrap();
+        for control in [None, Some(SemanticsRole::Tab), None] {
+            tree.set_control_semantics(
+                row,
+                control.map(|role| ControlSemantics {
+                    role,
+                    ..Default::default()
+                }),
+            );
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([340.0, 200.0])).with_text(&mut cache, 1.0),
+            );
+            assert_eq!(tree.document_selection(root), Some(selection));
+            assert_eq!(tree.copy_document_selection(root), Some("Alpha\nBeta"));
+        }
+    }
+}
