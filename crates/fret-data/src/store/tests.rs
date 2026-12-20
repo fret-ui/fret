@@ -152,7 +152,7 @@ fn mount_churn_reuses_dense_slots_without_reusing_ids() {
 }
 
 #[test]
-fn secret_string_channel_avoids_legacy_arc_and_zeroizes_on_transition() {
+fn secret_string_channel_caches_ui_value_on_demand_and_invalidates_on_write() {
     let mut store = DataStore::new();
     let path = store.path("auth.password");
     assert!(store.set_privacy(path, PathPrivacy::Secret));
@@ -171,7 +171,7 @@ fn secret_string_channel_avoids_legacy_arc_and_zeroizes_on_transition() {
             .secret
             .as_ref()
             .unwrap()
-            .has_legacy_view()
+            .has_cached_ui_value()
     );
 
     assert!(!store.set_secret_str(path, "correct-horse-battery-staple"));
@@ -182,9 +182,9 @@ fn secret_string_channel_avoids_legacy_arc_and_zeroizes_on_transition() {
             .secret
             .as_ref()
             .unwrap()
-            .has_legacy_view()
+            .has_cached_ui_value()
     );
-    // Calling legacy DataStore::get() still works on demand.
+    // DataStore::get() materializes and reuses the borrowed value.
     assert_eq!(
         store.get(path),
         Some(&UiValue::from("rotated-secret-value"))
@@ -194,15 +194,19 @@ fn secret_string_channel_avoids_legacy_arc_and_zeroizes_on_transition() {
             .secret
             .as_ref()
             .unwrap()
-            .has_legacy_view()
+            .has_cached_ui_value()
     );
-    // Subsequent secret writes clear the legacy view.
+    assert!(std::ptr::eq(
+        store.get(path).unwrap(),
+        store.get(path).unwrap()
+    ));
+    // Subsequent secret writes discard the cached value.
     assert!(store.set_secret_str(path, "next-secret-value"));
     assert!(
         !store.state.paths[idx]
             .secret
             .as_ref()
             .unwrap()
-            .has_legacy_view()
+            .has_cached_ui_value()
     );
 }

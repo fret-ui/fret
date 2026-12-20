@@ -83,7 +83,7 @@ unicode-segmentation = { workspace = true }
 accesskit = { workspace = true }
 accesskit_xplat = "0.2.2"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
-dockspace = { version = "0.9.0", default-features = false, features = ["serde"] }
+dockspace = { workspace = true, features = ["serde"] }
 fontique = { version = "0.14", default-features = false, features = ["std"], optional = true }
 fonttide = { version = "0.4.0", default-features = false, features = ["platform-query"], optional = true }
 fret-devtools = { workspace = true, optional = true }
@@ -161,7 +161,7 @@ fret-syntax = { workspace = true }
 fret-table = { path = "../../kits/fret-table" }
 fret-tooling = { path = "../../kits/fret-tooling" }
 png = { workspace = true }
-tempfile = "3"
+tempfile.workspace = true
 wgpu = { workspace = true, features = ["default", "noop"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dev-dependencies]

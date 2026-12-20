@@ -42,6 +42,7 @@ accesskit_consumer = "0.39.3"
 allocation-counter = "0.8"
 bitflags = "2"
 bytemuck = { version = "1", features = ["derive"] }
+dockspace = { version = "0.9.0", default-features = false }
 etagere = "0.3"
 font-test-data = "0.10"
 gilrs = "0.11"
@@ -58,6 +59,7 @@ slotmap = "1"
 smallvec = "1"
 smol_str = "0.3"
 taffy = { version = "0.17", default-features = false, features = ["std", "flexbox", "flexbox_balance", "grid", "grid_lanes", "calc"] }
+tempfile = "3"
 thiserror = "2"
 toml = "1.2"
 ttf-noto-sans = "0.1"

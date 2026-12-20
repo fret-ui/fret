@@ -331,7 +331,7 @@ impl Drop for ExternalDriverRuntime {
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             drop(self.stdio.take());
-            let _ = worker.join();
+            crate::worker::join_worker(worker);
         }
     }
 }

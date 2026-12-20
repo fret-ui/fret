@@ -6,13 +6,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Zeroize-backed storage for `PathPrivacy::Secret` values.
 /// String secrets live in `Zeroizing<String>` without materializing an unzeroized `Arc<str>`
-/// unless a legacy `DataStore::get()` caller explicitly asks for `&UiValue`.
+/// until a caller needs a `UiValue`, for example through `DataStore::get()`.
 pub(crate) struct SecretSlot(SecretPayload);
 
 enum SecretPayload {
     Text {
         bytes: Zeroizing<String>,
-        legacy_view: OnceLock<UiValue>,
+        cached_ui_value: OnceLock<UiValue>,
     },
     Value(UiValue),
 }
@@ -43,14 +43,14 @@ impl SecretSlot {
     pub(crate) fn from_str(text: &str) -> Self {
         Self(SecretPayload::Text {
             bytes: Zeroizing::new(text.to_owned()),
-            legacy_view: OnceLock::new(),
+            cached_ui_value: OnceLock::new(),
         })
     }
 
     pub(crate) fn from_string(text: String) -> Self {
         Self(SecretPayload::Text {
             bytes: Zeroizing::new(text),
-            legacy_view: OnceLock::new(),
+            cached_ui_value: OnceLock::new(),
         })
     }
 
@@ -70,9 +70,10 @@ impl SecretSlot {
 
     pub(crate) fn as_ui_value(&self) -> &UiValue {
         match &self.0 {
-            SecretPayload::Text { bytes, legacy_view } => {
-                legacy_view.get_or_init(|| UiValue::Str(Arc::from(bytes.as_str())))
-            }
+            SecretPayload::Text {
+                bytes,
+                cached_ui_value,
+            } => cached_ui_value.get_or_init(|| UiValue::Str(Arc::from(bytes.as_str()))),
             SecretPayload::Value(value) => value,
         }
     }
@@ -93,13 +94,16 @@ impl SecretSlot {
 
     pub(crate) fn replace_str(&mut self, text: &str) -> bool {
         match &mut self.0 {
-            SecretPayload::Text { bytes, legacy_view } => {
+            SecretPayload::Text {
+                bytes,
+                cached_ui_value,
+            } => {
                 if bytes.as_str() == text {
                     return false;
                 }
                 bytes.zeroize();
                 bytes.push_str(text);
-                legacy_view.take();
+                cached_ui_value.take();
                 true
             }
             SecretPayload::Value(_) => {
@@ -122,7 +126,10 @@ impl SecretSlot {
 
     pub(crate) fn into_ui_value(self) -> UiValue {
         match self.0 {
-            SecretPayload::Text { bytes, legacy_view } => legacy_view
+            SecretPayload::Text {
+                bytes,
+                cached_ui_value,
+            } => cached_ui_value
                 .into_inner()
                 .unwrap_or_else(|| UiValue::Str(Arc::from(bytes.as_str()))),
             SecretPayload::Value(value) => value,
@@ -130,10 +137,10 @@ impl SecretSlot {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_legacy_view(&self) -> bool {
+    pub(crate) fn has_cached_ui_value(&self) -> bool {
         matches!(
             &self.0,
-            SecretPayload::Text { legacy_view, .. } if legacy_view.get().is_some()
+            SecretPayload::Text { cached_ui_value, .. } if cached_ui_value.get().is_some()
         )
     }
 }

@@ -1226,6 +1226,50 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("fret-table: forbidden external dependencies ['gridloom']", stderr)
 
+    def test_members_must_inherit_workspace_versions_even_for_target_aliases(self):
+        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+            with self.subTest(section=section):
+                status, _, stderr, _ = self.report(manifests={
+                    "kits/Cargo.toml": {"workspace": {"dependencies": {
+                        "codec": "1", "layout": {"package": "dockspace", "version": "0.9.0"},
+                    }}},
+                    "kits/fret-dockspace/Cargo.toml": {
+                        "lints": {"rust": {"unsafe_code": "forbid"}},
+                        section: {"codec": "1"},
+                        "target": {"cfg(unix)": {section: {
+                            "alias": {"package": "dockspace", "version": "0.9.0", "optional": True},
+                        }}},
+                    },
+                })
+                self.assertEqual(status, 1)
+                self.assertIn(f"[{section}]: codec must inherit", stderr)
+                self.assertIn(f"[target.cfg(unix).{section}]: dockspace must inherit", stderr)
+
+    def test_cross_workspace_versions_include_fuzz_root_package_and_renames(self):
+        for version in ("0.16", "=0.16", "0.17"):
+            with self.subTest(version=version):
+                status, _, stderr, _ = self.report(manifests={
+                    "kits/Cargo.toml": {"workspace": {"dependencies": {
+                        "layout": {"package": "taffy", "version": "0.16"}, "dockspace": "0.9.0",
+                    }}},
+                    "kits/fret-dockspace/Cargo.toml": {
+                        "lints": {"rust": {"unsafe_code": "forbid"}},
+                        "dependencies": {"dockspace": {"workspace": True, "features": ["serde"]}},
+                    },
+                    "fuzz/Cargo.toml": {
+                        "workspace": {}, "lints": {"rust": {"unsafe_code": "forbid"}},
+                        "dependencies": {"taffy": version},
+                        "dev-dependencies": {"local": {"path": "../local", "version": "2"}},
+                    },
+                })
+                if version == "0.16":
+                    self.assertEqual(status, 0, stderr)
+                else:
+                    self.assertEqual(status, 1)
+                    self.assertIn("taffy: inconsistent cross-workspace version requirements", stderr)
+                    self.assertIn("kits/Cargo.toml [workspace.dependencies]", stderr)
+                    self.assertIn("fuzz/Cargo.toml [dependencies]", stderr)
+
     def test_aliased_target_dockspace_edges_are_restricted_for_every_kind(self):
         for kind in (None, "build", "dev"):
             with self.subTest(kind=kind):

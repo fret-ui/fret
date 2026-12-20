@@ -12,6 +12,9 @@ cargo-fuzz = true
 members = ["."]
 resolver = "2"
 
+[workspace.dependencies]
+serde_json = "1"
+
 # Keep dependency optimization and debuginfo aligned with the root workspace.
 [profile.dev]
 opt-level = 1
@@ -130,7 +133,7 @@ fret-syntax = { path = "../crates/fret-syntax" }
 fret-test = { path = "../kits/fret-test", default-features = false, features = ["stateful"] }
 fret-tooling = { path = "../kits/fret-tooling" }
 libfuzzer-sys = { version = "0.4", optional = true }
-serde_json = "1"
+serde_json.workspace = true
 
 [dev-dependencies]
 fret-canvas = { path = "../crates/fret-canvas" }

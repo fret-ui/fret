@@ -325,7 +325,6 @@ pub fn diff_library_api(
         pending: Vec::new(),
         defaults: Vec::new(),
         compared_namespaces: BTreeSet::new(),
-        reported_truncation: false,
         reported_missing_type: false,
     };
     if old.schema_version != VERSION || new.schema_version != VERSION {
@@ -462,7 +461,6 @@ struct Diff<'a> {
     pending: Vec<(String, String, String)>,
     defaults: Vec<(String, String, String)>,
     compared_namespaces: BTreeSet<(String, String)>,
-    reported_truncation: bool,
     reported_missing_type: bool,
 }
 
@@ -554,31 +552,22 @@ impl Diff<'_> {
     fn same_type(&mut self, subject: &str, old: &str, new: &str) -> bool {
         use PublicType::*;
 
-        let mut pending = vec![(old.to_owned(), new.to_owned())];
+        let mut pending = vec![(old, new)];
         let mut visited = BTreeSet::new();
         while let Some((old, new)) = pending.pop() {
-            if old.contains("...") || new.contains("...") {
-                // Pre-flag schema v2 snapshots could contain an ellipsis alone.
-                if !self.reported_truncation {
-                    self.emit("library_breaking_signature", TRUNCATED.into());
-                    self.reported_truncation = true;
-                }
+            if !visited.insert((old, new)) {
                 continue;
             }
-            if !visited.insert((old.clone(), new.clone())) {
-                continue;
-            }
-            let (Some(old), Some(new)) = (
-                type_node(&self.old.type_graph, &old),
-                type_node(&self.new.type_graph, &new),
-            ) else {
+            let (Some(old), Some(new)) =
+                (self.old.type_graph.get(old), self.new.type_graph.get(new))
+            else {
                 if !self.reported_missing_type {
                     self.emit("library_breaking_signature", INCOMPLETE.into());
                     self.reported_missing_type = true;
                 }
                 continue;
             };
-            match (old.into_owned(), new.into_owned()) {
+            match (old, new) {
                 (Atom(a), Atom(b)) if a == b => {}
                 (Parameter(a), Parameter(b)) if a == b => {}
                 (Option(a), Option(b))
@@ -586,10 +575,10 @@ impl Diff<'_> {
                 | (Secret(a), Secret(b))
                 | (VirtualAdapter(a), VirtualAdapter(b)) => pending.push((a, b)),
                 (Tuple(a), Tuple(b)) if a.len() == b.len() => {
-                    pending.extend(a.into_iter().zip(b).rev());
+                    pending.extend(a.iter().zip(b).rev().map(|(a, b)| (a.as_str(), b.as_str())));
                 }
                 (Record(a), Record(b)) if a.len() == b.len() => {
-                    for ((left, ty), (right, new_ty)) in a.into_iter().zip(b).rev() {
+                    for ((left, ty), (right, new_ty)) in a.iter().zip(b).rev() {
                         if left != right {
                             return false;
                         }
@@ -606,8 +595,13 @@ impl Diff<'_> {
                         arguments: right,
                     },
                 ) if left.len() == right.len() => {
-                    self.correlate(subject, &a, &b);
-                    pending.extend(left.into_iter().zip(right).rev());
+                    self.correlate(subject, a, b);
+                    pending.extend(
+                        left.iter()
+                            .zip(right)
+                            .rev()
+                            .map(|(a, b)| (a.as_str(), b.as_str())),
+                    );
                 }
                 _ => return false,
             }
@@ -963,8 +957,8 @@ impl Diff<'_> {
 
         let widened = if allow_widening && old.direction == In && new.direction == In {
             match (
-                type_node(&self.old.type_graph, &old.ty).as_deref(),
-                type_node(&self.new.type_graph, &new.ty).as_deref(),
+                self.old.type_graph.get(&old.ty),
+                self.new.type_graph.get(&new.ty),
             ) {
                 (Some(old), Some(PublicType::Option(inner)))
                     if !matches!(old, PublicType::Option(_)) =>
@@ -1176,100 +1170,4 @@ impl Member for Vec<EventField> {
                 a.name == b.name && diff.same_type(&format!("{subject} payload {i}"), &a.ty, &b.ty)
             })
     }
-}
-
-fn type_node<'a>(graph: &'a PublicTypeGraph, id: &str) -> Option<std::borrow::Cow<'a, PublicType>> {
-    use std::borrow::Cow;
-
-    graph
-        .get(id)
-        .map(Cow::Borrowed)
-        .or_else(|| legacy_type(id).map(Cow::Owned))
-}
-
-// Schema v2 initially stored type expressions inline. Decode one level at a time
-// so old snapshots use the same comparison and nominal correspondence as new ones.
-fn legacy_type(label: &str) -> Option<PublicType> {
-    use PublicType::*;
-
-    if label.starts_with('~') {
-        return None;
-    }
-    if matches!(label, "?" | "null?") {
-        return Some(Atom("null".into()));
-    }
-    if let Some(inner) = label.strip_suffix('?') {
-        return Some(Option(inner.to_owned()));
-    }
-    let shape = |open, close| label.strip_prefix(open)?.strip_suffix(close);
-    if let Some(inner) = shape("List<", ">") {
-        Some(List(inner.to_owned()))
-    } else if let Some(inner) = shape("Secret<", ">") {
-        Some(Secret(inner.to_owned()))
-    } else if let Some(inner) = shape("VirtualAdapter<", ">") {
-        Some(VirtualAdapter(inner.to_owned()))
-    } else if let Some(inner) = shape("(", ")") {
-        Some(Tuple(
-            legacy_fields(inner)
-                .map(|field| {
-                    // The old tuple writer included numeric field names.
-                    field
-                        .split_once(": ")
-                        .filter(|(name, _)| name.bytes().all(|b| b.is_ascii_digit()))
-                        .map_or(field, |(_, ty)| ty)
-                        .to_owned()
-                })
-                .collect(),
-        ))
-    } else if let Some(inner) = shape("{", "}") {
-        Some(Record(
-            legacy_fields(inner)
-                .map(|field| {
-                    let (name, ty) = field.split_once(": ")?;
-                    Some((name.to_owned(), ty.to_owned()))
-                })
-                .collect::<std::option::Option<_>>()?,
-        ))
-    } else if label.starts_with('@') {
-        let (id, arguments) = match label.split_once('<') {
-            Some((id, args)) => (
-                id,
-                legacy_fields(args.strip_suffix('>')?)
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-            None => (label, Vec::new()),
-        };
-        Some(Nominal {
-            declaration: id.to_owned(),
-            arguments,
-        })
-    } else if let Some(position) = label.strip_prefix('#') {
-        position.parse().ok().map(Parameter)
-    } else {
-        Some(Atom(label.to_owned()))
-    }
-}
-
-fn legacy_fields(source: &str) -> impl Iterator<Item = &str> {
-    let mut remaining = source;
-    std::iter::from_fn(move || {
-        if remaining.is_empty() {
-            return None;
-        }
-        let mut depth = 0usize;
-        for (index, ch) in remaining.char_indices() {
-            match ch {
-                '(' | '<' | '{' => depth += 1,
-                ')' | '>' | '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    let (field, tail) = remaining.split_at(index);
-                    remaining = tail.trim_start_matches(',').trim_start();
-                    return Some(field);
-                }
-                _ => {}
-            }
-        }
-        Some(std::mem::take(&mut remaining))
-    })
 }

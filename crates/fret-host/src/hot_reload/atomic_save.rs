@@ -72,7 +72,7 @@ impl Drop for AtomicSaveWatch {
     fn drop(&mut self) {
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            crate::worker::join_worker(thread);
         }
     }
 }

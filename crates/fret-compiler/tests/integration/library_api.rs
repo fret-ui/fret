@@ -698,7 +698,7 @@ export component Tree(branch: Branch<String>) { frame }
 }
 
 #[test]
-fn legacy_inline_types_and_defaults_compare_with_the_checked_graph() {
+fn inline_type_labels_cannot_replace_checked_graph_nodes() {
     let output = compile_root(
         r#"@fret(1)
 struct Cell<T> { value: T }
@@ -709,46 +709,22 @@ export component Panel(data: List<(Cell<String>, Int)>?, tone: Choice = .Quiet) 
     );
     let model = output.public_interface.unwrap();
     let api = output.library_api_snapshot.unwrap();
-    let declaration = |name| {
-        api.provenance
-            .iter()
-            .find_map(|(id, origin)| origin.ends_with(name).then_some(id))
-            .unwrap()
-    };
-    let cell = declaration("::Cell");
-    let choice = declaration("::Choice");
-    let LibrarySymbol::Component { parameters, .. } = &api.exports["."]["Panel"] else {
-        panic!("{api:?}");
-    };
-    let fingerprint = parameters["tone"].default_fingerprint.as_ref().unwrap();
-    let mut legacy = api.clone();
-    legacy.type_graph = Default::default();
-    let old_cell = "@0_12";
-    let old_choice = "@0_39";
-    for (current, old) in [(cell, old_cell), (choice, old_choice)] {
-        let symbol = legacy.nominal_types.remove(current).unwrap();
-        legacy.nominal_types.insert(old.into(), symbol);
-        let origin = legacy.provenance.remove(current).unwrap();
-        legacy.provenance.insert(old.into(), origin);
-    }
-    let exports = legacy.exports.get_mut(".").unwrap();
+    assert_eq!(model.types(), &api.type_graph);
+    assert!(compare(&api, &api).is_empty());
+    let mut incomplete = api.clone();
+    let exports = incomplete.exports.get_mut(".").unwrap();
     let LibrarySymbol::Component { parameters, .. } = exports.get_mut("Panel").unwrap() else {
         panic!("{exports:?}");
     };
-    parameters.get_mut("data").unwrap().ty = format!("List<(0: {old_cell}<String>, 1: Int)>?");
-    let tone = parameters.get_mut("tone").unwrap();
-    tone.ty = old_choice.into();
-    tone.default_fingerprint = Some(fingerprint.replace(choice, old_choice));
-    assert!(
-        compare(&legacy, &api).is_empty(),
-        "{:#?}",
-        compare(&legacy, &api)
-    );
-    assert!(
-        compare(&api, &legacy).is_empty(),
-        "{:#?}",
-        compare(&api, &legacy)
-    );
+    parameters.get_mut("data").unwrap().ty = "List<(0: @0_12<String>, 1: Int)>?".into();
+    for (old, new) in [(&incomplete, &api), (&api, &incomplete)] {
+        breaking(
+            old,
+            new,
+            "library_breaking_signature",
+            "library_snapshot_incomplete: missing or unsupported declaration graph",
+        );
+    }
     assert_eq!(
         model.declaration(".", "Face"),
         Some(&api.exports["."]["Face"])
@@ -756,20 +732,12 @@ export component Panel(data: List<(Cell<String>, Int)>?, tone: Choice = .Quiet) 
 }
 
 #[test]
-fn legacy_type_expansion_over_budget_is_still_incomplete() {
-    let legacy = LibraryApiSnapshot::from_json(
-        r#"{
-        "schema_version": 3, "package": "widgets", "provenance": {}, "nominal_types": {},
-        "namespaces": {}, "exports": {".": {"Public": {
-            "kind": "type_alias", "type_parameters": 0, "ty": "(String, ...)"
-        }}}
-    }"#,
-    )
-    .unwrap();
-    assert!(!legacy.truncated_types);
+fn explicit_type_expansion_budget_flag_marks_a_snapshot_incomplete() {
+    let mut api = reflect_root(SOURCE);
+    api.truncated_types = true;
     breaking(
-        &legacy,
-        &legacy,
+        &api,
+        &api,
         "library_breaking_signature",
         "library_snapshot_incomplete: public type expansion",
     );
