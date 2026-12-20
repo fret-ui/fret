@@ -20,7 +20,7 @@ use crate::runtime::{
     LayoutNodeFlags, SplitScopeConfig, finalize_child_placement, finite_non_negative,
     project_axis_to_taffy,
 };
-use crate::semantics::{A11yChanges, SemanticsNode, SemanticsRole};
+use crate::semantics::{A11yChanges, ControlSemantics, SemanticsNode, SemanticsRole};
 use crate::text::{
     FirstLine, ResolvedTextStyle, TextContent, TextEditState, TextLayoutCache, TextPresentation,
     TextStyle, TextVerticalAlign,
@@ -1402,6 +1402,7 @@ struct LeafSources<'a> {
     alignment: &'a SparseSecondaryMap<NodeId, TextVerticalAlign>,
     edits: &'a SparseSecondaryMap<NodeId, TextEditState>,
     semantics: &'a SparseSecondaryMap<NodeId, SemanticsNode>,
+    controls: &'a SparseSecondaryMap<NodeId, ControlSemantics>,
     locale: Option<&'a smol_str::SmolStr>,
     viewport: ViewportMetrics,
     baselines: bool,
@@ -1456,6 +1457,7 @@ impl LeafSources<'_> {
                         id,
                         self.links,
                         self.semantics,
+                        self.controls,
                         semantic,
                         edit,
                         || false,
@@ -1495,7 +1497,8 @@ impl LeafSources<'_> {
                 Edges::from_solver(edges),
             );
             let align = TextVerticalAlign::resolve(self.alignment.get(id), edit, || {
-                semantic.is_some_and(|node| node.role == SemanticsRole::Button)
+                SemanticsRole::effective(semantic, self.controls.get(id)).optical_scope()
+                    == Some(true)
             });
             // Paint snaps the final origin after placement.
             let clamp_center =
@@ -3378,6 +3381,7 @@ fn check_leaf_measurements(
         alignment: &tree.text_alignments,
         edits: &tree.text_edits,
         semantics: &tree.semantics,
+        controls: &tree.control_semantics,
         locale: tree.root_locale.as_ref(),
         viewport: metrics,
         baselines: false,
@@ -3903,6 +3907,7 @@ fn solve_layout_root(
         alignment: &tree.text_alignments,
         edits: &tree.text_edits,
         semantics: &tree.semantics,
+        controls: &tree.control_semantics,
         locale: tree.root_locale.as_ref(),
         viewport: metrics,
         baselines: *baseline_nodes != 0,

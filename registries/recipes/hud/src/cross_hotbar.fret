@@ -103,7 +103,7 @@ component FaceSlotButton(
                 emit self::activate(ability?.id ?? 0u64)
             }
         }
-        stack(w: .fill, h: .fill, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
+        stack(w: 100%, h: 100%, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
             slot face(item: ability, activation: activation, selected: selected) {
                 col(w: .fill, h: .fill, gap: 2dp, align_x: .center, align_y: .center) {
                     if let picture = ability?.icon {
@@ -117,7 +117,12 @@ component FaceSlotButton(
                             hit: .none,
                         ) as export part art: Skin<Paint>
                     } else {
-                        HudLabel(label: glyph, key: "slot-glyph", font_weight: 700, text_align: .center)
+                        HudLabel(
+                            label: glyph,
+                            key: "slot-glyph",
+                            font_weight: 700,
+                            text_align: .center,
+                        )
                     }
                     HudLabel(
                         label: label,
@@ -125,19 +130,21 @@ component FaceSlotButton(
                         text_align: .center,
                         color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                     ) as export part label: Skin<Paint, Typography>
-                    text(
-                        status,
-                        key: "slot-status",
-                        h: 1rem,
-                        color: activation.enabled ? activation_ink(activation.reason) : mix_color(
-                            activation_ink(activation.reason),
-                            $GameTokens.muted,
-                            0.55,
-                        ),
-                        font_numeric: .tabular,
-                        truncate: true,
-                        selectable: false,
-                    ) as export part status: Skin<Paint, Typography>
+                    frame(w: .fill, h: 1rem, align_y: .center) {
+                        text(
+                            status,
+                            key: "slot-status",
+                            color: activation.enabled ? activation_ink(activation.reason) : mix_color(
+                                activation_ink(activation.reason),
+                                $GameTokens.muted,
+                                0.55,
+                            ),
+                            font_numeric: .tabular,
+                            w: .fill,
+                            truncate: true,
+                            selectable: false,
+                        ) as export part status: Skin<Paint, Typography>
+                    }
                     if activation.reason == ActivationReason::Cooldown {
                         HudProgress(
                             label: cooldown_label,
@@ -181,8 +188,17 @@ component FaceAction(
                     selected: selected,
                 ) {
                     on activate(id) => emit self::activate(id)
-                    fill face(item: _face_item, activation: _face_activation, selected: _face_selected, relay: true) {
-                        slot face(item: _face_item, activation: _face_activation, selected: _face_selected)
+                    fill face(
+                        item: _face_item,
+                        activation: _face_activation,
+                        selected: _face_selected,
+                        relay: true,
+                    ) {
+                        slot face(
+                            item: _face_item,
+                            activation: _face_activation,
+                            selected: _face_selected,
+                        )
                     }
                 }
             }
@@ -201,8 +217,17 @@ component FaceAction(
                 selected: selected,
             ) {
                 on activate(id) => emit self::activate(id)
-                fill face(item: _face_item, activation: _face_activation, selected: _face_selected, relay: true) {
-                    slot face(item: _face_item, activation: _face_activation, selected: _face_selected)
+                fill face(
+                    item: _face_item,
+                    activation: _face_activation,
+                    selected: _face_selected,
+                    relay: true,
+                ) {
+                    slot face(
+                        item: _face_item,
+                        activation: _face_activation,
+                        selected: _face_selected,
+                    )
                 }
             }
         }
@@ -257,15 +282,83 @@ export component CrossHotbar(
             let west = actions?.west
             let east = actions?.east
             let south = actions?.south
-            let north_activation = cross_activation(north, allow_cooldown_queue, cooldown_label, resource_shortage_badge, resource_shortage_label, disabled_badge, disabled_label, queue_ready_label, queued_label)
-            let west_activation = cross_activation(west, allow_cooldown_queue, cooldown_label, resource_shortage_badge, resource_shortage_label, disabled_badge, disabled_label, queue_ready_label, queued_label)
-            let east_activation = cross_activation(east, allow_cooldown_queue, cooldown_label, resource_shortage_badge, resource_shortage_label, disabled_badge, disabled_label, queue_ready_label, queued_label)
-            let south_activation = cross_activation(south, allow_cooldown_queue, cooldown_label, resource_shortage_badge, resource_shortage_label, disabled_badge, disabled_label, queue_ready_label, queued_label)
+            let north_activation = cross_activation(
+                north,
+                allow_cooldown_queue,
+                cooldown_label,
+                resource_shortage_badge,
+                resource_shortage_label,
+                disabled_badge,
+                disabled_label,
+                queue_ready_label,
+                queued_label,
+            )
+            let west_activation = cross_activation(
+                west,
+                allow_cooldown_queue,
+                cooldown_label,
+                resource_shortage_badge,
+                resource_shortage_label,
+                disabled_badge,
+                disabled_label,
+                queue_ready_label,
+                queued_label,
+            )
+            let east_activation = cross_activation(
+                east,
+                allow_cooldown_queue,
+                cooldown_label,
+                resource_shortage_badge,
+                resource_shortage_label,
+                disabled_badge,
+                disabled_label,
+                queue_ready_label,
+                queued_label,
+            )
+            let south_activation = cross_activation(
+                south,
+                allow_cooldown_queue,
+                cooldown_label,
+                resource_shortage_badge,
+                resource_shortage_label,
+                disabled_badge,
+                disabled_label,
+                queue_ready_label,
+                queued_label,
+            )
             let faces: List<CrossHotbarFace> = [
-                { key: 0, ability: north, glyph: north_glyph, row: 1, col: 2, activation: north_activation },
-                { key: 1, ability: west, glyph: west_glyph, row: 2, col: 1, activation: west_activation },
-                { key: 2, ability: east, glyph: east_glyph, row: 2, col: 3, activation: east_activation },
-                { key: 3, ability: south, glyph: south_glyph, row: 3, col: 2, activation: south_activation },
+                {
+                    key: 0,
+                    ability: north,
+                    glyph: north_glyph,
+                    row: 1,
+                    col: 2,
+                    activation: north_activation,
+                },
+                {
+                    key: 1,
+                    ability: west,
+                    glyph: west_glyph,
+                    row: 2,
+                    col: 1,
+                    activation: west_activation,
+                },
+                {
+                    key: 2,
+                    ability: east,
+                    glyph: east_glyph,
+                    row: 2,
+                    col: 3,
+                    activation: east_activation,
+                },
+                {
+                    key: 3,
+                    ability: south,
+                    glyph: south_glyph,
+                    row: 3,
+                    col: 2,
+                    activation: south_activation,
+                },
             ]
             col(
                 w: 190dp * $GameViewportTokens.scale,
@@ -300,7 +393,11 @@ export component CrossHotbar(
                     when container.w < 285dp {
                         w: .fill
                         cols: [minmax(0dp, 1fr), minmax(0dp, 1fr), minmax(0dp, 1fr)]
-                        rows: [44dp * $GameViewportTokens.scale, 44dp * $GameViewportTokens.scale, 44dp * $GameViewportTokens.scale]
+                        rows: [
+                            44dp * $GameViewportTokens.scale,
+                            44dp * $GameViewportTokens.scale,
+                            44dp * $GameViewportTokens.scale,
+                        ]
                     }
                     for cell in faces key cell.key {
                         let _face_item = cell.ability
@@ -318,8 +415,17 @@ export component CrossHotbar(
                                 selected: current,
                             ) {
                                 on activate(id) => emit self::activate(trigger, id)
-                                fill face(item: _face_item, activation: _face_activation, selected: _face_selected, relay: true) {
-                                    slot face(item: _face_item, activation: _face_activation, selected: _face_selected)
+                                fill face(
+                                    item: _face_item,
+                                    activation: _face_activation,
+                                    selected: _face_selected,
+                                    relay: true,
+                                ) {
+                                    slot face(
+                                        item: _face_item,
+                                        activation: _face_activation,
+                                        selected: _face_selected,
+                                    )
                                 }
                             }
                         }

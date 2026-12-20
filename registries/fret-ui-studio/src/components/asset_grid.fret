@@ -93,6 +93,8 @@ component AssetTileBody(
     row(
         w: 1fr,
         h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+        // Treat the filename and its protected suffix as one text block.
+        role: .group,
         direction: caption_suffix == "" && $view.is_rtl ? .rtl : .ltr,
         pad_x: $StudioTokens.space.sm,
         pad_y: 2dp,

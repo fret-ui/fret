@@ -52,4 +52,5 @@ include!("hud.rs");
 include!("galleries.rs");
 include!("studio_narrow_panes.rs");
 
+mod button_geometry;
 mod game_menu;

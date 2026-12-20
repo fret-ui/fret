@@ -7,6 +7,7 @@ import {
     AppTextSkin,
     ButtonSurfaceSkin,
     ButtonSizeSkin,
+    ActionButtonSkin,
     PressButton,
     ValidatedAppControl,
 } from "./button.fret"
@@ -280,7 +281,9 @@ component DialogPanel(
             button &dialog_close(
                 key: "dialog_close",
                 skin: [ButtonSurfaceSkin(variant: .Ghost), ButtonSizeSkin(size: .Icon)],
-                w: 28dp,
+                size: $env.pointer_coarse ? 44dp : 28dp,
+                align_x: .center,
+                align_y: .center,
                 a11y_label: close_label,
             ) as export part close: Skin<Paint> {
                 on click => emit self::close()
@@ -325,8 +328,7 @@ component DialogActions(
     if show_cancel {
         button(
             key: "dialog_cancel",
-            skin: [ButtonSurfaceSkin(variant: .Outline), ButtonSizeSkin],
-            align_y: .center,
+            skin: ActionButtonSkin(variant: .Outline),
             a11y_label: cancel_label,
             autofocus: true,
         ) as export part close: Skin<Paint> {
@@ -335,7 +337,13 @@ component DialogActions(
         }
     }
     if show_confirm {
-        PressButton(key: "dialog_confirm", label: confirm_label, variant: .Solid, size: .Md) {
+        PressButton(
+            key: "dialog_confirm",
+            label: confirm_label,
+            variant: .Solid,
+            size: .Md,
+            w: clamp(88dp, .fit, .unbounded),
+        ) {
             on activate => emit self::confirm()
         }
     }
