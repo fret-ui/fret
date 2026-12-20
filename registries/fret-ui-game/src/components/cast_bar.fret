@@ -24,6 +24,7 @@ export component CastBar(
     interrupted_label: String = "Interrupted",
     failed_label: String = "Failed",
     completed_label: String = "Completed",
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let casting = status == .Casting
@@ -44,22 +45,45 @@ export component CastBar(
     col &cast(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
+        pad_y: compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
+        gap: compact ? 2dp : $GameTokens.space_sm * $GameViewportTokens.scale,
         hit: .none,
-        role: casting ? .progressbar : .status,
+        role: casting ? .progressbar : .group,
         a11y_label: casting ? f"{spell}, {state_label}, {remaining}" : f"{spell}, {state_label}",
         aria_valuenow: casting ? fraction * 100.0 : null,
-        aria_live: casting ? .off : .polite,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_sm) {
-            HudLabel(label: spell, w: 1fr, font_weight: 700)
-            if casting {
-                HudLabel(label: remaining, direction: .ltr, font_numeric: .tabular)
+            if compact {
+                text(
+                    spell,
+                    w: 1fr,
+                    font_size: $GameTokens.label_size,
+                    line_height: 1.2x,
+                    truncate: true,
+                    font_weight: 700,
+                    selectable: false,
+                )
+                text(
+                    casting ? remaining : state_label,
+                    aria_live: casting ? .off : .polite,
+                    font_size: $GameTokens.label_size,
+                    line_height: 1.2x,
+                    color: ink,
+                    font_numeric: .tabular,
+                    truncate: true,
+                    selectable: false,
+                )
+            } else {
+                HudLabel(label: spell, w: 1fr, font_weight: 700)
+                if casting {
+                    HudLabel(label: remaining, direction: .ltr, font_numeric: .tabular)
+                }
             }
         }
         stack &track(
             w: .fill,
-            h: 10dp * $GameViewportTokens.scale,
+            h: compact ? 4dp : 10dp * $GameViewportTokens.scale,
             bg: $GameTokens.track,
             overflow: .clip,
             a11y: .decorative,
@@ -81,6 +105,8 @@ export component CastBar(
                 }
             }
         }
-        HudLabel(label: state_label, color: ink)
+        if !compact {
+            HudLabel(label: state_label, color: ink, aria_live: casting ? .off : .polite)
+        }
     }
 }

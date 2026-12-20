@@ -15,6 +15,7 @@ export component ObjectiveBanner(
     urgent_label: String = "Urgent",
     complete_label: String = "Complete",
     shown: Bool = true,
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let status = match urgency {
@@ -37,7 +38,9 @@ export component ObjectiveBanner(
                 key: "game-objective",
                 skin: HudPanelSkin,
                 w: .fill,
-                border_top_width: $GameTokens.track_height,
+                pad_y: compact ? 3dp : $GameTokens.space_md * $GameViewportTokens.scale,
+                gap: compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
+                border_top_width: compact ? $GameTokens.outline_width : $GameTokens.track_height,
                 border_color: ink,
                 role: .group,
                 a11y_label: title,
@@ -52,12 +55,28 @@ export component ObjectiveBanner(
                 )
                 as export part banner: Skin<Paint, Typography, Motion> {
                 row(w: .fill, align_y: .center, gap: $GameTokens.space_sm) {
-                    HudLabel(label: title, heading: true, role: .heading, w: 1fr)
+                    if compact {
+                        text(
+                            title,
+                            role: .heading,
+                            w: 1fr,
+                            font_size: 0.9375rem,
+                            line_height: 1.2x,
+                            font_weight: 700,
+                            overflow_wrap: .anywhere,
+                            max_lines: 2,
+                            truncate: true,
+                            selectable: false,
+                        )
+                    } else {
+                        HudLabel(label: title, heading: true, role: .heading, w: 1fr)
+                    }
                     HudLabel(
                         label: status,
                         role: .status,
                         aria_live: .polite,
                         color: ink,
+                        font_size: compact ? $GameTokens.label_size : $GameTokens.label_size * $GameViewportTokens.scale,
                         font_weight: 700,
                         w: clamp(0dp, .fit, 40%),
                     )

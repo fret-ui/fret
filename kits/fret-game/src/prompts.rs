@@ -368,6 +368,8 @@ impl HotbarSlotBinding {
         );
         fields.insert(SmolStr::new_static("disabled"), UiValue::Bool(false));
         fields.insert(SmolStr::new_static("cooldown"), UiValue::F64(0.0));
+        fields.insert(SmolStr::new_static("recharge"), UiValue::F64(0.0));
+        fields.insert(SmolStr::new_static("queued"), UiValue::Bool(false));
         fields.insert(
             SmolStr::new_static("binding"),
             if self.binding.is_empty() {
@@ -376,8 +378,22 @@ impl HotbarSlotBinding {
                 UiValue::from(self.binding.as_str())
             },
         );
-        fields.insert(SmolStr::new_static("cooldown_text"), UiValue::Null);
-        fields.insert(SmolStr::new_static("count"), UiValue::Null);
+        // Extern records include every field, including nullable slot decorations.
+        for name in [
+            "icon",
+            "charges",
+            "max_charges",
+            "cooldown_text",
+            "count",
+            "resource_shortage_badge",
+            "resource_shortage_label",
+            "disabled_badge",
+            "disabled_label",
+            "queue_ready_label",
+            "queued_label",
+        ] {
+            fields.insert(SmolStr::new_static(name), UiValue::Null);
+        }
         fields.insert(
             SmolStr::new_static("insufficient_resource"),
             UiValue::Bool(false),

@@ -103,8 +103,7 @@ component FaceSlotButton(
                 emit self::activate(ability?.id ?? 0u64)
             }
         }
-        stack(w: .fill, h: clamp(1rem, .fill, .unbounded), hit: .none)
-            as export part slot: Skin<Paint, Typography, Motion> {
+        stack(w: 100%, h: 100%, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
             slot face(item: ability, activation: activation, selected: selected) {
                 col(w: .fill, h: .fill, gap: 2dp, align_x: .center, align_y: .center) {
                     if let picture = ability?.icon {
@@ -132,17 +131,19 @@ component FaceSlotButton(
                         text_align: .center,
                         color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                     ) as export part label: Skin<Paint, Typography>
-                    row(w: .fill, h: 1rem, align_x: .center, align_y: .center) {
+                    frame(w: .fill, h: 1rem, align_y: .center) {
                         text(
                             status,
                             key: "slot-status",
                             direction: $view.is_rtl ? .rtl : .ltr,
+                            text_align: .center,
                             color: activation.enabled ? activation_ink(activation.reason) : mix_color(
                                 activation_ink(activation.reason),
                                 $GameTokens.muted,
                                 0.55,
                             ),
                             font_numeric: .tabular,
+                            w: .fill,
                             truncate: true,
                             selectable: false,
                         ) as export part status: Skin<Paint, Typography>

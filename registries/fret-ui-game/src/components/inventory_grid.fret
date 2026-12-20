@@ -28,9 +28,13 @@ skin InventorySlotSkin(
     rarity: InventoryRarity = .Common,
     selected: Bool = false,
     high_contrast: Bool = false,
+    inline_details: Bool = false,
 ) {
     ...HudActionSkin(high_contrast: high_contrast)
-    h: max((6.5rem + 40dp) * $GameViewportTokens.scale, 92dp * $GameViewportTokens.scale)
+    h: max(
+        ((inline_details ? 6.5rem : 5rem) + 40dp) * $GameViewportTokens.scale,
+        92dp * $GameViewportTokens.scale,
+    )
     pad: $GameTokens.space_sm * $GameViewportTokens.scale
     gap: $GameTokens.space_xs * $GameViewportTokens.scale
     bg: $GameTokens.panel
@@ -125,6 +129,7 @@ export component InventorySlotCard(
     col &trigger(
         skin: InventorySlotSkin(
             rarity: rarity,
+            inline_details: details != "",
             selected: selected,
             high_contrast: $env.prefers_high_contrast,
         ),
@@ -138,7 +143,7 @@ export component InventorySlotCard(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         on press => emit self::activate()
-        stack(w: clamp(2rem, .fill, .unbounded), h: .fill, hit: .none) {
+        stack(w: 100%, h: 100%, hit: .none) {
             slot face(
                 item: {
                     id: id,
@@ -163,7 +168,7 @@ export component InventorySlotCard(
                             hit: .none,
                         ) as export part art: Skin<Paint>
                     } else {
-                        stack(w: .fill, h: 2.5rem) {
+                        frame(w: .fill, h: 2.5rem, align_y: .center) {
                             text(
                                 label,
                                 key: "slot-label",
@@ -175,7 +180,7 @@ export component InventorySlotCard(
                         }
                     }
                     if show_rarity {
-                        row(w: .fill, h: 1.25rem, align_y: .center) {
+                        frame(w: .fill, h: 1.25rem, align_y: .center) {
                             text(
                                 rarity_text,
                                 w: .fill,
@@ -187,17 +192,18 @@ export component InventorySlotCard(
                         }
                     }
                     if details != "" {
-                        text(
-                            selected ? details : "",
-                            w: .fill,
-                            h: 1.5rem * $GameViewportTokens.scale,
-                            truncate: true,
-                            max_lines: 1,
-                            color: $GameTokens.muted,
-                            selectable: false,
-                        ) as export part details: Skin<Paint, Typography>
+                        frame(w: .fill, h: 1.5rem * $GameViewportTokens.scale, align_y: .center) {
+                            text(
+                                selected ? details : "",
+                                w: .fill,
+                                truncate: true,
+                                max_lines: 1,
+                                color: $GameTokens.muted,
+                                selectable: false,
+                            ) as export part details: Skin<Paint, Typography>
+                        }
                     }
-                    row(w: .fill, h: 1.25rem, align_x: .space_between) {
+                    row(w: .fill, h: 1.25rem, align_x: .space_between, align_y: .center) {
                         if quantity > 1 {
                             text(
                                 f"×{quantity}",

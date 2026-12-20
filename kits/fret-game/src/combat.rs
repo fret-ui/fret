@@ -2,7 +2,8 @@
 
 use std::{collections::VecDeque, num::NonZeroU64};
 
-use fret_core::NavDirection;
+use fret_base::RowKey;
+use fret_core::{NavDirection, UiValue};
 
 use crate::{seconds, stack::InputRoutePolicy, unit};
 
@@ -137,12 +138,26 @@ pub struct AuraProjection<'a, K> {
     pub data_expiring: bool,
 }
 
-/// Orders active auras by priority and key and projects a bounded visible strip.
+/// Display tiers precede host priority, even at the extremes of the priority range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AuraKind {
+    Buff,
+    Debuff,
+    DispellableDebuff,
+}
+
+#[derive(Debug)]
+struct ActiveAura<K> {
+    aura: Aura<K>,
+    kind: AuraKind,
+}
+
+/// Orders active auras by tier, priority and key and projects a bounded visible strip.
 #[derive(Debug)]
 pub struct AuraStrip<K> {
     visible_limit: usize,
     expiring_threshold: f32,
-    auras: Vec<Aura<K>>,
+    auras: Vec<ActiveAura<K>>,
 }
 
 impl<K> AuraStrip<K> {
@@ -160,7 +175,7 @@ impl<K> AuraStrip<K> {
         if dt == 0.0 {
             return;
         }
-        self.auras.retain_mut(|aura| {
+        self.auras.retain_mut(|ActiveAura { aura, .. }| {
             let Some(remaining) = &mut aura.remaining else {
                 return true;
             };
@@ -171,12 +186,46 @@ impl<K> AuraStrip<K> {
 
     pub fn visible(&self) -> impl ExactSizeIterator<Item = AuraProjection<'_, K>> {
         let visible_len = self.auras.len().min(self.visible_limit);
-        self.auras[..visible_len].iter().map(|aura| AuraProjection {
-            aura,
-            data_expiring: aura
-                .remaining
-                .is_some_and(|remaining| remaining <= self.expiring_threshold),
-        })
+        self.auras[..visible_len]
+            .iter()
+            .map(|ActiveAura { aura, .. }| AuraProjection {
+                aura,
+                data_expiring: aura
+                    .remaining
+                    .is_some_and(|remaining| remaining <= self.expiring_threshold),
+            })
+    }
+
+    /// Materialize visible `AuraEffect` records when the HUD changes. Publish the result
+    /// with [`Self::overflow_count`]. The host supplies localized names and stacks.
+    pub fn effects_value<'a>(&self, mut describe: impl FnMut(&K) -> (&'a str, i64)) -> UiValue
+    where
+        K: Clone + Into<RowKey>,
+    {
+        UiValue::List(
+            self.visible()
+                .zip(&self.auras)
+                .map(|(projection, entry)| {
+                    let aura = projection.aura;
+                    let (label, stacks) = describe(&aura.key);
+                    UiValue::Object(std::sync::Arc::new(std::collections::BTreeMap::from([
+                        ("id".into(), aura.key.clone().into().to_value()),
+                        ("label".into(), UiValue::from(label)),
+                        (
+                            "polarity".into(),
+                            UiValue::U64(u64::from(entry.kind != AuraKind::Buff)),
+                        ),
+                        ("stacks".into(), UiValue::I64(stacks.max(1))),
+                        (
+                            "remaining_seconds".into(),
+                            aura.remaining
+                                .map_or(UiValue::Null, |s| UiValue::F64(s.into())),
+                        ),
+                        ("expiring".into(), UiValue::Bool(projection.data_expiring)),
+                    ])))
+                })
+                .collect(),
+        )
     }
 
     pub fn overflow_count(&self) -> usize {
@@ -186,7 +235,12 @@ impl<K> AuraStrip<K> {
 
 impl<K: Ord> AuraStrip<K> {
     /// Refreshes an aura by key. A zero or invalid lifetime removes the timed aura.
-    pub fn upsert(&mut self, mut aura: Aura<K>) {
+    pub fn upsert(&mut self, aura: Aura<K>) {
+        self.upsert_effect(aura, AuraKind::Buff);
+    }
+
+    /// Refresh a classified effect. A change in dispellability reorders the strip.
+    pub fn upsert_effect(&mut self, mut aura: Aura<K>, kind: AuraKind) {
         if let Some(remaining) = &mut aura.remaining {
             *remaining = seconds(*remaining);
             if *remaining == 0.0 {
@@ -194,22 +248,27 @@ impl<K: Ord> AuraStrip<K> {
                 return;
             }
         }
-        if let Some(index) = self.auras.iter().position(|entry| entry.key == aura.key) {
-            if self.auras[index].priority == aura.priority {
-                self.auras[index].remaining = aura.remaining;
+        if let Some(index) = self
+            .auras
+            .iter()
+            .position(|entry| entry.aura.key == aura.key)
+        {
+            if self.auras[index].kind == kind && self.auras[index].aura.priority == aura.priority {
+                self.auras[index].aura.remaining = aura.remaining;
                 return;
             }
             self.auras.remove(index);
         }
+        let rank = (kind, aura.priority);
         let index = self.auras.partition_point(|entry| {
-            entry.priority > aura.priority
-                || (entry.priority == aura.priority && entry.key < aura.key)
+            let other = (entry.kind, entry.aura.priority);
+            other > rank || (other == rank && entry.aura.key < aura.key)
         });
-        self.auras.insert(index, aura);
+        self.auras.insert(index, ActiveAura { aura, kind });
     }
 
     pub fn remove(&mut self, key: &K) -> bool {
-        let Some(index) = self.auras.iter().position(|entry| &entry.key == key) else {
+        let Some(index) = self.auras.iter().position(|entry| &entry.aura.key == key) else {
             return false;
         };
         self.auras.remove(index);

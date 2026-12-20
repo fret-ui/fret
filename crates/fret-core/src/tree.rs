@@ -843,9 +843,15 @@ impl UiTree {
         let edit = self.text_edit(id);
         let align = |semantics| self.text_alignment(id, edit, semantics);
         let presentation = |own| {
-            TextPresentation::resolve(id, &self.links, &self.semantics, own, edit, || {
-                self.has_layout_children(id)
-            })
+            TextPresentation::resolve(
+                id,
+                &self.links,
+                &self.semantics,
+                &self.control_semantics,
+                own,
+                edit,
+                || self.has_layout_children(id),
+            )
         };
         let previous = presentation(old);
         let next = presentation(new);
@@ -1437,7 +1443,17 @@ impl UiTree {
             self.invalidate_inheriting_direction_descendants(child);
         }
         let masked = |id| self.text_presentation(id).is_masked();
-        if !self.semantics.is_empty() && old.is_some_and(masked) != parent.is_some_and(masked) {
+        let optical = |start| {
+            TextPresentation::optical_ancestor(
+                start,
+                &self.links,
+                &self.semantics,
+                &self.control_semantics,
+            )
+        };
+        if (!self.semantics.is_empty() && old.is_some_and(masked) != parent.is_some_and(masked))
+            || optical(old) != optical(parent)
+        {
             self.invalidate_text_presentation(child);
         }
     }

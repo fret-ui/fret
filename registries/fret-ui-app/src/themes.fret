@@ -5,6 +5,8 @@ export import "./themes/dark.fret"
 
 export import "./themes/high_contrast.fret"
 
+export import "./themes/pine_light.fret"
+
 export {
     AppDensityTokens,
     app_density,

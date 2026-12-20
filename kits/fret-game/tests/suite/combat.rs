@@ -3,9 +3,9 @@ use std::num::NonZeroU64;
 use fret_core::NavDirection;
 use fret_game::{
     combat::{
-        Aura, AuraStrip, BossPhaseBar, DamageNumberEvent, DamageNumberMotion, DamageNumberPool,
-        DamageNumberProjection, FeedLane, KillFeed, LootTicker, WorldInteractCandidate,
-        WorldInteractPrompt, WorldInteractStage,
+        Aura, AuraKind, AuraStrip, BossPhaseBar, DamageNumberEvent, DamageNumberMotion,
+        DamageNumberPool, DamageNumberProjection, FeedLane, KillFeed, LootTicker,
+        WorldInteractCandidate, WorldInteractPrompt, WorldInteractStage,
     },
     stack::InputRoutePolicy,
 };
@@ -268,4 +268,31 @@ fn damage_numbers_project_paint_motion_and_reuse_the_same_slots_after_expiry() {
     pool.tick(1.0);
     assert!(pool.project(0).is_none());
     assert!(pool.project(1).is_none());
+}
+
+#[test]
+fn dispellable_auras_outrank_buffs_and_refresh_without_duplicates() {
+    let mut strip = AuraStrip::new(2, 1.0);
+    for key in 1..=20u64 {
+        strip.upsert(Aura {
+            key,
+            priority: i32::MAX,
+            remaining: None,
+        });
+    }
+    let curse = Aura {
+        key: 20,
+        priority: i32::MIN,
+        remaining: Some(2.0),
+    };
+    strip.upsert_effect(curse, AuraKind::Debuff);
+    strip.upsert_effect(Aura { key: 19, ..curse }, AuraKind::DispellableDebuff);
+    assert!(strip.visible().map(|p| p.aura.key).eq([19, 20]));
+    assert_eq!(strip.overflow_count(), 18);
+    strip.upsert_effect(curse, AuraKind::DispellableDebuff);
+    strip.upsert_effect(Aura { key: 19, ..curse }, AuraKind::Debuff);
+    assert!(strip.visible().map(|p| p.aura.key).eq([20, 19]));
+    strip.tick(2.0);
+    assert!(strip.visible().map(|p| p.aura.key).eq([1, 2]));
+    assert_eq!(strip.overflow_count(), 16);
 }

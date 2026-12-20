@@ -395,6 +395,8 @@ component LogPanes(resize_label: String, open: Bool, inline_rows: Bool, height: 
 component LogSelection(entry: LogEntry, selected: Bool, ...root: Props<Layout, Paint>) {
     event select()
     button(
+        align_x: .center,
+        align_y: .center,
         ...root,
         hit: .opaque,
         a11y_label: entry.message,

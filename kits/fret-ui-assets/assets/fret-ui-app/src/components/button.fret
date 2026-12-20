@@ -50,7 +50,7 @@ export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
 }
 
 export(package) skin AppControl(high_contrast: Bool = false) {
-    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    let contrast = high_contrast || $AppTokens.contrast.high
     h: clamp($AppDensityTokens.control.height, .fit, 80dp)
     align_x: .center
     align_y: .center
@@ -115,12 +115,20 @@ export skin ButtonSizeSkin(size: ButtonSize = .Md) {
     when size == .Icon {
         pad_x: $AppTokens.space.xs;
         pad_y: $AppTokens.space.xs;
-        w: $AppDensityTokens.control.height
+        size: $AppDensityTokens.control.height
     }
 }
 
+export(package) skin ActionButtonSkin(variant: ButtonVariant = .Solid) {
+    ...ButtonSurfaceSkin(variant: variant)
+    ...ButtonSizeSkin
+    w: clamp(88dp, .fit, .unbounded)
+    align_x: .center
+    align_y: .center
+}
+
 export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
-    let contrast = $AppTokens.border.strong == $AppTokens.text.primary
+    let contrast = $AppTokens.contrast.high
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     border: { width: 1px, color: $AppTokens.border.default }
@@ -318,10 +326,22 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
     }
 }
 
+fn icon_button_side(size: ButtonSize, coarse: Bool) -> Length {
+    let extent = match size {
+        .Xs => $AppDensityTokens.control.height_xs,
+        .Sm => $AppDensityTokens.control.height_sm,
+        .Lg => $AppDensityTokens.control.height_lg,
+        .Xl => $AppDensityTokens.control.height_xl,
+        _ => $AppDensityTokens.control.height,
+    }
+    coarse ? max(44dp, extent) : extent
+}
+
 export(package) component PressButton(
     label: String,
     variant: ButtonVariant,
     size: ButtonSize,
+    icon_tier: ButtonSize = .Md,
     block: Bool = false,
     disabled: Bool = false,
     loading: Bool = false,
@@ -335,10 +355,11 @@ export(package) component PressButton(
     event activate()
     consume attached_buttons as joined
     let full_width = block && size != .Icon
+    let icon_side = icon_button_side(icon_tier, $env.pointer_coarse)
     stack(
         key: "button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
-        w: full_width ? 100% : (size == .Icon ? $AppDensityTokens.control.height : .fit),
+        w: full_width ? 100% : (size == .Icon ? icon_side : .fit),
         a11y_label: label,
         ...root,
         disabled: disabled,
@@ -357,6 +378,7 @@ export(package) component PressButton(
         },
         test_id: test_id,
     ) as export part trigger: Skin<Paint, Typography> {
+        when size == .Icon { h: icon_side }
         when joined { radius: 0dp }
         on press => emit self::activate()
         ButtonContent(label: label, loading: loading, size: size, variant: variant) {
@@ -392,10 +414,11 @@ export component HoldButton(
     event activate()
     consume attached_buttons as joined
     let full_width = block && size != .Icon
+    let icon_side = icon_button_side(.Md, $env.pointer_coarse)
     stack &trigger(
         key: "hold_button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
-        w: full_width ? 100% : (size == .Icon ? $AppDensityTokens.control.height : .fit),
+        w: full_width ? 100% : (size == .Icon ? icon_side : .fit),
         a11y_label: label,
         ...root,
         hold_ms: hold_ms,
@@ -418,6 +441,7 @@ export component HoldButton(
         },
         test_id: test_id,
     ) as export part trigger: Skin<Paint, Typography> {
+        when size == .Icon { h: icon_side }
         when joined { radius: 0dp }
         on press => emit self::activate()
         frame &hold_fill(
@@ -493,6 +517,7 @@ export component Button(
     aria_pressed: Bool? = null,
     aria_current: AriaCurrent? = null,
     aria_roledescription: String? = null,
+    min_w: Length = 0dp,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event activate()
@@ -500,14 +525,14 @@ export component Button(
     let resolved_description = a11y_description ?? aria_description
     let resolved_shortcuts = a11y_keyshortcuts ?? aria_keyshortcuts
     let full_width = block && size != .Icon
-    frame(w: full_width ? 100% : .fit, ...root)
+    frame(w: full_width ? 100% : clamp(min_w, .fit, .unbounded), ...root)
         as export part surface: Skin<Layout, Paint, Typography> {
         if hold_ms == null {
             PressButton(
                 label: label,
                 variant: variant,
                 size: size,
-                block: full_width,
+                block: true,
                 disabled: disabled,
                 loading: loading,
                 pending: pending,
@@ -545,7 +570,7 @@ export component Button(
                 hold_ms: hold_ms ?? 600,
                 variant: variant,
                 size: size,
-                block: full_width,
+                block: true,
                 disabled: disabled,
                 loading: loading,
                 pending: pending,
@@ -582,6 +607,38 @@ export component Button(
                     slot suffix
                 }
             }
+        }
+    }
+}
+
+/// A named, square action using the same press, focus and variant states as Button.
+export component IconButton(
+    icon: AssetRef<Icon>,
+    a11y_label: String,
+    variant: ButtonVariant = .Ghost,
+    size: ButtonSize = .Md,
+    icon_size: Length = 16dp,
+    disabled: Bool = false,
+    ...root: Props<Paint, Motion, A11y>,
+) {
+    event activate()
+    PressButton(
+        label: a11y_label,
+        size: .Icon,
+        variant: variant,
+        disabled: disabled,
+        icon_tier: size,
+        pad: 0dp,
+        ...root,
+    ) as export part trigger = trigger: Skin<Paint, Typography> {
+        on activate => emit self::activate()
+        fill prefix {
+            Icon(
+                glyph: icon,
+                size: icon_size,
+                color: button_ink(variant, disabled),
+                a11y: .decorative,
+            )
         }
     }
 }

@@ -22,6 +22,7 @@ export component PerfOverlay(
     frame_label: String = "Frame (ms)",
     draws_label: String = "Draw calls",
     memory_label: String = "Mem (MiB)",
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     flow &telemetry(
@@ -33,9 +34,19 @@ export component PerfOverlay(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
-        PerfMetric(label: fps_label, readout: f"{max(0.0, fps):.0}")
-        PerfMetric(label: frame_label, readout: f"{max(0.0, frame_ms):.1}")
-        PerfMetric(label: draws_label, readout: f"{max(0, draw_calls)}")
-        PerfMetric(label: memory_label, readout: f"{max(0.0, memory_mib):.1}")
+        if compact {
+            text(
+                f"{max(0.0, fps):.0} {fps_label}",
+                font_size: $GameTokens.label_size,
+                font_numeric: .tabular,
+                direction: .ltr,
+                selectable: true,
+            )
+        } else {
+            PerfMetric(label: fps_label, readout: f"{max(0.0, fps):.0}")
+            PerfMetric(label: frame_label, readout: f"{max(0.0, frame_ms):.1}")
+            PerfMetric(label: draws_label, readout: f"{max(0, draw_calls)}")
+            PerfMetric(label: memory_label, readout: f"{max(0.0, memory_mib):.1}")
+        }
     }
 }

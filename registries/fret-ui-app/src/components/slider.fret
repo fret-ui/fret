@@ -17,7 +17,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
     when (.pressed || .active) && !.disabled {
         bg: $AppTokens.accent.primary
         border_color: $AppTokens.accent.primary
-        when $AppTokens.border.strong == $AppTokens.text.primary {
+        when $AppTokens.contrast.high {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }
@@ -117,9 +117,7 @@ export component Slider<T>(
                     a11y: .decorative,
                     hit: .none,
                 ) as export part fill: Skin<Paint> {
-                    when (
-                        $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
-                    ) && !.disabled {
+                    when ($env.prefers_high_contrast || $AppTokens.contrast.high) && !.disabled {
                         box_shadow: { color: $AppTokens.surface.base, spread: 1px, inset: true }
                     }
                     when .disabled { bg: $AppTokens.text.disabled }
