@@ -7,7 +7,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { FocusSkin } from "./button.fret"
 
-import { Field, FieldSkin } from "./field.fret"
+import { Field, FieldMessageMode, FieldSkin } from "./field.fret"
 
 import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
@@ -230,6 +230,7 @@ export component Select<K>(
     multiple: Bool = false,
     required: Bool = false,
     required_message: String = "",
+    message_mode: FieldMessageMode? = null,
     inout open: Bool?,
     close_on_select: Bool = true,
     max_popup_height: Int = 220,
@@ -244,6 +245,7 @@ export component Select<K>(
         disabled: disabled,
         required: required,
         required_message: required_message,
+        message_mode: message_mode,
         ...root,
     ) as export part root = root: Skin<Paint> {
         fill(invalid) {

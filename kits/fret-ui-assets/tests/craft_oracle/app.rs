@@ -1991,3 +1991,324 @@ export component Scene() {
         save_frames("dark-selection-and-borders.png", &frames);
     }
 }
+
+mod app_p51_geometry {
+    use super::*;
+    use fret_core::{PointerButton, input::PointerPhase};
+
+    #[test]
+    fn switch_sibling_tracks_align_trailing_in_ltr_and_rtl_and_inline_stays_compact() {
+        let source = r#"@fret(1)
+import { AppTokens, Button, Switch, light } from "@fret_ui/app"
+export component Scene() {
+    state a: Bool = false
+    state b: Bool = true
+    state c: Bool = false
+    state inline_snap: Bool = true
+    col(w: 260dp, h: 100vh, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: light) {
+        Switch(block: true, checked <=> a, label: "Sync", test_id: "sw-short")
+        Switch(
+            w: 100%,
+            checked <=> b,
+            label: "Automatically synchronize workspace snapshots and shader caches in the background",
+            test_id: "sw-long",
+        )
+        Switch(
+            w: .fill,
+            checked <=> c,
+            label: "VeryLongUnbrokenSettingIdentifierWithoutAnySpacesAtAll",
+            test_id: "sw-unbroken",
+        )
+        row(w: .fit, gap: 8dp, align_y: .center) {
+            Switch(checked <=> inline_snap, label: "Snap", test_id: "sw-inline")
+            Button(label: "Apply", test_id: "toolbar-apply")
+        }
+    }
+}
+"#;
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut ui = SceneBuilder::new(source, [280, 320])
+                .direction(direction)
+                .mount();
+            let sw = |tid: &str| only(&ui, Finder::TestId(tid));
+            let track_of = |node: NodeId| ui.tree.find_by_key(node, "switch_track").unwrap();
+            let label_of = |node: NodeId| {
+                ui.tree
+                    .children(node)
+                    .iter()
+                    .copied()
+                    .find(|&child| ui.tree.text_content(child).is_some())
+                    .unwrap()
+            };
+
+            let short = sw("sw-short");
+            let long = sw("sw-long");
+            let unbroken = sw("sw-unbroken");
+            let inline = sw("sw-inline");
+            let apply = sw("toolbar-apply");
+
+            let trailing = |rect: fret_render::Rect| {
+                if direction == Direction::Ltr {
+                    rect.x + rect.width
+                } else {
+                    rect.x
+                }
+            };
+
+            let short_track = required_bounds(&ui, track_of(short));
+            let short_label = required_bounds(&ui, label_of(short));
+            for (name, node) in [("short", short), ("long", long), ("unbroken", unbroken)] {
+                let row_rect = required_bounds(&ui, node);
+                let track_rect = required_bounds(&ui, track_of(node));
+                let label_rect = required_bounds(&ui, label_of(node));
+                assert!(
+                    (row_rect.width - 236.0).abs() < 0.01,
+                    "{direction:?}/{name}: stretched switch width must be 236dp, got {row_rect:?}"
+                );
+                assert!(
+                    (trailing(track_rect) - trailing(short_track)).abs() < 0.01,
+                    "{direction:?}/{name}: trailing track edge mismatch {track_rect:?} vs {short_track:?}"
+                );
+                assert!(
+                    !rects_overlap(label_rect, track_rect, 0.0),
+                    "{direction:?}/{name}: label {label_rect:?} overlaps track {track_rect:?}"
+                );
+                if direction == Direction::Ltr {
+                    assert!(track_rect.x >= label_rect.x + label_rect.width - 0.01);
+                } else {
+                    assert!(label_rect.x >= track_rect.x + track_rect.width - 0.01);
+                }
+            }
+
+            // Long and unbroken labels must wrap onto multiple lines cleanly.
+            let long_label = label_of(long);
+            let unbroken_label = label_of(unbroken);
+            let mut cache = std::mem::take(ui.text_cache());
+            for (name, label) in [("long", long_label), ("unbroken", unbroken_label)] {
+                let metrics = cache.full_text_metrics(&ui.tree, label).unwrap();
+                assert!(
+                    metrics.lines > 1,
+                    "{direction:?}/{name}: expected wrapped label (>1 line), got {metrics:?}"
+                );
+                assert!(required_bounds(&ui, label).height > short_label.height);
+            }
+            *ui.text_cache() = cache;
+
+            // Inline toolbar switch stays compact, never collapses to 0dp, and does not overlap sibling Button.
+            let inline_rect = required_bounds(&ui, inline);
+            let apply_rect = required_bounds(&ui, apply);
+            assert!(
+                inline_rect.width > 50.0 && inline_rect.width < 150.0,
+                "{direction:?}: inline toolbar switch must stay compact, got {inline_rect:?}"
+            );
+            assert!(
+                !rects_overlap(inline_rect, apply_rect, 0.0),
+                "{direction:?}: inline switch {inline_rect:?} overlaps toolbar button {apply_rect:?}"
+            );
+            fret_test::check_a11y_invariants(&ui.snapshot()).unwrap();
+        }
+    }
+
+    #[test]
+    fn slider_18dp_circular_thumb_and_non_overlapping_value_slot() {
+        let source = r#"@fret(1)
+import { AppTokens, RangeSlider, Slider, light } from "@fret_ui/app"
+export component Scene() {
+    state level: Number = 40.0
+    state custom_level: Number = 60.0
+    state bounds: List<Number> = [20.0, 80.0]
+    col(w: 240dp, h: 100vh, pad: 12dp, gap: 16dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: light) {
+        Slider(
+            value <=> level,
+            label: "Exposure compensation",
+            value_text: f"{level:.0}%",
+            test_id: "slider-formatted",
+        )
+        Slider(
+            value <=> custom_level,
+            label: "Gain",
+            test_id: "slider-slot",
+        ) {
+            fill value {
+                text(f"+{custom_level:.1} dB", key: "custom_slider_value", font_numeric: .tabular, selectable: false)
+            }
+        }
+        RangeSlider(
+            value <=> bounds,
+            label: "Range",
+            value_text: "20-80",
+            test_id: "slider-range",
+        )
+    }
+}
+"#;
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for scale in [1.0_f32, 2.0_f32] {
+                let mut ui = SceneBuilder::new(source, [260, 420])
+                    .direction(direction)
+                    .font_scale(scale)
+                    .mount();
+
+                let formatted_root = only(&ui, Finder::TestId("slider-formatted"));
+                let thumb = ui.tree.find_by_key(formatted_root, "slider_thumb").unwrap();
+                let track = ui.tree.find_by_key(formatted_root, "slider_track").unwrap();
+                let readout = ui.tree.find_by_key(formatted_root, "slider_value").unwrap();
+                let label = required_text(&ui, "Exposure compensation");
+
+                let thumb_rect = required_bounds(&ui, thumb);
+                let track_rect = required_bounds(&ui, track);
+                let readout_rect = required_bounds(&ui, readout);
+                let label_rect = required_bounds(&ui, label);
+
+                // 18dp circular pill thumb with 9dp corner radius centered on 5dp track.
+                assert!(
+                    (thumb_rect.width - 18.0).abs() < 0.01 && (thumb_rect.height - 18.0).abs() < 0.01,
+                    "{direction:?}@{scale}x: thumb must be 18x18dp, got {thumb_rect:?}"
+                );
+                let corners = ui.tree.style(thumb).unwrap().corners;
+                assert!(
+                    (corners.top_left - 9.0).abs() < 0.01
+                        && (corners.top_right - 9.0).abs() < 0.01
+                        && (corners.bottom_left - 9.0).abs() < 0.01
+                        && (corners.bottom_right - 9.0).abs() < 0.01,
+                    "{direction:?}@{scale}x: thumb must be circular (9dp radius), got {corners:?}"
+                );
+                let thumb_mid_y = thumb_rect.y + thumb_rect.height * 0.5;
+                let track_mid_y = track_rect.y + track_rect.height * 0.5;
+                assert!(
+                    (thumb_mid_y - track_mid_y).abs() < 0.5,
+                    "{direction:?}@{scale}x: thumb {thumb_rect:?} must center on track {track_rect:?}"
+                );
+
+                // Non-overlapping value display (both value_text and custom fill value) at 1x and 2x.
+                assert!(!rects_overlap(readout_rect, label_rect, 0.0));
+                assert!(!rects_overlap(readout_rect, track_rect, 0.0));
+                assert!(!rects_overlap(readout_rect, thumb_rect, 0.0));
+
+                let custom_root = only(&ui, Finder::TestId("slider-slot"));
+                let custom_val = required_bounds(&ui, keyed(&ui, "custom_slider_value"));
+                let custom_thumb = required_bounds(
+                    &ui,
+                    ui.tree.find_by_key(custom_root, "slider_thumb").unwrap(),
+                );
+                let custom_track = required_bounds(
+                    &ui,
+                    ui.tree.find_by_key(custom_root, "slider_track").unwrap(),
+                );
+                assert!(!rects_overlap(custom_val, custom_thumb, 0.0));
+                assert!(!rects_overlap(custom_val, custom_track, 0.0));
+
+                // RangeSlider thumbs must also both be 18dp circular.
+                let range_root = only(&ui, Finder::TestId("slider-range"));
+                for key in ["slider_thumb", "slider_upper_thumb"] {
+                    let r = required_bounds(&ui, ui.tree.find_by_key(range_root, key).unwrap());
+                    assert!(
+                        (r.width - 18.0).abs() < 0.01 && (r.height - 18.0).abs() < 0.01,
+                        "{direction:?}@{scale}x: range {key} must be 18x18dp, got {r:?}"
+                    );
+                }
+
+                // Keyboard & pointer interaction accuracy across LTR and RTL at 1x.
+                if (scale - 1.0).abs() < 0.01 {
+                    let before_x = thumb_rect.x;
+                    assert!(ui.tree.set_focus_in(ui.root(), thumb));
+                    key_down(
+                        &mut ui,
+                        KeyCode::Arrow(if direction == Direction::Ltr {
+                            NavDirection::Right
+                        } else {
+                            NavDirection::Left
+                        }),
+                    );
+                    let after_key = required_bounds(&ui, thumb);
+                    if direction == Direction::Ltr {
+                        assert!(after_key.x > before_x);
+                    } else {
+                        assert!(after_key.x < before_x);
+                    }
+                    assert_eq!(
+                        ui.tree.text_content(readout).map(|t| t.as_str()),
+                        Some("41%")
+                    );
+
+                    // Pointer drag toward the high end (right in LTR, left in RTL).
+                    let start = [
+                        after_key.x + after_key.width * 0.5,
+                        after_key.y + after_key.height * 0.5,
+                    ];
+                    let target_x = if direction == Direction::Ltr {
+                        track_rect.x + track_rect.width * 0.8
+                    } else {
+                        track_rect.x + track_rect.width * 0.2
+                    };
+                    let end = [target_x, start[1]];
+                    ui.dispatch(
+                        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start),
+                    );
+                    ui.dispatch(
+                        PointerPhase::Move([end[0] - start[0], 0.0]).at(PointerId::Mouse, end),
+                    );
+                    ui.dispatch(
+                        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end),
+                    );
+                    ui.pump(Duration::ZERO).unwrap();
+                    let val = ui.tree.semantic_node(thumb).unwrap().numeric.unwrap().value;
+                    assert!(
+                        val >= 70.0,
+                        "{direction:?}: drag toward high end should reach >=70, got {val}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn progress_bar_8dp_track_is_isolated_from_meter_and_spark_bar() {
+        let source = r#"@fret(1)
+import { AppTokens, CapacityMeter, Meter, Progress, ProgressBar, SparkBar, light } from "@fret_ui/app"
+export component Scene() {
+    col(w: 280dp, h: 100vh, pad: 12dp, gap: 12dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: light) {
+        ProgressBar(label: "Build", value: 64.0, test_id: "pb")
+        Progress(label: "Alias", value: 42.0, test_id: "pb-alias")
+        Meter(label: "Cache", value: 72.0, test_id: "meter")
+        SparkBar(label: "Rate", value: 55.0, test_id: "spark")
+        CapacityMeter(label: "Disk", value: 60.0, test_id: "capacity")
+    }
+}
+"#;
+        let ui = SceneBuilder::new(source, [300, 320]).mount();
+        let track_of = |tid: &str| {
+            let root = only(&ui, Finder::TestId(tid));
+            let mount = ui.mounted().unwrap();
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if mount.part(node) == Some("track") {
+                    return node;
+                }
+                stack.extend(ui.tree.children(node).iter().copied());
+            }
+            panic!("missing track part under {tid}");
+        };
+
+        for (tid, expected_h) in [
+            ("pb", 8.0_f32),
+            ("pb-alias", 8.0_f32),
+            ("meter", 6.0_f32),
+            ("spark", 6.0_f32),
+            ("capacity", 12.0_f32),
+        ] {
+            let track = track_of(tid);
+            let rect = required_bounds(&ui, track);
+            assert!(
+                (rect.height - expected_h).abs() < 0.01,
+                "{tid}: expected track height {expected_h}dp, got {rect:?}"
+            );
+        }
+
+        let pb_corners = ui.tree.style(track_of("pb")).unwrap().corners;
+        assert!(
+            pb_corners.top_left >= 4.0 && pb_corners.bottom_right >= 4.0,
+            "ProgressBar track must have crisp rounded pill caps, got {pb_corners:?}"
+        );
+    }
+}
