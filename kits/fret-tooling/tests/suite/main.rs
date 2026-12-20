@@ -17,5 +17,6 @@ mod stories;
 mod stress;
 mod test_patch;
 mod test_semantic;
+mod truncation;
 mod upgrade;
 mod workbench_literals;

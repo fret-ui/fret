@@ -2,6 +2,7 @@
 
 mod add;
 mod ai_workflows;
+mod audit_layout;
 mod authoring;
 mod bindgen;
 mod check;

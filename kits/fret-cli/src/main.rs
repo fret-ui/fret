@@ -3,6 +3,7 @@
 mod add;
 mod ai;
 mod api_check;
+mod audit_layout;
 mod author;
 mod build;
 mod check;
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
         Some("mcp") => mcp::run(args),
         Some("patch") => patch::run(args),
         Some("preview") => preview::run(args),
+        Some("audit-layout") => audit_layout::run(args),
         Some("skin") => skin::run(args),
         Some("theme") => theme::run(args),
         Some("tokens") => tokens_command(args),
@@ -128,6 +130,7 @@ fn print_help() {
         author::FMT_USAGE,
         author::DOCS_USAGE,
         preview::USAGE,
+        audit_layout::USAGE,
         skin::USAGE,
         theme::USAGE,
         patch::USAGE,

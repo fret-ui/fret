@@ -49,6 +49,7 @@ pub fn overlay_marks(findings: &[OracleFinding], size: [u32; 2], scale: f32) -> 
             Measurements::Geometry { bounds, .. } => finding.visual_bounds.or(*bounds),
             Measurements::Focus { visible_bounds, .. } => visible_bounds.or(finding.visual_bounds),
             Measurements::Text { .. }
+            | Measurements::SiblingTruncationCollision { .. }
             | Measurements::Contrast { .. }
             | Measurements::ConcentricRadius { .. }
             | Measurements::GlyphCoverage { .. }

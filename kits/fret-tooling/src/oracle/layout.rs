@@ -1,17 +1,18 @@
 use std::collections::BTreeMap;
 
 use fret_core::{
-    NodeId, NodeKind, NodeStyle, PointerFilter, UiTree,
+    EventKind, FocusMode, NodeId, NodeKind, NodeStyle, PointerFilter, UiTree,
     layout::{Display, DisplayMode, Length, Overflow},
     runtime::AxisSizing,
-    semantics::{SemanticsFlags, SemanticsRole},
-    text::{TextContent, TextLayoutCache, TextOverflow},
+    semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
+    text::{FullTextMetrics, TextContent, TextLayoutCache, TextOverflow},
 };
 use fret_data::{DataStore, UiBlueprint, patch::MountedBlueprint};
 use fret_render::Rect;
 
 use super::{
-    CoverageLimit, Measurements, OracleFinding, OracleStatus, OracleVerdict, valid_bounds,
+    CoverageLimit, Measurements, OracleFinding, OracleStatus, OracleVerdict, truncation,
+    valid_bounds,
 };
 use crate::RelatedSpan;
 
@@ -175,6 +176,7 @@ pub fn inspect_layout_with_file_uris(
     pending.push(visit(root, LayoutPosition::Root));
     let mut clips: Vec<_> = surface_clip.into_iter().collect();
     let mut result = LayoutInspection::default();
+    let mut candidates = Vec::new();
     let (mut scalable, mut fixed) = (0, 0);
     while let Some(Visit {
         node,
@@ -250,13 +252,14 @@ pub fn inspect_layout_with_file_uris(
                                     && !tree.children(node).is_empty()
                                     && !passive_host_slot_wrapper
                             }));
+                let target = collapsed.contains(&true) && interactive(tree, node);
                 for (axis, kind) in [LayoutIssueKind::ZeroWidth, LayoutIssueKind::ZeroHeight]
                     .into_iter()
                     .enumerate()
                 {
                     zero_axes[axis] = collapsed[axis]
                         && (intentional_zero[axis] || explicit_zero(dimensions[axis]));
-                    if expects_size && collapsed[axis] && !zero_axes[axis] {
+                    if collapsed[axis] && (target || expects_size && !zero_axes[axis]) {
                         issue(kind, Measurements::Geometry { bounds, clip: None }, None);
                     }
                 }
@@ -288,12 +291,7 @@ pub fn inspect_layout_with_file_uris(
                     if !secret
                         && !reveals.into_iter().flatten().any(|ratio| ratio < 1.0)
                         && let Some(content) = content
-                        && !match content {
-                            TextContent::Plain(value) => value,
-                            TextContent::Rich(value) => &value.text,
-                        }
-                        .trim()
-                        .is_empty()
+                        && !content.as_str().trim().is_empty()
                     {
                         let rem = matches!(tree.effective_font_size(node), Some(Length::Rem(size)) if size > 0.0);
                         if rem {
@@ -302,10 +300,27 @@ pub fn inspect_layout_with_file_uris(
                             fixed += 1;
                         }
                         let requires_full_text = alert || text_scale == 2.0 && rem;
-                        if let Some(measurements) =
-                            text_loss(tree, text, node, &style, requires_full_text)
+                        if !tree
+                            .text_edit(node)
+                            .is_some_and(|edit| edit.config().is_some() || edit.is_editing())
+                            && let Some(metrics) = text.full_text_metrics(tree, node)
                         {
-                            issue(LayoutIssueKind::TextTruncation, measurements, None);
+                            if let Some(measurements) = text_loss(
+                                tree,
+                                text,
+                                node,
+                                &style,
+                                requires_full_text,
+                                metrics,
+                                &clips,
+                            ) {
+                                issue(LayoutIssueKind::TextTruncation, measurements, None);
+                            }
+                            if truncation::candidate(tree, node, metrics)
+                                && intersects_clips(rect, &clips)
+                            {
+                                candidates.push((node, metrics));
+                            }
                         }
                     }
                 }
@@ -352,6 +367,11 @@ pub fn inspect_layout_with_file_uris(
                 }),
         );
         pending[first..].reverse();
+    }
+    if candidates.len() > 1 {
+        result.issues.extend(truncation::collisions(
+            tree, root, text, source, file_uris, candidates,
+        ));
     }
     if text_scale > 1.0 && fixed > 0 && scalable == 0 {
         result.text_scale = Some(
@@ -410,6 +430,15 @@ fn layout_issue(
             Some(container),
             OracleStatus::Enforced,
         ),
+        TextTruncation if matches!(&measurements, Measurements::Text { measured, available, .. } if measured[1] > available[1] + TOLERANCE) => {
+            (
+                "truncated_text",
+                "shaped text exceeds the available box height",
+                Some("height"),
+                None,
+                OracleStatus::Enforced,
+            )
+        }
         TextTruncation => (
             "truncated_text",
             "shaped text exceeds the content box or line limit",
@@ -582,36 +611,101 @@ fn concentric_radius(
     None
 }
 
+fn intersects_clips(rect: Rect, clips: &[Clip]) -> bool {
+    let mut visible = edges(rect);
+    for clip in clips {
+        for (axis, [lo, hi]) in edges(clip.bounds).into_iter().enumerate() {
+            if clip.axes[axis] {
+                visible[axis][0] = visible[axis][0].max(lo);
+                visible[axis][1] = visible[axis][1].min(hi);
+            }
+        }
+    }
+    visible.iter().all(|[lo, hi]| lo < hi)
+}
+
+pub(super) fn interactive(tree: &UiTree, node: NodeId) -> bool {
+    matches!(tree.focus_mode(node), FocusMode::All | FocusMode::Click)
+        || [
+            EventKind::Click,
+            EventKind::named("press"),
+            EventKind::named("activate"),
+            EventKind::named("tap"),
+            EventKind::PointerDown,
+            EventKind::PointerUp,
+            EventKind::DoubleClick,
+        ]
+        .iter()
+        .any(|event| tree.has_node_event(node, event))
+        || matches!(
+            tree.kind(node),
+            Some(NodeKind::Viewport {
+                interactive: true,
+                ..
+            })
+        )
+        || tree.semantic_node(node).is_some_and(|semantic| {
+            semantic.actions.intersects(
+                SemanticsActions::ACTIVATE
+                    | SemanticsActions::EDIT_TEXT
+                    | SemanticsActions::SET_VALUE
+                    | SemanticsActions::INCREMENT
+                    | SemanticsActions::DECREMENT,
+            ) || matches!(
+                semantic.role,
+                SemanticsRole::Button
+                    | SemanticsRole::CheckBox
+                    | SemanticsRole::RadioButton
+                    | SemanticsRole::Switch
+                    | SemanticsRole::Link
+                    | SemanticsRole::Tab
+                    | SemanticsRole::Option
+                    | SemanticsRole::TreeItem
+                    | SemanticsRole::MenuItem
+                    | SemanticsRole::MenuItemCheckBox
+                    | SemanticsRole::MenuItemRadio
+            )
+        })
+}
+
 fn text_loss(
     tree: &UiTree,
     text: &mut TextLayoutCache,
     node: NodeId,
     style: &NodeStyle,
     requires_full_text: bool,
+    metrics: FullTextMetrics,
+    clips: &[Clip],
 ) -> Option<Measurements> {
-    let edit = tree.text_edit(node);
-    if edit.is_some_and(|edit| edit.config().is_some() || edit.is_editing()) {
-        return None;
-    }
     let bounds = tree.content_bounds(node)?;
-    let available = [bounds.width, bounds.height];
-    let metrics = text.full_text_metrics(tree, node)?;
-    if !requires_full_text && metrics.overflow != TextOverflow::Clip {
-        return None;
+    let mut available = [bounds.width, bounds.height];
+    if let Some(clip) = clips.iter().rev().find(|clip| clip.axes[1])
+        && !clip.intentional[1]
+    {
+        available[1] = available[1].min(clip.bounds.height);
     }
     let lines = metrics
         .max_lines
-        .filter(|_| edit.is_none())
+        .filter(|_| tree.text_edit(node).is_none())
         .map(|limit| [metrics.lines, limit]);
-    let overflows = [style.overflow_x, style.overflow_y];
-    (lines.is_some_and(|[actual, limit]| actual > limit)
-        || (0..2).any(|axis| {
-            (requires_full_text || overflows[axis] == Overflow::Visible)
-                && metrics.size[axis] > available[axis] + TOLERANCE
-        }))
-    .then_some(Measurements::Text {
-        available,
-        measured: metrics.size,
-        lines,
-    })
+    // Inline elision never grants permission to cut through a displayed line vertically.
+    let elide = !requires_full_text && metrics.overflow != TextOverflow::Clip;
+    let height = match lines {
+        Some([actual, limit]) if elide && actual > limit => text
+            .semantic_lines(tree, node)
+            .take(limit)
+            .map(|(_, line)| line.height)
+            .sum(),
+        _ => metrics.size[1],
+    };
+    (height > available[1] + TOLERANCE
+        || !elide
+            && (lines.is_some_and(|[actual, limit]| actual > limit)
+                || (requires_full_text || style.overflow_x == Overflow::Visible)
+                    && metrics.size[0] > available[0] + TOLERANCE))
+        .then_some(Measurements::Text {
+            available,
+            measured: metrics.size,
+            lines,
+        })
 }

@@ -9,6 +9,7 @@ mod interactive;
 mod layout;
 mod renderer;
 mod text_scale;
+mod truncation;
 mod visual;
 mod wake;
 
@@ -116,6 +117,10 @@ pub enum Measurements {
         available: [f32; 2],
         measured: [f32; 2],
         lines: Option<[usize; 2]>,
+    },
+    SiblingTruncationCollision {
+        visible: String,
+        originals: Vec<String>,
     },
     ConcentricRadius {
         outer: f32,
@@ -228,6 +233,24 @@ pub struct BaselineEvidence {
 }
 
 impl OracleFinding {
+    /// The layout-specific rule within preview's existing issue families.
+    pub fn layout_rule_id(&self) -> Option<&str> {
+        match self.rule_id.as_str() {
+            "truncated_text"
+                if matches!(
+                    self.measurements,
+                    Measurements::SiblingTruncationCollision { .. }
+                ) =>
+            {
+                Some("layout.sibling_truncation_collision")
+            }
+            "invalid_rect" | "zero_width" | "zero_height" | "clipped_child" | "truncated_text" => {
+                Some(&self.rule_id)
+            }
+            _ => None,
+        }
+    }
+
     fn new(
         rule: &str,
         verdict: OracleVerdict,
