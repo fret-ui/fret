@@ -1,4 +1,6 @@
 mod drag_drop;
+mod guides;
+pub(super) use guides::project_guides;
 pub use model::delta::{TreeDelta, TreeDeltaStats, TreeRowFlags};
 mod input;
 mod model;

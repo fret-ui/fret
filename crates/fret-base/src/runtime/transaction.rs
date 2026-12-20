@@ -2012,6 +2012,61 @@ impl BaseRuntime {
         self.advance_scrub_settlement(tree, store, PendingScrubGroup { members })
     }
 
+    // Record field lenses share a revision. A commit through one lens would
+    // invalidate its siblings' leases in the queued publication path. Settle
+    // only synchronous local steps here, with all values staged before writing.
+    fn commit_local_steps(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        members: &mut [ScrubGroupMember],
+    ) -> bool {
+        let mut writes = SmallVec::<[_; 4]>::new();
+        for member in members.iter() {
+            let ScrubGroupSettlement::Deferred(WriteRoute::LocalPath(path)) = member.state else {
+                return false;
+            };
+            let control = &self.controls[member.key.control];
+            let Some(value) = control.draft_value().cloned() else {
+                return false;
+            };
+            if store.get(path) != Some(control.accepted_value()) {
+                return false;
+            }
+            writes.push((path, control.accepted_value().clone(), value));
+        }
+        for member in members.iter() {
+            if self.mark_submitted(tree, member.key.control).is_none() {
+                return false;
+            }
+        }
+        let mut written = 0;
+        for (path, _, value) in &writes {
+            if store.commit_local_value(*path, value.clone()).is_none() {
+                break;
+            }
+            written += 1;
+        }
+        if written != writes.len()
+            || writes
+                .iter()
+                .any(|(path, _, value)| store.get(*path) != Some(value))
+        {
+            for (path, baseline, _) in writes[..written].iter().rev() {
+                let _ = store.commit_local_value(*path, baseline.clone());
+            }
+            return false;
+        }
+        for (member, (path, _, value)) in members.iter_mut().zip(writes) {
+            member.state = ScrubGroupSettlement::Applied {
+                revision: store.revision(path).unwrap_or_default(),
+                value,
+                readback: false,
+            };
+        }
+        true
+    }
+
     fn advance_scrub_settlement(
         &mut self,
         tree: &mut UiTree,
@@ -2049,6 +2104,13 @@ impl BaseRuntime {
                         })
                 })
         }) {
+            self.cancel_pending_scrub_group(tree, group, None, ChangeReason::CaptureLost);
+            return false;
+        }
+        if group.members.iter().all(|member| {
+            matches!(member.state, Deferred(WriteRoute::LocalPath(path)) if store.vector_projection(path).is_none())
+                && self.controls[member.key.control].reason() == ChangeReason::StepKey
+        }) && !self.commit_local_steps(tree, store, &mut group.members) {
             self.cancel_pending_scrub_group(tree, group, None, ChangeReason::CaptureLost);
             return false;
         }

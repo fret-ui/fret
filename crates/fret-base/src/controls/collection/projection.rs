@@ -17,6 +17,16 @@ impl Collection {
         tree: &mut UiTree,
         control: &ControlState,
     ) {
+        if self.kind == ControlKind::Listbox
+            && !self.external
+            && let Some(&marker) = tree.children(control.root).first()
+            && tree.key(marker) == Some("indent-step")
+            && let Some(fret_core::layout::AxisSizing::Fixed(fret_core::layout::Length::Px(step))) =
+                tree.style(marker).and_then(|s| s.w)
+            && step > 0.0
+        {
+            self.project_inline_guides(tree, step);
+        }
         let owner = self.editor_owner(control);
         if !self.exiting {
             for &row in &self.rows {
@@ -158,6 +168,32 @@ impl Collection {
         }
         if let Some(close) = self.parts.close {
             activation(tree, close, FocusMode::All, ControlKeys::empty());
+        }
+    }
+
+    // Walking backwards, a later sibling continues a guide only until the
+    // traversal exits its parent. Deeper descendants never extend that guide.
+    fn project_inline_guides(&self, tree: &mut UiTree, step: f32) {
+        use fret_core::layout::{AxisSizing, Length};
+        let mut following = SmallVec::<[bool; 16]>::new();
+        for row in self.rows.iter().rev() {
+            let Some(indent) = tree.find_by_key(row.node, "indent-guides") else {
+                continue;
+            };
+            let Some(AxisSizing::Fixed(Length::Px(width))) = tree.style(indent).and_then(|s| s.w)
+            else {
+                continue;
+            };
+            let depth = ((width / step).round() as usize).min(self.rows.len());
+            following.resize(depth + 1, false);
+            if let Some(layer) = tree.find_by_key(indent, "guide-strokes") {
+                let spans = (0..depth).filter_map(|i| {
+                    let continues = following[i + 1];
+                    (continues || i + 1 == depth).then_some((i, if continues { 1.0 } else { 0.5 }))
+                });
+                crate::runtime::tree_view::project_guides(tree, layer, step, spans);
+            }
+            following[depth] = true;
         }
     }
 

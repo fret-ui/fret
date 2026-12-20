@@ -76,28 +76,6 @@ export(package) component TreeOutlinerPoolRow() {
     }
 }
 
-export(package) component GuidedTreeOutlinerPoolRow() {
-    state row_key: String = ""
-    state label: String = ""
-    state label_stem: String = ""
-    state label_suffix: String = ""
-    state drop_zone: String = ""
-
-    OutlinerPoolRow(
-        row_key: row_key,
-        label: label,
-        label_stem: label_stem,
-        label_suffix: label_suffix,
-        drop_zone: drop_zone,
-        show_guides: true,
-    ) as export part item = item: Skin<Paint> {
-        export part indent = indent: Skin<Paint>
-        export part trigger = trigger: Skin<Paint>
-        export part input = input: Skin<Paint, Typography>
-        export part label = label: Skin<Paint, Typography>
-    }
-}
-
 action outliner_visibility(String) = "studio.outliner.visibility"
 
 action outliner_lock(String) = "studio.outliner.lock"
@@ -242,7 +220,6 @@ component OutlinerPoolActions(
         label_stem: label_stem,
         label_suffix: label_suffix,
         compact: true,
-        show_guides: true,
         drop_zone: drop_zone,
     ) as export part item = item: Skin<Paint> {
         export part indent = indent: Skin<Paint>
@@ -353,7 +330,7 @@ export(package) component WorkbenchOutlinerSwipePoolRow() {
     }
 }
 
-component OutlinerInlineRows(label: String, inout selection: List<RowKey> = []) wraps headless::Listbox {
+component OutlinerInlineRows(show_guides: Bool, label: String, inout selection: List<RowKey> = []) wraps headless::Listbox {
     event change(keys: List<RowKey>)
 
     col(w: 1fr, h: .fit, key: "outline-inline", value: selection, multiple: true, a11y_label: label)
@@ -362,6 +339,13 @@ component OutlinerInlineRows(label: String, inout selection: List<RowKey> = []) 
             emit write_intent(selection, keys)
             emit self::change(keys)
         }
+        frame(
+            key: "indent-step",
+            w: show_guides ? $StudioTokens.space.xl + $StudioTokens.space.sm : 0dp,
+            h: 0dp,
+            hit: .none,
+            a11y: .decorative,
+        ) {}
         slot
     }
 }
@@ -385,7 +369,7 @@ export component TreeOutliner(
     show_guides: Bool = drag_kind != null || external_drop_kind != null,
     row_template: String = compact ? (
         swipe_toggle ? "WorkbenchOutlinerSwipePoolRow" : "WorkbenchOutlinerPoolRow"
-    ) : show_guides ? "GuidedTreeOutlinerPoolRow" : "TreeOutlinerPoolRow",
+    ) : "TreeOutlinerPoolRow",
     row_capacity: Int = 32,
     content_key: String = "outliner-content",
     loading: Bool = false,
@@ -452,8 +436,11 @@ export component TreeOutliner(
                         key: "rows",
                         focusable: false,
                     ) as export part viewport: Skin<Paint> {
-                        OutlinerInlineRows(label: label, selection <=>? selection)
-                            as export part content = content: Skin<Layout, Paint> {
+                        OutlinerInlineRows(
+                            show_guides: show_guides,
+                            label: label,
+                            selection <=>? selection,
+                        ) as export part content = content: Skin<Layout, Paint> {
                             on change(keys) => emit self::select(keys)
                             fill {
                                 slot rows {
@@ -526,6 +513,14 @@ export component TreeOutliner(
                     }
                 }
                 stack(w: 1fr, h: 100%) {
+                    frame(
+                        anchor: .top_start,
+                        w: 0dp,
+                        h: 0dp,
+                        hit: .none,
+                        a11y: .decorative,
+                        opacity: show_guides ? 1.0 : 0.0,
+                    ) as part indent {}
                     scroll_view(
                         skin: StudioScrollViewportSkin,
                         w: 1fr,

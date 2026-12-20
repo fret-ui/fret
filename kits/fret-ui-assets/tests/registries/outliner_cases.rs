@@ -241,7 +241,7 @@ fn studio_tree_outliner_renames_the_active_row_inline_with_f2() {
     let mut store = gallery_data();
     let selection = store.path("gallery.outliner_selection");
     let mut ui = mount_studio_component(
-        r#"TreeOutliner(selection <=> outliner_selection) {
+        r#"TreeOutliner(selection <=> outliner_selection, show_guides: checked, drag_kind: snap_enabled ? 7 : null, external_drop_kind: results_empty ? 8 : null) {
     on rename(key: key, label: label) => emit scene_rename(key: key, label: label)
 }"#,
         store,
@@ -287,6 +287,15 @@ fn studio_tree_outliner_renames_the_active_row_inline_with_f2() {
         ui.dispatch(InputEvent::TextCommit("Main camera".into()))
             .consumed
     );
+    for name in ["checked", "snap_enabled", "results_empty"] {
+        let path=ui.store.path(name);
+        for next in [true,false] {
+            let _ = ui.store.set(path,next.into());
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.tree.focused(),Some(editor),"{name}");
+            assert_eq!(ui.tree.text_edit(editor).unwrap().draft(),"Main camera");
+        }
+    }
     key(&mut ui, KeyCode::Enter);
     ui.pump(Duration::ZERO).unwrap();
     let actions = ui.take_output().actions;

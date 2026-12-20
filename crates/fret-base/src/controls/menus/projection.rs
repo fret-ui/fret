@@ -30,6 +30,7 @@ impl Menus {
             control.accepted == UiValue::Bool(true)
         };
         if is_entry {
+            project_shortcut(tree, control.root, &mut root);
             root.pseudo.set(P::CHECKED, checked);
             root.state = self
                 .checkable()
@@ -125,6 +126,7 @@ impl Menus {
         mut entry: Projection,
         disabled: impl Fn(&UiTree, NodeId) -> bool,
     ) {
+        project_shortcut(tree, trigger, &mut entry);
         entry.pseudo.set(P::OPEN, self.open.presented);
         entry.semantics.controls.extend(control.part(CONTENT));
         entry.semantics.has_popup = Some(HasPopup::Menu);
@@ -228,4 +230,35 @@ fn has_focusable_descendant(tree: &UiTree, root: NodeId) -> bool {
         stack.extend_from_slice(tree.children(node));
     }
     false
+}
+
+/// Menu captions can use platform glyphs. Assistive technology consumes the
+/// equivalent logical key names, including on nested menu triggers.
+fn project_shortcut(tree: &UiTree, node: NodeId, projection: &mut Projection) {
+    let Some(shortcut) = tree
+        .authored_semantics(node)
+        .and_then(|entry| entry.properties.as_ref())
+        .and_then(|props| props.keyshortcuts.as_deref())
+    else {
+        return;
+    };
+    let mut chord = smol_str::SmolStrBuilder::new();
+    let mut rest = shortcut;
+    while let Some((prefix, name)) = [
+        ("Ctrl+", "Control+"),
+        ("⌥", "Alt+"),
+        ("⇧", "Shift+"),
+        ("⌘", "Meta+"),
+        ("⌃", "Control+"),
+    ]
+    .into_iter()
+    .find(|(prefix, _)| rest.starts_with(prefix))
+    {
+        chord.push_str(name);
+        rest = &rest[prefix.len()..];
+    }
+    if rest != shortcut && !rest.is_empty() {
+        chord.push_str(rest);
+        projection.semantics.properties_mut().keyshortcuts = Some(chord.finish());
+    }
 }

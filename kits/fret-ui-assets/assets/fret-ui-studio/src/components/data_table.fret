@@ -5,7 +5,7 @@ import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
 import { TableScrollBar, StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
@@ -74,14 +74,30 @@ export struct TableColumnOption {
     max_width: Number = 4096.0
 }
 
-component ColumnPicker(options: List<TableColumnOption>, inout open: Bool = false) wraps headless::Popover {
+export struct ColumnLabels {
+    configure: String = "Configure columns"
+    title: String = "Columns"
+    settings: String = "Column settings"
+    hide: String = "Hide"
+    show: String = "Show"
+    move_label: String = "Move"
+    earlier: String = "earlier"
+    later: String = "later"
+    width: String = "width"
+}
+
+component ColumnPicker(
+    labels: ColumnLabels,
+    options: List<TableColumnOption>,
+    inout open: Bool = false,
+) wraps headless::Popover {
     event visibility(id: RowKey, visible: Bool)
     event move_column(id: RowKey, index: Int)
     event resize(id: RowKey, width: Number)
     state local: Bool = false
     col &host(w: .fit, open <=>? open ?? local)
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        row &trigger(skin: StudioButtonSkin, align_y: .center, a11y_label: "Configure columns")
+        row &trigger(skin: StudioButtonSkin, align_y: .center, a11y_label: labels.configure)
             as part trigger {
             icon(
                 $Icons.settings,
@@ -91,7 +107,7 @@ component ColumnPicker(options: List<TableColumnOption>, inout open: Bool = fals
             ) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            text("Columns", selectable: false)
+            text(labels.title, selectable: false)
         }
         scroll_view(
             key: "column-picker",
@@ -100,7 +116,7 @@ component ColumnPicker(options: List<TableColumnOption>, inout open: Bool = fals
             axis: .y,
             overscroll: .contain,
             skin: StudioPopupSkin,
-            a11y_label: "Column settings",
+            a11y_label: labels.settings,
         )
             as part content
             @animation(
@@ -122,7 +138,7 @@ component ColumnPicker(options: List<TableColumnOption>, inout open: Bool = fals
             for option, index in options key option.id {
                 flow(w: 1fr, h: .fit, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                     IconButton(
-                        label: option.visible ? f"Hide {option.label}" : f"Show {option.label}",
+                        label: option.visible ? f"{labels.hide} {option.label}" : f"{labels.show} {option.label}",
                         icon: option.visible ? $Icons.eye : $Icons.eye_off,
                     ) {
                         on activate => emit self::visibility(option.id, !option.visible)
@@ -130,14 +146,14 @@ component ColumnPicker(options: List<TableColumnOption>, inout open: Bool = fals
                     text(option.label, w: clamp(4rem, 1fr, 100%), truncate: true, selectable: false)
                     row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
                         IconButton(
-                            label: f"Move {option.label} earlier",
+                            label: f"{labels.move_label} {option.label} {labels.earlier}",
                             icon: $Icons.arrow_up,
                             disabled: index == 0,
                         ) {
                             on activate => emit self::move_column(option.id, index - 1)
                         }
                         IconButton(
-                            label: f"Move {option.label} later",
+                            label: f"{labels.move_label} {option.label} {labels.later}",
                             icon: $Icons.arrow_down,
                             disabled: index + 1 == len(options),
                         ) {
@@ -145,7 +161,7 @@ component ColumnPicker(options: List<TableColumnOption>, inout open: Bool = fals
                         }
                         ScrubNumber(
                             w: max(76dp, 5rem),
-                            accessible_name: f"{option.label} width",
+                            accessible_name: f"{option.label} {labels.width}",
                             value: option.width,
                             min: option.min_width,
                             max: option.max_width,
@@ -178,6 +194,9 @@ export component DataTable(
     columns: List<StudioDataTableColumn> = [],
     icon_names: List<String?> = [],
     filters: List<TableFilterChip> = [],
+    column_labels: ColumnLabels = {},
+    remove_prefix: String = "Remove",
+    clear_filters_label: String = "Clear all",
     column_options: List<TableColumnOption> = [],
     inout columns_open: Bool = false,
     rows: List<StudioDataTableRow>? = null,
@@ -218,7 +237,11 @@ export component DataTable(
                 align_y: .center,
             ) as export part toolbar: Skin<Paint> {
                 if len(column_options) > 0 {
-                    ColumnPicker(options: column_options, open <=>? columns_open) {
+                    ColumnPicker(
+                        labels: column_labels,
+                        options: column_options,
+                        open <=>? columns_open,
+                    ) {
                         on visibility(id, visible) => emit self::column_visibility(id, visible)
                         on move_column(id, index) => emit self::move_column(id, index)
                         on resize(id, width) => emit self::column_width(id, width)
@@ -248,7 +271,13 @@ export component DataTable(
                             selectable: false,
                         )
                         IconButton(
-                            label: f"Remove {chip.label}",
+                            label: f"{remove_prefix} {chip.label}",
+                            w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                            h: clamp(
+                                studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                                .fit,
+                                .unbounded,
+                            ),
                             icon: $Icons.close,
                             icon_color: $StudioTokens.accent.text,
                         ) {
@@ -257,7 +286,7 @@ export component DataTable(
                     }
                 }
                 if len(filters) > 0 {
-                    StudioAction(label: "Clear all") {
+                    StudioAction(label: clear_filters_label) {
                         on activate => emit self::clear_filters()
                     }
                 }

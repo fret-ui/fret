@@ -510,3 +510,26 @@ fn host_bound_number_step_hold_stops_on_reject_release_and_blur() {
         assert_parked(&scene, 1000);
     }
 }
+
+#[test]
+fn rejected_discrete_step_restarts_at_the_accepted_value() {
+    let mut scene = host_number_scene();
+    down(&mut scene, "increase");
+    let first = number_commit(&mut scene, 3.0);
+    assert!(scene.base.acknowledge_write(
+        &mut scene.tree,
+        &mut scene.store,
+        first,
+        WriteOutcome::Rejected(WriteRejection {
+            code: "busy".into(),
+            message: "Retry".into()
+        })
+    ));
+    up(&mut scene, "increase");
+    assert_parked(&scene, 0);
+    down(&mut scene, "decrease");
+    let next = number_commit(&mut scene, 1.0);
+    assert_ne!(next.tx, first.tx);
+    accept_number(&mut scene, next, 1.0, 11);
+    assert_eq!(value(&scene), 1.0);
+}

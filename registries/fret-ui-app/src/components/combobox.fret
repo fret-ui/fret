@@ -209,6 +209,7 @@ export component TagInput(
     loading: Bool = false,
     loading_label: String = "Loading…",
     load_error: String = "",
+    show_error_retry: Bool = false,
     retry_label: String = "Retry",
     results_revision: Int? = null,
     query_revision: Int? = null,
@@ -232,6 +233,7 @@ export component TagInput(
             description: description,
             error: error,
             retry_label: retry_label,
+            show_error_retry: show_error_retry,
             placeholder: placeholder,
             results_height: results_height,
             open <=>? open,
@@ -312,6 +314,7 @@ component TagEditor(
     label: String = "Tags",
     description: String = "",
     error: String = "",
+    show_error_retry: Bool = false,
     retry_label: String,
     placeholder: String = "Find tags",
     selected_items: List<SelectedItem> = [],
@@ -513,7 +516,7 @@ component TagEditor(
                     overflow_wrap: .anywhere,
                     selectable: true,
                 )
-                if retry_label != "" {
+                if show_error_retry && retry_label != "" {
                     button(
                         a11y_label: retry_label,
                         skin: AppControl(high_contrast: $env.prefers_high_contrast),

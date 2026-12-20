@@ -2452,6 +2452,20 @@ action picked(RowKey)"#,
         );
         ui.pump_until_settled().unwrap();
         let row = Finder::Label("Compile").and(Finder::Role(SemanticsRole::Button));
+        let message = crate::craft_harness::find_plain_text(&ui.tree, "Compile").unwrap();
+        let bounds = ui.tree.visual_bounds(message).unwrap();
+        let start = [bounds.x + 1., bounds.y + bounds.height / 2.];
+        let end = [start[0] + 32., start[1]];
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start));
+        ui.dispatch(PointerPhase::Move([32., 0.]).at(PointerId::Mouse, end));
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));
+        ui.pump_until_settled().unwrap();
+        assert!(
+            ui.tree
+                .copy_selection(ui.root())
+                .is_some_and(|s| s.starts_with("Com"))
+        );
+        assert!(workspace_payloads(&mut ui).is_empty());
         ui.click(&row, true).unwrap();
         ui.pump_until_settled().unwrap();
         assert_eq!(workspace_payloads(&mut ui), [UiValue::U64(99)]);
@@ -2526,6 +2540,9 @@ action chosen(List<RowKey>)"#,
             },
         );
         assert!(result.consumed);
+        ui.pump_until_settled().unwrap();
+        assert!(ring_width(&ui, keyed(&ui, "reorder-list")) > 0.);
+        assert!(ring_width(&ui, row) > 0.);
         assert_eq!(
             workspace_payloads(&mut ui),
             [record([
@@ -2719,13 +2736,17 @@ action invoke(Bool)"#,
         r#"IconButton(key: "named", label: "Build", icon_name: glyph) {
     on activate => emit invoke(true)
 }
-ToolStrip(compact: true, icon_names: [glyph], tools: [
-    {id: 3u64, label: "Tool", shortcut: null, checked: null},
+ToolStrip(compact: true, active_key: 3u64, icon_names: [glyph], tools: [
+    {id: 3u64, label: "Tool", shortcut: null, checked: null, disabled: true},
 ])"#,
         store,
     );
     ui.pump_until_settled().unwrap();
     let button = keyed(&ui, "named");
+    let tool = only(&ui, Finder::Label("Tool"));
+    let marker = ui.tree.style(tool).unwrap().border_color;
+    let panel = Color::from_srgb8(17, 17, 20, 255);
+    assert!(crate::craft_harness::color_contrast(marker, panel) > 3.);
     for (value, paths) in [("single", 1), ("double", 2)] {
         if paths == 2 {
             assert!(ui.store.set(name, UiValue::from(value)));
@@ -2737,4 +2758,30 @@ ToolStrip(compact: true, icon_names: [glyph], tools: [
         ui.click(&Finder::Id(button), true).unwrap();
         assert_eq!(workspace_payloads(&mut ui), [UiValue::Bool(true)]);
     }
+}
+
+#[test]
+fn workspace_sort_preserves_named_column_icon_in_both_directions() {
+    let [ascending, descending] = ["Ascending", "Descending"].map(|direction| {
+        let mut store = DataStore::new();
+        store.publish_icon_svg(
+            "column",
+            br#"<svg viewBox="0 0 24 24"><path d="M2 2H22V10H2Z"/><path d="M2 14H22V22H2Z"/></svg>"#,
+        ).unwrap();
+        let mut ui = mount(
+            "studio",
+            "dark",
+            r#"import "@fret_ui/studio""#,
+            &format!(r#"DataTable(rows: [], icon_names: ["column"], columns: [
+                {{id: 1u64, label: "Name", sortable: true, sort_direction: .{direction}}},
+            ])"#),
+            store,
+        );
+        ui.pump_until_settled().unwrap();
+        let icons = ui.draw_list().icons();
+        assert!(icons.iter().any(|icon| icon.paths().len() == 2));
+        icons.iter().map(|icon| icon.id()).collect::<Vec<_>>()
+    });
+    assert!(ascending.iter().any(|id| !descending.contains(id)));
+    assert!(descending.iter().any(|id| !ascending.contains(id)));
 }

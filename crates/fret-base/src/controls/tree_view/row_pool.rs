@@ -69,7 +69,7 @@ fn canvas_window(axis: &VirtualAxis, offset: f64, extent: f64) -> (f64, f64) {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RowParts {
     pub(super) item: NodeId,
-    indent: Option<NodeId>,
+    pub(super) indent: Option<NodeId>,
     pub(super) trigger: Option<NodeId>,
     pub(super) input: Option<NodeId>,
     pub(super) toggle: Option<NodeId>,

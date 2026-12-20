@@ -115,6 +115,10 @@ impl TreeView {
         let Some(rows) = &self.rows else {
             return;
         };
+        let show_guides = control
+            .part(INDENT)
+            .and_then(|node| tree.style(node))
+            .is_some_and(|style| style.opacity > 0.0);
         let tree_focused = focus_seat.is_some();
         let cursor = |entry: &Entry| {
             Some(LogicalFocusRow {
@@ -136,6 +140,19 @@ impl TreeView {
                 continue;
             };
             let entry = &self.model.entries[self.model.visible[info.index]];
+            if let Some(indent) = parts.indent
+                && let Some(layer) = tree.find_by_key(indent, "guide-strokes")
+            {
+                tree.set_control_hidden(layer, !show_guides);
+                if show_guides && let Some(guides) = self.indent_guides(&entry.row.key) {
+                    project_guides(
+                        tree,
+                        layer,
+                        self.indentation,
+                        guides.spans.iter().map(|span| (span.depth, span.span.end)),
+                    );
+                }
+            }
             let branch = entry.kept_children != 0;
             let eligible = self.topology(tree).focusable(key);
             let expandable = branch && self.model.query.is_empty() && eligible;

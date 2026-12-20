@@ -328,7 +328,7 @@ component LogToolbar(compact: Bool, filters: Bool) {
 
 // Keep the selected row mounted during event publication and preserve scroll position.
 // Like TimelineSplitPanel, only expose a resize target while both panes are visible.
-component LogSplit(open: Bool, height: Size) wraps headless::SplitPane {
+component LogSplit(resize_label: String, open: Bool, height: Size) wraps headless::SplitPane {
     state ratio: Number = 0.5
     col(
         w: 1fr,
@@ -350,7 +350,7 @@ component LogSplit(open: Bool, height: Size) wraps headless::SplitPane {
             hit_slop: 3.5dp,
             cursor: .row_resize,
             bg: $StudioTokens.border.separator,
-            a11y_label: "Resize log details",
+            a11y_label: resize_label,
         ) as export part handle: Skin<Paint> {
             when .hover { bg: $StudioTokens.accent.text }
             when .pressed || .active { bg: $StudioTokens.focus.color }
@@ -362,8 +362,14 @@ component LogSplit(open: Bool, height: Size) wraps headless::SplitPane {
                 }
             }
         }
-        col(w: 1fr, h: 1fr, display: open ? .auto : .none, overflow: .clip, hit: .passthrough)
-            as part second {
+        col(
+            key: "collapse-when-empty",
+            w: 1fr,
+            h: 1fr,
+            display: open ? .auto : .none,
+            overflow: .clip,
+            hit: .passthrough,
+        ) as part second {
             if open {
                 slot details
             }
@@ -371,9 +377,9 @@ component LogSplit(open: Bool, height: Size) wraps headless::SplitPane {
     }
 }
 
-component LogPanes(open: Bool, inline_rows: Bool, height: Size) {
+component LogPanes(resize_label: String, open: Bool, inline_rows: Bool, height: Size) {
     if inline_rows || open {
-        LogSplit(open: open, height: height) {
+        LogSplit(resize_label: resize_label, open: open, height: height) {
             fill list {
                 slot list(size: 1fr)
             }
@@ -443,6 +449,27 @@ component LogDetails(entry: LogEntry, metadata: LogMetadata) {
     }
 }
 
+fn log_selected(
+    entry: LogEntry,
+    index: Int,
+    current: RowKey?,
+    controlled: Bool,
+    fallback: Int,
+    levels: LogLevels,
+) -> Bool {
+    current == entry.id && (entry.id != 0u64 || (!controlled && index == fallback)) && log_visible(
+        entry.level,
+        levels,
+    )
+}
+
+component LogDetailsToggle(open: Bool, label: String, height: Length) {
+    event toggle(next: Bool)
+    IconButton(label: label, icon: open ? $Icons.chevron_down : $Icons.chevron_up, h: height) {
+        on activate => emit self::toggle(!open)
+    }
+}
+
 export component LogConsole(
     info_label: String = "Info",
     warnings_label: String = "Warnings",
@@ -450,10 +477,18 @@ export component LogConsole(
     success_label: String = "Success",
     show_prefix: String = "Show",
     search_label: String = "Search log messages",
+    details_label: String = "Show details",
+    hide_details_label: String = "Hide details",
+    resize_details_label: String = "Resize log details",
+    details_view_label: String = "Log details",
+    collapse_label: String = "Collapse repeated messages",
+    collapse_caption: String = "Collapse",
+    new_suffix: String = "new",
+    search_placeholder: String = "Search logs…",
     label: String = "Output",
     count: String? = null,
     /// Supply rows matching the trimmed, case-insensitive query from `search`.
-    rows: List<LogEntry> = [],
+    rows: List<LogEntry>? = null,
     /// Metadata follows the query result order, before severity filtering.
     metadata: List<LogMetadata> = [],
     clear_label: String = "Clear",
@@ -483,7 +518,9 @@ export component LogConsole(
     state fallback: Int = 0
     state local_selected: RowKey? = null
     state local_open: Bool = false
-    let current = is_provided(selected) ? selected : local_selected
+    let entries: List<LogEntry> = rows ?? []
+    let controlled = is_provided(selected)
+    let current = controlled ? selected : local_selected
     let expanded = is_provided(details_open) ? details_open : local_open
     event clear()
     event latest()
@@ -503,7 +540,8 @@ export component LogConsole(
     ) && (!error || severity_counts.error?.raw == 0) && (
         !success || severity_counts.success?.raw == 0
     )
-    let show_empty = empty || len(rows) == 0 || no_visible_levels
+    let show_empty = empty || len(entries) == 0 || no_visible_levels
+    let has_selection = current != null && (rows == null || !show_empty)
     let check_filtered = filters && !(info && warning && error && success) && (
         (info && severity_counts.info == null) || (warning && severity_counts.warning == null) || (
             error && severity_counts.error == null
@@ -551,7 +589,7 @@ export component LogConsole(
                     skin: StudioInputSkin,
                     value <=>? search using .change,
                     a11y_label: search_label,
-                    placeholder: "Search logs…",
+                    placeholder: search_placeholder,
                 ) as export part search: Skin<Paint, Typography> {
                     when container.w < 108dp { w: 100% }
                     when container.w < 6rem { w: 100% }
@@ -595,7 +633,7 @@ export component LogConsole(
                 }
                 if collapsible {
                     ToggleButton(
-                        label: "Collapse repeated messages",
+                        label: collapse_label,
                         icon: $Icons.chevron_down,
                         checked: collapse,
                         w: .fit,
@@ -606,7 +644,11 @@ export component LogConsole(
                             emit self::filters_change()
                         }
                         fill {
-                            text("Collapse", color: $StudioTokens.text.primary, selectable: false)
+                            text(
+                                collapse_caption,
+                                color: $StudioTokens.text.primary,
+                                selectable: false,
+                            )
                         }
                     }
                 }
@@ -614,7 +656,7 @@ export component LogConsole(
             fill actions {
                 if new_count > 0 {
                     StudioAction(
-                        label: f"{new_count} new",
+                        label: f"{new_count} {new_suffix}",
                         h: header_action_height,
                         pad_x: action_padding,
                     ) {
@@ -628,20 +670,49 @@ export component LogConsole(
                         h: header_action_height,
                         pad_x: action_padding,
                     ) {
-                        on activate => emit self::clear()
+                        on activate => {
+                            if !controlled {
+                                set local_selected = null
+                            }
+                            if !is_provided(details_open) {
+                                set local_open = false
+                            }
+                            emit self::clear()
+                        }
                     }
                 }
-                if current != null {
-                    IconButton(
-                        label: expanded ? "Hide details" : "Show details",
-                        icon: expanded ? $Icons.chevron_down : $Icons.chevron_up,
-                        h: header_action_height,
-                    ) {
-                        on activate => {
-                            let next = !expanded
-                            set local_open = next
-                            emit write_intent(details_open, next)
-                            emit self::details_change(next)
+                if has_selection {
+                    for match_row, index in entries key index {
+                        if log_selected(match_row, index, current, controlled, fallback, levels) {
+                            LogDetailsToggle(
+                                open: expanded,
+                                label: expanded ? hide_details_label : details_label,
+                                height: header_action_height,
+                            ) {
+                                on toggle(next) => {
+                                    if !is_provided(details_open) {
+                                        set local_open = next
+                                    }
+                                    emit write_intent(details_open, next)
+                                    emit self::details_change(next)
+                                }
+                            }
+                        }
+                    }
+                    if rows == null {
+                        IconButton(
+                            label: expanded ? hide_details_label : details_label,
+                            icon: expanded ? $Icons.chevron_down : $Icons.chevron_up,
+                            h: header_action_height,
+                        ) {
+                            on activate => {
+                                let next = !expanded
+                                if !is_provided(details_open) {
+                                    set local_open = next
+                                }
+                                emit write_intent(details_open, next)
+                                emit self::details_change(next)
+                            }
                         }
                     }
                 }
@@ -649,8 +720,9 @@ export component LogConsole(
             }
         }
         LogPanes(
-            inline_rows: len(rows) > 0,
-            open: expanded && current != null && (!show_empty || len(rows) == 0),
+            resize_label: resize_details_label,
+            inline_rows: rows != null,
+            open: expanded && has_selection,
             height: view_height,
         ) {
             fill list(view_size) {
@@ -677,13 +749,13 @@ export component LogConsole(
                                     // the empty state has a full line to itself, even without counts.
                                     flow(w: 1fr, dir: .row, wrap: true, align_y: .stretch) {
                                         if !show_empty {
-                                            for entry, index in rows key (
+                                            for entry, index in entries key (
                                                 entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
                                             ) {
                                                 if log_visible(entry.level, levels) {
                                                     let offset = index % 16
                                                     LogScan(
-                                                        rows: rows,
+                                                        rows: entries,
                                                         metadata: metadata,
                                                         entry: entry,
                                                         levels: levels,
@@ -694,7 +766,7 @@ export component LogConsole(
                                                         fill result(previous) {
                                                             if previous == 0 {
                                                                 LogScan(
-                                                                    rows: rows,
+                                                                    rows: entries,
                                                                     metadata: metadata,
                                                                     entry: entry,
                                                                     levels: levels,
@@ -711,7 +783,9 @@ export component LogConsole(
                                                                         LogSelection(
                                                                             entry: entry,
                                                                             selected: current == entry.id && (
-                                                                                entry.id != 0u64 || index == fallback
+                                                                                entry.id != 0u64 || (
+                                                                                    !controlled && index == fallback
+                                                                                )
                                                                             ),
                                                                             w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
                                                                         ) {
@@ -719,9 +793,17 @@ export component LogConsole(
                                                                                 emit self::select(
                                                                                     entry.id,
                                                                                 )
-                                                                                set fallback = index
-                                                                                set local_selected = entry.id
-                                                                                set local_open = true
+                                                                                if !is_provided(
+                                                                                    selected,
+                                                                                ) {
+                                                                                    set fallback = index
+                                                                                    set local_selected = entry.id
+                                                                                }
+                                                                                if !is_provided(
+                                                                                    details_open,
+                                                                                ) {
+                                                                                    set local_open = true
+                                                                                }
                                                                                 emit write_intent(
                                                                                     selected,
                                                                                     entry.id
@@ -735,7 +817,7 @@ export component LogConsole(
                                                                                 )
                                                                             }
                                                                             LogRow(
-                                                                                selectable: false,
+                                                                                selectable: true,
                                                                                 icon_name: metadata_at(
                                                                                     metadata,
                                                                                     index,
@@ -783,14 +865,23 @@ export component LogConsole(
                 }
             }
             fill details {
-                StudioScrollArea(label: "Log details", h: 1fr) {
-                    fill {
-                        slot details {
-                            for entry, index in rows key (
-                                entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
-                            ) {
-                                if current == entry.id && (entry.id != 0u64 || index == fallback) {
-                                    LogDetails(entry: entry, metadata: metadata_at(metadata, index))
+                if rows == null {
+                    StudioScrollArea(label: details_view_label, h: 1fr) {
+                        fill {
+                            slot details
+                        }
+                    }
+                } else {
+                    for entry, index in entries key index {
+                        if log_selected(entry, index, current, controlled, fallback, levels) {
+                            StudioScrollArea(label: details_view_label, h: 1fr) {
+                                fill {
+                                    slot details {
+                                        LogDetails(
+                                            entry: entry,
+                                            metadata: metadata_at(metadata, index),
+                                        )
+                                    }
                                 }
                             }
                         }

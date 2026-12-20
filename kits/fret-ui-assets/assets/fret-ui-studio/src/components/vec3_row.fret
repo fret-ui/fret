@@ -83,6 +83,8 @@ export(package) component VectorRow(
     unit: String? = null,
     inout proportional: Bool = false,
     inout linked: Bool = false,
+    increase_label: String = "Increase",
+    decrease_label: String = "Decrease",
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,
@@ -106,6 +108,14 @@ export(package) component VectorRow(
     event toggle_proportional()
 
     let effective_proportional = (is_provided(linked) ? linked : proportional) && !wrap_around
+    // Each joined field owns a handle, two borders and a readable numeric editor.
+    // Compare in dp. Budget two 1px borders and a 2px inter-field gap.
+    let stepper = show_steppers ? ($env.pointer_coarse ? 44 : 22) : 0
+    let em = 16.0 * $view.text_a11y_scale
+    let axis_min = em + stepper + 2 + max(38.0, 2.25 * em)
+    let pair_min = axis_min * 2 + 2
+    let triple_min = axis_min * 3 + 4
+    let quad_min = pair_min * 2 + 2
     let link_disabled = disabled || read_only || wrap_around
     let settings: ScrubSettings = {
         label: label,
@@ -129,6 +139,8 @@ export(package) component VectorRow(
         default_value: default_value,
         unit: unit,
         proportional: effective_proportional,
+        increase_label: increase_label,
+        decrease_label: decrease_label,
         show_steppers: show_steppers,
         invalid: invalid || error != "",
         wrap_around: wrap_around,
@@ -197,13 +209,35 @@ export(package) component VectorRow(
                     font_numeric: .tabular,
                 ) {
                     // Keep the vertical sweep gesture available below three 72dp targets.
-                    when dimensions == 3 { when container.w >= 216dp { dir: .row } }
+                    when dimensions == 3 {
+                        when triple_min <= 216 { when container.w >= 216dp { dir: .row } }
+                        when triple_min <= 240 { when container.w >= 240dp { dir: .row } }
+                        when triple_min <= 304 { when container.w >= 304dp { dir: .row } }
+                        when triple_min <= 456 { when container.w >= 456dp { dir: .row } }
+                        when triple_min <= 600 { when container.w >= 600dp { dir: .row } }
+                    }
                     when dimensions != 3 {
-                        when container.w >= 120dp && container.w >= 7.5rem { dir: .row }
+                        when pair_min <= 120 { when container.w >= 120dp { dir: .row } }
+                        when pair_min <= 168 { when container.w >= 168dp { dir: .row } }
+                        when pair_min <= 216 { when container.w >= 216dp { dir: .row } }
+                        when pair_min <= 304 { when container.w >= 304dp { dir: .row } }
+                        when pair_min <= 456 { when container.w >= 456dp { dir: .row } }
                     }
                     when dimensions == 4 {
-                        when container.w >= 120dp && container.w >= 7.5rem {
-                            gap_y: $StudioTokens.space.xs / 2
+                        when pair_min <= 120 {
+                            when container.w >= 120dp { gap_y: $StudioTokens.space.xs / 2 }
+                        }
+                        when pair_min <= 168 {
+                            when container.w >= 168dp { gap_y: $StudioTokens.space.xs / 2 }
+                        }
+                        when pair_min <= 216 {
+                            when container.w >= 216dp { gap_y: $StudioTokens.space.xs / 2 }
+                        }
+                        when pair_min <= 304 {
+                            when container.w >= 304dp { gap_y: $StudioTokens.space.xs / 2 }
+                        }
+                        when pair_min <= 456 {
+                            when container.w >= 456dp { gap_y: $StudioTokens.space.xs / 2 }
                         }
                     }
                     VectorAxisField(
@@ -247,8 +281,15 @@ export(package) component VectorRow(
                     if dimensions == 4 {
                         // Keep linked axes siblings and wrap the four fields in pairs.
                         frame(w: 100%, h: 0dp, display: .none, hit: .none, a11y: .decorative) {
-                            when container.w >= 120dp && container.w >= 7.5rem { display: .auto }
-                            when container.w >= 240dp && container.w >= 15rem { display: .none }
+                            when pair_min <= 120 { when container.w >= 120dp { display: .auto } }
+                            when pair_min <= 168 { when container.w >= 168dp { display: .auto } }
+                            when pair_min <= 216 { when container.w >= 216dp { display: .auto } }
+                            when pair_min <= 304 { when container.w >= 304dp { display: .auto } }
+                            when pair_min <= 456 { when container.w >= 456dp { display: .auto } }
+                            when quad_min <= 240 { when container.w >= 240dp { display: .none } }
+                            when quad_min <= 456 { when container.w >= 456dp { display: .none } }
+                            when quad_min <= 600 { when container.w >= 600dp { display: .none } }
+                            when quad_min <= 760 { when container.w >= 760dp { display: .none } }
                         }
                     }
                     if dimensions >= 3 {
@@ -333,6 +374,8 @@ export component Vec3Row(
     unit: String? = null,
     inout proportional: Bool = false,
     inout linked: Bool = false,
+    increase_label: String = "Increase",
+    decrease_label: String = "Decrease",
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,
@@ -384,6 +427,8 @@ export component Vec3Row(
         unit: unit,
         proportional <=>? proportional,
         linked <=>? linked,
+        increase_label: increase_label,
+        decrease_label: decrease_label,
         show_steppers: show_steppers,
         error: error,
         invalid: invalid,

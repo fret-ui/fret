@@ -315,8 +315,13 @@ fn assert_vector_row_scrub_and_reflow(theme: &str) {
             r#"
 export component {entry}() {{
     col(w: 100vw, direction: .{direction}, gap: 8px) @theme(apply: {palette}) {{
-        Vec2Row(value <=> offset, drag_speed: 0.125)
-        Vec4Row(value <=> rotation, drag_speed: 0.125)
+        frame(anchor: .top_start,size: 0dp, key: "ink-X", bg: $StudioTokens.axis.x.ink)
+        frame(anchor: .top_start,size: 0dp, key: "ink-Y", bg: $StudioTokens.axis.y.ink)
+        frame(anchor: .top_start,size: 0dp, key: "ink-Z", bg: $StudioTokens.axis.z.ink)
+        frame(anchor: .top_start,size: 0dp, key: "ink-W", bg: $StudioTokens.axis.w.ink)
+        frame(anchor: .top_start,size: 0dp, key: "ink-disabled", bg: $StudioTokens.text.disabled)
+        Vec2Row(value <=> offset, drag_speed: 0.125, disabled: muted)
+        Vec4Row(value <=> rotation, drag_speed: 0.125, disabled: muted)
     }}
 }}
 "#,
@@ -324,8 +329,9 @@ export component {entry}() {{
     });
     let source = format!(
         r#"@fret(1)
-import {{ Vec2, Vec2Row, Vec4, Vec4Row }} from "@fret_ui/studio"
+import {{ StudioTokens, Vec2, Vec2Row, Vec4, Vec4Row }} from "@fret_ui/studio"
 import {{ {palette} }} from "@fret_ui/studio/themes"
+extern muted: Bool
 extern readonly initial_offset: Vec2
 extern readonly initial_rotation: Vec4
 state offset: Vec2 = initial_offset
@@ -338,6 +344,8 @@ state rotation: Vec4 = initial_rotation
         crate::package_fixtures::compile(&source, crate::package_fixtures::standard_tags());
     for (entry, direction) in cases {
         let mut store = DataStore::new();
+        let muted = store.path("muted");
+        assert!(store.set(muted, false.into()));
         let offset = store.path("initial_offset");
         let rotation = store.path("initial_rotation");
         assert!(store.set(offset, UiValue::Vec2([1.0, 2.0])));
@@ -381,21 +389,38 @@ state rotation: Vec4 = initial_rotation
                 );
             }
         }
-        let inks = axes.map(|frame| {
-            let control = ui.base.control(ui.tree.parent(frame).unwrap()).unwrap();
-            let state = ui.base.state(control).unwrap();
-            let handle = state.part(PartId("handle")).unwrap();
-            let input = state.part(PartId("input")).unwrap();
-            assert_eq!(ui.tree.style(input).unwrap().border_color.a, 0.0);
-            assert_eq!(ui.tree.style(frame).unwrap().border_color.a, 1.0);
-            ui.tree.style(handle).unwrap().text_color
-        });
-        for (index, ink) in inks.iter().enumerate() {
-            assert!(
-                !inks[..index].contains(ink),
-                "{theme}/{direction}: {inks:?}"
-            );
+        for disabled in [false, true] {
+            if disabled {
+                assert!(ui.store.set(muted, true.into()));
+                ui.pump_until_settled().unwrap();
+            }
+            for (frame, axis) in offsets
+                .into_iter()
+                .chain(axes)
+                .zip(["X", "Y", "X", "Y", "Z", "W"])
+            {
+                let control = ui.base.control(ui.tree.parent(frame).unwrap()).unwrap();
+                let state = ui.base.state(control).unwrap();
+                let handle = state.part(PartId("handle")).unwrap();
+                let input = state.part(PartId("input")).unwrap();
+                assert_eq!(ui.tree.style(input).unwrap().border_color.a, 0.0);
+                assert_eq!(ui.tree.style(frame).unwrap().border_color.a, 1.0);
+                let text = ui.tree.children(handle)[0];
+                assert_eq!(ui.tree.text_content(text).unwrap().as_str(), axis);
+                let token = if disabled { "disabled" } else { axis };
+                let sample = ui
+                    .tree
+                    .find_by_key(ui.root(), &format!("ink-{token}"))
+                    .unwrap();
+                assert_eq!(
+                    ui.tree.style(text).unwrap().text_color,
+                    ui.tree.style(sample).unwrap().background,
+                    "{theme}/{direction}/{token}"
+                );
+            }
         }
+        assert!(ui.store.set(muted, false.into()));
+        ui.pump_until_settled().unwrap();
 
         for frame in [offsets[0], axes[3]] {
             let control = ui.base.control(ui.tree.parent(frame).unwrap()).unwrap();

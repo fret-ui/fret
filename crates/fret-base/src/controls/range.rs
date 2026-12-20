@@ -661,6 +661,7 @@ struct Split {
     backwards: bool,
     accepted: Option<(u32, f64)>,
     collapsed: bool,
+    second_hidden: bool,
     last_expanded: Option<f64>,
     layout: Option<Box<SplitLayout>>,
 }
@@ -774,6 +775,14 @@ impl SplitLayout {
 }
 
 impl Split {
+    // Opt in on the second pane so a keyed details slot can disappear without
+    // remounting the first pane or losing the user's split ratio.
+    fn hide_empty_pane(tree: &UiTree, pane: Option<NodeId>) -> bool {
+        pane.is_some_and(|pane| {
+            tree.key(pane) == Some("collapse-when-empty") && tree.children(pane).is_empty()
+        })
+    }
+
     fn observe(&mut self, generation: u32, ratio: f64, step: f64) {
         if self.accepted == Some((generation, ratio)) {
             return;
@@ -1255,6 +1264,13 @@ impl Range {
                 }
             }
             Model::Split(split) => {
+                let hidden = Split::hide_empty_pane(tree, part(SECOND));
+                if hidden || split.second_hidden {
+                    for node in [part(HANDLE), part(SECOND)].into_iter().flatten() {
+                        tree.set_control_hidden(node, hidden);
+                    }
+                    split.second_hidden = hidden;
+                }
                 split.backwards = horizontal_reversed(self.axis, is_rtl(tree, root));
                 let ratio = split.numeric(self.step, scalar(value).unwrap_or(0.5)).value;
                 let minima = split
@@ -1316,6 +1332,15 @@ impl Range {
                         .value;
                     scroll
                 };
+                // A virtual bar portalled over a scroll view keeps its logical
+                // range, but its visibility follows the actual laid-out content.
+                if viewport.is_none()
+                    && let Some(host) = tree.parent(root).and_then(|layer| tree.portal_host(layer))
+                    && tree.scroll_viewport_rect(host.panel()).is_some()
+                {
+                    let limit = tree.scroll_limit(host.panel())[axis_index(self.axis)];
+                    tree.set_control_hidden(root, limit == 0.0);
+                }
                 prepare_scroll_parts(tree, viewport, track, thumb);
                 if let Some(overlay) = &mut self.overlay {
                     overlay.project(
@@ -2416,6 +2441,7 @@ impl BaseRuntime {
                     continue;
                 }
                 let handle = control.part(HANDLE);
+                let second = control.part(SECOND);
                 if let Behavior::Range(range) = &mut control.behavior
                     && let Model::Split(split) = &mut range.model
                 {
@@ -2433,7 +2459,8 @@ impl BaseRuntime {
                             )
                         });
                     let backwards = horizontal_reversed(range.axis, is_rtl(tree, root));
-                    if split.extent == extent
+                    if split.second_hidden == Split::hide_empty_pane(tree, second)
+                        && split.extent == extent
                         && split.backwards == backwards
                         && split
                             .layout

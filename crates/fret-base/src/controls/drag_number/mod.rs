@@ -809,7 +809,11 @@ impl DragNumber {
 
     pub(crate) fn button_step(&self, control: &ControlState, part: PartId) -> Option<EditProposal> {
         self.can_step(control).then_some(())?;
-        self.step_proposal(control.displayed_value(), button_steps(part)?, false)
+        self.step_proposal(
+            self.step_view(control).displayed,
+            button_steps(part)?,
+            false,
+        )
     }
 
     pub(crate) fn button_step_pending(&self, control: &ControlState, part: PartId) -> bool {
@@ -842,10 +846,28 @@ impl DragNumber {
         }
     }
 
+    pub(crate) fn rejected_step(&self, control: &ControlState) -> bool {
+        control.issue().is_some()
+            && control.draft.as_ref().is_some_and(|draft| {
+                draft.reason == ChangeReason::StepKey
+                    && draft.phase == DraftPhase::Editing
+                    && draft.text.is_none()
+                    && draft.scrub.is_none()
+            })
+    }
+
+    pub(crate) fn step_view<'a>(&self, control: &'a ControlState) -> ControlReadView<'a> {
+        let mut view = control.read_view();
+        if self.rejected_step(control) {
+            view.displayed = view.accepted;
+        }
+        view
+    }
+
     pub fn can_step(&self, control: &ControlState) -> bool {
         control.writable()
             && self.pressed.is_none()
-            && (control.draft.is_none()
+            && (control.draft.is_none() || self.rejected_step(control)
                 || control.draft.as_ref().is_some_and(|draft| {
                     draft.phase == DraftPhase::Editing
                         && draft.scrub.is_none()
@@ -929,17 +951,14 @@ impl DragNumber {
                     accepted,
                     self.value(value),
                     self.step * steps,
-                    ChangeReason::Programmatic,
+                    ChangeReason::StepKey,
                 );
             }
             (SemanticsActions::INCREMENT | SemanticsActions::DECREMENT, Some(value)) => (
                 numeric.action_value(SemanticsActions::SET_VALUE, Some(value))?,
-                ChangeReason::Programmatic,
+                ChangeReason::StepKey,
             ),
-            (action, None) => (
-                numeric.action_value(action, None)?,
-                ChangeReason::Programmatic,
-            ),
+            (action, None) => (numeric.action_value(action, None)?, ChangeReason::StepKey),
             _ => return None,
         };
         Some(EditProposal::absolute(
@@ -1077,11 +1096,12 @@ impl DragNumber {
                         | SemanticsActions::DECREMENT;
                 }
             }
-            let error = control
-                .issue
-                .is_some()
-                .then(|| control.part(NUMBER_FEEDBACK))
-                .flatten();
+            let error = control.part(NUMBER_FEEDBACK).filter(|&node| {
+                matches!(
+                    tree.text_content(node),
+                    Some(TextContent::Plain(text)) if !text.trim().is_empty()
+                )
+            });
             let mixed_value_text = mixed
                 && tree
                     .authored_semantics(input)
