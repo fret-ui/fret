@@ -2009,3 +2009,129 @@ export component Scene() {
     assert!(required_bounds(&ui, keyed(&ui, "editor")).width >= 72.);
     capture_fixture(&mut ui, "p49-coarse.png");
 }
+
+#[test]
+fn studio_collection_templates_keep_their_headless_and_window_contracts() {
+    let source = |name: &str| {
+        let template = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../registries/fret-ui-studio/src/components")
+                .join(format!("{name}.fret")),
+        )
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect::<String>();
+        for prefix in [
+            "text(\"",
+            "a11y_label:\"",
+            "placeholder:\"",
+            "label:String=\"",
+        ] {
+            for literal in template.split(prefix).skip(1) {
+                let value = literal.split('"').next().unwrap();
+                assert!(
+                    !value.chars().any(|ch| ch.is_ascii_alphabetic()),
+                    "{name}: localize {value:?} with t(...)"
+                );
+            }
+        }
+        template
+    };
+    let breadcrumb = source("breadcrumb");
+    assert!(breadcrumb.contains("componentBreadcrumbSegment("));
+    assert!(breadcrumb.contains("wrapsheadless::Button"));
+    assert!(breadcrumb.contains("onpress=>emitself::activate()"));
+    assert!(!breadcrumb.contains("button("));
+    for (file, rows) in [
+        ("command_palette", 1),
+        ("data_table", 1),
+        ("asset_picker_popover", 1),
+        ("log_console", 1),
+        ("devtools", 2),
+    ] {
+        let template = source(file);
+        assert!(template.matches("in@virtual(").count() >= rows, "{file}");
+    }
+    let devtools = source("devtools");
+    assert!(devtools.contains("keypath.id@bounded(max:128)"));
+    assert!(source("context_menu").contains("wrapsheadless::MenuItem"));
+    assert!(source("menu_bar").contains("wrapsheadless::MenuBar"));
+    let outliner = source("workbench_outliner");
+    assert!(outliner.contains("mode:TreeOutlinerMode=.Virtual"));
+}
+
+#[test]
+fn studio_breadcrumb_skips_disabled_links_and_activates_once_per_key() {
+    let source = r#"@fret(1)
+import { Breadcrumb } from "@fret_ui/studio"
+action visit(RowKey) = "studio.visit"
+export component Scene() {
+    Breadcrumb(
+        items: [
+            { id: 11u64, label: "Root" },
+            { id: 22u64, label: "Locked" },
+            { id: 33u64, label: "Objects" },
+            { id: 44u64, label: "Mesh" },
+        ],
+        links: LINKS,
+        disabled_segments: [false, true],
+    ) {
+        on select(id) => emit visit(id)
+    }
+}
+"#;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (links, role) in [
+            ("true", SemanticsRole::Link),
+            ("false", SemanticsRole::Button),
+        ] {
+            let mut ui = SceneBuilder::new(&source.replace("LINKS", links), [520, 80])
+                .direction(direction)
+                .mount();
+            let icons: Vec<_> = craft_harness::paint_commands(&ui)
+                .filter_map(|(cmd, transform)| {
+                    matches!(
+                        cmd,
+                        DrawCmd::GlyphRun {
+                            source: GlyphRunSource::Icon { .. },
+                            ..
+                        }
+                    )
+                    .then_some(transform.to_cols_array()[0])
+                })
+                .collect();
+            assert_eq!(icons.len(), 3);
+            assert!(
+                icons
+                    .iter()
+                    .all(|scale| (*scale < 0.0) == (direction == Direction::Rtl))
+            );
+            let first_key = if role == SemanticsRole::Link {
+                KeyCode::Enter
+            } else {
+                KeyCode::Space
+            };
+            for (label, code, id) in [
+                ("Root", first_key, 11u64),
+                ("Objects", KeyCode::Enter, 33u64),
+            ] {
+                let link = only(&ui, Finder::Role(role).and(Finder::Label(label)));
+                key_down(&mut ui, KeyCode::Tab);
+                assert_eq!(ui.tree.focused(), Some(link));
+                assert!(
+                    ui.tree
+                        .pseudo_state(link)
+                        .contains(PseudoState::FOCUS_VISIBLE)
+                );
+                key_down(&mut ui, code.clone());
+                ui.dispatch(InputEvent::KeyUp {
+                    stroke: KeyStroke::logical(code, Modifiers::default()),
+                });
+                ui.pump(Duration::ZERO).unwrap();
+                assert_action(&mut ui, "studio.visit", Some(id.into()));
+            }
+        }
+    }
+}

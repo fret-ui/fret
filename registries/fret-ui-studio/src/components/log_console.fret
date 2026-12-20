@@ -150,23 +150,26 @@ export component LogRow(
     icon_name: String? = null,
     entry: LogEntry = {},
     repeat_label: String = entry.repeats > 1 ? f"×{entry.repeats}" : "",
+    single_line: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     let meta_width = max(58dp, 3.625rem)
     col(w: 1fr, pad_x: $StudioTokens.space.sm, ...root) as export part entry: Skin<Paint> {
-        flow(w: 1fr, dir: .row, wrap: true, align_y: .start, gap: $StudioTokens.space.md)
+        flow(w: 1fr, dir: .row, wrap: !single_line, align_y: .start, gap: $StudioTokens.space.md)
             @container(axis: .inline) {
             row(
                 w: clamp(0dp, max(64dp, 6.25rem), 100%),
                 h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
                 align_y: .center,
             ) {
+                when single_line && container.w < 20rem { display: .none }
                 text &time(
                     entry.time,
                     w: 1fr,
                     skin: LogTimeSkin,
                     color: $StudioTokens.text.secondary,
                     overflow_wrap: .anywhere,
+                    truncate: single_line,
                     selectable: false,
                 ) as export part time: Skin<Paint, Typography>
             }
@@ -175,6 +178,7 @@ export component LogRow(
                 h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
                 align_y: .center,
             ) {
+                when single_line && container.w < 12rem { display: .none }
                 if let name = icon_name {
                     NamedIcon(
                         name: name,
@@ -193,6 +197,7 @@ export component LogRow(
                     w: 1fr,
                     color: level_ink(entry.level),
                     overflow_wrap: .anywhere,
+                    truncate: single_line,
                     selectable: false,
                 ) as export part severity: Skin<Paint, Typography>
             }
@@ -202,7 +207,7 @@ export component LogRow(
                     w: 100%,
                     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
                     dir: .row,
-                    wrap: true,
+                    wrap: !single_line,
                     align_y: .center,
                     gap: $StudioTokens.space.md,
                 ) {
@@ -211,6 +216,7 @@ export component LogRow(
                         w: clamp(4rem, 1fr, 100%),
                         line_height: 1.4x,
                         overflow_wrap: .anywhere,
+                        truncate: single_line,
                         color: $StudioTokens.text.primary,
                         selectable: selectable,
                     ) as export part message: Skin<Paint, Typography> {
@@ -224,11 +230,12 @@ export component LogRow(
                             color: $StudioTokens.text.secondary,
                             text_align: .end,
                             overflow_wrap: .anywhere,
+                            truncate: single_line,
                             selectable: false,
                         ) as export part repeats: Skin<Paint, Typography>
                     }
                 }
-                if entry.detail != "" {
+                if !single_line && entry.detail != "" {
                     text(
                         entry.detail,
                         w: 100%,
@@ -478,6 +485,8 @@ component LogDetailsToggle(open: Bool, label: String, height: Length) {
     }
 }
 
+/// For fixed-height streams the host publishes filtered, collapsed entries with stable IDs.
+/// The details slot can supply a host selection outside the current window.
 export component LogConsole(
     info_label: String = t("fret-ui-studio-info"),
     warnings_label: String = t("fret-ui-studio-warnings"),
@@ -519,6 +528,7 @@ export component LogConsole(
     icon_name: String? = null,
     inout selected: RowKey? = null,
     inout details_open: Bool = false,
+    adapter: VirtualAdapter<LogEntry>? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
@@ -526,7 +536,9 @@ export component LogConsole(
     state fallback: Int = 0
     state local_selected: RowKey? = null
     state local_open: Bool = false
-    let entries: List<LogEntry> = rows ?? []
+    state picked: LogEntry? = null
+    state picked_metadata: LogMetadata = {}
+    let entries: List<LogEntry> = adapter == null ? (rows ?? []) : []
     let controlled = is_provided(selected)
     let current = controlled ? selected : local_selected
     let expanded = is_provided(details_open) ? details_open : local_open
@@ -548,7 +560,7 @@ export component LogConsole(
     ) && (!error || severity_counts.error?.raw == 0) && (
         !success || severity_counts.success?.raw == 0
     )
-    let show_empty = empty || len(entries) == 0 || no_visible_levels
+    let show_empty = empty || (adapter == null && len(entries) == 0) || no_visible_levels
     let has_selection = current != null && (rows == null || !show_empty)
     let check_filtered = filters && !(info && warning && error && success) && (
         (info && severity_counts.info == null) || (warning && severity_counts.warning == null) || (
@@ -688,6 +700,7 @@ export component LogConsole(
                             if !is_provided(details_open) {
                                 set local_open = false
                             }
+                            set picked = null
                             emit self::clear()
                         }
                     }
@@ -712,7 +725,7 @@ export component LogConsole(
                             }
                         }
                     }
-                    if rows == null {
+                    if adapter != null || rows == null {
                         IconButton(
                             label: expanded ? hide_details_label : details_label,
                             icon: expanded ? $Icons.chevron_down : $Icons.chevron_up,
@@ -734,7 +747,7 @@ export component LogConsole(
         }
         LogPanes(
             resize_label: resize_details_label,
-            inline_rows: rows != null,
+            inline_rows: adapter != null || rows != null,
             open: expanded && has_selection,
             height: view_height,
         ) {
@@ -749,97 +762,146 @@ export component LogConsole(
                             bg: $StudioTokens.surface.input,
                             a11y_label: label,
                         ) as export part viewport: Skin<Layout, Paint> {
-                            col(w: 1fr, h: .fit) {
-                                slot rows(
-                                    query: search,
-                                    info: info,
-                                    warning: warning,
-                                    error: error,
-                                    success: success,
-                                    collapse: collapse,
-                                ) {
-                                    // Keep the trailing gutter on the last line. With no visible rows
-                                    // the empty state has a full line to itself, even without counts.
-                                    flow(w: 1fr, dir: .row, wrap: true, align_y: .stretch) {
-                                        if !show_empty {
-                                            for entry, index in entries key (
-                                                entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
-                                            ) {
-                                                if log_visible(entry.level, levels) {
-                                                    let offset = index % 16
-                                                    LogScan(
-                                                        rows: entries,
-                                                        metadata: metadata,
-                                                        entry: entry,
-                                                        levels: levels,
-                                                        index: index,
-                                                        step: -1,
-                                                        limit: collapse ? offset : 0,
-                                                    ) {
-                                                        fill result(previous) {
-                                                            if previous == 0 {
-                                                                LogScan(
-                                                                    rows: entries,
-                                                                    metadata: metadata,
-                                                                    entry: entry,
-                                                                    levels: levels,
-                                                                    index: index,
-                                                                    step: 1,
-                                                                    limit: collapse ? 15 - offset : 0,
-                                                                ) {
-                                                                    fill result(following) {
-                                                                        let repeats = max(
-                                                                            1,
-                                                                            entry.repeats,
-                                                                        ) + following
+                            if let window = adapter {
+                                if !show_empty {
+                                    for entry, index in @virtual(
+                                        window,
+                                        extent: max($StudioDensityTokens.density.row, 1.4rem),
+                                        capacity: 128,
+                                        overscan: 4,
+                                    ) {
+                                        LogSelection(
+                                            entry: entry,
+                                            selected: current == entry.id,
+                                            w: 100%,
+                                            overflow: .clip,
+                                        ) {
+                                            on select => {
+                                                set picked = entry
+                                                set picked_metadata = metadata_at(metadata, index)
+                                                if !is_provided(selected) {
+                                                    set local_selected = entry.id
+                                                }
+                                                if !is_provided(details_open) {
+                                                    set local_open = true
+                                                }
+                                                emit self::select(entry.id)
+                                                emit write_intent(selected, entry.id)
+                                                emit write_intent(details_open, true)
+                                                emit self::details_change(true)
+                                            }
+                                            LogRow(
+                                                entry: entry,
+                                                single_line: true,
+                                                selectable: false,
+                                                icon_name: metadata_at(metadata, index).icon_name,
+                                                w: 1fr,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    slot empty {
+                                        text(
+                                            empty_label,
+                                            role: .status,
+                                            a11y_live: .polite,
+                                            selectable: false,
+                                        )
+                                    }
+                                }
+                            } else {
+                                col(w: 1fr, h: .fit) {
+                                    slot rows(
+                                        query: search,
+                                        info: info,
+                                        warning: warning,
+                                        error: error,
+                                        success: success,
+                                        collapse: collapse,
+                                    ) {
+                                        // Keep the trailing gutter on the last line. With no visible rows
+                                        // the empty state has a full line to itself, even without counts.
+                                        flow(w: 1fr, dir: .row, wrap: true, align_y: .stretch) {
+                                            if !show_empty {
+                                                for entry, index in entries key (
+                                                    entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
+                                                ) {
+                                                    if log_visible(entry.level, levels) {
+                                                        let offset = index % 16
+                                                        LogScan(
+                                                            rows: entries,
+                                                            metadata: metadata,
+                                                            entry: entry,
+                                                            levels: levels,
+                                                            index: index,
+                                                            step: -1,
+                                                            limit: collapse ? offset : 0,
+                                                        ) {
+                                                            fill result(previous) {
+                                                                if previous == 0 {
+                                                                    LogScan(
+                                                                        rows: entries,
+                                                                        metadata: metadata,
+                                                                        entry: entry,
+                                                                        levels: levels,
+                                                                        index: index,
+                                                                        step: 1,
+                                                                        limit: collapse ? 15 - offset : 0,
+                                                                    ) {
+                                                                        fill result(following) {
+                                                                            let repeats = max(
+                                                                                1,
+                                                                                entry.repeats,
+                                                                            ) + following
 
-                                                                        LogSelection(
-                                                                            entry: entry,
-                                                                            selected: current == entry.id && (
-                                                                                entry.id != 0u64 || (
-                                                                                    !controlled && index == fallback
-                                                                                )
-                                                                            ),
-                                                                            w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
-                                                                        ) {
-                                                                            on select => {
-                                                                                emit self::select(
-                                                                                    entry.id,
-                                                                                )
-                                                                                if !is_provided(
-                                                                                    selected,
-                                                                                ) {
-                                                                                    set fallback = index
-                                                                                    set local_selected = entry.id
+                                                                            LogSelection(
+                                                                                entry: entry,
+                                                                                selected: current == entry.id && (
+                                                                                    entry.id != 0u64 || (
+                                                                                        !controlled && index == fallback
+                                                                                    )
+                                                                                ),
+                                                                                w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
+                                                                            ) {
+                                                                                on select => {
+                                                                                    emit self::select(
+                                                                                        entry.id,
+                                                                                    )
+                                                                                    if !is_provided(
+                                                                                        selected,
+                                                                                    ) {
+                                                                                        set fallback = index
+                                                                                        set local_selected = entry.id
+                                                                                    }
+                                                                                    if !is_provided(
+                                                                                        details_open,
+                                                                                    ) {
+                                                                                        set local_open = true
+                                                                                    }
+                                                                                    emit write_intent(
+                                                                                        selected,
+                                                                                        entry.id
+                                                                                    )
+                                                                                    emit write_intent(
+                                                                                        details_open,
+                                                                                        true
+                                                                                    )
+                                                                                    emit self::details_change(
+                                                                                        true,
+                                                                                    )
                                                                                 }
-                                                                                if !is_provided(
-                                                                                    details_open,
-                                                                                ) {
-                                                                                    set local_open = true
-                                                                                }
-                                                                                emit write_intent(
-                                                                                    selected,
-                                                                                    entry.id
-                                                                                )
-                                                                                emit write_intent(
-                                                                                    details_open,
-                                                                                    true
-                                                                                )
-                                                                                emit self::details_change(
-                                                                                    true,
+                                                                                LogRow(
+                                                                                    selectable: true,
+                                                                                    icon_name: metadata_at(
+                                                                                        metadata,
+                                                                                        index,
+                                                                                    ).icon_name,
+                                                                                    entry: entry,
+                                                                                    w: 1fr,
+                                                                                    pad_end: check_filtered ? 0dp : $StudioTokens.space.sm,
+                                                                                    repeat_label: repeats > 1 ? f"×{repeats}" : "",
                                                                                 )
                                                                             }
-                                                                            LogRow(
-                                                                                selectable: true,
-                                                                                icon_name: metadata_at(
-                                                                                    metadata,
-                                                                                    index,
-                                                                                ).icon_name,
-                                                                                entry: entry,
-                                                                                w: 1fr,
-                                                                                pad_end: check_filtered ? 0dp : $StudioTokens.space.sm,
-                                                                                repeat_label: repeats > 1 ? f"×{repeats}" : "",
-                                                                            )
                                                                         }
                                                                     }
                                                                 }
@@ -848,24 +910,24 @@ export component LogConsole(
                                                     }
                                                 }
                                             }
-                                        }
-                                        if show_empty || check_filtered {
-                                            col(w: 1fr) @container(axis: .inline) {
-                                                col(w: 1fr) {
-                                                    when container.w <= $StudioTokens.space.sm {
-                                                        display: .none
-                                                    }
-                                                    slot empty {
-                                                        text(
-                                                            empty_label,
-                                                            w: 1fr,
-                                                            pad: $StudioTokens.space.lg,
-                                                            color: $StudioTokens.text.secondary,
-                                                            a11y_role: .status,
-                                                            a11y_live: .polite,
-                                                            aria_valuetext: empty_label,
-                                                            selectable: false,
-                                                        )
+                                            if show_empty || check_filtered {
+                                                col(w: 1fr) @container(axis: .inline) {
+                                                    col(w: 1fr) {
+                                                        when container.w <= $StudioTokens.space.sm {
+                                                            display: .none
+                                                        }
+                                                        slot empty {
+                                                            text(
+                                                                empty_label,
+                                                                w: 1fr,
+                                                                pad: $StudioTokens.space.lg,
+                                                                color: $StudioTokens.text.secondary,
+                                                                a11y_role: .status,
+                                                                a11y_live: .polite,
+                                                                aria_valuetext: empty_label,
+                                                                selectable: false,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -878,10 +940,16 @@ export component LogConsole(
                 }
             }
             fill details {
-                if rows == null {
+                if adapter != null || rows == null {
                     StudioScrollArea(label: details_view_label, h: 1fr) {
                         fill {
-                            slot details
+                            slot details {
+                                if let entry = picked {
+                                    if adapter != null && current == entry.id {
+                                        LogDetails(entry: entry, metadata: picked_metadata)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

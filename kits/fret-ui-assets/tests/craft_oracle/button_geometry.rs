@@ -112,6 +112,7 @@ fn centered(ui: &mut FretTester, caption: &str) -> Rect {
                 matches!(
                     node.role,
                     SemanticsRole::Button
+                        | SemanticsRole::Link
                         | SemanticsRole::Tab
                         | SemanticsRole::RadioButton
                         | SemanticsRole::CheckBox

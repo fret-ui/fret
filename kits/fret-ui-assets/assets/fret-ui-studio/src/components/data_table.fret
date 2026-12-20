@@ -215,6 +215,54 @@ component ColumnPicker(
     }
 }
 
+component StudioTableCells(item: StudioDataTableRow) {
+    for cell in item.cells key cell.id {
+        text(
+            cell.label,
+            w: cell.width,
+            skin: TableCellSkin(numeric: cell.numeric),
+            truncate: true,
+            selectable: false,
+            a11y_role: .cell,
+        ) as export part cell: Skin<Paint, Typography>
+    }
+}
+
+component StudioDataTableRowView(
+    item: StudioDataTableRow,
+    row_height: Length,
+    label: String,
+    selected: RowKey?,
+) {
+    event select(RowKey)
+    row(
+        w: 1fr,
+        h: clamp(row_height, .fit, 72dp),
+        align_y: .center,
+        key: item.id,
+        a11y_label: len(item.cells) > 0 ? item.cells[0].label : label,
+        focusable: true,
+        hit: .opaque,
+        selected: item.id == selected,
+        bg: item.id == selected ? $StudioTokens.accent.subtle : #0000,
+        a11y_role: .row,
+        border_bottom_width: $StudioTokens.border.divider_width,
+        border_bottom_color: $StudioTokens.border.hairline,
+    ) as export part row: Skin<Paint> {
+        when .hover && item.id != selected { bg: $StudioTokens.surface.hover }
+        when .pressed { bg: $StudioTokens.surface.pressed }
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        on click => emit self::select(item.id)
+        slot cell(row: item)
+    }
+}
+
 export component DataTable(
     label: String = t("fret-ui-studio-data-table"),
     variant: StudioDataTableVariant = .Default,
@@ -237,6 +285,7 @@ export component DataTable(
     empty_label: String = t("fret-ui-studio-no-entries"),
     loading: Bool = false,
     loading_label: String = t("fret-ui-studio-loading-entries"),
+    adapter: VirtualAdapter<StudioDataTableRow>? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event remove_filter(id: RowKey)
@@ -340,7 +389,7 @@ export component DataTable(
                 a11y_role: .row,
             ) as export part columns: Skin<Paint> {
                 slot columns {
-                    if rows == null {
+                    if rows == null && adapter == null {
                         // The table kit positions clips out of flow. Reserve their height here.
                         frame(w: 0px, h: column_height, hit: .none, a11y: .decorative) {}
                     }
@@ -403,7 +452,7 @@ export component DataTable(
                                     )
                                 }
                             }
-                            if rows == null {
+                            if rows == null && adapter == null {
                                 frame(
                                     key: "data_table_resize",
                                     w: 8dp,
@@ -420,7 +469,7 @@ export component DataTable(
                 }
             }
         }
-        if loading || empty || (rows != null && len(rows ?? []) == 0) {
+        if loading || empty || (adapter == null && rows != null && len(rows ?? []) == 0) {
             StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
                 fill viewport {
                     scroll_view(w: 1fr, h: 100%, axis: .y, overscroll: .contain, a11y_label: label)
@@ -437,50 +486,53 @@ export component DataTable(
                     }
                 }
             }
-        } else if let inline_rows = rows {
+        } else if adapter != null || rows != null {
             StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
                 fill viewport {
                     scroll_view(w: 1fr, h: 100%, axis: .y, overscroll: .contain, a11y_label: label)
                         as export part viewport: Skin<Layout, Paint> {
-                        col(w: 1fr, h: .fit) {
-                            slot rows {
-                                for item in inline_rows key item.id {
-                                    row(
-                                        w: 1fr,
-                                        h: clamp(row_height, .fit, 72dp),
-                                        align_y: .center,
-                                        key: item.id,
-                                        a11y_label: len(item.cells) > 0 ? item.cells[0].label : label,
-                                        focusable: true,
-                                        hit: .opaque,
-                                        selected: item.id == selected,
-                                        bg: item.id == selected ? $StudioTokens.accent.subtle : #0000,
-                                        a11y_role: .row,
-                                        border_bottom_width: $StudioTokens.border.divider_width,
-                                        border_bottom_color: $StudioTokens.border.hairline,
-                                    ) as export part row: Skin<Paint> {
-                                        when .hover && item.id != selected {
-                                            bg: $StudioTokens.surface.hover
-                                        }
-                                        when .pressed { bg: $StudioTokens.surface.pressed }
-                                        when .focus_visible {
-                                            outline: {
-                                                width: $StudioTokens.focus.width,
-                                                offset: -$StudioTokens.focus.width,
-                                                color: $StudioTokens.focus.color,
+                        if let window = adapter {
+                            for height in [row_height] key 0 {
+                                for item in @virtual(
+                                    window,
+                                    extent: height,
+                                    capacity: 128,
+                                    overscan: 4,
+                                ) {
+                                    StudioDataTableRowView(
+                                        item: item,
+                                        row_height: height,
+                                        label: label,
+                                        selected: selected,
+                                    ) as export part row = row {
+                                        on select(id) => emit self::select(id)
+                                        fill cell(row: row, relay: true) {
+                                            slot cell(row: row) {
+                                                StudioTableCells(item: row) {
+                                                    export part cell = cell
+                                                }
                                             }
                                         }
-                                        on click => emit self::select(item.id)
-                                        slot cell(row: item) {
-                                            for cell in item.cells key cell.id {
-                                                text(
-                                                    cell.label,
-                                                    w: cell.width,
-                                                    skin: TableCellSkin(numeric: cell.numeric),
-                                                    truncate: true,
-                                                    selectable: false,
-                                                    a11y_role: .cell,
-                                                ) as export part cell: Skin<Paint, Typography>
+                                    }
+                                }
+                            }
+                        } else if let inline_rows = rows {
+                            col(w: 1fr, h: .fit) {
+                                slot rows {
+                                    for item in inline_rows key item.id {
+                                        StudioDataTableRowView(
+                                            item: item,
+                                            row_height: row_height,
+                                            label: label,
+                                            selected: selected,
+                                        ) as export part row = row {
+                                            on select(id) => emit self::select(id)
+                                            fill cell(row: row, relay: true) {
+                                                slot cell(row: row) {
+                                                    StudioTableCells(item: row) {
+                                                        export part cell = cell
+                                                    }
+                                                }
                                             }
                                         }
                                     }

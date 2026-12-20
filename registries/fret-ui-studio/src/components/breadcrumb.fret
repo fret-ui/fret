@@ -33,10 +33,44 @@ skin BreadcrumbButtonSkin {
     }
 }
 
+component BreadcrumbSegment(label: String, icon_name: String?, disabled: Bool, links: Bool) wraps headless::Button {
+    event activate()
+
+    row &link(
+        w: .fit,
+        skin: BreadcrumbButtonSkin,
+        align_x: .center,
+        align_y: .center,
+        a11y_label: label,
+        disabled: disabled,
+    ) as export part trigger: Skin<Paint> {
+        when links { role: .link }
+        when links && !.disabled { cursor: .pointer }
+        on press => emit self::activate()
+        row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs, hit: .none) {
+            if let name = icon_name {
+                NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
+            }
+            text(
+                label,
+                truncate: true,
+                color: $StudioTokens.text.secondary,
+                selectable: false,
+                hit: .none,
+            ) @visual_from(&link, .disabled) {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+        }
+    }
+}
+
 export component Breadcrumb(
     icon_names: List<String?> = [],
     items: List<BreadcrumbItem> = [],
     label: String = t("fret-ui-studio-location"),
+    disabled_segments: List<Bool> = [],
+    /// Links reserve Space for scrolling. Use button semantics for Space and Enter activation.
+    links: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(RowKey)
@@ -88,28 +122,13 @@ export component Breadcrumb(
                     ) as export part current: Skin<Paint, Typography>
                 }
             } else {
-                button(
-                    w: .fit,
-                    skin: BreadcrumbButtonSkin,
-                    align_x: .center,
-                    align_y: .center,
-                    a11y_label: item.label,
-                ) as part segment: Skin<Paint> {
-                    on click => emit self::select(item.id)
-                    row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs, hit: .none) {
-                        if let name = index < len(icon_names) ? icon_names[index] : null {
-                            NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
-                        }
-                        text(
-                            item.label,
-                            truncate: true,
-                            color: $StudioTokens.text.secondary,
-                            selectable: false,
-                            hit: .none,
-                        ) {
-                            when .disabled { color: $StudioTokens.text.disabled }
-                        }
-                    }
+                BreadcrumbSegment(
+                    label: item.label,
+                    icon_name: index < len(icon_names) ? icon_names[index] : null,
+                    links: links,
+                    disabled: index < len(disabled_segments) && disabled_segments[index],
+                ) as part segment = trigger {
+                    on activate => emit self::select(item.id)
                 }
             }
         }

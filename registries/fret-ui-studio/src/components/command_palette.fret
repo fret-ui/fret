@@ -20,6 +20,7 @@ export struct CommandItem {
 
 skin CommandOptionSkin {
     ...StudioOptionSkin
+    cursor: .default
     when .selected && !.disabled {
         box_shadow: {
             inset: true,
@@ -37,6 +38,48 @@ keyframes command_palette_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
 keyframes command_palette_enter { from { opacity: 0.0 } to { opacity: 1.0 } }
 
+component CommandOptionRow(command: CommandItem? = null, ...root: Props<Layout, Paint, A11y>) {
+    event select(RowKey)
+    row &option(w: 1fr, align_y: .center, skin: CommandOptionSkin, ...root)
+        as export part option: Skin<Paint> {
+        when command != null {
+            a11y_label: command?.label
+            aria_keyshortcuts: command?.shortcut
+            disabled: command?.disabled ?? false
+        }
+        on click => {
+            if let item = command {
+                if !item.disabled {
+                    emit self::select(item.id)
+                }
+            }
+        }
+        text(
+            command?.label ?? "",
+            w: 1fr,
+            hit: .none,
+            truncate: true,
+            color: $StudioTokens.text.primary,
+            selectable: false,
+        ) as export part option_label: Skin<Paint, Typography> @visual_from(&option, .disabled) {
+            when .disabled { color: $StudioTokens.text.disabled }
+        }
+        if command == null || command?.shortcut != null {
+            text(
+                command?.shortcut ?? "",
+                direction: .ltr,
+                font_family: $StudioTokens.font.mono,
+                font_numeric: .tabular,
+                color: $StudioTokens.text.secondary,
+                hit: .none,
+                selectable: false,
+            ) as export part shortcut: Skin<Paint, Typography> @visual_from(&option, .disabled) {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+        }
+    }
+}
+
 export component CommandPalette(
     palette_label: String = t("fret-ui-studio-command-palette"),
     search_label: String = t("fret-ui-studio-command-search"),
@@ -47,6 +90,8 @@ export component CommandPalette(
     loading_label: String = t("fret-ui-studio-loading"),
     error: String = "",
     results_revision: Int? = null,
+    virtualized: Bool = false,
+    adapter: VirtualAdapter<CommandItem>? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::CommandPalette {
     event open()
@@ -57,7 +102,10 @@ export component CommandPalette(
     state local_query: String = query
     state offset: Number = 0.0
     state reveal: String = ""
-    let count = len(commands ?? [])
+    let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
+        adapter,
+    ] : []
+    let count = virtualized ? 0 : len(commands ?? [])
     let page = floor(176dp / max($StudioDensityTokens.density.row, 1.05rem + 2px))
 
     col(
@@ -65,7 +113,7 @@ export component CommandPalette(
         ...root,
         open <=>? open,
         query: is_provided(query) ? query : local_query,
-        authored_results: commands != null,
+        authored_results: virtualized || commands != null,
         loading: loading,
         error: error != "",
         placement_inset: 24dp,
@@ -127,7 +175,11 @@ export component CommandPalette(
             scroll_view &results(
                 skin: StudioScrollViewportSkin,
                 w: 1fr,
-                h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 176dp),
+                h: virtualized ? 176dp : clamp(
+                    $StudioTokens.control.minimum_hit_extent,
+                    .fit,
+                    176dp,
+                ),
                 axis: .y,
                 ensure_visible_key: reveal,
                 overscroll: .contain,
@@ -153,69 +205,42 @@ export component CommandPalette(
                         selectable: true,
                     )
                 }
-                if let items = commands {
-                    for command, index in items key command.id {
-                        row &option(
-                            w: 1fr,
-                            align_y: .center,
-                            skin: CommandOptionSkin,
-                            key: f"command-{index}",
-                            item_key: command.id,
-                            a11y_label: command.label,
-                            disabled: command.disabled,
-                        ) as part option {
-                            on click => {
-                                if !command.disabled {
-                                    emit self::select(command.id)
-                                }
-                            }
-                            text(
-                                command.label,
-                                w: 1fr,
-                                hit: .none,
-                                truncate: true,
-                                color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                                selectable: false,
-                            ) as part option_label
-                            if let shortcut = command.shortcut {
-                                text(
-                                    shortcut,
-                                    direction: .ltr,
-                                    font_family: $StudioTokens.font.mono,
-                                    font_numeric: .tabular,
-                                    color: $StudioTokens.text.secondary,
-                                    hit: .none,
-                                    selectable: false,
-                                ) as part shortcut @visual_from(&option, .disabled) {
-                                    when .disabled { color: $StudioTokens.text.disabled }
-                                }
+                for candidate in active_adapters key 0 {
+                    if let window = candidate {
+                        for command in @virtual(
+                            window,
+                            extent: max($StudioDensityTokens.density.row, 1.05rem + 2px),
+                            capacity: 64,
+                            overscan: 4,
+                        ) {
+                            CommandOptionRow(item_key: command.id, command: command)
+                                as part option = option {
+                                export part option_label = option_label
+                                export part shortcut = shortcut
+                                on select(key) => emit self::select(key)
                             }
                         }
                     }
-                } else {
-                    slot results {
-                        for result_slot in [1u64, 2u64, 3u64, 4u64, 5u64] key result_slot {
-                            row(w: 1fr, align_y: .center, skin: CommandOptionSkin) as part option {
-                                text(
-                                    "",
-                                    w: 1fr,
-                                    hit: .none,
-                                    truncate: true,
-                                    color: $StudioTokens.text.primary,
-                                    selectable: false,
-                                ) as part option_label {
-                                    when .disabled { color: $StudioTokens.text.disabled }
-                                }
-                                text(
-                                    "",
-                                    direction: .ltr,
-                                    font_family: $StudioTokens.font.mono,
-                                    font_numeric: .tabular,
-                                    color: $StudioTokens.text.secondary,
-                                    hit: .none,
-                                    selectable: false,
-                                ) as part shortcut {
-                                    when .disabled { color: $StudioTokens.text.disabled }
+                }
+                if !virtualized {
+                    if let items = commands {
+                        for command, index in items key command.id {
+                            CommandOptionRow(
+                                item_key: command.id,
+                                command: command,
+                                key: f"command-{index}",
+                            ) as part option = option {
+                                export part option_label = option_label
+                                export part shortcut = shortcut
+                                on select(key) => emit self::select(key)
+                            }
+                        }
+                    } else {
+                        slot results {
+                            for result_slot in [1u64, 2u64, 3u64, 4u64, 5u64] key result_slot {
+                                CommandOptionRow() as part option = option {
+                                    export part option_label = option_label
+                                    export part shortcut = shortcut
                                 }
                             }
                         }
