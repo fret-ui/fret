@@ -107,7 +107,7 @@ impl WhenOperand {
     }
 }
 
-fn value_order(left: &UiValue, right: &UiValue) -> Option<Ordering> {
+pub(super) fn value_order(left: &UiValue, right: &UiValue) -> Option<Ordering> {
     match (left, right) {
         (UiValue::Null, UiValue::Null) => Some(Ordering::Equal),
         (UiValue::Bool(a), UiValue::Bool(b)) => Some(a.cmp(b)),

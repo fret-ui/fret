@@ -15,6 +15,8 @@ mod client_titlebar;
 mod clipboard;
 mod common;
 #[cfg(not(target_arch = "wasm32"))]
+mod cross_component_stress;
+#[cfg(not(target_arch = "wasm32"))]
 mod dock;
 #[cfg(not(target_arch = "wasm32"))]
 mod dock_chrome_theme;

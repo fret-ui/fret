@@ -207,6 +207,27 @@ Apply the world drop only when `finish` returns `Commit`. Dropping the handoff c
 The sandbox uses a right-handed infinite Reverse-Z projection with near depth `1`, a `Depth32Float` attachment cleared to `0`, and `GreaterEqual` for both the opaque cube and the world panel. It prepares the preview's isolated HUD layer after the scene has rendered. The browser probe reads from the presented canvas and that frame's depth texture. [Sandbox](../crates/fret-wgpu/examples/embedded_3d_sandbox.rs) | [DPR 1 and 2 acceptance](../examples/verify_embedded_3d_sandbox.py)
 [Input ADR](adr/0018-unified-input-routing.md) | [Host-Settled Edits ADR](adr/0011-host-settled-edits.md)
 
+#### Diagnose shortcut conflicts
+
+Build a snapshot after installing bindings and rebuild it after remaps, reparenting or
+presentation changes. Sibling focus mounts can reuse a chord. Global bindings, nested
+mounts and independent hover routes can still collide. The analyzer checks mutually
+exclusive `when` conditions and reports uncertain pairs in declaration order.
+
+```rust,ignore
+use fret_core::{ContextTag, ShortcutCatalog, ShortcutPlatform};
+
+let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree)
+    .with_exclusive_tags([ContextTag("scene".into()), ContextTag("graph".into())]);
+for pair in catalog.conflicts() {
+    log_conflict(pair.first(), pair.second());
+}
+```
+
+Only declare a tag group when the host guarantees at most one member across the entire
+route, including ancestors and openers. Tags otherwise accumulate. The tree-free
+`from_sources` constructor assumes mounts can overlap.
+
 ### 2. Drain actions and cues
 
 Drain `UiTree::drain_actions()` once in a defined order. If using `DataStore::drain_actions`, it
@@ -251,6 +272,26 @@ from the resulting model. Keep scoped handles, explicit public keys and business
 and authored tokens are local to their mount. Use `extern` to declare shared host path kinds and
 read-only UI bindings. Keep events and `EditPhase` attached to the originating surface when
 multiple windows share a model.
+
+#### Gate remote search and selection responses
+
+Keep one `fret_host::RemoteSelectionGate` per independent stream. Call `begin_request()`
+on each committed query, retry or selection validation. Call `invalidate()` when switching
+documents, retiring a control or replacing remote intent with a local selection.
+
+```rust,ignore
+let ticket = gate.begin_request();
+search.send((ticket, collection.query_revision(), query));
+
+// On the UI thread, before changing any bindings
+if let Some(page) = gate.commit_if_current(reply.ticket, reply.page) {
+    publish_page(&mut store, reply.query_revision, page);
+}
+```
+
+Each ticket accepts one terminal response. Keep the committed collection revision with
+the request and publish rows, revision and loading/error state together. IME preedit
+keeps the current revision. [Remote selection](remote-selection.md)
 
 ### 4. Sync and render
 
