@@ -309,6 +309,7 @@ struct Checker<'a> {
     diagnostics: Vec<CompilerDiagnostic>,
     material_conflicts: Vec<CompilerDiagnostic>,
     globals: BTreeMap<(usize, u32), Expr>,
+    used_externs: BTreeSet<(usize, u32)>,
     immutable_values: BTreeMap<u16, u32>,
     active_values: BTreeSet<(usize, u32)>,
     interface_parameters: BTreeMap<projection::Origin, public_interface::ComponentSignature>,
@@ -376,6 +377,17 @@ pub(crate) fn check(
     checker.load_resources();
     checker.collect_tokens();
     checker.check_all();
+    let structure = &checker.checked.structure;
+    program.lint_usage(
+        checker
+            .used_externs
+            .iter()
+            .chain(structure.root_entry_names.keys())
+            .chain(structure.row_template_entries.keys())
+            .copied(),
+        &structure.row_templates,
+        &mut checker.diagnostics,
+    );
     checker.check_library_dags();
     checker.check_output_cycles();
     let mut interface = public_interface::InterfaceContracts::default();
@@ -461,6 +473,7 @@ impl<'a> Checker<'a> {
             diagnostics: Vec::new(),
             material_conflicts: Vec::new(),
             globals: BTreeMap::new(),
+            used_externs: BTreeSet::new(),
             immutable_values: BTreeMap::new(),
             active_values: BTreeSet::new(),
             interface_parameters: BTreeMap::new(),

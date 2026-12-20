@@ -15,7 +15,6 @@ use fret_loader::{
     verify_flat_expr_dag_directory, verify_fretpak_envelope, verify_single_flat_expr_dag,
     verify_static_rgba_slot, verify_type_table,
 };
-use fret_syntax::ast::{AstNode, Module};
 
 use crate::frozen_spec::SPEC;
 
@@ -100,69 +99,18 @@ export component TextInput(inout! value: String, ...root: Props<Layout>) {
 }
 "#;
 
-const GAME_MANIFEST: &str = r#"
+pub(super) const GAME_MANIFEST: &str = r#"
 [package]
 name = "@fret_ui/game"
 version = "1.0.0"
 role = "library"
 
 [exports]
-"./tokens" = "src/tokens.fret"
-"./types.fret" = "src/types.fret"
-"./controls.fret" = "src/controls.fret"
-
-[fonts.families]
-"HUD Sans" = { files = ["assets/hud-sans.ttf"] }
-
-[assets]
-include = ["assets/threat_arc.png"]
+"." = "src/index.fret"
 "#;
 
-const GAME_TOKENS: &str = r##"@fret(1)
-export tokens GameTokens {
-    panel: Color = #141922
-    panel_hover: Color = #29313c
-    radius: Length = 6dp
-    outline: Color = #384456
-    ink: Color = #e8edf4
-    ink_muted: Color = #9caac1
-    font: String = "HUD Sans"
-    focus_ring: Color = #41b6ef
-    rarity {
-        epic: Color = #aa75e6
-        legendary: Color = #ffd166
-    }
-    type {
-        compass: TextStyle = { font_family: "HUD Sans", font_size: 0.85rem, line_height: 1.2x }
-    }
-    icons {
-        threat_arc: AssetRef<Icon> = "assets/threat_arc.png"
-    }
-}
-"##;
-
-const GAME_TYPES: &str = r#"@fret(1)
-export enum Rarity { Common, Rare, Epic, Legendary }
-export enum SlotState { Ready, Cooldown, Oom, Locked }
-
-export struct TransferSlotItem {
-    id: RowKey
-    rarity: Rarity
-    state: SlotState
-    icon: AssetRef<Icon>
-    stacks: Int
-    hotkey: String
-    reservation_code: Secret<String>
-}
-"#;
-
-const GAME_CONTROLS: &str = r#"@fret(1)
-export component ProgressBar(value: Ratio, ...root: Props<Layout>) {
-    row(...root) {
-        frame(w: fr(value), h: 1fr)
-    }
-}
-"#;
+pub(super) const GAME_TOKENS: &str =
+    include_str!("../../../../registries/fret-ui-game/src/tokens.fret");
 
 const INVENTORY_MANIFEST: &str = r#"
 [package]
@@ -177,8 +125,6 @@ entry = "src/inventory.fret"
 [exports]
 "." = "src/inventory.fret"
 
-[fonts.families]
-"HUD Sans" = { files = ["assets/hud-sans.ttf"] }
 "#;
 const INVENTORY_VERSION: [u16; 3] = [1, 4, 2];
 
@@ -210,11 +156,9 @@ entry = "src/hud.fret"
 [exports]
 "." = "src/hud.fret"
 
-[fonts.families]
-"HUD Sans" = { files = ["assets/hud-sans.ttf"] }
 
 [assets]
-include = ["assets/phantom/cutin.wav"]
+include = ["assets/phantom/cutin.wav", "assets/threat_arc.png"]
 
 [i18n]
 canonical = "locales/en-US.ftl"
@@ -274,24 +218,6 @@ fn exemplar(letter: char) -> &'static str {
     &source[..=end]
 }
 
-fn split_inventory(source: &str) -> (String, String) {
-    let parsed = fret_syntax::parse(source);
-    assert!(parsed.is_ok(), "{:#?}", parsed.diagnostics());
-    let module = Module::cast(parsed.root()).expect("inventory module");
-    let mut overrides = module.mod_overrides();
-    let override_decl = overrides.next().expect("inventory Mod override");
-    assert!(overrides.next().is_none());
-    let span = override_decl.syntax().range();
-    let range = span.start as usize..span.end as usize;
-    let original_override = &source[range.clone()];
-    assert_eq!(original_override, override_decl.syntax().text());
-
-    let app = [&source[..range.start], &source[range.end..]].concat();
-    let header = module.header().expect("inventory revision header");
-    let mod_source = format!("{}\n{original_override}\n", header.syntax().text());
-    (app, mod_source)
-}
-
 pub(super) fn metrics_font() -> Vec<u8> {
     // Metrics-only TrueType SFNT, with a padded 54-byte `head` and a 36-byte `hhea`.
     let mut bytes = vec![0; 136];
@@ -330,16 +256,22 @@ pub(super) fn metrics_font() -> Vec<u8> {
 fn game_fs() -> MemoryPackageFs {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text("workshop/game/fret.toml", GAME_MANIFEST);
-    fs.insert_text("workshop/game/src/tokens.fret", GAME_TOKENS);
-    fs.insert_text("workshop/game/src/types.fret", GAME_TYPES);
-    fs.insert_text("workshop/game/src/controls.fret", GAME_CONTROLS);
-    fs.insert_bytes("workshop/game/assets/hud-sans.ttf", metrics_font());
-    fs.insert_bytes("workshop/game/assets/threat_arc.png", PNG.to_vec());
+    fs.insert_text("workshop/game/src/index.fret", GAME_TOKENS);
     fs
 }
 
 fn inventory_workspace() -> (MemoryPackageFs, WorkspaceManifest) {
-    let (app_source, mod_source) = split_inventory(exemplar('B'));
+    let app_source = exemplar('B');
+    let mod_source = SPEC
+        .split_once("### Exemplar B:")
+        .unwrap()
+        .1
+        .split("\n```fret\n")
+        .nth(2)
+        .unwrap()
+        .split_once("\n```")
+        .unwrap()
+        .0;
     let mut fs = game_fs();
     fs.insert_text(
         "workshop/fret.toml",
@@ -347,7 +279,6 @@ fn inventory_workspace() -> (MemoryPackageFs, WorkspaceManifest) {
     );
     fs.insert_text("workshop/inventory/fret.toml", INVENTORY_MANIFEST);
     fs.insert_text("workshop/inventory/src/inventory.fret", app_source);
-    fs.insert_bytes("workshop/inventory/assets/hud-sans.ttf", metrics_font());
     fs.insert_text("workshop/obsidian/fret.toml", MOD_MANIFEST);
     fs.insert_text("workshop/obsidian/src/override.fret", mod_source);
     fs.insert_bytes("workshop/obsidian/assets/frames/obsidian.png", PNG.to_vec());
@@ -1171,7 +1102,7 @@ fn frozen_phantom_hud_links_motion_hdr_and_localized_rich_text() {
     let mut fs = game_fs();
     fs.insert_text("workshop/phantom/fret.toml", HUD_MANIFEST);
     fs.insert_text("workshop/phantom/src/hud.fret", exemplar('C'));
-    fs.insert_bytes("workshop/phantom/assets/hud-sans.ttf", metrics_font());
+    fs.insert_bytes("workshop/phantom/assets/threat_arc.png", PNG.to_vec());
     fs.insert_bytes("workshop/phantom/assets/phantom/cutin.wav", CUE.to_vec());
     fs.insert_text(
         "workshop/phantom/locales/en-US.ftl",

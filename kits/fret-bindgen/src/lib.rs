@@ -110,11 +110,11 @@ impl Generated {
         write_output(path.as_ref(), self.code.as_bytes())
     }
 
-    /// Checks a checked-in file. Accepts LF and CRLF checkouts.
+    /// Checks the exact bytes written by write_if_changed.
     pub fn assert_bindings_in_sync(&self, path: impl AsRef<Path>) -> Result<(), SyncError> {
         let path = path.as_ref();
-        match fs::read_to_string(path) {
-            Ok(code) if code == self.code || code.replace("\r\n", "\n") == self.code => Ok(()),
+        match fs::read(path) {
+            Ok(code) if code == self.code.as_bytes() => Ok(()),
             Ok(_) => Err(SyncError::Drift(path.to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Err(SyncError::Drift(path.to_owned()))
@@ -130,7 +130,7 @@ pub enum SyncError {
     Generate(#[from] Error),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("generated bindings differ from {0:?}; regenerate with sync_bindings_file")]
+    #[error("bindings at {0:?} are missing or out of date. Run fret bindgen again without --check")]
     Drift(PathBuf),
 }
 

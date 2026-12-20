@@ -655,11 +655,11 @@ export component StudioWorkbench(is_compact: Bool = false, is_light: Bool = fals
         SplitPanel &main_split(ratio <=> pane_ratio, w: 1fr, h: 1fr) {
             fill first {
                 scroll_view &outliner(size: 1fr, pad: $st.space.xs, ensure_visible_key: selected_id) {
-                    for node, _idx in @virtual(scene_tree, extent: 26dp, capacity: 48, overscan: 6) {
+                    for node, _idx in @virtual(scene_tree, extent: 1.625rem, capacity: 48, overscan: 6) {
                         row(
                             skin: [SelectableRowSkin(selected: node.id == selected_id), is_compact ? CompactRowSkin : null],
                             w: 1fr,
-                            h: 26dp,
+                            h: 1.625rem,
                             align_y: .center,
                             pad_start: node.depth * 14dp,
                         ) {
@@ -691,7 +691,7 @@ export component StudioWorkbench(is_compact: Bool = false, is_light: Bool = fals
                             }
                         }
                     } else {
-                        frame(size: 1fr, align_x: .center, align_y: .center) {
+                        frame(w: 1fr, h: .fit, align_x: .center, align_y: .center) {
                             text("Select a scene object", color: $st.text.secondary)
                         }
                     }
@@ -702,12 +702,11 @@ export component StudioWorkbench(is_compact: Bool = false, is_light: Bool = fals
 }
 ```
 
-### Exemplar B: AAA RPG Polymorphic Inventory Slot (Single-Schema Alias `$hud.*` + Nullable Discrete Skin Param + Canonical Pseudo-States + `@mod override` + `Secret<String>` Side-Channel Lock)
+### Exemplar B: AAA RPG Polymorphic Inventory Slot (Single-Schema Alias `$GameTokens.*` + Nullable Discrete Skin Param + Canonical Pseudo-States + `@mod override` + `Secret<String>` Side-Channel Lock)
 
 ```fret
 @fret(1)
-import "@fret_ui/game/tokens" as hud
-import { TransferSlotItem } from "@fret_ui/game/types.fret"
+import { GameTokens } from "@fret_ui/game"
 
 export enum Rarity {
     Common,
@@ -717,24 +716,34 @@ export enum Rarity {
 }
 export enum SlotState { Ready, Cooldown, Oom, Locked }
 
+export struct TransferSlotItem {
+    id: RowKey
+    rarity: Rarity
+    state: SlotState
+    icon: AssetRef<Icon>
+    stacks: Int
+    hotkey: String
+    reservation_code: Secret<String>
+}
+
 export skin AbilitySlotSkin(rarity: Rarity? = .Common, state: SlotState = .Ready) {
     size: 64dp
     pad: 4dp
-    bg: $hud.panel
-    radius: $hud.radius
-    border: { width: 1px, color: $hud.outline }
-    color: $hud.ink
-    font_family: $hud.font
+    bg: $GameTokens.panel
+    radius: $GameTokens.radius
+    border: { width: 1px, color: $GameTokens.outline }
+    color: $GameTokens.ink
+    font_family: $GameTokens.font
     cursor: .pointer
 
-    when rarity == .Epic { border_color: $hud.rarity.epic }
-    when rarity == .Legendary { border_color: $hud.rarity.legendary }
+    when rarity == .Epic { border_color: #aa75e6 }
+    when rarity == .Legendary { border_color: #ffd166 }
     when .hover && state != .Locked {
-        bg: $hud.panel_hover
+        bg: $GameTokens.band
         transform: { scale: 1.04 }
     }
     when .pressed && state != .Locked { transform: { scale: 0.98 } }
-    when .focus_visible { outline: { width: 2dp, color: $hud.focus_ring } }
+    when .focus_visible { outline: { width: 2dp, color: $GameTokens.accent } }
     when .dragging { opacity: 0.72 }
 
     part badge {
@@ -742,13 +751,13 @@ export skin AbilitySlotSkin(rarity: Rarity? = .Common, state: SlotState = .Ready
         radius: 3dp
         font_size: 0.65rem
         font_weight: 700
-        when rarity == .Legendary { bg: $hud.rarity.legendary; color: #0b0d12 }
+        when rarity == .Legendary { bg: #ffd166; color: #0b0d12 }
     }
     part hotkey {
         font_size: 0.7rem
-        color: $hud.ink_muted
+        color: $GameTokens.muted
         when state == .Cooldown || state == .Oom { opacity: 0.35 }
-        when .hover { color: $hud.ink } // projects automatically from host stack .hover
+        when .hover { color: $GameTokens.ink } // projects automatically from host stack .hover
     }
 }
 
@@ -771,6 +780,18 @@ export component InventoryTransfer(
     }
 }
 
+export component StreamerLobbyBadge(lobby_code: Secret<String>) {
+    row(align_y: .center, gap: 8dp) {
+        text("Lobby:", color: $GameTokens.muted)
+        text(lobby_code, w: 140dp, truncate: true) // locks clip + constant 1*line_height + static primary-font baseline + zero scrollable overflow
+    }
+}
+```
+
+The Mod lives in a separate package targeting the App above (set [mod] target to "@phantom_rpg/hud" in its manifest). Its entry contains only the override.
+
+```fret
+@fret(1)
 @mod override InventoryTransfer {
     part slot {
         bg: #171222
@@ -781,21 +802,21 @@ export component InventoryTransfer(
         color: #120d1a
     }
 }
-
-export component StreamerLobbyBadge(lobby_code: Secret<String>) {
-    row(align_y: .center, gap: 8dp) {
-        text("Lobby:", color: $hud.ink_muted)
-        text(lobby_code, w: 140dp, truncate: true) // locks clip + constant 1*line_height + static primary-font baseline + zero scrollable overflow
-    }
-}
 ```
 
 ### Exemplar C: 120Hz Combat HUD (Root `theme_baseline` Coloring + `phase: .enter` Default `fill: .backwards` Zero-Flash + Detached Exiting Snapshot + `$env.hdr_headroom` + `ratio()`)
 
 ```fret
 @fret(1)
-import "@fret_ui/game/tokens" as hud
-import { ProgressBar } from "@fret_ui/game/controls.fret"
+import { GameTokens } from "@fret_ui/game"
+
+tokens CombatIcons as combat {
+    threat_arc: AssetRef<Icon> = "assets/threat_arc.png"
+}
+
+component ProgressBar(value: Ratio, ...root: Props<Layout>) {
+    row(...root) { frame(w: fr(value), h: 1fr) }
+}
 
 export enum HudPhase { Hidden, Intro, CutIn }
 extern readonly phase: HudPhase = "hud.phase"
@@ -820,15 +841,15 @@ export component PhantomHud() {
         }
     }
 
-    hud_layer &root(safe_area: .title, color: $hud.ink, font_family: $hud.font)
+    hud_layer &root(safe_area: .title, color: $GameTokens.ink, font_family: $GameTokens.font)
         @input_seat(.hud)
         @portal_host(space: .local, clip: .panel, modal: .local) {
         row &compass_bar(anchor: .top, w: 1fr, h: 32dp, align_x: .center, align_y: .center) {
-            text("N  000°  NE", text_style: $hud.type.compass, font_numeric: .tabular)
+            text("N  000°  NE", font_size: $GameTokens.label_size, font_numeric: .tabular)
         }
 
         icon(
-            $hud.icons.threat_arc,
+            $combat.threat_arc,
             size: 128dp,
             anchor: .center,
             transform: { rotate: threat_angle },

@@ -38,7 +38,7 @@ fn specification_examples_match_the_compiler_formatter_byte_for_byte() {
         }
         examples += 1;
     }
-    assert_eq!(examples, 3);
+    assert_eq!(examples, 4);
 }
 
 #[test]

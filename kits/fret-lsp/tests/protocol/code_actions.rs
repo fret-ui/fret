@@ -437,3 +437,34 @@ async fn reindexing_an_action_declaration_invalidates_its_published_payload_fix(
         "token"
     );
 }
+
+#[tokio::test]
+async fn wrapper_rewrite_forwards_inputs_and_parts_in_one_versioned_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = uri(&dir.path().join("main.fret"));
+    let source = "@fret(1)\ncomponent Child(label: String = \"Hi\") { text(label) as export part caption: Skin<Paint> }\nexport component Wrapper() { Child() }\n";
+    let mut lsp = Session::new(dir.path()).await;
+    lsp.open(&file, 5, source).await;
+    let issues = lsp.diagnostics(&file, Some(5)).await;
+    assert!(issues.is_empty(), "{issues:?}");
+    let pos = position(source, source.find("Child()").unwrap());
+    let result = lsp
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument":{"uri":file},"range":{"start":pos,"end":pos},
+                "context":{"diagnostics":[],"only":["refactor.rewrite"]}
+            }),
+        )
+        .await;
+    assert_eq!(result[0]["kind"], "refactor.rewrite", "{result}");
+    let change = &result[0]["edit"]["documentChanges"][0];
+    assert_eq!(change["textDocument"]["version"], 5);
+    let text = change["edits"][0]["newText"].as_str().unwrap();
+    assert!(
+        text.contains("label: String")
+            && text.contains("label: label")
+            && text.contains("export part caption = caption"),
+        "{text}"
+    );
+}

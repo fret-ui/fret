@@ -14,7 +14,7 @@ use super::{
     BundleError, BundleMountOptions, FretBundle, MountedBundle, Templates, events::RecordFields,
     extern_declarations, rom, vm,
 };
-use crate::{UiValue, runtime::EntryParameterError};
+use crate::{DataStore, UiValue, runtime::EntryParameterError};
 
 /// A host extern declaration and its exact bundle-local type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +41,33 @@ impl BundleExtern<'_> {
     /// Whether a public host binding can receive authored writeback.
     pub fn allows_writeback(&self) -> bool {
         self.descriptor.flags == 0
+    }
+}
+
+/// A referenced host key that has no initialized value in the supplied store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnseededExtern<'a>(BundleExtern<'a>);
+
+impl<'a> UnseededExtern<'a> {
+    /// Host key, including its authored namespace.
+    pub fn name(&self) -> &'a str {
+        self.0.name
+    }
+    /// Exact bundle-local ABI type, including the nullability bit.
+    pub fn type_id(&self) -> u16 {
+        self.0.type_id
+    }
+    /// Whether an explicit null is a legal seed.
+    pub fn is_nullable(&self) -> bool {
+        self.type_id() & NULLABLE_TYPE_BIT != 0
+    }
+    /// Whether the ABI requires a non-null value.
+    pub fn is_required(&self) -> bool {
+        !self.is_nullable()
+    }
+    /// Full declaration, including layout hash and privacy flags.
+    pub fn declaration(&self) -> BundleExtern<'a> {
+        self.0
     }
 }
 
@@ -85,6 +112,65 @@ impl FretBundle {
     /// All extern descriptors and corresponding ROM declarations in ABI table order.
     pub fn externs(&self) -> Result<Vec<BundleExtern<'_>>, BundleError> {
         self.reflect_externs(&Templates::read(self)?)
+    }
+
+    /// Checks the static template closure of one entry, including conditional children.
+    /// This opt-in diagnostic does not intern keys or check mount permissions.
+    pub fn unseeded_externs(
+        &self,
+        entry: &str,
+        store: &DataStore,
+    ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
+        self.check_seeds(&Templates::read(self)?, entry, store)
+    }
+
+    fn check_seeds(
+        &self,
+        rom: &Templates,
+        entry: &str,
+        store: &DataStore,
+    ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
+        let mut pending = vec![rom.entry(self, entry).ok_or(rom::INVALID)?.id];
+        let mut seen = BTreeSet::new();
+        let mut slots = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let owner = rom.owners.get(&id).ok_or(rom::INVALID)?;
+            for record in &owner.records {
+                if record.tag == rom::NODE && record.flags & rom::NODE_COMPONENT != 0 {
+                    let child = *owner.payload(record).first().ok_or(rom::INVALID)?;
+                    pending.push(u16::try_from(child).map_err(|_| rom::INVALID)?);
+                }
+            }
+            for binding in &owner.bindings {
+                for source in self.dag(binding.dag).ok_or(rom::INVALID)?.sources() {
+                    match source.opcode {
+                        fret_loader::OP_LOAD_EXTERN => {
+                            slots.insert(u32::from(source.a));
+                        }
+                        fret_loader::OP_LOAD_STATE | fret_loader::OP_LOAD_CONTEXT => {
+                            pending.extend(rom.global_owners.get(&source.a).copied());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut missing: Vec<_> = self
+            .reflect_externs(rom)?
+            .into_iter()
+            .filter(|external| {
+                slots.contains(&external.descriptor.slot_id)
+                    && !store
+                        .find_path(external.name)
+                        .is_some_and(|path| store.is_initialized(path))
+            })
+            .map(UnseededExtern)
+            .collect();
+        missing.sort_unstable_by_key(UnseededExtern::name);
+        Ok(missing)
     }
 
     fn reflect_externs(&self, rom: &Templates) -> Result<Vec<BundleExtern<'_>>, BundleError> {
@@ -415,6 +501,15 @@ impl MountedBundle {
     /// The App's host ABI fingerprint.
     pub fn host_schema_hash(&self) -> [u8; 16] {
         self.bundle.header().binding_hash
+    }
+
+    /// Reports missing seeds in the mounted entry's static template closure, sorted by key.
+    /// Call explicitly at validation time. Frame ticks never perform this walk.
+    pub fn unseeded_externs(
+        &self,
+        store: &DataStore,
+    ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
+        self.bundle.check_seeds(&self.rom, self.entry_name(), store)
     }
 
     /// All declared externs, regardless of whether the host bound their paths.

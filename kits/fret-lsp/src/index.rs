@@ -235,7 +235,11 @@ impl Index {
             })
     }
 
-    fn imported_document(&self, from: &DocumentIndex, path: &str) -> Option<&DocumentIndex> {
+    pub(crate) fn imported_document(
+        &self,
+        from: &DocumentIndex,
+        path: &str,
+    ) -> Option<&DocumentIndex> {
         let from = self.roots.resolve(from.uri()).ok()?;
         self.semantic(self.resolve(&from, path)?)
     }

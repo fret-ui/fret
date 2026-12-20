@@ -175,6 +175,19 @@ impl Diagnostic {
         }
     }
 
+    /// Map linked compiler paths to the exact loaded source revisions before publishing.
+    pub fn resolve_related_sources<'a>(&mut self, lookup: impl Fn(&str) -> Option<&'a Source>) {
+        for related in &mut self.related_spans {
+            if related.uri != self.uri
+                && let Some(source) = lookup(&related.uri)
+            {
+                related.uri = source.uri().to_owned();
+                self.related_source_versions
+                    .insert(related.uri.clone(), source.version().to_owned());
+            }
+        }
+    }
+
     /// Content revision for resolving a related span against the corresponding source.
     pub fn related_span_version(&self, related: &RelatedSpan) -> Option<&str> {
         if related.uri == self.uri {
@@ -245,6 +258,22 @@ impl Diagnostic {
             diagnostic.message,
             severity,
         );
+        result.related_spans = diagnostic
+            .related_spans
+            .iter()
+            .map(|related| RelatedSpan {
+                uri: if related.path == diagnostic.path {
+                    uri.to_owned()
+                } else {
+                    related.path.clone()
+                },
+                span: ByteSpan {
+                    start: related.span.0 as usize,
+                    end: related.span.1 as usize,
+                },
+                message: related.message.clone(),
+            })
+            .collect();
         result.set_compiler_code(&diagnostic.code);
         if let Some(suggestion) = diagnostic.suggestion {
             result.set_compiler_suggestion(suggestion, source.map(Source::text));
@@ -426,7 +455,21 @@ pub fn check_error_with_file_uris(
                 .get(&diagnostic.span.file_id)
                 .copied()
                 .unwrap_or(uri);
-            adapt_source(diagnostic, uri, Severity::Error)
+            let mut result = adapt_source(diagnostic, uri, Severity::Error);
+            for related in diagnostic.related() {
+                let fallback = file_uris.get(&related.span.file_id).copied().unwrap_or(uri);
+                let span = RelatedSpan::at(
+                    Some(related.source()),
+                    related.span,
+                    fallback,
+                    &related.message,
+                );
+                result
+                    .related_source_versions
+                    .insert(span.uri.clone(), crate::sha256(related.source().bytes()));
+                result.related_spans.push(span);
+            }
+            result
         })
         .collect()
 }

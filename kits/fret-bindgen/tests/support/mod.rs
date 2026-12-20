@@ -22,5 +22,9 @@ pub fn assert_fixture(name: &str, generated: &Generated) {
     if std::env::var_os("FRET_SYNC_BINDINGS").as_deref() == Some(OsStr::new("1")) {
         generated.write_if_changed(&path).unwrap();
     }
-    generated.assert_bindings_in_sync(&path).unwrap();
+    // Git may convert fixture line endings on checkout.
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"),
+        generated.code
+    );
 }

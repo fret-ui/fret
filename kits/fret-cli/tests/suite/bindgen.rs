@@ -126,3 +126,38 @@ fn cli_resolves_declared_package_dependencies_for_the_selected_entry() {
             .contains("unknown exported entry component \"Missing\"")
     );
 }
+
+#[test]
+fn check_requires_output_and_never_rewrites_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.rs");
+    let run = |flags: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fret"));
+        cmd.arg("bindgen")
+            .arg(Path::new(FIXTURES).join("hud.fret"))
+            .args(flags);
+        if flags.last() != Some(&"--check") {
+            cmd.arg(&path);
+        }
+        cmd.output().unwrap()
+    };
+    let missing = run(&["--check"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("requires -o"));
+    let drift = || {
+        let result = run(&["--check", "--out"]);
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("bindings.rs") && error.contains("without --check"),
+            "{error}"
+        );
+    };
+    drift();
+    assert!(!path.exists());
+    assert!(run(&["-o"]).status.success());
+    assert!(run(&["--check", "--output"]).status.success());
+    fs::write(&path, "stale").unwrap();
+    drift();
+    assert_eq!(fs::read(&path).unwrap(), b"stale");
+}

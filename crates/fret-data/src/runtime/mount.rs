@@ -22,7 +22,7 @@ mod queries;
 mod reflection;
 mod reload;
 pub(crate) mod resources;
-pub use reflection::{BundleAction, BundleEntryPort, BundleExtern};
+pub use reflection::{BundleAction, BundleEntryPort, BundleExtern, UnseededExtern};
 #[cfg(all(test, feature = "source"))]
 mod retirement_tests;
 mod rom;
