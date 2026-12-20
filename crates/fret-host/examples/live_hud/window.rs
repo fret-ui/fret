@@ -15,7 +15,6 @@ use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
     ButtonSource, Ime, MouseButton, MouseScrollDelta, PointerKind, PointerSource, WindowEvent,
 };
-use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{
@@ -40,7 +39,10 @@ pub(super) fn run(root: PathBuf) -> Result<()> {
         state: None,
         startup_error: None,
     };
-    event_loop.run_app_on_demand(&mut app)?;
+    event_loop
+        .run_on_demand_ext()
+        .ok_or("this example requires an on-demand event loop")?
+        .run_app_on_demand(&mut app)?;
     app.startup_error.map_or(Ok(()), Err)
 }
 

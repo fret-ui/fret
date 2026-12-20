@@ -1,6 +1,6 @@
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, run_on_demand::EventLoopExtRunOnDemand};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 
 #[cfg(feature = "backend-wgpu")]
 use self::admission::unacquired_gpu_redraw_skips_admission_until_texture_is_ready;
@@ -137,7 +137,11 @@ fn native_window_driver_regressions() {
         proxy: Some(proxy),
         focus: None,
     };
-    events.run_app_on_demand(&mut suite).unwrap();
+    events
+        .run_on_demand_ext()
+        .unwrap()
+        .run_app_on_demand(&mut suite)
+        .unwrap();
     assert!(suite.proxy.is_none() && suite.focus.is_none());
 }
 

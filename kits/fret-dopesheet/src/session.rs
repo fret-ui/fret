@@ -8,7 +8,7 @@ use dopesheet::otio;
 use dopesheet::{
     ClipId, DocId, MultiViewHost, PlaybackIntervals, SessionId, Tick, TickReal, TimelinePaneView,
     binary::{self, DecodeLimits},
-    eval::EvalInterval,
+    eval::{CompiledCurvePlan, CurveEvalRequest, EvalInterval, EvalPolicy},
     format::{StackLabel, format_playhead_readout, format_ruler_tick},
     interaction::{
         InputOutcome, LoopMode, PlayState, PlaybackController, SelectionSet, SnapConfig,
@@ -16,8 +16,8 @@ use dopesheet::{
     },
     model::TimelineDoc,
     nle::{self, TrimEdge},
-    transaction::{EditDelta, HistoryStack},
-    view::{TimelineViewSnapshot, ViewMode, Viewport2D},
+    transaction::{EditDelta, HistoryLimits, HistoryStack},
+    view::{TimelineViewSnapshot, UpdatedLayers, ViewMode, Viewport2D},
 };
 use fret_canvas::{SelectionMatch, SelectionRect};
 
@@ -106,6 +106,7 @@ pub(crate) fn validate_viewport(v: &Viewport2D) -> Result<()> {
 #[derive(Debug)]
 pub struct DopesheetSession {
     host: Box<MultiViewHost>,
+    eval_policy: EvalPolicy,
     active: SessionId,
     multi_view: bool,
     // Rebuilding needs exclusive host access after iterating its pane IDs.
@@ -135,6 +136,7 @@ impl DopesheetSession {
         let active = host.create_pane(viewport)?;
         Ok(Self {
             host,
+            eval_policy: EvalPolicy::playback(),
             active,
             multi_view,
             rebuild_ids: Default::default(),
@@ -316,9 +318,14 @@ impl DopesheetSession {
         s.tracks.len() + s.keys.len() + s.clips.len() + s.markers.len()
     }
 
+    /// Refresh the active pane and report the layers written by incremental projection.
+    pub fn update_snapshot(&mut self) -> Result<(UpdatedLayers, &TimelineViewSnapshot)> {
+        Ok(self.host.update_snapshot(self.active)?)
+    }
+
     /// Refresh the active view, reusing geometry on playhead-only changes.
     pub fn rebuild_snapshot(&mut self) -> Result<&TimelineViewSnapshot> {
-        Ok(self.host.update_snapshot(self.active)?.1)
+        Ok(self.update_snapshot()?.1)
     }
 
     /// Last active pane projection, empty until rebuilt.
@@ -478,6 +485,35 @@ impl DopesheetSession {
         } else {
             Ok(())
         }
+    }
+
+    /// Policy used for newly compiled curve plans. Defaults to playback filtering.
+    pub fn eval_policy(&self) -> EvalPolicy {
+        self.eval_policy
+    }
+
+    /// Choose playback or export filtering for subsequent curve compilations.
+    pub fn set_eval_policy(&mut self, policy: EvalPolicy) {
+        self.eval_policy = policy;
+    }
+
+    /// Compile a reusable curve plan for the current document revision.
+    pub fn compile_curves(
+        &self,
+        requests: &[CurveEvalRequest],
+        output_len: usize,
+    ) -> Result<CompiledCurvePlan> {
+        Ok(CompiledCurvePlan::compile_with_policy(
+            self.doc(),
+            requests,
+            output_len,
+            self.eval_policy,
+        )?)
+    }
+
+    /// Apply the entry and byte budgets to the shared undo and redo chain.
+    pub fn set_history_limits(&mut self, limits: HistoryLimits) {
+        self.host.set_history_limits(limits);
     }
 
     /// Shared history including transaction labels.

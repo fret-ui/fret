@@ -11,7 +11,6 @@ use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ButtonSource, MouseButton, PointerKind, PointerSource, WindowEvent},
-    event_loop::run_on_demand::EventLoopExtRunOnDemand,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     raw_window_handle::HasWindowHandle,
     window::{Window, WindowAttributes, WindowId},
@@ -250,7 +249,10 @@ pub fn run() -> Result<()> {
         window: None,
         error: None,
     };
-    event_loop.run_app_on_demand(&mut app)?;
+    event_loop
+        .run_on_demand_ext()
+        .ok_or("this example requires an on-demand event loop")?
+        .run_app_on_demand(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 

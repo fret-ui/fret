@@ -542,6 +542,71 @@ fn scrub_snap_wheel_pivot_and_pan_use_local_coordinates() {
 }
 
 #[test]
+fn curve_plans_capture_the_session_policy_at_compile_time() {
+    use dopesheet::eval::{BlendMode, CurveEvalRequest, EvalPolicy};
+
+    let (doc, track, _) = document();
+    let mut session = DopesheetSession::from_doc(doc, viewport()).unwrap();
+    let requests = [CurveEvalRequest {
+        track,
+        slot: 0,
+        weight: 1.0,
+        blend: BlendMode::Override,
+    }];
+    assert_eq!(session.eval_policy(), EvalPolicy::playback());
+    let playback = session.compile_curves(&requests, 1).unwrap();
+    session.set_eval_policy(EvalPolicy::raw());
+    let export = session.compile_curves(&requests, 1).unwrap();
+    assert_eq!(playback.policy(), EvalPolicy::playback());
+    assert_eq!(export.policy(), EvalPolicy::raw());
+    assert!(session.compile_curves(&requests, 0).is_err());
+}
+
+#[test]
+fn incremental_layers_and_local_drag_reuse_storage() {
+    let mut editor = Editor::new(false);
+    editor.s.rebuild_snapshot().unwrap();
+    editor.s.set_playhead(Tick(50));
+    let (layers, _) = editor.s.update_snapshot().unwrap();
+    assert!(layers.playhead);
+    assert!(!layers.curves && !layers.rows && !layers.geometry);
+    editor.down(100., 40.);
+    editor.drag(120., 40.);
+    let measured = allocation_counter::measure(|| {
+        for x in 121..141 {
+            assert!(editor.drag(x as f32, 40.).needs_redraw);
+        }
+    });
+    assert_eq!(measured.bytes_total, 0);
+    assert_eq!(editor.times()[0], Tick(100));
+    assert!(editor.up(140., 40.).document_changed);
+    assert_eq!(editor.times()[0], Tick(140));
+}
+
+#[test]
+fn history_limits_bound_entries_and_drop_oversized_edits() {
+    use dopesheet::transaction::{HistoryLimits, OversizedEntryPolicy};
+    let mut editor = Editor::new(true);
+    editor.s.set_history_limits(HistoryLimits {
+        max_entries: 1,
+        ..Default::default()
+    });
+    for x in [100., 120.] {
+        editor.down(x, 40.);
+        editor.drag(x + 20., 40.);
+        assert!(editor.up(x + 20., 40.).document_changed);
+    }
+    assert_eq!(editor.s.history().undo_len(), 1);
+    editor.s.set_history_limits(HistoryLimits {
+        max_bytes: 1,
+        oversized_entry: OversizedEntryPolicy::DropAndReset,
+        ..Default::default()
+    });
+    assert!(!editor.s.can_undo());
+    assert_eq!(editor.times()[0], Tick(140));
+}
+
+#[test]
 fn key_lease_escape_commit_and_shortcut_history() {
     let mut e = Editor::new(false);
     let begin = e.down(100., 40.);

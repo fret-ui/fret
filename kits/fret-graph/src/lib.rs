@@ -20,6 +20,7 @@ pub use interaction::{
     AutoPan, ConnectionPreview, ConnectionTarget, GraphConfig, GraphController, GraphInput,
     GraphPointerOptions, GraphSelection, MarqueeMatch, SelectionOverlay, SelectionTool,
 };
+pub use jellyflow::{CameraCurve, ViewInsets, ViewportTransition};
 pub use layout::{GraphLayoutEdge, GraphLayoutNode, GraphLayoutSolver, LayeredLayoutSolver};
 pub use lod::{GraphLodConfig, GraphLodTier};
 pub use minimap::GraphMinimap;

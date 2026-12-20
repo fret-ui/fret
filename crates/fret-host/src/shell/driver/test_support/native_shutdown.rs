@@ -486,7 +486,7 @@ fn exit_adopts_only_whole_popout_tokens_and_rolls_back_on_veto() {
 #[ignore = "requires a native desktop session"]
 fn native_popout_hit_test() {
     use winit::application::ApplicationHandler;
-    use winit::event_loop::{EventLoop, run_on_demand::EventLoopExtRunOnDemand};
+    use winit::event_loop::EventLoop;
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
     struct Suite(Option<crate::session::HostEventProxy>);
@@ -561,7 +561,11 @@ fn native_popout_hit_test() {
     let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
     let (proxy, _receiver) = crate::session::HostEventProxy::channel(events.create_proxy());
     let mut suite = Suite(Some(proxy));
-    events.run_app_on_demand(&mut suite).unwrap();
+    events
+        .run_on_demand_ext()
+        .unwrap()
+        .run_app_on_demand(&mut suite)
+        .unwrap();
     assert!(suite.0.is_none());
 }
 

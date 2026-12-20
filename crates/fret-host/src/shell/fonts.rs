@@ -29,13 +29,14 @@ pub(crate) fn text_cache(policy: FontPolicy) -> TextLayoutCache {
 }
 
 #[cfg(feature = "system-fonts")]
-mod system {
+pub(super) mod system {
     use std::collections::HashMap;
 
     use fontique::{Collection, FallbackKey, FamilyId, Script, SourceKind};
     use fonttide::{
-        Catalog, ClusterQuery, ContentDigest, FontLimits, FontQuery, FontRegistry,
-        GenericFamily as NativeGeneric, NoopCheckpoint, PlatformCatalog, ResolvedFace,
+        Catalog, CjkFallbackPreset, CjkScript, ClusterQuery, ContentDigest, DisplayDensity,
+        FontLimits, FontQuery, FontRegistry, GenericFamily as NativeGeneric, LocatedFace,
+        NoopCheckpoint, PlatformCatalog, ResidentEvictionPolicy, ResolvedFace,
     };
     use fret_core::text::{Blob, CjkLocale, GenericFamily, TextLayoutCache};
 
@@ -53,7 +54,11 @@ mod system {
     }
 
     fn platform_registry() -> Result<FontRegistry, fonttide::Error> {
-        let platform = PlatformCatalog::open(&NoopCheckpoint)?;
+        registry_for_density(DisplayDensity::Standard)
+    }
+
+    fn registry_for_density(density: DisplayDensity) -> Result<FontRegistry, fonttide::Error> {
+        let platform = PlatformCatalog::open(&NoopCheckpoint)?.with_display_density(density);
         // Large installed collections can serve through Fontique's existing path-backed sources.
         let limits = FontLimits {
             max_bytes: 32 * 1024 * 1024,
@@ -63,7 +68,8 @@ mod system {
             .with_limits(limits)
             .with_platform(platform)
             .build(&NoopCheckpoint)?;
-        Ok(FontRegistry::new(catalog))
+        Ok(FontRegistry::new(catalog)
+            .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru))
     }
 
     fn generic_query(generic: NativeGeneric, language: Option<&str>) -> FontQuery {
@@ -75,74 +81,164 @@ mod system {
     fn install_platform_faces(text: &mut TextLayoutCache, registry: &FontRegistry) {
         let fonts = text.font_collection_mut();
         // Every window shares these generic families regardless of its locale.
-        let primary = |generic| {
-            registry
-                .resolve(&generic_query(generic, None), &NoopCheckpoint)
-                .ok()
-                .flatten()
-                .map(|matched| matched.face)
+        let mut sources = Sources::new();
+        let mut primary = |generic| {
+            let query = generic_query(generic, None);
+            lazy_family(fonts, registry, &query, None).or_else(|| {
+                let resolved = registry.resolve(&query, &NoopCheckpoint).ok().flatten()?;
+                family_for_face(fonts, &mut sources, &resolved.face)
+            })
         };
         let ui = primary(NativeGeneric::SystemUi);
         let sans = primary(NativeGeneric::SansSerif);
-        let mut sources = HashMap::new();
-        for (face, generics) in [
-            (
-                ui.as_ref().or(sans.as_ref()),
-                &[GenericFamily::SystemUi, GenericFamily::UiSansSerif][..],
-            ),
-            (
-                sans.as_ref().or(ui.as_ref()),
-                &[GenericFamily::SansSerif][..],
-            ),
-        ] {
-            if let Some(id) = face.and_then(|face| family_for_face(fonts, &mut sources, face)) {
-                for &generic in generics {
-                    prefer_generic(fonts, generic, id);
-                }
-            }
+        if let Some(id) = ui.or(sans) {
+            prefer_generic(fonts, GenericFamily::SystemUi, id);
+            prefer_generic(fonts, GenericFamily::UiSansSerif, id);
         }
-
-        let fallback = |query: ClusterQuery<'_>| {
-            registry
-                .resolve_fallback(&query, &NoopCheckpoint)
-                .ok()
-                .flatten()
-                .map(|matched| matched.face)
-        };
-        let neutral_fallback = |sample| {
-            fallback(ClusterQuery {
-                base: ui.as_ref().or(sans.as_ref()),
-                ..ClusterQuery::new(sample)
-            })
-        };
+        if let Some(id) = sans.or(ui) {
+            prefer_generic(fonts, GenericFamily::SansSerif, id);
+        }
         let han = FallbackKey::from(HAN);
-        if let Some(id) =
-            neutral_fallback("一").and_then(|face| family_for_face(fonts, &mut sources, &face))
+        let neutral = fonts.fallback_families(han).next();
+        let emoji = fonts.generic_families(GenericFamily::Emoji).next();
+        let mut neutral_fallback = |id: Option<FamilyId>, sample| {
+            let query = id
+                .and_then(|id| fonts.family_name(id))
+                .map(|name| FontQuery::new([name]));
+            fallback_family(fonts, registry, &mut sources, query.as_ref(), sample)
+        };
+        let han_id = neutral_fallback(neutral, "一");
+        let emoji_id = neutral_fallback(emoji, "👩‍💻").or_else(|| neutral_fallback(emoji, "😀"));
+        if let Some(id) = han_id
             && !fonts.fallback_families(han).any(|family| family == id)
         {
             fonts.append_fallbacks(han, std::iter::once(id));
         }
-        if let Some(id) = neutral_fallback("👩‍💻")
-            .or_else(|| neutral_fallback("😀"))
-            .and_then(|face| family_for_face(fonts, &mut sources, &face))
-        {
+        if let Some(id) = emoji_id {
             prefer_generic(fonts, GenericFamily::Emoji, id);
         }
+        install_regional(
+            text,
+            registry,
+            &mut sources,
+            CjkFallbackPreset::for_current_platform(),
+        );
+    }
 
-        let regional = [
-            (CjkLocale::ZhHans, "zh-CN"),
-            (CjkLocale::ZhHant, "zh-Hant-TW"),
-            (CjkLocale::Ja, "ja-JP"),
-            (CjkLocale::Ko, "ko-KR"),
-        ]
-        .map(|(locale, language)| {
-            let font = generic_query(NativeGeneric::SansSerif, Some(language));
-            let family = fallback(ClusterQuery {
-                font: Some(&font),
-                ..ClusterQuery::new("一")
-            })
-            .and_then(|face| family_for_face(fonts, &mut sources, &face))
-            .and_then(|id| fonts.family(id));
+    type Sources = HashMap<ContentDigest, Vec<(u32, FamilyId)>>;
+
+    fn paths_match(left: &std::path::Path, right: &std::path::Path) -> bool {
+        if left == right {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            fn normalize_windows_path(path: &std::path::Path) -> String {
+                let raw = path.to_string_lossy();
+                let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                    format!(r"\\{unc}")
+                } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+                    local.to_owned()
+                } else {
+                    raw.into_owned()
+                };
+                stripped.replace('/', r"\").to_lowercase()
+            }
+            normalize_windows_path(left) == normalize_windows_path(right)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    fn lazy_family(
+        fonts: &mut Collection,
+        registry: &FontRegistry,
+        query: &FontQuery,
+        sample: Option<&str>,
+    ) -> Option<FamilyId> {
+        let face: LocatedFace = registry.locate(query, &NoopCheckpoint).ok().flatten()?;
+        let path = face.provenance().path()?;
+        let family = face
+            .metadata()
+            .families
+            .iter()
+            .filter_map(|family| fonts.family_by_name(&family.name))
+            .find(|family| {
+                family.fonts().iter().any(|font| {
+                    matches!(font.source().kind(), SourceKind::Path(source) if paths_match(source.as_ref(), path))
+                        && font.index() == face.face_index()
+                })
+            })?;
+        if let Some(sample) = sample
+            && !face.covers_cluster(sample, &NoopCheckpoint).ok()?
+        {
+            return None;
+        }
+        Some(family.id())
+    }
+
+    fn fallback_family(
+        fonts: &mut Collection,
+        registry: &FontRegistry,
+        sources: &mut Sources,
+        font: Option<&FontQuery>,
+        sample: &str,
+    ) -> Option<FamilyId> {
+        if let Some(id) = font.and_then(|query| lazy_family(fonts, registry, query, Some(sample))) {
+            return Some(id);
+        }
+        let query = ClusterQuery {
+            font,
+            ..ClusterQuery::new(sample)
+        };
+        let resolved = registry
+            .resolve_fallback(&query, &NoopCheckpoint)
+            .ok()
+            .flatten()?;
+        family_for_face(fonts, sources, &resolved.face)
+    }
+
+    const REGIONS: [(CjkLocale, &str, CjkScript); 4] = [
+        (CjkLocale::ZhHans, "zh-CN", CjkScript::SimplifiedChinese),
+        (
+            CjkLocale::ZhHant,
+            "zh-Hant-TW",
+            CjkScript::TraditionalChinese,
+        ),
+        (CjkLocale::Ja, "ja-JP", CjkScript::Japanese),
+        (CjkLocale::Ko, "ko-KR", CjkScript::Korean),
+    ];
+
+    fn regional_query(language: &str, script: CjkScript, preset: CjkFallbackPreset) -> FontQuery {
+        let mut query =
+            FontQuery::default().with_cjk_fallback(script, NativeGeneric::SansSerif, preset);
+        query.language = Some(language.to_owned());
+        query.family_fallback = Some(NativeGeneric::SansSerif);
+        query
+    }
+
+    pub(in crate::session) fn apply_display_scale(text: &mut TextLayoutCache, scale: f32) {
+        let preset = CjkFallbackPreset::for_current_platform_scale(scale);
+        if preset.density() == DisplayDensity::High
+            && let Ok(registry) = registry_for_density(preset.density())
+        {
+            install_regional(text, &registry, &mut Sources::new(), preset);
+        }
+    }
+
+    fn install_regional(
+        text: &mut TextLayoutCache,
+        registry: &FontRegistry,
+        sources: &mut Sources,
+        preset: CjkFallbackPreset,
+    ) {
+        let fonts = text.font_collection_mut();
+        let regional = REGIONS.map(|(locale, language, script)| {
+            let query = regional_query(language, script, preset);
+            let family = fallback_family(fonts, registry, sources, Some(&query), "一")
+                .and_then(|id| fonts.family(id));
             (locale, family)
         });
         for (locale, family) in regional {
@@ -164,7 +260,7 @@ mod system {
 
     fn family_for_face(
         fonts: &mut Collection,
-        sources: &mut HashMap<ContentDigest, Vec<(u32, FamilyId)>>,
+        sources: &mut Sources,
         face: &ResolvedFace,
     ) -> Option<FamilyId> {
         if let Some(path) = face.provenance().path()
@@ -174,7 +270,7 @@ mod system {
                 .iter()
                 .filter_map(|family| fonts.family_by_name(&family.name))
                 .find(|family| family.fonts().iter().any(|font| {
-                    matches!(font.source().kind(), SourceKind::Path(source) if source.as_ref() == path)
+                    matches!(font.source().kind(), SourceKind::Path(source) if paths_match(source.as_ref(), path))
                         && (!face.bytes().starts_with(b"ttcf") || font.index() == face.face_index())
                 }))
         {
@@ -198,6 +294,59 @@ mod system {
     mod tests {
         use super::super::tests::shape_face;
         use super::*;
+
+        #[test]
+        fn path_matching_handles_windows_verbatim_and_case_differences() {
+            let plain = std::path::Path::new(r"C:\WINDOWS\FONTS\ARIAL.TTF");
+            let verbatim = std::path::Path::new(r"\\?\C:\Windows\Fonts\arial.ttf");
+            #[cfg(windows)]
+            assert!(paths_match(plain, verbatim));
+            #[cfg(not(windows))]
+            assert!(!paths_match(plain, verbatim));
+        }
+
+        #[test]
+        fn regional_queries_use_the_ordered_platform_preset() {
+            for scale in [1.0, 1.5] {
+                let preset = CjkFallbackPreset::for_current_platform_scale(scale);
+                for (_, language, script) in REGIONS {
+                    let query = regional_query(language, script, preset);
+                    assert_eq!(query.language.as_deref(), Some(language));
+                    assert_eq!(query.family_fallback, Some(NativeGeneric::SansSerif));
+                    let expected = preset.families(script, NativeGeneric::SansSerif);
+                    assert!(!expected.is_empty());
+                    assert_eq!(
+                        query.families,
+                        FontQuery::new(expected.iter().copied()).families
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn locating_system_faces_does_not_admit_font_bytes() {
+            let Ok(registry) = platform_registry() else {
+                return;
+            };
+            assert_eq!(
+                registry.resident_eviction_policy(),
+                ResidentEvictionPolicy::EvictLru
+            );
+            assert_eq!(registry.limits().max_bytes, 32 * 1024 * 1024);
+            let mut cache = TextLayoutCache::with_system_fonts();
+            let before = registry.resident_font_bytes();
+            let query = generic_query(NativeGeneric::SystemUi, None);
+            let fonts = cache.font_collection_mut();
+            if let Some(id) = lazy_family(fonts, &registry, &query, Some("A")) {
+                let mut sources = Sources::new();
+                assert_eq!(
+                    fallback_family(fonts, &registry, &mut sources, Some(&query), "A"),
+                    Some(id)
+                );
+                assert!(sources.is_empty());
+            }
+            assert_eq!(registry.resident_font_bytes(), before);
+        }
 
         #[test]
         fn admitted_faces_shape_primary_and_han_from_supplied_bytes() {
@@ -300,30 +449,20 @@ mod system {
             };
             let sample = "一";
             let locales = ["zh-CN", "ja-JP"];
-            let regional = locales.map(|locale| {
-                let font = generic_query(NativeGeneric::SansSerif, Some(locale));
-                registry
-                    .resolve_fallback(
-                        &ClusterQuery {
-                            font: Some(&font),
-                            ..ClusterQuery::new(sample)
-                        },
-                        &NoopCheckpoint,
-                    )
-                    .ok()
-                    .flatten()
-            });
             let mut cache = TextLayoutCache::with_system_fonts();
             install_platform_faces(&mut cache, &registry);
             let fonts = cache.font_collection_mut();
-            let mut sources = HashMap::new();
+            let mut sources = Sources::new();
             let neutral_id = family_for_face(fonts, &mut sources, &neutral.face).unwrap();
             assert_eq!(
                 fonts.generic_families(GenericFamily::SansSerif).next(),
                 Some(neutral_id)
             );
-            let regional = regional.map(|matched| {
-                let family = family_for_face(fonts, &mut sources, &matched?.face)?;
+            let regional = locales.map(|language| {
+                let script = CjkScript::from_language(language).unwrap();
+                let query =
+                    regional_query(language, script, CjkFallbackPreset::for_current_platform());
+                let family = fallback_family(fonts, &registry, &mut sources, Some(&query), sample)?;
                 fonts.family(family)
             });
             // A font registered by the application can also cover Han in the shared stack.

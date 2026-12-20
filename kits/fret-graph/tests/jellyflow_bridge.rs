@@ -96,6 +96,39 @@ fn controller(snapshot: GraphSnapshot) -> GraphController {
 }
 
 #[test]
+fn spring_frames_the_safe_area_and_yields_to_direct_navigation() {
+    use fret_graph::{ViewInsets, ViewportTransition};
+
+    let mut graph = controller(GraphSnapshot::default());
+    let bounds = Rect::new(200.0, 400.0, 100.0, 100.0);
+    let insets = ViewInsets::new(10.0, 10.0, 10.0, 50.0);
+    let start = graph.view().center();
+    assert!(!graph.frame_bounds(bounds, ViewInsets::all(100.0), ViewportTransition::SPRING));
+    assert!(graph.frame_bounds(bounds, insets, ViewportTransition::SPRING));
+    assert_eq!(graph.view().center(), start);
+    assert!(graph.is_viewport_moving());
+    assert!(!graph.advance_viewport(f32::NAN));
+    assert!(graph.advance_viewport(0.016));
+    assert_ne!(graph.view().center(), start);
+    let (_, allocations) = measure_allocations(|| {
+        for _ in 0..240 {
+            if !graph.is_viewport_moving() {
+                break;
+            }
+            assert!(graph.advance_viewport(1.0 / 60.0));
+        }
+    });
+    assert_eq!(allocations, 0);
+    assert!(!graph.is_viewport_moving());
+    assert_eq!(graph.view().center(), [230.0, 450.0]);
+    assert_eq!(graph.view().zoom(), 1.0);
+    assert!(graph.frame_bounds(bounds, ViewInsets::ZERO, ViewportTransition::SPRING));
+    assert!(graph.set_view(start, 1.0));
+    assert!(!graph.advance_viewport(0.016));
+    assert_eq!(graph.view().center(), start);
+}
+
+#[test]
 fn viewport_culls_geometry_in_paint_order_and_picks_overhanging_ports() {
     let upper = GraphNodeId(8);
     let overhang = GraphNodeId(9);
