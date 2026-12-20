@@ -2630,10 +2630,10 @@ export component SandboxHud() {
         if std::env::args().any(|arg| arg == "--headless") {
             headless(assets);
         } else {
-            EventLoop::new()?.run_app(App {
+            EventLoop::new()?.run_app(Box::new(App {
                 state: None,
                 assets: Some(assets),
-            })?;
+            }))?;
         }
         Ok(())
     }
