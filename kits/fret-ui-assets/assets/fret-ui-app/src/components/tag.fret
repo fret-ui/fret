@@ -2,7 +2,7 @@
 import { AppTokens } from "../themes/light.fret"
 
 export(package) skin TagBorder(high_contrast: Bool) {
-    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    let contrast = high_contrast || $AppTokens.contrast.high
     border: { width: 1px, color: $AppTokens.border.subtle }
     when contrast { border_color: $AppTokens.border.strong }
     when .disabled {

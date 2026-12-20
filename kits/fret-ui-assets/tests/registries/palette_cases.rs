@@ -166,6 +166,9 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                 for affordance in ["$border.strong", "$border.focus"] {
                     check(affordance, ground, surface, 3.0);
                 }
+                if registry == "app" {
+                    check("$border.input", ground, surface, 3.0);
+                }
                 if high_contrast {
                     check("$border.default", ground, surface, 3.0);
                 }
@@ -502,5 +505,183 @@ export component Fixture() {
             contrast("$text.on-accent", accent) >= 7.0,
             "text over {accent}"
         );
+    }
+}
+
+#[test]
+fn app_high_contrast_token_and_border_input_drive_semantic_branches() {
+    use fret_core::text::TextContent;
+    use fret_render::BorderStyle;
+
+    // Verify border.input separates editable input boundaries from decorative borders with >= 3:1
+    // contrast on every App surface across light, dark, and high-contrast themes.
+    for theme in ["light", "dark", "high-contrast"] {
+        let paint = registry_palette("app", theme);
+        for surface in [
+            "$surface.base",
+            "$surface.raised",
+            "$surface.elevated",
+            "$surface.overlay",
+            "$surface.input",
+        ] {
+            let ratio = contrast_over(paint("$border.input"), paint(surface));
+            assert!(
+                ratio >= 3.0,
+                "app/{theme}: $border.input over {surface} is {ratio:.2}:1, expected >= 3.0:1"
+            );
+        }
+    }
+
+    // Verify explicit $AppTokens.contrast.high is false in light/dark (and even in a custom theme
+    // where border.strong intentionally matches text.primary!) and true in high_contrast, driving
+    // Tag, PinInput, FileDropzone, Tabs, and SegmentedControl branches without color-equality hacks.
+    for (theme_decl, theme_expr, expected_hc, palette_name) in [
+        ("", "light", false, "light"),
+        ("", "dark", false, "dark"),
+        ("", "high_contrast", true, "high-contrast"),
+        (
+            "theme matching_border for AppTokens { border { strong = #1F1F1F } }",
+            "matching_border",
+            false,
+            "light",
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, light, dark, high_contrast }} from "@fret_ui/app/themes"
+import {{ FileDropzone, PinInput, SearchInput, SegmentedControl, Tabs, Tag }} from "@fret_ui/app/core"
+
+{theme_decl}
+
+export component Fixture() {{
+    state pin_active: String = ""
+    state pin_disabled: String = ""
+    state query: String = "alpha"
+    state tab: RowKey? = 1u64
+    state seg: RowKey? = 1u64
+    col(w: 420dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: {theme_expr}) {{
+        text($AppTokens.contrast.high ? "true" : "false", key: "hc_flag")
+        Tag(key: "disabled_tag", label: "Archived", disabled: true)
+        PinInput(key: "enabled_pin", value <=> pin_active, length: 4)
+        PinInput(key: "disabled_pin", value <=> pin_disabled, length: 4, disabled: true)
+        FileDropzone(label: "Drop archive", disabled: true)
+        SearchInput(query <=> query)
+        Tabs(selected <=> tab, items: [{{ id: 1u64, label: "Overview" }}, {{ id: 2u64, label: "Audit" }}])
+        SegmentedControl(selected <=> seg, items: [{{ id: 1u64, label: "Day" }}, {{ id: 2u64, label: "Week" }}])
+    }}
+}}
+"#
+        );
+        let mut ui = mount_registry_fixture("app", "Fixture", source, (440.0, 640.0), DataStore::new());
+        ui.pump(Duration::ZERO).unwrap();
+        let palette = registry_palette("app", palette_name);
+
+        let hc_flag = keyed(&ui, "hc_flag");
+        assert_eq!(
+            ui.tree.text_content(hc_flag).map(TextContent::as_str),
+            Some(if expected_hc { "true" } else { "false" }),
+            "{theme_expr}: $AppTokens.contrast.high mismatch"
+        );
+
+        let tag_style = ui.tree.style(keyed(&ui, "disabled_tag")).unwrap();
+        let tag_border_style = tag_style
+            .decoration
+            .map_or(BorderStyle::Solid, |d| d.border_style);
+        assert_eq!(
+            tag_border_style,
+            if expected_hc {
+                BorderStyle::Dashed
+            } else {
+                BorderStyle::Solid
+            },
+            "{theme_expr}: Tag disabled border style"
+        );
+
+        let enabled_pin_root = keyed(&ui, "enabled_pin");
+        let enabled_slot = package_fixtures::parts(&ui, "slot")
+            .find(|&node| {
+                std::iter::successors(ui.tree.parent(node), |&n| ui.tree.parent(n))
+                    .any(|p| p == enabled_pin_root)
+            })
+            .expect("enabled PinInput slot");
+        assert_eq!(
+            ui.tree.style(enabled_slot).unwrap().border_color,
+            if theme_expr == "matching_border" {
+                Color::from_srgb8(0x1F, 0x1F, 0x1F, 255)
+            } else {
+                palette("$border.input")
+            },
+            "{theme_expr}: PinInput slot must use $AppTokens.border.input"
+        );
+
+        let disabled_pin_root = keyed(&ui, "disabled_pin");
+        let disabled_slot = package_fixtures::parts(&ui, "slot")
+            .find(|&node| {
+                std::iter::successors(ui.tree.parent(node), |&n| ui.tree.parent(n))
+                    .any(|p| p == disabled_pin_root)
+            })
+            .expect("disabled PinInput slot");
+        let disabled_slot_style = ui.tree.style(disabled_slot).unwrap();
+        assert_eq!(
+            disabled_slot_style
+                .decoration
+                .map_or(BorderStyle::Solid, |d| d.border_style),
+            if expected_hc {
+                BorderStyle::Dashed
+            } else {
+                BorderStyle::Solid
+            },
+            "{theme_expr}: disabled PinInput slot border style"
+        );
+        assert_eq!(
+            disabled_slot_style.opacity == 1.0,
+            expected_hc,
+            "{theme_expr}: disabled PinInput slot opacity"
+        );
+
+        let dropzone_style = ui.tree.style(keyed(&ui, "file_dropzone")).unwrap();
+        assert_eq!(
+            dropzone_style.opacity == 1.0,
+            expected_hc,
+            "{theme_expr}: disabled FileDropzone opacity"
+        );
+
+        let clear = keyed(&ui, "search_clear");
+        ui.hover(&Finder::Id(clear), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        let clear_border = ui.tree.style(clear).unwrap().border_color;
+        if expected_hc {
+            assert_eq!(
+                clear_border,
+                palette("$text.primary"),
+                "{theme_expr}: SearchInput clear hover border in HC"
+            );
+        } else {
+            assert_eq!(
+                clear_border.a, 0.0,
+                "{theme_expr}: SearchInput clear hover border must stay clean outside HC"
+            );
+        }
+
+        let [selected_tab] = Finder::Label("Overview")
+            .and(Finder::Role(SemanticsRole::Tab))
+            .find(&ui.snapshot())
+            .try_into()
+            .unwrap();
+        let [checked_seg] = Finder::Label("Day")
+            .and(Finder::Role(SemanticsRole::RadioButton))
+            .find(&ui.snapshot())
+            .try_into()
+            .unwrap();
+        for (name, node) in [("tab", selected_tab), ("segment", checked_seg)] {
+            let style = ui.tree.style(node).unwrap();
+            if expected_hc {
+                assert_eq!(style.background, palette("$accent.primary"), "{theme_expr}/{name}");
+                assert_eq!(style.text_color, palette("$text.on-accent"), "{theme_expr}/{name}");
+            } else {
+                assert_eq!(style.background, palette("$surface.raised"), "{theme_expr}/{name}");
+                assert_eq!(style.text_color, palette("$accent.primary"), "{theme_expr}/{name}");
+            }
+        }
     }
 }

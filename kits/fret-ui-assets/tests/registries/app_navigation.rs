@@ -508,3 +508,616 @@ export component Fixture() {{
         }
     }
 }
+
+#[test]
+fn segmented_control_equal_width_distributes_columns_evenly_and_wraps_narrow() {
+    let mut ui = mount_registry_fixture(
+        "app",
+        "Fixture",
+        r#"@fret(1)
+import { AppTokens, light } from "@fret_ui/app/themes"
+import { SegmentedControl } from "@fret_ui/app/core"
+
+export component Fixture() {
+    state eq_selected: RowKey? = 1u64
+    state fit_selected: RowKey? = 1u64
+    col(w: 360dp, gap: 12dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: light) {
+        SegmentedControl(
+            key: "equal_segments",
+            equal_width: true,
+            selected <=> eq_selected,
+            items: [
+                { id: 1u64, label: "S" },
+                { id: 2u64, label: "Medium" },
+                { id: 3u64, label: "Extraordinary" },
+            ],
+        )
+        SegmentedControl(
+            key: "fit_segments",
+            selected <=> fit_selected,
+            items: [
+                { id: 1u64, label: "S" },
+                { id: 2u64, label: "Medium" },
+                { id: 3u64, label: "Extraordinary" },
+            ],
+        )
+    }
+}
+"#
+        .into(),
+        (360.0, 240.0),
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+
+    let equal_root = keyed(&ui, "equal_segments");
+    let fit_root = keyed(&ui, "fit_segments");
+    let equal_tray = ui.tree.bounds(equal_root).unwrap();
+    assert!(
+        (equal_tray.width - 360.0).abs() <= 1.0,
+        "equal_width tray should span container width, got {equal_tray:?}"
+    );
+    let eq_items: Vec<_> = ui
+        .tree
+        .children(equal_root)
+        .iter()
+        .copied()
+        .map(|id| (id, ui.tree.bounds(id).unwrap()))
+        .collect();
+    assert_eq!(eq_items.len(), 3);
+    let first_width = eq_items[0].1.width;
+    for (idx, &(_, bounds)) in eq_items.iter().enumerate() {
+        assert!(
+            (bounds.width - first_width).abs() <= 1.0,
+            "segment {idx} width {} differs from first segment width {first_width}",
+            bounds.width
+        );
+        assert!(
+            bounds.x >= equal_tray.x - 0.5
+                && bounds.x + bounds.width <= equal_tray.x + equal_tray.width + 0.5,
+            "segment {idx} {bounds:?} escapes tray {equal_tray:?}"
+        );
+    }
+    assert!(eq_items[1].1.x >= eq_items[0].1.x + eq_items[0].1.width - 0.5);
+    assert!(eq_items[2].1.x >= eq_items[1].1.x + eq_items[1].1.width - 0.5);
+
+    // Intrinsic default (equal_width: false) preserves differing label widths.
+    let fit_items: Vec<_> = ui
+        .tree
+        .children(fit_root)
+        .iter()
+        .copied()
+        .map(|id| ui.tree.bounds(id).unwrap().width)
+        .collect();
+    assert_eq!(fit_items.len(), 3);
+    assert!(
+        fit_items[2] > fit_items[0] + 20.0,
+        "default fit segments should size to label widths, got {fit_items:?}"
+    );
+
+    // Narrow 180dp container at 2x text scale: equal_width segments wrap labels gracefully without
+    // overlap, clipping, or broken pointer selection.
+    let mut narrow = mount_registry_fixture(
+        "app",
+        "Fixture",
+        r#"@fret(1)
+import { AppTokens, light } from "@fret_ui/app/themes"
+import { SegmentedControl } from "@fret_ui/app/core"
+
+export component Fixture() {
+    state selected: RowKey? = 1u64
+    col(w: 180dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: light) {
+        SegmentedControl(
+            key: "narrow_eq",
+            equal_width: true,
+            selected <=> selected,
+            items: [
+                { id: 1u64, label: "S" },
+                { id: 2u64, label: "Medium" },
+                { id: 3u64, label: "LongLabelName" },
+            ],
+        )
+    }
+}
+"#
+        .into(),
+        (180.0, 260.0),
+        DataStore::new(),
+    );
+    let mut viewport = fret_core::layout::ViewportMetrics::new([180.0, 260.0]);
+    viewport.root_font_size *= 2.0;
+    narrow.set_viewport(viewport);
+    narrow.pump(Duration::ZERO).unwrap();
+
+    let tray = keyed(&narrow, "narrow_eq");
+    let tray_bounds = narrow.tree.bounds(tray).unwrap();
+    assert!(tray_bounds.width <= 180.5, "tray overflow: {tray_bounds:?}");
+    let items = narrow.tree.children(tray).to_vec();
+    assert_eq!(items.len(), 3);
+    let base_w = narrow.tree.bounds(items[0]).unwrap().width;
+    let base_h = narrow.tree.bounds(items[0]).unwrap().height;
+    for (idx, &item) in items.iter().enumerate() {
+        let bounds = narrow.tree.bounds(item).unwrap();
+        assert!(
+            (bounds.width - base_w).abs() <= 1.0,
+            "narrow segment {idx} width {} vs {base_w}",
+            bounds.width
+        );
+        assert!(
+            (bounds.height - base_h).abs() <= 1.0,
+            "narrow segment {idx} height {} vs {base_h}",
+            bounds.height
+        );
+        let text_node = narrow.tree.children(item)[0];
+        let text_bounds = narrow.tree.bounds(text_node).unwrap();
+        assert!(
+            text_bounds.x >= bounds.x - 0.5
+                && text_bounds.x + text_bounds.width <= bounds.x + bounds.width + 0.5
+                && text_bounds.y >= bounds.y - 0.5
+                && text_bounds.y + text_bounds.height <= bounds.y + bounds.height + 0.5,
+            "narrow segment {idx} text {text_bounds:?} escapes item {bounds:?}"
+        );
+        narrow.click(&Finder::Id(item), true).unwrap();
+        narrow.pump(Duration::ZERO).unwrap();
+        assert!(
+            narrow
+                .tree
+                .pseudo_state(item)
+                .contains(PseudoState::CHECKED),
+            "narrow segment {idx} click did not select"
+        );
+    }
+}
+
+#[test]
+fn tabs_and_segmented_control_calm_selection_prevents_width_jitter_and_preserves_contrast() {
+    use crate::craft_harness::{color_contrast, composite_over, contrast_over};
+    use crate::palette::registry_palette;
+    use fret_core::{PointerButton, PointerId, input::PointerPhase};
+
+    for (theme_name, palette_name, min_text_contrast) in [
+        ("light", "light", 4.5),
+        ("dark", "dark", 4.5),
+        ("high_contrast", "high-contrast", 7.0),
+    ] {
+        let high_contrast = theme_name == "high_contrast";
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, {theme_name} }} from "@fret_ui/app/themes"
+import {{ SegmentedControl, Tabs }} from "@fret_ui/app/core"
+
+export component Fixture() {{
+    state tab: RowKey? = 1u64
+    state seg: RowKey? = 1u64
+    col(w: 440dp, gap: 12dp, pad: 8dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
+        @theme(apply: {theme_name}) {{
+        button(key: "before", w: 64dp, h: 24dp, a11y_label: "Before")
+        Tabs(
+            selected <=> tab,
+            items: [
+                {{ id: 1u64, label: "Overview", dirty: true, content: "First body" }},
+                {{ id: 2u64, label: "Settings", content: "Second body" }},
+                {{ id: 3u64, label: "Locked", disabled: true, content: "Disabled body" }},
+            ],
+        )
+        SegmentedControl(
+            selected <=> seg,
+            items: [
+                {{ id: 1u64, label: "Preview" }},
+                {{ id: 2u64, label: "Inspect" }},
+                {{ id: 3u64, label: "Locked", disabled: true }},
+            ],
+        )
+    }}
+}}
+"#
+        );
+        let mut ui =
+            mount_registry_fixture("app", "Fixture", source, (460.0, 320.0), DataStore::new());
+        ui.pump(Duration::ZERO).unwrap();
+        let palette = registry_palette("app", palette_name);
+        let tray_bg = palette("$surface.elevated");
+
+        let find_role = |ui: &FretTester, role, label| {
+            let [node] = Finder::Role(role)
+                .and(Finder::Label(label))
+                .find(&ui.snapshot())
+                .try_into()
+                .unwrap();
+            node
+        };
+
+        let tab_1 = find_role(&ui, SemanticsRole::Tab, "Overview");
+        let tab_2 = find_role(&ui, SemanticsRole::Tab, "Settings");
+        let seg_1 = find_role(&ui, SemanticsRole::RadioButton, "Preview");
+        let seg_2 = find_role(&ui, SemanticsRole::RadioButton, "Inspect");
+
+        // Record widths before selection change.
+        let before_widths =
+            [tab_1, tab_2, seg_1, seg_2].map(|id| ui.tree.bounds(id).unwrap().width);
+
+        // Verify calm resting selected styling (no heavy solid-black double-bordered pill in light/dark).
+        for (name, selected, unselected) in [("tabs", tab_1, tab_2), ("segments", seg_1, seg_2)] {
+            let sel_style = ui.tree.style(selected).unwrap();
+            let unsel_style = ui.tree.style(unselected).unwrap();
+            assert_eq!(sel_style.border_width, 1.0, "{theme_name}/{name}");
+            assert_eq!(unsel_style.border_width, 1.0, "{theme_name}/{name}");
+            assert_eq!(
+                sel_style.border_color,
+                palette("$border.strong"),
+                "{theme_name}/{name}"
+            );
+
+            let sel_bg = composite_over(sel_style.background, tray_bg);
+            let unsel_bg = composite_over(unsel_style.background, tray_bg);
+            assert_ne!(
+                sel_bg, unsel_bg,
+                "{theme_name}/{name} selection must differ from tray"
+            );
+            assert!(
+                color_contrast(sel_style.text_color, sel_bg) >= min_text_contrast,
+                "{theme_name}/{name} selected text contrast"
+            );
+            assert!(
+                color_contrast(unsel_style.text_color, unsel_bg) >= min_text_contrast,
+                "{theme_name}/{name} resting unselected text contrast"
+            );
+
+            if high_contrast {
+                assert_eq!(
+                    sel_style.background,
+                    palette("$accent.primary"),
+                    "{theme_name}/{name}"
+                );
+                assert_eq!(
+                    sel_style.text_color,
+                    palette("$text.on-accent"),
+                    "{theme_name}/{name}"
+                );
+            } else {
+                assert_eq!(
+                    sel_style.background,
+                    palette("$surface.raised"),
+                    "{theme_name}/{name}"
+                );
+                assert_eq!(
+                    sel_style.text_color,
+                    palette("$accent.primary"),
+                    "{theme_name}/{name}"
+                );
+                // Static unfocused checked card must not carry a heavy 2px inset double border.
+                let has_heavy_inset = sel_style
+                    .decoration
+                    .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread >= 2.0));
+                assert!(
+                    !has_heavy_inset,
+                    "{theme_name}/{name}: resting static selection must not use heavy 2px inset border"
+                );
+            }
+
+            // Check hover + press contrast on selected & unselected states.
+            for (state_label, target) in [("selected", selected), ("unselected", unselected)] {
+                ui.hover(&Finder::Id(target), true).unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+                let hov = ui.tree.style(target).unwrap();
+                let hov_bg = composite_over(hov.background, tray_bg);
+                assert!(
+                    color_contrast(hov.text_color, hov_bg) >= min_text_contrast,
+                    "{theme_name}/{name}/{state_label} hover contrast"
+                );
+                let bounds = ui.tree.visual_bounds(target).unwrap();
+                let pt = [
+                    bounds.x + bounds.width * 0.5,
+                    bounds.y + bounds.height * 0.5,
+                ];
+                ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, pt));
+                ui.pump(Duration::ZERO).unwrap();
+                let pr = ui.tree.style(target).unwrap();
+                let pr_bg = composite_over(pr.background, tray_bg);
+                assert!(
+                    color_contrast(pr.text_color, pr_bg) >= min_text_contrast,
+                    "{theme_name}/{name}/{state_label} pressed contrast"
+                );
+                ui.dispatch(
+                    PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [-1.0, -1.0]),
+                );
+                ui.pump(Duration::ZERO).unwrap();
+            }
+        }
+
+        // Dirty indicator on selected tab must keep >= 3:1 contrast against the selected card.
+        let dirty_dot = ui
+            .tree
+            .find_by_key(ui.root(), "tab_dirty")
+            .expect("selected tab dirty indicator");
+        let tab_1_bg = composite_over(ui.tree.style(tab_1).unwrap().background, tray_bg);
+        let dirty_contrast = contrast_over(ui.tree.style(dirty_dot).unwrap().background, tab_1_bg);
+        assert!(
+            dirty_contrast >= 3.0,
+            "{theme_name}: selected tab dirty dot contrast {dirty_contrast:.2}:1"
+        );
+
+        // Switch selection on both Tabs and SegmentedControl -> zero horizontal width jitter!
+        ui.click(&Finder::Id(tab_2), true).unwrap();
+        ui.click(&Finder::Id(seg_2), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(ui.tree.pseudo_state(tab_2).contains(PseudoState::SELECTED));
+        assert!(ui.tree.pseudo_state(seg_2).contains(PseudoState::CHECKED));
+        let after_widths = [tab_1, tab_2, seg_1, seg_2].map(|id| ui.tree.bounds(id).unwrap().width);
+        for (idx, (before, after)) in before_widths.into_iter().zip(after_widths).enumerate() {
+            assert!(
+                (before - after).abs() <= 0.01,
+                "{theme_name}: item {idx} width jittered on selection change ({before} -> {after})"
+            );
+        }
+
+        // Keyboard focus ring on selected tab & checked segment stays crisp and distinct.
+        ui.click(&Finder::Key("before"), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        key(&mut ui, KeyCode::Tab);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.focused(), Some(tab_2));
+        let tab_focus_ring = ui
+            .tree
+            .style(tab_2)
+            .unwrap()
+            .decoration
+            .map_or(0.0, |d| d.ring_width);
+        assert!(
+            tab_focus_ring >= 2.0,
+            "{theme_name}: focused tab must show focus ring"
+        );
+        // Tab from tab_2 -> tab panel -> seg_2.
+        key(&mut ui, KeyCode::Tab);
+        key(&mut ui, KeyCode::Tab);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.focused(), Some(seg_2));
+        let seg_focus_ring = ui
+            .tree
+            .style(seg_2)
+            .unwrap()
+            .decoration
+            .map_or(0.0, |d| d.ring_width);
+        assert!(
+            seg_focus_ring >= 2.0,
+            "{theme_name}: focused checked segment must show focus ring"
+        );
+    }
+}
+
+#[test]
+fn app_density_tiers_scale_heights_monotonically_with_identical_tree_and_focus_order() {
+    let mut store = DataStore::new();
+    let tier = store.path("density_tier");
+    let menu_open = store.path("menu_open");
+    assert!(store.set(tier, 0i64.into()));
+    assert!(store.set(menu_open, true.into()));
+
+    let mut ui = mount_registry_fixture(
+        "app",
+        "Fixture",
+        r#"@fret(1)
+import { AppTokens, light, compact, regular, comfortable } from "@fret_ui/app/themes"
+import { Button, Menu, SegmentedControl, Tabs } from "@fret_ui/app/core"
+
+extern readonly density_tier: Int
+extern menu_open: Bool?
+
+export component Fixture() {
+    state tab: RowKey? = 2u64
+    state mode: RowKey? = 2u64
+    col(w: 440dp, h: 640dp, gap: 10dp, pad: 8dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
+        @theme(apply: [light, density_tier == 0 ? compact : (density_tier == 2 ? comfortable : regular)]) {
+        row(gap: 8dp) {
+            Button(label: "Apply", size: .Md)
+            Button(label: "Small", size: .Sm)
+            Button(label: "Large", size: .Lg)
+        }
+        Tabs(
+            selected <=> tab,
+            items: [
+                { id: 1u64, label: "General", content: "General body" },
+                { id: 2u64, label: "Audio", content: "Audio body" },
+            ],
+        )
+        SegmentedControl(
+            selected <=> mode,
+            items: [
+                { id: 1u64, label: "List" },
+                { id: 2u64, label: "Grid" },
+            ],
+        )
+        SegmentedControl(
+            key: "fixed_seg_tray",
+            h: 48dp,
+            items: [{ id: 1u64, label: "FixedSeg" }],
+        )
+        frame(w: .fit) @theme(apply: comfortable) {
+            SegmentedControl(items: [{ id: 1u64, label: "LocalComfy" }])
+        }
+        Menu(
+            open <=> menu_open,
+            trigger_label: "Actions",
+            items: [
+                { id: 1u64, label: "Rename" },
+                { id: 2u64, label: "Duplicate" },
+            ],
+        )
+    }
+}
+"#
+        .into(),
+        (460.0, 640.0),
+        store,
+    );
+    ui.pump(Duration::ZERO).unwrap();
+
+    let find = |ui: &FretTester, role, label| {
+        let [node] = Finder::Role(role)
+            .and(Finder::Label(label))
+            .find(&ui.snapshot())
+            .try_into()
+            .unwrap();
+        node
+    };
+
+    let capture_ids = |ui: &FretTester| {
+        (
+            find(ui, SemanticsRole::Button, "Apply"),
+            find(ui, SemanticsRole::Button, "Small"),
+            find(ui, SemanticsRole::Button, "Large"),
+            find(ui, SemanticsRole::Tab, "Audio"),
+            find(ui, SemanticsRole::RadioButton, "Grid"),
+            keyed(ui, "fixed_seg_tray"),
+            find(ui, SemanticsRole::RadioButton, "LocalComfy"),
+            find(ui, SemanticsRole::MenuItem, "Rename"),
+        )
+    };
+    let baseline_ids = capture_ids(&ui);
+
+    // Phase 1: Cycle compact (0) -> regular (1) -> comfortable (2) -> compact (0) in place,
+    // verifying identical live nodes, preserved values, exact heights, and local overrides.
+    let mut tier_heights = Vec::new();
+    for (
+        tier_val,
+        expected_md,
+        expected_sm,
+        expected_lg,
+        expected_tab,
+        expected_seg,
+        expected_menu,
+    ) in [
+        (
+            0i64, 30.0_f32, 26.0_f32, 34.0_f32, 26.0_f32, 26.0_f32, 28.0_f32,
+        ),
+        (
+            1i64, 36.0_f32, 30.0_f32, 40.0_f32, 30.0_f32, 30.0_f32, 32.0_f32,
+        ),
+        (
+            2i64, 40.0_f32, 34.0_f32, 44.0_f32, 34.0_f32, 34.0_f32, 40.0_f32,
+        ),
+    ] {
+        let _ = ui.store.set(tier, tier_val.into());
+        ui.pump(Duration::ZERO).unwrap();
+        let ids = capture_ids(&ui);
+        assert_eq!(
+            ids, baseline_ids,
+            "tier {tier_val}: live node IDs must not remount"
+        );
+
+        let (md_btn, sm_btn, lg_btn, audio_tab, grid_seg, fixed_tray, local_comfy, menu_item) = ids;
+        // Values survive density switches intact.
+        assert!(
+            ui.tree
+                .pseudo_state(audio_tab)
+                .contains(PseudoState::SELECTED)
+        );
+        assert!(
+            ui.tree
+                .pseudo_state(grid_seg)
+                .contains(PseudoState::CHECKED)
+        );
+
+        let md_h = ui.tree.bounds(md_btn).unwrap().height;
+        let sm_h = ui.tree.bounds(sm_btn).unwrap().height;
+        let lg_h = ui.tree.bounds(lg_btn).unwrap().height;
+        let tab_h = ui.tree.bounds(audio_tab).unwrap().height;
+        let seg_h = ui.tree.bounds(grid_seg).unwrap().height;
+        let fixed_tray_h = ui.tree.bounds(fixed_tray).unwrap().height;
+        let local_comfy_h = ui.tree.bounds(local_comfy).unwrap().height;
+        let menu_h = ui.tree.bounds(menu_item).unwrap().height;
+
+        assert_eq!(md_h, expected_md, "tier {tier_val} md button");
+        assert!(
+            matches!(
+                ui.tree.style(sm_btn).unwrap().h,
+                Some(fret_core::layout::AxisSizing::BoundedFit {
+                    min: fret_core::layout::Length::Px(min_h),
+                    ..
+                }) if (min_h - expected_sm).abs() < 0.01
+            ),
+            "tier {tier_val} sm button min height should match {expected_sm}"
+        );
+        assert!(
+            sm_h >= expected_sm,
+            "tier {tier_val} sm button height {sm_h} below {expected_sm}"
+        );
+        assert_eq!(lg_h, expected_lg, "tier {tier_val} local size .Lg override");
+        assert_eq!(
+            fixed_tray_h, 48.0,
+            "tier {tier_val} local root h override must be honored"
+        );
+        assert_eq!(
+            local_comfy_h, 34.0,
+            "tier {tier_val} nested @theme(apply: comfortable) override must be honored"
+        );
+        assert_eq!(tab_h, expected_tab, "tier {tier_val} tab");
+        assert_eq!(seg_h, expected_seg, "tier {tier_val} segment");
+        assert_eq!(menu_h, expected_menu, "tier {tier_val} menu item");
+        tier_heights.push((md_h, sm_h, tab_h, seg_h, menu_h));
+    }
+
+    // Round-trip back to compact restores exact compact heights with zero remounting.
+    let _ = ui.store.set(tier, 0i64.into());
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(capture_ids(&ui), baseline_ids);
+    assert_eq!(ui.tree.bounds(baseline_ids.0).unwrap().height, 30.0);
+    assert_eq!(ui.tree.bounds(baseline_ids.7).unwrap().height, 28.0);
+
+    // Strict monotonicity across compact < regular < comfortable for every metric.
+    for pair in tier_heights.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(a.0 < b.0, "md button height not monotonic: {a:?} vs {b:?}");
+        assert!(a.1 < b.1, "sm button height not monotonic: {a:?} vs {b:?}");
+        assert!(a.2 < b.2, "tab height not monotonic: {a:?} vs {b:?}");
+        assert!(a.3 < b.3, "segment height not monotonic: {a:?} vs {b:?}");
+        assert!(a.4 < b.4, "menu height not monotonic: {a:?} vs {b:?}");
+    }
+
+    // Phase 2: Close menu and verify identical keyboard Tab focus order across all 3 tiers.
+    let _ = ui.store.set(menu_open, false.into());
+    ui.pump(Duration::from_millis(160)).unwrap();
+    let mut focus_orders = Vec::new();
+    for tier_val in [0i64, 1, 2] {
+        let _ = ui.store.set(tier, tier_val.into());
+        ui.pump(Duration::ZERO).unwrap();
+        ui.tree.set_focus(Some(baseline_ids.0));
+        ui.pump(Duration::ZERO).unwrap();
+        let mut order = vec![ui.tree.focused()];
+        for _ in 0..7 {
+            key(&mut ui, KeyCode::Tab);
+            ui.pump(Duration::ZERO).unwrap();
+            order.push(ui.tree.focused());
+        }
+        focus_orders.push(order);
+    }
+    assert_eq!(
+        focus_orders[0], focus_orders[1],
+        "compact vs regular focus order"
+    );
+    assert_eq!(
+        focus_orders[1], focus_orders[2],
+        "regular vs comfortable focus order"
+    );
+
+    // Phase 3: Reopen menu at regular density + 2x text zoom -> controls expand cleanly.
+    let _ = ui.store.set(tier, 1i64.into());
+    let _ = ui.store.set(menu_open, true.into());
+    let mut zoomed = fret_core::layout::ViewportMetrics::new([460.0, 640.0]);
+    zoomed.root_font_size *= 2.0;
+    ui.set_viewport(zoomed);
+    ui.pump(Duration::ZERO).unwrap();
+    let (_, _, _, audio_tab, grid_seg, _, _, menu_item) = baseline_ids;
+    assert!(
+        ui.tree.bounds(audio_tab).unwrap().height > 30.0,
+        "2x text zoom must expand Tab height"
+    );
+    assert!(
+        ui.tree.bounds(grid_seg).unwrap().height > 30.0,
+        "2x text zoom must expand SegmentedControl height"
+    );
+    assert!(
+        ui.tree.bounds(menu_item).unwrap().height > 32.0,
+        "2x text zoom must expand Menu item height"
+    );
+}

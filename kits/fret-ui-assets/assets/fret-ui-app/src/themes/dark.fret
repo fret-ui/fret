@@ -40,8 +40,12 @@ export theme dark for AppTokens {
         // The mid-gray source keeps both decorative borders soft over the dark surface ladder.
         subtle = #A3A3A30E
         default = #A3A3A316
+        input = #858585
         strong = #858585
         focus = #B5B5B5
+    }
+    contrast {
+        high = false
     }
     status {
         info = #8BBDFF

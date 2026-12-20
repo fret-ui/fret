@@ -75,14 +75,14 @@ const pin_indices: List<Int> = [
 ]
 
 skin PinSlotSkin(invalid: Bool, high_contrast: Bool) {
-    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    let contrast = high_contrast || $AppTokens.contrast.high
     align_x: .center
     align_y: .center
     radius: $AppTokens.radius.sm
     bg: $AppTokens.surface.input
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
-    border: { width: 1px, color: $AppTokens.border.strong }
+    border: { width: 1px, color: $AppTokens.border.input }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .active && !.disabled {
         border_color: $AppTokens.border.focus
