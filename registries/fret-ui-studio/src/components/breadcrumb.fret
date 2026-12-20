@@ -91,6 +91,7 @@ export component Breadcrumb(
                 button(
                     w: .fit,
                     skin: BreadcrumbButtonSkin,
+                    align_x: .center,
                     align_y: .center,
                     a11y_label: item.label,
                 ) as part segment: Skin<Paint> {

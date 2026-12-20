@@ -5,7 +5,9 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "./badge.fret"
 
-import { Button, AppControl } from "./button.fret"
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+import { Button, IconButton, AppControl } from "./button.fret"
 
 import { Kbd } from "./kbd.fret"
 
@@ -57,6 +59,8 @@ component ToastCard(
         }
         frame(
             key: "toast_dismiss",
+            size: $env.pointer_coarse ? 44dp : $AppDensityTokens.control.height,
+            pad: 0dp,
             skin: AppControl(high_contrast: $env.prefers_high_contrast),
             a11y_label: dismiss_label,
         ) as export part toast_dismiss: Skin<Paint> {
@@ -156,16 +160,9 @@ component ToastPanel(
 
 component ToastDismiss(label: String) {
     event dismiss()
-    Button(label: label, variant: .Ghost, size: .Icon) as export part close = trigger {
+    IconButton(icon: $Icons.close, icon_size: 14dp, a11y_label: label)
+        as export part close = trigger {
         on activate => emit self::dismiss()
-        fill prefix {
-            Icon(
-                glyph: $Icons.close,
-                size: 14dp,
-                color: $AppTokens.text.secondary,
-                a11y: .decorative,
-            )
-        }
     }
 }
 

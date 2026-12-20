@@ -17,7 +17,7 @@ use fret_data::{
     DataStore, SurfaceEnvironment, UiBlueprint, UiValue,
     patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountOptions},
 };
-use fret_render::{Color, Rect};
+use fret_render::{Affine2d, Color, DrawCmd, GlyphRunSource, PixelSnap, PositionedGlyph, Rect};
 use fret_test::{Finder, FretTester, golden::RgbaImage};
 use fret_tooling::oracle::{
     LayoutInput, LayoutIssue, LayoutIssueKind, LayoutPolicy, OracleVerdict, TextContrastInput,
@@ -385,6 +385,75 @@ fn assert_layout_issues(
 #[track_caller]
 fn viewport_rect([width, height]: [u32; 2]) -> Rect {
     Rect::new(0.0, 0.0, width as f32, height as f32)
+}
+
+pub fn paint_commands(ui: &FretTester) -> impl Iterator<Item = (&DrawCmd, Affine2d)> {
+    let list = ui.draw_list();
+    let mut transforms = vec![Affine2d::IDENTITY];
+    list.commands().iter().filter_map(move |cmd| {
+        match cmd {
+            DrawCmd::PushTransform(id) => {
+                let [x, y, _, offset] = *list.transform(*id).unwrap();
+                let affine =
+                    Affine2d::from_cols([x[0], x[1]], [y[0], y[1]], [offset[0], offset[1]]);
+                transforms.push(transforms.last().unwrap().compose(affine));
+            }
+            DrawCmd::PopTransform => {
+                transforms.pop().unwrap();
+            }
+            _ => return Some((cmd, *transforms.last().unwrap())),
+        }
+        None
+    })
+}
+
+pub fn text_glyphs(ui: &FretTester) -> impl Iterator<Item = (Color, PositionedGlyph)> {
+    text_glyphs_with_clip(ui).map(|(color, glyph, _)| (color, glyph))
+}
+
+pub fn text_glyphs_with_clip(
+    ui: &FretTester,
+) -> impl Iterator<Item = (Color, PositionedGlyph, Option<Rect>)> {
+    let list = ui.draw_list();
+    let mut clips = Vec::<Rect>::new();
+    paint_commands(ui)
+        .filter_map(move |(cmd, world)| {
+            let (start, count, color) = match cmd {
+                DrawCmd::PushClip(shape) => {
+                    let bounds = list
+                        .resolve_clip(*shape, PixelSnap::new(ui.scale_factor(), world))
+                        .unwrap()
+                        .coarse_bounds(world);
+                    clips.push(clips.last().map_or(bounds, |parent| {
+                        parent.intersection(bounds).unwrap_or_default()
+                    }));
+                    return None;
+                }
+                DrawCmd::PopClip => {
+                    clips.pop().unwrap();
+                    return None;
+                }
+                DrawCmd::GlyphRun {
+                    source:
+                        GlyphRunSource::Text { start, count }
+                        | GlyphRunSource::PrivateText { start, count },
+                    color,
+                    ..
+                } => (*start as usize, *count as usize, *color),
+                _ => return None,
+            };
+            let clip = clips.last().copied();
+            Some(
+                list.glyphs()[start..start + count]
+                    .iter()
+                    .copied()
+                    .map(move |mut glyph| {
+                        [glyph.x, glyph.y] = world.point([glyph.x, glyph.y]);
+                        (color, glyph, clip)
+                    }),
+            )
+        })
+        .flatten()
 }
 
 #[track_caller]

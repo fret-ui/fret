@@ -22,16 +22,15 @@ use crate::{
 
 fn hud_item(component: &str, id: u64, text_key: &str, label: &str) -> UiValue {
     match component {
-        "activate" => record([
-            ("id", id.into()),
-            ("label", label.into()),
-            ("disabled", false.into()),
-            ("cooldown", 0.0.into()),
-            ("binding", UiValue::Null),
-            ("cooldown_text", UiValue::Null),
-            ("count", UiValue::Null),
-            ("insufficient_resource", false.into()),
-        ]),
+        "activate" => {
+            use fret_game::prompts::{SeatBindingMap, UnifiedBinding};
+            let mut bindings = SeatBindingMap::new();
+            bindings.set_bindings([UnifiedBinding::hotbar_slot(id, label, "", "")]);
+            bindings
+                .project_seat(&fret_core::UiTree::new(), SeatId::PRIMARY)
+                .hotbar_bindings()[0]
+                .to_hotbar_slot_value()
+        }
         "choose" => record([
             ("id", id.into()),
             ("label", label.into()),

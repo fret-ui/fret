@@ -398,6 +398,33 @@ impl CachedTextLayout {
         align.origin(content, scroll, snap, block, clamp_center)
     }
 
+    // Trim changes the measured line box. Restore only the omitted vertical metrics
+    // for the leaf's own scissor, keeping its horizontal edges and ancestor clips.
+    fn restore_trimmed_ink(&self, clip: &mut fret_render::ClipBox, content: Rect, origin_y: f32) {
+        if self.cap_trim.is_none()
+            || self.presentation.editable
+            || (self.numeric.is_none() && self.layout.len() != 1)
+        {
+            return;
+        }
+        let block = self.block(false);
+        let height = self.height();
+        if block.height >= height || block.height > content.height + 0.5 / self.scale() {
+            return;
+        }
+        let mut top = origin_y;
+        let mut bottom = origin_y + height;
+        if let Some(line) = self.layout.get(0) {
+            let metrics = line.metrics();
+            top = top.min(origin_y + metrics.content_block_min_coord / self.scale());
+            bottom = bottom.max(origin_y + metrics.content_block_max_coord / self.scale());
+        }
+        let above = (content.y - top).max(0.0);
+        let below = (bottom - (content.y + content.height)).max(0.0);
+        clip.bounds.y -= above;
+        clip.bounds.height += above + below;
+    }
+
     fn local_origin(&self, tree: &UiTree, id: NodeId, content: Rect) -> [f32; 2] {
         let edit = tree.text_edit(id);
         let scroll = edit
@@ -2430,15 +2457,16 @@ impl TextLayoutCache {
             let rich = entry.rich.as_ref()?;
             let keep_full = tree.text_edit(id).is_some();
             let axes = text_clip_axes(tree, id, bounds, (style, presentation), entry).0;
-            if axes != [false; 2]
-                && !tree
-                    .padding_clip(id, outer, axes)
-                    .resolve(tree.text_snap(id))
-                    .contains(point)
-            {
-                return None;
-            }
             let [origin_x, origin_y] = entry.projected_origin(tree, id, bounds);
+            if axes != [false; 2] {
+                let mut clip = tree.padding_clip(id, outer, axes);
+                if axes[1] {
+                    entry.restore_trimmed_ink(&mut clip, bounds, origin_y);
+                }
+                if !clip.resolve(tree.text_snap(id)).contains(point) {
+                    return None;
+                }
+            }
             let scale = entry.layout.scale();
             let [x, y] = [(point[0] - origin_x) * scale, (point[1] - origin_y) * scale];
             let marker = (!keep_full)
@@ -3132,10 +3160,7 @@ impl TextLayoutCache {
         let glide_scale = sample.and_then(|sample| sample.glide).map(|_| scale);
         let edit = tree.text_edit(id);
         let semantic = tree.authored_semantics(id);
-        let presentation =
-            TextPresentation::resolve(id, &tree.links, &tree.semantics, semantic, edit, || {
-                tree.has_layout_children(id)
-            });
+        let presentation = tree.display_presentation(id);
         let align = tree.text_alignment(id, edit, semantic);
         let fill = tree.node_foreground(id);
         let effect = tree.glyph_effect(style);
@@ -3209,8 +3234,13 @@ impl TextLayoutCache {
             placeholder.is_some() || edit_overflow || presentation.editable && [sx, sy] != [0.0; 2];
         let clip_outer = sample.map_or(outer, |sample| sample.outer);
         let sample_clip = |shape| sample.map_or(shape, |sample| sample.clip(shape));
-        let outer_clip =
-            (axes != [false; 2]).then(|| sample_clip(tree.padding_clip(id, clip_outer, axes)));
+        let outer_clip = (axes != [false; 2]).then(|| {
+            let mut clip = sample_clip(tree.padding_clip(id, clip_outer, axes));
+            if axes[1] {
+                entry.restore_trimmed_ink(&mut clip, visible, origin[1]);
+            }
+            clip
+        });
         if let Some(shape) = outer_clip {
             out.push(DrawCmd::PushClip(fret_render::ClipShape::Box(shape)));
         }

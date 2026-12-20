@@ -3,6 +3,7 @@ use std::sync::Arc;
 use font_test_data::{AHEM, NOTOSERIF_AUTOHINT_SHAPING, NOTOSERIFHEBREW_AUTOHINT_METRICS};
 use fret_core::layout::{AvailableSpace, Direction, LayoutPass, Length, ViewportMetrics};
 use fret_core::paint::{PaintCache, extract_draw_list};
+use fret_core::semantics::{ControlSemantics, SemanticsNode, SemanticsRole as Role};
 use fret_core::text::{
     InlineBox, RichText, TextEditConfig, TextLayoutCache, TextStyle, VerticalAlign,
 };
@@ -222,6 +223,12 @@ fn explicit_cap_trim_sizes_flex_labels_and_does_not_create_a_viewport_that_clips
     assert!(node.apply_property("line-height", &UiValue::I64(30)));
     assert!(node.apply_property("wrap", &UiValue::Bool(false)));
     let mut cache = font_cache(AHEM);
+    solve(&mut tree, &mut cache);
+    assert!(
+        tree.node_mut(label)
+            .unwrap()
+            .apply_property("text-box-trim", &UiValue::Str("none".into()))
+    );
     solve(&mut tree, &mut cache);
     assert_eq!(tree.bounds(label).unwrap().height, 30.0);
     assert!(
@@ -1066,5 +1073,306 @@ fn long_text_in_a_54px_leaf_clips_to_its_own_padding_box() {
             draw.commands(),
             [DrawCmd::PushClip(clip), DrawCmd::GlyphRun { .. }, DrawCmd::PopClip] if *clip == expected
         ));
+    }
+}
+
+fn composite_label() -> (UiTree, NodeId, NodeId, NodeId) {
+    use fret_core::layout::{AlignItems, FlexDirection};
+    let mut tree = UiTree::new();
+    let horizontal = NodeStyle::default().with(|style| {
+        style.flex_direction = FlexDirection::Row;
+        style.align_items = AlignItems::CENTER;
+    });
+    let parent = tree.spawn(
+        NodeKind::Box,
+        horizontal.clone().with(|style| {
+            style.width = Length::Px(160.0);
+            style.height = Length::Px(40.0);
+        }),
+    );
+    let row = tree.spawn_child(parent, NodeKind::Box, horizontal).unwrap();
+    let label = tree
+        .spawn_child(row, NodeKind::Text("Hgj".into()), NodeStyle::default())
+        .unwrap();
+    // A 15px Ahem run has a 12px cap, so both edges land on physical pixels.
+    assert!(
+        tree.node_mut(label)
+            .unwrap()
+            .apply_property("font-size", &UiValue::I64(15))
+    );
+    assert!(
+        tree.node_mut(label)
+            .unwrap()
+            .apply_property("line-height", &UiValue::I64(30))
+    );
+    (tree, parent, row, label)
+}
+
+fn set_role(tree: &mut UiTree, id: NodeId, role: Role) {
+    tree.node_mut(id)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::new(role)))
+        .unwrap();
+}
+
+fn assert_optical_label(
+    tree: &mut UiTree,
+    cache: &mut TextLayoutCache,
+    parent: NodeId,
+    label: NodeId,
+) {
+    solve(tree, cache);
+    let bounds = tree.bounds(parent).unwrap();
+    let mut draw = DrawList::new();
+    extract_draw_list(tree, parent, cache, &mut PaintCache::new(), 1.0, &mut draw);
+    let baseline = draw.glyphs()[0].y;
+    let top = baseline - 12.0 - bounds.y;
+    let bottom = bounds.y + bounds.height - baseline;
+    assert!((top - bottom).abs() <= 0.5, "{top} vs {bottom}");
+    assert!((tree.bounds(label).unwrap().height - 12.0).abs() <= 0.5);
+}
+
+#[test]
+fn authored_button_centers_nested_text_after_attachment_and_reparenting() {
+    let (mut tree, parent, row, label) = composite_label();
+    let mut cache = font_cache(AHEM);
+    let plain = tree.spawn(NodeKind::Box, NodeStyle::default());
+    set_role(&mut tree, row, Role::Box);
+    set_role(&mut tree, label, Role::Text);
+    solve(&mut tree, &mut cache);
+    assert_eq!(tree.bounds(label).unwrap().height, 30.0);
+    set_role(&mut tree, parent, Role::Button);
+    assert_optical_label(&mut tree, &mut cache, parent, label);
+    tree.append_child(plain, row).unwrap();
+    solve(&mut tree, &mut cache);
+    assert_eq!(tree.bounds(label).unwrap().height, 30.0);
+    tree.append_child(parent, row).unwrap();
+    assert_optical_label(&mut tree, &mut cache, parent, label);
+    set_role(&mut tree, parent, Role::Auto);
+    solve(&mut tree, &mut cache);
+    assert_eq!(tree.bounds(label).unwrap().height, 30.0);
+}
+
+#[test]
+fn controller_roles_remeasure_existing_labels_on_attach_and_detach() {
+    let (mut tree, parent, _, label) = composite_label();
+    let mut cache = font_cache(AHEM);
+    set_role(&mut tree, parent, Role::Group);
+    for role in [
+        Role::Button,
+        Role::Tab,
+        Role::MenuItem,
+        Role::MenuItemRadio,
+        Role::MenuItemCheckBox,
+        Role::Option,
+        Role::CheckBox,
+        Role::Switch,
+        Role::RadioButton,
+        Role::Link,
+    ] {
+        tree.set_control_semantics(
+            parent,
+            Some(ControlSemantics {
+                role,
+                ..Default::default()
+            }),
+        );
+        assert_optical_label(&mut tree, &mut cache, parent, label);
+        tree.set_control_semantics(parent, None);
+        solve(&mut tree, &mut cache);
+        assert_eq!(tree.bounds(label).unwrap().height, 30.0, "{role:?}");
+    }
+}
+
+#[test]
+fn semantic_containers_block_outer_controls_but_allow_inner_buttons() {
+    let (mut tree, parent, row, label) = composite_label();
+    let mut cache = font_cache(AHEM);
+    set_role(&mut tree, parent, Role::Button);
+    for role in [
+        Role::Dialog,
+        Role::AlertDialog,
+        Role::Region,
+        Role::TabPanel,
+        Role::ScrollView,
+        Role::ListBox,
+        Role::Menu,
+        Role::Form,
+        Role::Toolbar,
+        Role::Status,
+        Role::Tree,
+        Role::Table,
+    ] {
+        set_role(&mut tree, row, role);
+        solve(&mut tree, &mut cache);
+        assert_eq!(tree.bounds(label).unwrap().height, 30.0, "{role:?}");
+        set_role(&mut tree, row, Role::Auto);
+        assert_optical_label(&mut tree, &mut cache, parent, label);
+    }
+    set_role(&mut tree, parent, Role::Dialog);
+    set_role(&mut tree, row, Role::Button);
+    assert_optical_label(&mut tree, &mut cache, parent, label);
+}
+
+#[test]
+fn wrapped_choice_labels_keep_full_lines_and_indicators_keep_their_extent() {
+    let (mut tree, parent, row, label) = composite_label();
+    let indicator = tree
+        .spawn_child(
+            row,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(16.0);
+                style.height = Length::Px(16.0);
+            }),
+        )
+        .unwrap();
+    let mut cache = font_cache(AHEM);
+    for role in [
+        Role::Button,
+        Role::CheckBox,
+        Role::RadioButton,
+        Role::Switch,
+    ] {
+        set_role(&mut tree, parent, role);
+        tree.set_text_authoritative(label, "Hgj").unwrap();
+        assert_optical_label(&mut tree, &mut cache, parent, label);
+        tree.set_text_authoritative(label, "Hgj\nHgj").unwrap();
+        solve(&mut tree, &mut cache);
+        assert_eq!(tree.bounds(label).unwrap().height, 60.0);
+        assert_eq!(tree.bounds(indicator).unwrap().height, 16.0);
+    }
+}
+
+#[test]
+fn option_title_and_multiline_description_measure_independently() {
+    let (mut tree, parent, row, label) = composite_label();
+    let column = tree
+        .spawn_child(
+            row,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.flex_direction = fret_core::layout::FlexDirection::Column;
+            }),
+        )
+        .unwrap();
+    tree.append_child(column, label).unwrap();
+    let detail = tree
+        .spawn_child(column, NodeKind::Text("A\nB".into()), NodeStyle::default())
+        .unwrap();
+    let mut cache = font_cache(AHEM);
+    solve(&mut tree, &mut cache);
+    let full = tree.bounds(detail).unwrap().height;
+    for role in [Role::MenuItem, Role::Option] {
+        set_role(&mut tree, parent, role);
+        solve(&mut tree, &mut cache);
+        let title = tree.bounds(label).unwrap();
+        let description = tree.bounds(detail).unwrap();
+        assert!((title.height - 12.0).abs() <= 0.5);
+        assert_eq!(description.height, full);
+        assert!(description.y >= title.y + title.height - 0.01);
+    }
+}
+
+#[test]
+fn clipped_tab_labels_preserve_single_line_ink_and_the_horizontal_scissor() {
+    use fret_core::{layout::Overflow, runtime::TextLeafPayload};
+    use fret_render::ClipShape;
+
+    for (role, overflow) in [
+        (Role::Tab, Overflow::Clip),
+        (Role::Button, Overflow::Hidden),
+    ] {
+        let (mut tree, parent, _, label) = composite_label();
+        set_role(&mut tree, parent, role);
+        tree.set_text_authoritative(label, "Material graph")
+            .unwrap();
+        let mut cache = font_cache(AHEM);
+        let mut draw = DrawList::new();
+        let mut paint = PaintCache::new();
+        assert!(tree.set_node_text_leaf_options(
+            label,
+            TextLeafPayload {
+                truncate: true,
+                max_lines: std::num::NonZeroU16::new(1),
+                ..Default::default()
+            }
+        ));
+        assert!(
+            tree.node_mut(label)
+                .unwrap()
+                .apply_property("wrap", &false.into())
+        );
+        for width in [224.0, 90.0] {
+            let mut node = tree.node_mut(label).unwrap();
+            node.set_style(NodeStyle::default().with(|s| {
+                s.width = Length::Px(width);
+                s.overflow_x = overflow;
+                s.overflow_y = overflow;
+            }))
+            .unwrap();
+            solve(&mut tree, &mut cache);
+            extract_draw_list(&tree, parent, &mut cache, &mut paint, 1.0, &mut draw);
+            let label_box = tree.content_bounds(label).unwrap();
+            let control = tree.bounds(parent).unwrap();
+            let baseline = draw.glyphs()[0].y;
+            assert!((baseline - 6.0 - control.y - control.height / 2.0).abs() <= 0.5);
+            let Some(DrawCmd::PushClip(ClipShape::Box(clip))) = draw.commands().first() else {
+                panic!("missing leaf scissor: {:?}", draw.commands());
+            };
+            let contour = clip.resolve(None);
+            let x = label_box.x + 1.0;
+            assert!(contour.contains([x, baseline + 2.5]), "{clip:?}");
+            assert!(contour.contains([x, baseline - 13.0]), "{clip:?}");
+            assert!(!contour.contains([label_box.x - 0.1, baseline]));
+            assert!(!contour.contains([label_box.x + label_box.width + 0.1, baseline]));
+            assert!((clip.bounds.height - 30.0).abs() <= 0.5, "{clip:?}");
+        }
+    }
+}
+
+#[test]
+fn cap_baseline_restores_the_top_but_never_enlarges_a_multiline_or_short_viewport() {
+    use fret_core::layout::Overflow;
+    use fret_render::ClipShape;
+
+    let mut cache = font_cache(AHEM);
+    for (caption, height, expand) in [
+        ("Ágj", Length::Auto, true),
+        ("Ágj", Length::Px(8.0), false),
+        ("Ágj\nÁgj", Length::Px(32.0), false),
+    ] {
+        let mut tree = UiTree::new();
+        let label = tree.spawn(
+            NodeKind::Text(caption.into()),
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = height;
+                style.overflow_y = Overflow::Clip;
+            }),
+        );
+        let mut node = tree.node_mut(label).unwrap();
+        assert!(node.apply_property("line-height", &UiValue::I64(30)));
+        assert!(node.apply_property("text-box-trim", &UiValue::Str("cap-baseline".into())));
+        solve(&mut tree, &mut cache);
+        let bounds = tree.bounds(label).unwrap();
+        let mut draw = DrawList::new();
+        extract_draw_list(
+            &tree,
+            label,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut draw,
+        );
+        let Some(DrawCmd::PushClip(ClipShape::Box(clip))) = draw.commands().first() else {
+            panic!("missing vertical scissor");
+        };
+        if expand {
+            assert!(clip.bounds.y < bounds.y);
+            assert!((clip.bounds.height - 30.0).abs() <= 0.5, "{clip:?}");
+        } else {
+            assert_eq!(clip.bounds, bounds);
+        }
     }
 }

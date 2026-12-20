@@ -65,7 +65,12 @@ export component RadioGroup(
                         bg: $AppTokens.accent.subtle
                         @transition(prop: .bg, duration: 0ms, curve: .linear)
                     }
-                    frame(w: 16dp, h: max(16dp, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
+                    frame(
+                        w: 16dp,
+                        h: max(16dp, $AppTokens.font.size_md * 1.4),
+                        self_align_y: .start,
+                        a11y: .decorative,
+                    ) {
                         frame(
                             key: "radio_indicator",
                             w: 16dp,

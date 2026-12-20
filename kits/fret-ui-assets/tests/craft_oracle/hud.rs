@@ -694,6 +694,7 @@ export component Scene() {
         [
             ("id".into(), 5u64.into()),
             ("label".into(), "Wrench".into()),
+            ("icon".into(), UiValue::Null),
             ("quantity".into(), 2i64.into()),
             ("rarity".into(), 0u64.into()),
             ("disabled".into(), false.into()),
@@ -708,7 +709,7 @@ export component Scene() {
     required_bounds(&ui, only(&ui, button("Wrench")));
     required_text(&ui, "×2");
     let relay = only(&ui, button("Relay, ▲ Rare"));
-    let beacon = only(&ui, button("Beacon, Cooldown, queue available"));
+    let beacon = only(&ui, button("Beacon, Queue ready"));
     let before = required_bounds(&ui, relay);
     assert_eq!(before.height, required_bounds(&ui, beacon).height);
     let grid = ui
@@ -728,7 +729,7 @@ export component Scene() {
     required_text(&ui, "OOM");
     required_text(&ui, "Equipped relay");
     assert!(ui.tree.pseudo_state(relay).contains(PseudoState::SELECTED));
-    ui.by_role(Role::Button, "Beacon, Cooldown, queue available")
+    ui.by_role(Role::Button, "Beacon, Queue ready")
         .invoke()
         .unwrap();
     assert_action(&mut ui, "equip", Some(3u64.into()));

@@ -225,6 +225,7 @@ export component DataTable(
                                     h: 100%,
                                     pad_start: $AppTokens.space.sm,
                                     pad_end: $AppTokens.space.sm,
+                                    align_x: .center,
                                     align_y: .center,
                                     skin: FocusOutlineSkin(validates: false),
                                     bg: #00000000,

@@ -5,9 +5,8 @@ import {
     AppTextSkin,
     ValidatedAppControl,
     Button,
-    ButtonSurfaceSkin,
+    ActionButtonSkin,
     ButtonValidationSkin,
-    ButtonSizeSkin,
 } from "./button.fret"
 
 import {
@@ -17,11 +16,20 @@ import {
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
-skin SafeActionSkin {
-    ...ButtonSurfaceSkin(variant: .Outline)
-    ...ButtonValidationSkin(variant: .Outline)
-    ...ButtonSizeSkin
-    align_y: .center
+component SafeAction(label: String, request_cancel: Bool) {
+    event cancel()
+    row(
+        key: "confirm_dialog_cancel",
+        skin: [ActionButtonSkin(variant: .Outline), ButtonValidationSkin(variant: .Outline)],
+        a11y_label: label,
+    ) as export part safe_action: Skin<Paint, Typography> {
+        on click => {
+            if request_cancel {
+                emit self::cancel()
+            }
+        }
+        text(label, selectable: false)
+    }
 }
 
 /// Confirmation of irreversible actions. The controller owns focus and dismissal.
@@ -131,23 +139,16 @@ export component ConfirmDialog(
                 }
                 slot body
             }
-            flow(dir: .row, wrap: true, distribute: .end, gap: $AppTokens.space.sm)
+            flow(w: 100%, dir: .row, wrap: true, distribute: .end, gap: $AppTokens.space.sm)
                 as export part footer: Skin<Paint> {
                 slot footer {
-                    row(
-                        key: "confirm_dialog_cancel",
-                        skin: SafeActionSkin,
-                        a11y_label: cancel_label,
-                    ) as export part safe_action: Skin<Paint, Typography> {
-                        on click => {
-                            if request_cancel {
-                                emit self::cancel()
-                            }
-                        }
-                        text(cancel_label, selectable: false)
+                    SafeAction(label: cancel_label, request_cancel: request_cancel)
+                        as export part safe_action = safe_action {
+                        on cancel => emit self::cancel()
                     }
                     Button(
                         label: confirm_label,
+                        min_w: 88dp,
                         variant: destructive ? .DestructiveSolid : .Solid,
                         hold_ms: confirm_hold_ms,
                     ) {
@@ -215,18 +216,14 @@ export component AlertDialog(
             slot body
         }
         fill footer {
-            row(key: "confirm_dialog_cancel", skin: SafeActionSkin, a11y_label: cancel_label)
-                as export part safe_action: Skin<Paint, Typography> {
-                on click => {
-                    if request_cancel {
-                        emit self::cancel()
-                    }
-                }
-                text(cancel_label, selectable: false)
+            SafeAction(label: cancel_label, request_cancel: request_cancel)
+                as export part safe_action = safe_action {
+                on cancel => emit self::cancel()
             }
             slot actions {
                 Button(
                     label: confirm_label,
+                    min_w: 88dp,
                     variant: destructive ? .DestructiveSolid : .Solid,
                     hold_ms: confirm_hold_ms,
                 ) {

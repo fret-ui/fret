@@ -629,10 +629,9 @@ export component GradientRamp(
                 for stop in view.stops key stop.id {
                     if stop.id != view.active?.id {
                         button(
-                            w: 14dp,
-                            h: 16dp,
+                            size: 16dp,
                             anchor: .top_start,
-                            offset_x: pct(stop.position * 100.0) - 7dp,
+                            offset_x: pct(stop.position * 100.0) - 8dp,
                             offset_y: 4dp,
                             disabled: disabled,
                             a11y_label: f"Select stop {stop.id}",
