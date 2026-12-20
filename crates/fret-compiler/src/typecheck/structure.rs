@@ -42,6 +42,14 @@ pub(crate) use fret_loader::schema::{
 
 const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 
+#[derive(Debug)]
+pub(super) struct SlotE410Ref {
+    pub(super) diagnostic_index: usize,
+    pub(super) component: Site,
+    pub(super) slot_name: String,
+    pub(super) fallback_signature: String,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Structure {
     pub(crate) entries: BTreeMap<Site, Vec<String>>,
@@ -55,6 +63,7 @@ pub(crate) struct Structure {
     pub(crate) rom_parts: BTreeMap<(String, String), u8>,
     pub(crate) component_contracts: ComponentContracts,
     slot_constraints: BTreeMap<Site, Slots>,
+    pub(super) slot_e410_refs: Vec<SlotE410Ref>,
     pub(crate) overrides: Vec<Override>,
     pub(super) verified_roots: BTreeMap<Site, ast::Node>,
     pub(super) resolved_roots: BTreeMap<Site, ResolvedRoot>,
@@ -339,67 +348,129 @@ fn capability_names(mask: u8) -> String {
     .join(", ")
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CapEntry {
+    pub(super) label: String,
+    pub(super) caps: u8,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct CapRequest {
+    pub(super) mask: u8,
+    pub(super) entries: Vec<CapEntry>,
+}
+
+impl CapRequest {
+    fn from_mask(mask: u8) -> Self {
+        Self {
+            mask,
+            entries: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, label: String, caps: u8) {
+        if caps != 0 {
+            self.mask |= caps;
+            self.entries.push(CapEntry { label, caps });
+        }
+    }
+
+    pub(super) fn extend(&mut self, other: &Self) {
+        self.mask |= other.mask;
+        self.entries.extend(other.entries.iter().cloned());
+    }
+
+    fn offending_labels(&self, missing: u8) -> Vec<&str> {
+        let mut labels = Vec::new();
+        for entry in &self.entries {
+            if entry.caps & missing != 0 && !labels.contains(&entry.label.as_str()) {
+                labels.push(entry.label.as_str());
+            }
+        }
+        labels
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GrantOrigin<'a> {
+    Callee(&'a Component),
+    LocalDeclaration {
+        module: usize,
+        span: (u32, u32),
+        exported: bool,
+    },
+}
+
 fn subset(
     source: Source<'_>,
     diagnostics: &mut Vec<CompilerDiagnostic>,
     node: &SyntaxNode,
-    requested: u8,
+    requested: &CapRequest,
     granted: u8,
     part: &str,
-    callee: Option<&Component>,
+    origin: Option<GrantOrigin<'_>>,
 ) {
-    let missing = requested & !granted;
+    let missing = requested.mask & !granted;
     if missing == 0 {
         return;
     }
-    let property = node
-        .descendants()
-        .find_map(|item| {
-            let (name, value) = if let Some(prop) = ast::Property::cast(item.clone()) {
-                (key(prop.key())?, prop.value())
-            } else {
-                let actual = ast::Actual::cast(item)?;
-                (key(actual.key())?, actual_value(&actual))
-            };
-            (property_caps(&name, value.as_ref()) & missing != 0)
-                .then(|| format!(" property `{name}`"))
-        })
-        .unwrap_or_default();
+    let offending = requested.offending_labels(missing);
+    let attribution = if offending.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", offending.join(", "))
+    };
     let label = if part.is_empty() { "root" } else { part };
     let mut error = CompilerDiagnostic::error(
         "E412",
         &source.program.modules[source.module].path,
         super::span(node),
         format!(
-            "part `{label}`{property} requires {} but the granted capabilities are {}",
+            "part `{label}`{attribution} requires {} but the granted capabilities are {}",
             capability_names(missing),
             capability_names(granted)
         ),
     );
-    if let Some(callee) = callee {
-        let declaration = callee.declaration.syntax().descendants().find(|item| {
-            if part.is_empty() {
-                return ast::Param::cast(item.clone())
-                    .is_some_and(|p| p.root_capabilities().is_some());
+    match origin {
+        Some(GrantOrigin::Callee(callee)) => {
+            let declaration = callee.declaration.syntax().descendants().find(|item| {
+                if part.is_empty() {
+                    return ast::Param::cast(item.clone())
+                        .is_some_and(|p| p.root_capabilities().is_some());
+                }
+                if let Some(spec) = ast::PartSpec::cast(item.clone()) {
+                    return spec.is_exported() && key(spec.name()).as_deref() == Some(part);
+                }
+                ast::ExportPart::cast(item.clone())
+                    .is_some_and(|p| key(p.name()).as_deref() == Some(part))
+            });
+            if let Some(site) = declaration {
+                error.related_spans = crate::RelatedSpan {
+                    path: source.program.modules[callee.module].path.clone(),
+                    span: (site.range().start, site.range().end),
+                    message: if part.is_empty() {
+                        "root Props grant declared here".into()
+                    } else {
+                        format!("export part `{part}` declared here")
+                    },
+                }
+                .into();
             }
-            if let Some(spec) = ast::PartSpec::cast(item.clone()) {
-                return spec.is_exported() && key(spec.name()).as_deref() == Some(part);
-            }
-            ast::ExportPart::cast(item.clone())
-                .is_some_and(|p| key(p.name()).as_deref() == Some(part))
-        });
-        if let Some(site) = declaration {
+        }
+        Some(GrantOrigin::LocalDeclaration {
+            module,
+            span,
+            exported,
+        }) => {
+            let kind = if exported { "export part" } else { "part" };
             error.related_spans = crate::RelatedSpan {
-                path: source.program.modules[callee.module].path.clone(),
-                span: (site.range().start, site.range().end),
-                message: if part.is_empty() {
-                    "root Props grant declared here".into()
-                } else {
-                    format!("export part `{part}` declared here")
-                },
+                path: source.program.modules[module].path.clone(),
+                span,
+                message: format!("{kind} `{part}` declared here"),
             }
             .into();
         }
+        None => {}
     }
     diagnostics.push(error);
 }
@@ -504,8 +575,8 @@ fn style_caps(
     frames: &Frames,
     scope: StyleScope,
     diagnostics: &mut Vec<CompilerDiagnostic>,
-) -> u8 {
-    let mut caps = 0;
+) -> CapRequest {
+    let mut caps = CapRequest::default();
     for item in body {
         match item.kind() {
             K::Property => {
@@ -535,12 +606,12 @@ fn style_caps(
                             "Mods cannot hide the pointer cursor",
                         );
                     }
-                    caps |= property_mask;
+                    caps.push(format!("property `{prop}`"), property_mask);
                 }
             }
             K::Directive => {
                 if let Some(directive) = ast::Directive::cast(item).and_then(|d| d.attachment()) {
-                    caps |= directive_caps(
+                    let mask = directive_caps(
                         source,
                         &directive,
                         frames,
@@ -548,10 +619,21 @@ fn style_caps(
                         scope == StyleScope::Mod,
                         diagnostics,
                     );
+                    if let Some(name) = key(directive.key()) {
+                        caps.push(format!("directive `@{name}`"), mask);
+                    } else {
+                        caps.mask |= mask;
+                    }
                 }
             }
             K::WhenBlock => {
-                caps |= style_caps(source, item.children(), frames, scope, diagnostics);
+                caps.extend(&style_caps(
+                    source,
+                    item.children(),
+                    frames,
+                    scope,
+                    diagnostics,
+                ));
             }
             _ => {}
         }
@@ -567,8 +649,8 @@ fn container_query(node: &SyntaxNode) -> bool {
 
 #[derive(Debug, Default)]
 struct Skin {
-    root: u8,
-    parts: BTreeMap<String, u8>,
+    root: CapRequest,
+    parts: BTreeMap<String, CapRequest>,
 }
 
 type Skins = BTreeMap<Site, Skin>;
@@ -673,9 +755,9 @@ fn collect_skins(
         let mut summary = Skin::default();
         for dep in graph.get(&site).into_iter().flatten() {
             if let Some(base) = summaries.get(dep) {
-                summary.root |= base.root;
-                for (part, &caps) in &base.parts {
-                    *summary.parts.entry(part.clone()).or_default() |= caps;
+                summary.root.extend(&base.root);
+                for (part, caps) in &base.parts {
+                    summary.parts.entry(part.clone()).or_default().extend(caps);
                 }
             }
         }
@@ -693,14 +775,20 @@ fn collect_skins(
                 scope,
                 diagnostics,
             );
-            *summary.parts.entry(name).or_default() |= caps;
+            summary.parts.entry(name).or_default().extend(&caps);
             if is_mod {
                 let body = part_body.syntax();
                 let peak = mod_track_peak(source.program, source.module, body);
                 check_track_limit(source, body, peak, diagnostics);
             }
         }
-        summary.root |= style_caps(source, body.syntax().children(), frames, scope, diagnostics);
+        summary.root.extend(&style_caps(
+            source,
+            body.syntax().children(),
+            frames,
+            scope,
+            diagnostics,
+        ));
         if is_mod {
             // Skin root styles and each part have independent track slots.
             validate_root_tracks(source, body.syntax(), diagnostics);
@@ -825,15 +913,15 @@ fn ancestor_part_caps(
     name: &str,
     skins: &Skins,
     diagnostics: &mut Vec<CompilerDiagnostic>,
-) -> u8 {
+) -> CapRequest {
     let mut hosts = 0;
-    let mut caps = 0;
+    let mut caps = CapRequest::default();
     for parent in parent_nodes(site) {
         let mut defines_part = false;
         for skin in attached_skins(source, &parent, skins) {
-            if let Some(&used) = skin.parts.get(name) {
+            if let Some(used) = skin.parts.get(name) {
                 defines_part = true;
-                caps |= used;
+                caps.extend(used);
             }
         }
         hosts += usize::from(defines_part);
@@ -855,6 +943,7 @@ struct ComponentCheck<'a, 's> {
     frames: &'s Frames,
     skins: &'s Skins,
     diagnostics: &'s mut Vec<CompilerDiagnostic>,
+    slot_refs: &'s mut Vec<SlotE410Ref>,
 }
 
 impl ComponentCheck<'_, '_> {
@@ -879,10 +968,10 @@ impl ComponentCheck<'_, '_> {
             self.source,
             self.diagnostics,
             node,
-            requested,
+            &CapRequest::from_mask(requested),
             inner,
             part,
-            callee,
+            callee.map(GrantOrigin::Callee),
         );
         Some(requested)
     }
@@ -911,25 +1000,33 @@ impl ComponentCheck<'_, '_> {
                 let Some(caps) = self.forwarded(part.syntax(), callee, &inner, requested) else {
                     continue;
                 };
+                let (part_label, origin) = if requested.is_some() {
+                    (
+                        name.as_str(),
+                        Some(GrantOrigin::LocalDeclaration {
+                            module: self.source.module,
+                            span: (part.syntax().range().start, part.syntax().range().end),
+                            exported: part.is_exported(),
+                        }),
+                    )
+                } else {
+                    (inner.as_str(), callee.map(GrantOrigin::Callee))
+                };
                 subset(
                     self.source,
                     self.diagnostics,
                     part.syntax(),
-                    ancestor_caps,
+                    &ancestor_caps,
                     caps,
-                    &inner,
-                    callee,
+                    part_label,
+                    origin,
                 );
                 caps
             } else if let Some(callee) = callee {
                 let caps = requested.or(callee.root_caps).unwrap_or(NATIVE_PART_CAPS);
-                root_style(
-                    self.source,
-                    node,
-                    callee,
-                    caps | ancestor_caps,
-                    self.diagnostics,
-                );
+                let mut root_req = ancestor_caps;
+                root_req.mask |= caps;
+                root_style(self.source, node, callee, &root_req, self.diagnostics);
                 caps
             } else {
                 requested.unwrap_or(NATIVE_PART_CAPS)
@@ -956,14 +1053,26 @@ impl ComponentCheck<'_, '_> {
                     self.skins,
                     self.diagnostics,
                 );
+                let (part_label, origin) = if requested.is_some() {
+                    (
+                        name.as_str(),
+                        Some(GrantOrigin::LocalDeclaration {
+                            module: self.source.module,
+                            span: (part.syntax().range().start, part.syntax().range().end),
+                            exported: true,
+                        }),
+                    )
+                } else {
+                    (inner.as_str(), callee.map(GrantOrigin::Callee))
+                };
                 subset(
                     self.source,
                     self.diagnostics,
                     part.syntax(),
-                    ancestor_caps,
+                    &ancestor_caps,
                     caps,
-                    &inner,
-                    callee,
+                    part_label,
+                    origin,
                 );
                 self.record_part(part.syntax(), exported, name, caps);
             }
@@ -989,7 +1098,7 @@ impl ComponentCheck<'_, '_> {
     }
 
     fn call_style(&mut self, node: &ast::Node, callee: Option<&Component>) {
-        let mut caps = 0;
+        let mut caps = CapRequest::default();
         let mut styles_root = false;
         if let Some(callee) = callee {
             for arg in node.actuals().iter().flat_map(ast::Actuals::arguments) {
@@ -999,16 +1108,16 @@ impl ComponentCheck<'_, '_> {
                 if callee.params.contains_key(&property) {
                     continue;
                 }
-                let mask = if property == "skin" {
+                if property == "skin" {
                     styles_root = true;
-                    attached_skins(self.source, node, self.skins)
-                        .iter()
-                        .fold(0, |caps, skin| caps | skin.root)
+                    for skin in attached_skins(self.source, node, self.skins) {
+                        caps.extend(&skin.root);
+                    }
                 } else {
-                    property_caps(&property, actual_value(&arg).as_ref())
-                };
-                styles_root |= mask != 0;
-                caps |= mask;
+                    let mask = property_caps(&property, actual_value(&arg).as_ref());
+                    styles_root |= mask != 0;
+                    caps.push(format!("property `{property}`"), mask);
+                }
             }
         }
         for directive in directives(node) {
@@ -1021,18 +1130,22 @@ impl ComponentCheck<'_, '_> {
                 self.diagnostics,
             );
             styles_root |= mask != 0;
-            caps |= mask;
+            if let Some(name) = key(directive.key()) {
+                caps.push(format!("directive `@{name}`"), mask);
+            } else {
+                caps.mask |= mask;
+            }
         }
         for item in node.items() {
             if let Some(when) = ast::WhenBlock::cast(item.syntax().clone()) {
                 styles_root = true;
-                caps |= style_caps(
+                caps.extend(&style_caps(
                     self.source,
                     when.syntax().children(),
                     self.frames,
                     StyleScope::Node,
                     self.diagnostics,
-                );
+                ));
             }
             if let Some(override_part) = ast::OverridePart::cast(item.syntax().clone()) {
                 let (Some(name), Some(body)) = (key(override_part.name()), override_part.body())
@@ -1051,10 +1164,10 @@ impl ComponentCheck<'_, '_> {
                         self.source,
                         self.diagnostics,
                         body.syntax(),
-                        requested,
+                        &requested,
                         granted,
                         &name,
-                        callee,
+                        callee.map(GrantOrigin::Callee),
                     );
                 } else {
                     self.source.error(
@@ -1076,7 +1189,7 @@ impl ComponentCheck<'_, '_> {
         }
         if let Some(callee) = callee {
             if styles_root {
-                root_style(self.source, node, callee, caps, self.diagnostics);
+                root_style(self.source, node, callee, &caps, self.diagnostics);
             } else if callee.roots != Cardinality::ONE
                 && (directives(node).next().is_some()
                     || node
@@ -1230,13 +1343,13 @@ impl ComponentCheck<'_, '_> {
                 && let Some(parts) = slot.parts.get(&declaration.syntax().range().start)
             {
                 for part in parts {
-                    slot.part_caps |= ancestor_part_caps(
+                    slot.part_caps.extend(&ancestor_part_caps(
                         self.source,
                         declaration.syntax(),
                         part,
                         self.skins,
                         self.diagnostics,
-                    );
+                    ));
                 }
             }
         }
@@ -1245,6 +1358,7 @@ impl ComponentCheck<'_, '_> {
             components: self.components,
             slots: &slots,
         };
+        let owner_site = self.source.at(component.syntax());
         let mut fallbacks = BTreeMap::<String, Cardinality>::new();
         for declaration in body.syntax().descendants().filter_map(ast::Slot::cast) {
             let name = key(declaration.key()).unwrap_or_default();
@@ -1256,10 +1370,12 @@ impl ComponentCheck<'_, '_> {
             {
                 check_slot_root(
                     &flow,
+                    owner_site,
                     slot,
                     fallback.syntax(),
                     &fallback.syntax().children().collect::<Vec<_>>(),
                     self.diagnostics,
+                    self.slot_refs,
                 );
             }
             fallbacks
@@ -1277,7 +1393,13 @@ impl ComponentCheck<'_, '_> {
             && let Some(root) = &verified_root
             && let Some(callee) = root_callee.and_then(|site| self.components.get(&site))
         {
-            root_style(self.source, root, callee, caps, self.diagnostics);
+            root_style(
+                self.source,
+                root,
+                callee,
+                &CapRequest::from_mask(caps),
+                self.diagnostics,
+            );
         }
         // Callee contracts are available in dependency order, using each root's lexical module.
         let root_lacks_portal_host = verified_root
@@ -1302,14 +1424,19 @@ impl ComponentCheck<'_, '_> {
                     "frame accepts at most one flow child",
                 );
             }
-            let callee = self
-                .source
-                .component(&node)
-                .and_then(|site| self.components.get(&site));
+            let callee_site = self.source.component(&node);
+            let callee = callee_site.and_then(|site| self.components.get(&site));
             self.parts(&node, callee, &mut parts);
             self.call_style(&node, callee);
-            if let Some(callee) = callee {
-                check_fills(&flow, &node, callee, self.diagnostics);
+            if let (Some(callee_site), Some(callee)) = (callee_site, callee) {
+                check_fills(
+                    &flow,
+                    &node,
+                    callee_site,
+                    callee,
+                    self.diagnostics,
+                    self.slot_refs,
+                );
             }
         }
         for (name, fallback) in fallbacks {
@@ -1419,10 +1546,13 @@ fn check_overrides(
                     source,
                     diagnostics,
                     body.syntax(),
-                    caps,
+                    &caps,
                     MOD_CAPS,
                     &part_name,
-                    resolved.as_ref().and_then(|(_, site)| components.get(site)),
+                    resolved
+                        .as_ref()
+                        .and_then(|(_, site)| components.get(site))
+                        .map(GrantOrigin::Callee),
                 );
                 if container_query(body.syntax()) {
                     source.error(
@@ -1449,10 +1579,10 @@ fn check_overrides(
                         source,
                         diagnostics,
                         body.syntax(),
-                        caps,
+                        &caps,
                         granted,
                         &part_name,
-                        components.get(site),
+                        components.get(site).map(GrantOrigin::Callee),
                     );
                     (*canonical).clone()
                 } else if root.target.is_none() {
@@ -1473,7 +1603,7 @@ fn check_overrides(
                     module,
                     component,
                     part: part_name,
-                    caps,
+                    caps: caps.mask,
                     body: body.syntax().clone(),
                 });
             }
@@ -1599,6 +1729,7 @@ pub(crate) fn check_structure(
     }
     let mut components = Components::new();
     let mut repeated = BTreeMap::<usize, Vec<(u32, u32)>>::new();
+    let mut slot_e410_refs = Vec::new();
     for &site in &ordered {
         let Some(component) = definitions.get(&site) else {
             continue;
@@ -1609,6 +1740,7 @@ pub(crate) fn check_structure(
             frames: &frames,
             skins: &skins,
             diagnostics,
+            slot_refs: &mut slot_e410_refs,
         };
         if let Some(contract) = check.run(component, repeated.entry(site.0).or_default()) {
             components.insert(site, contract);
@@ -1905,6 +2037,7 @@ pub(crate) fn check_structure(
         rom_parts,
         component_contracts,
         slot_constraints,
+        slot_e410_refs,
         overrides,
         verified_roots,
         resolved_roots,

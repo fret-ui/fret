@@ -1,8 +1,9 @@
 use super::design_tokens::transparent;
-use super::sizing::inline_property;
+use super::sizing::{SkinValue, inline_property, resting_property};
 use super::{
-    AstNode, BuiltinDirective, Controller, Layout, Lints, Source, ast, component_root, decorative,
-    dot, has_directive, is_false, literal, name, native_controller, text_layout,
+    AstNode, BTreeSet, BuiltinDirective, Controller, Expr, Layout, Lints, Source, SyntaxNode, ast,
+    component_call, component_root, decorative, dot, has_directive, is_false, literal, name,
+    native_controller, text_layout,
 };
 
 fn owner(node: &ast::Node) -> Option<ast::Component> {
@@ -36,7 +37,48 @@ fn portal(node: &ast::Node) -> bool {
         || has_directive(node, BuiltinDirective::PortalHost)
 }
 
-fn pane(node: &ast::Node, backdrop: bool, callee: Option<&ast::Component>) -> bool {
+fn is_overlay_component(
+    source: Source<'_>,
+    component: &ast::Component,
+    visited: &mut BTreeSet<(usize, u32)>,
+) -> bool {
+    if !visited.insert(source.at(component.syntax())) {
+        return false;
+    }
+    if component.name().map(name).is_some_and(|n| overlay(&n)) {
+        return true;
+    }
+    if component
+        .wraps()
+        .and_then(|wraps| wraps.controller())
+        .map(name)
+        .is_some_and(|controller| overlay(&controller))
+    {
+        return true;
+    }
+    if native_controller(component) == Some(Controller::CommandPalette) {
+        return true;
+    }
+    if let Some(root) = component_root(component) {
+        if portal(&root) {
+            return false;
+        }
+        if let Some((next_source, next_comp)) = component_call(source, &root) {
+            return is_overlay_component(next_source, &next_comp, visited);
+        }
+        if root.name().map(name).is_some_and(|tag| overlay(&tag)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn pane(
+    source: Source<'_>,
+    node: &ast::Node,
+    backdrop: bool,
+    callee: Option<&ast::Component>,
+) -> bool {
     if portal(node) {
         return false;
     }
@@ -50,6 +92,9 @@ fn pane(node: &ast::Node, backdrop: bool, callee: Option<&ast::Component>) -> bo
             || overlay(&tag)
             || matches!(Controller::for_tag(&tag), Some(Controller::Overlay))
             || tag.ends_with("Overlay")
+            || component_call(source, &ancestor).is_some_and(|(anc_source, anc_comp)| {
+                is_overlay_component(anc_source, &anc_comp, &mut BTreeSet::new())
+            })
         {
             return false;
         }
@@ -83,12 +128,9 @@ fn pane_name(tag: &str) -> bool {
 }
 
 fn dismiss_backdrop(source: Source<'_>, node: &ast::Node) -> bool {
-    let fill = |key| {
-        inline_property(node, &[key])
-            .as_ref()
-            .and_then(dot)
-            .as_deref()
-            == Some("fill")
+    let fill = |axis_key| match resting_property(source, node, &[axis_key, "size"]) {
+        Some(SkinValue::Value((_, expr))) => dot(&expr).as_deref() == Some("fill"),
+        _ => false,
     };
     fill("w")
         && fill("h")
@@ -132,6 +174,12 @@ fn forwarded_label(node: &ast::Node) -> bool {
             })
 }
 
+fn is_empty_string_literal(expr: &Expr) -> bool {
+    literal(expr).is_some_and(|token| {
+        fret_syntax::decode_string_literal(token.text()).is_some_and(|text| text.is_empty())
+    })
+}
+
 fn labelled(node: &ast::Node) -> bool {
     inline_property(
         node,
@@ -145,8 +193,34 @@ fn labelled(node: &ast::Node) -> bool {
         ],
     )
     .is_some_and(|value| {
-        !literal(&value).is_some_and(|token| matches!(token.text(), "null" | "\"\""))
+        !literal(&value).is_some_and(|token| token.text() == "null")
+            && !is_empty_string_literal(&value)
     })
+}
+
+fn hidden_or_decorative(node: &ast::Node, stop_at: &SyntaxNode) -> bool {
+    if decorative(node) || is_false(inline_property(node, &["visible"])) {
+        return true;
+    }
+    let stop_range = stop_at.range();
+    for ancestor in std::iter::successors(node.syntax().parent(), |p| p.parent()) {
+        if ancestor.range() == stop_range {
+            break;
+        }
+        if let Some(parent_node) = ast::Node::cast(ancestor.clone())
+            && (decorative(&parent_node) || is_false(inline_property(&parent_node, &["visible"])))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_visible_text_label(child: &ast::Node, stop_at: &SyntaxNode) -> bool {
+    let tag = child.name().map(name).unwrap_or_default();
+    matches!(tag.as_str(), "text" | "rich_text")
+        && !hidden_or_decorative(child, stop_at)
+        && text_layout::text_value(child).is_some_and(|expr| !is_empty_string_literal(&expr))
 }
 
 fn has_content(node: &ast::Node) -> bool {
@@ -163,58 +237,70 @@ fn has_content(node: &ast::Node) -> bool {
         {
             return true;
         }
-        matches!(tag.as_str(), "text" | "rich_text")
-            && !decorative(&child)
-            && !is_false(inline_property(&child, &["visible"]))
-            && !text_layout::text_value(&child)
-                .and_then(|expr| literal(&expr))
-                .is_some_and(|token| token.text() == "\"\"")
+        is_visible_text_label(&child, node.syntax())
     })
+}
+
+fn root_has_visible_label(root: &ast::Node) -> bool {
+    root.syntax()
+        .descendants()
+        .filter_map(ast::Node::cast)
+        .any(|child| {
+            is_visible_text_label(&child, root.syntax())
+                || super::named_part(&child, "trigger").is_some() && labelled(&child)
+        })
 }
 
 fn missing_label(
     node: &ast::Node,
     tag: &str,
-    callee: Option<&ast::Component>,
+    callee: Option<&(Source<'_>, ast::Component)>,
     layout: &Layout<'_>,
 ) -> bool {
-    let root = callee.and_then(component_root);
-    let control = if let Some(component) = callee {
-        native_controller(component).or_else(|| Controller::for_tag(&name(root.as_ref()?.name()?)))
-    } else {
-        Controller::for_tag(tag).or(layout.location.wrapped_root)
-    };
-    if !button(control)
-        || layout.context.interactive_ancestor
+    if layout.context.interactive_ancestor
         || labelled(node)
         || forwarded_label(node)
         || has_content(node)
     {
         return false;
     }
-    if let Some(root) = root {
-        if labelled(&root)
-            || !forwarded_label(&root)
-                && !root
-                    .syntax()
-                    .descendants()
-                    .any(|child| ast::Slot::cast(child).is_some())
-        {
+    let Some((mut cur_source, mut cur_comp)) = callee.cloned() else {
+        let control = Controller::for_tag(tag).or(layout.location.wrapped_root);
+        return button(control);
+    };
+    let mut visited = BTreeSet::new();
+    let mut control = None;
+    let mut accepts_caller_label = false;
+    while visited.insert(cur_source.at(cur_comp.syntax())) {
+        if control.is_none() {
+            control = native_controller(&cur_comp);
+        }
+        let Some(root) = component_root(&cur_comp) else {
+            return false;
+        };
+        if labelled(&root) || root_has_visible_label(&root) {
             return false;
         }
-        if root
-            .syntax()
-            .descendants()
-            .filter_map(ast::Node::cast)
-            .any(|child| {
-                child.name().map(name).as_deref() == Some("text")
-                    || super::named_part(&child, "trigger").is_some() && labelled(&child)
-            })
-        {
+        let hop_forwards = forwarded_label(&root)
+            || root
+                .syntax()
+                .descendants()
+                .any(|child| ast::Slot::cast(child).is_some());
+        if !hop_forwards {
             return false;
         }
+        accepts_caller_label = true;
+        if let Some((next_source, next_comp)) = component_call(cur_source, &root) {
+            cur_source = next_source;
+            cur_comp = next_comp;
+            continue;
+        }
+        if control.is_none() {
+            control = root.name().and_then(|n| Controller::for_tag(&name(n)));
+        }
+        break;
     }
-    true
+    accepts_caller_label && button(control)
 }
 
 impl Lints<'_, '_> {
@@ -225,7 +311,7 @@ impl Lints<'_, '_> {
         layout: &Layout<'_>,
         callee: Option<&(Source<'_>, ast::Component)>,
     ) {
-        let callee = callee.map(|(_, component)| component);
+        let callee_comp = callee.map(|(_, component)| component);
         if let Some(parent) = layout.parent
             && !matches!(
                 layout.enclosing_controller,
@@ -234,11 +320,11 @@ impl Lints<'_, '_> {
         {
             let backdrop = parent.node.name().map(name).as_deref() == Some("stack")
                 && dismiss_backdrop(self.source, node);
-            if (backdrop
-                || overlay(tag)
-                || callee.and_then(native_controller) == Some(Controller::CommandPalette))
-                && pane(node, backdrop, callee)
-            {
+            let overlay_target = overlay(tag)
+                || callee.is_some_and(|(callee_source, component)| {
+                    is_overlay_component(*callee_source, component, &mut BTreeSet::new())
+                });
+            if (backdrop || overlay_target) && pane(self.source, node, backdrop, callee_comp) {
                 self.emit(
                     "overlay_in_pane_surface",
                     node.syntax(),

@@ -12,9 +12,9 @@ use smol_str::SmolStr;
 
 use super::{
     BundleError, BundleMountOptions, FretBundle, MountedBundle, Templates, events::RecordFields,
-    extern_declarations, rom, vm,
+    extern_declarations, owner_error, rom, vm,
 };
-use crate::{DataStore, UiValue, runtime::EntryParameterError};
+use crate::{DataStore, UiValue, patch::VirtualAdapters, runtime::EntryParameterError};
 
 /// A host extern declaration and its exact bundle-local type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,18 +44,21 @@ impl BundleExtern<'_> {
     }
 }
 
-/// A referenced host key that has no initialized value in the supplied store.
+/// A referenced host key that has no initialized value in the supplied store or adapter map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnseededExtern<'a>(BundleExtern<'a>);
+pub struct UnseededExtern<'a> {
+    declaration: BundleExtern<'a>,
+    virtual_adapter: bool,
+}
 
 impl<'a> UnseededExtern<'a> {
     /// Host key, including its authored namespace.
     pub fn name(&self) -> &'a str {
-        self.0.name
+        self.declaration.name
     }
     /// Exact bundle-local ABI type, including the nullability bit.
     pub fn type_id(&self) -> u16 {
-        self.0.type_id
+        self.declaration.type_id
     }
     /// Whether an explicit null is a legal seed.
     pub fn is_nullable(&self) -> bool {
@@ -65,9 +68,13 @@ impl<'a> UnseededExtern<'a> {
     pub fn is_required(&self) -> bool {
         !self.is_nullable()
     }
+    /// Whether this extern is a `@virtual` adapter seeded through [`VirtualAdapters`].
+    pub fn is_virtual_adapter(&self) -> bool {
+        self.virtual_adapter
+    }
     /// Full declaration, including layout hash and privacy flags.
     pub fn declaration(&self) -> BundleExtern<'a> {
-        self.0
+        self.declaration
     }
 }
 
@@ -116,12 +123,29 @@ impl FretBundle {
 
     /// Checks the static template closure of one entry, including conditional children.
     /// This opt-in diagnostic does not intern keys or check mount permissions.
+    /// Virtual adapter externs are checked against [`VirtualAdapters`]; use
+    /// [`Self::unseeded_externs_with_adapters`] pre-mount when registering adapters.
     pub fn unseeded_externs(
         &self,
         entry: &str,
         store: &DataStore,
     ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
-        self.check_seeds(&Templates::read(self)?, entry, store)
+        self.check_seeds(&Templates::read(self)?, entry, store, None)
+    }
+
+    /// Checks the static template closure of one entry against both `store` and `virtual_adapters`.
+    pub fn unseeded_externs_with_adapters(
+        &self,
+        entry: &str,
+        store: &DataStore,
+        virtual_adapters: &VirtualAdapters,
+    ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
+        self.check_seeds(
+            &Templates::read(self)?,
+            entry,
+            store,
+            Some(virtual_adapters),
+        )
     }
 
     fn check_seeds(
@@ -129,7 +153,35 @@ impl FretBundle {
         rom: &Templates,
         entry: &str,
         store: &DataStore,
+        virtual_adapters: Option<&VirtualAdapters>,
     ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
+        let mut global_state_owners = BTreeMap::new();
+        let mut virtual_adapter_slots = BTreeSet::new();
+        for &id in &rom.globals {
+            let owner = rom.owners.get(&id).ok_or(rom::INVALID)?;
+            let Some(record) = owner.records.first() else {
+                continue;
+            };
+            match record.tag {
+                rom::STATE | rom::COMPUTED => {
+                    for binding in owner.refs(record) {
+                        if let Some(slot) = binding.slot {
+                            global_state_owners.insert(slot, id);
+                        }
+                    }
+                }
+                rom::EXTERN => {
+                    for binding in owner.refs(record) {
+                        if self.string(binding.name) == Some("virtual_adapter")
+                            && let Some(slot) = binding.slot
+                        {
+                            virtual_adapter_slots.insert(u32::from(slot));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut pending = vec![rom.entry(self, entry).ok_or(rom::INVALID)?.id];
         let mut seen = BTreeSet::new();
         let mut slots = BTreeSet::new();
@@ -150,9 +202,10 @@ impl FretBundle {
                         fret_loader::OP_LOAD_EXTERN => {
                             slots.insert(u32::from(source.a));
                         }
-                        fret_loader::OP_LOAD_STATE | fret_loader::OP_LOAD_CONTEXT => {
-                            pending.extend(rom.global_owners.get(&source.a).copied());
+                        fret_loader::OP_LOAD_STATE => {
+                            pending.extend(global_state_owners.get(&source.a).copied());
                         }
+                        fret_loader::OP_LOAD_CONTEXT => {}
                         _ => {}
                     }
                 }
@@ -161,13 +214,23 @@ impl FretBundle {
         let mut missing: Vec<_> = self
             .reflect_externs(rom)?
             .into_iter()
-            .filter(|external| {
-                slots.contains(&external.descriptor.slot_id)
-                    && !store
+            .filter_map(|external| {
+                if !slots.contains(&external.descriptor.slot_id) {
+                    return None;
+                }
+                let virtual_adapter = virtual_adapter_slots.contains(&external.descriptor.slot_id);
+                let seeded = if virtual_adapter {
+                    virtual_adapters.is_some_and(|adapters| adapters.get(external.name).is_some())
+                } else {
+                    store
                         .find_path(external.name)
                         .is_some_and(|path| store.is_initialized(path))
+                };
+                (!seeded).then_some(UnseededExtern {
+                    declaration: external,
+                    virtual_adapter,
+                })
             })
-            .map(UnseededExtern)
             .collect();
         missing.sort_unstable_by_key(UnseededExtern::name);
         Ok(missing)
@@ -509,7 +572,15 @@ impl MountedBundle {
         &self,
         store: &DataStore,
     ) -> Result<Vec<UnseededExtern<'_>>, BundleError> {
-        self.bundle.check_seeds(&self.rom, self.entry_name(), store)
+        if self.store != store.id() {
+            return Err(owner_error());
+        }
+        self.bundle.check_seeds(
+            &self.rom,
+            self.entry_name(),
+            store,
+            Some(&self.virtual_adapters),
+        )
     }
 
     /// All declared externs, regardless of whether the host bound their paths.

@@ -42,7 +42,7 @@ action resize(col: RowKey, width: Size) = "table.resize_col"
 action one(value: Int)
 action drag(types::Drag)
 action scale(Length)
-export component Main() { button { on click => { emit pause(); emit note(null) } } }
+export component Main() { button(a11y_label: "Run") { on click => { emit pause(); emit note(null) } } }
 "##;
     let mut lsp = Session::new(root.path()).await;
     lsp.open(&file, 1, source).await;
@@ -152,8 +152,8 @@ component Local() {
 export component Main() {
     col {
         Local
-        button { on click => emit resize(VALUE) }
-        button { on click => emit measure([.Named(bounds: { width: VALUE, offset: 2rem })]) }
+        button(a11y_label: "Resize") { on click => emit resize(VALUE) }
+        button(a11y_label: "Measure") { on click => emit measure([.Named(bounds: { width: VALUE, offset: 2rem })]) }
     }
 }
 "#;
@@ -355,7 +355,7 @@ async fn typed_action_quick_fixes_repair_the_current_revision() {
     {
         let version = index as i32 * 2 + 2;
         let source = format!(
-            "{declarations}export component Main() {{ button {{ on click => emit {call} }} }}\r\n"
+            "{declarations}export component Main() {{ button(a11y_label: \"Run\") {{ on click => emit {call} }} }}\r\n"
         );
         lsp.replace_text(&file, version, &source).await;
         let diagnostics = lsp.diagnostics(&file, Some(version)).await;

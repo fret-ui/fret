@@ -45,10 +45,27 @@ fn index_key(node: &ast::ForNode, expr: &Expr) -> bool {
     else {
         return false;
     };
-    let references = |id: ast::NameExpr| id.name().map(name).as_deref() == Some(index.text());
+    expr_depends_on_index(expr, index.text())
+}
+
+fn expr_depends_on_index(expr: &Expr, index_name: &str) -> bool {
+    let references = |id: ast::NameExpr| id.name().map(name).as_deref() == Some(index_name);
     match ungroup(expr.clone()) {
         Some(Expr::Name(id)) => references(id),
-        Some(Expr::Ternary(_)) => false,
+        Some(Expr::Ternary(ternary)) => {
+            let branches: Vec<_> = ternary.operands().skip(1).collect();
+            !branches.is_empty()
+                && branches
+                    .iter()
+                    .all(|branch| expr_depends_on_index(branch, index_name))
+        }
+        Some(Expr::Match(match_expr)) => {
+            let arms: Vec<_> = match_expr.arms().filter_map(|arm| arm.value()).collect();
+            !arms.is_empty()
+                && arms
+                    .iter()
+                    .all(|arm| expr_depends_on_index(arm, index_name))
+        }
         _ => expr
             .syntax()
             .descendants()
@@ -108,42 +125,148 @@ fn inside_scroll(node: &ast::ForNode) -> bool {
     false
 }
 
-fn unbounded_input(source: Source<'_>, iterable: &Expr) -> bool {
-    let Expr::Name(id) = iterable else {
+enum LocalBinding {
+    Let(Expr),
+    Param(ast::Component, ast::Param),
+    Other,
+}
+
+fn resolve_local_binding(id: &ast::NameExpr, binding: &str) -> Option<LocalBinding> {
+    for scope in std::iter::successors(id.syntax().parent(), |node| node.parent()) {
+        if let Some(loop_node) = ast::ForNode::cast(scope.clone()) {
+            let in_iterable = loop_node
+                .source()
+                .and_then(|s| s.iterable())
+                .is_some_and(|iterable| id.syntax().range().start < iterable.syntax().range().end);
+            if !in_iterable
+                && loop_node.patterns().any(|pattern| {
+                    pattern
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::LocalBind::cast)
+                        .any(|bind| bind.identifier().is_some_and(|tok| tok.text() == binding))
+                })
+            {
+                return Some(LocalBinding::Other);
+            }
+        }
+        if matches!(scope.kind(), K::Body | K::ComponentBody | K::NodeBody) {
+            for local in scope
+                .children()
+                .take_while(|node| node.range().start < id.syntax().range().start)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                if let Some(let_decl) = ast::Let::cast(local.clone())
+                    && let Some(binder) = let_decl.pattern().and_then(|p| p.binder())
+                    && binder.identifier().is_some_and(|tok| tok.text() == binding)
+                {
+                    return Some(
+                        let_decl
+                            .expression()
+                            .map_or(LocalBinding::Other, LocalBinding::Let),
+                    );
+                }
+                if matches!(local.kind(), K::State | K::Computed | K::Out)
+                    && ast::child::<ast::Name>(&local).map(name).as_deref() == Some(binding)
+                {
+                    return Some(LocalBinding::Other);
+                }
+                if let Some(consume) = ast::Consume::cast(local)
+                    && consume.local_name().map(name).as_deref() == Some(binding)
+                {
+                    return Some(LocalBinding::Other);
+                }
+            }
+        }
+        if let Some(component) = ast::Component::cast(scope.clone())
+            && let Some(params) = component.parameters()
+            && let Some(param) = params
+                .parameters()
+                .find(|p| p.name().map(name).as_deref() == Some(binding))
+        {
+            return Some(LocalBinding::Param(component, param));
+        }
+    }
+    None
+}
+
+fn unbounded_extern_root(source: Source<'_>, expr: Expr, depth: usize) -> bool {
+    if depth >= 16 {
+        return false;
+    }
+    let Some(expr) = ungroup(expr) else {
+        return false;
+    };
+    if let Expr::Field(field) = expr {
+        return field
+            .receiver()
+            .is_some_and(|receiver| unbounded_extern_root(source, receiver, depth + 1));
+    }
+    let Expr::Name(id) = expr else {
         return false;
     };
     let Some(binding) = id.name().map(name) else {
         return false;
     };
-    if source
-        .resolve(&binding)
-        .is_some_and(|(_, decl)| ast::Extern::cast(decl.clone()).is_some())
-    {
-        return true;
+    match resolve_local_binding(&id, &binding) {
+        Some(LocalBinding::Let(init)) => unbounded_extern_root(source, init, depth + 1),
+        Some(LocalBinding::Param(_, _) | LocalBinding::Other) => false,
+        None => source
+            .resolve(&binding)
+            .is_some_and(|(_, decl)| ast::Extern::cast(decl.clone()).is_some()),
     }
-    let Some(component) = std::iter::successors(id.syntax().parent(), |ancestor| ancestor.parent())
-        .cloned()
-        .find_map(ast::Component::cast)
-    else {
-        return false;
-    };
-    let Some(param) = component.parameters().and_then(|params| {
-        params
-            .parameters()
-            .find(|param| param.name().map(name).as_ref() == Some(&binding))
-    }) else {
-        return false;
-    };
-    if component.wraps().is_some() || param.default_value().is_some() {
+}
+
+fn unbounded_input(source: Source<'_>, iterable: &Expr) -> bool {
+    unbounded_input_inner(source, iterable.clone(), 0)
+}
+
+fn unbounded_input_inner(source: Source<'_>, expr: Expr, depth: usize) -> bool {
+    if depth >= 16 {
         return false;
     }
-    param
-        .type_expr()
-        .and_then(|ty| unalias(source, ty, 0))
-        .and_then(|(_, ty)| ty.name())
-        .map(name)
-        .as_deref()
-        == Some("List")
+    let Some(expr) = ungroup(expr) else {
+        return false;
+    };
+    if let Expr::Field(field) = expr {
+        let Some(receiver) = field.receiver() else {
+            return false;
+        };
+        let is_list_field = declared_type(source, Expr::Field(field), 0)
+            .and_then(|(owner, ty)| unalias(owner, ty, 0))
+            .and_then(|(_, ty)| ty.name())
+            .map(name)
+            .as_deref()
+            == Some("List");
+        return is_list_field && unbounded_extern_root(source, receiver, depth + 1);
+    }
+    let Expr::Name(id) = expr else {
+        return false;
+    };
+    let Some(binding) = id.name().map(name) else {
+        return false;
+    };
+    match resolve_local_binding(&id, &binding) {
+        Some(LocalBinding::Let(init)) => unbounded_input_inner(source, init, depth + 1),
+        Some(LocalBinding::Param(component, param)) => {
+            if component.wraps().is_some() || param.default_value().is_some() {
+                return false;
+            }
+            param
+                .type_expr()
+                .and_then(|ty| unalias(source, ty, 0))
+                .and_then(|(_, ty)| ty.name())
+                .map(name)
+                .as_deref()
+                == Some("List")
+        }
+        Some(LocalBinding::Other) => false,
+        None => source
+            .resolve(&binding)
+            .is_some_and(|(_, decl)| ast::Extern::cast(decl.clone()).is_some()),
+    }
 }
 
 pub(super) fn loses_identity(source: Source<'_>, loop_node: &ast::ForNode, expr: &Expr) -> bool {

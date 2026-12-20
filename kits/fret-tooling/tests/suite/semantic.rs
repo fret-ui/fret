@@ -122,3 +122,306 @@ export component Wrapper(label: String) {
     let output = fret_compiler::compile_package(&files, "", None, &Default::default());
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
 }
+
+#[test]
+fn wrapper_forwarding_handles_cross_module_types_defaults_and_wrong_symbol_capture() {
+    let child = r#"@fret(1)
+export enum Tone { Primary, Secondary }
+const secret_default: String = "internal"
+export component Child(
+    tone: Tone = Tone::Primary,
+    hidden: String = secret_default,
+    label: String = "ok",
+) {
+    text(f"{label}-{hidden}")
+}
+"#;
+    let inner = DocumentIndex::new("child.fret", child);
+    let compile = |main: &str| {
+        let mut files = fret_compiler::MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname='demo'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'\n",
+        );
+        files.insert_text("src/main.fret", main);
+        files.insert_text("src/child.fret", child);
+        fret_compiler::compile_package(&files, "", None, &Default::default())
+    };
+
+    // 1. Unimported nominal type + private default + local same-named enum must NOT be copied verbatim or captured.
+    let unimported = r#"@fret(1)
+import { Child } from "./child.fret"
+enum Tone { Unrelated }
+export component Wrapper(tone: Tone) {
+    Child()
+}
+"#;
+    let doc = DocumentIndex::new(URI, unimported);
+    let edit = doc
+        .wrapper_forwarding_edit(unimported.find("Child(").unwrap(), |_, path| {
+            (path == "./child.fret").then_some(&inner)
+        })
+        .unwrap();
+    let rewritten = Source::new(URI, unimported)
+        .apply(Source::new(URI, unimported).version(), &[edit])
+        .unwrap();
+    assert!(
+        rewritten.text().contains("label: String = \"ok\""),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        rewritten.text().contains("label: label"),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        !rewritten.text().contains("tone: tone"),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        !rewritten.text().contains("secret_default"),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        compile(rewritten.text()).diagnostics.is_empty(),
+        "{:?}",
+        compile(rewritten.text()).diagnostics
+    );
+
+    // 2. Namespace import qualifies cross-module nominal type and enum variant cleanly.
+    let namespaced = r#"@fret(1)
+import "./child.fret" as ui
+export component Wrapper() {
+    ui::Child()
+}
+"#;
+    let doc = DocumentIndex::new(URI, namespaced);
+    let edit = doc
+        .wrapper_forwarding_edit(namespaced.find("ui::Child(").unwrap(), |_, path| {
+            (path == "./child.fret").then_some(&inner)
+        })
+        .unwrap();
+    let rewritten = Source::new(URI, namespaced)
+        .apply(Source::new(URI, namespaced).version(), &[edit])
+        .unwrap();
+    assert!(
+        rewritten
+            .text()
+            .contains("tone: ui::Tone = ui::Tone::Primary"),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        rewritten.text().contains("tone: tone"),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        !rewritten.text().contains("secret_default"),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        compile(rewritten.text()).diagnostics.is_empty(),
+        "{:?}",
+        compile(rewritten.text()).diagnostics
+    );
+
+    // 3. Aliased import rewrites nominal type and enum variant to local alias.
+    let aliased = r#"@fret(1)
+import { Child, Tone as AppTone } from "./child.fret"
+export component Wrapper() {
+    Child()
+}
+"#;
+    let doc = DocumentIndex::new(URI, aliased);
+    let edit = doc
+        .wrapper_forwarding_edit(aliased.find("Child(").unwrap(), |_, path| {
+            (path == "./child.fret").then_some(&inner)
+        })
+        .unwrap();
+    let rewritten = Source::new(URI, aliased)
+        .apply(Source::new(URI, aliased).version(), &[edit])
+        .unwrap();
+    assert!(
+        rewritten
+            .text()
+            .contains("tone: AppTone = AppTone::Primary"),
+        "{}",
+        rewritten.text()
+    );
+    assert!(
+        compile(rewritten.text()).diagnostics.is_empty(),
+        "{:?}",
+        compile(rewritten.text()).diagnostics
+    );
+}
+
+#[test]
+fn wrapper_forwarding_preserves_default_dependency_order_and_avoids_local_shadowing() {
+    let compile = |main: &str| {
+        let mut files = fret_compiler::MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname='demo'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'\n",
+        );
+        files.insert_text("src/main.fret", main);
+        fret_compiler::compile_package(&files, "", None, &Default::default())
+    };
+
+    // A-P1-3: newly added `second: String = first` must appear AFTER `first` and BEFORE `...root`.
+    let ordering = r#"@fret(1)
+component Child(first: String, second: String = first, ...root: Props<Layout>) {
+    col(...root) { text(f"{first}-{second}") }
+}
+export component Wrapper(first: String, ...root: Props<Layout>) {
+    Child(...root)
+}
+"#;
+    let doc = DocumentIndex::new(URI, ordering);
+    let edit = doc
+        .wrapper_forwarding_edit(ordering.rfind("Child(").unwrap(), |_, _| None)
+        .unwrap();
+    let rewritten = Source::new(URI, ordering)
+        .apply(Source::new(URI, ordering).version(), &[edit])
+        .unwrap();
+    let text = rewritten.text();
+    let header_line = text
+        .lines()
+        .find(|line| line.contains("export component Wrapper("))
+        .unwrap();
+    let first_idx = header_line.find("first: String").unwrap();
+    let second_idx = header_line.find("second: String = first").unwrap();
+    let root_idx = header_line.find("...root").unwrap();
+    assert!(
+        first_idx < second_idx && second_idx < root_idx,
+        "{header_line}"
+    );
+    assert!(
+        compile(text).diagnostics.is_empty(),
+        "{:?}",
+        compile(text).diagnostics
+    );
+
+    // A-P1-4: shadowed `let`, `for`, and `fill` bindings at call site use collision-free param names.
+    let shadowed = r#"@fret(1)
+component Panel() {
+    row { slot header(title: "hdr") }
+}
+component Child(label: String, item: String, title: String, note: String = label) {
+    text(f"{label}-{item}-{title}-{note}")
+}
+export component Wrapper(rows: List<String>) {
+    let label = "local"
+    col {
+        for item in rows key item {
+            Panel() {
+                fill header(title: title) {
+                    Child()
+                }
+            }
+        }
+    }
+}
+"#;
+    let doc = DocumentIndex::new(URI, shadowed);
+    let edit = doc
+        .wrapper_forwarding_edit(shadowed.rfind("Child(").unwrap(), |_, _| None)
+        .unwrap();
+    let rewritten = Source::new(URI, shadowed)
+        .apply(Source::new(URI, shadowed).version(), &[edit])
+        .unwrap();
+    let text = rewritten.text();
+    for snippet in [
+        "child_label: String",
+        "child_item: String",
+        "child_title: String",
+        "note: String = child_label",
+        "label: child_label",
+        "item: child_item",
+        "title: child_title",
+        "note: note",
+    ] {
+        assert!(text.contains(snippet), "missing {snippet} in:\n{text}");
+    }
+    assert!(
+        compile(text).diagnostics.is_empty(),
+        "{:?}",
+        compile(text).diagnostics
+    );
+    let doc_after = DocumentIndex::new(URI, text);
+    assert!(
+        doc_after
+            .wrapper_forwarding_edit(text.rfind("Child(").unwrap(), |_, _| None)
+            .is_none()
+    );
+}
+
+#[test]
+fn wrapper_forwarding_handles_part_collisions_private_mappings_and_semicolon_calls() {
+    let compile = |main: &str| {
+        let mut files = fret_compiler::MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname='demo'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'\n",
+        );
+        files.insert_text("src/main.fret", main);
+        fret_compiler::compile_package(&files, "", None, &Default::default())
+    };
+
+    // A-P1-5 + A-P2-25 + A-P2-26:
+    // - Ancestor skin writes Layout on `caption` while Child's `caption` only grants Paint -> alias `caption`!
+    // - Existing private part `surface` in Wrapper -> alias `surface`!
+    // - Private mapping `as part local = badge` must NOT suppress exporting `badge`!
+    // - Trailing semicolon on bodiless call `Child() ...;` must place `{ ... }` BEFORE `;`!
+    let source = r#"@fret(1)
+skin WideCaption {
+    part caption { w: 120dp }
+}
+component Child() {
+    col as export part surface: Skin<Paint> {
+        text("a") as export part caption: Skin<Paint>
+        text("b") as export part badge: Skin<Paint>
+    }
+}
+export component Wrapper() {
+    col(skin: WideCaption) as part surface {
+        Child() as part local = badge;
+    }
+}
+"#;
+    let doc = DocumentIndex::new(URI, source);
+    let edit = doc
+        .wrapper_forwarding_edit(source.rfind("Child(").unwrap(), |_, _| None)
+        .unwrap();
+    let rewritten = Source::new(URI, source)
+        .apply(Source::new(URI, source).version(), &[edit])
+        .unwrap();
+    let text = rewritten.text();
+    for snippet in [
+        "export part child_surface = surface",
+        "export part child_caption = caption",
+        "export part badge = badge",
+    ] {
+        assert!(text.contains(snippet), "missing {snippet} in:\n{text}");
+    }
+    assert!(
+        !text.contains("; {"),
+        "block must be inserted before semicolon:\n{text}"
+    );
+    assert!(
+        compile(text).diagnostics.is_empty(),
+        "{:?}",
+        compile(text).diagnostics
+    );
+    let doc_after = DocumentIndex::new(URI, text);
+    assert!(
+        doc_after
+            .wrapper_forwarding_edit(text.rfind("Child(").unwrap(), |_, _| None)
+            .is_none(),
+        "forwarding edit must be idempotent:\n{text}"
+    );
+}

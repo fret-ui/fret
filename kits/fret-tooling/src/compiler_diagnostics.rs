@@ -177,13 +177,24 @@ impl Diagnostic {
 
     /// Map linked compiler paths to the exact loaded source revisions before publishing.
     pub fn resolve_related_sources<'a>(&mut self, lookup: impl Fn(&str) -> Option<&'a Source>) {
+        self.resolve_related_targets(|path| {
+            lookup(path).map(|source| (source.uri().to_owned(), Some(source.version().to_owned())))
+        });
+    }
+
+    pub(crate) fn resolve_related_targets(
+        &mut self,
+        mut lookup: impl FnMut(&str) -> Option<(String, Option<String>)>,
+    ) {
         for related in &mut self.related_spans {
             if related.uri != self.uri
-                && let Some(source) = lookup(&related.uri)
+                && let Some((uri, version)) = lookup(&related.uri)
             {
-                related.uri = source.uri().to_owned();
-                self.related_source_versions
-                    .insert(related.uri.clone(), source.version().to_owned());
+                related.uri = uri;
+                if let Some(version) = version {
+                    self.related_source_versions
+                        .insert(related.uri.clone(), version);
+                }
             }
         }
     }
@@ -450,28 +461,38 @@ pub fn check_error_with_file_uris(
     error
         .diagnostics
         .iter()
-        .map(|diagnostic| {
-            let uri = file_uris
-                .get(&diagnostic.span.file_id)
-                .copied()
-                .unwrap_or(uri);
-            let mut result = adapt_source(diagnostic, uri, Severity::Error);
-            for related in diagnostic.related() {
-                let fallback = file_uris.get(&related.span.file_id).copied().unwrap_or(uri);
-                let span = RelatedSpan::at(
-                    Some(related.source()),
-                    related.span,
-                    fallback,
-                    &related.message,
-                );
-                result
-                    .related_source_versions
-                    .insert(span.uri.clone(), crate::sha256(related.source().bytes()));
-                result.related_spans.push(span);
-            }
-            result
-        })
+        .map(|diagnostic| adapt_source_with_file_uris(diagnostic, uri, file_uris, Severity::Error))
         .collect()
+}
+
+fn adapt_source_with_file_uris(
+    diagnostic: &fret_data::Diagnostic,
+    uri: &str,
+    file_uris: &BTreeMap<u32, &str>,
+    severity: Severity,
+) -> Diagnostic {
+    let primary_uri = file_uris
+        .get(&diagnostic.span.file_id)
+        .copied()
+        .unwrap_or(uri);
+    let mut result = adapt_source(diagnostic, primary_uri, severity);
+    for related in diagnostic.related() {
+        let fallback = file_uris
+            .get(&related.span.file_id)
+            .copied()
+            .unwrap_or(primary_uri);
+        let span = RelatedSpan::at(
+            Some(related.source()),
+            related.span,
+            fallback,
+            &related.message,
+        );
+        result
+            .related_source_versions
+            .insert(span.uri.clone(), crate::sha256(related.source().bytes()));
+        result.related_spans.push(span);
+    }
+    result
 }
 
 fn adapt_source(diagnostic: &fret_data::Diagnostic, uri: &str, severity: Severity) -> Diagnostic {
@@ -539,11 +560,12 @@ pub fn check_blueprint(
         .map_or("<source>", |uri| uri.as_str());
     match blueprint.clone().compile(tags) {
         Ok(module) => {
+            let empty = BTreeMap::new();
             let diagnostics = module
                 .type_graph()
                 .warnings()
                 .iter()
-                .map(|warning| adapt_source(warning, uri, Severity::Warning))
+                .map(|warning| adapt_source_with_file_uris(warning, uri, &empty, Severity::Warning))
                 .collect();
             (Some(module), diagnostics)
         }

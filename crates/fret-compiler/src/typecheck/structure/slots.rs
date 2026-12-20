@@ -14,14 +14,15 @@ pub(super) struct SlotConfig {
 pub(super) struct Slot {
     pub(super) config: SlotConfig,
     name: String,
-    shadowed_by: BTreeSet<String>,
+    shadowed_by: Vec<BTreeSet<String>>,
     params: Vec<(String, Option<String>)>,
+    display_types: Vec<Option<String>>,
     repeated: bool,
     exact: bool,
     can_omit: bool,
     has_fallback: bool,
     pub(super) parts: BTreeMap<u32, BTreeSet<String>>,
-    pub(super) part_caps: u8,
+    pub(super) part_caps: CapRequest,
     pub(super) fallback: Cardinality,
 }
 
@@ -30,7 +31,14 @@ impl Slot {
         let params = self
             .params
             .iter()
-            .map(|(name, ty)| format!("{name}: {}", ty.as_deref().unwrap_or("_")))
+            .enumerate()
+            .map(|(index, (name, ty))| {
+                let display = ty
+                    .as_deref()
+                    .or_else(|| self.display_types.get(index).and_then(Option::as_deref))
+                    .unwrap_or("_");
+                format!("{name}: {display}")
+            })
             .collect::<Vec<_>>()
             .join(", ");
         format!("slot {}({params})", slot_label(&self.name))
@@ -61,7 +69,7 @@ impl Slot {
             repeatable: self.repeated,
             part,
             parts,
-            capability_mask: self.part_caps,
+            capability_mask: self.part_caps.mask,
         }
     }
 }
@@ -273,6 +281,29 @@ fn slot_value_type(source: Source<'_>, component: &ast::Component, expr: Expr) -
     Some(ty.to_owned())
 }
 
+fn slot_display_type(source: Source<'_>, component: &ast::Component, expr: Expr) -> Option<String> {
+    if let Some(builtin) = slot_value_type(source, component, expr.clone()) {
+        return Some(builtin);
+    }
+    let Expr::Name(value) = ungroup(expr)? else {
+        return None;
+    };
+    let identifier = name(value.name()?);
+    let ty = component
+        .parameters()
+        .into_iter()
+        .flat_map(|params| params.parameters().collect::<Vec<_>>())
+        .find(|param| param.name().map(name).as_ref() == Some(&identifier))
+        .and_then(|param| param.type_expr())
+        .or_else(|| {
+            source
+                .resolve(&identifier)
+                .and_then(|(_, node)| ast::child::<ast::TypeExpr>(node))
+        })?;
+    let spelling = ty.syntax().text().trim();
+    (!spelling.is_empty()).then(|| spelling.to_owned())
+}
+
 fn slot_from_decl(
     source: Source<'_>,
     component: &ast::Component,
@@ -281,6 +312,7 @@ fn slot_from_decl(
 ) -> Slot {
     let mut config = SlotConfig::default();
     let mut params = Vec::new();
+    let mut display_types = Vec::new();
     let mut keys = BTreeSet::new();
     for arg in declaration
         .arguments()
@@ -313,11 +345,16 @@ fn slot_from_decl(
                 arg.syntax(),
                 "relay is reserved for fill arguments",
             ),
-            _ => params.push((
-                parameter,
-                arg.expression()
-                    .and_then(|expr| slot_value_type(source, component, expr)),
-            )),
+            _ => {
+                let expr = arg.expression();
+                params.push((
+                    parameter,
+                    expr.clone()
+                        .and_then(|expr| slot_value_type(source, component, expr)),
+                ));
+                display_types
+                    .push(expr.and_then(|expr| slot_display_type(source, component, expr)));
+            }
         }
     }
     let exact = config.anchor || config.handle.is_some() || config.part.is_some();
@@ -332,20 +369,23 @@ fn slot_from_decl(
             )
         })
         .collect();
-    Slot {
-        name: key(declaration.key()).unwrap_or_default(),
-        shadowed_by: std::iter::successors(declaration.syntax().parent(), |node| node.parent())
+    let ancestors: BTreeSet<String> =
+        std::iter::successors(declaration.syntax().parent(), |node| node.parent())
             .filter_map(|node| ast::Slot::cast(node.clone()))
             .map(|outer| key(outer.key()).unwrap_or_default())
-            .collect(),
+            .collect();
+    Slot {
+        name: key(declaration.key()).unwrap_or_default(),
+        shadowed_by: vec![ancestors],
         config,
         params,
+        display_types,
         exact,
         repeated: false,
         can_omit: has_fallback,
         has_fallback,
         parts,
-        part_caps: 0,
+        part_caps: CapRequest::default(),
         fallback: Cardinality::ZERO,
     }
 }
@@ -382,10 +422,22 @@ fn merge_slots(
                     *lhs = rhs.take();
                 }
             }
-            // A fill is unreachable only if every alternative has the same ancestor.
-            known
-                .shadowed_by
-                .retain(|outer| incoming.shadowed_by.contains(outer));
+            for (lhs, rhs) in known
+                .display_types
+                .iter_mut()
+                .zip(&mut incoming.display_types)
+            {
+                if lhs.is_none() {
+                    *lhs = rhs.take();
+                }
+            }
+            // Retain per-branch ancestor slot sets so a fill is flagged as shadowed
+            // whenever every branch of the inner slot is covered by a provided outer fill.
+            for branch in incoming.shadowed_by {
+                if !known.shadowed_by.contains(&branch) {
+                    known.shadowed_by.push(branch);
+                }
+            }
             known.repeated |= incoming.repeated;
             known.exact |= incoming.exact;
             known.can_omit &= incoming.can_omit;
@@ -432,11 +484,130 @@ pub(super) fn collect_slots(
     slots
 }
 
+fn emit_slot_e410(
+    source: Source<'_>,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+    slot_refs: &mut Vec<SlotE410Ref>,
+    owner_site: Site,
+    slot: &Slot,
+    node: &SyntaxNode,
+    message: String,
+) {
+    let before = diagnostics.len();
+    source.error(diagnostics, "E410", node, message);
+    if diagnostics.len() > before {
+        slot_refs.push(SlotE410Ref {
+            diagnostic_index: before,
+            component: owner_site,
+            slot_name: slot.name.clone(),
+            fallback_signature: slot.signature(),
+        });
+    }
+}
+
+fn named_binder_hint(
+    fill: &ast::FillSlot,
+    slot: &Slot,
+    relay: bool,
+    count: usize,
+    named: &BTreeSet<String>,
+) -> String {
+    if relay || slot.params.is_empty() {
+        return String::new();
+    }
+    let param_names: Vec<&str> = slot.params.iter().map(|(name, _)| name.as_str()).collect();
+    let args: Vec<_> = fill.arguments().filter(|arg| !arg.is_relay()).collect();
+    let concrete = if count > 0 && count <= param_names.len() && args.len() == count {
+        if let [sole] = param_names.as_slice() {
+            args.first()
+                .and_then(ast::FillArg::binder)
+                .map(|binder| vec![format!("{sole}: {}", binder.syntax().text().trim())])
+        } else if named.is_empty() {
+            let mut matched = BTreeSet::new();
+            let mut bindings = Vec::with_capacity(count);
+            let mut all_matched = true;
+            for arg in &args {
+                let Some(binder) = arg.binder() else {
+                    all_matched = false;
+                    break;
+                };
+                let text = binder.syntax().text().trim();
+                if let Some(&param) = param_names.iter().find(|&&param| param == text)
+                    && matched.insert(param)
+                {
+                    bindings.push(format!("{param}: {param}"));
+                } else {
+                    all_matched = false;
+                    break;
+                }
+            }
+            all_matched.then_some(bindings)
+        } else {
+            let mut valid_keys = BTreeSet::new();
+            let mut unknown_count = 0usize;
+            let mut duplicate_key = false;
+            let mut parsed = Vec::with_capacity(args.len());
+            for arg in &args {
+                let (Some(binder), Some(field)) = (arg.binder(), key(arg.key())) else {
+                    parsed.clear();
+                    break;
+                };
+                let binder_text = binder.syntax().text().trim().to_owned();
+                if param_names.contains(&field.as_str()) {
+                    if !valid_keys.insert(field.clone()) {
+                        duplicate_key = true;
+                        break;
+                    }
+                    parsed.push((Some(field), binder_text));
+                } else {
+                    unknown_count += 1;
+                    parsed.push((None, binder_text));
+                }
+            }
+            let remaining: Vec<&str> = param_names
+                .iter()
+                .copied()
+                .filter(|name| !valid_keys.contains(*name))
+                .collect();
+            if !duplicate_key
+                && parsed.len() == args.len()
+                && unknown_count == 1
+                && let [sole] = remaining.as_slice()
+            {
+                Some(
+                    parsed
+                        .into_iter()
+                        .map(|(field, binder)| {
+                            format!("{}: {binder}", field.as_deref().unwrap_or(sole))
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(bindings) = concrete {
+        format!(". Try named binders: ({})", bindings.join(", "))
+    } else if let Some(first) = param_names.first() {
+        format!(
+            ". Available fields: {}; use named binders such as ({first}: local)",
+            param_names.join(", ")
+        )
+    } else {
+        String::new()
+    }
+}
+
 fn validate_fill_params(
     source: Source<'_>,
+    callee_site: Site,
     fill: &ast::FillSlot,
     slot: &Slot,
     diagnostics: &mut Vec<CompilerDiagnostic>,
+    slot_refs: &mut Vec<SlotE410Ref>,
 ) -> bool {
     let has_parens = fill
         .syntax()
@@ -460,28 +631,20 @@ fn validate_fill_params(
     }
     let exact = relay || (count > 0 && named.is_empty());
     if !valid || (has_parens && count == 0 && !relay) || (exact && count != slot.params.len()) {
-        let mut message = format!(
-            "fill binders do not match the slot parameters of {}",
+        let hint = named_binder_hint(fill, slot, relay, count, &named);
+        let message = format!(
+            "fill binders do not match the slot parameters of {}{hint}",
             slot.signature()
         );
-        if !relay
-            && count > 0
-            && count <= slot.params.len()
-            && (named.is_empty() || slot.params.len() == 1)
-        {
-            let bindings = slot
-                .params
-                .iter()
-                .zip(fill.arguments())
-                .filter_map(|((param, _), arg)| {
-                    Some(format!("{param}: {}", arg.binder()?.syntax().text()))
-                })
-                .collect::<Vec<_>>();
-            if bindings.len() == count {
-                message.push_str(&format!(". Try named binders: ({})", bindings.join(", ")));
-            }
-        }
-        source.error(diagnostics, "E410", fill.syntax(), message);
+        emit_slot_e410(
+            source,
+            diagnostics,
+            slot_refs,
+            callee_site,
+            slot,
+            fill.syntax(),
+            message,
+        );
         return false;
     }
     // One positional binder also requires exact arity when a field is added.
@@ -497,16 +660,21 @@ pub(in crate::typecheck) fn parent_nodes(
 
 pub(super) fn check_slot_root(
     flow: &Flow<'_, '_>,
+    owner_site: Site,
     slot: &Slot,
     owner: &SyntaxNode,
     nodes: &[SyntaxNode],
     diagnostics: &mut Vec<CompilerDiagnostic>,
+    slot_refs: &mut Vec<SlotE410Ref>,
 ) {
     let count = flow.items(nodes.iter().cloned());
     if slot.exact && count != Cardinality::ONE {
-        flow.source.error(
+        emit_slot_e410(
+            flow.source,
             diagnostics,
-            "E410",
+            slot_refs,
+            owner_site,
+            slot,
             owner,
             format!(
                 "this slot requires exactly one flow root for {}",
@@ -522,7 +690,7 @@ pub(super) fn check_slot_root(
                     .component(&root)
                     .and_then(|site| flow.components.get(&site))
                 {
-                    root_style(flow.source, &root, callee, slot.part_caps, diagnostics);
+                    root_style(flow.source, &root, callee, &slot.part_caps, diagnostics);
                 }
             }
         }
@@ -564,8 +732,10 @@ pub(super) fn flow_roots(node: &SyntaxNode) -> Vec<ast::Node> {
 pub(super) fn check_fills(
     flow: &Flow<'_, '_>,
     node: &ast::Node,
+    callee_site: Site,
     callee: &Component,
     diagnostics: &mut Vec<CompilerDiagnostic>,
+    slot_refs: &mut Vec<SlotE410Ref>,
 ) {
     let mut supplied = BTreeSet::new();
     let fills = fills(node);
@@ -596,11 +766,47 @@ pub(super) fn check_fills(
             continue;
         };
         let duplicate = !supplied.insert(fill.name.clone());
-        let shadow = slot
-            .shadowed_by
-            .iter()
-            .find(|outer| targets.contains(outer.as_str()));
-        if let Some(outer) = shadow.or_else(|| duplicate.then_some(&fill.name)) {
+        let shadow_outers: Option<BTreeSet<&str>> = (!slot.shadowed_by.is_empty())
+            .then(|| {
+                slot.shadowed_by
+                    .iter()
+                    .map(|ancestors| {
+                        ancestors
+                            .iter()
+                            .find(|outer| targets.contains(outer.as_str()))
+                            .map(String::as_str)
+                    })
+                    .collect::<Option<BTreeSet<_>>>()
+            })
+            .flatten();
+        let shadow_message = if let Some(outers) = shadow_outers {
+            let labels: Vec<_> = outers
+                .into_iter()
+                .map(|outer| format!("`{}`", slot_label(outer)))
+                .collect();
+            Some(if labels.len() == 1 {
+                format!(
+                    "fill for slot `{}` is shadowed by the fill for {}",
+                    slot_label(&fill.name),
+                    labels[0]
+                )
+            } else {
+                format!(
+                    "fill for slot `{}` is shadowed by the fills for {}",
+                    slot_label(&fill.name),
+                    labels.join(", ")
+                )
+            })
+        } else if duplicate {
+            Some(format!(
+                "fill for slot `{}` is shadowed by the fill for `{}`",
+                slot_label(&fill.name),
+                slot_label(&fill.name)
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = shadow_message {
             let caller = &flow.source.program.modules[flow.source.module];
             let (start, end) = fill
                 .explicit
@@ -613,17 +819,16 @@ pub(super) fn check_fills(
                 "shadowed_slot_fill",
                 &caller.path,
                 Some((start, end)),
-                format!(
-                    "fill for slot `{}` is shadowed by the fill for `{}`",
-                    slot_label(&fill.name),
-                    slot_label(outer)
-                ),
+                message,
             ));
         }
         if duplicate {
-            flow.source.error(
+            emit_slot_e410(
+                flow.source,
                 diagnostics,
-                "E410",
+                slot_refs,
+                callee_site,
+                slot,
                 report,
                 format!(
                     "slot `{}` is filled more than once ({})",
@@ -633,7 +838,14 @@ pub(super) fn check_fills(
             );
         }
         if let Some(explicit) = &fill.explicit
-            && validate_fill_params(flow.source, explicit, slot, diagnostics)
+            && validate_fill_params(
+                flow.source,
+                callee_site,
+                explicit,
+                slot,
+                diagnostics,
+                slot_refs,
+            )
             && let Some((destination, _)) = flow.source.component(node)
             && let (Some(caller), Some(destination)) = (
                 flow.source.program.modules.get(flow.source.module),
@@ -655,13 +867,24 @@ pub(super) fn check_fills(
                 ),
             ));
         }
-        check_slot_root(flow, slot, report, &fill.nodes, diagnostics);
+        check_slot_root(
+            flow,
+            callee_site,
+            slot,
+            report,
+            &fill.nodes,
+            diagnostics,
+            slot_refs,
+        );
     }
     for (name, slot) in &callee.slots {
         if slot.required() && !supplied.contains(name) {
-            flow.source.error(
+            emit_slot_e410(
+                flow.source,
                 diagnostics,
-                "E410",
+                slot_refs,
+                callee_site,
+                slot,
                 node.syntax(),
                 format!(
                     "slot `{}` requires a fill ({})",
@@ -677,7 +900,7 @@ pub(super) fn root_style(
     source: Source<'_>,
     node: &ast::Node,
     callee: &Component,
-    caps: u8,
+    caps: &CapRequest,
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) {
     if let Some(grant) = callee
@@ -691,7 +914,7 @@ pub(super) fn root_style(
             caps,
             grant,
             "",
-            Some(callee),
+            Some(GrantOrigin::Callee(callee)),
         );
     } else {
         source.error(
@@ -743,7 +966,7 @@ pub(super) fn repeated_fills(
                             if fill.relay() {
                                 slot.exact |= destination.exact;
                                 slot.config.anchor |= destination.config.anchor;
-                                slot.part_caps |= destination.part_caps;
+                                slot.part_caps.extend(&destination.part_caps);
                                 if !destination.parts.is_empty() {
                                     slot.parts
                                         .entry(upstream.syntax().range().start)

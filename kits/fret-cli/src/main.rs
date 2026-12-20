@@ -174,7 +174,7 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
             }
             Some("-o" | "--output" | "--out") => set_once(
                 &mut output,
-                PathBuf::from(next(&mut args, &arg)?),
+                next_output_path(&mut args, &arg, |value| is_known_source_flag(value, check))?,
                 "--output",
             )?,
             Some("--root" | "--package" | "--builtin" | "--catalog") => {
@@ -342,7 +342,21 @@ fn tokens_command(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
             }
             Some("-o" | "--output" | "--out") => set_once(
                 &mut output,
-                PathBuf::from(next(&mut args, &arg)?),
+                next_output_path(&mut args, &arg, |value| {
+                    matches!(
+                        value,
+                        "-h" | "--help"
+                            | "-o"
+                            | "--output"
+                            | "--out"
+                            | "--theme"
+                            | "--all-modes"
+                            | "--root"
+                            | "--package"
+                            | "--builtin"
+                            | "--catalog"
+                    )
+                })?,
                 "--output",
             )?,
             Some("--theme") => set_once(&mut theme, utf8(next(&mut args, &arg)?)?, "--theme")?,
@@ -422,6 +436,51 @@ fn write_output(path: Option<&Path>, content: &str) -> CliResult<()> {
 fn next(args: &mut impl Iterator<Item = OsString>, flag: &OsString) -> CliResult<OsString> {
     args.next()
         .ok_or_else(|| format!("expected a value after {flag:?}").into())
+}
+
+fn next_output_path(
+    args: &mut impl Iterator<Item = OsString>,
+    flag: &OsString,
+    is_known_flag: impl FnOnce(&str) -> bool,
+) -> CliResult<PathBuf> {
+    let value = next(args, flag)?;
+    if let Some(option) = value.to_str().filter(|option| is_known_flag(option)) {
+        return Err(
+            format!("expected an output path after {flag:?}, found option {option:?}").into(),
+        );
+    }
+    Ok(PathBuf::from(value))
+}
+
+fn is_known_source_flag(value: &str, check: bool) -> bool {
+    matches!(
+        value,
+        "-h" | "--help"
+            | "-o"
+            | "--output"
+            | "--out"
+            | "--root"
+            | "--package"
+            | "--builtin"
+            | "--catalog"
+            | "--entry"
+    ) || if check {
+        matches!(
+            value,
+            "--deny-warnings"
+                | "--fix"
+                | "--sandbox"
+                | "--max-nodes"
+                | "--max-backdrop-blurs"
+                | "--format"
+                | "--schema-json"
+        )
+    } else {
+        matches!(
+            value,
+            "--check" | "--module" | "--edition" | "--path-type" | "--path-name" | "--action-name"
+        )
+    }
 }
 
 fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> CliResult<()> {

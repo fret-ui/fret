@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     fs::{self, File},
     path::Path,
     process::Command,
@@ -160,4 +161,105 @@ fn check_requires_output_and_never_rewrites_it() {
     fs::write(&path, "stale").unwrap();
     drift();
     assert_eq!(fs::read(&path).unwrap(), b"stale");
+}
+
+#[test]
+fn output_flag_rejects_known_cli_flags_and_accepts_flexible_check_ordering() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Path::new(FIXTURES).join("hud.fret");
+    let path = dir.path().join("bindings.rs");
+
+    for (out_flag, next_flag) in [
+        ("-o", "--check"),
+        ("--output", "--check"),
+        ("--out", "--entry"),
+        ("-o", "--root"),
+        ("-o", "--help"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_fret"))
+            .current_dir(dir.path())
+            .arg("bindgen")
+            .arg(&source)
+            .args([out_flag, next_flag])
+            .output()
+            .unwrap();
+        assert!(
+            !result.status.success(),
+            "expected {out_flag} {next_flag} to fail"
+        );
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("expected an output path") && stderr.contains(next_flag),
+            "{stderr}"
+        );
+        assert!(
+            !dir.path().join(next_flag).exists(),
+            "{out_flag} {next_flag} must not write a file named {next_flag}"
+        );
+    }
+
+    let generated = Command::new(env!("CARGO_BIN_EXE_fret"))
+        .arg("bindgen")
+        .arg(&source)
+        .arg("-o")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+
+    // Flag ordering variations with --check before, between, and after -o <path>.
+    for args in [
+        [
+            OsString::from("bindgen"),
+            source.as_os_str().to_owned(),
+            OsString::from("-o"),
+            path.as_os_str().to_owned(),
+            OsString::from("--check"),
+        ],
+        [
+            OsString::from("bindgen"),
+            OsString::from("--check"),
+            OsString::from("-o"),
+            path.as_os_str().to_owned(),
+            source.as_os_str().to_owned(),
+        ],
+        [
+            OsString::from("bindgen"),
+            OsString::from("-o"),
+            path.as_os_str().to_owned(),
+            source.as_os_str().to_owned(),
+            OsString::from("--check"),
+        ],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_fret"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    // CRLF checkouts also pass `fret bindgen --check`.
+    let crlf = fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
+    fs::write(&path, crlf).unwrap();
+    let crlf_check = Command::new(env!("CARGO_BIN_EXE_fret"))
+        .arg("bindgen")
+        .arg(&source)
+        .arg("-o")
+        .arg(&path)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(
+        crlf_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&crlf_check.stderr)
+    );
 }

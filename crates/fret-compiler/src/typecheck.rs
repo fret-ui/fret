@@ -377,6 +377,7 @@ pub(crate) fn check(
     checker.load_resources();
     checker.collect_tokens();
     checker.check_all();
+    checker.patch_slot_e410_signatures();
     let structure = &checker.checked.structure;
     program.lint_usage(
         checker
@@ -514,6 +515,60 @@ impl<'a> Checker<'a> {
         }
         self.reflect_generic_declarations(collect.then_some(&mut contracts), library);
         contracts
+    }
+
+    fn patch_slot_e410_signatures(&mut self) {
+        if self.checked.structure.slot_e410_refs.is_empty() {
+            return;
+        }
+        let mut resolved = BTreeMap::<((usize, u32), String), Option<String>>::new();
+        for ((owner_id, slot_name), signature) in &self.slots {
+            let Some(owner) = self.checked.owners.get(usize::from(*owner_id)) else {
+                continue;
+            };
+            if owner.node.kind() != K::Component {
+                continue;
+            }
+            let site = (owner.module, owner.node.range().start);
+            let params = signature
+                .fields
+                .iter()
+                .map(|(field, ty)| {
+                    format!(
+                        "{}: {}",
+                        field.as_deref().unwrap_or("_"),
+                        ty.map_or_else(|| "_".to_owned(), |t| self.checked.types.type_label(t))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = if slot_name.is_empty() {
+                "(default)"
+            } else {
+                slot_name.as_str()
+            };
+            let formatted = format!("slot {label}({params})");
+            resolved
+                .entry((site, slot_name.clone()))
+                .and_modify(|existing| {
+                    if existing.as_deref() != Some(formatted.as_str()) {
+                        *existing = None;
+                    }
+                })
+                .or_insert(Some(formatted));
+        }
+        for slot_ref in &self.checked.structure.slot_e410_refs {
+            if let Some(Some(signature)) =
+                resolved.get(&(slot_ref.component, slot_ref.slot_name.clone()))
+                && let Some(diagnostic) = self.diagnostics.get_mut(slot_ref.diagnostic_index)
+                && diagnostic.message.contains(&slot_ref.fallback_signature)
+            {
+                diagnostic.message =
+                    diagnostic
+                        .message
+                        .replacen(&slot_ref.fallback_signature, signature, 1);
+            }
+        }
     }
 
     fn record_slot_contracts(

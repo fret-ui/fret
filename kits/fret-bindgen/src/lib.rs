@@ -110,11 +110,17 @@ impl Generated {
         write_output(path.as_ref(), self.code.as_bytes())
     }
 
-    /// Checks the exact bytes written by write_if_changed.
+    /// Checks a checked-in file. Accepts LF and CRLF checkouts.
     pub fn assert_bindings_in_sync(&self, path: impl AsRef<Path>) -> Result<(), SyncError> {
         let path = path.as_ref();
         match fs::read(path) {
             Ok(code) if code == self.code.as_bytes() => Ok(()),
+            Ok(code)
+                if std::str::from_utf8(&code)
+                    .is_ok_and(|text| text.replace("\r\n", "\n") == self.code) =>
+            {
+                Ok(())
+            }
             Ok(_) => Err(SyncError::Drift(path.to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Err(SyncError::Drift(path.to_owned()))

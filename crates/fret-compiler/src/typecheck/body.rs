@@ -1841,7 +1841,8 @@ impl Checker<'_> {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("slot {name}({params})")
+                let label = if name.is_empty() { "(default)" } else { &name };
+                format!("slot {label}({params})")
             };
             for (position, bind) in fill.arguments().filter(|a| !a.is_relay()).enumerate() {
                 let Some((field, ty)) = port_argument(&fields, bind.key(), position) else {
