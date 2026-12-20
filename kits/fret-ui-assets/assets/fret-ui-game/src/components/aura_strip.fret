@@ -20,6 +20,10 @@ export component AuraStrip(
     effects: List<AuraEffect> = [],
     overflow_count: Int = 0,
     label: String = "Active effects",
+    stack_label: String = t("fret-ui-game-aura-stack"),
+    stacks_label: String = t("fret-ui-game-aura-stacks"),
+    seconds_label: String = t("fret-ui-game-aura-seconds"),
+    short_seconds: String = t("fret-ui-game-aura-short-seconds"),
     buff_label: String = "Buff",
     debuff_label: String = "Debuff",
     expiring_label: String = "Expiring",
@@ -44,7 +48,7 @@ export component AuraStrip(
             let expiring = aura.remaining_seconds != null && !expired && aura.expiring
             let ink = expired ? $GameTokens.muted : debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
             let status = expired ? expired_label : expiring ? expiring_label : ""
-            let time_hint = aura.remaining_seconds == null ? "" : f", {remaining:.1} seconds remaining"
+            let time_hint = aura.remaining_seconds == null ? "" : f", {remaining:.1} {seconds_label}"
             let status_hint = status == "" ? "" : f", {status}"
             row &badge(
                 wrap: !compact,
@@ -61,7 +65,7 @@ export component AuraStrip(
                 border_style: expired ? .dashed : .solid,
                 radius: $GameTokens.radius,
                 role: .listitem,
-                a11y_label: f"{debuff ? debuff_label : buff_label}: {aura.label}, {aura.stacks} {aura.stacks == 1 ? "stack" : "stacks"}{time_hint}{status_hint}",
+                a11y_label: f"{debuff ? debuff_label : buff_label}: {aura.label}, {aura.stacks} {aura.stacks == 1 ? stack_label : stacks_label}{time_hint}{status_hint}",
             ) as export part badge: Skin<Paint, Typography, Motion> {
                 text(
                     debuff ? "−" : "+",
@@ -82,7 +86,7 @@ export component AuraStrip(
                 }
                 if !compact && aura.remaining_seconds != null {
                     text(
-                        expired ? expired_label : expiring ? f"{remaining:.1} s · {expiring_label}" : f"{remaining:.1} s",
+                        expired ? expired_label : expiring ? f"{remaining:.1} {short_seconds} · {expiring_label}" : f"{remaining:.1} {short_seconds}",
                         color: expiring ? $GameTokens.signal.warning : $GameTokens.muted,
                         direction: .ltr,
                         font_numeric: .tabular,

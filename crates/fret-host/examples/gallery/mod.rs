@@ -525,6 +525,7 @@ struct GalleryApp {
     story_viewports: BTreeMap<SurfaceId, fret_base::ControlId>,
     motion: BTreeMap<SurfaceId, StoryMotion>,
     gallery_tints: BTreeMap<SurfaceId, color::GalleryTint>,
+    inventories: BTreeMap<SurfaceId, fret_game::inventory::showcase::InventoryShowcase>,
     date_times: BTreeMap<SurfaceId, datetime::ScheduleMount>,
     story_surfaces: BTreeMap<String, SurfaceId>,
     catalog_surface: Option<SurfaceId>,
@@ -928,6 +929,14 @@ impl HostApp for GalleryApp {
         {
             self.status = error.to_string();
         }
+        if !response.consumed
+            && let Some(event) = event
+            && let Some(inventory) = self.inventories.get_mut(&id)
+            && inventory.shortcut(&ui.tree, &mut ui.store, event)
+        {
+            response.consumed = true;
+            ui.tree.request_anim_frame(ui.root);
+        }
         for published in ui.take_published_actions() {
             if !published.is_deliverable_in(&ui.tree) {
                 continue;
@@ -940,6 +949,22 @@ impl HostApp for GalleryApp {
                 }
             }
             let action = published.action;
+            if let Some(inventory) = self.inventories.get_mut(&id)
+                && let UiAction::Trigger { action: key, .. } = &action
+                && ui
+                    .store
+                    .action_interner()
+                    .resolve(*key)
+                    .is_some_and(|name| name.starts_with("combat.inventory."))
+            {
+                if let Some(node) =
+                    inventory.route(&ui.tree, &mut ui.store, std::slice::from_ref(&action))
+                {
+                    let _ = ui.tree.set_focus_in(ui.root, node);
+                }
+                ui.tree.request_anim_frame(ui.root);
+                continue;
+            }
             if let UiAction::SetPath {
                 path,
                 mode,
@@ -1369,6 +1394,7 @@ fn gallery_app(
             (STUDIO_SURFACE, Default::default()),
             (DUAL_SURFACE, Default::default()),
         ]),
+        inventories: BTreeMap::new(),
         date_times: BTreeMap::new(),
         story_surfaces: BTreeMap::new(),
         catalog_surface: None,
@@ -1534,6 +1560,15 @@ fn mount_stories<'a>(
             "studio.gallery" | "studio.workspace"
         ) {
             app.gallery_tints.insert(id, Default::default());
+        }
+        if story.header.id == "game.combat-and-rpg" {
+            app.inventories.insert(
+                id,
+                fret_game::inventory::showcase::InventoryShowcase::mount(
+                    &mut ui.store,
+                    fret_core::SeatId::PRIMARY,
+                ),
+            );
         }
         if story.header.id == "app.datetime" {
             app.date_times
@@ -2672,6 +2707,30 @@ mod tests {
             .pop()
             .ok_or_else(|| format!("missing story {story_id}"))?;
         Ok((gallery, id, ui))
+    }
+
+    #[test]
+    fn combat_story_routes_pickup_and_cancel_through_the_gallery() -> Result<()> {
+        let (mut gallery, id, mut ui) = headless_story("game.combat-and-rpg")?;
+        let screen = UiSurface::Offscreen {
+            width: 912.0,
+            height: 860.0,
+            scale_factor: 1.0,
+        };
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        let blade = verification::by_role_label(
+            &ui,
+            fret_core::semantics::SemanticsRole::GridCell,
+            "Relay blade, row 1 column 5",
+        )?;
+        click_node(&mut gallery, id, &mut ui, blade, screen)?;
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        assert!(gallery.app.inventories[&id].grid().preview().is_some());
+        dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(KeyCode::Escape));
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        assert!(gallery.app.inventories[&id].grid().preview().is_none());
+        assert_eq!(ui.tree.focused(), Some(blade));
+        Ok(())
     }
 
     #[test]

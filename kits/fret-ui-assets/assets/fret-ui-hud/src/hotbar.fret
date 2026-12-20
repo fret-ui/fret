@@ -2,7 +2,6 @@
 import {
     GameTokens,
     GameViewportTokens,
-    ActivationReason,
     SlotActivation,
     activation_ink,
     slot_activation_with_labels,
@@ -16,17 +15,23 @@ export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./c
 export struct HotbarSlot {
     id: RowKey
     label: String
-    icon: AssetRef<Image>? = null
     disabled: Bool = false
     cooldown: Number = 0.0
-    charges: Int? = null
-    max_charges: Int? = null
-    recharge: Number = 0.0
-    queued: Bool = false
     binding: String? = null
     cooldown_text: String? = null
     count: Int? = null
     insufficient_resource: Bool = false
+}
+
+/// Optional per-slot presentation and queue state. Supply entries in slot order with matching IDs.
+export struct HotbarSlotState {
+    id: RowKey
+    icon_ready: Bool = false
+    icon: AssetRef<Image>? = null
+    charges: Int? = null
+    max_charges: Int? = null
+    recharge: Number = 0.0
+    queued: Bool = false
     resource_shortage_badge: String? = null
     resource_shortage_label: String? = null
     disabled_badge: String? = null
@@ -35,9 +40,9 @@ export struct HotbarSlot {
     queued_label: String? = null
 }
 
-component HotbarContent(item: HotbarSlot, activation: SlotActivation) {
+component HotbarContent(item: HotbarSlot, extra: HotbarSlotState?, activation: SlotActivation) {
     slot content(item: item) {
-        if let picture = item.icon {
+        if let picture = (extra?.icon_ready ?? false) ? extra?.icon : null {
             image(
                 picture,
                 key: "slot-art",
@@ -65,6 +70,7 @@ component HotbarContent(item: HotbarSlot, activation: SlotActivation) {
 
 component HotbarTrigger(
     item: HotbarSlot,
+    extra: HotbarSlotState?,
     activation: SlotActivation,
     selected: Bool,
     cue: HudCueProfile?,
@@ -72,13 +78,17 @@ component HotbarTrigger(
 ) wraps headless::Button {
     event press()
 
-    let charges = item.charges
-    let maximum = item.max_charges
+    let charges = extra?.charges
+    let maximum = extra?.max_charges
     let count = item.count
-    let description = charges != null && maximum != null ? t(
+    let quantity = charges != null && maximum != null ? t(
         "fret-ui-hud-hotbar-charges",
         args: { count: charges ?? 0, maximum: maximum ?? 0 },
     ) : count != null ? t("fret-ui-hud-hotbar-count", args: { count: count ?? 0 }) : null
+    let time = item.cooldown_text ?? ""
+    let description = item.cooldown > 0.0 && time != "" ? (
+        quantity != null ? f"{quantity ?? ""}, {time}" : time
+    ) : quantity
     col &trigger(
         skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
         h: max(68dp * $GameViewportTokens.scale, 4.25rem + 24dp),
@@ -98,7 +108,9 @@ component HotbarTrigger(
         stack(w: 100%, h: 100%, gap: 0dp, hit: .none) {
             slot face(item: item, activation: activation, selected: selected) {
                 col(w: .fill, h: .fill, gap: $GameTokens.space_xs, pad_bottom: 6dp) {
-                    HotbarContent(item: item, activation: activation) {
+                    HotbarContent(item: item, extra: extra, activation: activation) {
+                        export part label = label
+                        export part art = art
                         fill content(item: item, relay: true) {
                             slot content(item: item)
                         }
@@ -114,14 +126,14 @@ component HotbarTrigger(
                             text(
                                 item.binding ?? "",
                                 direction: .ltr,
-                                color: activation.enabled ? $GameTokens.accent : $GameTokens.muted,
+                                color: !activation.enabled ? $GameTokens.muted : selected && cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.accent,
                                 font_weight: 700,
                                 truncate: true,
                                 selectable: false,
                             ) as export part binding: Skin<Paint, Typography>
                         }
-                        if let charges = item.charges {
-                            if let max_charges = item.max_charges {
+                        if let charges = extra?.charges {
+                            if let max_charges = extra?.max_charges {
                                 text(
                                     f"{charges}/{max_charges}",
                                     direction: .ltr,
@@ -161,7 +173,7 @@ component HotbarTrigger(
                                 0.55,
                             ),
                             truncate: true,
-                            direction: .ltr,
+                            direction: $view.is_rtl ? .rtl : .ltr,
                             font_numeric: .tabular,
                             selectable: false,
                         ) as export part status: Skin<Paint, Typography>
@@ -176,22 +188,23 @@ component HotbarTrigger(
                 bg: $GameTokens.track,
                 overflow: .clip,
             ) as export part cooldown: Skin<Paint> {
-                if activation.reason == ActivationReason::Cooldown {
+                if item.cooldown > 0.0 {
                     HudFill(fraction: item.cooldown, ink: $GameTokens.signal.warning)
                 }
             }
-            if let charges = item.charges {
-                if let max_charges = item.max_charges {
-                    if charges > 0 && charges < max_charges && item.recharge > 0.0 {
+            if let charges = extra?.charges {
+                if let max_charges = extra?.max_charges {
+                    if charges > 0 && charges < max_charges && (extra?.recharge ?? 0.0) > 0.0 {
                         stack(
                             key: "slot-recharge",
+                            offset_y: -4dp,
                             anchor: .bottom_start,
                             w: .fill,
                             h: 2dp,
                             bg: $GameTokens.track,
                             overflow: .clip,
                         ) as export part recharge: Skin<Paint> {
-                            HudFill(fraction: item.recharge, ink: $GameTokens.accent)
+                            HudFill(fraction: extra?.recharge ?? 0.0, ink: $GameTokens.accent)
                         }
                     }
                 }
@@ -202,6 +215,7 @@ component HotbarTrigger(
 
 export component Hotbar(
     slots: List<HotbarSlot> = [],
+    slot_states: List<HotbarSlotState> = [],
     current: RowKey? = null,
     label: String = t("fret-ui-hud-hotbar"),
     cue: HudCueProfile? = null,
@@ -227,31 +241,40 @@ export component Hotbar(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
-        for item in slots key item.id {
+        for item, index in slots key item.id {
+            let extra = index < len(slot_states) && slot_states[index].id == item.id ? slot_states[index] : null
             let cooldown = clamp(0.0, item.cooldown, 1.0)
             let activation = slot_activation_with_labels(
                 item.disabled,
                 item.insufficient_resource,
                 cooldown,
                 allow_cooldown_queue,
-                item.queued,
+                extra?.queued ?? false,
                 cooldown_label,
-                item.resource_shortage_badge ?? resource_shortage_badge,
-                item.resource_shortage_label ?? resource_shortage_label,
-                item.disabled_badge ?? disabled_badge,
-                item.disabled_label ?? disabled_label,
-                item.queue_ready_label ?? queue_ready_label,
-                item.queued_label ?? queued_label,
+                extra?.resource_shortage_badge ?? resource_shortage_badge,
+                extra?.resource_shortage_label ?? resource_shortage_label,
+                extra?.disabled_badge ?? disabled_badge,
+                extra?.disabled_label ?? disabled_label,
+                extra?.queue_ready_label ?? queue_ready_label,
+                extra?.queued_label ?? queued_label,
             )
             let _face_item = item
             let face_selected = item.id == current
             HotbarTrigger(
                 item: item,
+                extra: extra,
                 activation: activation,
                 selected: face_selected,
                 cue: cue,
                 feedback: feedback,
             ) as export part slot = trigger: Skin<Paint, Typography, Motion> {
+                export part art = art
+                export part label = label
+                export part binding = binding
+                export part charges = charges
+                export part status = status
+                export part cooldown = cooldown
+                export part recharge = recharge
                 on press => {
                     if activation.enabled {
                         emit self::activate(item.id)

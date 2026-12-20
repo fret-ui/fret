@@ -388,51 +388,22 @@ fn assert_text_contrast(
     scene
 }
 
-// The shared screenshots contain the old HUD. Retain their unchanged world
-// pixels and compare the entire recomposed frame against the CPU renderer.
-fn assert_reference(ui: &FretTester, capture: &Capture, name: &str, safe: Rect) {
-    let image = &capture.image;
+fn assert_reference(ui: &FretTester, capture: &Capture, name: &str) {
     let reference =
         RgbaImage::read_png(&path(&format!("../fret-test/tests/goldens/{name}"))).unwrap();
     let cpu = CpuGoldenRenderer::default().capture(ui).unwrap();
-    assert_eq!(reference.size(), image.size());
-    capture
-        .assert_pixels(
-            name,
-            &cpu.image,
-            GoldenTolerance {
-                max_channel_delta: 3,
-                max_differing_pixels: 64,
-            },
-        )
-        .unwrap();
-    let mut world_diff = 0;
-    let [width, _] = image.size();
-    let differs = |a: &[u8], b: &[u8]| a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > 3);
-    for (i, (gpu, old)) in image
-        .bytes()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(reference.bytes().as_chunks::<4>().0)
-        .enumerate()
-    {
-        let x = (i as u32 % width) as f32 + 0.5;
-        let y = (i as u32 / width) as f32 + 0.5;
-        // Both layouts leave these two strips beside the relay clear.
-        let flank = ((x - safe.x) / safe.width - 0.5).abs();
-        if (!safe.contains(x, y)
-            || ((0.17..0.22).contains(&flank)
-                && (0.27..0.55).contains(&((y - safe.y) / safe.height))))
-            && differs(gpu, old)
-        {
-            world_diff += 1;
-        }
+    for expected in [&reference, &cpu.image] {
+        capture
+            .assert_pixels(
+                name,
+                expected,
+                GoldenTolerance {
+                    max_channel_delta: 3,
+                    max_differing_pixels: 64,
+                },
+            )
+            .unwrap();
     }
-    assert!(
-        world_diff <= 64,
-        "{name}: {world_diff} changed world pixels"
-    );
 }
 
 fn check_fullscreen_hud(case: HudCase, scale: f32, mixed: bool, proof: Option<&str>) {
@@ -450,7 +421,7 @@ fn check_fullscreen_hud(case: HudCase, scale: f32, mixed: bool, proof: Option<&s
     );
     let (safe, widgets) = assert_safe_layout(&ui, case, scale);
     if let Some(name) = proof.filter(|name| name.starts_with("game-hud-")) {
-        assert_reference(&ui, &capture, name, safe);
+        assert_reference(&ui, &capture, name);
     }
     let vitals = widgets[5];
     let panel = capture

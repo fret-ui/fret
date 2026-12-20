@@ -694,7 +694,6 @@ export component Scene() {
         [
             ("id".into(), 5u64.into()),
             ("label".into(), "Wrench".into()),
-            ("icon".into(), UiValue::Null),
             ("quantity".into(), 2i64.into()),
             ("rarity".into(), 0u64.into()),
             ("disabled".into(), false.into()),
@@ -1630,10 +1629,12 @@ export component Scene() {
             slots: [
                 {id: 1u64, label: "Idle"},
                 {id: 2u64, label: "Cooling", cooldown: 0.4},
-                {id: 3u64, label: "Queued", cooldown: 0.4, queued: true},
+                {id: 3u64, label: "Queued", cooldown: 0.4},
                 {id: 4u64, label: "Shortage", insufficient_resource: true},
                 {id: 5u64, label: "Disabled", disabled: true},
-                {id: 6u64, label: "Charged", charges: 1, max_charges: 2, recharge: 0.4}
+                {id: 6u64, label: "Charged"}
+            ],
+            slot_states: [ {id: 1u64}, {id: 2u64}, {id: 3u64, queued: true}, {id: 4u64}, {id: 5u64}, {id: 6u64, charges: 1, max_charges: 2, recharge: 0.4}
             ]
         )
     }

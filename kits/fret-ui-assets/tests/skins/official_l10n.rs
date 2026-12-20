@@ -96,9 +96,9 @@ export component Scene() {
         hud::HoldAction(ready: true)
         hud::KeybindCapture(has_conflict: true, w: 248dp)
         hud::KeybindCapture(action_label: "Dash", conflict: "Reserved for sprint")
-        hud::Hotbar(slots: [
+        hud::Hotbar(slot_states: [{id: 1}, {id: 2, charges: 2, max_charges: 3}], slots: [
             {id: 1, label: "Potion", count: 3},
-            {id: 2, label: "Ward", charges: 2, max_charges: 3},
+            {id: 2, label: "Ward"},
             {id: 3, label: "Bolt", insufficient_resource: true},
         ])
         hud::Hotbar(
@@ -107,6 +107,8 @@ export component Scene() {
             disabled_label: "Requires a relay",
             slots: [{id: 4, label: "Blink", insufficient_resource: true}, {id: 5, label: "Portal", disabled: true}],
         )
+        hud::Hotbar(slots: [{id: 10, label: "Zero", count: 0}, {id: 11, label: "One"}, {id: 12, label: "Full"}, {id: 13, label: "Empty charges"}],
+            slot_states: [{id: 10}, {id: 11, charges: 1, max_charges: 3}, {id: 12, charges: 3, max_charges: 3}, {id: 13, charges: 0, max_charges: 3}])
         hud::CrossHotbar(left: {north: {id: 1, label: "Jump"}})
         hud::RadialWheel(items: [{id: "guard", label: "Guard"}], show_cancel: true)
     }
@@ -234,6 +236,17 @@ fn game_packages_resolve_fluent_plural_messages_and_host_overrides() {
         assert_texts(&ui, &texts);
         assert_names(&ui, &names);
         assert_descriptions(&ui, &descriptions);
+        if locale == "fr" {
+            assert_descriptions(
+                &ui,
+                &[
+                    ("Zero", "0 objets"),
+                    ("One", "1 charge sur 3"),
+                    ("Full", "3 charges sur 3"),
+                    ("Empty charges", "0 charges sur 3"),
+                ],
+            );
+        }
         assert_texts(
             &ui,
             &["Aether", "12/30", "Reserved for sprint", "Dry", "● Relic"],
@@ -420,6 +433,26 @@ export component Scene() { VitalBar(current: health, ghost: trail, w: 304dp) }
         );
         previous_width = width;
     }
+    // Keep the full localized path above for threshold changes. A host can project
+    // the two retained fills directly between changes of the authored state.
+    let ghost = crate::package_fixtures::part(&ui, "trail");
+    let projection =
+        fret_game::resource_bar::VitalBarFills::bind(&ui.tree, bar, fill, ghost).unwrap();
+    let tick = Duration::from_nanos(8_333_333);
+    for fraction in [0.24, 0.23] {
+        assert!(projection.project(&mut ui.tree, fraction, fraction));
+        ui.pump(tick).unwrap();
+    }
+    for frame in 1..=120 {
+        let fraction = (121.0 - frame as f32) / 600.0;
+        let (projected, allocations) =
+            fret_test::measure_allocations(|| projection.project(&mut ui.tree, fraction, fraction));
+        assert!(projected);
+        assert_eq!(allocations, 0, "numeric projection at frame {frame}");
+        ui.pump(tick).unwrap();
+    }
+    assert!(ui.tree.paint_bounds(fill).unwrap().width < previous_width);
+    assert!(ui.tree.semantic_node(bar).unwrap().numeric.unwrap().value < 1.0);
 }
 
 fn mount_controls(store: DataStore) -> FretTester {

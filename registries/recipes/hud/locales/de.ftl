@@ -19,8 +19,8 @@ fret-ui-hud-hotbar-count =
        *[other] { $count } Gegenstände
     }
 fret-ui-hud-hotbar-charges =
-    { $maximum ->
-        [one] { $count } von einer Ladung
+    { $count ->
+        [one] { $count } von { $maximum } Ladung
        *[other] { $count } von { $maximum } Ladungen
     }
 fret-ui-hud-cross-hotbar = Kreuzförmige Schnellzugriffsleiste
@@ -39,3 +39,8 @@ fret-ui-hud-slot-resource-shortage = Nicht genügend Ressourcen
 fret-ui-hud-slot-disabled = Deaktiviert
 fret-ui-hud-slot-queue-ready = Einreihen möglich
 fret-ui-hud-slot-queued = In der Warteschlange
+fret-ui-hud-chat-unread =
+    { $count ->
+        [one] { $count } neue Nachricht
+       *[other] { $count } neue Nachrichten
+    }

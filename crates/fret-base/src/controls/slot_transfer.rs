@@ -58,6 +58,7 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         PropSpec::new("enabled", PropType::Bool),
         PropSpec::new("wrap", PropType::Bool),
         PropSpec::new("preview-rejected", PropType::Bool),
+        PropSpec::new("preview-target", PropType::Any),
         PropSpec::new("drop-rejected", PropType::Bool),
     ],
     projections: &[
@@ -269,7 +270,11 @@ impl SlotTransfer {
         // Host flags are level signals. Only changes since this exact preview
         // began belong to its source and target occupants.
         if let Some(pick) = self.active.as_mut().filter(|pick| pick.hovered.is_some()) {
-            if preview != self.preview_rejected {
+            // Keyed feedback can move between two rejected targets without a boolean edge.
+            if let Some(target) = RowKey::from_value(&prop.raw("preview-target")) {
+                pick.rejected.preview =
+                    preview && pick.hovered.as_ref().is_some_and(|slot| slot.key == target);
+            } else if preview != self.preview_rejected {
                 pick.rejected.preview = preview;
             }
             if drop != self.drop_rejected {

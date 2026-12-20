@@ -19,8 +19,8 @@ fret-ui-hud-hotbar-count =
        *[other] { $count } items
     }
 fret-ui-hud-hotbar-charges =
-    { $maximum ->
-        [one] { $count } of one charge
+    { $count ->
+        [one] { $count } of { $maximum } charge
        *[other] { $count } of { $maximum } charges
     }
 fret-ui-hud-cross-hotbar = Cross hotbar
@@ -39,3 +39,8 @@ fret-ui-hud-slot-resource-shortage = Insufficient resource
 fret-ui-hud-slot-disabled = Disabled
 fret-ui-hud-slot-queue-ready = Queue ready
 fret-ui-hud-slot-queued = Queued
+fret-ui-hud-chat-unread =
+    { $count ->
+        [one] { $count } new message
+       *[other] { $count } new messages
+    }

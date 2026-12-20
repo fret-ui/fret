@@ -609,14 +609,23 @@ impl BaseRuntime {
         let prev_lockout = prev.as_ref().map_or(0, |entry| entry.snap_lockout_until_ns);
 
         if mag <= stick_deadzone || !mag.is_finite() {
-            // Returning into the deadzone from high deflection arms snap-back lockout while
-            // preserving the last aimed sector for release-to-confirm.
+            // Keep the recoil guard but clear the release target when centering a held trigger.
+            let held = self.menus.radial_triggers.values().any(|press| {
+                press.seat == tree.seat_stamp(seat)
+                    && press
+                        .owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.id == id && owner.surface == surface)
+            });
             let lockout = if prev_mag >= STICK_HIGH_DEFLECTION {
                 now_ns.saturating_add(SNAP_BACK_LOCKOUT_NS)
             } else {
                 prev_lockout
             };
             if let Some(mut entry) = prev {
+                if held {
+                    entry.node = None;
+                }
                 entry.peak_mag = 0.0;
                 entry.snap_lockout_until_ns = lockout;
                 self.set_radial_aim(tree, id, surface, seat, Some(entry));

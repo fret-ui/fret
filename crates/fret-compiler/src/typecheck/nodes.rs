@@ -564,6 +564,7 @@ impl Controller {
                 "value" | "default_value",
             )
             | (Carousel, "page" | "default_page")
+            | (SlotTransfer, "preview_target")
             | (Combobox | Autocomplete | CommandPalette, "results_revision")
             | (Combobox, "selected_items")
             | (Menu, "placement_point")

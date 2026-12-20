@@ -15,12 +15,14 @@ fret-ui-hud-keybind-clear-action = { $clear } le raccourci de { $action }
 fret-ui-hud-hotbar = Barre de raccourcis
 fret-ui-hud-hotbar-count =
     { $count ->
+        [0] 0 objets
         [one] un objet
        *[other] { $count } objets
     }
 fret-ui-hud-hotbar-charges =
-    { $maximum ->
-        [one] { $count } charge sur une
+    { $count ->
+        [0] 0 charges sur { $maximum }
+        [one] { $count } charge sur { $maximum }
        *[other] { $count } charges sur { $maximum }
     }
 fret-ui-hud-cross-hotbar = Barre de raccourcis en croix
@@ -39,3 +41,8 @@ fret-ui-hud-slot-resource-shortage = Ressource insuffisante
 fret-ui-hud-slot-disabled = Désactivé
 fret-ui-hud-slot-queue-ready = Prêt à mettre en file
 fret-ui-hud-slot-queued = En file d’attente
+fret-ui-hud-chat-unread =
+    { $count ->
+        [one] { $count } nouveau message
+       *[other] { $count } nouveaux messages
+    }

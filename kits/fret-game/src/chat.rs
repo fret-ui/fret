@@ -134,6 +134,9 @@ pub struct ChatScrollState {
     last_user_scroll_rev: Option<u64>,
     bottom_epsilon: f32,
     force_snap_to_bottom: bool,
+    pending_incoming: u32,
+    anchor_row: Option<(NodeId, OccupantId, u64)>,
+    scratch: SmallVec<[NodeId; 16]>,
 }
 
 impl Default for ChatScrollState {
@@ -154,6 +157,9 @@ impl ChatScrollState {
             last_user_scroll_rev: None,
             bottom_epsilon: DEFAULT_BOTTOM_EPSILON,
             force_snap_to_bottom: true,
+            pending_incoming: 0,
+            anchor_row: None,
+            scratch: SmallVec::new(),
         }
     }
 
@@ -201,7 +207,12 @@ impl ChatScrollState {
             return;
         }
         if self.force_snap_to_bottom {
-            return;
+            // Explicit jumps and self-sends win. Passive arrivals yield to a newer scroll.
+            if self.pending_incoming == 0 || self.last_user_scroll_rev.unwrap_or(0) == user_rev {
+                return;
+            }
+            self.force_snap_to_bottom = false;
+            self.unread_count = std::mem::take(&mut self.pending_incoming);
         }
         let limit_y = tree.scroll_limit(log)[1].max(0.0);
         if limit_y <= self.bottom_epsilon {
@@ -224,7 +235,8 @@ impl ChatScrollState {
                 self.unread_count = 0;
             } else {
                 self.pinned_to_bottom = false;
-                if let Some((key, visual_top)) = capture_anchor(tree, log) {
+                if let Some((key, visual_top)) = capture_anchor(tree, log, &mut self.scratch) {
+                    self.anchor_row = None;
                     self.anchor_message_id = Some(key);
                     self.anchor_viewport_offset = visual_top;
                 }
@@ -233,8 +245,9 @@ impl ChatScrollState {
             self.last_user_scroll_rev = Some(user_rev);
             if !self.pinned_to_bottom
                 && self.anchor_message_id.is_none()
-                && let Some((key, visual_top)) = capture_anchor(tree, log)
+                && let Some((key, visual_top)) = capture_anchor(tree, log, &mut self.scratch)
             {
+                self.anchor_row = None;
                 self.anchor_message_id = Some(key);
                 self.anchor_viewport_offset = visual_top;
             }
@@ -253,8 +266,13 @@ impl ChatScrollState {
         if count == 0 {
             return;
         }
-        if !open || self.pinned_to_bottom {
+        if !open {
             self.pin_to_bottom();
+        } else if self.pinned_to_bottom {
+            if !self.force_snap_to_bottom || self.pending_incoming != 0 {
+                self.force_snap_to_bottom = true;
+                self.pending_incoming = self.pending_incoming.saturating_add(count);
+            }
         } else {
             self.unread_count = self.unread_count.saturating_add(count);
         }
@@ -289,18 +307,14 @@ impl ChatScrollState {
     pub fn reconcile_scroll(&mut self, tree: &mut UiTree, log: NodeId, open: bool) -> bool {
         let limit_y = tree.scroll_limit(log)[1].max(0.0);
         let [scroll_x, scroll_y] = tree.scroll_offset(log);
+        self.observe_scroll(tree, log, open);
         if !open || self.force_snap_to_bottom {
+            self.pending_incoming = 0;
             self.pinned_to_bottom = true;
             self.anchor_message_id = None;
             self.unread_count = 0;
             self.force_snap_to_bottom = false;
-            let moved = (scroll_y - limit_y).abs() > 0.001
-                && tree.set_scroll_offset_for_reveal(log, [scroll_x, limit_y]);
-            self.last_user_scroll_rev = Some(tree.user_scroll_revision(log));
-            return moved;
         }
-
-        self.observe_scroll(tree, log, open);
         if self.pinned_to_bottom {
             let moved = (scroll_y - limit_y).abs() > 0.001
                 && tree.set_scroll_offset_for_reveal(log, [scroll_x, limit_y]);
@@ -308,27 +322,43 @@ impl ChatScrollState {
             return moved;
         }
 
-        if let Some(anchor) = self.anchor_message_id.as_ref() {
-            if let Some(log_bounds) = tree.bounds(log)
-                && let Some(row_bounds) = find_message_row(tree, log, anchor)
-            {
-                let anchor_layout_y = row_bounds.y - log_bounds.y;
-                let target_y = (anchor_layout_y - self.anchor_viewport_offset).clamp(0.0, limit_y);
-                return (scroll_y - target_y).abs() > 0.001
-                    && tree.set_scroll_offset_for_reveal(log, [scroll_x, target_y]);
-            }
-            if let Some((key, visual_top)) = capture_anchor(tree, log) {
-                self.anchor_message_id = Some(key);
-                self.anchor_viewport_offset = visual_top;
-            }
-            return false;
+        let mut moved = false;
+        let revision = tree.settled_layout_revision();
+        let row = self.anchor_message_id.as_ref().and_then(|key| {
+            self.anchor_row
+                .filter(|(parent, id, rev)| {
+                    *parent == log
+                        && *rev == revision
+                        && id.is_live_in(tree)
+                        && tree.is_available(id.node)
+                })
+                .map(|(_, id, _)| id)
+                .or_else(|| find_message_row(tree, log, key, &mut self.scratch))
+        });
+        if let Some(id) = row
+            && let Some(log_bounds) = tree.bounds(log)
+            && let Some(bounds) = tree.bounds(id.node)
+        {
+            self.anchor_row = Some((log, id, revision));
+            let target =
+                (bounds.y - log_bounds.y - self.anchor_viewport_offset).clamp(0.0, limit_y);
+            moved = (scroll_y - target).abs() > 0.001
+                && tree.set_scroll_offset_for_reveal(log, [scroll_x, target]);
+        } else {
+            self.anchor_row = None;
+            self.anchor_message_id =
+                capture_anchor(tree, log, &mut self.scratch).map(|(key, top)| {
+                    self.anchor_viewport_offset = top;
+                    key
+                });
         }
-
-        if let Some((key, visual_top)) = capture_anchor(tree, log) {
-            self.anchor_message_id = Some(key);
-            self.anchor_viewport_offset = visual_top;
+        if tree.scroll_offset(log)[1] >= limit_y - self.bottom_epsilon {
+            self.pinned_to_bottom = true;
+            self.unread_count = 0;
+            self.anchor_row = None;
+            self.anchor_message_id = None;
         }
-        false
+        moved
     }
 
     /// Projects the current auto-follow, anchor, and unread pill state for authored bindings.
@@ -355,11 +385,19 @@ impl ChatScrollState {
         self.anchor_message_id = None;
         self.unread_count = 0;
         self.force_snap_to_bottom = true;
+        self.anchor_row = None;
+        self.pending_incoming = 0;
     }
 }
 
-fn for_each_message_row(tree: &UiTree, log: NodeId, mut visit: impl FnMut(RowKey, Rect) -> bool) {
-    let mut stack: SmallVec<[NodeId; 16]> = tree.children(log).iter().rev().copied().collect();
+fn for_each_message_row(
+    tree: &UiTree,
+    log: NodeId,
+    stack: &mut SmallVec<[NodeId; 16]>,
+    mut visit: impl FnMut(NodeId, RowKey, Rect) -> bool,
+) {
+    stack.clear();
+    stack.extend(tree.children(log).iter().rev().copied());
     while let Some(node) = stack.pop() {
         if tree.portal_host(node).is_some() || !tree.is_available(node) {
             continue;
@@ -367,7 +405,7 @@ fn for_each_message_row(tree: &UiTree, log: NodeId, mut visit: impl FnMut(RowKey
         if let Some(key) = tree.key(node).and_then(RowKey::from_focus_key)
             && let Some(bounds) = tree.bounds(node)
         {
-            if visit(key, bounds) {
+            if visit(node, key, bounds) {
                 return;
             }
             continue;
@@ -376,7 +414,11 @@ fn for_each_message_row(tree: &UiTree, log: NodeId, mut visit: impl FnMut(RowKey
     }
 }
 
-fn capture_anchor(tree: &UiTree, log: NodeId) -> Option<(RowKey, f32)> {
+fn capture_anchor(
+    tree: &UiTree,
+    log: NodeId,
+    scratch: &mut SmallVec<[NodeId; 16]>,
+) -> Option<(RowKey, f32)> {
     let log_bounds = tree.bounds(log)?;
     let viewport = tree.scroll_viewport_rect(log)?;
     let scroll_y = tree.scroll_offset(log)[1];
@@ -384,7 +426,7 @@ fn capture_anchor(tree: &UiTree, log: NodeId) -> Option<(RowKey, f32)> {
     let view_bottom = viewport.y + viewport.height;
     let mut best: Option<(RowKey, f32)> = None;
     let mut fallback: Option<(RowKey, f32)> = None;
-    for_each_message_row(tree, log, |key, row_bounds| {
+    for_each_message_row(tree, log, scratch, |_, key, row_bounds| {
         let layout_y = row_bounds.y - log_bounds.y;
         let visual_top = layout_y - scroll_y;
         let visual_bottom = visual_top + row_bounds.height;
@@ -400,11 +442,16 @@ fn capture_anchor(tree: &UiTree, log: NodeId) -> Option<(RowKey, f32)> {
     best.or(fallback)
 }
 
-fn find_message_row(tree: &UiTree, log: NodeId, target: &RowKey) -> Option<Rect> {
+fn find_message_row(
+    tree: &UiTree,
+    log: NodeId,
+    target: &RowKey,
+    scratch: &mut SmallVec<[NodeId; 16]>,
+) -> Option<OccupantId> {
     let mut found = None;
-    for_each_message_row(tree, log, |key, bounds| {
+    for_each_message_row(tree, log, scratch, |node, key, _| {
         if &key == target {
-            found = Some(bounds);
+            found = tree.occupant_id(node);
             return true;
         }
         false

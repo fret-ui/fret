@@ -182,6 +182,9 @@ component RelayBackdrop() {
 export component FullscreenHud(
     viewport: game::HudViewport = .Desktop,
     show_hud: Bool = true,
+    slot_bindings: List<HotbarSlot> = abilities,
+    prompt_bindings: List<game::PromptBinding> = prompts,
+    prompt_device: game::PromptDevice = viewport == game::HudViewport::Desktop ? .Keyboard : .Gamepad,
     show_perf: Bool = false,
     objective: String = "Restore the relay",
     caption: String = "",
@@ -327,7 +330,7 @@ export component FullscreenHud(
                             )
                         }
                         Hotbar(
-                            slots: abilities,
+                            slots: slot_bindings,
                             current: 1u64,
                             align_x: .center,
                             w: .fill,
@@ -377,8 +380,8 @@ export component FullscreenHud(
                         key: "prompts",
                         w: 24%,
                         anchor: .bottom_end,
-                        prompts: prompts,
-                        device: viewport == game::HudViewport::Desktop ? .Keyboard : .Gamepad,
+                        prompts: prompt_bindings,
+                        device: prompt_device,
                     )
                 }
             }

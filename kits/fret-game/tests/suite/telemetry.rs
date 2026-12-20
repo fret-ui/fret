@@ -156,3 +156,50 @@ fn dynamic_reticle_projects_angular_spread_parallax_and_hitmarker_decay() {
     assert!(clamped.spread_radius > 400.0);
     assert!(clamped.hitmarker.is_none());
 }
+
+#[test]
+fn blocking_fraction_survives_progress_rounding() {
+    use fret_game::hotbar::{CooldownFill, CooldownSlot, Hotbar};
+    for (charges, gcd) in [(1u16, 0.), (2, 1.)] {
+        let mut bar = Hotbar::new(
+            vec![CooldownSlot::new(
+                CooldownFill::Linear,
+                charges.try_into().unwrap(),
+                1.,
+                0.,
+            )],
+            gcd,
+        );
+        assert!(bar.try_use(0));
+        bar.tick(0.75);
+        bar.tick(0.25_f32.next_down());
+        let slot = bar.project(0).unwrap();
+        assert!(!slot.ready && slot.blocking_fraction() > 0.0);
+        assert!(!bar.try_use(0));
+        bar.tick(f32::EPSILON);
+        let slot = bar.project(0).unwrap();
+        assert!(slot.ready && slot.blocking_fraction() == 0.0);
+        assert!(bar.try_use(0));
+    }
+}
+
+#[test]
+fn vital_bar_120_hz_projection_is_allocation_free() {
+    let mut bar = ResourceBar::new(
+        1.,
+        0.,
+        TrailDecay::Exponential {
+            half_life_secs: 0.25,
+        },
+    );
+    bar.tick(1. / 120.);
+    std::hint::black_box(bar.project());
+    let (_, allocations) = fret_test::measure_allocations(|| {
+        for frame in 1..=120 {
+            bar.set_current(1. - frame as f32 / 120.);
+            bar.tick(1. / 120.);
+            std::hint::black_box(bar.project());
+        }
+    });
+    assert_eq!(allocations, 0);
+}

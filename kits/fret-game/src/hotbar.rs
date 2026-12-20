@@ -20,6 +20,7 @@ pub struct CooldownProjection {
     pub charges: u16,
     pub max_charges: NonZeroU16,
     pub ready: bool,
+    blocking: f32,
     /// Strength from `1.0` at the transition to ready down to `0.0` at the end of the pulse.
     pub ready_pulse: f32,
     pub selected: bool,
@@ -28,15 +29,7 @@ pub struct CooldownProjection {
 impl CooldownProjection {
     /// Returns the fraction that still blocks activation.
     pub fn blocking_fraction(&self) -> f32 {
-        if self.ready {
-            return 0.0;
-        }
-
-        if self.charges == 0 {
-            1.0 - self.recharge_progress.min(self.gcd_progress)
-        } else {
-            1.0 - self.gcd_progress
-        }
+        self.blocking
     }
 
     /// Returns the secondary recharge fraction when another charge is usable.
@@ -154,6 +147,11 @@ impl CooldownSlot {
             charges: self.charges,
             max_charges: self.max_charges,
             ready,
+            blocking: remaining_fraction(gcd_remaining, gcd_seconds).max(if self.charges == 0 {
+                remaining_fraction(self.recharge_remaining, self.recharge_seconds)
+            } else {
+                0.0
+            }),
             ready_pulse: if ready && self.pulse_seconds > 0.0 {
                 unit((self.pulse_remaining / self.pulse_seconds) as f32)
             } else {
@@ -221,6 +219,14 @@ impl Hotbar {
                 self.selected == Some(index),
             )
         })
+    }
+}
+
+fn remaining_fraction(remaining: f64, duration: f64) -> f32 {
+    if remaining > 0.0 {
+        ((remaining / duration) as f32).clamp(f32::MIN_POSITIVE, 1.0)
+    } else {
+        0.0
     }
 }
 
