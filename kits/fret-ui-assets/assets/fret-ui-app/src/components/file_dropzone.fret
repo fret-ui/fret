@@ -23,7 +23,7 @@ export component FileDropzone(
 ) {
     event browse()
     event drop()
-    let contrast = $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     col(w: 100%, gap: $AppTokens.space.xs, skin: AppTextSkin, ...root, disabled: disabled)
         as export part root: Skin<Paint> {
         button &target(

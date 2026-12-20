@@ -40,9 +40,9 @@ skin MenuEntrySkin(selected: Bool = false, validates: Bool = true) {
     ...FocusSkin(validates: validates)
     border: { width: 1px, color: #00000000 }
     w: 100%
-    h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
-    pad_x: $AppTokens.space.sm
-    pad_y: $AppTokens.space.xs
+    h: clamp($AppDensityTokens.control.menu_row_height, .fit, .unbounded)
+    pad_x: $AppDensityTokens.control.pad_x
+    pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.sm
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
@@ -227,7 +227,8 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
     } else if item.kind == .Label {
         text(
             item.label,
-            pad: $AppTokens.space.sm,
+            pad_x: $AppDensityTokens.control.pad_x,
+            pad_y: $AppDensityTokens.control.pad_y,
             font_size: $AppTokens.font.size_sm,
             font_weight: 500,
             color: $AppTokens.text.muted,
@@ -629,7 +630,8 @@ export component Menu(
             if title != "" {
                 text(
                     title,
-                    pad: $AppTokens.space.sm,
+                    pad_x: $AppDensityTokens.control.pad_x,
+                    pad_y: $AppDensityTokens.control.pad_y,
                     font_size: $AppTokens.font.size_sm,
                     color: $AppTokens.text.muted,
                     font_weight: 500,

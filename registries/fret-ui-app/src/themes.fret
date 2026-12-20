@@ -9,5 +9,7 @@ export {
     AppDensityTokens,
     app_density,
     app_compact as compact,
+    app_regular as regular,
+    app_regular,
     comfortable,
 } from "./themes/comfortable.fret"

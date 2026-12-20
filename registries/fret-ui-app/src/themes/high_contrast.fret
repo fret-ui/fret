@@ -41,8 +41,12 @@ export theme high_contrast for AppTokens {
     border {
         subtle = #8C8C8C
         default = #B3B3B3
+        input = #FFFFFF
         strong = #FFFFFF
         focus = #FFDF5D
+    }
+    contrast {
+        high = true
     }
     focus {
         halo_width = 2px

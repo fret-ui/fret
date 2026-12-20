@@ -91,7 +91,7 @@ export component SearchInput(
                 @transition(prop: .bg, duration: 80ms, curve: .ease_out)
                 when .hover && !.disabled { bg: $AppTokens.surface.hover }
                 when (.hover || .pressed) && !.disabled {
-                    when $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary {
+                    when $env.prefers_high_contrast || $AppTokens.contrast.high {
                         border_color: $AppTokens.text.primary
                     }
                 }

@@ -45,8 +45,12 @@ export tokens AppTokens as app {
     border {
         subtle: Color = #00000026
         default: Color = #00000038
+        input: Color = $app.border.strong
         strong: Color = #767676
         focus: Color = #555555
+    }
+    contrast {
+        high: Bool = false
     }
     focus {
         halo_width: Length = 3dp
