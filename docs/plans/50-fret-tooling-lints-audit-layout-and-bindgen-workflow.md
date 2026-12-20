@@ -1,6 +1,6 @@
 # Plan 50: Fret Tooling Ratchets — Typed Bindgen Workflow, `fret audit-layout`, Static Lints & Cross-Component Stress Gate
 
-- **Status**: Planned
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Tier A (`P50-W1` || `P50-W2`) -> Tier B (`P50-W3` || `P50-W4`) -> Adversarial Audit & Full CI-Parity Verification
 - **Authoritative Specs**: [`@fret(1)` Language Spec](../fret-language-spec.md), [Package & Binary ABI Spec](../fret-pkg-abi-spec.md), [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [AGENTS.md](../../AGENTS.md)

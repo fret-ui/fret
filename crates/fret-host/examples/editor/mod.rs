@@ -2644,10 +2644,20 @@ fn compile_module(
     modules: &[(&str, &str)],
     tags: &[fret_data::patch::CustomTagSpec],
 ) -> Result<UiBlueprint> {
+    compile_module_with_allows(entry, modules, tags, &[])
+}
+
+fn compile_module_with_allows(
+    entry: &str,
+    modules: &[(&str, &str)],
+    tags: &[fret_data::patch::CustomTagSpec],
+    allow: &[&str],
+) -> Result<UiBlueprint> {
     package::compile(
         package::Entry {
             path: entry,
             deny: CRAFT_LINTS,
+            allow,
         },
         modules,
         EDITOR_REGISTRIES,
@@ -2681,7 +2691,8 @@ fn compile_outliner() -> Result<Arc<CompiledModule>> {
 }
 
 fn compile_workbench_inspector() -> Result<UiBlueprint> {
-    compile_module(
+    // Inspector property sections iterate a bounded per-schema group list.
+    compile_module_with_allows(
         "workbench_inspector.fret",
         &[
             (
@@ -2691,6 +2702,7 @@ fn compile_workbench_inspector() -> Result<UiBlueprint> {
             ("inspector_color.fret", include_str!("inspector_color.fret")),
         ],
         &inspector::skin_tags(),
+        &["unbounded_scroll_for_loop"],
     )
 }
 

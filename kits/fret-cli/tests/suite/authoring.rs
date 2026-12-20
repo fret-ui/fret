@@ -132,7 +132,7 @@ fn minimal_skin(docs: &str) -> Option<&str> {
 fn fix_uses_precise_versioned_byte_edits_and_rechecks_the_compiler() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("entry.fret");
-    let original = "@fret(1)\nexport component Entry() wraps headless::Toggle { row() { /* 🦊 */ row() as part trigge {} } }\n";
+    let original = "@fret(1)\nexport component Entry() wraps headless::Toggle { row(a11y_label: \"Toggle\") { /* 🦊 */ row() as part trigge {} } }\n";
     fs::write(&path, original).unwrap();
     let output = fret(temp.path(), &["check", "entry.fret", "--format=json"]);
     assert!(!output.status.success());

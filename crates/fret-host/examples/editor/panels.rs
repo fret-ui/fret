@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::{
     CONSOLE, CONTROL_TAGS, DataStore, HistoryDirection, HostedSurface, InputEvent, InputResponse,
     MountedBlueprint, PREVIEW, SCENE, SurfaceId, TextLayoutCache, UiBlueprint, WorkbenchInspector,
-    compile_module, find,
+    find,
     model::{AssetUse, DOCUMENT, Document, DocumentStore},
     mount_surface, set_label, studio,
 };
@@ -88,7 +88,13 @@ pub struct Plugin {
 
 impl Plugin {
     pub fn blueprint(&self) -> Result<UiBlueprint> {
-        compile_module("panel.fret", &[("panel.fret", self.source)], CONTROL_TAGS)
+        // Plugin panels display bounded per-asset metadata lists (e.g. a few reference slots).
+        super::compile_module_with_allows(
+            "panel.fret",
+            &[("panel.fret", self.source)],
+            CONTROL_TAGS,
+            &["unbounded_scroll_for_loop"],
+        )
     }
 }
 
