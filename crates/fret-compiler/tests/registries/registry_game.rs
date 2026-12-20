@@ -229,6 +229,9 @@ fn registry_fs() -> MemoryPackageFs {
     let mut package_fs = MemoryPackageFs::new();
     for (package, modules) in REGISTRIES {
         insert_file(&mut package_fs, format!("{package}/{MANIFEST_FILENAME}"));
+        for locale in ["en", "fr", "de"] {
+            insert_file(&mut package_fs, format!("{package}/locales/{locale}.ftl"));
+        }
         for path in modules {
             insert_file(&mut package_fs, format!("{package}/{path}"));
         }

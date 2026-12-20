@@ -13,7 +13,7 @@ exclude = ["/tests/"]
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
-dockspace = { version = "0.9.0", default-features = false, features = ["multiview", "serde"] }
+dockspace = { workspace = true, features = ["multiview", "serde"] }
 dockspace_chrome = { version = "0.9.0", default-features = false }
 fret-base.workspace = true
 fret-core.workspace = true

@@ -4,7 +4,7 @@ use std::{
 };
 
 pub(super) struct Relay {
-    reader: Child,
+    reader: Option<Child>,
 }
 
 fn copy_stream() -> Command {
@@ -30,23 +30,22 @@ fn copy_stream() -> Command {
 
 impl Relay {
     pub(super) fn start() -> io::Result<(Self, ChildStdout)> {
-        let reader = copy_stream()
+        let mut reader = copy_stream()
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut relay = Self { reader };
-        let input = relay
-            .reader
-            .stdout
-            .take()
-            .ok_or(io::ErrorKind::BrokenPipe)?;
-        Ok((relay, input))
+        let input = reader.stdout.take();
+        let relay = Self {
+            reader: Some(reader),
+        };
+        Ok((relay, input.ok_or(io::ErrorKind::BrokenPipe)?))
     }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        let _ = self.reader.kill();
-        let _ = self.reader.wait();
+        if let Some(reader) = self.reader.take() {
+            crate::worker::reap_child(reader);
+        }
     }
 }

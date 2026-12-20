@@ -82,12 +82,8 @@ impl Wake {
 impl Drop for Wake {
     fn drop(&mut self) {
         self.stop();
-        // A re-entrant callback can drop the provider. In that case the loop
-        // observes shutdown as soon as the current callback returns.
-        if let Some(thread) = self.thread.take()
-            && thread.thread().id() != thread::current().id()
-        {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take() {
+            crate::worker::join_worker(thread);
         }
     }
 }
@@ -128,7 +124,7 @@ impl Loader {
                     match job {
                         Ok(Work::Load { run, notify }) => {
                             run(&shutdown);
-                            if notify {
+                            if notify && !shutdown.load(Ordering::Acquire) {
                                 wake.request();
                             }
                         }
@@ -195,7 +191,66 @@ impl Drop for Loader {
         self.stopped.store(true, Ordering::Release);
         drop(self.send.take());
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            crate::worker::join_worker(thread);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn stalled_loader_detaches_and_observes_shutdown_before_notifying() {
+        let (notify, notified) = mpsc::channel();
+        let wake = Wake::new(move || notify.send(()).unwrap()).unwrap();
+        let loader = Loader::new(wake.signal()).unwrap();
+        let (start, started) = mpsc::channel();
+        let (resume, blocked) = mpsc::channel();
+        let result = loader.submit(true, move |stopped| {
+            start.send(()).unwrap();
+            let resumed = blocked.recv_timeout(WAIT).is_ok();
+            resumed && stopped.load(Ordering::Acquire)
+        });
+        started.recv_timeout(WAIT).unwrap();
+        let queued = loader.submit(false, |_| ());
+        let start = Instant::now();
+        drop(loader);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        resume.send(()).unwrap();
+        assert_eq!(result.recv_timeout(WAIT), Ok(true));
+        assert_eq!(
+            queued.recv_timeout(WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert!(!wake.signal.queued.load(Ordering::Acquire));
+        drop(wake);
+        assert_eq!(notified.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn stalled_callback_does_not_block_drop_or_admit_another_wake() {
+        let (start, started) = mpsc::channel();
+        let (resume, blocked) = mpsc::channel();
+        let wake = Wake::new(move || {
+            start.send(()).unwrap();
+            let _ = blocked.recv_timeout(WAIT);
+        })
+        .unwrap();
+        wake.request();
+        started.recv_timeout(WAIT).unwrap();
+        wake.begin_poll();
+        wake.request();
+        let start = Instant::now();
+        drop(wake);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        resume.send(()).unwrap();
+        assert_eq!(
+            started.recv_timeout(WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
     }
 }

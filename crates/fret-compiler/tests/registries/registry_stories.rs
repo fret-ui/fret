@@ -57,7 +57,15 @@ struct Story {
     fixture: Option<&'static str>,
 }
 
-const STORIES: [Story; 24] = [
+// Workbench stories are exposed through the package root only, alongside
+// the reusable components. Each other story also has an explicit subpath.
+const WORKBENCHES: [(&str, &str); 3] = [
+    ("app/export_preview.fret", "ExportPreviewWorkbench"),
+    ("app/list_detail.fret", "ListDetailWorkbench"),
+    ("app/preferences_workbench.fret", "PreferencesWorkbench"),
+];
+
+const STORIES: [Story; 27] = [
     Story {
         path: "app/collections.fret",
         id: "app.collections",
@@ -93,6 +101,7 @@ const STORIES: [Story; 24] = [
             "ToggleGroup",
             "ButtonGroup",
             "Button",
+            "IconButton",
         ],
         viewport: [720, 760],
         fixture: None,
@@ -145,6 +154,40 @@ const STORIES: [Story; 24] = [
         fixture: None,
     },
     Story {
+        path: "app/export_preview.fret",
+        id: "app.export-preview",
+        alias: "AppExportPreview",
+        title: "Export Preview",
+        symbols: &[
+            "PageHeader",
+            "FieldGroup",
+            "SettingsRow",
+            "ActionBar",
+            "SegmentedControl",
+            "Slider",
+            "Switch",
+            "ProgressBar",
+        ],
+        viewport: [720, 760],
+        fixture: None,
+    },
+    Story {
+        path: "app/list_detail.fret",
+        id: "app.list-detail",
+        alias: "AppListDetail",
+        title: "Asset Library",
+        symbols: &[
+            "PageHeader",
+            "Input",
+            "ListRow",
+            "FieldGroup",
+            "SettingsRow",
+            "ActionBar",
+        ],
+        viewport: [960, 640],
+        fixture: None,
+    },
+    Story {
         path: "app/overlays.fret",
         id: "app.overlays",
         alias: "AppOverlays",
@@ -169,6 +212,22 @@ const STORIES: [Story; 24] = [
         title: "Verification code",
         symbols: &["PinInput", "SecretPinInput"],
         viewport: [560, 656],
+        fixture: None,
+    },
+    Story {
+        path: "app/preferences_workbench.fret",
+        id: "app.preferences-workbench",
+        alias: "AppPreferencesWorkbench",
+        title: "Preferences",
+        symbols: &[
+            "PageHeader",
+            "FieldGroup",
+            "SettingsRow",
+            "ActionBar",
+            "SegmentedControl",
+            "Switch",
+        ],
+        viewport: [720, 740],
         fixture: None,
     },
     Story {
@@ -270,6 +329,8 @@ const STORIES: [Story; 24] = [
             "SubtitleOverlay",
             "PerfOverlay",
             "ToastQueue",
+            "InventoryTransfer",
+            "InventorySlotCard",
         ],
         viewport: [912, 860],
         fixture: None,
@@ -694,6 +755,7 @@ fn assert_story_metadata(json: &str, story: &Story, module: &str) {
 
 fn assert_catalog_aliases(index: &Module) {
     let mut actual = BTreeMap::new();
+    let mut workbenches = BTreeMap::new();
     for reexport in index.reexports() {
         assert!(
             reexport
@@ -707,13 +769,16 @@ fn assert_catalog_aliases(index: &Module) {
             .expect("story re-export selection")
             .items()
         {
-            let alias = item
-                .alias()
-                .expect("story alias")
-                .syntax()
-                .text()
-                .to_owned();
             let name = item.name().expect("story export name");
+            let Some(alias) = item.alias() else {
+                assert!(
+                    workbenches
+                        .insert(path.clone(), name.syntax().text().to_owned())
+                        .is_none()
+                );
+                continue;
+            };
+            let alias = alias.syntax().text().to_owned();
             assert_eq!(name.syntax().text(), "Story", "{alias} in {path}");
             assert!(
                 actual.insert(alias, path.clone()).is_none(),
@@ -721,6 +786,13 @@ fn assert_catalog_aliases(index: &Module) {
             );
         }
     }
+    assert_eq!(
+        workbenches,
+        WORKBENCHES
+            .into_iter()
+            .map(|(path, name)| (format!("./{path}"), name.to_owned()))
+            .collect()
+    );
     let expected = STORIES
         .iter()
         .map(|story| (story.alias.to_owned(), format!("./{}", story.path)))
@@ -753,7 +825,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 31);
+    assert_eq!(sources.len(), 34);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))
@@ -787,6 +859,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
     let expected_exports = STORIES
         .iter()
         .map(|story| story.path)
+        .filter(|path| !WORKBENCHES.iter().any(|(root_only, _)| root_only == path))
         .chain(["index.fret"])
         .map(|path| (path, path))
         .chain(CONSUMER_HELPERS)

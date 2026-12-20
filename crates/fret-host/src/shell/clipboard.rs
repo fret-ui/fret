@@ -521,6 +521,7 @@ mod native_mime {
 
 #[cfg(any(target_os = "linux", test))]
 mod x11_selection {
+    use crate::worker::lock_recover;
     use std::{
         collections::VecDeque,
         sync::{Arc, Condvar, Mutex},
@@ -550,7 +551,24 @@ mod x11_selection {
         settled: Condvar,
     }
 
+    // Ownership checks run without the mutex. Unwinding there must also wake
+    // requests waiting for the in-flight generation, even without poisoning.
+    struct PendingClaim<'a>(&'a PublishedOffer);
+
+    impl Drop for PendingClaim<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.cancel();
+            }
+        }
+    }
+
     impl PublishedOffer {
+        pub(super) fn cancel(&self) {
+            *lock_recover(&self.state) = OfferState::default();
+            self.settled.notify_all();
+        }
+
         pub(super) fn claim<E, Check: FnOnce() -> Result<(), E>>(
             &self,
             next: Arc<Offer>,
@@ -558,10 +576,7 @@ mod x11_selection {
             mut owns_selection: impl FnMut() -> Result<bool, E>,
         ) -> Result<bool, E> {
             let check = {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut state = lock_recover(&self.state);
                 // Register the SetSelectionOwner sequence before the worker can see its events.
                 let (sequence, check) = start_claim()?;
                 state.pending = Some(OfferGeneration {
@@ -570,13 +585,11 @@ mod x11_selection {
                 });
                 check
             };
+            let _pending = PendingClaim(self);
             let claimed = check().and_then(|()| owns_selection());
             let mut rechecked = None;
             loop {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut state = lock_recover(&self.state);
                 if std::mem::take(&mut state.clear_pending) {
                     // A clear can arrive after the ownership reply.
                     drop(state);
@@ -600,18 +613,19 @@ mod x11_selection {
         }
 
         pub(super) fn clear(&self, lost_selection: impl FnOnce() -> bool) {
-            let cleared = self.state.lock().ok().and_then(|mut state| {
+            let cleared = {
+                let mut state = lock_recover(&self.state);
                 if state.pending.is_some() {
                     state.clear_pending = true;
                     None
                 } else {
                     state.active.as_ref().map(|active| active.sequence)
                 }
-            });
+            };
             if let Some(cleared) = cleared
                 && lost_selection()
-                && let Ok(mut state) = self.state.lock()
             {
+                let mut state = lock_recover(&self.state);
                 if state.pending.is_some() {
                     state.clear_pending = true;
                 } else if state
@@ -628,16 +642,61 @@ mod x11_selection {
             // A request for the in-flight generation can arrive before ownership is confirmed.
             let state = self
                 .settled
-                .wait_while(self.state.lock().ok()?, |state| {
+                .wait_while(lock_recover(&self.state), |state| {
                     state
                         .pending
                         .as_ref()
                         .is_some_and(|pending| sequence >= pending.sequence)
                 })
-                .ok()?;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let active = state.active.as_ref()?;
             (sequence >= active.sequence).then(|| Arc::clone(&active.offer))
         }
+    }
+
+    #[test]
+    fn poisoned_offer_can_still_publish_serve_and_clear() {
+        let published = PublishedOffer::default();
+        let offer = Arc::new(Offer {
+            target: 1,
+            bytes: vec![42],
+        });
+        let publish = || {
+            published.claim(
+                Arc::clone(&offer),
+                || Ok((1, || Ok::<(), ()>(()))),
+                || Ok(true),
+            )
+        };
+        assert_eq!(publish(), Ok(true));
+        let panic = std::panic::catch_unwind(|| {
+            let _state = published.state.lock().unwrap();
+            panic!("simulated backend failure");
+        });
+        assert!(panic.is_err() && published.state.is_poisoned());
+        assert!(Arc::ptr_eq(&published.for_request(1).unwrap(), &offer));
+        published.clear(|| true);
+        assert!(published.for_request(1).is_none());
+        assert_eq!(publish(), Ok(true));
+        assert!(Arc::ptr_eq(&published.for_request(1).unwrap(), &offer));
+    }
+
+    #[test]
+    fn panicking_ownership_check_releases_pending_requests() {
+        let published = PublishedOffer::default();
+        let panic = std::panic::catch_unwind(|| {
+            let _ = published.claim(
+                Arc::new(Offer {
+                    target: 1,
+                    bytes: vec![42],
+                }),
+                || Ok((1, || Ok::<(), ()>(()))),
+                || panic!("ownership check failed"),
+            );
+        });
+        assert!(panic.is_err());
+        assert!(lock_recover(&published.state).pending.is_none());
+        assert!(published.for_request(1).is_none());
     }
 
     #[test]
@@ -1120,8 +1179,9 @@ mod linux {
             // Disconnect wakes pending X11 reads and writes and releases this
             // connection's owner window and event subscriptions on the server.
             let _ = self.wake.shutdown(Shutdown::Both);
+            self.offer.cancel();
             if let Some(worker) = self.worker.take() {
-                let _ = worker.join();
+                crate::worker::join_worker(worker);
             }
         }
     }

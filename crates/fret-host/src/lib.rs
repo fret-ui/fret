@@ -29,6 +29,16 @@ pub use fret_driver::driver_core;
 pub mod gamepad;
 pub mod hot_reload;
 pub mod services;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(
+        target_os = "linux",
+        feature = "hot-reload",
+        feature = "external-driver",
+        test
+    )
+))]
+mod worker;
 pub use services::{RemoteSelectionGate, RemoteSelectionTicket};
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "shell/mod.rs"]

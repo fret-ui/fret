@@ -26,6 +26,7 @@ const APP: &str = "registries/fret-ui-app";
 const ICONS: &str = "registries/fret-ui-icons";
 const MODULES: &[&str] = &[
     "components/accordion.fret",
+    "components/action_bar.fret",
     "components/alert.fret",
     "components/avatar.fret",
     "components/badge.fret",
@@ -49,12 +50,15 @@ const MODULES: &[&str] = &[
     "components/edge_overlays.fret",
     "components/empty_state.fret",
     "components/field.fret",
+    "components/field_group.fret",
     "components/fieldset.fret",
     "components/file_dropzone.fret",
     "components/form.fret",
     "components/kbd.fret",
+    "components/list_row.fret",
     "components/menu.fret",
     "components/overlay_motion.fret",
+    "components/page_header.fret",
     "components/pagination.fret",
     "components/password_input.fret",
     "components/pin_input.fret",
@@ -67,6 +71,7 @@ const MODULES: &[&str] = &[
     "components/segmented_control.fret",
     "components/select.fret",
     "components/separator.fret",
+    "components/settings_row.fret",
     "components/skeleton.fret",
     "components/slider.fret",
     "components/stepper.fret",
@@ -87,6 +92,7 @@ const MODULES: &[&str] = &[
     "themes/dark.fret",
     "themes/high_contrast.fret",
     "themes/light.fret",
+    "themes/pine_light.fret",
 ];
 
 const APP_MANIFEST: &str = r#"
@@ -139,6 +145,12 @@ export component RegistryApp(contrast: Bool = false) {
     col(w: 960dp, h: 100vh, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: [contrast ? high_contrast : dark, comfortable]) {
         scroll_view(w: 100%, h: 1fr, axis: .y) {
             col(w: 100%, h: .fit, gap: $AppTokens.space.md, pad: $AppTokens.space.md) {
+                PageHeader(title: "Preferences")
+                ListRow(title: "Appearance")
+                FieldGroup(title: "Theme") {
+                    SettingsRow(label: "Contrast") { Badge(label: "High") }
+                }
+                ActionBar() { Button(label: "Save") }
                 Frame(title: "Appearance") { FramePanel() { text("Settings", selectable: false) } }
                 CardFrame(title: "Card frame") { Badge(label: "Ready", tone: .Success) }
                 Card(title: "Feedback") {
@@ -313,7 +325,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 62);
+    assert_eq!(MODULES.len(), 68);
     assert_eq!(
         modules,
         MODULES

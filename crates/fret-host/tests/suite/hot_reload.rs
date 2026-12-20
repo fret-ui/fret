@@ -29,8 +29,12 @@ mod native {
         let mut delay = Duration::from_millis(1);
         move |error| {
             let remaining = deadline.saturating_duration_since(Instant::now());
+            // The snapshot reader denies delete sharing. Replacing a watched
+            // destination can report ERROR_ACCESS_DENIED as well as ERROR_SHARING_VIOLATION.
             assert!(
-                cfg!(windows) && error.raw_os_error() == Some(32) && !remaining.is_zero(),
+                cfg!(windows)
+                    && matches!(error.raw_os_error(), Some(5 | 32))
+                    && !remaining.is_zero(),
                 "unexpected file I/O failure: {error}"
             );
             std::thread::park_timeout(delay.min(remaining));

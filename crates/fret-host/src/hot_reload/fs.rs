@@ -844,7 +844,8 @@ impl FsAssetProvider {
     }
 
     /// Invokes `wake` on a background thread when a poll is needed. The callback may re-enter
-    /// the provider. Dropping the provider waits for callbacks on other threads to finish.
+    /// the provider. Drop stops new callbacks and waits briefly for a running callback.
+    /// A stalled callback may outlive the provider.
     /// If `wake` acquires a mutex that owns the provider, take the provider out of that mutex
     /// and release the guard before dropping it. See [`Self::stop_wake`].
     /// Poll changes to rearm notifications for subsequent work.

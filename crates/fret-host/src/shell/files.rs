@@ -1,11 +1,13 @@
 #[cfg(target_os = "linux")]
+use crate::worker::{join_worker, lock_recover};
+#[cfg(target_os = "linux")]
 use std::io;
 #[cfg(target_os = "linux")]
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 #[cfg(target_os = "linux")]
 use std::os::{fd::AsFd, unix::net::UnixStream};
 #[cfg(target_os = "linux")]
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
 use std::thread::{self, JoinHandle};
 #[cfg(target_os = "linux")]
@@ -28,36 +30,12 @@ type X11Slot = Mutex<Option<Arc<X11Connection>>>;
 #[derive(Default)]
 struct ConnectionAttempt {
     stopped: bool,
-    finished: bool,
     setup_socket: Option<UnixStream>,
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Default)]
-struct ConnectionSetup {
-    attempt: Mutex<ConnectionAttempt>,
-    finished: Condvar,
-}
-
-#[cfg(target_os = "linux")]
-struct SignalCompletion<'a>(&'a ConnectionSetup);
-
-#[cfg(target_os = "linux")]
-impl Drop for SignalCompletion<'_> {
-    fn drop(&mut self) {
-        let mut attempt = self
-            .0
-            .attempt
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        attempt.finished = true;
-        self.0.finished.notify_one();
-    }
-}
-
-#[cfg(target_os = "linux")]
 struct Connector {
-    setup: Arc<ConnectionSetup>,
+    attempt: Arc<Mutex<ConnectionAttempt>>,
     thread: JoinHandle<()>,
 }
 
@@ -80,40 +58,36 @@ impl X11 {
         &self,
         connect: impl FnOnce(&Mutex<ConnectionAttempt>) -> Option<X11Connection> + Send + 'static,
     ) {
-        let Ok(mut connector) = self.connector.lock() else {
-            return;
-        };
+        let mut connector = lock_recover(&self.connector);
         if connector
             .as_ref()
             .is_some_and(|worker| !worker.thread.is_finished())
-            || self.connection.lock().is_ok_and(|slot| slot.is_some())
+            || lock_recover(&self.connection).is_some()
         {
             return;
         }
         if let Some(previous) = connector.take() {
-            let _ = previous.thread.join();
+            join_worker(previous.thread);
         }
         let destination = Arc::clone(&self.connection);
-        let setup = Arc::new(ConnectionSetup::default());
-        let active = Arc::clone(&setup);
+        let attempt = Arc::new(Mutex::new(ConnectionAttempt::default()));
+        let active = Arc::clone(&attempt);
         *connector = thread::Builder::new()
             .name("fret-files-x11".into())
             .spawn(move || {
-                let _completion = SignalCompletion(&active);
-                if let Some(connection) = connect(&active.attempt)
-                    && let Ok(attempt) = active.attempt.lock()
-                    && !attempt.stopped
-                    && let Ok(mut slot) = destination.lock()
-                {
-                    *slot = Some(Arc::new(connection));
+                if let Some(connection) = connect(&active) {
+                    let attempt = lock_recover(&active);
+                    if !attempt.stopped {
+                        *lock_recover(&destination) = Some(Arc::new(connection));
+                    }
                 }
             })
             .ok()
-            .map(|thread| Connector { setup, thread });
+            .map(|thread| Connector { attempt, thread });
     }
 
     pub(super) fn get(&self) -> Option<Arc<X11Connection>> {
-        let connection = self.connection.lock().ok()?.clone();
+        let connection = lock_recover(&self.connection).clone();
         if connection.is_none() {
             self.connect();
         }
@@ -136,10 +110,10 @@ impl X11 {
         {
             Ok(position) => Some(position),
             Err(ReplyError::ConnectionError(_)) => {
-                if let Ok(mut slot) = self.connection.lock()
-                    && slot
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &connection))
+                let mut slot = lock_recover(&self.connection);
+                if slot
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &connection))
                 {
                     *slot = None;
                 }
@@ -159,28 +133,16 @@ impl Drop for X11 {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
-            let mut attempt = worker
-                .setup
-                .attempt
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            attempt.stopped = true;
-            if let Some(socket) = attempt.setup_socket.take() {
+            let socket = {
+                let mut attempt = lock_recover(&worker.attempt);
+                attempt.stopped = true;
+                attempt.setup_socket.take()
+            };
+            if let Some(socket) = socket {
                 let _ = socket.shutdown(Shutdown::Both);
             }
-            // A registered socket can be interrupted. DNS and connect may still be in the OS.
-            let finished = worker
-                .setup
-                .finished
-                .wait_timeout_while(attempt, Duration::from_millis(500), |attempt| {
-                    !attempt.finished
-                })
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0
-                .finished;
-            if finished {
-                let _ = worker.thread.join();
-            }
+            // DNS and connect may still be in the OS before socket registration.
+            join_worker(worker.thread);
         }
     }
 }
@@ -189,14 +151,14 @@ impl Drop for X11 {
 fn connect_display(attempt: &Mutex<ConnectionAttempt>) -> Option<X11Connection> {
     let display = parse_display(None).ok()?;
     for address in display.connect_instruction() {
-        if attempt.lock().ok()?.stopped {
+        if lock_recover(attempt).stopped {
             break;
         }
         let stream = match address {
             ConnectAddress::Hostname(host, port) => {
                 (host, port).to_socket_addrs().and_then(|addrs| {
                     addrs
-                        .take_while(|_| attempt.lock().is_ok_and(|attempt| !attempt.stopped))
+                        .take_while(|_| !lock_recover(attempt).stopped)
                         .find_map(|address| {
                             TcpStream::connect_timeout(&address, Duration::from_millis(250)).ok()
                         })
@@ -209,7 +171,7 @@ fn connect_display(attempt: &Mutex<ConnectionAttempt>) -> Option<X11Connection> 
         let Ok((stream, (family, peer))) = stream else {
             continue;
         };
-        if attempt.lock().ok()?.stopped {
+        if lock_recover(attempt).stopped {
             return None;
         }
         let (auth_name, auth_data) = get_auth(family, &peer, display.display)
@@ -235,14 +197,14 @@ fn finish_setup<T>(
     connect: impl FnOnce() -> Option<T>,
 ) -> Option<T> {
     {
-        let mut attempt = attempt.lock().ok()?;
+        let mut attempt = lock_recover(attempt);
         if attempt.stopped {
             return None;
         }
         attempt.setup_socket = Some(socket);
     }
     let result = connect();
-    let mut attempt = attempt.lock().ok()?;
+    let mut attempt = lock_recover(attempt);
     attempt.setup_socket = None;
     if attempt.stopped { None } else { result }
 }
@@ -255,6 +217,48 @@ pub(super) fn xid(window: &dyn winit::window::Window) -> Option<u32> {
         RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
         _ => None,
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn x11_recovers_poisoned_connector_connection_and_setup_locks() {
+    fn poison<T>(mutex: &Mutex<T>) {
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("simulated backend failure");
+        });
+        assert!(mutex.is_poisoned());
+    }
+
+    let x11 = X11::default();
+    poison(&x11.connector);
+    poison(&x11.connection);
+    let (ready, completed) = std::sync::mpsc::channel();
+    x11.start(move |attempt| {
+        use x11rb::protocol::xproto::Setup;
+        poison(attempt);
+        let (client, _server) = UnixStream::pair().unwrap();
+        let socket = client.try_clone().unwrap();
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let connection = finish_setup(attempt, socket, || {
+            RustConnection::for_connected_stream(
+                stream,
+                Setup {
+                    resource_id_base: 0x0010_0000,
+                    resource_id_mask: 0x000f_ffff,
+                    maximum_request_length: u16::MAX,
+                    ..Default::default()
+                },
+            )
+            .ok()
+        })?;
+        ready.send(()).unwrap();
+        Some((connection, 0))
+    });
+    completed.recv_timeout(Duration::from_secs(5)).unwrap();
+    let worker = lock_recover(&x11.connector).take().unwrap();
+    join_worker(worker.thread);
+    assert!(x11.get().is_some());
 }
 
 #[cfg(all(test, target_os = "linux"))]

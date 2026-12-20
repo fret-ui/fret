@@ -46,8 +46,8 @@ fret-table = { workspace = true }
 fret-test = { workspace = true, features = ["cpu-golden", "surface-audit", "allocations"] }
 fret-timeline = { path = "../fret-timeline" }
 fret-tooling.workspace = true
-skrifa = "0.50"
-zeno = "0.3"
+skrifa.workspace = true
+zeno.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 accesskit_consumer = { workspace = true }

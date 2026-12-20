@@ -524,6 +524,21 @@ fn an_existing_zero_parameter_entry_cannot_add_a_required_input() {
 }
 
 #[test]
+fn explicit_root_removal_is_checked_even_without_app_entry_aliases() {
+    let mut before = compile_app(SOURCE);
+    before.snapshot.app_entry_facade = None;
+    let mut after = compile_app(SOURCE);
+    after.snapshot.entry_facades.as_mut().unwrap().remove(".");
+    assert_diagnostic(
+        &before,
+        &after,
+        "app_breaking_entry_removed",
+        Severity::Error,
+        "public export `.` entry `Dashboard` was removed",
+    );
+}
+
+#[test]
 fn an_app_entry_remains_mountable_without_a_manifest_export() {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(MANIFEST_PATH, MANIFEST.split_once("[exports]").unwrap().0);

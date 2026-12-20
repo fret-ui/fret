@@ -252,7 +252,6 @@ pub struct AbiSnapshot {
     )]
     pub entry_facades: Option<EntryFacades>,
     /// Component aliases from the App entry file when it differs from the explicit root export.
-    /// Older snapshots merged these aliases into `entry_facades` at `.`.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -322,14 +321,6 @@ impl AbiSnapshot {
             }
         }
         self
-    }
-
-    fn has_legacy_root_facade(&self) -> bool {
-        self.app_entry_facade.is_none()
-            && self
-                .entry_facades
-                .as_ref()
-                .is_some_and(|facades| facades.contains_key("."))
     }
 }
 
@@ -597,7 +588,6 @@ pub fn diff_app_abi(
         .as_ref()
         .zip(new.entry_parameters.as_ref());
     let facades = old.entry_facades.as_ref().zip(new.entry_facades.as_ref());
-    let legacy_root = old.has_legacy_root_facade() || new.has_legacy_root_facade();
     let mut checker = ParameterDiff {
         types: old
             .entry_parameter_types
@@ -631,10 +621,7 @@ pub fn diff_app_abi(
         }
     }
     if let Some((previous, current)) = facades {
-        let exports = previous
-            .iter()
-            .filter(|(path, _)| !legacy_root || *path != ".");
-        for (path, entries) in exports.clone() {
+        for (path, entries) in previous {
             if entries.is_empty() && !current.contains_key(path) {
                 diagnostics.extend(CompilerDiagnostic::from_lint(
                     lints,
@@ -645,7 +632,7 @@ pub fn diff_app_abi(
                 ));
             }
         }
-        let exports = exports.flat_map(|(path, entries)| {
+        let exports = previous.iter().flat_map(|(path, entries)| {
             let next = current.get(path);
             entries.iter().map(move |(entry, params)| {
                 (
@@ -706,7 +693,6 @@ pub fn diff_app_abi(
         (parameters.is_none(), "entry parameter metadata"),
         (checker.missing_types, "entry parameter type metadata"),
         (facades.is_none(), "entry facade metadata"),
-        (legacy_root, "explicit root export metadata"),
     ]
     .into_iter()
     .filter_map(|(missing, name)| missing.then_some(name))

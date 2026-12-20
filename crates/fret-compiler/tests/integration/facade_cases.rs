@@ -47,22 +47,10 @@ fn aliases_and_uses_form_a_bijection_across_subpaths() {
 }
 
 #[test]
-fn recursive_private_nodes_are_visited_once_and_legacy_graphs_are_rejected() {
-    // Source recursion is rejected by E216. Model a recursive snapshot edge explicitly.
-    let mut api = reflect_root(
-        "@fret(1)\nstruct Link { next: Int }\nexport component Panel(link: Link) { frame }\n",
+fn recursive_private_nodes_are_visited_once_and_unsupported_schemas_are_rejected() {
+    let api = reflect_root(
+        "@fret(1)\nstruct Link { next: List<Link> }\nexport component Panel(link: Link) { frame }\n",
     );
-    let (id, LibrarySymbol::Struct { fields, .. }) = api.nominal_types.first_key_value().unwrap()
-    else {
-        panic!()
-    };
-    let mut field = fields["next"].clone();
-    field.ty = format!("List<{id}>");
-    let LibrarySymbol::Struct { fields, .. } = api.nominal_types.values_mut().next().unwrap()
-    else {
-        panic!()
-    };
-    fields.insert("next".into(), field);
     assert!(compare(&api, &api).is_empty());
     let mut old = api.clone();
     old.schema_version = 1;

@@ -1022,6 +1022,63 @@ def declared_package_names(dependencies: dict) -> set[str]:
     }
 
 
+def dependency_specs(manifest: dict):
+    """Include build, dev and inactive target dependencies, preserving Cargo aliases."""
+    dep_sections = [
+        ("dependencies", manifest.get("dependencies")),
+        ("dev-dependencies", manifest.get("dev-dependencies")),
+        ("build-dependencies", manifest.get("build-dependencies")),
+    ]
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for cfg_key, table in targets.items():
+            if isinstance(table, dict):
+                for section_name in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    dep_sections.append((f"target.{cfg_key}.{section_name}", table.get(section_name)))
+    for section_label, section in dep_sections:
+        if not isinstance(section, dict):
+            continue
+        for dep_key, spec in section.items():
+            yield section_label, dep_key, spec
+
+
+def dependency_requirements(
+    manifest: str, workspace: dict, members: Mapping[Path, dict], errors: list[str],
+) -> dict[str, dict[str, str]]:
+    """Collect original requirement strings before Cargo normalizes them in metadata."""
+    requirements: dict[str, dict[str, str]] = {}
+    shared = workspace.get("dependencies", {})
+    external = declared_package_names({
+        alias: spec for alias, spec in shared.items() if isinstance(spec, str) or "path" not in spec
+    })
+
+    def record(alias, spec, location, *, member=False):
+        if isinstance(spec, str):
+            spec = {"version": spec}
+        if "path" in spec or "version" not in spec:
+            return
+        name = spec.get("package", alias)
+        if member and name in external:
+            errors.append(f"{location}: {name} must inherit from {manifest} with workspace = true")
+        requirements.setdefault(name, {}).setdefault(spec["version"], location)
+
+    for alias, spec in shared.items():
+        record(alias, spec, f"{manifest} [workspace.dependencies]")
+    for path, member in members.items():
+        for section, alias, spec in dependency_specs(member):
+            record(alias, spec, f"{path.as_posix()} [{section}]", member=True)
+    return requirements
+
+
+def check_dependency_versions(workspaces: list[dict[str, dict[str, str]]], errors: list[str]) -> None:
+    for name in sorted(set().union(*workspaces)):
+        declarations = [deps[name] for deps in workspaces if name in deps]
+        if len(declarations) < 2 or len(set().union(*declarations)) == 1:
+            continue
+        details = ", ".join(f"{path} = {version!r}" for deps in declarations for version, path in deps.items())
+        errors.append(f"{name}: inconsistent cross-workspace version requirements: {details}")
+
+
 def check_dependency_policy(
     path: Path,
     dependencies: set[str],
@@ -3605,13 +3662,16 @@ class SourceFiles:
 def check_workspace(
     cargo: CargoQueries, manifest: str, allowed: dict[str, set[str]], errors: list[str],
     files: SourceFiles | None = None,
-) -> None:
+) -> dict[str, dict[str, str]]:
     files = files or SourceFiles()
     root_path = ROOT / manifest
     root = read_manifest(root_path)
     workspace = root["workspace"]
     workspace_lints = workspace.get("lints", {})
-    check_dependency_policy(Path(manifest), declared_package_names(workspace.get("dependencies", {})), errors)
+    # Workspace pins do not create dependency edges. Check dockspace ownership on actual members.
+    pins = declared_package_names(workspace.get("dependencies", {}))
+    check_dependency_policy(Path(manifest), pins - {"dockspace", "dockspace_chrome"}, errors)
+    member_manifests = {}
     check_patches(Path(manifest), root, errors)
 
     lockfile = Path(manifest).with_name("Cargo.lock")
@@ -3695,6 +3755,7 @@ def check_workspace(
                 errors.append(f"{name}: forbidden platform dependency chain: {chain}")
 
         package_manifest = root if path == root_path else read_manifest(path)
+        member_manifests[path.relative_to(ROOT)] = package_manifest
         if path != root_path:
             check_patches(path.relative_to(ROOT), package_manifest, errors)
         lints = package_manifest.get("lints", {})
@@ -3714,6 +3775,7 @@ def check_workspace(
         print(f"  {name:16s}  [{status}]")
 
     check_dependency_closures(cargo, manifest, set(packages), errors)
+    return dependency_requirements(manifest, workspace, member_manifests, errors)
 
 
 def first_dependency_chain(
@@ -4651,25 +4713,10 @@ def _taffy_version_has_exact_pin(version: str) -> bool:
 
 
 def _iter_taffy_dep_specs(manifest: dict):
-    """Yield every dependency spec targeting `taffy` across normal, dev, build, and target tables."""
-    dep_sections = [
-        ("dependencies", manifest.get("dependencies")),
-        ("dev-dependencies", manifest.get("dev-dependencies")),
-        ("build-dependencies", manifest.get("build-dependencies")),
-    ]
-    targets = manifest.get("target")
-    if isinstance(targets, dict):
-        for cfg_key, table in targets.items():
-            if isinstance(table, dict):
-                for section_name in ("dependencies", "dev-dependencies", "build-dependencies"):
-                    dep_sections.append((f"target.{cfg_key}.{section_name}", table.get(section_name)))
-    for section_label, section in dep_sections:
-        if not isinstance(section, dict):
-            continue
-        for dep_key, spec in section.items():
-            pkg = spec.get("package", dep_key) if isinstance(spec, dict) else dep_key
-            if pkg == "taffy":
-                yield section_label, dep_key, spec
+    for section, alias, spec in dependency_specs(manifest):
+        package = spec.get("package", alias) if isinstance(spec, dict) else alias
+        if package == "taffy":
+            yield section, alias, spec
 
 
 def _scan_taffy_production_violations(source: str, is_fret_core: bool) -> list[tuple[int, str]]:
@@ -5075,6 +5122,7 @@ def main() -> int:
     cargo = CargoQueries()
     files = SourceFiles()
     errors: list[str] = []
+    requirements = []
     print("Fret Layering & Boundary Report:")
     for manifest, allowed in (
         ("Cargo.toml", ALLOWED_INTERNAL_DEPS),
@@ -5098,10 +5146,11 @@ def main() -> int:
         ),
     ):
         try:
-            check_workspace(cargo, manifest, allowed, errors, files)
+            requirements.append(check_workspace(cargo, manifest, allowed, errors, files))
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             errors.append(f"{manifest}: could not check workspace dependencies: {error}")
 
+    check_dependency_versions(requirements, errors)
     check_compiler_leakage(cargo, errors)
     check_cpu_host(cargo, errors)
     check_rust_sources(files, errors)
