@@ -8,6 +8,7 @@ mod format;
 mod foundation;
 mod i18n;
 mod library_api;
+mod lint_cli_and_craft_rules;
 mod materials;
 mod schema_contract;
 mod secret;

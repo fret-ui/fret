@@ -24,11 +24,32 @@ pub(crate) type ProjectedSourceSpan<'a> = (&'a Source, (u32, u32));
 mod embedded;
 
 pub use embedded::EmbeddedPackages;
+pub use fret_compiler::diagnostics::{BUILTIN_LINT_RULES, LintLevel, find_lint_rule, suggest_lint};
+pub use fret_compiler::manifest::with_check_lints;
 pub use fret_compiler::{
     AbiSnapshot, LibraryApiSnapshot, MANIFEST_FILENAME, MemoryPackageFs, PackageManifest,
     PackageRole, WorkspaceManifest, blake3_64, diff_app_abi, diff_library_api,
     normalize_contained_path, parse_manifest,
 };
+
+/// Apply the warnings policy to source-tool diagnostics and surface CLI errors for loose files.
+pub fn apply_check_lints(diagnostics: &mut Vec<Diagnostic>, standalone: bool) {
+    fret_compiler::manifest::check_lints(|flags| {
+        if standalone && !flags.is_empty() {
+            diagnostics.extend(
+                ResolvedLintConfig::default()
+                    .apply_overrides(flags, "<command line>")
+                    .into_iter()
+                    .map(|item| Diagnostic::from_compiler(item, "<command line>", None)),
+            );
+        }
+        if let Some((_, LintLevel::Allow)) = flags.iter().rev().find(|(key, _)| key == "warnings") {
+            diagnostics.retain(|item| {
+                item.severity == crate::Severity::Error || item.lint_info().is_some()
+            });
+        }
+    });
+}
 
 /// Splits a v1 package import into its package ID and `[exports]` key.
 pub fn package_import(path: &str) -> Option<(&str, String)> {
@@ -200,6 +221,7 @@ pub struct ProjectFiles<Read, List, Escapes, Extent = fn(&Path) -> Option<(u32, 
     list: List,
     escapes: Escapes,
     extent: Extent,
+    lint_root: String,
 }
 
 impl<Read, List, Escapes> ProjectFiles<Read, List, Escapes>
@@ -214,6 +236,7 @@ where
             list,
             escapes,
             extent: |_| None,
+            lint_root: String::new(),
         }
     }
 
@@ -230,6 +253,7 @@ where
             list: self.list,
             escapes: self.escapes,
             extent,
+            lint_root: self.lint_root,
         }
     }
 }
@@ -241,6 +265,10 @@ where
     Escapes: Fn(&Path) -> bool,
     Extent: Fn(&Path) -> Option<(u32, u32)>,
 {
+    fn lint_root(&self) -> &str {
+        &self.lint_root
+    }
+
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
         (self.read)(Path::new(path))
     }
@@ -706,7 +734,7 @@ pub fn compile_project_with_source_budget(
     let sources = std::cell::RefCell::new(BTreeMap::<PathBuf, Source>::new());
     let files = std::cell::RefCell::new(BTreeMap::<String, Vec<u8>>::new());
     let image_extents = std::cell::RefCell::new(BTreeMap::new());
-    let fs = ProjectFiles::new(
+    let mut fs = ProjectFiles::new(
         |relative: &Path| {
             let relative = relative.to_str()?;
             if let Some(bytes) = files.borrow().get(relative) {
@@ -748,6 +776,7 @@ pub fn compile_project_with_source_budget(
             .entry(relative.to_owned())
             .or_insert_with(|| fs.asset_image_extent(path(relative).to_str()?))
     });
+    fs.lint_root.clone_from(&package);
     let options = CompileOptions::default();
     #[cfg(test)]
     PROJECT_COMPILATIONS.set(PROJECT_COMPILATIONS.get() + 1);
@@ -943,11 +972,11 @@ mod tests {
     #[test]
     fn workspace_manifest_rejects_semantic_lint_errors() {
         let error = read_workspace_manifest(
-            "[workspace]\nmembers = ['widgets']\n[workspace.lints]\nunknown_lint = 'deny'\n",
+            "[workspace]\nmembers = ['widgets']\n[workspace.lints]\nE410 = 'allow'\n",
         )
         .unwrap_err();
         assert!(error.starts_with("E608:"), "{error}");
-        assert!(error.contains("unknown_lint"), "{error}");
+        assert!(error.contains("E410"), "{error}");
     }
 
     #[test]
@@ -992,8 +1021,7 @@ mod tests {
         assert_eq!(directory, inner);
         assert_eq!(valid.unwrap().members, ["widgets"]);
 
-        let invalid =
-            "[workspace]\nmembers = ['widgets']\n[workspace.lints]\nunknown_lint = 'deny'\n";
+        let invalid = "[workspace]\nmembers = ['widgets']\n[workspace.lints]\nE410 = 'allow'\n";
         let (directory, result) = lookup(invalid);
         assert_eq!(directory, inner);
         assert_eq!(

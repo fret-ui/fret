@@ -70,7 +70,8 @@ impl LintGroup {
 
     /// Parses a lint group name from `fret.toml [lints]`.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
+        let name = canonical_name(name);
+        match name.as_ref() {
             "manifest" => Some(Self::Manifest),
             "layout" => Some(Self::Layout),
             "craft" => Some(Self::Craft),
@@ -100,6 +101,48 @@ pub struct LintRuleSpec {
 
 /// Complete registry of built-in `@fret(1)` lint rules.
 pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
+    LintRuleSpec {
+        name: "unknown_lint",
+        group: LintGroup::Manifest,
+        default_level: LintLevel::Warn,
+        summary: "a lint setting names an unknown rule or group",
+    },
+    LintRuleSpec {
+        name: "useless_lint_override",
+        group: LintGroup::Manifest,
+        default_level: LintLevel::Allow,
+        summary: "a lint override repeats the effective level",
+    },
+    LintRuleSpec {
+        name: "no_raw_duration",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a transition uses a nonzero literal duration instead of a motion token",
+    },
+    LintRuleSpec {
+        name: "no_raw_interactive_shell",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a composite builds its own clickable shell or raw button",
+    },
+    LintRuleSpec {
+        name: "no_hardcoded_builtin_copy",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "an exported library component embeds English UI copy",
+    },
+    LintRuleSpec {
+        name: "redundant_high_contrast_param",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a Boolean parameter duplicates the ambient contrast preference",
+    },
+    LintRuleSpec {
+        name: "non_square_icon_button",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "an icon-only button sets just one size axis",
+    },
     LintRuleSpec {
         name: "unused_extern",
         group: LintGroup::Craft,
@@ -680,7 +723,36 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
 
 /// Looks up a registered built-in lint rule by name.
 pub fn find_lint_rule(name: &str) -> Option<&'static LintRuleSpec> {
+    let name = canonical_name(name);
     BUILTIN_LINT_RULES.iter().find(|r| r.name == name)
+}
+
+fn canonical_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains('-') {
+        name.replace('-', "_").into()
+    } else {
+        name.into()
+    }
+}
+
+#[path = "lints.rs"]
+mod overrides;
+pub use overrides::suggest_lint;
+
+#[path = "lints_docs.rs"]
+mod docs;
+pub use docs::LintExplanation;
+
+impl LintLevel {
+    /// Canonical manifest spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Warn => "warn",
+            Self::Deny => "deny",
+            Self::Forbid => "forbid",
+        }
+    }
 }
 
 /// Returns whether a key resembles a frozen hard error code (`E1xx`–`E6xx`) that cannot be configured in `[lints]`.
@@ -716,19 +788,32 @@ pub struct ResolvedLintConfig {
 impl ResolvedLintConfig {
     /// Records a group-level lint setting.
     pub fn set_group(&mut self, group: LintGroup, setting: LintSetting) {
-        self.groups.insert(group, setting);
+        if !self
+            .groups
+            .get(&group)
+            .is_some_and(|s| s.level == LintLevel::Forbid)
+        {
+            self.groups.insert(group, setting);
+        }
     }
 
     /// Records a rule-level lint setting.
     pub fn set_rule(&mut self, name: impl Into<String>, setting: LintSetting) {
-        self.rules.insert(name.into(), setting);
+        let name = canonical_name(&name.into()).into_owned();
+        if !self
+            .rules
+            .get(&name)
+            .is_some_and(|s| s.level == LintLevel::Forbid)
+        {
+            self.rules.insert(name, setting);
+        }
     }
 
     /// Resolves the effective level for a known built-in lint rule, honoring `forbid` and Cargo priority order.
     pub fn effective_level(&self, rule_name: &str) -> Option<LintLevel> {
         let spec = find_lint_rule(rule_name)?;
         let group_cfg = self.groups.get(&spec.group).copied();
-        let rule_cfg = self.rules.get(rule_name).copied();
+        let rule_cfg = self.rules.get(spec.name).copied();
         match (group_cfg, rule_cfg) {
             (None, None) => Some(spec.default_level),
             (Some(g), None) => Some(g.level),
@@ -848,7 +933,7 @@ impl CompilerDiagnostic {
             LintLevel::Deny | LintLevel::Forbid => Severity::Error,
         };
         Some(Self {
-            code: rule_name.into(),
+            code: canonical_name(rule_name).into_owned(),
             severity,
             path: path.into(),
             span,

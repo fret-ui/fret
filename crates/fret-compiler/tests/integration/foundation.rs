@@ -323,8 +323,13 @@ nonexistent_lint = "warn"
     assert!(codes.contains(&"E603"), "expected E603 in {codes:?}");
     assert_eq!(
         codes.iter().filter(|&&c| c == "E608").count(),
-        3,
-        "expected 3 E608 diagnostics for E501, E608_CORRUPT_HEADER, and nonexistent_lint: {diags:?}"
+        2,
+        "expected E608 diagnostics for E501 and E608_CORRUPT_HEADER: {diags:?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == "unknown_lint" && d.severity == Severity::Warning)
     );
 
     // Mod missing [mod] -> E507.
@@ -449,7 +454,9 @@ overbroad_secret_struct = { level = "allow", priority = 100 }
 "#;
     let (pkg_opt, ws_opt, ws_diags) = parse_manifest(&fs, "", ws_toml, None);
     assert!(pkg_opt.is_none());
-    assert!(ws_diags.is_empty(), "unexpected ws diags: {ws_diags:?}");
+    assert_eq!(ws_diags.len(), 1);
+    assert_eq!(ws_diags[0].code, "E608");
+    assert!(ws_diags[0].message.contains("forbidden lint"));
     let ws = ws_opt.expect("workspace manifest");
 
     // Verify priority resolution & forbid monotonicity.

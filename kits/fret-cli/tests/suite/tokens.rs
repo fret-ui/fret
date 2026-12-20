@@ -117,7 +117,7 @@ fn package_facades_report_invalid_lints_in_the_nearest_workspace() {
     let workspace = root.join("team/fret.toml");
     fs::write(
         &workspace,
-        "[workspace]\nmembers = ['palette']\n[workspace.lints]\nunknown_lint = 'deny'\n",
+        "[workspace]\nmembers = ['palette']\n[workspace.lints]\nE410 = 'allow'\n",
     )
     .unwrap();
     fs::write(
@@ -133,7 +133,7 @@ fn package_facades_report_invalid_lints_in_the_nearest_workspace() {
 
     let workspace = dunce::canonicalize(workspace).unwrap();
     let error = format!(
-        "{}: E608: unknown lint or lint group `unknown_lint` in [lints]",
+        "{}: E608: hard error code `E410` cannot be configured or disabled in [lints]",
         workspace.display()
     );
     for uri in ["@vendor/palette", "@vendor/palette/colors"] {

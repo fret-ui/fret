@@ -223,7 +223,7 @@ fn is_visible_text_label(child: &ast::Node, stop_at: &SyntaxNode) -> bool {
         && text_layout::text_value(child).is_some_and(|expr| !is_empty_string_literal(&expr))
 }
 
-fn has_content(node: &ast::Node) -> bool {
+pub(super) fn has_content(node: &ast::Node) -> bool {
     node.syntax().descendants().skip(1).any(|child| {
         if ast::Slot::cast(child.clone()).is_some() {
             return true;

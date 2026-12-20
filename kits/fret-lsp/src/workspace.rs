@@ -365,8 +365,12 @@ impl Workspace {
                         && issue.uri == uri.as_str()
                         && !issue.edits.is_empty()
                     {
-                        diagnostic.data =
-                            Some(json!([open.version, self.generation, diagnostics.len()]));
+                        let fix = json!([open.version, self.generation, diagnostics.len()]);
+                        if let Some(data) = &mut diagnostic.data {
+                            data["fix"] = fix;
+                        } else {
+                            diagnostic.data = Some(fix);
+                        }
                         fixes.push((diagnostic.clone(), issue));
                     }
                     diagnostics.push(diagnostic);
@@ -1268,8 +1272,13 @@ fn convert_diagnostic(
     } else if let Some(fix) = &issue.fix {
         message.push_str(&format!("\nFix: {fix}"));
     }
+    let data = issue.lint_info().map(|(rule, group, help)| {
+        message.push_str(&format!("\nhelp: {help}"));
+        json!({"rule": rule, "group": group, "help": help})
+    });
     Diagnostic {
         range,
+        data,
         severity: Some(match issue.severity {
             Severity::Error => DiagnosticSeverity::ERROR,
             Severity::Warning => DiagnosticSeverity::WARNING,
@@ -1296,6 +1305,51 @@ mod incremental_tests {
     use super::*;
     use fret_tooling::DocumentIndex;
     use tower_lsp_server::ls_types::Position;
+
+    #[test]
+    fn lint_diagnostics_link_to_the_canonical_explanation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("fret.toml"),
+            "[package]\nname = 'demo'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[lints]\nno-raw-duration = 'warn'\n",
+        ).unwrap();
+        let path = root.join("src/main.fret");
+        let text =
+            "@fret(1)\nexport component Main() { row() @transition(prop: .bg, duration: 80ms) }\n";
+        std::fs::write(&path, text).unwrap();
+        let mut workspace = Workspace::new(None);
+        workspace.configure(
+            vec![Uri::from_file_path(root).unwrap()],
+            Default::default(),
+            None,
+        );
+        let publications = workspace.open(TextDocumentItem {
+            uri: Uri::from_file_path(path).unwrap(),
+            language_id: "fret".into(),
+            version: 1,
+            text: text.into(),
+        });
+        let issue = publications
+            .iter()
+            .flat_map(|p| &p.diagnostics)
+            .find(|d| d.code == Some(NumberOrString::String("no_raw_duration".into())))
+            .unwrap_or_else(|| panic!("{publications:?}"));
+        assert_eq!(
+            issue.data,
+            Some(json!({
+                "rule": "no_raw_duration",
+                "group": "craft",
+                "help": "fret check --explain no_raw_duration"
+            }))
+        );
+        assert!(
+            issue
+                .message
+                .contains("fret check --explain no_raw_duration")
+        );
+    }
 
     #[test]
     fn identical_builtin_overlay_preserves_the_app_compilation_until_edited() {

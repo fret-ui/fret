@@ -12,6 +12,7 @@ mod dtcg;
 mod icons;
 mod init;
 mod l10n;
+mod lint;
 mod official_l10n;
 mod patch_mcp;
 mod preview_metrics;

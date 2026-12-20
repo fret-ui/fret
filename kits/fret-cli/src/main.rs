@@ -12,6 +12,7 @@ mod files;
 mod icons;
 mod init;
 mod l10n;
+mod lint;
 mod mcp;
 mod patch;
 mod preview;
@@ -44,9 +45,12 @@ type CliResult<T> = Result<T, Box<dyn Error>>;
 const BINDGEN_USAGE: &str = "<source.fret> [-o|--output|--out <bindings.rs>] [--check] [--root <dir>] \
 [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>] [--entry <component>] [--module <identifier>] \
 [--edition 2015|2018|2021|2024] [--path-type <path=RustType>] [--path-name <path=identifier>] [--action-name <action=identifier>]";
-const CHECK_USAGE: &str = "Usage: fret check <source.fret|dir> [--root <dir>] \
+const CHECK_USAGE: &str = "Usage: fret check <source.fret|dir> [-A|--allow <rule|group>] [-W|--warn <rule|group>] \
+[-D|--deny <rule|group>] [-F|--forbid <rule|group>] [--root <dir>] \
 [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>] [--entry <component>] [--format human|compact|json] [--fix] [--deny-warnings] [--schema-json [out.json]] \
-[--sandbox [--max-nodes <N>] [--max-backdrop-blurs <M>]]";
+[--sandbox [--max-nodes <N>] [--max-backdrop-blurs <M>]]
+       fret check --list-lints | --explain <rule> [--format human|json]
+       fret lint (alias for fret check)";
 const TOKENS_USAGE: &str =
     "Usage: fret tokens dtcg-to-fret <input> [-o|--output|--out <output>] [--theme <name>]
        fret tokens fret-to-dtcg <input> [-o|--output|--out <output>] [--theme <name> | --all-modes] \
@@ -60,7 +64,7 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).flat_map(split_long_flag);
     let result = match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some("bindgen") => source_command(args, false),
-        Some("check") => source_command(args, true),
+        Some("check" | "lint") => source_command(args, true),
         Some("build") => build::run(args),
         Some("semver-check") => semver_check::run(args),
         Some("api-check") => api_check::run(args),
@@ -162,6 +166,7 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
     let mut output = None;
     let mut sources = Sources::default();
     let mut options = Options::default();
+    let mut discovery = None;
     let mut check_options = check::Options::default();
     let mut edition = None;
     let mut verify_bindings = false;
@@ -218,7 +223,28 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
                     return Err(format!("duplicate override for {name:?}").into());
                 }
             }
-            Some("--deny-warnings") if check => check_options.deny_warnings = true,
+            Some("--list-lints") if check => {
+                set_once(&mut discovery, lint::Discovery::List, "lint discovery mode")?
+            }
+            Some("--explain") if check => set_once(
+                &mut discovery,
+                lint::Discovery::Explain(utf8(next(&mut args, &arg)?)?),
+                "lint discovery mode",
+            )?,
+            Some("--deny-warnings") if check => check_options
+                .lints
+                .push(("warnings".into(), fret_tooling::project::LintLevel::Deny)),
+            Some(flag) if check && lint::parse_flag(flag).is_some() => {
+                let (level, attached) = lint::parse_flag(flag).ok_or("invalid lint level")?;
+                let rule = match attached {
+                    Some(name) => name.to_owned(),
+                    None => utf8(next(&mut args, &arg)?)?,
+                };
+                if rule.is_empty() || rule.starts_with('-') {
+                    return Err(format!("expected a lint name after {flag}").into());
+                }
+                check_options.lints.push((rule.replace('-', "_"), level));
+            }
             Some("--fix") if check => check_options.fix = true,
             Some("--sandbox") if check => check_options.sandbox = true,
             Some("--max-nodes") if check => set_once(
@@ -251,6 +277,9 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
             }
             _ => set_once(&mut input, PathBuf::from(arg), "input")?,
         }
+    }
+    if let Some(query) = discovery {
+        return lint::discover(query, check_options.format);
     }
     let input = input.ok_or(usage)?;
     if check {
@@ -465,16 +494,19 @@ fn is_known_source_flag(value: &str, check: bool) -> bool {
             | "--catalog"
             | "--entry"
     ) || if check {
-        matches!(
-            value,
-            "--deny-warnings"
-                | "--fix"
-                | "--sandbox"
-                | "--max-nodes"
-                | "--max-backdrop-blurs"
-                | "--format"
-                | "--schema-json"
-        )
+        lint::parse_flag(value).is_some()
+            || matches!(
+                value,
+                "--list-lints"
+                    | "--explain"
+                    | "--deny-warnings"
+                    | "--fix"
+                    | "--sandbox"
+                    | "--max-nodes"
+                    | "--max-backdrop-blurs"
+                    | "--format"
+                    | "--schema-json"
+            )
     } else {
         matches!(
             value,

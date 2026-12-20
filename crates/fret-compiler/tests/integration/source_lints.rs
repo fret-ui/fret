@@ -743,7 +743,14 @@ fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
             Some(Severity::Error),
             "{code}"
         );
-        let forbid = check(source, &format!("{group} = 'forbid'\n{code} = 'allow'"));
+        let conflict = check(source, &format!("{group} = 'forbid'\n{code} = 'allow'"));
+        assert!(
+            conflict
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E608" && d.message.contains(code))
+        );
+        let forbid = check(source, &format!("{group} = 'forbid'"));
         assert_eq!(
             lint(&forbid, code),
             Some(Severity::Error),

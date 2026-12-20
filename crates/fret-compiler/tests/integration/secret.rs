@@ -349,10 +349,7 @@ fn security_lints_obey_rule_levels_and_group_forbid() {
             (format!("{rule} = 'allow'"), None),
             (format!("{rule} = 'warn'"), Some(Severity::Warning)),
             (format!("{rule} = 'deny'"), Some(Severity::Error)),
-            (
-                format!("security = 'forbid'\n{rule} = 'allow'"),
-                Some(Severity::Error),
-            ),
+            ("security = 'forbid'".to_owned(), Some(Severity::Error)),
         ] {
             let output = check(source, &lints);
             assert_eq!(

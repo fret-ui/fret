@@ -1,6 +1,7 @@
 //! Source lint traversal for `@fret(1)`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod anti_bypass;
 mod control_projection;
 mod craft;
 mod design_tokens;
@@ -1369,6 +1370,11 @@ pub(super) fn check_source_lints(
             diagnostics,
         };
         for item in linked.ast.items() {
+            let mut conventions = (false, false);
+            let square = lints.enabled("non_square_icon_button");
+            if let Some(skin) = ast::Skin::cast(item.syntax().clone()) {
+                lints.skin_contrast(&skin);
+            }
             if lints.check_composition
                 && let Some(skin) = ast::Skin::cast(item.syntax().clone())
             {
@@ -1382,6 +1388,7 @@ pub(super) fn check_source_lints(
                 }
             }
             if let Some(component) = ast::Component::cast(item.syntax().clone()) {
+                conventions = lints.component_conventions(&component);
                 lints.semantic_props(&component);
                 let mut component_has_open_dismiss = component.parameters().is_some_and(|params| {
                     params.parameters().any(|param| {
@@ -1508,6 +1515,10 @@ pub(super) fn check_source_lints(
                 match node.kind() {
                     K::Node => {
                         if let Some(node) = ast::Node::cast(node) {
+                            let (copy, shell) = conventions;
+                            if copy || shell || square {
+                                lints.button_and_copy(&node, copy, shell, square);
+                            }
                             for directive in directives(&node)
                                 .filter(|d| d.builtin() == Some(BuiltinDirective::Theme))
                             {
@@ -1516,10 +1527,11 @@ pub(super) fn check_source_lints(
                         }
                     }
                     K::DirectiveAttachment => {
-                        if let Some(directive) = ast::DirectiveAttachment::cast(node)
-                            && directive.builtin() == Some(BuiltinDirective::Animation)
-                        {
-                            lints.animation(&directive);
+                        if let Some(directive) = ast::DirectiveAttachment::cast(node) {
+                            lints.raw_duration(&directive);
+                            if directive.builtin() == Some(BuiltinDirective::Animation) {
+                                lints.animation(&directive);
+                            }
                         }
                     }
                     K::Track => {
