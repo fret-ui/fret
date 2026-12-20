@@ -1660,10 +1660,115 @@ export component Scene() {
             )
             .height
         });
-        assert!(heights.iter().all(|height| *height == heights[0]), "{text_scale}x {heights:?}");
-        assert_eq!(heights.iter().copied().fold(f32::INFINITY, f32::min), heights[0]);
-        assert_eq!(heights.iter().copied().fold(f32::NEG_INFINITY, f32::max), heights[0]);
+        assert!(
+            heights.iter().all(|height| *height == heights[0]),
+            "{text_scale}x {heights:?}"
+        );
+        assert_eq!(
+            heights.iter().copied().fold(f32::INFINITY, f32::min),
+            heights[0]
+        );
+        assert_eq!(
+            heights.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+            heights[0]
+        );
         required_text(&ui, "1/2");
         required_text(&ui, "Mana");
+    }
+}
+
+#[test]
+fn hud_cast_and_telemetry_updates_preserve_hotbar_and_party_tracks() {
+    let source = r#"@fret(1)
+import { FullscreenHud } from "@fret_ui/stories/game/tactical_hud.fret"
+import { CastStatus } from "@fret_ui/game"
+extern readonly debug_on: Bool
+extern readonly phase_id: Int
+export component Scene() {
+    FullscreenHud(viewport: .Handheld, show_perf: debug_on,
+        cast: match phase_id {
+            0 => null,
+            1 => CastStatus::Casting,
+            2 => CastStatus::Completed,
+            3 => CastStatus::Interrupted,
+            _ => CastStatus::Failed,
+        })
+}"#;
+    let module = craft_harness::compile_scene(source, "tactical HUD");
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut store = DataStore::new();
+        let debug = store.path("debug_on");
+        let phase = store.path("phase_id");
+        assert!(store.set(debug, false.into()));
+        assert!(store.set(phase, UiValue::I64(0)));
+        let mut ui = SceneBuilder::from_compiled(module.clone(), [960, 540])
+            .font_scale(scale)
+            .store(store)
+            .mount();
+        let hotbar = only(&ui, Finder::Label("Hotbar"));
+        let idle = required_bounds(&ui, hotbar);
+        let party = keyed(&ui, "party");
+        let mut tracks = Vec::new();
+        for &member in ui.tree.children(party) {
+            let &[bar] = ui.tree.children(member) else {
+                panic!("compact party row")
+            };
+            let &[_, track] = ui.tree.children(bar) else {
+                panic!("vital readout and track")
+            };
+            let rect = required_bounds(&ui, track);
+            assert_hud_contains(required_bounds(&ui, party), rect);
+            tracks.push((rect.x, rect.x + rect.width));
+        }
+        assert_eq!(tracks.len(), 4);
+        assert!(tracks.iter().all(|t| *t == tracks[0]), "{tracks:?}");
+        let mut casting = None;
+        for (index, text) in ["", "1.4 s", "Completed", "Interrupted", "Failed"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(ui.store.set(phase, UiValue::I64(index as i64)), index > 0);
+            ui.pump_until_settled().unwrap();
+            if index == 0 {
+                assert!(ui.tree.find_by_key(ui.root(), "cast").is_none());
+            } else {
+                required_text(&ui, text);
+                let rect = required_bounds(&ui, keyed(&ui, "cast"));
+                assert_eq!(rect, *casting.get_or_insert(rect));
+                assert!(!rects_overlap(rect, idle, 0.));
+            }
+            let combat = |ui: &FretTester| {
+                [
+                    "party",
+                    "toasts",
+                    "auras",
+                    "game-objective",
+                    "relay-pin",
+                    "vitals",
+                    "abilities",
+                    "prompts",
+                ]
+                .map(|key| required_bounds(ui, keyed(ui, key)))
+            };
+            let before = combat(&ui);
+            for enabled in [true, false] {
+                assert!(ui.store.set(debug, enabled.into()));
+                ui.pump_until_settled().unwrap();
+                assert_eq!(required_bounds(&ui, hotbar), idle);
+                assert_eq!(before, combat(&ui));
+                let telemetry = ui.tree.find_by_key(ui.root(), "telemetry");
+                assert_eq!(telemetry.is_some(), enabled);
+                if let Some(id) = telemetry {
+                    let rect = required_bounds(&ui, id);
+                    assert!(
+                        before
+                            .iter()
+                            .all(|&region| !rects_overlap(region, rect, 0.)),
+                        "{rect:?} {before:?}"
+                    );
+                }
+            }
+            assert_eq!(ui.store.evaluation_faults(), Default::default());
+        }
     }
 }

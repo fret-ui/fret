@@ -37,6 +37,7 @@ export component PartyFrame(
     leader_label: String = "Leader",
     downed_label: String = "Downed",
     health_label: String = "Health",
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col &party(
@@ -47,40 +48,48 @@ export component PartyFrame(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
-        HudLabel(label: label, heading: true, role: .heading)
+        if !compact {
+            HudLabel(label: label, heading: true, role: .heading)
+        }
         for member in members key member.id {
             let health = member.downed ? 0.0 : clamp(0.0, member.health, 1.0)
             let status = member.downed ? downed_label : member.status
             col &member_card(
                 w: .fill,
-                pad: $GameTokens.space_sm * $GameViewportTokens.scale,
+                pad: compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
                 gap: $GameTokens.space_xs * $GameViewportTokens.scale,
                 bg: $GameTokens.band,
                 border_start_width: 2dp,
                 border_color: member.downed ? $GameTokens.signal.danger : $GameTokens.faction.friendly,
                 role: .listitem,
-                a11y_label: member.name,
+                a11y_label: compact ? f"{member.name}, {member.role_label}{member.leader ? f", {leader_label}" : ""}" : member.name,
             ) as export part member: Skin<Paint, Typography, Motion> {
-                HudLabel(label: member.name, font_weight: 700)
-                flow(dir: .row, wrap: true, gap: $GameTokens.space_xs) {
-                    PartyBadge(label: member.role_label, ink: $GameTokens.muted)
-                    if member.leader {
-                        PartyBadge(label: leader_label, ink: $GameTokens.faction.squad)
-                    }
-                    if status != "" {
-                        PartyBadge(
-                            label: status,
-                            ink: member.downed ? $GameTokens.signal.danger : $GameTokens.accent,
-                        )
+                if !compact {
+                    HudLabel(label: member.name, font_weight: 700)
+                    flow(dir: .row, wrap: true, gap: $GameTokens.space_xs) {
+                        PartyBadge(label: member.role_label, ink: $GameTokens.muted)
+                        if member.leader {
+                            PartyBadge(label: leader_label, ink: $GameTokens.faction.squad)
+                        }
+                        if status != "" {
+                            PartyBadge(
+                                label: status,
+                                ink: member.downed ? $GameTokens.signal.danger : $GameTokens.accent,
+                            )
+                        }
                     }
                 }
                 VitalBar(
+                    w: .fill,
+                    font_size: compact ? $GameTokens.label_size : $GameTokens.label_size * $GameViewportTokens.scale,
+                    line_height: compact ? 1.2x : $GameTokens.line_height,
+                    gap: compact ? 2dp : $GameTokens.space_xs * $GameViewportTokens.scale,
                     backing: false,
-                    label: health_label,
+                    label: compact ? member.name : health_label,
                     current: health,
                     ghost: member.downed ? 0.0 : member.ghost,
                     shield: member.downed ? 0.0 : member.shield,
-                    readout: f"{health * 100.0:.0}%",
+                    readout: compact && status != "" ? status : f"{health * 100.0:.0}%",
                 )
             }
         }

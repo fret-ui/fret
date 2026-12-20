@@ -124,7 +124,7 @@ const abilities: List<HotbarSlot> = [
     { id: 1u64, label: "Pulse", binding: "1" },
     { id: 2u64, label: "Ward", binding: "2", cooldown: 0.42, cooldown_text: "4 s" },
     { id: 3u64, label: "Blink", binding: "3" },
-    { id: 4u64, label: "Medkit", binding: "4", count: 3 },
+    { id: 4u64, label: "Heal", binding: "4", count: 3 },
 ]
 
 component RelayBackdrop() {
@@ -178,7 +178,20 @@ component RelayBackdrop() {
     }
 }
 
-export component FullscreenHud(viewport: game::HudViewport = .Desktop, show_hud: Bool = true) {
+// The host supplies AuraStrip.effects_value() and overflow_count() in the same update.
+export component FullscreenHud(
+    viewport: game::HudViewport = .Desktop,
+    show_hud: Bool = true,
+    show_perf: Bool = false,
+    objective: String = "Restore the relay",
+    caption: String = "",
+    cast: game::CastStatus? = .Casting,
+    effects: List<game::AuraEffect> = [
+        { id: 2u64, label: "Chilled", polarity: .Debuff },
+        { id: 1u64, label: "Rally", stacks: 2, remaining_seconds: 8.3 },
+    ],
+    overflow_count: Int = 0,
+) {
     stack(w: 100vw, h: 100vh)
         @theme(
             apply: [
@@ -188,21 +201,45 @@ export component FullscreenHud(viewport: game::HudViewport = .Desktop, show_hud:
                 $env.prefers_high_contrast ? game::hud_high_contrast : null,
             ],
         ) {
-        RelayBackdrop()
+        slot backdrop {
+            RelayBackdrop()
+        }
         if show_hud {
             game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
                 fill content {
-                    game::ObjectiveBanner(
-                        title: "Restore the relay",
-                        progress: 0.65,
-                        urgency: .Urgent,
-                        w: 44%,
-                        anchor: .top,
-                    )
+                    // Leave a 1% gutter between each flank and the central 50% lane.
+                    col(w: 50%, anchor: .top, gap: 4dp, align_x: .center) {
+                        game::ObjectiveBanner(
+                            title: objective,
+                            progress: 0.65,
+                            urgency: .Urgent,
+                            compact: true,
+                            w: .fill,
+                        )
+                        if caption != "" {
+                            game::SubtitleOverlay(
+                                key: "subtitles",
+                                caption: caption,
+                                compact: true,
+                                w: .fill,
+                            )
+                        }
+                        game::WorldMarkerPin(
+                            key: "relay-pin",
+                            label: "North relay · 142 m",
+                            faction: .Friendly,
+                            font_size: $game::GameTokens.label_size,
+                            line_height: 1.2x,
+                            pad_y: 1dp,
+                        )
+                    }
                     game::PartyFrame(
                         key: "party",
-                        w: 25%,
+                        compact: true,
+                        w: 24%,
                         anchor: .top_start,
+                        pad: 6dp,
+                        gap: 4dp,
                         members: [
                             {
                                 id: 1u64,
@@ -212,90 +249,133 @@ export component FullscreenHud(viewport: game::HudViewport = .Desktop, show_hud:
                                 shield: 0.32,
                                 leader: true,
                             },
-                            { id: 2u64, name: "Moss", role_label: "Medic", downed: true },
+                            { id: 2u64, name: "Ash", role_label: "Medic", downed: true },
+                            { id: 3u64, name: "Kestrel", role_label: "Scout", health: 0.85 },
+                            {
+                                id: 4u64,
+                                name: "Bo",
+                                role_label: "Engineer",
+                                health: 1.0,
+                                shield: 0.5,
+                            },
                         ],
                     )
-                    col(w: 26%, anchor: .top_end, gap: $game::GameTokens.space_lg) {
-                        game::PerfOverlay(
-                            key: "telemetry",
-                            fps: 120.0,
-                            frame_ms: 8.3,
-                            draw_calls: 28,
-                            memory_mib: 312.4,
-                            w: .fill,
-                        )
+                    col(w: 24%, anchor: .top_end, gap: 8dp) {
                         game::ToastQueue(
                             key: "toasts",
                             w: .fill,
-                            notifications: [
-                                {
-                                    id: 1u64,
-                                    kind: .Loot,
-                                    title: "Relay key",
-                                    detail: "Added to your pack",
-                                },
-                                { id: 2u64, kind: .System, title: "Checkpoint saved" },
-                            ],
+                            notifications: [{ id: 1u64, kind: .Loot, title: "Relay key" }],
                         )
+                        game::AuraStrip(
+                            key: "auras",
+                            compact: true,
+                            w: .fill,
+                            font_size: $game::GameTokens.label_size,
+                            effects: effects,
+                            overflow_count: overflow_count,
+                        )
+                        if show_perf {
+                            game::PerfOverlay(key: "telemetry", compact: true, fps: 120.0, pad: 4dp)
+                        }
                     }
-                    game::WorldMarkerPin(
-                        key: "relay-pin",
-                        label: "North relay",
-                        distance: "142 m",
-                        faction: .Friendly,
-                        anchor: .center,
-                        offset_y: -16vh,
-                    )
                     col(
                         key: "vitals",
                         w: 24%,
                         anchor: .bottom_start,
                         gap: 6dp,
+                        pad: 6dp,
                         skin: game::HudPanelSkin,
                     ) {
                         game::VitalBar(
-                            label: "Health",
+                            label: "HP",
                             current: 0.74,
                             ghost: 0.89,
                             shield: 0.13,
                             readout: "740 / 1000",
                             backing: false,
                             w: .fill,
+                            font_size: $game::GameTokens.label_size,
                         )
                         game::VitalBar(
-                            label: "Energy",
+                            label: "MP",
                             kind: .Mana,
                             current: 0.48,
                             readout: "48 / 100",
                             backing: false,
                             w: .fill,
+                            font_size: $game::GameTokens.label_size,
                         )
                     }
+                    // Keep 6dp below the action targets for their outward focus rings.
                     col(
                         key: "abilities",
-                        w: 46%,
+                        w: 50%,
                         anchor: .bottom,
                         align_x: .center,
                         gap: 6dp,
-                        pad_bottom: 8dp,
+                        pad_bottom: 6dp,
                     ) {
-                        game::AuraStrip(
-                            effects: [
-                                { id: 1u64, label: "Rally", stacks: 2, remaining_seconds: 8.3 },
-                                { id: 2u64, label: "Chilled", polarity: .Debuff },
-                            ],
-                        )
-                        game::CastBar(
-                            spell: "Arc relay",
-                            progress: 0.58,
-                            remaining_seconds: 1.4,
+                        if let state_now = cast {
+                            game::CastBar(
+                                key: "cast",
+                                compact: true,
+                                spell: "Arc relay",
+                                status: state_now,
+                                progress: 0.58,
+                                remaining_seconds: 1.4,
+                                w: .fill,
+                            )
+                        }
+                        Hotbar(
+                            slots: abilities,
+                            current: 1u64,
+                            align_x: .center,
                             w: .fill,
-                        )
-                        Hotbar(slots: abilities, current: 1u64, align_x: .center, w: .fill)
+                            gap: 8dp,
+                        ) {
+                            override part slot {
+                                when .disabled { opacity: 1.0 }
+                            }
+                            fill face(item: ability, activation: action_state) {
+                                col(
+                                    w: .fill,
+                                    h: .fill,
+                                    align_x: .center,
+                                    align_y: .center,
+                                    gap: 4dp,
+                                    color: $game::GameTokens.ink,
+                                    font_size: 0.8125rem,
+                                    line_height: 1.2x,
+                                ) {
+                                    text(ability.label, font_weight: 700, selectable: false)
+                                    row(
+                                        align_y: .center,
+                                        gap: 4dp,
+                                        direction: .ltr,
+                                        font_numeric: .tabular,
+                                    ) {
+                                        text(
+                                            ability.binding ?? "",
+                                            color: $game::GameTokens.accent,
+                                            selectable: false,
+                                        )
+                                        if let amount = ability.count {
+                                            text(f"×{amount}", selectable: false)
+                                        }
+                                        if !action_state.enabled {
+                                            text(
+                                                ability.cooldown_text ?? action_state.badge,
+                                                selectable: false,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     game::PromptLegend(
                         key: "prompts",
-                        w: 23%,
+                        w: 24%,
                         anchor: .bottom_end,
                         prompts: prompts,
                         device: viewport == game::HudViewport::Desktop ? .Keyboard : .Gamepad,
