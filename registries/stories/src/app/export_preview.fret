@@ -1,0 +1,202 @@
+// fret-story {"schema": 1, "title": "Export Preview", "symbols": ["PageHeader", "FieldGroup", "SettingsRow", "ActionBar", "SegmentedControl", "Slider", "Switch", "ProgressBar"], "viewport": [720, 760]}
+@fret(1)
+@story("app.export-preview")
+
+import "@fret_ui/app/core" as app
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+export import "./support/themes/index.fret"
+
+export struct ExportUpdate {
+    attempt: Int
+    progress: Number = 0.0
+    complete: Bool = false
+    error: String = ""
+}
+
+// A host supplies an idle update (attempt 0), then reports progress or failure for each attempt.
+extern readonly export_update: ExportUpdate? = "export_preview.update"
+
+action request_export(
+    attempt: Int,
+    filename: String,
+    format: String,
+    quality: Number,
+    alpha: Bool,
+    profile: Bool,
+) = "export_preview.export"
+
+action cancel_export(attempt: Int) = "export_preview.cancel"
+
+const formats: List<app::ChoiceItem> = [
+    { id: 1u64, label: "PNG" },
+    { id: 2u64, label: "JPEG" },
+    { id: 3u64, label: "WebP" },
+]
+
+export component ExportPreviewWorkbench() {
+    state filename: String = "Atlas preview"
+    state format: RowKey? = 1u64
+    state quality: Number = 85.0
+    state alpha: Bool = true
+    state profile: Bool = true
+    state attempt: Int = 0
+    state submitted: Bool = false
+    let update = submitted && export_update?.attempt == attempt ? export_update : null
+    let error = update?.error ?? ""
+    let complete = submitted && (export_update == null || (update?.complete ?? false))
+    let busy = submitted && !complete && error == ""
+    let extension = match format { 2u64 => "jpeg", 3u64 => "webp", _ => "png" }
+    let supports_alpha = format != 2u64
+
+    app::Form(
+        label: "Export settings",
+        show_label: false,
+        w: 100%,
+        h: 100vh,
+        pad: $app::AppTokens.space.lg,
+        gap: $app::AppTokens.space.md,
+        bg: $app::AppTokens.surface.base,
+        text_style: $app::AppTokens.font.body,
+    ) @theme(apply: app::regular) {
+        on submit => {
+            if !busy && filename != "" {
+                set attempt = attempt + 1
+                set submitted = true
+                emit request_export(
+                    attempt: attempt,
+                    filename: filename,
+                    format: extension,
+                    quality: quality,
+                    alpha: supports_alpha && alpha,
+                    profile: profile,
+                )
+            }
+        }
+        fill {
+            app::PageHeader(
+                title: "Export preview",
+                description: "Prepare a shareable image of the Atlas project.",
+            ) {
+                fill status {
+                    app::Badge(label: "Image", tone: .Neutral)
+                }
+            }
+            scroll_view(w: 100%, h: 1fr, axis: .y, a11y_label: "Export options") {
+                app::FieldGroup(title: "Output", error: error, message_mode: .ReplaceHint) {
+                    app::Input(
+                        label: "File name",
+                        description: "The format determines the file extension.",
+                        required: true,
+                        required_message: "Enter a file name.",
+                        value <=> filename,
+                        disabled: busy,
+                    )
+                    app::SegmentedControl(
+                        label: "Image format",
+                        items: formats,
+                        selected <=> format,
+                        equal_width: true,
+                        disabled: busy,
+                    )
+                    app::Slider::<Number>(
+                        label: "Quality",
+                        value <=> quality,
+                        value_text: f"{quality:.0}%",
+                        disabled: busy,
+                    )
+                    app::SettingsRow(
+                        label: "Background",
+                        description: supports_alpha ? "Keep the canvas alpha channel." : "JPEG uses a solid background.",
+                        divider: true,
+                    ) {
+                        app::Switch(
+                            label: "Transparent",
+                            checked <=> alpha,
+                            w: 46%,
+                            disabled: busy || !supports_alpha,
+                        )
+                    }
+                    app::SettingsRow(
+                        label: "Color profile",
+                        description: "Preserve the project’s color space.",
+                    ) {
+                        app::Switch(
+                            label: "Embed profile",
+                            checked <=> profile,
+                            w: 46%,
+                            disabled: busy,
+                        )
+                    }
+                    if submitted && error == "" {
+                        fieldset(a11y_label: "Export status") {
+                            app::ProgressBar(
+                                label: "Export progress",
+                                value: complete ? 100.0 : update?.progress ?? 0.0,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        fill submit {
+            app::ActionBar() {
+                fill leading {
+                    if complete {
+                        text(
+                            "Export complete",
+                            w: 100%,
+                            role: .status,
+                            overflow_wrap: .anywhere,
+                            selectable: false,
+                        )
+                    } else {
+                        text(
+                            f"{filename}.{extension}",
+                            w: 100%,
+                            overflow_wrap: .anywhere,
+                            selectable: true,
+                        )
+                    }
+                }
+                fill secondary {
+                    if busy {
+                        col(w: clamp(0dp, 8rem, 100%)) {
+                            app::Button(label: "Cancel", variant: .Outline, block: true) {
+                                on activate => {
+                                    set submitted = false
+                                    emit cancel_export(attempt)
+                                }
+                            }
+                        }
+                    }
+                }
+                fill primary {
+                    let caption = busy ? "Exporting…" : (
+                        error != "" ? "Retry export" : "Export image"
+                    )
+                    button(
+                        w: clamp(0dp, 10rem, 100%),
+                        align_x: .center,
+                        align_y: .center,
+                        gap: $app::AppTokens.space.xs,
+                        skin: [app::ButtonSurfaceSkin, app::ButtonSizeSkin],
+                        a11y_label: caption,
+                        disabled: busy,
+                        aria_busy: busy,
+                    ) as part trigger {
+                        row(anchor: .center, align_y: .center, gap: $app::AppTokens.space.xs) {
+                            Icon(glyph: $Icons.file, size: 16dp, color: null, a11y: .decorative)
+                            text(caption, overflow_wrap: .anywhere, selectable: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Story() {
+    ExportPreviewWorkbench()
+}

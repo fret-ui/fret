@@ -1,0 +1,137 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+import { FocusSkin } from "./button.fret"
+
+skin ListRowSkin(selected: Bool, disabled: Bool) {
+    let high_contrast = $AppTokens.contrast.high
+    h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
+    pad_x: $AppDensityTokens.control.pad_x
+    pad_y: $AppDensityTokens.control.pad_y
+    radius: $AppTokens.radius.sm
+    border: { width: $AppTokens.space.hairline, color: with_alpha($AppTokens.border.default, 0.0) }
+    text_style: $AppTokens.font.body
+    color: $AppTokens.text.primary
+    text_align: .start
+    when .hover && !.pressed && !.disabled && !disabled && !selected && !.selected {
+        bg: $AppTokens.surface.hover
+    }
+    when selected || .selected {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.accent.selection_mark
+    }
+    when .pressed && !.disabled && !disabled { bg: $AppTokens.surface.pressed }
+    when disabled || .disabled {
+        color: $AppTokens.text.disabled
+        when high_contrast { border_color: $AppTokens.border.strong; border_style: .dashed }
+    }
+    ...FocusSkin(validates: false)
+}
+
+component ListRowText(title: String, subtitle: String, disabled: Bool) {
+    col(w: 1fr, gap: $AppTokens.space.xs, a11y: .decorative) {
+        text(title, w: 100%, font_weight: 550, overflow_wrap: .anywhere, selectable: false)
+            as export part title: Skin<Paint, Typography>
+        if subtitle != "" {
+            text(
+                subtitle,
+                w: 100%,
+                color: disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                font_size: $AppTokens.font.size_sm,
+                overflow_wrap: .anywhere,
+                selectable: false,
+            ) as export part subtitle: Skin<Paint, Typography>
+        }
+    }
+}
+
+component ListRowTrigger(
+    title: String,
+    subtitle: String,
+    label: String,
+    selected: Bool?,
+    disabled: Bool,
+    link: Bool,
+) wraps headless::Button {
+    event activate()
+    row(
+        w: 1fr,
+        gap: $AppTokens.space.sm,
+        align_y: .center,
+        skin: ListRowSkin(selected: selected ?? false, disabled: disabled),
+        disabled: disabled,
+        role: link ? .link : .button,
+        a11y_label: label,
+        aria_pressed: link ? null : selected,
+        hit: .opaque,
+    ) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        slot leading
+        ListRowText(title: title, subtitle: subtitle, disabled: disabled) {
+            export part title = title
+            export part subtitle = subtitle
+        }
+    }
+}
+
+/// Supply item_key and bind the root as an option when a Listbox owns selection.
+/// Standalone rows give their trailing actions their own focus stops.
+export component ListRow(
+    title: String,
+    subtitle: String = "",
+    a11y_label: String? = null,
+    selected: Bool? = null,
+    disabled: Bool = false,
+    item_key: RowKey? = null,
+    link: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event activate()
+    let label = a11y_label ?? title
+    row(
+        w: 100%,
+        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
+        gap: $AppTokens.space.sm,
+        align_y: .center,
+        text_style: $AppTokens.font.body,
+        color: $AppTokens.text.primary,
+        ...root,
+        item_key: item_key,
+        a11y_label: item_key != null ? label : null,
+        disabled: disabled,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        when item_key != null {
+            skin: ListRowSkin(selected: selected ?? false, disabled: disabled)
+            hit: .opaque
+            when .active && !.disabled {
+                box_shadow: { inset: true, spread: 2px, color: $AppTokens.border.strong }
+            }
+        }
+        if item_key != null {
+            slot leading
+            ListRowText(title: title, subtitle: subtitle, disabled: disabled) {
+                export part title = title
+                export part subtitle = subtitle
+            }
+        } else {
+            ListRowTrigger(
+                title: title,
+                subtitle: subtitle,
+                label: label,
+                selected: selected,
+                disabled: disabled,
+                link: link,
+            ) as export part trigger = trigger {
+                on activate => emit self::activate()
+                export part title = title
+                export part subtitle = subtitle
+                fill leading(relay: true) {
+                    slot leading
+                }
+            }
+        }
+        slot trailing
+    }
+}

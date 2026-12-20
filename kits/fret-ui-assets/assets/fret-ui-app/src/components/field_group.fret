@@ -1,0 +1,86 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+import { FieldMessageMode, form_message_mode } from "./field.fret"
+
+export component FieldGroup(
+    title: String,
+    description: String = "",
+    message_mode: FieldMessageMode? = null,
+    hint: String = "",
+    error: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume form_message_mode as inherited_mode
+    let mode = message_mode ?? inherited_mode
+    col(
+        w: 100%,
+        h: .fit,
+        gap: $AppTokens.space.sm + $AppDensityTokens.control.pad_y,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        text_align: .start,
+        role: .group,
+        labelled_by: &heading,
+        described_by: description != "" ? &group_description : null,
+        ...root,
+    ) as export part root: Skin<Layout, Paint> {
+        provide form_message_mode: mode
+        flow(w: 100%, dir: .row, wrap: true, align_y: .center, gap: $AppTokens.space.sm) {
+            col(w: clamp(0dp, .fit, 100%), gap: $AppTokens.space.xs) {
+                text &heading(
+                    title,
+                    w: 100%,
+                    font_size: $AppTokens.font.size_xl,
+                    font_weight: 650,
+                    role: .heading,
+                    overflow_wrap: .anywhere,
+                    selectable: false,
+                ) as export part title: Skin<Paint, Typography>
+                if description != "" {
+                    text &group_description(
+                        description,
+                        w: 100%,
+                        color: $AppTokens.text.secondary,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    ) as export part description: Skin<Paint, Typography>
+                }
+            }
+            slot header_action
+        }
+        col(w: 100%, gap: $AppDensityTokens.control.pad_x)
+            as export part body: Skin<Layout, Paint> {
+            slot
+        }
+        if hint != "" && (error == "" || mode != .ReplaceHint) {
+            text(
+                hint,
+                w: 100%,
+                color: $AppTokens.text.secondary,
+                font_size: $AppTokens.font.size_sm,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            ) as export part hint: Skin<Paint, Typography>
+        }
+        if error != "" {
+            text(
+                error,
+                w: 100%,
+                role: .alert,
+                a11y_live: .assertive,
+                color: $AppTokens.status.danger_ink,
+                bg: $AppTokens.status.danger_tint,
+                radius: $AppTokens.radius.sm,
+                pad_x: $AppDensityTokens.control.pad_x,
+                pad_y: $AppDensityTokens.control.pad_y,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            ) as export part error: Skin<Paint, Typography>
+        } else if mode == .Reserve {
+            spacer(h: $AppTokens.font.size_md * 1.4 + 2 * $AppDensityTokens.control.pad_y)
+        }
+    }
+}

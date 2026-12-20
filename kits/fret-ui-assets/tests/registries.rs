@@ -16,6 +16,8 @@ mod app_gallery;
 mod app_inputs;
 #[path = "registries/app_navigation.rs"]
 mod app_navigation;
+#[path = "registries/app_patterns.rs"]
+mod app_patterns;
 #[path = "registries/catalog.rs"]
 mod catalog;
 #[path = "registries/component_behavior/mod.rs"]
