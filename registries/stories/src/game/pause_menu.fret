@@ -10,6 +10,7 @@ export component Story() {
     row(w: 100%, h: 100vh, align_y: .stretch) {
         stack(key: "play-pane", w: clamp(0dp, 50%, 320dp), bg: $GameTokens.band) {
             PauseMenuShell(open: paused, status: "Mission paused") {
+                on dismiss => set paused = false
                 fill content {
                     col(w: .fill, pad: 16dp, gap: 12dp) {
                         ObjectiveBanner(title: "Secure the relay", progress: 0.45)

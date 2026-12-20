@@ -795,3 +795,81 @@ export component SplitHud() {
         "TV title-safe HudSafeFrame must leave 90% inner area (432x486), got {inner_bounds:?}"
     );
 }
+
+#[test]
+fn pause_menu_shell_and_prompt_legend_honor_dismiss_and_unified_device_projection() {
+    let source = br#"@fret(1)
+
+import { GameTokens, HudButton, PauseMenuShell, PromptBinding, PromptDevice, PromptLegend } from "@fret_ui/game"
+
+extern readonly device: PromptDevice = "device"
+extern readonly prompts: List<PromptBinding> = "prompts"
+
+export component PauseWithPrompts() {
+    state paused: Bool = true
+    stack(w: 100%, h: 100%, bg: $GameTokens.curtain) {
+        PauseMenuShell(open: paused, title: "Paused", status: "Ready") {
+            on dismiss => set paused = false
+            fill content {
+                col(pad: 12dp, gap: 8dp) {
+                    PromptLegend(key: "legend", prompts: prompts, device: device)
+                }
+            }
+            fill actions {
+                HudButton(key: "resume", label: "Resume") {
+                    on press => set paused = false
+                }
+            }
+        }
+    }
+}
+"#;
+    let mut map = fret_game::SeatBindingMap::new();
+    map.set_bindings([
+        fret_game::UnifiedBinding::hotbar_slot(1u64, "Attack", "1", "X"),
+        fret_game::UnifiedBinding::new(2u64, "Pause", "Esc", "B"),
+    ]);
+    let mut store = DataStore::new();
+    let device_path = store.path("device");
+    let prompts_path = store.path("prompts");
+    let bootstrap = UiTree::new();
+    map.project_seat(&bootstrap, fret_core::SeatId::PRIMARY)
+        .publish_to_store(&mut store, device_path, None, Some(prompts_path));
+
+    let mut ui = mount(fixture(source), "PauseWithPrompts", (640.0, 360.0), store);
+    ui.pump_until_settled().unwrap();
+    assert_eq!(ui.tree.surface_layers(ui.root()).count(), 1);
+
+    // Dismiss via Escape -> overlay closes cleanly.
+    let resp = ui.dispatch(fret_core::InputEvent::KeyDown {
+        stroke: fret_core::KeyStroke::logical(
+            fret_core::KeyCode::Escape,
+            fret_core::Modifiers::default(),
+        ),
+        repeat: false,
+    });
+    assert!(resp.consumed);
+    let attempts: Vec<_> = ui.tree.drain_dismiss_attempts().collect();
+    assert_eq!(attempts.len(), 1);
+    assert!(ui.tree.resolve_dismiss_attempt(attempts[0], true));
+    ui.pump_until_settled().unwrap();
+    assert_eq!(ui.tree.surface_layers(ui.root()).count(), 0);
+
+    // Switch primary seat to Xbox gamepad and verify PromptLegend updates cleanly.
+    map.set_seat_gamepad_style(
+        &mut ui.tree,
+        fret_core::SeatId::PRIMARY,
+        fret_game::GamepadGlyphStyle::Xbox,
+    );
+    map.set_seat_device(
+        &mut ui.tree,
+        fret_core::SeatId::PRIMARY,
+        fret_core::ActiveInputDevice::Gamepad,
+    );
+    map.project_seat(&ui.tree, fret_core::SeatId::PRIMARY)
+        .publish_to_store(&mut ui.store, device_path, None, Some(prompts_path));
+    pump(&mut ui);
+    assert!(matching_text(&ui, "X").next().is_some());
+    assert!(matching_text(&ui, "B").next().is_some());
+    assert_clean_layout(&ui, "pause dismiss + unified xbox prompts");
+}

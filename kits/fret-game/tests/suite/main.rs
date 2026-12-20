@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod chat_prompts;
 mod combat;
 mod foundation;
 mod spatial_inventory;
