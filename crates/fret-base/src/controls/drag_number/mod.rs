@@ -951,14 +951,17 @@ impl DragNumber {
                     accepted,
                     self.value(value),
                     self.step * steps,
-                    ChangeReason::StepKey,
+                    ChangeReason::Programmatic,
                 );
             }
             (SemanticsActions::INCREMENT | SemanticsActions::DECREMENT, Some(value)) => (
                 numeric.action_value(SemanticsActions::SET_VALUE, Some(value))?,
-                ChangeReason::StepKey,
+                ChangeReason::Programmatic,
             ),
-            (action, None) => (numeric.action_value(action, None)?, ChangeReason::StepKey),
+            (action, None) => (
+                numeric.action_value(action, None)?,
+                ChangeReason::Programmatic,
+            ),
             _ => return None,
         };
         Some(EditProposal::absolute(

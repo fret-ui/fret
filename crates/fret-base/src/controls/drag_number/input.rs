@@ -697,6 +697,7 @@ impl BaseRuntime {
         {
             return None;
         }
+        let reason = proposal.reason;
         let mut peers = SmallVec::<[_; 3]>::new();
         // A zero leader has no finite scale. Step it independently until it has a baseline.
         if number.proportional
@@ -734,12 +735,12 @@ impl BaseRuntime {
                 peers.push((
                     peer,
                     peer_origin,
-                    EditProposal::absolute(value, EditPhase::Commit, ChangeReason::StepKey),
+                    EditProposal::absolute(value, EditPhase::Commit, reason),
                 ));
             }
         }
         if retry {
-            self.cancel_edit(tree, id, false, ChangeReason::StepKey);
+            self.cancel_edit(tree, id, false, reason);
         }
         if peers.is_empty() {
             return self.commit_atomic_edit_with(
@@ -751,7 +752,7 @@ impl BaseRuntime {
                 |_, _, _, _| {},
             );
         }
-        let key = self.begin_edit(tree, id, origin, ChangeReason::StepKey)?;
+        let key = self.begin_edit(tree, id, origin, reason)?;
         let mut ids: SmallVec<[ControlId; 4]> = smallvec![id];
         let staged = self.preview_edit(tree, id, proposal).is_some()
             && peers.into_iter().all(|(peer, origin, proposal)| {
@@ -774,7 +775,7 @@ impl BaseRuntime {
             return Some(key);
         }
         for member in ids {
-            self.cancel_edit(tree, member, false, ChangeReason::StepKey);
+            self.cancel_edit(tree, member, false, reason);
             self.project(tree, member);
         }
         None

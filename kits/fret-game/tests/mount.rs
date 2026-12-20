@@ -58,10 +58,17 @@ version = "1.0.0"
 role = "app"
 entry = "src/play_in_editor.fret"
 
+[dependencies]
+"@fret_ui/icons" = { path = "../icons" }
+
 [fonts.families]
 "Inter Variable" = { files = ["fonts/InterVariable.ttf"], fallback = ["Inter", "Noto Sans", "system-ui", "sans-serif"] }
 "#
             .to_vec(),
+        ),
+        (
+            "icons/fret.toml".into(),
+            include_bytes!("../../../registries/fret-ui-icons/fret.toml").to_vec(),
         ),
         (
             "app/fonts/InterVariable.ttf".into(),
@@ -101,6 +108,27 @@ entry = "src/play_in_editor.fret"
         "themes/tv.fret",
         "themes/high_contrast.fret",
     );
+    let mut icons = fret_ui_assets::BuiltinAssetProvider::new();
+    let icons_pkg = icons
+        .manifest()
+        .packages
+        .iter()
+        .find(|pkg| pkg.package_id == "@fret_ui/icons")
+        .expect("embedded @fret_ui/icons package");
+    for entry in &icons_pkg.assets {
+        let Some(rel) = entry.uri.strip_prefix("@fret_ui/icons/") else {
+            continue;
+        };
+        if rel == "fret.toml" {
+            continue;
+        }
+        let fret_data::asset::AssetStatus::Ready { bytes, .. } =
+            fret_data::asset::AssetProvider::fetch(&mut icons, &entry.uri)
+        else {
+            panic!("missing embedded icon asset {}", entry.uri);
+        };
+        files.push((format!("icons/{rel}"), bytes.as_ref().to_vec()));
+    }
     files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     UiBlueprint::from_package_files_with_tags("app", files, GAME_TAGS).unwrap()
 }

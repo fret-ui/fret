@@ -83,6 +83,7 @@ export(package) component VectorRow(
     unit: String? = null,
     inout proportional: Bool = false,
     inout linked: Bool = false,
+    has_linked: Bool = false,
     increase_label: String = "Increase",
     decrease_label: String = "Decrease",
     show_steppers: Bool = false,
@@ -107,7 +108,7 @@ export(package) component VectorRow(
     event copy()
     event toggle_proportional()
 
-    let effective_proportional = (is_provided(linked) ? linked : proportional) && !wrap_around
+    let effective_proportional = (has_linked ? linked : proportional) && !wrap_around
     // Each joined field owns a handle, two borders and a readable numeric editor.
     // Compare in dp. Budget two 1px borders and a 2px inter-field gap.
     let stepper = show_steppers ? ($env.pointer_coarse ? 44 : 22) : 0
@@ -177,7 +178,7 @@ export(package) component VectorRow(
                     border_style: link_disabled && $env.prefers_high_contrast ? .dashed : .solid,
                 ) {
                     on change(value) => {
-                        if is_provided(linked) {
+                        if has_linked {
                             emit write_intent(linked, value)
                         } else {
                             emit write_intent(proportional, value)
@@ -427,6 +428,7 @@ export component Vec3Row(
         unit: unit,
         proportional <=>? proportional,
         linked <=>? linked,
+        has_linked: is_provided(linked),
         increase_label: increase_label,
         decrease_label: decrease_label,
         show_steppers: show_steppers,

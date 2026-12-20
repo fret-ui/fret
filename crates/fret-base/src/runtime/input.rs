@@ -2062,18 +2062,28 @@ impl BaseRuntime {
                 match &control.behavior {
                     Behavior::DragNumber(number) if self.number_input(target).is_some() => {
                         let proposal = number.semantic_proposal(&control.accepted, request)?;
-                        return self.commit_atomic_edit(
-                            tree,
-                            store,
-                            id,
-                            EditOrigin {
-                                target,
-                                surface,
-                                seat,
-                                source: ChangeSource::Programmatic,
-                            },
-                            proposal,
-                        );
+                        let origin = EditOrigin {
+                            target,
+                            surface,
+                            seat,
+                            source: ChangeSource::Programmatic,
+                        };
+                        if matches!(
+                            request.action,
+                            SemanticsActions::INCREMENT | SemanticsActions::DECREMENT
+                        ) {
+                            if !self.value_edit_allowed(
+                                tree,
+                                store,
+                                id,
+                                origin,
+                                Some(&proposal.value),
+                            ) {
+                                return None;
+                            }
+                            return self.commit_number_step(tree, store, id, origin, proposal);
+                        }
+                        return self.commit_atomic_edit(tree, store, id, origin, proposal);
                     }
                     Behavior::Range(_) => {
                         return self.semantic_range(tree, store, surface, seat, request);

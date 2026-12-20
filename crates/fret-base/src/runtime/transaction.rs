@@ -2109,7 +2109,10 @@ impl BaseRuntime {
         }
         if group.members.iter().all(|member| {
             matches!(member.state, Deferred(WriteRoute::LocalPath(path)) if store.vector_projection(path).is_none())
-                && self.controls[member.key.control].reason() == ChangeReason::StepKey
+                && matches!(
+                    self.controls[member.key.control].reason(),
+                    ChangeReason::StepKey | ChangeReason::Programmatic
+                )
         }) && !self.commit_local_steps(tree, store, &mut group.members) {
             self.cancel_pending_scrub_group(tree, group, None, ChangeReason::CaptureLost);
             return false;
