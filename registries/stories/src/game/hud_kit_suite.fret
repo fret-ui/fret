@@ -168,6 +168,7 @@ export component Story() {
                 col(w: clamp(268dp, 1fr, .unbounded), h: 220dp, bg: $GameTokens.band)
                     @input_seat(.player_two) {
                     hud::SeatModalHost(open: paused, title: "Player 2 paused") {
+                        on dismiss => set paused = false
                         fill content {
                             col(pad: 12dp, gap: 8dp) {
                                 HudLabel(label: "Player 2", heading: true)
@@ -190,13 +191,19 @@ export component Story() {
 
 component ChatDemo() {
     state draft: String = ""
+    state following: Bool = false
     state message_seq: RowKey = 3u64
     state messages: List<hud::ChatMessage> = [
         { id: 1u64, author: "Iris", body: "Holding the north gate." },
         { id: 2u64, author: "Moss", body: "On my way." },
     ]
     col(w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale), gap: $GameTokens.space_xs) {
-        hud::ChatOverlay(messages: messages, draft <=> draft, label: "Chat history")
+        hud::ChatOverlay(
+            messages: messages,
+            draft <=> draft,
+            auto_follow: following,
+            label: "Chat history",
+        )
         ChatComposer(draft <=> draft) {
             on send(message) => {
                 set messages = append_chat(
@@ -204,6 +211,7 @@ component ChatDemo() {
                     { id: message_seq, author: "You", body: message },
                 )
                 set message_seq = message_seq + 1u64
+                set following = true
                 set draft = ""
             }
         }

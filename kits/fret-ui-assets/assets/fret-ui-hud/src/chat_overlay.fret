@@ -52,12 +52,23 @@ export component ChatOverlay(
     placeholder: String = "Type a message…",
     send_label: String = "Send",
     normalized_draft: String? = null,
+    auto_follow: Bool = true,
+    pinned_to_bottom: Bool = true,
+    anchor_message_id: RowKey? = null,
+    unread_count: Int = 0,
+    unread_label: String? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event send(String)
     event close()
+    event jump_to_latest()
 
     let message = normalized_draft ?? draft
+    let latest_id: RowKey? = len(messages) > 0 ? messages[len(messages) - 1].id : null
+    let follow_latest = auto_follow && (!open || pinned_to_bottom)
+    let reveal_key: RowKey? = follow_latest ? latest_id : anchor_message_id
+    let default_unread_label = unread_count == 1 ? "1 new message" : f"{unread_count} new messages"
+    let resolved_unread_label = (unread_label ?? "") != "" ? unread_label ?? "" : default_unread_label
     col &chat(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
@@ -79,7 +90,10 @@ export component ChatOverlay(
         }
         if len(messages) > 0 {
             scroll_view &log(
+                key: "hud-chat-log",
                 axis: .y,
+                overscroll: .contain,
+                ensure_visible_key: reveal_key,
                 w: .fill,
                 h: clamp(0dp, .fit, 132dp),
                 focusable: open,
@@ -99,7 +113,14 @@ export component ChatOverlay(
                     }
                 }
                 for entry in messages key entry.id {
-                    row(w: .fill, h: .fit, role: .listitem, gap: $GameTokens.space_xs) {
+                    row(
+                        key: entry.id,
+                        item_key: entry.id,
+                        w: .fill,
+                        h: .fit,
+                        role: .listitem,
+                        gap: $GameTokens.space_xs,
+                    ) {
                         if entry.author != "" {
                             HudLabel(
                                 label: entry.author,
@@ -110,6 +131,14 @@ export component ChatOverlay(
                         }
                         text(entry.body, w: 1fr, overflow_wrap: .anywhere, selectable: true)
                     }
+                }
+            }
+        }
+        if open && !pinned_to_bottom && unread_count > 0 && len(messages) > 0 {
+            row(w: .fill, align_x: .center) {
+                HudButton(key: "hud-chat-jump-latest", label: resolved_unread_label, w: .fit)
+                    as export part unread_pill = trigger: Skin<Paint, Typography, Motion> {
+                    on press => emit self::jump_to_latest()
                 }
             }
         }

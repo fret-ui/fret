@@ -17,6 +17,7 @@ pub mod minimap;
 pub mod mount;
 pub mod narrative;
 pub mod particles;
+pub mod prompts;
 pub mod resource_bar;
 #[cfg(feature = "graph")]
 pub mod skill_graph;
@@ -27,6 +28,10 @@ pub mod telemetry;
 pub mod touch;
 
 pub use mount::GAME_TAGS;
+pub use prompts::{
+    ActiveDevicePrompts, GamepadGlyphStyle, HotbarSlotBinding, PromptLegendEntry, SeatBindingMap,
+    SeatPromptDevice, UnifiedBinding,
+};
 pub use stack::{
     ActionDispatchOutcome, ActionPrompt, ActionPropagation, ActionTrigger, LayerActionBinding,
     LayerActionPolicy,
