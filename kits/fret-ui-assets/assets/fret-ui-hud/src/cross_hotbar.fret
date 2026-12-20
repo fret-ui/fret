@@ -126,6 +126,7 @@ component FaceSlotButton(
                     }
                     HudLabel(
                         label: label,
+                        direction: $view.is_rtl ? .rtl : .ltr,
                         key: "slot-label",
                         text_align: .center,
                         color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
@@ -134,6 +135,8 @@ component FaceSlotButton(
                         text(
                             status,
                             key: "slot-status",
+                            direction: $view.is_rtl ? .rtl : .ltr,
+                            text_align: .center,
                             color: activation.enabled ? activation_ink(activation.reason) : mix_color(
                                 activation_ink(activation.reason),
                                 $GameTokens.muted,
@@ -238,23 +241,31 @@ export component CrossHotbar(
     left: CrossHotbarSet? = null,
     right: CrossHotbarSet? = null,
     active: CrossTrigger? = null,
-    label: String = "Cross hotbar",
+    label: String = t("fret-ui-hud-cross-hotbar"),
     device: PromptDevice = .Xbox,
-    left_label: String = device == PromptDevice::Touch ? "Left" : prompt_glyph(device, "Q", "LT"),
-    right_label: String = device == PromptDevice::Touch ? "Right" : prompt_glyph(device, "E", "RT"),
+    left_label: String = device == PromptDevice::Touch ? t("fret-ui-hud-cross-left") : prompt_glyph(
+        device,
+        "Q",
+        "LT",
+    ),
+    right_label: String = device == PromptDevice::Touch ? t("fret-ui-hud-cross-right") : prompt_glyph(
+        device,
+        "E",
+        "RT",
+    ),
     north_glyph: String = device == PromptDevice::Touch ? "↑" : prompt_glyph(device, "W", "Y"),
     west_glyph: String = device == PromptDevice::Touch ? "←" : prompt_glyph(device, "A", "X"),
     east_glyph: String = device == PromptDevice::Touch ? "→" : prompt_glyph(device, "D", "B"),
     south_glyph: String = device == PromptDevice::Touch ? "↓" : prompt_glyph(device, "S", "A"),
-    cooldown_label: String = "Cooldown",
-    empty_label: String = "Empty",
+    cooldown_label: String = t("fret-ui-hud-slot-cooldown"),
+    empty_label: String = t("fret-ui-hud-cross-empty"),
     allow_cooldown_queue: Bool = false,
-    resource_shortage_badge: String = "OOM",
-    resource_shortage_label: String = "Insufficient resource",
-    disabled_badge: String = "Disabled",
-    disabled_label: String = "Disabled",
-    queue_ready_label: String = "Queue ready",
-    queued_label: String = "Queued",
+    resource_shortage_badge: String = t("fret-ui-hud-slot-resource-badge"),
+    resource_shortage_label: String = t("fret-ui-hud-slot-resource-shortage"),
+    disabled_badge: String = t("fret-ui-hud-slot-disabled"),
+    disabled_label: String = t("fret-ui-hud-slot-disabled"),
+    queue_ready_label: String = t("fret-ui-hud-slot-queue-ready"),
+    queued_label: String = t("fret-ui-hud-slot-queued"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event activate(trigger: CrossTrigger, ability: RowKey)
@@ -378,6 +389,7 @@ export component CrossHotbar(
                 when container.w < 285dp { w: clamp(0dp, 190dp * $GameViewportTokens.scale, 100%) }
                 HudLabel(
                     label: title,
+                    direction: device == PromptDevice::Touch && $view.is_rtl ? .rtl : .ltr,
                     color: current ? $GameTokens.accent : $GameTokens.muted,
                     font_weight: 700,
                 )

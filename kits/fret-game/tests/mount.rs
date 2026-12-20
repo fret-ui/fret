@@ -1004,27 +1004,39 @@ fn empty_hud_accepts_only_the_store_for_its_mount() {
     .unwrap();
 }
 
-fn live_recipe(entry: &str) -> FretTester {
-    let mut assets = MemoryAssetProvider::default();
+fn insert_live_recipe_game_sources(assets: &mut MemoryAssetProvider, entry: &str) {
+    let manifest = format!(
+        "[package]\nname = \"live-recipe\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/{entry}\"\n\n[i18n]\ncanonical = \"locales/en.ftl\"\n"
+    );
+    assets
+        .insert(
+            "fret.toml",
+            AssetBytes::Shared(manifest.into_bytes().into()),
+        )
+        .unwrap();
     for (path, source) in [
         (
-            "tokens.fret",
+            "locales/en.ftl",
+            include_str!("../../../registries/fret-ui-game/locales/en.ftl"),
+        ),
+        (
+            "src/tokens.fret",
             include_str!("../../../registries/fret-ui-game/src/tokens.fret"),
         ),
         (
-            "themes/desktop.fret",
+            "src/themes/desktop.fret",
             include_str!("../../../registries/fret-ui-game/src/themes/desktop.fret"),
         ),
         (
-            "components/primitives.fret",
+            "src/components/primitives.fret",
             include_str!("../../../registries/fret-ui-game/src/components/primitives.fret"),
         ),
         (
-            "components/combat_vitals.fret",
+            "src/components/combat_vitals.fret",
             include_str!("../../../registries/fret-ui-game/src/components/combat_vitals.fret"),
         ),
         (
-            "game.fret",
+            "src/game.fret",
             "@fret(1)\nexport import \"./tokens.fret\"\nexport import \"./themes/desktop.fret\"\nexport import \"./components/primitives.fret\"\nexport import \"./components/combat_vitals.fret\"\n",
         ),
     ] {
@@ -1032,6 +1044,11 @@ fn live_recipe(entry: &str) -> FretTester {
             .insert(path, AssetBytes::Static(source.as_bytes()))
             .unwrap();
     }
+}
+
+fn live_recipe(entry: &str) -> FretTester {
+    let mut assets = MemoryAssetProvider::default();
+    insert_live_recipe_game_sources(&mut assets, "recipe.fret");
     let source = match entry {
         "ResourceBar" => include_str!("../../../registries/recipes/hud/src/resource_bar.fret"),
         "WorldMarkerPool" => include_str!("../../../registries/recipes/hud/src/world_markers.fret"),
@@ -1047,11 +1064,11 @@ fn live_recipe(entry: &str) -> FretTester {
     .replace("@fret_ui/game", "./game.fret");
     assets
         .insert(
-            "recipe.fret",
+            "src/recipe.fret",
             AssetBytes::Shared(source.into_bytes().into()),
         )
         .unwrap();
-    let uri = assets.package_roots().resolve("recipe.fret").unwrap();
+    let uri = assets.package_roots().resolve("src/recipe.fret").unwrap();
     let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut Default::default())
         .with_custom_tags(GAME_TAGS)
         .load(&uri)
@@ -1235,32 +1252,7 @@ fn resource_recipe_hides_unsampled_overlays_and_projects_from_the_right() {
 
 fn live_recipe_with_wrapper(entry: &str, wrapper: &str) -> FretTester {
     let mut assets = MemoryAssetProvider::default();
-    for (path, source) in [
-        (
-            "tokens.fret",
-            include_str!("../../../registries/fret-ui-game/src/tokens.fret"),
-        ),
-        (
-            "themes/desktop.fret",
-            include_str!("../../../registries/fret-ui-game/src/themes/desktop.fret"),
-        ),
-        (
-            "components/primitives.fret",
-            include_str!("../../../registries/fret-ui-game/src/components/primitives.fret"),
-        ),
-        (
-            "components/combat_vitals.fret",
-            include_str!("../../../registries/fret-ui-game/src/components/combat_vitals.fret"),
-        ),
-        (
-            "game.fret",
-            "@fret(1)\nexport import \"./tokens.fret\"\nexport import \"./themes/desktop.fret\"\nexport import \"./components/primitives.fret\"\nexport import \"./components/combat_vitals.fret\"\n",
-        ),
-    ] {
-        assets
-            .insert(path, AssetBytes::Static(source.as_bytes()))
-            .unwrap();
-    }
+    insert_live_recipe_game_sources(&mut assets, "main.fret");
     let source = match entry {
         "ResourceBar" => include_str!("../../../registries/recipes/hud/src/resource_bar.fret"),
         "WorldMarkerPool" => include_str!("../../../registries/recipes/hud/src/world_markers.fret"),
@@ -1276,17 +1268,17 @@ fn live_recipe_with_wrapper(entry: &str, wrapper: &str) -> FretTester {
     .replace("@fret_ui/game", "./game.fret");
     assets
         .insert(
-            "recipe.fret",
+            "src/recipe.fret",
             AssetBytes::Shared(source.into_bytes().into()),
         )
         .unwrap();
     assets
         .insert(
-            "main.fret",
+            "src/main.fret",
             AssetBytes::Shared(wrapper.as_bytes().to_vec().into()),
         )
         .unwrap();
-    let uri = assets.package_roots().resolve("main.fret").unwrap();
+    let uri = assets.package_roots().resolve("src/main.fret").unwrap();
     let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut Default::default())
         .with_custom_tags(GAME_TAGS)
         .load(&uri)

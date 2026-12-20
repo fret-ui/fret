@@ -67,23 +67,25 @@ export struct InventorySlotView {
 
 export component InventorySlotCard(
     id: RowKey = 0u64,
-    label: String = "Empty",
+    label: String = t("fret-ui-game-empty"),
     quantity: Int = 0,
     icon: AssetRef<Image>? = null,
     rarity: InventoryRarity = .Common,
     show_rarity: Bool = false,
+    rarity_label: String? = null,
     details: String = "",
     cooldown: Number = 0.0,
     selected: Bool = false,
     disabled: Bool = false,
     insufficient_resource: Bool = false,
     allow_cooldown_queue: Bool = false,
-    resource_shortage_badge: String = "OOM",
-    resource_shortage_label: String = "Insufficient resource",
-    disabled_badge: String = "Disabled",
-    disabled_label: String = "Disabled",
-    queue_ready_label: String = "Queue ready",
-    queued_label: String = "Queued",
+    resource_shortage_badge: String = t("fret-ui-game-slot-resource-badge"),
+    resource_shortage_label: String = t("fret-ui-game-slot-resource-shortage"),
+    disabled_badge: String = t("fret-ui-game-slot-disabled"),
+    disabled_label: String = t("fret-ui-game-slot-disabled"),
+    queue_ready_label: String = t("fret-ui-game-slot-queue-ready"),
+    queued_label: String = t("fret-ui-game-slot-queued"),
+    cooldown_label: String = t("fret-ui-game-slot-cooldown"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Button {
     event activate()
@@ -95,7 +97,7 @@ export component InventorySlotCard(
         fraction,
         allow_cooldown_queue,
         false,
-        "Cooldown",
+        cooldown_label,
         resource_shortage_badge,
         resource_shortage_label,
         disabled_badge,
@@ -104,14 +106,26 @@ export component InventorySlotCard(
         queued_label,
     )
     let ink = rarity_ink(rarity)
-    let rarity_name = match rarity {
-        .Legendary => "★ Legendary",
-        .Epic => "◆ Epic",
-        .Rare => "▲ Rare",
-        .Uncommon => "◇ Uncommon",
-        .Common => "● Common",
+    let rarity_glyph = match rarity {
+        .Legendary => "★",
+        .Epic => "◆",
+        .Rare => "▲",
+        .Uncommon => "◇",
+        .Common => "●",
     }
-    let name = show_rarity ? f"{label}, {rarity_name}" : label
+    let rarity_name = rarity_label ?? match rarity {
+        .Legendary => t("fret-ui-game-rarity-legendary"),
+        .Epic => t("fret-ui-game-rarity-epic"),
+        .Rare => t("fret-ui-game-rarity-rare"),
+        .Uncommon => t("fret-ui-game-rarity-uncommon"),
+        .Common => t("fret-ui-game-rarity-common"),
+    }
+    let rarity_text = f"{rarity_glyph} {rarity_name}"
+    let name = show_rarity ? f"{label}, {rarity_text}" : label
+    let stack_description = quantity > 0 ? t(
+        "fret-ui-game-inventory-quantity",
+        args: { count: quantity },
+    ) : null
     col &trigger(
         skin: InventorySlotSkin(
             rarity: rarity,
@@ -125,6 +139,7 @@ export component InventorySlotCard(
         disabled: !activation.enabled,
         arg: id,
         a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",
+        a11y_description: stack_description,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         on press => emit self::activate()
@@ -167,7 +182,7 @@ export component InventorySlotCard(
                     if show_rarity {
                         frame(w: .fill, h: 1.25rem, align_y: .center) {
                             text(
-                                rarity_name,
+                                rarity_text,
                                 w: .fill,
                                 truncate: true,
                                 color: activation.enabled ? ink : $GameTokens.muted,
@@ -208,14 +223,13 @@ export component InventorySlotCard(
                                 $GameTokens.muted,
                                 0.55,
                             ),
-                            direction: .ltr,
                             font_numeric: .tabular,
                             selectable: false,
                         ) as export part status: Skin<Paint, Typography>
                     }
                     if activation.reason == ActivationReason::Cooldown {
                         HudProgress(
-                            label: "Cooldown",
+                            label: cooldown_label,
                             progress: fraction,
                             ink: $GameTokens.signal.warning,
                             h: 3dp,
@@ -253,7 +267,7 @@ component InventoryGridCard(view: InventorySlotView, selected: RowKey?, card_wid
 /// Supply `slot_views` for cards with live details or activation status.
 export component InventoryGrid(
     slots: List<InventorySlot> = [],
-    label: String = "Inventory",
+    label: String = t("fret-ui-game-inventory"),
     selected: RowKey? = null,
     slot_views: List<InventorySlotView>? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,

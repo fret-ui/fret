@@ -10,36 +10,47 @@ import {
 
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
+const unavailable_key: String = ""
+
 export struct RadialItem {
+    /// Stable, non-empty action identifier.
     id: String
     label: String
     disabled: Bool = false
 }
 
-skin RadialWedgeSkin(high_contrast: Bool, cue: HudCueProfile? = null) {
+skin RadialWedgeSkin(unavailable: Bool, high_contrast: Bool, cue: HudCueProfile? = null) {
     bg: $GameTokens.band
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
     color: $GameTokens.ink
-    when .selected {
+    when .selected && !unavailable {
         bg: cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
         border_color: cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
         color: $GameTokens.curtain
     }
-    when high_contrast || $GameTokens.high_contrast { when .disabled { border_style: .dashed } }
-    when .disabled {
+    when unavailable {
         bg: $GameTokens.track
         border_color: $GameTokens.muted
         color: $GameTokens.muted
+        when high_contrast || $GameTokens.high_contrast { border_style: .dashed }
+        when .selected {
+            border_color: $GameTokens.signal.warning
+            border_style: .dashed
+            color: $GameTokens.ink
+        }
     }
 }
 
 component RadialMenuView(
     items: List<RadialItem>,
     short_labels: List<String>,
+    disabled_reasons: List<String?>,
     value: String?,
     default_value: String?,
     label: String,
+    cancel_hint: String,
+    unavailable_label: String,
     size: Int,
     deadzone: Int,
     stick_deadzone: Number?,
@@ -67,6 +78,15 @@ component RadialMenuView(
     // Bound the chip diagonal by both the adjacent-center chord and the wheel rim.
     let chip_span = max(0.0, min(chord - 1.0, diameter - 2.0 * radius - 4.0))
     let hub_span = max(0.0, 2.0 * radius - chip_span - 4.0)
+    let hub_height = hub_span * (size <= 180 ? 0.707 : 0.60)
+    let line_scale = $view.text_a11y_scale * $GameViewportTokens.scale
+    let hub_width = hub_span * (size <= 180 ? 0.707dp : 0.80dp)
+    let hub_line = size <= 180 ? 12.1 : 11.0
+    let hint_line = 9.9
+    let show_hint = cancel_hint != "" && hub_height >= (2 * hub_line + 2 * hint_line + 1) * line_scale
+    let needle_length = max(0.0, radius - chip_span / 2.0 - 2.0)
+    let threshold = max(deadzone * 1.0, drag_through ? confirm_radius ?? 48.0 : 0.0)
+    let aim_ink = cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
 
     stack &wheel(
         w: diameter * 1dp,
@@ -99,23 +119,51 @@ component RadialMenuView(
             phase: .exit,
         )
         as export part wheel: Skin<Paint, Typography, Motion> {
-        on change(id) => emit self::change(id)
+        on change(id) => {
+            // Keyboard confirmation can begin at the menu root, bypassing the sector's read-only flag.
+            if id != unavailable_key {
+                emit self::change(id)
+            }
+        }
         on cancel => emit self::cancel()
         stack(w: .fill, h: .fill, hit: .passthrough, direction: .ltr) {
+            if !disabled && threshold > 0.0 && threshold * 2px < diameter * 1dp {
+                frame(
+                    key: "radial-confirm-ring",
+                    size: threshold * 2px,
+                    anchor: .center,
+                    border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
+                    border_style: .dashed,
+                    radius: 999dp,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+            }
             for item, index in items key item.id {
                 let angle = start_angle * 1deg + 1turn * (1.0 * index / max(1, len(items)))
                 let x = cos(angle) * radius * 1dp
                 let y = sin(angle) * radius * 1dp
+                let disabled_reason = index < len(disabled_reasons) ? disabled_reasons[index] : null
+                let explain = item.disabled && disabled_reason != null
+                let reason = (disabled_reason ?? "") == "" ? unavailable_label : disabled_reason ?? ""
                 stack &sector(
-                    skin: RadialWedgeSkin(high_contrast: $env.prefers_high_contrast, cue: cue),
+                    skin: RadialWedgeSkin(
+                        unavailable: item.disabled,
+                        high_contrast: $env.prefers_high_contrast,
+                        cue: cue,
+                    ),
                     w: chip_span * (crowded ? 0.80dp : 0.916dp),
                     h: crowded ? chip_span * 0.60dp : clamp(chip_span * 0.40dp, .fit, .unbounded),
                     anchor: .center,
                     offset_x: x,
                     offset_y: y,
-                    item_key: item.id,
-                    disabled: item.disabled,
-                    a11y_label: item.label,
+                    item_key: explain ? unavailable_key : item.id,
+                    disabled: item.disabled && !explain,
+                    read_only: explain,
+                    a11y_label: explain ? t(
+                        "fret-ui-hud-radial-reason",
+                        args: { label: item.label, reason: reason },
+                    ) : item.label,
                     role: .menu_item,
                     hit: .none,
                 ) as export part item: Skin<Paint, Typography, Motion> {
@@ -127,6 +175,7 @@ component RadialMenuView(
                             h: .fit,
                             anchor: .center,
                             font_size: (size <= 180 ? 0.5rem : 0.6875rem) * $GameViewportTokens.scale,
+                            direction: $view.is_rtl ? .rtl : .ltr,
                             line_height: 1.15x,
                             max_lines: 1,
                             truncate: true,
@@ -137,10 +186,25 @@ component RadialMenuView(
                     }
                     // The hub follows selection without participating in the wedge's intrinsic height.
                     stack(size: 0dp, anchor: .center, hit: .none, a11y: .decorative) {
+                        frame(
+                            key: "radial-needle",
+                            w: needle_length * 1dp,
+                            h: 2dp,
+                            anchor: .center,
+                            offset_x: cos(angle) * needle_length * 0.5dp - x,
+                            offset_y: sin(angle) * needle_length * 0.5dp - y,
+                            transform: { rotate: angle },
+                            bg: item.disabled ? $GameTokens.signal.warning : aim_ink,
+                            display: .none,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&sector, .selected) {
+                            when .selected { display: .auto }
+                        }
                         stack(
                             key: "radial-hub",
-                            w: hub_span * (size <= 180 ? 0.707dp : 0.80dp),
-                            h: hub_span * (size <= 180 ? 0.707dp : 0.60dp),
+                            w: hub_width,
+                            h: hub_height * 1dp,
                             anchor: .center,
                             offset_x: -x,
                             offset_y: -y,
@@ -152,18 +216,47 @@ component RadialMenuView(
                         ) @visual_from(&sector, .selected) {
                             when .selected { display: .auto }
                             text(
-                                item.label,
+                                item.disabled ? reason : item.label,
+                                key: "radial-hub-label",
                                 w: 100%,
                                 h: .fit,
                                 anchor: .center,
-                                font_size: (size <= 180 ? 0.6875rem : 0.75rem) * $GameViewportTokens.scale,
-                                line_height: size <= 180 ? 1.1x : 1.2x,
+                                offset_y: show_hint ? -(hint_line + 0.5) * line_scale * 1dp : 0dp,
+                                bg: $GameTokens.panel,
+                                direction: $view.is_rtl ? .rtl : .ltr,
+                                font_size: (size <= 180 ? 0.6875rem : 0.625rem) * $GameViewportTokens.scale,
+                                line_height: 1.1x,
                                 max_lines: 2,
                                 overflow_wrap: .anywhere,
                                 text_align: .center,
                                 selectable: false,
                                 a11y: .decorative,
                             )
+                        }
+                        if show_hint {
+                            text(
+                                cancel_hint,
+                                key: "radial-cancel-hint",
+                                w: hub_width,
+                                h: .fit,
+                                anchor: .center,
+                                offset_x: -x,
+                                offset_y: (hub_line + 0.5) * line_scale * 1dp - y,
+                                bg: $GameTokens.panel,
+                                color: $GameTokens.muted,
+                                direction: $view.is_rtl ? .rtl : .ltr,
+                                font_size: 0.5625rem * $GameViewportTokens.scale,
+                                line_height: 1.1x,
+                                max_lines: 2,
+                                overflow_wrap: .anywhere,
+                                text_align: .center,
+                                selectable: false,
+                                a11y: .decorative,
+                                display: .none,
+                                hit: .none,
+                            ) @visual_from(&sector, .selected) {
+                                when .selected { display: .auto }
+                            }
                         }
                     }
                 }
@@ -176,10 +269,14 @@ component RadialMenuView(
 export component RadialWheel(
     items: List<RadialItem> = [],
     short_labels: List<String> = [],
+    /// A reason at an item's index keeps its disabled sector aimable. An empty string uses the default.
+    disabled_reasons: List<String?> = [],
     value: String? = null,
     default_value: String? = null,
-    label: String = "Action wheel",
-    cancel_label: String = "Cancel",
+    label: String = t("fret-ui-hud-radial-label"),
+    cancel_label: String = t("fret-ui-hud-radial-cancel"),
+    cancel_hint: String = t("fret-ui-hud-radial-return"),
+    unavailable_label: String = t("fret-ui-hud-radial-unavailable"),
     size: Int = len(items) >= 6 ? 336 : 264,
     deadzone: Int = 22,
     stick_deadzone: Number? = null,
@@ -200,9 +297,12 @@ export component RadialWheel(
         RadialMenuView(
             items: items,
             short_labels: short_labels,
+            disabled_reasons: disabled_reasons,
             value: value,
             default_value: default_value,
             label: label,
+            cancel_hint: cancel_hint,
+            unavailable_label: unavailable_label,
             size: size,
             deadzone: deadzone,
             stick_deadzone: stick_deadzone,

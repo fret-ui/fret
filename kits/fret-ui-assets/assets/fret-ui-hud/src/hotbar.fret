@@ -72,6 +72,13 @@ component HotbarTrigger(
 ) wraps headless::Button {
     event press()
 
+    let charges = item.charges
+    let maximum = item.max_charges
+    let count = item.count
+    let description = charges != null && maximum != null ? t(
+        "fret-ui-hud-hotbar-charges",
+        args: { count: charges ?? 0, maximum: maximum ?? 0 },
+    ) : count != null ? t("fret-ui-hud-hotbar-count", args: { count: count ?? 0 }) : null
     col &trigger(
         skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
         h: max(68dp * $GameViewportTokens.scale, 4.25rem + 24dp),
@@ -81,6 +88,7 @@ component HotbarTrigger(
         align_y: .stretch,
         role: .button,
         a11y_label: activation.label == "" ? item.label : f"{item.label}, {activation.label}",
+        a11y_description: description,
         selected: selected,
         disabled: !activation.enabled,
         cue_asset: feedback?.asset,
@@ -195,16 +203,17 @@ component HotbarTrigger(
 export component Hotbar(
     slots: List<HotbarSlot> = [],
     current: RowKey? = null,
-    label: String = "Hotbar",
+    label: String = t("fret-ui-hud-hotbar"),
     cue: HudCueProfile? = null,
     feedback: HudFeedback? = null,
     allow_cooldown_queue: Bool = false,
-    resource_shortage_badge: String = "OOM",
-    resource_shortage_label: String = "Insufficient resource",
-    disabled_badge: String = "Disabled",
-    disabled_label: String = "Disabled",
-    queue_ready_label: String = "Queue ready",
-    queued_label: String = "Queued",
+    resource_shortage_badge: String = t("fret-ui-hud-slot-resource-badge"),
+    resource_shortage_label: String = t("fret-ui-hud-slot-resource-shortage"),
+    disabled_badge: String = t("fret-ui-hud-slot-disabled"),
+    disabled_label: String = t("fret-ui-hud-slot-disabled"),
+    queue_ready_label: String = t("fret-ui-hud-slot-queue-ready"),
+    queued_label: String = t("fret-ui-hud-slot-queued"),
+    cooldown_label: String = t("fret-ui-hud-slot-cooldown"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event activate(RowKey)
@@ -226,7 +235,7 @@ export component Hotbar(
                 cooldown,
                 allow_cooldown_queue,
                 item.queued,
-                "Cooldown",
+                cooldown_label,
                 item.resource_shortage_badge ?? resource_shortage_badge,
                 item.resource_shortage_label ?? resource_shortage_label,
                 item.disabled_badge ?? disabled_badge,
@@ -234,6 +243,7 @@ export component Hotbar(
                 item.queue_ready_label ?? queue_ready_label,
                 item.queued_label ?? queued_label,
             )
+            let _face_item = item
             let face_selected = item.id == current
             HotbarTrigger(
                 item: item,
@@ -247,16 +257,16 @@ export component Hotbar(
                         emit self::activate(item.id)
                     }
                 }
-                fill content(item: face_item, relay: true) {
-                    slot content(item: face_item)
+                fill content(item: _face_item, relay: true) {
+                    slot content(item: _face_item)
                 }
                 fill face(
-                    item: face_item,
+                    item: _face_item,
                     activation: activation,
                     selected: face_selected,
                     relay: true,
                 ) {
-                    slot face(item: face_item, activation: activation, selected: face_selected)
+                    slot face(item: _face_item, activation: activation, selected: face_selected)
                 }
             }
         }
