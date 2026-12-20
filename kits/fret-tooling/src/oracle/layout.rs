@@ -681,6 +681,7 @@ fn text_loss(
 ) -> Option<Measurements> {
     let bounds = tree.content_bounds(node)?;
     let mut available = [bounds.width, bounds.height];
+    let mut ancestor_clipped_y = false;
     // Map ancestor surface-space clip height into the node's local coordinate space
     // so scaled ancestors/nodes compare text height and clip height in the same space.
     let local_y_vector =
@@ -707,7 +708,11 @@ fn text_loss(
             if clip.intentional[1] {
                 break;
             }
-            available[1] = available[1].min(clip.bounds.height / y_scale);
+            let clip_h = clip.bounds.height / y_scale;
+            if !clip.surface && clip_h <= available[1] + TOLERANCE {
+                ancestor_clipped_y = true;
+            }
+            available[1] = available[1].min(clip_h);
         }
     } else if rot_x_scale.is_finite() && rot_x_scale > 1e-6 {
         for clip in clips.iter().rev() {
@@ -717,22 +722,33 @@ fn text_loss(
             if clip.intentional[0] {
                 break;
             }
-            available[1] = available[1].min(clip.bounds.width / rot_x_scale);
+            let clip_h = clip.bounds.width / rot_x_scale;
+            if !clip.surface && clip_h <= available[1] + TOLERANCE {
+                ancestor_clipped_y = true;
+            }
+            available[1] = available[1].min(clip_h);
         }
     }
     let lines = metrics
         .max_lines
         .filter(|_| tree.text_edit(node).is_none())
         .map(|limit| [metrics.lines, limit]);
-    // Inline elision never grants permission to cut through a displayed line vertically.
+    // Inline elision never grants permission to cut through a displayed line vertically,
+    // while an explicit leaf `overflow: .clip` without elision or tighter ancestor clipping
+    // remains an intentional overflow policy.
     let elide = !requires_full_text && metrics.overflow != TextOverflow::Clip;
-    let height = match lines {
-        Some([actual, limit]) if elide && actual > limit => text
-            .display_block_height(tree, node)
-            .unwrap_or(metrics.size[1]),
-        _ => metrics.size[1],
+    let height = if elide {
+        text.display_block_height(tree, node)
+            .unwrap_or(metrics.size[1])
+    } else {
+        metrics.size[1]
     };
-    (height > available[1] + TOLERANCE
+    let vertical_loss = height > available[1] + TOLERANCE
+        && (requires_full_text
+            || ancestor_clipped_y
+            || (elide && lines.is_some())
+            || (!elide && style.overflow_y == Overflow::Visible));
+    (vertical_loss
         || !elide
             && (lines.is_some_and(|[actual, limit]| actual > limit)
                 || (requires_full_text || style.overflow_x == Overflow::Visible)
