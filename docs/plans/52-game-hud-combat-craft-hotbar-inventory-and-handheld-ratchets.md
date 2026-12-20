@@ -1,6 +1,6 @@
 # Plan 52: `@fret_ui/game` & `recipes/hud` Combat HUD Craft, Fixed-Height Hotbar, Unified Inventory/Radial & Handheld 2× Ratchets
 
-- **Status**: Planned
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Tier A (`P52-W1` || `P52-W2`) -> Tier B (`P52-W3` || `P52-W4`) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [`@fret(1)` Language Spec](../fret-language-spec.md), [AGENTS.md](../../AGENTS.md)

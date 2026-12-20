@@ -1,6 +1,6 @@
 # Plan 51: `@fret_ui/app` Modern Visual Craft, Geometry Ergonomics, Cohesive Densities & Composable Recipes
 
-- **Status**: Planned
+- **Status**: Completed (Merged to `main`)
 - **Priority**: P0
 - **Execution Mode**: Tier A (`P51-W1` || `P51-W2`) -> Tier B (`P51-W3` || `P51-W4`) -> Adversarial Audit & Visual Verification -> Full CI-Parity Verification
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [`@fret(1)` Language Spec](../fret-language-spec.md), [AGENTS.md](../../AGENTS.md)
