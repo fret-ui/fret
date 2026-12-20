@@ -183,10 +183,15 @@ export component Scene() {
             .contains(PseudoState::FOCUS_VISIBLE)
     );
     assert!(ui.tree.style(log).unwrap().decoration.unwrap().ring_width > 0.0);
-    let initial = ui.tree.scroll_offset(log)[1];
+    let bottom = ui.tree.scroll_limit(log)[1];
+    assert!(bottom > 0.0);
+    assert_eq!(ui.tree.scroll_offset(log)[1], bottom);
+    super::key(&mut ui, KeyCode::PageUp);
+    ui.pump_until_settled().unwrap();
+    assert!(ui.tree.scroll_offset(log)[1] < bottom);
     super::key(&mut ui, KeyCode::PageDown);
     ui.pump_until_settled().unwrap();
-    assert!(ui.tree.scroll_offset(log)[1] > initial);
+    assert_eq!(ui.tree.scroll_offset(log)[1], bottom);
     super::key(&mut ui, KeyCode::Tab);
     let input = node(&ui, "hud-chat-input");
     assert_eq!(input, crate::package_fixtures::part(&ui, "input"));

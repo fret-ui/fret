@@ -198,9 +198,27 @@ fn axis(ui: &mut FretTester, axis: GamepadAxis, value: f32) {
     });
 }
 
+const DISABLED_WEST: &str = "West, Unavailable";
+
+#[track_caller]
+fn assert_west_cannot_commit(ui: &mut FretTester, west: NodeId) {
+    let a11y = AccessKitFrame::new(ui);
+    assert!(a11y.node(west).is_read_only());
+    assert_eq!(a11y.node(west).label(), Some(DISABLED_WEST));
+    let path = ui.store.path("selection");
+    let revision = ui.store.revision(path);
+    let ActionResult::Widget(request) = a11y.request(ui, west, Action::Click) else {
+        panic!("expected a click request for the aimable sector");
+    };
+    assert!(!ui.run_semantic_action(request));
+    present(ui);
+    silent(ui);
+    assert_eq!(ui.store.revision(path), revision);
+}
+
 #[track_caller]
 fn assert_aim(ui: &FretTester, active: Option<&str>) {
-    for label in ["East", "South", "West", "North"] {
+    for label in ["East", "South", DISABLED_WEST, "North"] {
         assert_eq!(
             ui.tree
                 .pseudo_state(labelled(ui, label))
@@ -216,7 +234,7 @@ fn radial_stick_deadzones_recoil_dpad_skip_and_cancel_before_host_settlement() {
     let mut ui = radial(true);
     let wheel = labelled(&ui, "Action wheel");
     let south = labelled(&ui, "South");
-    let west = labelled(&ui, "West");
+    let west = labelled(&ui, DISABLED_WEST);
     focus(&mut ui, P1, wheel);
     axis(&mut ui, GamepadAxis::RightStickX, 0.2);
     assert_aim(&ui, None);
@@ -230,6 +248,15 @@ fn radial_stick_deadzones_recoil_dpad_skip_and_cancel_before_host_settlement() {
     navigate(&mut ui, P1, NavDirection::Right);
     assert_aim(&ui, Some("South"));
     navigate(&mut ui, P1, NavDirection::Right);
+    assert_aim(&ui, Some(DISABLED_WEST));
+    present(&mut ui);
+    let reason = ui.tree.find_by_key(west, "radial-hub-label").unwrap();
+    assert!(ui.tree.is_painted(reason));
+    assert_eq!(
+        ui.tree.text_content(reason).unwrap().as_str(),
+        "Unavailable"
+    );
+    navigate(&mut ui, P1, NavDirection::Right);
     assert_aim(&ui, Some("North"));
     silent(&mut ui);
 
@@ -241,12 +268,15 @@ fn radial_stick_deadzones_recoil_dpad_skip_and_cancel_before_host_settlement() {
     let a11y = AccessKitFrame::new(&ui);
     assert_eq!(a11y.node(wheel).role(), Role::Menu);
     assert_eq!(a11y.node(south).role(), Role::MenuItem);
-    assert!(a11y.node(west).is_disabled());
-    assert_eq!(
-        a11y.request(&mut ui, west, Action::Click),
-        ActionResult::Ignored
-    );
+    assert_west_cannot_commit(&mut ui, west);
 
+    // Aim is allowed so players can read the reason. Confirmation must skip the item.
+    navigate(&mut ui, P1, NavDirection::Left);
+    navigate(&mut ui, P1, NavDirection::Left);
+    assert_aim(&ui, Some(DISABLED_WEST));
+    confirm(&mut ui, P1);
+    silent(&mut ui);
+    assert_aim(&ui, None);
     navigate(&mut ui, P1, NavDirection::Right);
     navigate(&mut ui, P1, NavDirection::Right);
     assert_aim(&ui, Some("South"));
@@ -299,6 +329,7 @@ fn radial_high_contrast_changes_the_same_disabled_sector_without_fading_it() {
         (renderer, bounds, pixels)
     };
     let enabled = ui.tree.style(west).unwrap();
+    assert!(ui.tree.is_painted(west));
     assert_eq!(enabled.opacity, 1.0);
     assert_eq!(
         enabled
@@ -315,8 +346,9 @@ fn radial_high_contrast_changes_the_same_disabled_sector_without_fading_it() {
 
     set(&mut ui, "west_disabled", true);
     present(&mut ui);
-    assert_eq!(labelled(&ui, "West"), west);
+    assert_eq!(labelled(&ui, DISABLED_WEST), west);
     let disabled = ui.tree.style(west).unwrap();
+    assert!(ui.tree.is_painted(west));
     assert_eq!(disabled.opacity, 1.0);
     assert!(disabled.border_width > 0.0);
     assert_eq!(
@@ -325,28 +357,24 @@ fn radial_high_contrast_changes_the_same_disabled_sector_without_fading_it() {
     );
     assert_ne!(enabled.background, disabled.background);
     assert_ne!(enabled.border_color, disabled.border_color);
-    let a11y = AccessKitFrame::new(&ui);
-    assert!(a11y.node(west).is_disabled());
-    assert!(!a11y.node(west).supports_action(Action::Click));
     #[cfg(feature = "cpu-golden")]
     {
         assert_eq!(ui.tree.visual_bounds(west), Some(bounds));
         let image = renderer.capture(&ui).unwrap().image;
         let disabled_pixels = sector_pixels(&image, bounds);
-        let finding = fret_tooling::oracle::inspect_high_contrast_disabled(
-            &ui.tree,
-            west,
-            enabled.opacity,
-            &enabled_pixels,
-            &disabled_pixels,
-        );
-        assert_eq!(
-            finding.verdict,
-            fret_tooling::oracle::OracleVerdict::Pass,
-            "{finding:?}"
+        // Aimable sectors are read-only. The disabled-control oracle requires DISABLED.
+        assert_eq!(enabled_pixels.len(), disabled_pixels.len());
+        let changed = enabled_pixels
+            .iter()
+            .zip(&disabled_pixels)
+            .filter(|(a, b)| a[3] > 0 && b[3] > 0 && a[..3] != b[..3])
+            .count();
+        assert!(
+            changed > enabled_pixels.len() / 10,
+            "{changed} pixels changed"
         );
     }
-    silent(&mut ui);
+    assert_west_cannot_commit(&mut ui, west);
 }
 
 #[test]

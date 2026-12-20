@@ -95,7 +95,9 @@ fn import_layer(
         migration::upgrade_colors(&mut document, json)?;
     }
     let resolved = reference::compile(&document, json)?;
-    fret::AuthoredLayer::new(&document, &resolved)
+    let mut layer = fret::AuthoredLayer::new(&document, &resolved)?;
+    layer.restore_booleans(&resolved)?;
+    Ok(layer)
 }
 
 /// Exports base tokens, optionally overlaid by the named theme, as DTCG JSON.
@@ -105,7 +107,7 @@ fn import_layer(
 pub fn fret_to_dtcg(source: &str, theme: Option<&str>) -> Result<String, Error> {
     let uri = AssetUri::new("src/tokens.fret").map_err(|error| invalid("", error.to_string()))?;
     let modules = BTreeMap::from([(uri.clone(), source::standalone(source)?)]);
-    export(fret::Interchange::new(&uri, &modules)?.read(theme, &modules)?)
+    export_modules(&uri, &modules, theme, false)
 }
 
 /// Loads the entry and its imports, then exports its base tokens and optional named theme.
@@ -139,7 +141,7 @@ pub fn export_modules(
     theme: Option<&str>,
     all_modes: bool,
 ) -> Result<String, Error> {
-    let interchange = fret::Interchange::new(entry, modules)?;
+    let interchange = fret::Interchange::for_export(entry, modules)?;
     if !all_modes {
         return export(interchange.read(theme, modules)?);
     }

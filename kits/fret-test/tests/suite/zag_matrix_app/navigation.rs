@@ -684,13 +684,33 @@ extern picked: RowKey?
                 .contains(PseudoState::FOCUS_VISIBLE)
         );
         assert!(ui.take_output().actions.is_empty());
-        let selected = ui.tree.style(first).unwrap().background;
+        let selection = ui.tree.style(first).unwrap();
+        let selected = selection.background;
+        let border = selection.border_color;
         let backdrop = ui.tree.style(strip).unwrap().background;
-        assert!(
-            contrast(selected, backdrop) >= 3.0,
-            "{theme} {component} {selected:?} {backdrop:?}"
-        );
-        assert!(contrast(selected, ui.tree.style(first).unwrap().text_color) >= 4.5);
+        assert!(selection.border_width >= 1. && border.a == 1.);
+        assert!(contrast(border, backdrop) >= 3., "{theme} {component}");
+        if theme == "high_contrast" {
+            assert!(contrast(selected, backdrop) >= 3.);
+        } else {
+            let (raised, accent) = match theme {
+                "light" => ("#ffffff", "#5146d6"),
+                "dark" => ("#1c1f29", "#b3aeff"),
+                _ => unreachable!(),
+            };
+            assert_eq!(selected, fret_render::Color::from_hex(raised).unwrap());
+            assert_eq!(
+                selection.text_color,
+                fret_render::Color::from_hex(accent).unwrap()
+            );
+            assert_ne!(selected, backdrop);
+            assert!(contrast(border, selected) >= 3.);
+            assert_ne!(
+                selection.text_color,
+                ui.tree.style(second).unwrap().text_color
+            );
+        }
+        assert!(contrast(selected, selection.text_color) >= 4.5);
         assert!(contrast(ui.tree.style(second).unwrap().border_color, backdrop) >= 3.0);
         let ring = ui.tree.style(second).unwrap().decoration.unwrap();
         assert!(ring.ring_width >= 2. && contrast(ring.ring_color, backdrop) >= 3.);
@@ -743,7 +763,7 @@ extern picked: RowKey?
         let style = ui.tree.style(first).unwrap();
         assert_ne!(style.background, pressed);
         assert_ne!(style.background, selected);
-        assert_eq!(style.border_color, selected);
+        assert_eq!(style.border_color, border);
         assert!(contrast(style.border_color, style.background) >= 3.);
         assert!(contrast(style.background, style.text_color) >= 4.5);
         #[cfg(feature = "golden")]

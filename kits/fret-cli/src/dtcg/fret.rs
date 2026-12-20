@@ -182,6 +182,37 @@ impl AuthoredLayer {
         self.fields.is_empty() && self.metadata.groups.is_empty()
     }
 
+    /// Restores `Bool` tokens carried through the DTCG string scalar codec
+    /// via `$extensions.fret.type = "Bool"`.
+    pub(super) fn restore_booleans(
+        &mut self,
+        resolved: &BTreeMap<&str, ResolvedToken<'_>>,
+    ) -> Result<(), Error> {
+        for (path, metadata) in &self.metadata.tokens {
+            let ty = metadata
+                .properties
+                .get("$extensions")
+                .and_then(|v| v.get("fret"))
+                .and_then(|v| v.get("type"))
+                .and_then(Value::as_str);
+            if ty != Some("Bool") {
+                continue;
+            }
+            let token = &resolved[path.as_str()];
+            let literal = token
+                .value
+                .as_str()
+                .filter(|v| token.kind == Kind::String && matches!(*v, "true" | "false"))
+                .ok_or_else(|| invalid(path, "expected a Bool string literal"))?;
+            let field = self.fields.get_mut(path).expect("authored token");
+            field.ty = "Bool";
+            if !field.alias {
+                field.value = literal.to_owned();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn write_schema(&self, output: &mut String, schema: &str) {
         output.push('\n');
         self.write_metadata(output);
@@ -397,6 +428,70 @@ impl Interchange {
         let mut graph = Self::default();
         graph.load_scope(root, "", modules)?;
         graph.disambiguate_schemas();
+        Ok(graph)
+    }
+
+    /// Prepares an interchange graph for DTCG export, encoding `Bool` tokens
+    /// through the string scalar codec with `$extensions.fret.type = "Bool"`
+    /// so string values like `"false"` stay distinct from booleans.
+    pub(super) fn for_export(
+        root: &AssetUri,
+        modules: &BTreeMap<AssetUri, Module>,
+    ) -> Result<Self, Error> {
+        let mut graph = Self::new(root, modules)?;
+        let mut booleans = BTreeMap::<usize, BTreeSet<String>>::new();
+        for (id, layer) in graph.layers.iter().enumerate() {
+            for (path, field) in &layer.fields {
+                if field.ty.as_deref() == Some("Bool") {
+                    booleans.entry(id).or_default().insert(path.clone());
+                }
+            }
+        }
+        for (id, layer) in graph.layers.iter_mut().enumerate() {
+            let schema = match &layer.theme {
+                Some(theme) => graph.scopes[layer.scope].names.get(&theme.schema),
+                None => Some(&id),
+            };
+            let Some(paths) = schema.and_then(|schema| booleans.get(schema)) else {
+                continue;
+            };
+            for path in paths {
+                let Some(field) = layer.fields.get_mut(path) else {
+                    continue;
+                };
+                if !matches!(field.expr, ast::Expr::Token(_)) {
+                    let literal = match field.expr.syntax().text().trim() {
+                        "true" => r#""true""#,
+                        "false" => r#""false""#,
+                        _ => {
+                            return Err(invalid(
+                                path,
+                                "expected a Bool literal or a bare token reference",
+                            ));
+                        }
+                    };
+                    let parsed = fret_tooling::syntax::parse_expr(literal);
+                    field.expr = ast::child(&parsed.root()).expect("quoted boolean");
+                }
+                if layer.theme.is_none() {
+                    field.ty = Some("String".into());
+                } else if layer.metadata.is_none() {
+                    // Theme overrides inherit the schema's metadata.
+                    continue;
+                }
+                let metadata = layer.metadata.get_or_insert_default();
+                let properties = &mut metadata.tokens.entry(path.clone()).or_default().properties;
+                let mut extension = properties;
+                for key in ["$extensions", "fret"] {
+                    extension = extension
+                        .entry(key.into())
+                        .or_insert_with(|| Value::Object(Object::new()))
+                        .as_object_mut()
+                        .ok_or_else(|| invalid(path, "expected a Fret extension object"))?;
+                }
+                extension.insert("type".into(), Value::from("Bool"));
+            }
+        }
         Ok(graph)
     }
 

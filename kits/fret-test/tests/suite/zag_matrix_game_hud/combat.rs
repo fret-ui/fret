@@ -178,8 +178,9 @@ fn cooldown_queue_opt_in_keeps_feedback_and_respects_resource_priority() {
     let mut ui = bars(Direction::Ltr);
     set(&mut ui, "queue_allowed", true);
     present(&mut ui);
-    let hot = labelled(&ui, "Dash, Cooldown, queue available");
-    let cross = labelled(&ui, "X, LT, Ward, Cooldown, queue available");
+    let hot = labelled(&ui, "Dash, Queue ready");
+    let cross = labelled(&ui, "X, LT, Ward, Queue ready");
+    assert_eq!(painted_text_count(&ui, "Queue ready"), 2);
     let a11y = AccessKitFrame::new(&ui);
     for available in [hot, cross] {
         assert!(!a11y.node(available).is_disabled());
@@ -311,7 +312,7 @@ fn cast_terminal_states_replace_progress_and_ticks_with_distinct_statuses() {
     data.set_system_locale(Some("ar"), Direction::Rtl);
     let mut ui = mount(CAST, data, SIZE, Default::default());
     let cast = labelled(&ui, "Recall, Shielded, 1.5 s");
-    let [_, track, _] = ui.tree.children(cast).try_into().unwrap();
+    let [_, track, state] = ui.tree.children(cast).try_into().unwrap();
     let [fill, tick] = ui.tree.children(track).try_into().unwrap();
     let a11y = AccessKitFrame::new(&ui);
     assert_eq!(a11y.node(cast).role(), Role::ProgressIndicator);
@@ -323,18 +324,20 @@ fn cast_terminal_states_replace_progress_and_ticks_with_distinct_statuses() {
     assert!(ui.tree.is_painted(tick));
 
     let mut colors = Vec::new();
-    for (phase, label, fraction) in [
-        (1_i64, "Recall, Interrupted", 0.25),
-        (2, "Recall, Failed", 0.25),
-        (3, "Recall, Completed", 1.0),
+    for (phase, message, fraction) in [
+        (1_i64, "Interrupted", 0.25),
+        (2, "Failed", 0.25),
+        (3, "Completed", 1.0),
     ] {
         set(&mut ui, "phase", phase);
         present(&mut ui);
-        assert_eq!(labelled(&ui, label), cast);
+        let label = format!("Recall, {message}");
+        assert_eq!(labelled(&ui, &label), cast);
         let status = AccessKitFrame::new(&ui);
-        assert_eq!(status.node(cast).role(), Role::Status);
-        assert_eq!(status.node(cast).label(), Some(label));
-        assert_eq!(status.node(cast).live(), Some(Live::Polite));
+        assert_eq!(status.node(cast).role(), Role::Group);
+        assert_eq!(status.node(cast).label(), Some(label.as_str()));
+        assert_eq!(status.node(state).live(), Some(Live::Polite));
+        assert_eq!(status.node(state).value(), Some(message));
         assert_eq!(status.node(cast).numeric_value(), None);
         assert_eq!(ui.tree.children(track), &[fill]);
         let width = ui.tree.visual_bounds(fill).unwrap().width;
@@ -463,7 +466,7 @@ fn cross_hotbar_release_belongs_to_the_ability_that_received_the_press() {
             (UiValue::Null, "X, LT, Empty, Disabled", false, None),
             (
                 cross_hotbar_ability(7, "Ward", 0.5),
-                "X, LT, Ward, Cooldown, queue available",
+                "X, LT, Ward, Queue ready",
                 true,
                 Some(7_u64.into()),
             ),

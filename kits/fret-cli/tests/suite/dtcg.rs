@@ -175,6 +175,30 @@ fn nested_groups_inherit_types_and_preserve_metadata_and_alias_tiers() {
 }
 
 #[test]
+fn boolean_literals_and_aliases_round_trip_across_theme_overrides() {
+    let source = r#"@fret(1)
+export tokens Flags {
+    high: Bool = false
+    alias: Bool = $Flags.high
+    caption: String = "false"
+}
+export theme contrast for Flags { high = true }
+"#;
+    for (theme, literal) in [(None, "false"), (Some("contrast"), "true")] {
+        let tokens = export(source, theme);
+        assert_eq!(tokens["high"]["$type"], "string");
+        assert_eq!(tokens["high"]["$extensions"]["fret"]["type"], "Bool");
+        assert_eq!(tokens["high"]["$value"], literal);
+        assert_eq!(tokens["alias"]["$value"], "{high}");
+        let restored = assert_round_trip(&tokens);
+        assert!(restored.contains(&format!("high: Bool = {literal}")));
+        assert!(restored.contains("alias: Bool = $DtcgTokens.high"));
+        assert!(restored.contains(r#"caption: String = "false""#));
+        FretBundle::compile_single_module(&restored).unwrap();
+    }
+}
+
+#[test]
 fn primitive_types_use_fret_literals_and_keep_their_dtcg_shape() {
     let tokens = json!({
         "black": { "$type": "color", "$value": { "colorSpace": "srgb", "components": [0, "none", 0] } },
@@ -597,7 +621,7 @@ fn rejects_fret_that_cannot_export_a_standalone_token_document() {
             "tokens Shape { a: Number = 1; a { child: Number = 2 } }",
             "duplicate token or group key",
         ),
-        ("tokens Shape { a: Bool = true }", "literal or a bare token"),
+        ("tokens Shape { a: Bool = 1 }", "literal or a bare token"),
         ("tokens Shape { a: Number = 1 2 }", "expected"),
         ("tokens Shape { a: Length = 50% }", "px or rem"),
         (
