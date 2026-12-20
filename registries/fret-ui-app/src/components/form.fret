@@ -3,6 +3,8 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin, ButtonSurfaceSkin, ButtonSizeSkin } from "./button.fret"
 
+import { FieldMessageMode, form_message_mode } from "./field.fret"
+
 const click_cue: AssetRef<Cue> = "cues/click.wav"
 
 export component Form(
@@ -12,11 +14,13 @@ export component Form(
     submit_label: String = "Submit",
     show_reset: Bool = false,
     reset_label: String = "Reset",
+    message_mode: FieldMessageMode? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Form {
     event submit()
     event reset()
+    let resolved_mode: FieldMessageMode? = message_mode ?? (show_submit ? .Reserve : null)
     col(
         key: "form",
         w: 100%,
@@ -28,6 +32,7 @@ export component Form(
         cue_haptic: .light,
         a11y_label: label,
     ) as export part root: Skin<Layout, Paint> {
+        provide form_message_mode: resolved_mode
         on submit => emit self::submit()
         on reset => emit self::reset()
         if show_label {

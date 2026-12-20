@@ -322,6 +322,7 @@ export(package) component PressButton(
     label: String,
     variant: ButtonVariant,
     size: ButtonSize,
+    block: Bool = false,
     disabled: Bool = false,
     loading: Bool = false,
     pending: Bool = false,
@@ -333,9 +334,11 @@ export(package) component PressButton(
 ) wraps headless::Button {
     event activate()
     consume attached_buttons as joined
+    let full_width = block && size != .Icon
     stack(
         key: "button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
+        w: full_width ? 100% : (size == .Icon ? $AppDensityTokens.control.height : .fit),
         a11y_label: label,
         ...root,
         disabled: disabled,
@@ -377,6 +380,7 @@ export component HoldButton(
     aria_invalid: Bool = false,
     variant: ButtonVariant = .Solid,
     size: ButtonSize = .Md,
+    block: Bool = false,
     selected: Bool = false,
     role: ButtonRole = .Auto,
     test_id: String? = null,
@@ -387,9 +391,11 @@ export component HoldButton(
 ) wraps headless::HoldButton {
     event activate()
     consume attached_buttons as joined
+    let full_width = block && size != .Icon
     stack &trigger(
         key: "hold_button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
+        w: full_width ? 100% : (size == .Icon ? $AppDensityTokens.control.height : .fit),
         a11y_label: label,
         ...root,
         hold_ms: hold_ms,
@@ -465,6 +471,7 @@ export component Button(
     label: String = "Apply",
     variant: ButtonVariant = .Solid,
     size: ButtonSize = .Md,
+    block: Bool = false,
     disabled: Bool = false,
     loading: Bool = false,
     pending: Bool = false,
@@ -492,12 +499,15 @@ export component Button(
     let resolved_label = a11y_label ?? aria_label ?? label
     let resolved_description = a11y_description ?? aria_description
     let resolved_shortcuts = a11y_keyshortcuts ?? aria_keyshortcuts
-    frame(w: .fit, ...root) as export part surface: Skin<Layout, Paint, Typography> {
+    let full_width = block && size != .Icon
+    frame(w: full_width ? 100% : .fit, ...root)
+        as export part surface: Skin<Layout, Paint, Typography> {
         if hold_ms == null {
             PressButton(
                 label: label,
                 variant: variant,
                 size: size,
+                block: full_width,
                 disabled: disabled,
                 loading: loading,
                 pending: pending,
@@ -535,6 +545,7 @@ export component Button(
                 hold_ms: hold_ms ?? 600,
                 variant: variant,
                 size: size,
+                block: full_width,
                 disabled: disabled,
                 loading: loading,
                 pending: pending,

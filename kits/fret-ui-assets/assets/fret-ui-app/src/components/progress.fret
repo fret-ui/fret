@@ -13,6 +13,11 @@ skin ProgressTrackSkin {
     overflow: .clip
 }
 
+skin ProgressBarTrackSkin {
+    ...ProgressTrackSkin
+    h: 8dp
+}
+
 keyframes progress_pulse { from { opacity: 0.4 } to { opacity: 1.0 } }
 
 keyframes spin_icon { from { rotate: 0deg } to { rotate: 360deg } }
@@ -51,7 +56,8 @@ export component ProgressBar(
                 }
             }
         }
-        row(w: 100%, skin: ProgressTrackSkin, a11y: .decorative) as export part track: Skin<Paint> {
+        row(w: 100%, skin: ProgressBarTrackSkin, a11y: .decorative)
+            as export part track: Skin<Paint> {
             if value == null {
                 frame(
                     w: 32%,

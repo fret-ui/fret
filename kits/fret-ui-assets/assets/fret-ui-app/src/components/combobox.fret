@@ -9,7 +9,7 @@ import { TagBorder } from "./tag.fret"
 
 import { AppTextSkin, AppControl } from "./button.fret"
 
-import { SingleLineEditorInk, FieldSkin } from "./field.fret"
+import { FieldMessageMode, FieldSkin, SingleLineEditorInk, form_message_mode } from "./field.fret"
 
 import {
     ChoiceItem,
@@ -49,6 +49,10 @@ export component Combobox(
     adapter: VirtualAdapter<ChoiceItem>? = null,
     inout value: RowKey? = null,
     label: String = "Option",
+    description: String = "",
+    error: String = "",
+    required: Bool = false,
+    message_mode: FieldMessageMode? = null,
     placeholder: String = "Choose an option",
     search_label: String = "Filter options",
     selected_items: List<SelectedItem> = [],
@@ -66,8 +70,13 @@ export component Combobox(
 ) wraps headless::Combobox {
     event retry()
     event dismiss()
+    consume form_message_mode as inherited_mode
+    let resolved_mode = message_mode ?? inherited_mode ?? .Auto
     let results_limit = choice_results_limit(results_height * 1dp)
-    col(
+    let has_error = error != ""
+    let replace_hint = resolved_mode == .ReplaceHint
+    let hide_hint = replace_hint && has_error
+    col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
         skin: AppTextSkin,
@@ -80,15 +89,35 @@ export component Combobox(
         value <=>? value,
         open <=>? open,
         disabled: disabled,
+        aria_invalid: has_error,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
         when results_revision != null { results_revision: results_revision }
-        text(label, selectable: false)
+        if label != "" {
+            text &combo_label(
+                label,
+                key: "field_label",
+                font_weight: 500,
+                overflow_wrap: .anywhere,
+                selectable: false,
+            ) @visual_from(&host, .invalid, .disabled) {
+                when .invalid { color: $AppTokens.status.danger_ink }
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
         row &trigger(
             w: 100%,
-            skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+            skin: FieldSkin(invalid: has_error, high_contrast: $env.prefers_high_contrast),
             align_y: .center,
+            disabled: disabled,
             a11y_label: label,
+            labelled_by: label != "" ? &combo_label : null,
+            described_by: description != "" && !hide_hint ? &combo_hint : (
+                has_error ? &combo_error_text : null
+            ),
+            aria_errormessage: has_error ? &combo_error_text : null,
+            aria_invalid: has_error,
+            aria_required: required,
             placeholder: placeholder,
         ) as export part trigger: Skin<Paint, Typography> {
             text(placeholder, w: 1fr, truncate: true, selectable: false)
@@ -101,6 +130,46 @@ export component Combobox(
             ) @visual_from(&trigger, .disabled) {
                 when .disabled { color: $AppTokens.text.disabled }
             }
+        }
+        if description != "" {
+            text &combo_hint(
+                description,
+                key: "field_hint",
+                display: hide_hint ? .none : .auto,
+                color: $AppTokens.text.secondary,
+                font_size: $AppTokens.font.size_sm,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            ) @visual_from(&host, .invalid, .disabled) {
+                when .invalid { color: $AppTokens.status.danger_ink }
+                when replace_hint && .invalid { display: .none }
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
+        if has_error {
+            col(
+                key: "field_error",
+                w: 100%,
+                h: clamp(1.375rem, .fit, .unbounded),
+                color: $AppTokens.status.danger_ink,
+                font_size: $AppTokens.font.size_sm,
+                line_height: 1.2x,
+                role: .alert,
+            ) {
+                slot error {
+                    text &combo_error_text(
+                        error,
+                        key: description == "" ? "field_hint" : "field_error_text",
+                        w: 100%,
+                        font_size: $AppTokens.font.size_sm,
+                        line_height: 1.2x,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    )
+                }
+            }
+        } else if resolved_mode == .Reserve {
+            frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
         col(
             w: clamp(0dp, 272dp, 100vw),
@@ -204,6 +273,7 @@ export component TagInput(
     label: String = "Tags",
     description: String = "",
     error: String = "",
+    message_mode: FieldMessageMode? = null,
     placeholder: String = "Find tags",
     selected_items: List<SelectedItem>? = null,
     loading: Bool = false,
@@ -225,6 +295,8 @@ export component TagInput(
     event retry()
     event dismiss()
     event create(String)
+    consume form_message_mode as inherited_mode
+    let resolved_mode = message_mode ?? inherited_mode ?? .Auto
     col(w: 100%, ...root, disabled: disabled, required: required, error: error, a11y_label: label) {
         TagEditor(
             items: items,
@@ -232,6 +304,7 @@ export component TagInput(
             label: label,
             description: description,
             error: error,
+            message_mode: resolved_mode,
             retry_label: retry_label,
             show_error_retry: show_error_retry,
             placeholder: placeholder,
@@ -314,6 +387,7 @@ component TagEditor(
     label: String = "Tags",
     description: String = "",
     error: String = "",
+    message_mode: FieldMessageMode = .Auto,
     show_error_retry: Bool = false,
     retry_label: String,
     placeholder: String = "Find tags",
@@ -334,6 +408,9 @@ component TagEditor(
     event create(String)
     let results_limit = choice_results_limit(results_height ?? 240dp)
     let close_size = $env.pointer_coarse ? 44dp : 32dp
+    let has_error = error != ""
+    let replace_hint = message_mode == .ReplaceHint
+    let hide_hint = replace_hint && has_error
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -477,8 +554,10 @@ component TagEditor(
                 aria_invalid: error != "",
                 aria_required: required,
                 labelled_by: label != "" ? &tag_label : null,
-                described_by: description != "" ? &tag_hint : null,
-                aria_errormessage: error != "" ? &tag_error : null,
+                described_by: description != "" && !hide_hint ? &tag_hint : (
+                    has_error ? &tag_error : null
+                ),
+                aria_errormessage: has_error ? &tag_error : null,
             ) as export part input: Skin<Paint, Typography> {
                 when .active { caret_color: #00000000 }
             }
@@ -486,16 +565,18 @@ component TagEditor(
         if description != "" {
             text &tag_hint(
                 description,
+                display: hide_hint ? .none : .auto,
                 font_size: $AppTokens.font.size_sm,
                 color: $AppTokens.text.secondary,
                 overflow_wrap: .anywhere,
                 selectable: true,
             ) @visual_from(&host, .invalid, .disabled) {
                 when .invalid { color: $AppTokens.status.danger_ink }
+                when replace_hint && .invalid { display: .none }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        if error != "" {
+        if has_error {
             flow(
                 dir: .row,
                 w: 100%,
@@ -529,6 +610,8 @@ component TagEditor(
                     }
                 }
             }
+        } else if message_mode == .Reserve {
+            frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
         col(w: clamp(0dp, 272dp, 100vw), skin: TagInputPopupSkin, pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>

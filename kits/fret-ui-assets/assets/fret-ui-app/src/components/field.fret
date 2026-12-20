@@ -13,6 +13,10 @@ export enum ImePurpose { Normal, Password, Number, Decimal, Email, Url, Phone, S
 
 export enum EnterKeyHint { Enter, Done, Go, Next, Search, Send }
 
+export enum FieldMessageMode { Auto, Reserve, ReplaceHint }
+
+export(package) context form_message_mode: FieldMessageMode? = null
+
 export(package) skin EditorInk {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
@@ -68,14 +72,21 @@ export component Field(
     disabled: Bool = false,
     required: Bool = false,
     required_message: String = "",
+    message_mode: FieldMessageMode? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Field {
+    consume form_message_mode as inherited_mode
+    let resolved_mode = message_mode ?? inherited_mode ?? .Auto
+    let has_error = error != ""
+    let replace_hint = resolved_mode == .ReplaceHint
+    let hide_hint = replace_hint && has_error
     col &field(
         key: "field",
         w: 100%,
         gap: $AppTokens.space.xs,
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
+        aria_invalid: has_error,
         ...root,
         a11y_label: label,
         disabled: disabled,
@@ -83,10 +94,16 @@ export component Field(
         required_message: required_message,
         error: error,
         labelled_by: label != "" ? &field_label : null,
-        described_by: description != "" ? &field_hint : (error != "" ? &field_error_text : null),
-        aria_errormessage: error != "" ? &field_error_text : null,
-        aria_invalid: error != "",
+        described_by: description != "" && !hide_hint ? &field_hint : (
+            has_error ? &field_error_text : null
+        ),
+        aria_errormessage: has_error ? &field_error_text : null,
     ) as export part root: Skin<Layout, Paint, Typography> {
+        when has_error { aria_invalid: true }
+        when .invalid {
+            aria_errormessage: &field_error_text
+            when replace_hint || description == "" { described_by: &field_error_text }
+        }
         if label != "" {
             text &field_label(
                 label,
@@ -102,12 +119,13 @@ export component Field(
             }
         }
         col(w: 100%) as export part input: Skin<Paint> {
-            slot(invalid: error != "")
+            slot(invalid: has_error)
         }
         if description != "" {
             text &field_hint(
                 description,
                 key: "field_hint",
+                display: hide_hint ? .none : .auto,
                 color: $AppTokens.text.secondary,
                 font_size: $AppTokens.font.size_sm,
                 overflow_wrap: .anywhere,
@@ -116,20 +134,23 @@ export component Field(
                 as export part description: Skin<Paint, Typography>
                 @visual_from(&field, .invalid, .disabled) {
                 when .invalid { color: $AppTokens.status.danger_ink }
+                when replace_hint && .invalid { display: .none }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
         col(
             key: "field_error",
             w: 100%,
+            display: resolved_mode == .Reserve || has_error ? .auto : .none,
             h: clamp(1.375rem, .fit, .unbounded),
             color: $AppTokens.status.danger_ink,
             font_size: $AppTokens.font.size_sm,
             line_height: 1.2x,
             role: .alert,
-        ) as export part error: Skin<Paint, Typography> {
+        ) as export part error: Skin<Paint, Typography> @visual_from(&field, .invalid) {
+            when .invalid { display: .auto }
             slot error {
-                // Reserve one line to keep adjacent actions steady when validation starts.
+                // Reserve one line when visible or in Reserve mode.
                 text &field_error_text(
                     error,
                     key: description == "" ? "field_hint" : "field_error_text",
@@ -207,6 +228,7 @@ export component Input(
     error: String = "",
     required: Bool = false,
     required_message: String = "",
+    message_mode: FieldMessageMode? = null,
     placeholder: String = "",
     disabled: Bool = false,
     read_only: Bool = false,
@@ -228,6 +250,7 @@ export component Input(
         disabled: disabled,
         required: required,
         required_message: required_message,
+        message_mode: message_mode,
         ...root,
     ) {
         fill(invalid) {
@@ -294,6 +317,9 @@ export component Input(
                 }
                 slot suffix
             }
+        }
+        fill error(relay: true) {
+            slot error
         }
     }
 }
@@ -402,6 +428,7 @@ export component NumberField(
     disabled: Bool = false,
     required: Bool = false,
     required_message: String = "",
+    message_mode: FieldMessageMode? = null,
     read_only: Bool = false,
     inout value: Number? = null,
     min: Number = 0,
@@ -424,6 +451,7 @@ export component NumberField(
         description: description,
         error: error,
         disabled: disabled,
+        message_mode: message_mode,
         ...root,
     ) {
         fill(invalid) {
@@ -456,6 +484,9 @@ export component NumberField(
                     slot suffix
                 }
             }
+        }
+        fill error(relay: true) {
+            slot error
         }
     }
 }

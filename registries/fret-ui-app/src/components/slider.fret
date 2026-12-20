@@ -10,7 +10,7 @@ import { AppTextSkin, FocusSkin } from "./button.fret"
 skin SliderThumbSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.strong }
-    radius: $AppTokens.radius.sm
+    radius: $AppTokens.radius.md == 0dp ? 0dp : min($AppTokens.radius.pill, 9dp)
     cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.disabled { bg: $AppTokens.accent.subtle }
@@ -39,6 +39,8 @@ export component Slider<T>(
     step: Number = 1.0,
     orientation: LayoutOrientation = .Horizontal,
     label: String = "Level",
+    show_value: Bool = true,
+    value_text: String? = null,
     aria_invalid: Bool = false,
     range: Bool = false,
     lower_label: String = "Minimum",
@@ -66,7 +68,27 @@ export component Slider<T>(
         a11y_label: label,
         aria_invalid: aria_invalid,
     ) {
-        text(label, selectable: false)
+        row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
+            text(
+                label,
+                w: flex_fit(1),
+                overflow_wrap: .anywhere,
+                text_align: .start,
+                selectable: false,
+            ) as export part label: Skin<Paint, Typography>
+            slot value {
+                if show_value && value_text != null {
+                    text(
+                        value_text ?? "",
+                        key: "slider_value",
+                        color: $AppTokens.text.secondary,
+                        font_size: $AppTokens.font.size_sm,
+                        font_numeric: .tabular,
+                        selectable: false,
+                    ) as export part value: Skin<Paint, Typography>
+                }
+            }
+        }
         stack(
             w: vertical ? $AppDensityTokens.control.height : 100%,
             h: vertical ? 160dp : $AppDensityTokens.control.height,
@@ -104,8 +126,8 @@ export component Slider<T>(
                 }
                 frame(
                     key: "slider_thumb",
-                    w: 16dp,
-                    h: 20dp,
+                    w: 18dp,
+                    h: 18dp,
                     skin: SliderThumbSkin(invalid: aria_invalid),
                     hit: .opaque,
                     anchor: .center,
@@ -115,8 +137,8 @@ export component Slider<T>(
                 if range {
                     frame(
                         key: "slider_upper_thumb",
-                        w: 16dp,
-                        h: 20dp,
+                        w: 18dp,
+                        h: 18dp,
                         skin: SliderThumbSkin(invalid: aria_invalid),
                         hit: .opaque,
                         anchor: .center,
@@ -141,6 +163,8 @@ export component RangeSlider(
     collision: String = "none",
     min_steps_between_values: Int = 0,
     label: String = "Range",
+    show_value: Bool = true,
+    value_text: String? = null,
     large_step: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -159,11 +183,18 @@ export component RangeSlider(
         collision: collision,
         min_steps_between_values: min_steps_between_values,
         label: label,
+        show_value: show_value,
+        value_text: value_text,
         ...root,
     ) {
         on change(next) => emit self::change(next)
+        export part label = label
+        export part value = value
         export part track = track
         export part thumb = thumb
         export part fill = fill
+        fill value(relay: true) {
+            slot value
+        }
     }
 }
