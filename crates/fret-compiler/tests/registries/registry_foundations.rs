@@ -31,6 +31,7 @@ const REGISTRIES: &[(&str, &[&str])] = &[
             "src/themes/dark.fret",
             "src/themes/high_contrast.fret",
             "src/themes/light.fret",
+            "src/themes/pine_light.fret",
         ],
     ),
     (
@@ -75,11 +76,13 @@ const APP_SOURCE: &str = r#"@fret(1)
 import {
     AppDensityTokens,
     AppTokens,
+    app_regular,
     compact as app_compact,
     comfortable,
     dark,
     high_contrast,
     light,
+    pine_light,
 } from "@fret_ui/app/themes"
 
 import { GameTokens } from "@fret_ui/game/tokens"
@@ -268,7 +271,7 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        378,
+        387,
         "expected all 7 foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
@@ -282,6 +285,8 @@ fn linked_registry_app_emits_resources_and_tokens() {
         ("AppTokens.surface.placeholder", 0),
         ("AppTokens.accent.selection_mark", 0),
         ("AppTokens.text.on_track", 0),
+        ("AppTokens.border.input", 0),
+        ("AppTokens.contrast.high", 8),
         ("AppTokens.shadow.md", 1),
         ("AppTokens.shadow.lg", 1),
         ("AppTokens.font.body", 12),
@@ -410,6 +415,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     assert_eq!(schemas, 7);
     let expected_themes = BTreeSet::from([
         "app_compact",
+        "app_regular",
         "compact",
         "comfortable",
         "dark",
@@ -418,6 +424,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
         "high_contrast",
         "hud_high_contrast",
         "light",
+        "pine_light",
         "slate_dark",
         "studio_app_dark",
         "studio_app_slate_dark",
@@ -466,10 +473,10 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
                 ),
                 "{name} overrides"
             );
-            if name == "app_compact" {
+            if matches!(name, "app_compact" | "app_regular" | "comfortable") {
                 assert_eq!(
-                    fields, 1,
-                    "app_compact must explicitly override control.height"
+                    fields, 14,
+                    "{name} must emit 11 density overrides and 3 derived row heights"
                 );
             }
             fields
@@ -498,7 +505,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
     assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
-    assert_eq!(base_slots, 393);
+    assert_eq!(base_slots, 402);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());
 }

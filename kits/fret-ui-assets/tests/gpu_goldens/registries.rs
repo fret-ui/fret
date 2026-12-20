@@ -57,6 +57,7 @@ pub(super) fn app_goldens_use_srgb_without_missing_glyphs() {
         &[
             ("light", "light", false),
             ("dark", "dark", false),
+            ("pine-light", "pine_light", false),
             ("rtl", "light", true),
             ("high-contrast", "high-contrast", false),
         ],
@@ -129,14 +130,21 @@ export component Fixture() {
             })
             .expect("visible Checkbox glyph for current state");
         let capture = capture_gpu(&tester, SIZE.map(|side| side * 2)).unwrap();
-        let red_at = |node, x: f32, y: f32| {
+        let pixel_at = |node, x: f32, y: f32| {
             let bounds = tester.tree.content_bounds(node).unwrap();
             let x = 2.0 * (bounds.x + x * bounds.width / 24.0);
             let y = 2.0 * (bounds.y + y * bounds.height / 24.0);
-            capture.image.pixel(x as u32, y as u32).unwrap()[0]
+            capture.image.pixel(x as u32, y as u32).unwrap()
         };
+        let red_at = |node, x, y| pixel_at(node, x, y)[0];
         assert!(red_at(mark, 17.0, stroke_y) > 170);
-        assert!(red_at(mark, 17.0, background_y) < 40);
+        let background = pixel_at(mark, 17.0, background_y);
+        for (channel, expected) in background.into_iter().zip([0x51, 0x46, 0xD6, 255]) {
+            assert!(
+                channel.abs_diff(expected) <= 3,
+                "checkbox fill: {background:?}"
+            );
+        }
         assert!(red_at(close_icon, 8.0, 8.0) < 175);
         assert!(red_at(close_icon, 16.0, 8.0) < 175);
         assert!(red_at(close_icon, 12.0, 6.0) >= 230);

@@ -3,51 +3,51 @@ export enum SurfaceClip { PaddingBox, BorderBox }
 
 export tokens AppTokens as app {
     surface {
-        track: Color = #F1F3F5
-        placeholder: Color = #8C8C8C
-        base: Color = #FAFAFA
+        track: Color = #E6EAF2
+        placeholder: Color = #828CA1
+        base: Color = #F6F7FA
         raised: Color = #FFFFFF
-        elevated: Color = #F5F5F5
+        elevated: Color = #EEF1F6
         overlay: Color = #FFFFFF
         input: Color = #FFFFFF
-        hover: Color = #EEEEEE
-        pressed: Color = #EAEAEA
+        hover: Color = #EAEFF6
+        pressed: Color = #E1E7F0
         clip: SurfaceClip = .PaddingBox
     }
     slider {
-        track: Color = #8E8E8E
+        track: Color = #798298
     }
     text {
-        primary: Color = #1F1F1F
-        secondary: Color = #4A4A4A
-        muted: Color = #5E5E5E
-        disabled: Color = #6B6B6B
+        primary: Color = #111421
+        secondary: Color = #40495E
+        muted: Color = #586177
+        disabled: Color = #656F83
         on_track: Color = #000000
         on_accent: Color = #FFFFFF
         placeholder: Color = $app.text.muted
-        selection: Color = #6588DE
+        selection: Color = #707ECA
         caret: Color = $app.text.primary
         on_selection: Color = #FFFFFF
     }
     accent {
-        primary: Color = #242424
-        hover: Color = #343434
-        active: Color = #181818
-        subtle: Color = #F0F0F0
+        primary: Color = #5146D6
+        hover: Color = #6257E1
+        active: Color = #4E43D2
+        subtle: Color = #EFEDFF
         brand: Color = $app.accent.primary
-        selection: Color = #2563EB
-        selection_hover: Color = #1D4ED8
-        selection_active: Color = #1E40AF
-        selection_subtle: Color = #EFF6FF
+        selection: Color = #5146D6
+        selection_hover: Color = #4438BF
+        selection_active: Color = #392C9F
+        selection_subtle: Color = #E9E7FF
         selection_mark: Color = $app.accent.selection
-        selection_on_solid: Color = #6588DE
+        selection_on_solid: Color = #010110
     }
     border {
-        subtle: Color = #00000026
-        default: Color = #00000038
-        input: Color = $app.border.strong
-        strong: Color = #767676
-        focus: Color = #555555
+        subtle: Color = #121A3529
+        default: Color = #121A353D
+        input: Color = #777F92
+        strong: Color = #606C80
+        focus: Color = #493CCD
     }
     contrast {
         high: Bool = false
@@ -80,7 +80,7 @@ export tokens AppTokens as app {
         danger_ink: Color = $app.status.danger
         danger_tint: Color = #FFF0EF
         danger_solid: Color = #B91C1C
-        danger_solid_selected: Color = #781414
+        danger_solid_selected: Color = #BE343B
         danger_on_solid: Color = #FFFFFF
         danger_border: Color = #B91C1C45
     }

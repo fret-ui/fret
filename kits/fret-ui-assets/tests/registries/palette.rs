@@ -14,6 +14,8 @@ use crate::{
     package_fixtures,
 };
 
+pub(super) const APP_THEMES: [&str; 4] = ["light", "dark", "pine_light", "high-contrast"];
+
 pub(super) const DUAL_SIZE: [u32; 2] = [888, 648];
 
 pub(super) fn dual_registry() -> (FretTester, fret_data::PathId, NodeId) {
@@ -83,14 +85,15 @@ export component Story() {
 }
 
 pub(super) fn registry_palette(registry: &'static str, theme: &str) -> impl Fn(&str) -> Color {
-    static PALETTES: [OnceLock<BTreeMap<String, Color>>; 6] = [const { OnceLock::new() }; 6];
+    static PALETTES: [OnceLock<BTreeMap<String, Color>>; 7] = [const { OnceLock::new() }; 7];
     let (index, schema, base, theme_name) = match (registry, theme) {
         ("app", "light") => (0, "AppTokens", "light", "light"),
         ("app", "dark") => (1, "AppTokens", "light", "dark"),
         ("app", "high-contrast") => (2, "AppTokens", "light", "high_contrast"),
-        ("studio", "light") => (3, "StudioTokens", "dark", "studio_light"),
-        ("studio", "dark") => (4, "StudioTokens", "dark", "studio_dark"),
-        ("studio", "high-contrast") => (5, "StudioTokens", "dark", "studio_high_contrast"),
+        ("app", "pine_light") => (3, "AppTokens", "light", "pine_light"),
+        ("studio", "light") => (4, "StudioTokens", "dark", "studio_light"),
+        ("studio", "dark") => (5, "StudioTokens", "dark", "studio_dark"),
+        ("studio", "high-contrast") => (6, "StudioTokens", "dark", "studio_high_contrast"),
         _ => panic!("unknown palette {registry}/{theme}"),
     };
     let colors = PALETTES[index].get_or_init(|| palette_colors(registry, schema, base, theme_name));

@@ -1,6 +1,7 @@
 #[test]
 fn gpu_app_empty_input_placeholder_glyphs_meet_contrast_targets() {
-    for (theme, minimum) in [("light", 4.5), ("dark", 4.5), ("high-contrast", 7.0)] {
+    for theme in APP_THEMES {
+        let minimum = if theme == "high-contrast" { 7.0 } else { 4.5 };
         let mut store = DataStore::new();
         let value = store.path("empty_value");
         let placeholder = store.path("hint");

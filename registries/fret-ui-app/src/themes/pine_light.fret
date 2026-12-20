@@ -1,0 +1,64 @@
+@fret(1)
+import { AppTokens } from "./light.fret"
+
+export theme pine_light for AppTokens {
+    surface {
+        track = #E3E7DD
+        placeholder = #838F82
+        base = #F4F4EE
+        raised = #FFFEFA
+        elevated = #EAEAE1
+        overlay = #FFFEFA
+        input = #FFFEFA
+        hover = #E6EDE4
+        pressed = #DBE5DD
+    }
+    slider {
+        track = #758478
+    }
+    text {
+        primary = #111914
+        secondary = #3E5047
+        muted = #536359
+        disabled = #627267
+        on_accent = #FFFFFF
+        selection = #508D7C
+    }
+    accent {
+        primary = #11604F
+        hover = #19735F
+        active = #126958
+        subtle = #E3F0E9
+        selection = #11604F
+        selection_hover = #0C5244
+        selection_active = #084437
+        selection_subtle = #D8ECE1
+        selection_on_solid = #000000
+    }
+    border {
+        subtle = #162D2129
+        default = #162D213D
+        input = #727F74
+        strong = #55695F
+        focus = #075947
+    }
+    status {
+        info = #215779
+        info_tint = #E7F1F5
+        info_solid = #235A76
+        info_border = #21577940
+        success = #306132
+        success_tint = #E9F3E4
+        success_solid = #306132
+        success_border = #30613240
+        warning = #78450F
+        warning_tint = #FFF2D9
+        warning_solid = #824911
+        warning_border = #78450F40
+        danger = #A42B27
+        danger_tint = #FDECE6
+        danger_solid = #AC3329
+        danger_solid_selected = #BF3830
+        danger_border = #A42B2745
+    }
+}
