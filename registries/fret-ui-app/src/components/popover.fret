@@ -31,9 +31,9 @@ export(package) skin PopupArrowSkin {
 
 export component Popover(
     inout open: Bool = false,
-    title: String = "Details",
+    title: String = t("fret-ui-app-details"),
     description: String = "",
-    trigger_label: String = "Show details",
+    trigger_label: String = t("fret-ui-app-show-details"),
     attached: Bool = false,
     auto_focus: Bool = true,
     side: PopupSide = .Bottom,
@@ -66,7 +66,7 @@ export component Popover(
     ) as export part root: Skin<Paint> {
         row(
             w: .fit,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: AppControl,
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {

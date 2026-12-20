@@ -20,13 +20,8 @@ export struct TransferIntent {
     to: RowKey
 }
 
-skin TransferSlotSkin(
-    occupied: Bool = false,
-    preview: Bool = false,
-    conflict: Bool = false,
-    high_contrast: Bool = false,
-) {
-    ...HudActionSurfaceSkin(high_contrast: high_contrast)
+skin TransferSlotSkin(occupied: Bool = false, preview: Bool = false, conflict: Bool = false) {
+    ...HudActionSurfaceSkin
     bg: $GameTokens.panel
     when occupied && !.pressed { bg: $GameTokens.band }
     when preview && !.pressed {
@@ -96,7 +91,6 @@ export component InventoryTransfer(
                         occupied: view.occupant != null,
                         preview: view.preview,
                         conflict: view.conflict,
-                        high_contrast: $env.prefers_high_contrast,
                     ),
                     role: .grid_cell,
                     a11y_label: view.label,
@@ -122,7 +116,7 @@ export component InventoryTransfer(
                 frame(
                     w: cell_width,
                     h: cell_height,
-                    skin: TransferSlotSkin(high_contrast: $env.prefers_high_contrast),
+                    skin: TransferSlotSkin,
                     role: .grid_cell,
                     a11y_label: item.label,
                     disabled: !enabled,

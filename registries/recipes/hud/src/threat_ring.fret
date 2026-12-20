@@ -45,7 +45,7 @@ export component ThreatRing(
             ) as export part slot: Skin<Paint, Motion> {
                 text(
                     "▲",
-                    font_size: 22dp * $GameViewportTokens.scale,
+                    font_size: $GameTokens.font_size.threat * $GameViewportTokens.scale,
                     anchor: .top,
                     color: $GameTokens.signal.danger,
                     selectable: false,

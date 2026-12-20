@@ -53,7 +53,7 @@ export component TypewriterDialog(
         text(line, w: .fill, overflow_wrap: .anywhere, selectable: false)
             as export part text: Skin<Paint, Typography>
         row &advance(
-            skin: HudActionSurfaceSkin(high_contrast: $env.prefers_high_contrast),
+            skin: HudActionSurfaceSkin,
             role: .button,
             disabled: disabled,
             a11y_label: revealing == null ? null : prompt,

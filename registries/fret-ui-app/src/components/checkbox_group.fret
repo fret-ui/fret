@@ -17,7 +17,7 @@ skin GroupCheckboxSkin(invalid: Bool = false) {
 export component CheckboxGroup(
     items: List<ChoiceItem>,
     inout selected: List<RowKey> = [],
-    label: String = "Options",
+    label: String = t("fret-ui-app-options"),
     select_all_label: String = "",
     disabled: Bool = false,
     aria_invalid: Bool = false,

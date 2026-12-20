@@ -470,7 +470,7 @@ component ToolOverflow(
 }
 
 export component ToolStrip(
-    label: String = "Viewport tools",
+    label: String = t("fret-ui-studio-viewport-tools"),
     icon_names: List<String?> = [],
     tools: List<ToolItem> = [],
     active_key: RowKey? = null,
@@ -479,7 +479,7 @@ export component ToolStrip(
     compact: Bool = false,
     // Tools are in priority order. A nonnegative count pins the leading group.
     priority_count: Int = -1,
-    overflow_label: String = "More tools",
+    overflow_label: String = t("fret-ui-studio-more-tools"),
     // Keep group boundaries separate from the host's ToolItem record schema.
     separator_before: List<RowKey> = [],
     ...root: Props<Layout, Paint, A11y>,

@@ -8,7 +8,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 import { Kbd } from "./kbd.fret"
 
 export component EmptyState(
-    title: String = "No items yet",
+    title: String = t("fret-ui-app-empty-title"),
     description: String = "",
     icon: AssetRef<Icon>? = $Icons.folder_open,
     compact: Bool = false,
@@ -94,7 +94,7 @@ export component EmptyState(
 }
 
 export component Empty(
-    title: String = "No items yet",
+    title: String = t("fret-ui-app-empty-title"),
     description: String = "",
     icon: AssetRef<Icon>? = $Icons.folder_open,
     compact: Bool = false,

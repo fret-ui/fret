@@ -31,7 +31,7 @@ skin StatusBarSkin(tone: StatusTone = .Neutral) {
 }
 
 export component StatusBar(
-    label: String = "Ready",
+    label: String = t("fret-ui-studio-ready"),
     icon_name: String? = null,
     metric: String = "",
     frame: Number? = null,
@@ -55,7 +55,7 @@ export component StatusBar(
         ) as export part label: Skin<Paint, Typography>
         if frame != null {
             text(
-                f"Frame {frame ?? 0.0:.0}",
+                t("fret-ui-studio-frame", args: { label: f"{frame ?? 0.0:.0}" }),
                 font_numeric: .tabular,
                 direction: .ltr,
                 color: status_ink(tone),
@@ -64,7 +64,7 @@ export component StatusBar(
         }
         if fps != null {
             text(
-                f"{fps ?? 0.0:.1} fps",
+                t("fret-ui-studio-fps", args: { label: f"{fps ?? 0.0:.1}" }),
                 font_numeric: .tabular,
                 direction: .ltr,
                 color: status_ink(tone),

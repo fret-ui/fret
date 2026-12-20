@@ -1,4 +1,6 @@
 @fret(1)
+import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
 import { LayoutOrientation } from "./separator.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -13,7 +15,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
     border: { width: 1px, color: $AppTokens.border.strong }
     radius: $AppTokens.radius.md == 0dp ? 0dp : min($AppTokens.radius.pill, 9dp)
     cursor: .default
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.accent.subtle }
     when (.pressed || .active) && !.disabled {
         bg: $AppTokens.accent.primary
@@ -22,7 +24,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        when .active { @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear) }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .disabled {
@@ -39,13 +41,13 @@ export component Slider<T>(
     max: Number = 100.0,
     step: Number = 1.0,
     orientation: LayoutOrientation = .Horizontal,
-    label: String = "Level",
+    label: String = t("fret-ui-app-level"),
     show_value: Bool = true,
     value_text: String? = null,
     aria_invalid: Bool = false,
     range: Bool = false,
-    lower_label: String = "Minimum",
-    upper_label: String = "Maximum",
+    lower_label: String = t("fret-ui-app-minimum"),
+    upper_label: String = t("fret-ui-app-maximum"),
     collision: String = "none",
     min_steps_between_values: Int = 0,
     large_step: Number? = null,
@@ -162,11 +164,11 @@ export component RangeSlider(
     step: Number = 1.0,
     orientation: LayoutOrientation = .Horizontal,
     aria_invalid: Bool = false,
-    lower_label: String = "Minimum",
-    upper_label: String = "Maximum",
+    lower_label: String = t("fret-ui-app-minimum"),
+    upper_label: String = t("fret-ui-app-maximum"),
     collision: String = "none",
     min_steps_between_values: Int = 0,
-    label: String = "Range",
+    label: String = t("fret-ui-app-range"),
     show_value: Bool = true,
     value_text: String? = null,
     large_step: Number? = null,

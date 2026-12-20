@@ -15,14 +15,14 @@ import {
 } from "./context_menu.fret"
 
 export component MenuBar(
-    label: String = "Main menu",
+    label: String = t("fret-ui-studio-main-menu"),
     icon_name: String? = null,
     group: String = "studio_menu_bar",
     presentations: List<MenuPresentation> = [],
     menus: List<MenuItem> = [],
     plugin_menus: List<PluginMenu> = [],
-    depth_label: String = "Menu depth limit",
-    palette_label: String = "Command palette",
+    depth_label: String = t("fret-ui-studio-menu-depth"),
+    palette_label: String = t("fret-ui-studio-command-palette"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuBar {
     event select(key: RowKey)

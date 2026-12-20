@@ -41,7 +41,7 @@ component ToastCard(
         ...root,
     )
         as export part item: Skin<Paint, Typography>
-        @transition(prop: .opacity, duration: 120ms, curve: .ease_out)
+        @transition(prop: .opacity, duration: $AppTokens.motion.normal, curve: .ease_out)
         @animation(frames: toast_exit, duration: 100ms, track: "toast.exit", phase: .exit) {
         when .open { opacity: 1.0 }
         StatusIcon(tone: tone) as export part indicator = icon
@@ -53,7 +53,7 @@ component ToastCard(
             max_lines: 4,
             selectable: true,
         ) as export part message: Skin<Paint, Typography>
-        frame(skin: AppControl(high_contrast: $env.prefers_high_contrast), a11y_label: action_label)
+        frame(skin: AppControl, a11y_label: action_label)
             as export part toast_action: Skin<Paint, Typography> {
             text(action_label, selectable: false)
         }
@@ -61,7 +61,7 @@ component ToastCard(
             key: "toast_dismiss",
             size: $env.pointer_coarse ? 44dp : $AppDensityTokens.control.height,
             pad: 0dp,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: AppControl,
             a11y_label: dismiss_label,
         ) as export part toast_dismiss: Skin<Paint> {
             Icon(
@@ -76,9 +76,9 @@ component ToastCard(
 
 export component ToastViewport(
     tone: StatusTone = .Info,
-    dismiss_label: String = "Dismiss notification",
-    action_label: String = "Open",
-    expand_label: String = "Toggle notifications",
+    dismiss_label: String = t("fret-ui-app-toast-dismiss"),
+    action_label: String = t("fret-ui-app-open"),
+    expand_label: String = t("fret-ui-app-toast-toggle"),
     inout expanded: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToastViewport {
@@ -97,13 +97,8 @@ export component ToastViewport(
         peek_size: 6,
         swipe_motion: true,
     ) {
-        frame(
-            w: .fit,
-            grid_row: 1,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
-            self_align_x: .end,
-            a11y_label: expand_label,
-        ) as export part trigger: Skin<Paint, Typography> {
+        frame(w: .fit, grid_row: 1, skin: AppControl, self_align_x: .end, a11y_label: expand_label)
+            as export part trigger: Skin<Paint, Typography> {
             text(expand_label, selectable: false)
         }
         for row_index in [4, 3, 2] key row_index {
@@ -170,11 +165,11 @@ export component Toast(
     open: Bool = false,
     presentation: ToastPresentation = .Embedded,
     placement: ToastPlacement = .BottomEnd,
-    title: String = "Notification",
+    title: String = t("fret-ui-app-notification"),
     message: String = "",
     tone: StatusTone = .Info,
     loading: Bool = false,
-    dismiss_label: String = "Dismiss notification",
+    dismiss_label: String = t("fret-ui-app-toast-dismiss"),
     show_dismiss: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -286,13 +281,13 @@ export component UndoToast(
     open: Bool = true,
     presentation: ToastPresentation = .Embedded,
     placement: ToastPlacement = .BottomEnd,
-    title: String = "Item archived",
+    title: String = t("fret-ui-app-toast-archived"),
     message: String = "",
     tone: StatusTone = .Neutral,
     loading: Bool = false,
-    undo_label: String = "Undo",
+    undo_label: String = t("fret-ui-app-undo"),
     shortcut: String? = null,
-    dismiss_label: String = "Dismiss notification",
+    dismiss_label: String = t("fret-ui-app-toast-dismiss"),
     show_dismiss: Bool = true,
     remaining: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,

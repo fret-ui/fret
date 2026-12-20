@@ -599,7 +599,7 @@ skin StudioMenuViewportSkin {
 }
 
 export component ContextMenu(
-    label: String = "Context menu",
+    label: String = t("fret-ui-studio-context-menu"),
     show_trigger: Bool = true,
     placement_point: (Number, Number)? = null,
     menu_group: String? = null,
@@ -608,8 +608,8 @@ export component ContextMenu(
     items: List<MenuEntry> = [],
     presentations: List<MenuPresentation> = [],
     plugin_menus: List<PluginMenu> = [],
-    depth_label: String = "Menu depth limit",
-    palette_label: String = "Command palette",
+    depth_label: String = t("fret-ui-studio-menu-depth"),
+    palette_label: String = t("fret-ui-studio-command-palette"),
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::ContextMenu {

@@ -1,7 +1,9 @@
 @fret(1)
+import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
 import { attached_buttons } from "./button_group.fret"
 
-import { AppTokens } from "../themes/light.fret"
+import { motion_instant, AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
@@ -56,8 +58,7 @@ export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
     }
 }
 
-export(package) skin AppControl(high_contrast: Bool = false) {
-    let contrast = high_contrast || $AppTokens.contrast.high
+export(package) skin AppControl {
     h: clamp($AppDensityTokens.control.height, .fit, 80dp)
     align_x: .center
     align_y: .center
@@ -69,22 +70,22 @@ export(package) skin AppControl(high_contrast: Bool = false) {
     border: { width: 1px, color: $AppTokens.border.default }
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled {
-        opacity: contrast ? 1.0 : 0.55
+        opacity: 0.55
         color: $AppTokens.text.disabled
-        when contrast { border_style: .dashed }
+        when $AppTokens.contrast.high || .high_contrast {
+            opacity: 1.0
+            border_style: .dashed
+        }
     }
     ...NeutralFocusSkin
 }
 
-export(package) skin ValidatedAppControl(high_contrast: Bool = false) {
-    ...AppControl(high_contrast: high_contrast)
+export(package) skin ValidatedAppControl {
+    ...AppControl
     when .invalid { border_color: $AppTokens.status.danger }
     ...FocusSkin
 }
@@ -140,6 +141,7 @@ export(package) skin ActionButtonSkin(variant: ButtonVariant = .Solid) {
 }
 
 export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
+    ...InstantPressMotionSkin
     let contrast = $AppTokens.contrast.high
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
@@ -201,7 +203,6 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
             bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.primary, 0.2)
             border_color: mix_color($AppTokens.status.danger_solid, $AppTokens.text.primary, 0.2)
         }
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled {
         bg: mix_color(
@@ -212,7 +213,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         color: button_ink(variant, true)
         border_color: $AppTokens.border.default
         cursor: .auto
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
         when variant == .Secondary || variant == .Outline { bg: $AppTokens.surface.input }
         when variant == .Ghost { bg: #00000000; border_color: #00000000 }
         when contrast || .high_contrast {
@@ -429,7 +430,7 @@ export(package) component PressButton(
 }
 
 export component HoldButton(
-    label: String = "Confirm",
+    label: String = t("fret-ui-app-confirm"),
     hold_ms: Int = 600,
     disabled: Bool = false,
     loading: Bool = false,
@@ -520,7 +521,7 @@ export component HoldButton(
             }
         }
         text(
-            "Confirm again",
+            t("fret-ui-app-confirm-again"),
             key: "hold_ready",
             anchor: .center,
             display: .none,
@@ -537,7 +538,7 @@ export component HoldButton(
 
 // The two press protocols have distinct focus and completion semantics.
 export component Button(
-    label: String = "Apply",
+    label: String = t("fret-ui-app-apply"),
     variant: ButtonVariant = .Solid,
     size: ButtonSize = .Md,
     block: Bool = false,

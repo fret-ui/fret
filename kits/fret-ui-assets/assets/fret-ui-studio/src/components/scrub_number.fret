@@ -114,12 +114,12 @@ export(package) struct ScrubSettings {
     disabled: Bool = false
     read_only: Bool = false
     compact: Bool = false
-    increase_label: String = "Increase"
-    decrease_label: String = "Decrease"
+    increase_label: String? = null
+    decrease_label: String? = null
     show_steppers: Bool = false
     invalid: Bool = false
     error: String = ""
-    accessible_name: String = "Value"
+    accessible_name: String? = null
     reason: String = ""
     placeholder: String = "—"
     min: Number? = null
@@ -163,7 +163,7 @@ export(package) component ScrubField<Value>(
     allow_empty: Bool,
     label: String = settings.label,
     axis: ScrubAxis = settings.axis,
-    accessible_name: String = settings.accessible_name,
+    accessible_name: String = (settings.accessible_name ?? t("fret-ui-studio-value")),
     scrub_group: String? = settings.scrub_group,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::DragNumber {
@@ -256,14 +256,20 @@ export(package) component ScrubField<Value>(
                     col {
                         row(
                             skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
-                            a11y_label: f"{settings.increase_label} {accessible_name}",
+                            a11y_label: settings.increase_label == null ? t(
+                                "fret-ui-studio-increase-label",
+                                args: { label: accessible_name },
+                            ) : f"{settings.increase_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
                         ) as export part increase: Skin<Paint> {
                             icon($Icons.plus, size: 12dp, hit: .none, a11y: .decorative)
                         }
                         row(
                             skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
-                            a11y_label: f"{settings.decrease_label} {accessible_name}",
+                            a11y_label: settings.decrease_label == null ? t(
+                                "fret-ui-studio-decrease-label",
+                                args: { label: accessible_name },
+                            ) : f"{settings.decrease_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
                         ) as export part decrease: Skin<Paint> {
                             icon($Icons.minus, size: 12dp, hit: .none, a11y: .decorative)
@@ -301,7 +307,7 @@ export component ScrubNumber(
     axis: ScrubAxis = .None,
     disabled: Bool = false,
     read_only: Bool = false,
-    accessible_name: String = "Value",
+    accessible_name: String = t("fret-ui-studio-value"),
     reason: String = "",
     placeholder: String = "—",
     min: Number? = null,
@@ -322,8 +328,8 @@ export component ScrubNumber(
     default_value: Number? = null,
     scrub_group: String? = null,
     unit: String? = null,
-    increase_label: String = "Increase",
-    decrease_label: String = "Decrease",
+    increase_label: String? = null,
+    decrease_label: String? = null,
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,

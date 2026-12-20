@@ -28,7 +28,7 @@ component BreadcrumbLink(label: String, disabled: Bool) wraps headless::Button {
 
 export component Breadcrumb(
     items: List<ChoiceItem>,
-    label: String = "Breadcrumb",
+    label: String = t("fret-ui-app-breadcrumb"),
     interactive: Bool = false,
     wrap: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,

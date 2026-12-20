@@ -8,7 +8,7 @@ import { StudioDensityTokens } from "../themes/density.fret"
 export struct AssetItem {
     id: RowKey
     label: String
-    kind_label: String = "Asset"
+    kind_label: String? = null
     icon: AssetRef<Icon> = $Icons.mesh
     disabled: Bool = false
 }
@@ -137,8 +137,8 @@ component AssetThumbnail(disabled: Bool, kind_label: String, glyph: AssetRef<Ico
 /// Supply the stem as label and the protected ending as caption_suffix.
 export component AssetTile(
     asset_key: RowKey = 0u64,
-    label: String = "Untitled",
-    kind_label: String = "Asset",
+    label: String = t("fret-ui-studio-untitled"),
+    kind_label: String? = null,
     glyph: AssetRef<Icon> = $Icons.mesh,
     selected: Bool = false,
     disabled: Bool = false,
@@ -153,6 +153,7 @@ export component AssetTile(
 ) {
     event select(key: RowKey)
     state lifting: Bool = false
+    let kind = kind_label ?? t("fret-ui-studio-asset")
 
     col &tile(
         w: clamp(0dp, 112dp, 100%),
@@ -180,7 +181,7 @@ export component AssetTile(
             disabled: disabled,
             label: label,
             caption_suffix: caption_suffix,
-            kind_label: kind_label,
+            kind_label: kind,
             glyph: glyph,
             truncate_caption: truncate_caption,
         ) {
@@ -188,7 +189,7 @@ export component AssetTile(
             export part caption = caption: Skin<Paint, Typography>
             fill preview {
                 slot preview {
-                    AssetThumbnail(disabled: disabled, kind_label: kind_label, glyph: glyph)
+                    AssetThumbnail(disabled: disabled, kind_label: kind, glyph: glyph)
                 }
             }
         }
@@ -225,7 +226,7 @@ component AssetGridTiles(
                 disabled: asset.disabled,
                 label: asset.label,
                 caption_suffix: "",
-                kind_label: asset.kind_label,
+                kind_label: asset.kind_label ?? t("fret-ui-studio-asset"),
                 glyph: asset.icon,
                 truncate_caption: truncate_caption,
             )
@@ -373,7 +374,7 @@ component AssetGridViewport<Selection>(
 }
 
 export component AssetGrid(
-    label: String = "Assets",
+    label: String = t("fret-ui-studio-assets"),
     assets: List<AssetItem> = [],
     tile_width: Length = 112dp,
     tile_height: Length = 74dp,
@@ -384,7 +385,7 @@ export component AssetGrid(
     inout selection: RowKey? = null,
     inout selected_keys: List<RowKey> = [],
     empty: Bool = false,
-    empty_label: String = "No assets",
+    empty_label: String = t("fret-ui-studio-no-assets"),
     truncate_caption: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {

@@ -21,7 +21,7 @@ export component DateTimePicker(
     view: DateTimePickerView,
     disabled: Bool = false,
     read_only: Bool = false,
-    label: String = "Date and time",
+    label: String = t("fret-ui-app-date-time"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DateTimePicker {
     col(

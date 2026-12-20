@@ -101,22 +101,25 @@ component SheetModes(inout mode: String = "Dope Sheet", disabled: Bool = false) 
     flow(
         w: .fit,
         wrap: true,
-        a11y_label: "Timeline view",
+        a11y_label: t("fret-ui-studio-timeline-view"),
         value <=>? mode,
         disabled: disabled,
         orientation: .horizontal,
     ) {
         when container.w < 380dp { w: 100% }
         for choice in sheet_modes key choice {
+            let caption = choice == "Dope Sheet" ? t("fret-ui-studio-dope-sheet") : choice == "Curves" ? t(
+                "fret-ui-studio-curves",
+            ) : t("fret-ui-studio-split")
             row(
                 w: .fit,
                 align_y: .center,
                 skin: StudioSelectionSkin,
                 item_key: choice,
-                a11y_label: choice,
+                a11y_label: caption,
             ) as part item {
                 text(
-                    choice,
+                    caption,
                     color: choice == mode ? $StudioTokens.accent.text : $StudioTokens.text.primary,
                     selectable: false,
                 ) {
@@ -196,7 +199,7 @@ export component DopesheetEditor(
             ) {
                 IconButton(
                     key: "ds_play",
-                    label: playing ? "Pause" : "Play",
+                    label: playing ? t("fret-ui-studio-pause") : t("fret-ui-studio-play"),
                     icon: playing ? $Icons.pause : $Icons.play,
                     disabled: disabled,
                 ) {
@@ -214,34 +217,61 @@ export component DopesheetEditor(
                 ) as export part playhead: Skin<Paint, Typography> {
                     when container.w < 240dp { pad_x: 0dp; font_size: $StudioTokens.font.size_sm }
                 }
-                IconButton(label: "Stop and rewind", icon: $Icons.stop, disabled: disabled) {
+                IconButton(
+                    label: t("fret-ui-studio-stop-rewind"),
+                    icon: $Icons.stop,
+                    disabled: disabled,
+                ) {
                     on activate => emit self::stop()
                 }
-                SheetToggle(label: "Loop", checked: loop_enabled, disabled: disabled) {
+                SheetToggle(
+                    label: t("fret-ui-studio-loop"),
+                    checked: loop_enabled,
+                    disabled: disabled,
+                ) {
                     on change(next) => emit self::loop_change(next)
                 }
                 SheetButton(
                     key: "ds_fps",
-                    label: fps == round(fps) ? f"{fps:.0} fps" : f"{fps:.2} fps",
+                    label: fps == round(fps) ? t("fret-ui-studio-fps", args: { label: f"{fps:.0}" }) : t(
+                        "fret-ui-studio-fps",
+                        args: { label: f"{fps:.2}" },
+                    ),
                     direction: .ltr,
                     disabled: blocked,
                 ) {
                     on activate => emit self::fps_preset()
                 }
-                SheetToggle(label: "Snap", checked: snap_enabled, disabled: blocked) {
+                SheetToggle(
+                    label: t("fret-ui-studio-snap"),
+                    checked: snap_enabled,
+                    disabled: blocked,
+                ) {
                     on change(next) => emit self::snap_change(next)
                 }
-                IconButton(label: "Undo", icon: $Icons.undo, disabled: blocked || !can_undo) {
+                IconButton(
+                    label: t("fret-ui-studio-undo"),
+                    icon: $Icons.undo,
+                    disabled: blocked || !can_undo,
+                ) {
                     on activate => emit self::undo()
                 }
-                IconButton(label: "Redo", icon: $Icons.redo, disabled: blocked || !can_redo) {
+                IconButton(
+                    label: t("fret-ui-studio-redo"),
+                    icon: $Icons.redo,
+                    disabled: blocked || !can_redo,
+                ) {
                     on activate => emit self::redo()
                 }
-                IconButton(label: "Frame all", icon: $Icons.scale_tool, disabled: disabled) {
+                IconButton(
+                    label: t("fret-ui-studio-frame-all"),
+                    icon: $Icons.scale_tool,
+                    disabled: disabled,
+                ) {
                     on activate => emit self::frame_all()
                 }
                 IconButton(
-                    label: "Frame selection",
+                    label: t("fret-ui-studio-frame-selection"),
                     icon: $Icons.select,
                     disabled: disabled || selection_count == 0,
                 ) {
@@ -276,7 +306,7 @@ export component DopesheetEditor(
                     overflow: .clip,
                 ) {
                     text(
-                        "Channels",
+                        t("fret-ui-studio-channels"),
                         w: 1fr,
                         truncate: true,
                         max_lines: 1,
@@ -289,7 +319,7 @@ export component DopesheetEditor(
                     w: 1fr,
                     h: sheet_height,
                     axis: .x,
-                    a11y_label: "Animation tracks",
+                    a11y_label: t("fret-ui-studio-animation-tracks"),
                 ) {
                     stack(w: track_width, h: 1fr, overflow: .clip) {
                         for track, index in tracks key track.id {
@@ -309,7 +339,13 @@ export component DopesheetEditor(
                                     IconButton(
                                         border_width: 0dp,
                                         bg: #0000,
-                                        label: track.expanded ? f"Collapse {track.name}" : f"Expand {track.name}",
+                                        label: track.expanded ? t(
+                                            "fret-ui-studio-collapse-label",
+                                            args: { label: track.name },
+                                        ) : t(
+                                            "fret-ui-studio-expand-label",
+                                            args: { label: track.name },
+                                        ),
                                         icon: track.expanded ? $Icons.chevron_down : $Icons.chevron_right,
                                         mirror_rtl: !track.expanded,
                                         disabled: disabled,
@@ -330,7 +366,10 @@ export component DopesheetEditor(
                                 IconButton(
                                     border_width: 0dp,
                                     bg: #0000,
-                                    label: track.muted ? f"Unmute {track.name}" : f"Mute {track.name}",
+                                    label: track.muted ? t(
+                                        "fret-ui-studio-unmute-label",
+                                        args: { label: track.name },
+                                    ) : t("fret-ui-studio-mute-label", args: { label: track.name }),
                                     icon: $Icons.volume_off,
                                     icon_color: track.muted ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                                     disabled: blocked,
@@ -340,7 +379,10 @@ export component DopesheetEditor(
                                 IconButton(
                                     border_width: 0dp,
                                     bg: #0000,
-                                    label: track.locked ? f"Unlock {track.name}" : f"Lock {track.name}",
+                                    label: track.locked ? t(
+                                        "fret-ui-studio-unlock-label",
+                                        args: { label: track.name },
+                                    ) : t("fret-ui-studio-lock-label", args: { label: track.name }),
                                     icon: track.effective_locked || track.locked ? $Icons.lock : $Icons.unlock,
                                     disabled: blocked,
                                 ) {
@@ -349,7 +391,10 @@ export component DopesheetEditor(
                                 IconButton(
                                     border_width: 0dp,
                                     bg: #0000,
-                                    label: f"Hide {track.name}",
+                                    label: t(
+                                        "fret-ui-studio-hide-label",
+                                        args: { label: track.name },
+                                    ),
                                     icon: $Icons.eye,
                                     disabled: blocked,
                                 ) {
@@ -361,7 +406,7 @@ export component DopesheetEditor(
                 }
             }
             StudioCanvas(
-                label: "Animation canvas",
+                label: t("fret-ui-studio-animation-canvas"),
                 focusable: !disabled,
                 direction: .ltr,
                 disabled: disabled,
@@ -375,7 +420,7 @@ export component DopesheetEditor(
                             key: "dopesheet_canvas",
                             hit: disabled ? .none : .opaque,
                             focusable: !disabled,
-                            a11y_label: "Animation canvas",
+                            a11y_label: t("fret-ui-studio-animation-canvas"),
                         )
                     }
                 }
@@ -405,20 +450,20 @@ export component DopesheetEditor(
                     pad_x: $StudioTokens.space.sm
                 }
                 text(
-                    f"{selection_count} selected",
+                    t("fret-ui-studio-selection", args: { count: selection_count }),
                     color: $StudioTokens.text.secondary,
                     selectable: false,
                 )
                 if let item = selected_key {
                     text(
-                        f"Tick {item.tick}",
+                        t("fret-ui-studio-tick", args: { label: f"{item.tick}" }),
                         direction: .ltr,
                         font_numeric: .tabular,
                         selectable: false,
                     )
                     if let scalar = item.scalar {
                         IconButton(
-                            label: "Decrease value",
+                            label: t("fret-ui-studio-decrease-value"),
                             icon: $Icons.minus,
                             disabled: blocked || item.effective_locked,
                         ) {
@@ -432,14 +477,17 @@ export component DopesheetEditor(
                         )
                         IconButton(
                             key: "ds_increase",
-                            label: "Increase value",
+                            label: t("fret-ui-studio-increase-value"),
                             icon: $Icons.plus,
                             disabled: blocked || item.effective_locked,
                         ) {
                             on activate => emit self::edit_key_value(scalar + 0.1)
                         }
                     } else if let payload = item.payload_id {
-                        text(f"Payload {payload}", selectable: true)
+                        text(
+                            t("fret-ui-studio-payload", args: { label: f"{payload}" }),
+                            selectable: true,
+                        )
                     } else {
                         text(
                             f"Quat {item.quaternion_x ?? 0.0:.2}  {item.quaternion_y ?? 0.0:.2}  {item.quaternion_z ?? 0.0:.2}  {item.quaternion_w ?? 1.0:.2}",
@@ -449,7 +497,9 @@ export component DopesheetEditor(
                     }
                     if let interp = item.interpolation {
                         SheetButton(
-                            label: interp == "cubic_bezier" ? "Interpolation  Cubic" : f"Interpolation  {interp}",
+                            label: interp == "cubic_bezier" ? t(
+                                "fret-ui-studio-interpolation-cubic",
+                            ) : t("fret-ui-studio-interpolation", args: { label: interp }),
                             disabled: blocked || item.effective_locked || item.kind == "discrete",
                         ) {
                             on activate => emit self::edit_key_interpolation(
@@ -459,7 +509,7 @@ export component DopesheetEditor(
                     }
                     if let tangent = item.tangent_mode {
                         SheetButton(
-                            label: f"Tangent  {tangent}",
+                            label: t("fret-ui-studio-tangent", args: { label: tangent }),
                             disabled: blocked || item.effective_locked,
                         ) {
                             on activate => emit self::edit_key_tangent(

@@ -27,7 +27,7 @@ export component DateField(
     view: DateFieldView,
     disabled: Bool = false,
     read_only: Bool = false,
-    label: String = "Date",
+    label: String = t("fret-ui-app-date"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DateField {
     col(
@@ -58,14 +58,14 @@ export component DateField(
 
 export component DateSegments(
     view: DateFieldView,
-    year_label: String = "Year",
-    month_label: String = "Month",
-    day_label: String = "Day",
+    year_label: String = t("fret-ui-app-year"),
+    month_label: String = t("fret-ui-app-month"),
+    day_label: String = t("fret-ui-app-day"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     row(
         w: .fit,
-        skin: FieldSkin(invalid: view.invalid, high_contrast: $env.prefers_high_contrast),
+        skin: FieldSkin(invalid: view.invalid),
         direction: .ltr,
         align_y: .center,
         ...root,

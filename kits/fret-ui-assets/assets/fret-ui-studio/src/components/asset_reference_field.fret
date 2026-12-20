@@ -72,13 +72,13 @@ component ReferencePicker(label: String, description: String, disabled: Bool, co
 
 // Omitted status preserves the original reference/placeholder binding.
 export component AssetReferenceField(
-    label: String = "Asset",
+    label: String = t("fret-ui-studio-asset"),
     reference: String = "",
-    placeholder: String = "None (Mesh)",
+    placeholder: String = t("fret-ui-studio-no-mesh"),
     status: ReferenceFieldStatus? = null,
     subtitle: String = "",
     reason: String = "",
-    pending_label: String = "Importing...",
+    pending_label: String = t("fret-ui-studio-importing"),
     drag_state: ReferenceDragState = .Idle,
     read_only: Bool = false,
     disabled: Bool = false,
@@ -101,14 +101,19 @@ export component AssetReferenceField(
     let incompatible = !mixed && current == .Incompatible
     let pending = !mixed && current == .Pending
     let invalid = rejecting || (!accepting && (missing || incompatible))
-    let caption = mixed ? "Mixed" : current == .Empty ? placeholder : missing ? f"Missing: {reference}" : incompatible ? "Incompatible" : pending ? pending_label : reference
-    let detail = accepting ? "Drop to assign" : rejecting || incompatible ? (
-        reason == "" ? "Incompatible type" : reason
+    let caption = mixed ? t("fret-ui-studio-mixed") : current == .Empty ? placeholder : missing ? t(
+        "fret-ui-studio-missing",
+        args: { label: reference },
+    ) : incompatible ? t("fret-ui-studio-incompatible") : pending ? pending_label : reference
+    let detail = accepting ? t("fret-ui-studio-drop-to-assign") : rejecting || incompatible ? (
+        reason == "" ? t("fret-ui-studio-incompatible-type") : reason
     ) : mixed || current == .Empty ? "" : reason != "" ? reason : subtitle
     let compact = compact_empty && current == .Empty && !mixed && drag_state == .Idle
     let show_picker = editable && !pending
     let show_reveal = !disabled && !mixed && current == .Assigned && can_reveal
-    let hint = disabled ? "Disabled" : read_only ? "Read only" : pending ? "Pending" : "Pick"
+    let hint = disabled ? t("fret-ui-studio-disabled") : read_only ? t("fret-ui-studio-read-only") : pending ? t(
+        "fret-ui-studio-pending",
+    ) : t("fret-ui-studio-pick")
     let ink = disabled || (current == .Empty && !compact) || mixed ? $StudioTokens.text.secondary : $StudioTokens.text.primary
     grid(
         cols: [1fr, .fit],
@@ -117,7 +122,10 @@ export component AssetReferenceField(
     ) @container(axis: .inline) as export part surface: Skin<Paint> {
         ReferencePicker(
             label: f"{label}: {caption}",
-            description: f"{hint} {label}. {caption} {detail}",
+            description: t(
+                "fret-ui-studio-reference-description",
+                args: { hint: hint, label: label, caption: caption, detail: detail },
+            ),
             disabled: !show_picker,
             compact: compact,
         ) as export part picker = picker: Skin<Paint> {
@@ -192,7 +200,7 @@ export component AssetReferenceField(
                 }
                 if missing && editable {
                     StudioAction(
-                        label: "Locate",
+                        label: t("fret-ui-studio-locate"),
                         pad_x: $StudioTokens.space.sm,
                         border: {
                             width: $StudioTokens.border.control_width,
@@ -203,19 +211,19 @@ export component AssetReferenceField(
                     }
                 }
                 if show_reveal {
-                    IconButton(label: "Reveal", icon: $Icons.external_link) {
+                    IconButton(label: t("fret-ui-studio-reveal"), icon: $Icons.external_link) {
                         on activate => emit self::reveal()
                     }
                 }
                 if show_picker {
-                    IconButton(label: "Pick", icon: $Icons.folder_open) {
+                    IconButton(label: t("fret-ui-studio-pick"), icon: $Icons.folder_open) {
                         on activate => {
                             emit self::pick()
                             emit self::activate()
                         }
                     }
                     if can_clear && current != .Empty {
-                        IconButton(label: "Clear", icon: $Icons.close) {
+                        IconButton(label: t("fret-ui-studio-clear"), icon: $Icons.close) {
                             on activate => emit self::clear()
                         }
                     }

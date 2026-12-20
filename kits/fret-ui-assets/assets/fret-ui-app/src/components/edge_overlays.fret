@@ -4,6 +4,7 @@ import { AppTokens } from "../themes/light.fret"
 import { AppTextSkin, AppControl } from "./button.fret"
 
 import {
+    modal_scrim,
     ElevatedSurfaceSkin,
     OverlayTitleSkin,
     OverlayDescriptionSkin,
@@ -187,10 +188,8 @@ component EdgePanel(
                 }
                 slot
             }
-            row(
-                skin: AppControl(high_contrast: $env.prefers_high_contrast),
-                a11y_label: close_label,
-            ) as export part close: Skin<Paint, Typography> {
+            row(skin: AppControl, a11y_label: close_label)
+                as export part close: Skin<Paint, Typography> {
                 text(close_label, selectable: false)
             }
         }
@@ -202,16 +201,17 @@ component EdgePanel(
 
 export component Sheet(
     inout open: Bool,
-    title: String = "Details",
+    title: String = t("fret-ui-app-details"),
     description: String = "",
-    trigger_label: String = "Open sheet",
+    trigger_label: String = t("fret-ui-app-sheet-open"),
     attached: Bool = false,
-    close_label: String = "Close",
+    close_label: String = t("fret-ui-app-close"),
     side: OverlayEdge = .End,
     swipe: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet {
     event open_change()
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "sheet",
         w: 100%,
@@ -222,14 +222,14 @@ export component Sheet(
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
-        scrim_color: $AppTokens.scrim.modal,
-        scrim_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
+        scrim_color: scrim.color,
+        scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
         when .rtl { side: physical_side(side, true) }
         row(
             w: .fit,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: AppControl,
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
@@ -258,16 +258,17 @@ export component Sheet(
 
 export component Drawer(
     inout open: Bool,
-    title: String = "Details",
+    title: String = t("fret-ui-app-details"),
     description: String = "",
-    trigger_label: String = "Open drawer",
+    trigger_label: String = t("fret-ui-app-drawer-open"),
     attached: Bool = false,
-    close_label: String = "Close",
+    close_label: String = t("fret-ui-app-close"),
     side: OverlayEdge = .Bottom,
     swipe: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
     event open_change()
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "drawer",
         w: 100%,
@@ -278,14 +279,14 @@ export component Drawer(
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
-        scrim_color: $AppTokens.scrim.modal,
-        scrim_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
+        scrim_color: scrim.color,
+        scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
         when .rtl { side: physical_side(side, true) }
         row(
             w: .fit,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: AppControl,
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {

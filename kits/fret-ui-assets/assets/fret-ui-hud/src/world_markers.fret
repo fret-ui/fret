@@ -82,7 +82,7 @@ export component WorldMarkerPool(
                     max_lines: 1,
                     line_height: 1.25x,
                     overflow: .clip,
-                    font_size: 16dp * $GameViewportTokens.scale,
+                    font_size: $GameTokens.font_size.marker * $GameViewportTokens.scale,
                     color: $GameTokens.ink,
                     transform: {
                         rotate: offscreen ? atan2(

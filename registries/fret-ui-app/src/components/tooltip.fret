@@ -27,13 +27,8 @@ component HoverTrigger(label: String, attached: Bool) {
             slot
         }
     } else {
-        row(
-            key: "tooltip_trigger",
-            w: .fit,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
-            align_y: .center,
-            a11y_label: label,
-        ) as export part trigger: Skin<Paint, Typography> {
+        row(key: "tooltip_trigger", w: .fit, skin: AppControl, align_y: .center, a11y_label: label)
+            as export part trigger: Skin<Paint, Typography> {
             slot
         }
     }
@@ -45,7 +40,7 @@ component TooltipCaption(label: String) {
 }
 
 export component Tooltip(
-    trigger_label: String = "Help",
+    trigger_label: String = t("fret-ui-app-help"),
     message: String = "",
     delay: Duration = 500ms,
     close_delay: Duration = 0ms,
@@ -191,8 +186,8 @@ component TooltipPopup(
 }
 
 export component HoverCard(
-    trigger_label: String = "Preview",
-    title: String = "Details",
+    trigger_label: String = t("fret-ui-app-preview"),
+    title: String = t("fret-ui-app-details"),
     description: String = "",
     delay: Duration = 400ms,
     close_delay: Duration = 0ms,

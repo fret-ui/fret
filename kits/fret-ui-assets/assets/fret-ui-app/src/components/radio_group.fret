@@ -16,7 +16,7 @@ import { ChoiceControlSkin } from "./checkbox.fret"
 export component RadioGroup(
     items: List<ChoiceItem>,
     inout selected: RowKey? = null,
-    label: String = "Options",
+    label: String = t("fret-ui-app-options"),
     orientation: LayoutOrientation = .Vertical,
     activation: ActivationMode = .Automatic,
     enter_activates: Bool = false,
@@ -67,10 +67,7 @@ export component RadioGroup(
                     disabled: item.disabled,
                     aria_invalid: aria_invalid,
                 ) as export part item: Skin<Paint, Typography> {
-                    when .pressed && !.disabled {
-                        bg: $AppTokens.accent.subtle
-                        @transition(prop: .bg, duration: 0ms, curve: .linear)
-                    }
+                    when .pressed && !.disabled { bg: $AppTokens.accent.subtle }
                     frame(
                         w: 16dp,
                         h: max(16dp, $AppTokens.font.size_md * 1.4),
@@ -90,13 +87,21 @@ export component RadioGroup(
                         )
                             as export part indicator: Skin<Paint>
                             @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
-                            @transition(prop: .border_color, duration: 80ms, curve: .ease_out)
+                            @transition(
+                                prop: .border_color,
+                                duration: $AppTokens.motion.fast,
+                                curve: .ease_out,
+                            )
                             when .hover && !.checked && !.disabled {
                                 border_color: $AppTokens.border.focus
                             }
                             when .pressed && !.disabled {
                                 border_color: $AppTokens.accent.selection_mark
-                                @transition(prop: .border_color, duration: 0ms, curve: .linear)
+                                @transition(
+                                    prop: .border_color,
+                                    duration: $AppTokens.motion.instant,
+                                    curve: .linear,
+                                )
                             }
                             when .checked {
                                 bg: $AppTokens.accent.selection

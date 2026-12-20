@@ -9,7 +9,7 @@ import { FocusSkin } from "./button.fret"
 
 import { Field, FieldMessageMode, FieldSkin } from "./field.fret"
 
-import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { InstantPressMotionSkin, ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
 export struct ChoiceItem {
     id: RowKey
@@ -41,6 +41,7 @@ export(package) fn choice_results_limit(height: Length) -> Length = min(
 )
 
 export(package) skin OptionSkin {
+    ...InstantPressMotionSkin
     ...FocusSkin
     border: { width: 1px, color: #00000000 }
     h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
@@ -56,10 +57,7 @@ export(package) skin OptionSkin {
         border_color: $AppTokens.border.strong
         box_shadow: { inset: true, spread: 2px, color: $AppTokens.border.strong }
     }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed;
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }
 
@@ -130,7 +128,7 @@ component SelectControl<K>(
             key: "select_trigger",
             w: 100%,
             align_y: .center,
-            skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+            skin: FieldSkin,
             disabled: disabled,
             read_only: read_only,
             a11y_label: label,
@@ -216,13 +214,13 @@ component SelectControl<K>(
 }
 
 export component Select<K>(
-    label: String = "Option",
+    label: String = t("fret-ui-app-option"),
     inout value: K? = null,
     options: List<ChoiceItem> = [],
     items: List<String> = [],
     virtualized: Bool = false,
     adapter: VirtualAdapter<ChoiceItem>? = null,
-    placeholder: String = "Choose an option",
+    placeholder: String = t("fret-ui-app-choose-option"),
     description: String = "",
     error: String = "",
     disabled: Bool = false,
@@ -234,7 +232,7 @@ export component Select<K>(
     inout open: Bool?,
     close_on_select: Bool = true,
     max_popup_height: Int = 220,
-    empty_label: String = "No options",
+    empty_label: String = t("fret-ui-app-no-options"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()

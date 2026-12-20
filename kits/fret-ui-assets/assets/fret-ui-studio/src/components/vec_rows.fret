@@ -16,7 +16,7 @@ export struct Vec4 {
 }
 
 export component Vec2Row(
-    label: String = "Offset",
+    label: String = t("fret-ui-studio-offset"),
     inout value: Vec2,
     inout x: Number?,
     inout y: Number?,
@@ -36,8 +36,8 @@ export component Vec2Row(
     default_value: Number? = null,
     unit: String? = null,
     inout proportional: Bool = false,
-    increase_label: String = "Increase",
-    decrease_label: String = "Decrease",
+    increase_label: String? = null,
+    decrease_label: String? = null,
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,
@@ -113,7 +113,7 @@ export component Vec2Row(
 }
 
 export component Vec4Row(
-    label: String = "Rotation",
+    label: String = t("fret-ui-studio-rotation"),
     inout value: Vec4,
     inout x: Number?,
     inout y: Number?,
@@ -135,8 +135,8 @@ export component Vec4Row(
     default_value: Number? = null,
     unit: String? = null,
     inout proportional: Bool = false,
-    increase_label: String = "Increase",
-    decrease_label: String = "Decrease",
+    increase_label: String? = null,
+    decrease_label: String? = null,
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,

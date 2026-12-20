@@ -53,7 +53,7 @@ skin AssetPickerOptionSkin {
 
 export component AssetPickerRow(
     row_key: RowKey = 0u64,
-    label: String = "Asset",
+    label: String = t("fret-ui-studio-asset"),
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -112,7 +112,7 @@ export(package) component AssetPickerPoolRow() {
 }
 
 component AssetPickerResults(
-    matches_label: String = "Matching assets",
+    matches_label: String = t("fret-ui-studio-matching-assets"),
     hidden: Bool,
     disabled: Bool = false,
 ) wraps headless::TreeView {
@@ -157,7 +157,7 @@ component AssetPickerResults(
 }
 
 component InlinePickerResults(
-    matches_label: String = "Matching assets",
+    matches_label: String = t("fret-ui-studio-matching-assets"),
     hidden: Bool,
     selected: RowKey?,
     disabled: Bool = false,
@@ -204,16 +204,16 @@ export(package) keyframes studio_popup_enter { from { opacity: 0.65 } to { opaci
 export(package) keyframes studio_popup_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
 export component AssetPickerPopover(
-    matches_label: String = "Matching assets",
+    matches_label: String = t("fret-ui-studio-matching-assets"),
     choose_label: String? = null,
-    search_label: String = "Search assets",
+    search_label: String = t("fret-ui-studio-search-assets"),
     inout open: Bool = false,
     delegate_open: Bool? = null,
     delegate_dismiss: Bool = false,
     inout query: String = "",
     items: List<AssetPickerItem>? = null,
     empty: Bool? = null,
-    label: String = "Asset",
+    label: String = t("fret-ui-studio-asset"),
     reference: String = "",
     can_clear: Bool = true,
     disabled: Bool = false,
@@ -245,7 +245,7 @@ export component AssetPickerPopover(
                 skin: StudioButtonSkin,
                 disabled: disabled,
                 aria_expanded: expanded,
-                a11y_label: choose_label ?? f"Choose {label}",
+                a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             ) as export part trigger: Skin<Paint> {
                 on click => {
                     if !disabled && !expanded {
@@ -261,7 +261,10 @@ export component AssetPickerPopover(
                         a11y: .decorative,
                     ) @visual_from(&trigger, .disabled)
                     text(
-                        reference == "" ? f"Choose {label}…" : reference,
+                        reference == "" ? t(
+                            "fret-ui-studio-choose-placeholder",
+                            args: { label: label },
+                        ) : reference,
                         w: 1fr,
                         truncate: true,
                         color: $StudioTokens.text.primary,
@@ -276,7 +279,7 @@ export component AssetPickerPopover(
             w: clamp(0dp, 288dp, 100vw),
             h: clamp(0dp, .fit, 264dp),
             skin: StudioPopupSkin,
-            a11y_label: choose_label ?? f"Choose {label}",
+            a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",
         )
             as export part content: Skin<Paint>
@@ -304,13 +307,13 @@ export component AssetPickerPopover(
                     value <=>? query using .change,
                     disabled: disabled,
                     a11y_label: search_label,
-                    placeholder: "Search assets…",
+                    placeholder: t("fret-ui-studio-search-assets-placeholder"),
                     autofocus: !disabled && (items == null || is_empty),
                 ) as export part search: Skin<Paint, Typography> {
                     on change(value) => emit self::search(value)
                 }
                 IconButton(
-                    label: f"Clear {label}",
+                    label: t("fret-ui-studio-clear-label", args: { label: label }),
                     icon: $Icons.close,
                     disabled: disabled || !can_clear,
                 ) as export part clear = trigger: Skin<Paint> {
@@ -319,7 +322,7 @@ export component AssetPickerPopover(
             }
             if is_empty {
                 text(
-                    "No matching assets",
+                    t("fret-ui-studio-no-matching-assets"),
                     color: $StudioTokens.text.secondary,
                     selectable: false,
                     a11y_role: .status,

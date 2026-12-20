@@ -38,7 +38,7 @@ export component SplitPanel(
     max_first: Number? = null,
     max_second: Number? = null,
     handle_hit_slop: Length = 3.5dp,
-    label: String = "Resize panes",
+    label: String = t("fret-ui-studio-resize-panes"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::SplitPane {
     let vertical = orientation == .Vertical

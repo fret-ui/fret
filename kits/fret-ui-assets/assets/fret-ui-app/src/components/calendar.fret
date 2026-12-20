@@ -1,4 +1,6 @@
 @fret(1)
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -42,6 +44,7 @@ export struct CalendarView {
 }
 
 skin CalendarDaySkin {
+    ...InstantPressMotionSkin
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
     pad: 2dp
     align_x: .center
@@ -49,17 +52,15 @@ skin CalendarDaySkin {
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
     when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
-skin CalendarNavSkin(high_contrast: Bool) {
-    ...AppControl(high_contrast: high_contrast)
+skin CalendarNavSkin {
+    ...AppControl
     when .disabled {
-        opacity: high_contrast ? 1.0 : 0.6
+        opacity: 0.6
+        when $AppTokens.contrast.high || .high_contrast { opacity: 1.0 }
         border_width: 1px
         color: $AppTokens.text.disabled
         border_color: $AppTokens.border.default
@@ -70,13 +71,13 @@ skin CalendarNavSkin(high_contrast: Bool) {
 export component Calendar(
     view: CalendarView,
     embedded: Bool = false,
-    previous_decade_label: String = "Previous decade",
-    next_decade_label: String = "Next decade",
-    previous_year_label: String = "Previous year",
-    previous_month_label: String = "Previous month",
-    next_month_label: String = "Next month",
-    next_year_label: String = "Next year",
-    drill_up_label: String = "Choose month or year",
+    previous_decade_label: String = t("fret-ui-app-calendar-previous-decade"),
+    next_decade_label: String = t("fret-ui-app-calendar-next-decade"),
+    previous_year_label: String = t("fret-ui-app-calendar-previous-year"),
+    previous_month_label: String = t("fret-ui-app-calendar-previous-month"),
+    next_month_label: String = t("fret-ui-app-calendar-next-month"),
+    next_year_label: String = t("fret-ui-app-calendar-next-year"),
+    drill_up_label: String = t("fret-ui-app-calendar-drill-up"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Calendar {
     col(
@@ -118,32 +119,28 @@ export component Calendar(
 export component CalendarBody(
     embedded: Bool = false,
     view: CalendarView,
-    previous_decade_label: String = "Previous decade",
-    next_decade_label: String = "Next decade",
-    previous_year_label: String = "Previous year",
-    previous_month_label: String = "Previous month",
-    next_month_label: String = "Next month",
-    next_year_label: String = "Next year",
-    drill_up_label: String = "Choose month or year",
+    previous_decade_label: String = t("fret-ui-app-calendar-previous-decade"),
+    next_decade_label: String = t("fret-ui-app-calendar-next-decade"),
+    previous_year_label: String = t("fret-ui-app-calendar-previous-year"),
+    previous_month_label: String = t("fret-ui-app-calendar-previous-month"),
+    next_month_label: String = t("fret-ui-app-calendar-next-month"),
+    next_year_label: String = t("fret-ui-app-calendar-next-year"),
+    drill_up_label: String = t("fret-ui-app-calendar-drill-up"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     // Period rows published by CalendarState use its view key as their prefix.
     let first_row = len(view.rows) > 0 ? view.rows[0].key : ""
     let months = first_row == "month|0"
     let years = first_row == "year|0"
-    let high_contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     col(w: 100%, gap: $AppTokens.space.xs, ...root) {
         row(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
-            row(
-                skin: CalendarNavSkin(high_contrast: high_contrast),
-                pad_x: 4dp,
-                a11y_label: previous_year_label,
-            ) as export part previous_year: Skin<Paint> {
+            row(skin: CalendarNavSkin, pad_x: 4dp, a11y_label: previous_year_label)
+                as export part previous_year: Skin<Paint> {
                 icon($Icons.chevron_left, size: 12dp, mirror_rtl: true, a11y: .decorative)
                 icon($Icons.chevron_left, size: 12dp, mirror_rtl: true, a11y: .decorative)
             }
             frame(
-                skin: CalendarNavSkin(high_contrast: high_contrast),
+                skin: CalendarNavSkin,
                 pad_x: 4dp,
                 a11y_label: years ? previous_decade_label : months ? previous_year_label : previous_month_label,
             ) as export part previous_month: Skin<Paint> {
@@ -151,23 +148,20 @@ export component CalendarBody(
             }
             frame(
                 w: 1fr,
-                skin: CalendarNavSkin(high_contrast: high_contrast),
+                skin: CalendarNavSkin,
                 a11y_label: years ? view.label : f"{view.label}, {drill_up_label}",
             ) as export part drill_up: Skin<Paint, Typography> {
                 text(view.label, font_weight: 600, text_align: .center, selectable: false)
             }
             frame(
-                skin: CalendarNavSkin(high_contrast: high_contrast),
+                skin: CalendarNavSkin,
                 pad_x: 4dp,
                 a11y_label: years ? next_decade_label : months ? next_year_label : next_month_label,
             ) as export part next_month: Skin<Paint> {
                 icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
             }
-            row(
-                skin: CalendarNavSkin(high_contrast: high_contrast),
-                pad_x: 4dp,
-                a11y_label: next_year_label,
-            ) as export part next_year: Skin<Paint> {
+            row(skin: CalendarNavSkin, pad_x: 4dp, a11y_label: next_year_label)
+                as export part next_year: Skin<Paint> {
                 icon($Icons.chevron_right, size: 12dp, mirror_rtl: true, a11y: .decorative)
                 icon($Icons.chevron_right, size: 12dp, mirror_rtl: true, a11y: .decorative)
             }

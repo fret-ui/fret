@@ -17,7 +17,7 @@ import { Breadcrumb, BreadcrumbItem } from "./breadcrumb.fret"
 /// client rectangles of titlebar-drag and titlebar-maximize with the host
 /// after layout, converting UI zoom to native logical pixels exactly once.
 export component WorkbenchTitlebar(
-    title: String = "Workbench",
+    title: String = t("fret-ui-studio-workbench"),
     menus: List<MenuItem> = [],
     breadcrumbs: List<BreadcrumbItem> = [],
     macos: Bool = false,
@@ -25,10 +25,10 @@ export component WorkbenchTitlebar(
     safe_trailing: Length = macos && $view.is_rtl ? 78dp : 0dp,
     controls: Bool = !macos,
     maximized: Bool = false,
-    minimize_label: String = "Minimize",
-    restore_label: String = "Restore",
-    maximize_label: String = "Maximize",
-    close_label: String = "Close window",
+    minimize_label: String = t("fret-ui-studio-minimize"),
+    restore_label: String = t("fret-ui-studio-restore"),
+    maximize_label: String = t("fret-ui-studio-maximize"),
+    close_label: String = t("fret-ui-studio-close-window"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event command(key: RowKey)

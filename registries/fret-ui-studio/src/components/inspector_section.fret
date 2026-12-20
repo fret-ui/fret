@@ -29,7 +29,7 @@ skin DisclosureSkin {
 }
 
 export component InspectorSection(
-    label: String = "Inspector",
+    label: String = t("fret-ui-studio-inspector"),
     icon: String = "",
     can_reset: Bool = false,
     default_expanded: Bool = true,
@@ -116,7 +116,11 @@ export component InspectorSection(
             slot tools
             slot reset {
                 if can_reset {
-                    IconButton(label: f"Reset {label}", icon: $Icons.reset, disabled: disabled) {
+                    IconButton(
+                        label: t("fret-ui-studio-reset-label", args: { label: label }),
+                        icon: $Icons.reset,
+                        disabled: disabled,
+                    ) {
                         on activate => emit self::reset()
                     }
                 }

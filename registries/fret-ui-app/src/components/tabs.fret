@@ -1,4 +1,6 @@
 @fret(1)
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
 import { LayoutOrientation } from "./separator.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -24,8 +26,8 @@ export enum TabSelectionFallback { Adjacent, Recent }
 
 export enum TabKeepLifecycle { Keep, Release, Destroy }
 
-skin TabSkin(high_contrast: Bool = false) {
-    let contrast = high_contrast || $AppTokens.contrast.high
+skin TabSkin {
+    ...InstantPressMotionSkin
     h: clamp(app_row_min_height($AppDensityTokens.control.tab_height), .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
@@ -37,11 +39,12 @@ skin TabSkin(high_contrast: Bool = false) {
     font_weight: 600
     color: $AppTokens.text.secondary
     cursor: .default
-    when contrast { color: $AppTokens.text.primary }
+    when $AppTokens.contrast.high || .high_contrast { color: $AppTokens.text.primary }
     when (.hover || .active) && !.selected && !.disabled && !.pressed {
         bg: $AppTokens.surface.hover
         color: $AppTokens.text.primary
-        border_color: contrast ? $AppTokens.border.strong : $AppTokens.border.default
+        border_color: $AppTokens.border.default
+        when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
     }
     when .active && !.selected && !.disabled && !.pressed {
         bg: $AppTokens.status.info_tint
@@ -54,7 +57,7 @@ skin TabSkin(high_contrast: Bool = false) {
         color: $AppTokens.accent.primary
         border_color: $AppTokens.border.strong
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
-        when contrast {
+        when $AppTokens.contrast.high || .high_contrast {
             bg: $AppTokens.accent.primary
             color: $AppTokens.text.on_accent
             border_color: $AppTokens.border.strong
@@ -66,14 +69,12 @@ skin TabSkin(high_contrast: Bool = false) {
         color: $AppTokens.text.primary
         border_color: $AppTokens.border.strong
         box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .pressed && !.selected && !.disabled {
         bg: $AppTokens.surface.pressed
         color: $AppTokens.text.primary
         border_color: $AppTokens.border.strong
         box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled {
         color: $AppTokens.text.disabled
@@ -81,9 +82,9 @@ skin TabSkin(high_contrast: Bool = false) {
         when .selected {
             bg: $AppTokens.surface.raised
             color: $AppTokens.text.secondary
-            border_color: contrast ? $AppTokens.border.strong : $AppTokens.border.default
+            border_color: $AppTokens.border.default
         }
-        when contrast {
+        when $AppTokens.contrast.high || .high_contrast {
             border_style: .dashed
             border_color: $AppTokens.border.strong
         }
@@ -96,10 +97,10 @@ skin TabSkin(high_contrast: Bool = false) {
 }
 
 export component Tabs(
-    close_prefix: String = "Close",
+    close_prefix: String? = null,
     items: List<TabItem>,
     inout selected: RowKey? = null,
-    label: String = "Tabs",
+    label: String = t("fret-ui-app-tabs"),
     indicator_duration: Int = 160,
     activation: ActivationMode = .Automatic,
     orientation: LayoutOrientation = .Horizontal,
@@ -166,7 +167,7 @@ export component Tabs(
                         row &tab_row(
                             key: "tab",
                             w: vertical ? 100% : clamp(72dp, .fit, .unbounded),
-                            skin: TabSkin(high_contrast: $env.prefers_high_contrast),
+                            skin: TabSkin,
                             align_x: .center,
                             align_y: .center,
                             item_key: tab.id,
@@ -202,14 +203,17 @@ export component Tabs(
                                     size: app_target($env.pointer_coarse, 24dp),
                                     skin: FocusOutlineSkin(validates: false),
                                     item_key: tab.id,
-                                    a11y_label: f"{close_prefix} {tab.label}",
+                                    a11y_label: close_prefix == null ? t(
+                                        "fret-ui-app-close-tab",
+                                        args: { label: tab.label },
+                                    ) : f"{close_prefix ?? ""} {tab.label}",
                                 ) as export part close: Skin<Paint> {
                                     when .hover && !.disabled {
                                         bg: $AppTokens.surface.hover;
                                         color: $AppTokens.text.primary
                                     }
                                     when .pressed && !.disabled {
-                                        bg: $AppTokens.surface.pressed;
+                                        bg: $AppTokens.surface.pressed
                                         color: $AppTokens.text.primary
                                     }
                                     icon(

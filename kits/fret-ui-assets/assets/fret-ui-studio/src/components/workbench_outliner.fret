@@ -21,7 +21,7 @@ export struct WorkbenchOutlinerItem {
 }
 
 export component WorkbenchOutlinerRow(
-    item: OutlinerItem = { id: 0u64, label: "Object" },
+    item: OutlinerItem = { id: 0u64, label: t("fret-ui-studio-object") },
     actions: OutlinerActions = {},
     visible: Bool = actions.visible,
     locked: Bool = actions.locked,
@@ -67,7 +67,10 @@ export component WorkbenchOutlinerRow(
             OutlinerActionToggle(
                 key: "visibility",
                 pressed: visible,
-                label: visible ? f"Hide {full_label}" : f"Show {full_label}",
+                label: visible ? t("fret-ui-studio-hide-label", args: { label: full_label }) : t(
+                    "fret-ui-studio-show-label",
+                    args: { label: full_label },
+                ),
                 glyph: visible ? $Icons.eye : $Icons.eye_off,
                 available: actions.can_toggle_visibility,
                 disabled: item.disabled,
@@ -80,7 +83,10 @@ export component WorkbenchOutlinerRow(
             OutlinerActionToggle(
                 key: "lock",
                 pressed: locked,
-                label: locked ? f"Unlock {full_label}" : f"Lock {full_label}",
+                label: locked ? t("fret-ui-studio-unlock-label", args: { label: full_label }) : t(
+                    "fret-ui-studio-lock-label",
+                    args: { label: full_label },
+                ),
                 ink: locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                 glyph: locked ? $Icons.lock : $Icons.unlock,
                 available: actions.can_toggle_lock,
@@ -92,7 +98,7 @@ export component WorkbenchOutlinerRow(
         fill layer_action {
             OutlinerActionButton(
                 key: "layer",
-                label: f"Change layer for {full_label}",
+                label: t("fret-ui-studio-change-layer", args: { label: full_label }),
                 glyph: $Icons.layers,
                 available: actions.can_change_layer,
                 disabled: item.disabled,
@@ -108,8 +114,8 @@ export component WorkbenchOutlinerRow(
 /// the `studio.outliner.*` action payloads.
 /// Pass `mode: .Inline` with `items` or `projected_items` for inline rows.
 export component WorkbenchOutliner(
-    label: String = "Outliner",
-    search_label: String = "Search objects",
+    label: String = t("fret-ui-studio-outliner"),
+    search_label: String = t("fret-ui-studio-search-objects"),
     items: List<OutlinerItem>? = null,
     inout query: String = "",
     inout selection: List<RowKey> = [],

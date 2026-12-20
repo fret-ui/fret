@@ -47,7 +47,7 @@ export component MinimapFrame(
             ) as export part north: Skin<Paint, Typography> {
                 text(
                     "↑",
-                    font_size: 18dp * $GameViewportTokens.scale,
+                    font_size: $GameTokens.font_size.compass * $GameViewportTokens.scale,
                     color: $GameTokens.accent,
                     transform: { rotate: north_bearing },
                     selectable: false,

@@ -19,7 +19,7 @@ skin ScrollThumbSkin {
 }
 
 export component ScrollArea(
-    label: String = "Scroll area",
+    label: String = t("fret-ui-app-scroll-area"),
     orientation: ScrollOrientation = .Vertical,
     visibility: String = "scrolling",
     reverse: Bool = false,

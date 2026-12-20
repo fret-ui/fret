@@ -271,7 +271,7 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        389,
+        403,
         "expected all 7 foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
@@ -289,6 +289,10 @@ fn linked_registry_app_emits_resources_and_tokens() {
         ("AppTokens.text.on_track", 0),
         ("AppTokens.border.input", 0),
         ("AppTokens.contrast.high", 8),
+        ("AppTokens.motion.instant", 7),
+        ("AppTokens.motion.fast", 7),
+        ("AppTokens.motion.normal", 7),
+        ("AppTokens.motion.slow", 7),
         ("AppTokens.shadow.md", 1),
         ("AppTokens.shadow.lg", 1),
         ("AppTokens.font.body", 12),
@@ -311,6 +315,16 @@ fn linked_registry_app_emits_resources_and_tokens() {
         ("StudioTokens.control.disabled_opacity", 4),
         ("StudioDensityTokens.control.height", 1),
         ("GameTokens.panel", 0),
+        ("GameTokens.font_size.radial_compact", 1),
+        ("GameTokens.font_size.radial_hint", 1),
+        ("GameTokens.font_size.radial_value", 1),
+        ("GameTokens.font_size.radial_label", 1),
+        ("GameTokens.font_size.caption", 1),
+        ("GameTokens.font_size.body", 1),
+        ("GameTokens.font_size.subtitle", 1),
+        ("GameTokens.font_size.marker", 1),
+        ("GameTokens.font_size.compass", 1),
+        ("GameTokens.font_size.threat", 1),
         ("GameViewportTokens.title_inset", 4),
     ] {
         let abi = snapshot
@@ -507,7 +521,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
     assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
-    assert_eq!(base_slots, 404);
+    assert_eq!(base_slots, 418);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());
 }

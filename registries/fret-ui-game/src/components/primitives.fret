@@ -35,7 +35,7 @@ export skin HudFocusSkin {
     }
 }
 
-export skin HudActionSurfaceSkin(high_contrast: Bool = false) {
+export skin HudActionSurfaceSkin {
     ...HudTypography
     ...HudFocusSkin
     h: clamp(44dp * $GameViewportTokens.scale, .fit, .unbounded)
@@ -54,16 +54,19 @@ export skin HudActionSurfaceSkin(high_contrast: Bool = false) {
         bg: $GameTokens.track
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when high_contrast || $GameTokens.high_contrast { when .disabled { border_style: .dashed } }
     when .disabled {
-        opacity: high_contrast || $GameTokens.high_contrast ? ratio(1.0) : $GameTokens.disabled_opacity
+        opacity: $GameTokens.disabled_opacity
+        when .high_contrast || $GameTokens.high_contrast {
+            opacity: 1.0
+            border_style: .dashed
+        }
         color: $GameTokens.muted
         cursor: .auto
     }
 }
 
-export skin HudActionSkin(high_contrast: Bool = false) {
-    ...HudActionSurfaceSkin(high_contrast: high_contrast)
+export skin HudActionSkin {
+    ...HudActionSurfaceSkin
     when .selected { border_color: $GameTokens.accent }
 }
 
@@ -79,7 +82,7 @@ export component HudButton(
     event press()
 
     row &trigger(
-        skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
+        skin: HudActionSkin,
         role: .button,
         disabled: disabled,
         selected: selected,

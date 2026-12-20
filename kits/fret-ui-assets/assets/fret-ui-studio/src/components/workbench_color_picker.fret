@@ -13,7 +13,7 @@ import {
 
 export component WorkbenchColorPicker(
     color: Color? = null,
-    label: String = "Color",
+    label: String = t("fret-ui-studio-color"),
     inout picker_view: ColorPickerView = {},
     confirmed_view: ColorPickerView? = null,
     inout swatches: ColorPickerSwatches = {},
@@ -94,7 +94,7 @@ export component WorkbenchColorPicker(
                 ) {}
                 if mixed {
                     text(
-                        "Mixed colors",
+                        t("fret-ui-studio-mixed-colors"),
                         w: 1fr,
                         truncate: true,
                         color: locked && !open ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
@@ -125,8 +125,11 @@ export component WorkbenchColorPicker(
                     as part okhsl_tab = action {
                     on activate => emit self::plane_mode_change(.Okhsl)
                 }
-                PickerButton(label: "Linear", disabled: locked, selected: view.readout == "linear")
-                    as part linear_tab = action {
+                PickerButton(
+                    label: t("fret-ui-studio-linear"),
+                    disabled: locked,
+                    selected: view.readout == "linear",
+                ) as part linear_tab = action {
                     on activate => emit self::readout_change(.Linear)
                 }
                 PickerButton(label: "sRGB", disabled: locked, selected: view.readout == "srgb")

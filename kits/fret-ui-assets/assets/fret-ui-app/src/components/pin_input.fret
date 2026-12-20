@@ -74,8 +74,7 @@ const pin_indices: List<Int> = [
     63,
 ]
 
-skin PinSlotSkin(invalid: Bool, high_contrast: Bool) {
-    let contrast = high_contrast || $AppTokens.contrast.high
+skin PinSlotSkin(invalid: Bool) {
     align_x: .center
     align_y: .center
     radius: $AppTokens.radius.sm
@@ -94,9 +93,12 @@ skin PinSlotSkin(invalid: Bool, high_contrast: Bool) {
     }
     when .selected && !.disabled { bg: $AppTokens.accent.selection_subtle }
     when .disabled {
-        opacity: contrast ? 1.0 : 0.55
+        opacity: 0.55
         color: $AppTokens.text.disabled
-        when contrast { border_style: .dashed }
+        when $AppTokens.contrast.high || .high_contrast {
+            opacity: 1.0
+            border_style: .dashed
+        }
     }
 }
 
@@ -108,7 +110,7 @@ component PinSlot(private: Bool = false, invalid: Bool, digit_width: Length, dig
         pad_y: $AppTokens.space.xs,
         text_align: .center,
         font_numeric: .tabular,
-        skin: PinSlotSkin(invalid: invalid, high_contrast: $env.prefers_high_contrast),
+        skin: PinSlotSkin(invalid: invalid),
         a11y: .decorative,
     ) as export part slot: Skin<Paint, Typography> {
         text(private ? "•" : "", w: 100%, text_align: .center, selectable: false, a11y: .decorative)
@@ -177,7 +179,7 @@ component PinInputControl(
 
 export component PinInput(
     inout value: String = "",
-    label: String = "Verification code",
+    label: String = t("fret-ui-app-pin"),
     description: String = "",
     error: String = "",
     length: Int = 6,
@@ -311,7 +313,7 @@ component SecretPinControl(
 
 export component SecretPinInput(
     inout! value: Secret<String>,
-    label: String = "Verification code",
+    label: String = t("fret-ui-app-pin"),
     description: String = "",
     error: String = "",
     length: Int = 6,

@@ -84,8 +84,8 @@ export(package) component VectorRow(
     inout proportional: Bool = false,
     inout linked: Bool = false,
     has_linked: Bool = false,
-    increase_label: String = "Increase",
-    decrease_label: String = "Decrease",
+    increase_label: String? = null,
+    decrease_label: String? = null,
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,
@@ -168,7 +168,7 @@ export(package) component VectorRow(
         fill override_marker {
             if show_link {
                 ToggleButton(
-                    label: f"Link {label} axes",
+                    label: t("fret-ui-studio-link-axes", args: { label: label }),
                     icon: effective_proportional ? $Icons.lock : $Icons.unlock,
                     checked: effective_proportional,
                     disabled: link_disabled,
@@ -353,7 +353,7 @@ export(package) component VectorRow(
 }
 
 export component Vec3Row(
-    label: String = "Position",
+    label: String = t("fret-ui-studio-position"),
     inout value: Vec3,
     inout x: Number?,
     inout y: Number?,
@@ -375,8 +375,8 @@ export component Vec3Row(
     unit: String? = null,
     inout proportional: Bool = false,
     inout linked: Bool = false,
-    increase_label: String = "Increase",
-    decrease_label: String = "Decrease",
+    increase_label: String? = null,
+    decrease_label: String? = null,
     show_steppers: Bool = false,
     error: String = "",
     invalid: Bool = false,

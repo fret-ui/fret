@@ -1,4 +1,6 @@
 @fret(1)
+import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -72,7 +74,7 @@ export skin FieldSkin(invalid: Bool = false, high_contrast: Bool = false) {
 }
 
 export component Field(
-    label: String = "Text",
+    label: String = t("fret-ui-app-text"),
     description: String = "",
     error: String = "",
     disabled: Bool = false,
@@ -191,7 +193,7 @@ export component InputGroup(
     row &input_group(
         key: "input_group",
         w: 100%,
-        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+        skin: FieldSkin,
         gap: $AppTokens.space.sm,
         align_y: .center,
         ...root,
@@ -240,7 +242,7 @@ export component InputGroup(
 }
 
 export component Input(
-    label: String = "Text",
+    label: String = t("fret-ui-app-text"),
     description: String = "",
     error: String = "",
     required: Bool = false,
@@ -277,7 +279,7 @@ export component Input(
                 w: 100%,
                 align_y: .center,
                 gap: $AppTokens.space.xs,
-                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+                skin: FieldSkin,
                 focus_mode: .click,
                 forward_focus: &editor,
                 aria_invalid: invalid,
@@ -365,7 +367,7 @@ component NumberEditor(
     row &number(
         key: "number_frame",
         w: 100%,
-        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+        skin: FieldSkin,
         gap: $AppTokens.space.xs,
         align_y: .center,
         focus_mode: .click,
@@ -431,17 +433,14 @@ skin NumberStepSkin {
     align_y: .center
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.secondary
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
 export component NumberField(
-    label: String = "Amount",
+    label: String = t("fret-ui-app-amount"),
     description: String = "",
     error: String = "",
     disabled: Bool = false,
