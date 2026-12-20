@@ -150,7 +150,7 @@ pub(super) struct PreviewReport {
     entry: Option<String>,
     backend: PreviewBackend,
     fixture: Fixture,
-    oracle: OracleReport,
+    pub(super) oracle: OracleReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     metrics: Option<Metrics>,
     #[serde(skip)]
@@ -159,7 +159,7 @@ pub(super) struct PreviewReport {
     overlay: Option<Vec<oracle::OverlayMark>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     synthesis: Option<Synthesis>,
-    phases: Phases,
+    pub(super) phases: Phases,
     diagnostics: Vec<Diagnostic>,
     issues: Vec<Issue>,
     coverage: Vec<CoverageLimit>,
@@ -183,7 +183,7 @@ struct Synthesis {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Status {
+pub(super) enum Status {
     Passed,
     Failed,
     #[default]
@@ -223,10 +223,10 @@ impl Phase {
 }
 
 #[derive(Debug, Default, Serialize)]
-struct Phases {
+pub(super) struct Phases {
     #[serde(rename = "static")]
     static_check: Status,
-    mount: Status,
+    pub(super) mount: Status,
     layout: Status,
     semantics: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -446,7 +446,12 @@ impl PreviewReport {
         self.record_oracle(finding);
     }
 
-    fn apply_baseline(&mut self, baseline: &AuditBaseline, file: &str, today: AuditDate) {
+    pub(super) fn apply_baseline(
+        &mut self,
+        baseline: &AuditBaseline,
+        file: &str,
+        today: AuditDate,
+    ) {
         let waived = self
             .oracle
             .apply_baseline(baseline, file, self.story.as_deref(), today);
@@ -1752,7 +1757,7 @@ pub(super) fn run_with_defaults(
     Ok(passed && !missing_png && report.phases.mount != Status::Limited)
 }
 
-fn load_audit_baseline(
+pub(super) fn load_audit_baseline(
     files: &crate::files::Files,
     uri: &AssetUri,
 ) -> CliResult<Option<(AuditBaseline, String, AuditDate)>> {
