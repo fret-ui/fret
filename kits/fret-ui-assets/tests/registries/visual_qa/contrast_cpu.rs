@@ -1,6 +1,6 @@
 #[test]
 fn app_static_tab_panel_has_a_visible_keyboard_focus_stroke() {
-    for theme in ["light", "dark", "high-contrast"] {
+    for theme in APP_THEMES {
         let mut ui = mount(
             "app",
             theme,
@@ -102,5 +102,170 @@ fn registered_disabled_commands_keep_disabled_ink_and_cursor_while_hovered() {
             PointerPhase::Up(fret_core::PointerButton::Primary).at(PointerId::Mouse, point),
         );
         assert!(ui.take_output().actions.is_empty());
+    }
+}
+
+#[test]
+fn app_segmented_control_preserves_rtl_keyboard_order_at_double_scale() {
+    use crate::craft_harness::{
+        SceneBuilder, capture_fixture, key_down, rects_overlap, required_bounds, required_text,
+    };
+    use fret_core::layout::Direction;
+    use fret_render::Rect;
+
+    let labels = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+    ];
+    let items = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| format!(r#"{{id: {}u64, label: "{label}"}}"#, i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for theme in APP_THEMES {
+        let theme = theme.replace('-', "_");
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, SegmentedControl, {theme} }} from "@fret_ui/app"
+export component Scene() {{
+    state selected: RowKey? = 8u64
+    col(w: 180dp, h: 100vh, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
+        @theme(apply: {theme}) {{
+        SegmentedControl(selected <=> selected, items: [{items}])
+    }}
+}}
+"#
+        );
+        let mut ui = SceneBuilder::new(&source, [180, 304])
+            .direction(Direction::Rtl)
+            .font_scale(2.0)
+            .mount();
+        let inside = |inner: Rect, outer: Rect| {
+            assert!(
+                inner.x >= outer.x - 0.01
+                    && inner.y >= outer.y - 0.01
+                    && inner.x + inner.width <= outer.x + outer.width + 0.01
+                    && inner.y + inner.height <= outer.y + outer.height + 0.01,
+                "{theme}: {inner:?} outside {outer:?}"
+            );
+        };
+        let group = only(&ui, Finder::Role(SemanticsRole::RadioGroup));
+        let panel = required_bounds(&ui, group);
+        inside(panel, Rect::new(0.0, 0.0, 180.0, 304.0));
+        let segments = labels.map(|label| {
+            let caption = required_text(&ui, label);
+            let segment = ui.tree.parent(caption).unwrap();
+            let rect = required_bounds(&ui, segment);
+            inside(required_bounds(&ui, caption), rect);
+            inside(rect, panel);
+            (segment, rect)
+        });
+        for (i, &(segment, rect)) in segments.iter().enumerate() {
+            for &(_, other) in &segments[..i] {
+                assert!(
+                    !rects_overlap(rect, other, 0.0),
+                    "{theme}: {rect:?} vs {other:?}"
+                );
+            }
+            ui.click(&Finder::Id(segment), true).unwrap();
+            settle(&mut ui);
+            assert!(ui.tree.pseudo_state(segment).contains(PseudoState::CHECKED));
+        }
+        key_down(&mut ui, KeyCode::Home);
+        for (i, &(segment, rect)) in segments.iter().enumerate() {
+            settle(&mut ui);
+            assert_eq!(ui.tree.focused(), Some(segment), "{theme}/{}", labels[i]);
+            assert!(ui.tree.pseudo_state(segment).contains(PseudoState::CHECKED));
+            assert_eq!(required_bounds(&ui, segment), rect);
+            let style = ui.tree.style(segment).unwrap();
+            let minimum = if theme == "high_contrast" { 7.0 } else { 4.5 };
+            assert!(color_contrast(style.text_color, style.background) >= minimum);
+            if theme == "light" && i == 2 {
+                capture_fixture(&mut ui, "app_narrow_rtl_2x.png");
+            }
+            key_down(&mut ui, KeyCode::Arrow(NavDirection::Left));
+        }
+    }
+}
+
+#[test]
+fn app_solid_button_ink_and_keyboard_focus_across_palettes() {
+    use crate::craft_harness::{SceneBuilder, capture_fixture, key_down};
+    use fret_core::PointerButton;
+
+    for theme in APP_THEMES {
+        let palette = registry_palette("app", theme);
+        let name = theme.replace('-', "_");
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, Button, FramePanel, Input, ProgressBar, SegmentedControl, Slider, Switch, {name} }} from "@fret_ui/app"
+export component Scene() {{
+    state project: String = "Evergreen"
+    state mode: RowKey? = 2u64
+    state quality: Number = 72
+    state sync: Bool = true
+    col(w: 100vw, h: 100vh, pad: 24dp, gap: 16dp, bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary, text_style: $AppTokens.font.body) @theme(apply: {name}) {{
+        text("Export settings", font_size: $AppTokens.font.size_2xl, font_weight: 600)
+        FramePanel {{
+            Input(label: "Project name", value <=> project)
+            SegmentedControl(selected <=> mode, equal_width: true, items: [
+                {{id: 1u64, label: "Draft"}}, {{id: 2u64, label: "Balanced"}}, {{id: 3u64, label: "Best"}},
+            ])
+            Slider(label: "Quality", value <=> quality, value_text: "72%")
+            Switch(label: "Sync after export", checked <=> sync, block: true)
+            ProgressBar(label: "Storage used", value: 38)
+        }}
+        row(w: 100%, align_x: .end, gap: 12dp) {{
+            Button(label: "Cancel", variant: .Outline)
+            Button(label: "Export", selected: true)
+        }}
+    }}
+}}
+"#
+        );
+        let mut ui = SceneBuilder::new(&source, [424, 464]).mount();
+        let button = only(
+            &ui,
+            Finder::Label("Export").and(Finder::Role(SemanticsRole::Button)),
+        );
+        let caption = part_in(&ui, button, "caption");
+        capture_fixture(&mut ui, &format!("app_{name}.png"));
+        let point = center(visual(&ui, button));
+        for (phase, fill) in [
+            (None, "$accent.primary"),
+            (Some(PointerPhase::Move([0.0; 2])), "$accent.hover"),
+            (
+                Some(PointerPhase::Down(PointerButton::Primary)),
+                "$accent.active",
+            ),
+        ] {
+            if let Some(phase) = phase {
+                ui.dispatch(phase.at(PointerId::Mouse, point));
+            }
+            settle(&mut ui);
+            let style = ui.tree.style(button).unwrap();
+            let ink = ui.tree.node_foreground(caption);
+            assert_eq!(style.background, palette(fill), "{theme}/{fill}");
+            assert_eq!(style.border_color, palette("$accent.selection_on_solid"));
+            assert_eq!(ink, palette("$text.on_accent"), "{theme}");
+            let minimum = if theme == "high-contrast" { 7.0 } else { 4.5 };
+            assert!(color_contrast(ink, style.background) >= minimum, "{theme}");
+        }
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
+        ui.click(
+            &Finder::Label("Cancel").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+        key_down(&mut ui, KeyCode::Tab);
+        settle(&mut ui);
+        assert_eq!(ui.tree.focused(), Some(button), "{theme}");
+        let style = ui.tree.style(button).unwrap();
+        let ring = style.decoration.unwrap();
+        assert_eq!(ring.ring_width, 2.0);
+        assert_eq!(ring.ring_offset, 2.0);
+        assert_eq!(ring.ring_color, palette("$border.focus"));
+        assert!(color_contrast(ring.ring_color, palette("$surface.base")) >= 3.0);
     }
 }

@@ -3,72 +3,73 @@ import { AppTokens } from "./light.fret"
 
 export theme dark for AppTokens {
     surface {
-        track = #101318
-        placeholder = #787878
-        base = #121212
-        raised = #181818
-        elevated = #202020
-        overlay = #222222
-        input = #151515
-        hover = #282828
-        pressed = #333333
+        track = #2A2F3E
+        placeholder = #8792A8
+        base = #12141B
+        raised = #1C1F29
+        elevated = #242836
+        overlay = #242836
+        input = #161922
+        hover = #282D3D
+        pressed = #31374A
         clip = .BorderBox
     }
     slider {
-        track = #6C6C6C
+        track = #828DA5
     }
     text {
-        primary = #F5F5F5
-        secondary = #C8C8C8
-        muted = #9E9E9E
-        disabled = #8A8A8A
-        on_accent = #121212
-        selection = #456DAF
+        primary = #F9FAFF
+        secondary = #CCD2E4
+        muted = #ACB6CD
+        disabled = #929BB0
+        on_accent = #15132E
+        selection = #5E6DBC
+        on_selection = $AppTokens.text.on_accent
     }
     accent {
-        primary = #F5F5F5
-        hover = #E0E0E0
-        active = #CCCCCC
-        subtle = #2C2C2C
-        selection_hover = #2F6FEB
-        selection_active = #1D4ED8
-        selection_subtle = #1C2A40
-        selection_mark = #93C5FD
-        selection_on_solid = $AppTokens.accent.selection
+        primary = #B3AEFF
+        hover = #C8C4FF
+        active = #B9AEFF
+        subtle = #302F4D
+        selection = #B3AEFF
+        selection_hover = #C8C4FF
+        selection_active = #A39BF9
+        selection_subtle = #34305C
+        selection_mark = $AppTokens.accent.selection
+        selection_on_solid = #6059A4
     }
     border {
-        // The mid-gray source keeps both decorative borders soft over the dark surface ladder.
-        subtle = #A3A3A30E
-        default = #A3A3A316
-        input = #858585
-        strong = #858585
-        focus = #B5B5B5
+        subtle = #A3AACE10
+        default = #A3AACE16
+        input = #8792A8
+        strong = #99A4BD
+        focus = #B9B3FF
     }
     contrast {
         high = false
     }
     status {
-        info = #8BBDFF
-        info_tint = #1B293B
-        info_solid = #8BBDFF
-        info_on_solid = #0B1728
-        info_border = #8BBDFF44
-        success = #74DBA3
-        success_tint = #1B3027
-        success_solid = #64C891
-        success_on_solid = #102017
-        success_border = #74DBA344
-        warning = #F6CB70
-        warning_tint = #382C18
-        warning_solid = #E5B854
-        warning_on_solid = #201707
-        warning_border = #F6CB7044
-        danger = #FF9393
-        danger_tint = #3A2425
-        danger_solid = #F87171
-        danger_solid_selected = #FFB6B6
-        danger_on_solid = #260C0C
-        danger_border = #FF93934D
+        info = #99CAFF
+        info_tint = #202F47
+        info_solid = #93C5FD
+        info_on_solid = #101D32
+        info_border = #99CAFF44
+        success = #83DDB2
+        success_tint = #19352F
+        success_solid = #71D5A2
+        success_on_solid = #10291E
+        success_border = #83DDB244
+        warning = #F9D17F
+        warning_tint = #392F20
+        warning_solid = #F4C36A
+        warning_on_solid = #271B0B
+        warning_border = #F9D17F44
+        danger = #FFA1AD
+        danger_tint = #402531
+        danger_solid = #FF8596
+        danger_solid_selected = #FFB6C0
+        danger_on_solid = #300D19
+        danger_border = #FFA1AD4D
     }
     rim {
         // The full-coverage inner highlight stays within #2F2F2F on dark control fills.

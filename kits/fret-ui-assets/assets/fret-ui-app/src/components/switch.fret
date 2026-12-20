@@ -19,7 +19,7 @@ export component Switch(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Switch {
     event change(Bool)
-    let high_contrast = $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    let high_contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     let track_width = 34dp
     let track_height = 20dp
     let thumb_size = 14dp
@@ -72,7 +72,7 @@ export component Switch(
                 track_height,
             ),
             bg: $AppTokens.surface.input,
-            border: { width: track_border, color: $AppTokens.border.strong },
+            border: { width: track_border, color: $AppTokens.border.input },
             a11y: .decorative,
             hit: .none,
         )

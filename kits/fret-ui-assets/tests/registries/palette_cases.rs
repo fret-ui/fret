@@ -34,9 +34,9 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
     assert!(tester.tree.find_by_key(studio_row, "keyframe-diamond").is_some());
     let frame = tester.tree.parent(project).unwrap();
     for (dark, app_rgb, studio_rgb) in [
-        (true, [34, 34, 34], [27, 27, 27]),
+        (true, [36, 40, 54], [27, 27, 27]),
         (false, [255, 255, 255], [223, 223, 227]),
-        (true, [34, 34, 34], [27, 27, 27]),
+        (true, [36, 40, 54], [27, 27, 27]),
     ] {
         let _ = tester.store.set(scheme, dark.into());
         tester.tree.set_focus(Some(project));
@@ -104,8 +104,11 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
 
 #[test]
 fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
-    for registry in ["app", "studio"] {
-        for theme in ["light", "dark", "high-contrast"] {
+    for (registry, themes) in [
+        ("app", APP_THEMES.as_slice()),
+        ("studio", &["light", "dark", "high-contrast"][..]),
+    ] {
+        for &theme in themes {
             let paint = registry_palette(registry, theme);
             let check = |name: &str, ground, surface: &str, minimum| {
                 let ratio = contrast_over(paint(name), ground);
@@ -118,7 +121,7 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
             let raised = paint("$surface.raised");
             let high_contrast = theme == "high-contrast";
             match theme {
-                "light" => assert!(
+                "light" | "pine_light" => assert!(
                     luminance(paint("$surface.base")) < luminance(raised),
                     "{registry}: light panel must stand above the canvas"
                 ),
@@ -226,6 +229,51 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                 },
             );
             if registry == "app" {
+                let accent_minimum = match theme {
+                    "light" => 5.7,
+                    "dark" => 8.0,
+                    _ => 7.0,
+                };
+                check(
+                    "$text.on-accent",
+                    paint("$accent.primary"),
+                    "$accent.primary",
+                    accent_minimum,
+                );
+                check(
+                    "$text.primary",
+                    paint("$text.selection"),
+                    "$text.selection",
+                    4.5,
+                );
+                for surface in [
+                    "$surface.base",
+                    "$surface.raised",
+                    "$surface.elevated",
+                    "$surface.overlay",
+                    "$surface.input",
+                ] {
+                    let ground = paint(surface);
+                    check("$text.selection", ground, surface, 3.0);
+                    check(
+                        "$slider.track",
+                        ground,
+                        surface,
+                        if high_contrast { 7.0 } else { 3.0 },
+                    );
+                    for border in ["$border.strong", "$border.focus", "$border.input"] {
+                        check(border, ground, surface, 3.0);
+                    }
+                }
+                for fill in [
+                    "$accent.primary",
+                    "$status.info-solid",
+                    "$status.success-solid",
+                    "$status.warning-solid",
+                    "$status.danger-solid",
+                ] {
+                    check(fill, paint("$surface.track"), "$surface.track", 3.0);
+                }
                 for status in ["info", "success", "warning", "danger"] {
                     let solid = format!("$status.{status}-solid");
                     let on_solid = format!("$status.{status}-on-solid");
@@ -513,34 +561,14 @@ fn app_high_contrast_token_and_border_input_drive_semantic_branches() {
     use fret_core::text::TextContent;
     use fret_render::BorderStyle;
 
-    // Verify border.input separates editable input boundaries from decorative borders with >= 3:1
-    // contrast on every App surface across light, dark, and high-contrast themes.
-    for theme in ["light", "dark", "high-contrast"] {
-        let paint = registry_palette("app", theme);
-        for surface in [
-            "$surface.base",
-            "$surface.raised",
-            "$surface.elevated",
-            "$surface.overlay",
-            "$surface.input",
-        ] {
-            let ratio = contrast_over(paint("$border.input"), paint(surface));
-            assert!(
-                ratio >= 3.0,
-                "app/{theme}: $border.input over {surface} is {ratio:.2}:1, expected >= 3.0:1"
-            );
-        }
-    }
-
-    // Verify explicit $AppTokens.contrast.high is false in light/dark (and even in a custom theme
-    // where border.strong intentionally matches text.primary!) and true in high_contrast, driving
-    // Tag, PinInput, FileDropzone, Tabs, and SegmentedControl branches without color-equality hacks.
+    // Equal ink and border colors must never opt a custom palette into high contrast.
     for (theme_decl, theme_expr, expected_hc, palette_name) in [
         ("", "light", false, "light"),
         ("", "dark", false, "dark"),
+        ("", "pine_light", false, "pine_light"),
         ("", "high_contrast", true, "high-contrast"),
         (
-            "theme matching_border for AppTokens { border { strong = #1F1F1F } }",
+            "theme matching_border for AppTokens { border { strong = $AppTokens.text.primary } }",
             "matching_border",
             false,
             "light",
@@ -548,8 +576,8 @@ fn app_high_contrast_token_and_border_input_drive_semantic_branches() {
     ] {
         let source = format!(
             r#"@fret(1)
-import {{ AppTokens, light, dark, high_contrast }} from "@fret_ui/app/themes"
-import {{ FileDropzone, PinInput, SearchInput, SegmentedControl, Tabs, Tag }} from "@fret_ui/app/core"
+import {{ AppTokens, light, dark, pine_light, high_contrast }} from "@fret_ui/app/themes"
+import {{ FileDropzone, Input, PinInput, SearchInput, SegmentedControl, Switch, Tabs, Tag }} from "@fret_ui/app/core"
 
 {theme_decl}
 
@@ -566,13 +594,16 @@ export component Fixture() {{
         PinInput(key: "disabled_pin", value <=> pin_disabled, length: 4, disabled: true)
         FileDropzone(label: "Drop archive", disabled: true)
         SearchInput(query <=> query)
+        Input(value <=> query)
+        Switch(checked: false)
         Tabs(selected <=> tab, items: [{{ id: 1u64, label: "Overview" }}, {{ id: 2u64, label: "Audit" }}])
         SegmentedControl(selected <=> seg, items: [{{ id: 1u64, label: "Day" }}, {{ id: 2u64, label: "Week" }}])
     }}
 }}
 "#
         );
-        let mut ui = mount_registry_fixture("app", "Fixture", source, (440.0, 640.0), DataStore::new());
+        let mut ui =
+            mount_registry_fixture("app", "Fixture", source, (440.0, 640.0), DataStore::new());
         ui.pump(Duration::ZERO).unwrap();
         let palette = registry_palette("app", palette_name);
 
@@ -606,13 +637,19 @@ export component Fixture() {{
             .expect("enabled PinInput slot");
         assert_eq!(
             ui.tree.style(enabled_slot).unwrap().border_color,
-            if theme_expr == "matching_border" {
-                Color::from_srgb8(0x1F, 0x1F, 0x1F, 255)
-            } else {
-                palette("$border.input")
-            },
+            palette("$border.input"),
             "{theme_expr}: PinInput slot must use $AppTokens.border.input"
         );
+
+        for key in ["input_frame", "switch_track"] {
+            // Decorative track nodes are absent from the semantics snapshot.
+            let node = ui.tree.find_by_key(ui.root(), key).unwrap();
+            assert_eq!(
+                ui.tree.style(node).unwrap().border_color,
+                palette("$border.input"),
+                "{theme_expr}/{key}: editable border"
+            );
+        }
 
         let disabled_pin_root = keyed(&ui, "disabled_pin");
         let disabled_slot = package_fixtures::parts(&ui, "slot")
