@@ -57,6 +57,10 @@ pub enum FlexWrap {
     Wrap,
     /// Wrap in reversed cross-axis order.
     WrapReverse,
+    /// Balance line lengths in cross-axis order.
+    Balance,
+    /// Balance line lengths in reversed cross-axis order.
+    BalanceReverse,
     /// Use the topology's default wrapping behavior.
     #[default]
     Auto,
@@ -69,6 +73,8 @@ impl FlexWrap {
             Self::Auto | Self::NoWrap => taffy::FlexWrap::NoWrap,
             Self::Wrap => taffy::FlexWrap::Wrap,
             Self::WrapReverse => taffy::FlexWrap::WrapReverse,
+            Self::Balance => taffy::FlexWrap::Balance,
+            Self::BalanceReverse => taffy::FlexWrap::BalanceReverse,
         }
     }
 }

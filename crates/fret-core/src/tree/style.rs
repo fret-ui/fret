@@ -11,10 +11,10 @@ use crate::input::TouchAction;
 use crate::layout::SizingSlots;
 use crate::layout::{
     AlignContent, AlignItems, AlignSelf, CalcId, CalcLengths, Direction, Display, EdgeInsets,
-    FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridTrack, InlineEdgePrecedence,
-    JustifyContent, JustifyItems, JustifySelf, LayoutDirection, Length, Line, Overflow,
-    OverflowAnchor, OverscrollBehavior, Position, ScrollMode, TrackSize, parse_auto_tracks,
-    parse_grid_placement, parse_grid_tracks,
+    FitTolerance, FlexDirection, FlexWrap, GridAutoFlow, GridLanesDirection, GridPlacement,
+    GridTrack, InlineEdgePrecedence, JustifyContent, JustifyItems, JustifySelf, LayoutDirection,
+    Length, Line, Overflow, OverflowAnchor, OverscrollBehavior, Position, ScrollMode, TrackSize,
+    parse_auto_tracks, parse_grid_placement, parse_grid_tracks,
 };
 use crate::runtime::{AxisSizing, ContainerTopology, DisplayMode, LayoutAxis};
 
@@ -718,7 +718,7 @@ style_columns! {
       flags: NodeFlags as NodeMap [bits query_display] {
         /// Determines whether the node generates a box and how it lays out children.
         display: Display [Dirty::ALL] = Display::default() => "display" =>
-            parse_enum!(v, Display, "none" => None, "flex" => Flex, "grid" => Grid, "contents" => Contents),
+            parse_enum!(v, Display, "none" => None, "flex" => Flex, "grid" => Grid, "grid-lanes" => GridLanes, "contents" => Contents),
         /// Explicit container topology. When omitted, existing flex and grid styles retain their behavior.
         topology: Option<ContainerTopology> [STYLE_LAYOUT] = None,
         /// Box generation independently of the selected topology.
@@ -800,7 +800,14 @@ style_columns! {
         flex_shrink in rust_flex_shrink: f32 [STYLE_LAYOUT] = 1.0 => "flex-shrink" => v.pixel_scalar()?,
         /// Whether and in which direction items wrap onto additional flex lines.
         flex_wrap in rust_flex_wraps: FlexWrap [STYLE_LAYOUT] = FlexWrap::default() => "flex-wrap" =>
-            parse_enum!(v, FlexWrap, "wrap" => Wrap, "nowrap" => NoWrap, "wrap-reverse" => WrapReverse),
+            parse_enum!(v, FlexWrap, "wrap" => Wrap, "nowrap" => NoWrap, "wrap-reverse" => WrapReverse,
+                "balance" => Balance, "balance-reverse" => BalanceReverse),
+        /// Minimum line count when flex wrapping is enabled.
+        flex_line_count in flex_line_counts: u16 [STYLE_LAYOUT] = 0,
+        /// Track orientation for a masonry container.
+        grid_lanes_direction in grid_lanes_directions: GridLanesDirection [STYLE_LAYOUT] = GridLanesDirection::Normal,
+        /// Threshold for treating masonry lanes as tied.
+        fit_tolerance in fit_tolerances: FitTolerance [STYLE_LAYOUT] = FitTolerance::default(),
         /// Finger panning policy for the node's hit route.
         touch_action in touch_actions: TouchAction [Dirty::HIT] = TouchAction::Auto => "touch-action" =>
             parse_enum!(v, TouchAction, "auto" => Auto, "none" => None, "pan-x" => PanX, "pan-y" => PanY, "manipulation" => Manipulation),
@@ -910,6 +917,7 @@ fn effective_display(
             DisplayMode::Auto,
             Some(ContainerTopology::Grid | ContainerTopology::Stack | ContainerTopology::Frame),
         ) => Display::Grid,
+        (_, DisplayMode::Auto, Some(ContainerTopology::GridLanes)) => Display::GridLanes,
         (_, DisplayMode::Auto, Some(_)) => Display::Flex,
         (legacy, DisplayMode::Auto, None) => legacy,
     }
@@ -1403,6 +1411,9 @@ impl StyleColumns {
                 .into_iter()
                 .flatten()
                 .for_each(&mut add);
+            }
+            if let Some(FitTolerance::Length(length)) = self.fit_tolerance(id) {
+                add(*length);
             }
             if let Some(grid) = self.grid_style(id) {
                 grid.grid_template_rows

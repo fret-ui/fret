@@ -139,6 +139,7 @@ fn logical_length(property: &str) -> bool {
                 | RadiusTopEnd
                 | RadiusBottomStart
                 | RadiusBottomEnd
+                | FitTolerance
                 | Cols
                 | Rows
                 | OffsetX

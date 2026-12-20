@@ -1373,6 +1373,7 @@ fn descriptor_detail(tag: &TagDescriptor, node: &SyntaxNode) -> String {
         "col" => Some("Vertical column"),
         "flow" => Some("Wrapping flow"),
         "grid" => Some("Explicit track grid"),
+        "grid_lanes" => Some("Masonry layout with column or row tracks"),
         "stack" => Some("Overlaid children"),
         "frame" => Some("Single-child frame"),
         _ => None,

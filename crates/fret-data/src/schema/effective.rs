@@ -416,7 +416,10 @@ pub(super) fn builtin_positional(tag: &str) -> Option<&'static str> {
 
 /// The static grouping mode is available on layout tags that have no independent controller.
 pub fn supports_display_contents(tag: &str) -> bool {
-    matches!(tag, "box" | "row" | "col" | "grid" | "spacer")
+    matches!(
+        tag,
+        "box" | "row" | "col" | "grid" | "grid_lanes" | "spacer"
+    )
 }
 
 /// Runtime field for an authored duration property.
@@ -451,8 +454,10 @@ pub fn lowering_type(tag: &str, name: &str) -> Option<&'static str> {
 
 pub(crate) fn grid_track_property(tag: &str, name: &str) -> Option<&'static str> {
     match (tag, name) {
-        (_, "grid-template-columns") | ("grid", "columns") => Some("grid-template-columns"),
-        (_, "grid-template-rows") | ("grid", "rows") => Some("grid-template-rows"),
+        (_, "grid-template-columns") | ("grid" | "grid_lanes", "columns") => {
+            Some("grid-template-columns")
+        }
+        (_, "grid-template-rows") | ("grid" | "grid_lanes", "rows") => Some("grid-template-rows"),
         (_, "grid-auto-columns") => Some("grid-auto-columns"),
         (_, "grid-auto-rows") => Some("grid-auto-rows"),
         _ => None,

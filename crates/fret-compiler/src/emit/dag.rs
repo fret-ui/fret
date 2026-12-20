@@ -27,8 +27,8 @@ pub(crate) use fret_loader::expr_dag::{
     ARITH_LERP, ARITH_LT, ARITH_MAX, ARITH_MIN, ARITH_MUL, ARITH_NEG, ARITH_NOT, ARITH_NUMBER,
     ARITH_PCT, ARITH_RATIO, ARITH_REM, ARITH_REMAP, ARITH_ROUND, ARITH_SIN, ARITH_SUB,
     COLOR_LINEAR_RGBA, COLOR_MIX, COLOR_OKLCH, COLOR_SRGBA, COLOR_WITH_ALPHA, GRADIENT_CONIC,
-    GRADIENT_LINEAR, GRADIENT_RADIAL, SIZE_FIT_CONTENT, SIZE_FLEX_FIT, SIZE_FR, SIZE_FROM_LENGTH,
-    SIZE_MINMAX, SIZE_REPEAT, SIZE_TRACK_FR,
+    GRADIENT_LINEAR, GRADIENT_RADIAL, SIZE_AUTO_FILL, SIZE_AUTO_FIT, SIZE_FIT_CONTENT,
+    SIZE_FLEX_FIT, SIZE_FR, SIZE_FROM_LENGTH, SIZE_MINMAX, SIZE_REPEAT, SIZE_TRACK_FR,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -595,17 +595,18 @@ impl<'a> Builder<'a> {
         args: &[Register],
         ty: u16,
     ) -> Result<Register, LoadError> {
-        let (opcode, mode) = if opcode == OP_CONSTRUCT_SIZE
-            && self.owner != DagOwnerKind::AppComponent
-        {
-            match args {
-                [_, _, _] if mode == 0 && ty == TY_SIZE_SPEC_ID => (OP_PURE_CLAMP, 0),
-                [_] | [_, _] if mode <= SIZE_REPEAT => (OP_PURE_ARITH, ARITH_SIZE_MODE_BASE + mode),
-                _ => return Err(INVALID),
-            }
-        } else {
-            (opcode, mode)
-        };
+        let (opcode, mode) =
+            if opcode == OP_CONSTRUCT_SIZE && self.owner != DagOwnerKind::AppComponent {
+                match args {
+                    [_, _, _] if mode == 0 && ty == TY_SIZE_SPEC_ID => (OP_PURE_CLAMP, 0),
+                    [_] | [_, _] if mode <= SIZE_AUTO_FIT => {
+                        (OP_PURE_ARITH, ARITH_SIZE_MODE_BASE + mode)
+                    }
+                    _ => return Err(INVALID),
+                }
+            } else {
+                (opcode, mode)
+            };
         let operands = match (opcode, args) {
             (OP_IS_NULL | OP_UNWRAP_OPT | OP_LIST_LEN, [a]) if mode == 0 => [Reg(*a), ZERO, ZERO],
             (OP_FIELD_OR_TUPLE_GET, [a]) => return self.field(*a, mode, false, ty),

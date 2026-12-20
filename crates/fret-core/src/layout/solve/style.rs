@@ -224,6 +224,7 @@ macro_rules! retained_style {
             $(pub(in crate::layout) $scalar: $ty,)+
             $(pub(in crate::layout) $field: $shape<LengthData>,)+
             pub(in crate::layout) flex_basis: LengthData,
+            pub(in crate::layout) fit_tolerance: LengthData,
             pub(in crate::layout) gap: Size<LengthData>,
             pub(in crate::layout) grid: Option<Arc<GridTracks>>,
             pub(in crate::layout) grid_row: Line<GridPlacement<String>>,
@@ -238,6 +239,7 @@ macro_rules! retained_style {
                     $($scalar: style.$scalar,)+
                     $($field: style.$field.map(LengthData::from),)+
                     flex_basis: style.flex_basis.into(),
+                    fit_tolerance: style.fit_tolerance.into_length_percentage().into(),
                     gap: style.gap.map(LengthData::from),
                     grid: has_tracks.then(|| Arc::new(GridTracks {
                         rows: style.grid_template_rows.into_iter().map(TemplateTrack::from).collect(),
@@ -285,6 +287,8 @@ retained_style! {
         justify_content: AlignContent,
         flex_direction: FlexDirection,
         flex_wrap: FlexWrap,
+        flex_line_count: u16,
+        grid_lanes_direction: taffy::GridLanesDirection,
         flex_grow: f32,
         flex_shrink: f32,
         grid_auto_flow: GridAutoFlow,
@@ -312,6 +316,9 @@ impl FlexboxContainerStyle for SolverStyle {
     }
     fn flex_wrap(&self) -> FlexWrap {
         self.flex_wrap
+    }
+    fn flex_line_count(&self) -> u16 {
+        self.flex_line_count
     }
     fn gap(&self) -> Size<LengthPercentage> {
         self.gap.map(LengthData::percentage)

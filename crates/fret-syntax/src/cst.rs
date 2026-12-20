@@ -102,6 +102,11 @@ impl SyntaxNode {
     pub fn parent(&self) -> Option<&SyntaxNode> {
         self.parent.as_deref()
     }
+
+    /// Walk from this node through its enclosing syntax nodes to the root.
+    pub fn ancestors(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
+        std::iter::successors(Some(self), |node| node.parent()).cloned()
+    }
     pub fn children_with_tokens(&self) -> impl Iterator<Item = SyntaxElement> + '_ {
         self.clone().into_children_with_tokens()
     }

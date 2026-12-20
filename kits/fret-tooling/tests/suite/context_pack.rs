@@ -162,6 +162,6 @@ fn unique_names_do_not_depend_on_catalog_precedence() {
             "{text}"
         );
     }
-    assert!(text.contains("row, col, flow, grid, stack or frame"));
+    assert!(text.contains("row, col, flow, grid, grid_lanes, stack or frame"));
     under_budget(&text, &defaults.to_json().unwrap());
 }

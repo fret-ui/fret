@@ -129,6 +129,21 @@ impl Checker<'_> {
         let ty = self.type_result(result, site, list.syntax())?;
         let analysis = self.static_values();
         if elem == TY_TRACK_SIZE_ID
+            && values
+                .iter()
+                .filter(|track| analysis.has_auto_repeat(track))
+                .count()
+                > 1
+        {
+            self.error(
+                site,
+                list.syntax(),
+                "E309",
+                "only one automatic repetition is allowed per grid axis",
+            );
+            return None;
+        }
+        if elem == TY_TRACK_SIZE_ID
             && !(1..=MAX_GRID_TRACKS).contains(
                 &values
                     .iter()

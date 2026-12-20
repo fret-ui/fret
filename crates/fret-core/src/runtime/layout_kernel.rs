@@ -229,6 +229,8 @@ pub enum ContainerTopology {
     Flow,
     /// An explicit grid.
     Grid,
+    /// One grid axis with masonry packing on the other axis.
+    GridLanes,
     /// A single grid cell overlaying its children.
     Stack,
 }

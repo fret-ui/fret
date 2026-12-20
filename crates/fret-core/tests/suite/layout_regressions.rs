@@ -660,3 +660,194 @@ fn fixed_layout_boundaries_republish_overflow_that_escapes_the_box() {
         }
     }
 }
+
+mod masonry {
+    use super::*;
+    use fret_core::layout::{
+        ContainerTopology, FitTolerance, FlexWrap, GridAutoFlow, GridLanesDirection, GridMax,
+        GridMin, GridPlacement, GridTrack, Line, Position, RepetitionCount, TrackSize,
+    };
+
+    fn lanes(rows: bool) -> NodeStyle {
+        fixed(100., 100.).with(|style| {
+            style.topology = Some(ContainerTopology::GridLanes);
+            let tracks = vec![GridTrack::length(Length::Px(50.)); 2];
+            if rows {
+                style.grid_template_rows = tracks;
+            } else {
+                style.grid_template_columns = tracks;
+            }
+        })
+    }
+
+    fn positions<const N: usize>(style: NodeStyle, children: [NodeStyle; N]) -> [Rect; N] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, style);
+        let ids = children.map(|child| tree.spawn_child(root, NodeKind::Box, child).unwrap());
+        tree.layout(pass());
+        ids.map(|id| tree.bounds(id).unwrap())
+    }
+
+    #[test]
+    fn orientation_and_tolerance_choose_the_shortest_lane_or_cursor() {
+        for (rows, direction) in [
+            (false, GridLanesDirection::Normal),
+            (true, GridLanesDirection::Normal),
+            (false, GridLanesDirection::Column),
+            (true, GridLanesDirection::Row),
+        ] {
+            let mut style = lanes(rows);
+            style.grid_lanes_direction = direction;
+            if direction != GridLanesDirection::Normal {
+                style.grid_template_rows = lanes(true).grid_template_rows;
+                style.grid_template_columns = lanes(false).grid_template_columns;
+            }
+            let calc = style.calc_length("calc(5% + 5px)").unwrap();
+            for (tolerance, cursor) in [
+                (FitTolerance::default(), false),
+                (FitTolerance::Length(Length::Px(9.)), false),
+                (FitTolerance::Length(Length::Px(10.)), true),
+                (FitTolerance::Length(Length::Percent(10.)), true),
+                (FitTolerance::Length(calc), true),
+                (FitTolerance::Infinite, true),
+            ] {
+                style.fit_tolerance = tolerance;
+                let children = [30., 20., 10.].map(|size| {
+                    if rows {
+                        fixed(size, 10.)
+                    } else {
+                        fixed(10., size)
+                    }
+                });
+                let boxes = positions(style.clone(), children);
+                let (lane, offset) = if cursor { (0., 30.) } else { (50., 20.) };
+                let expected = if rows { (offset, lane) } else { (lane, offset) };
+                assert_eq!(
+                    (boxes[2].x, boxes[2].y),
+                    expected,
+                    "{direction:?} {tolerance:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dense_backfills_a_hole_before_a_span_and_absolute_items_follow_grid_lines() {
+        for rows in [false, true] {
+            for dense in [false, true] {
+                let mut style = lanes(rows);
+                if dense {
+                    style.grid_auto_flow = if rows {
+                        GridAutoFlow::ColumnDense
+                    } else {
+                        GridAutoFlow::RowDense
+                    };
+                }
+                let place = |style: &mut NodeStyle, line| {
+                    if rows {
+                        style.grid_row = Some(line);
+                    } else {
+                        style.grid_column = Some(line);
+                    }
+                };
+                let mut span = fixed(10., 10.);
+                place(
+                    &mut span,
+                    Line {
+                        start: GridPlacement::Auto,
+                        end: GridPlacement::Span(2),
+                    },
+                );
+                let absolute = fixed(8., 8.).with(|style| {
+                    style.position = Position::Absolute;
+                    place(style, Line::from_line_index(2));
+                });
+                let boxes = positions(style, [fixed(30., 30.), span, fixed(10., 10.), absolute]);
+                let axes = |rect: Rect| {
+                    if rows {
+                        (rect.y, rect.x)
+                    } else {
+                        (rect.x, rect.y)
+                    }
+                };
+                assert_eq!(axes(boxes[1]), (0., 30.));
+                assert_eq!(axes(boxes[2]), if dense { (50., 0.) } else { (0., 40.) });
+                assert_eq!(axes(boxes[3]), (50., 0.));
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_repetitions_measure_intrinsic_lanes() {
+        for count in [RepetitionCount::AutoFill, RepetitionCount::AutoFit] {
+            for (min, max) in [
+                (GridMin::Length(Length::Auto), GridMax::Length(Length::Auto)),
+                (GridMin::MinContent, GridMax::MinContent),
+                (GridMin::MaxContent, GridMax::MaxContent),
+                (
+                    GridMin::Length(Length::Auto),
+                    GridMax::FitContent(Length::Px(60.)),
+                ),
+                (GridMin::Length(Length::Px(40.)), GridMax::Fraction(1.)),
+            ] {
+                let mut style = lanes(false);
+                style.grid_template_columns = vec![GridTrack::Repeat {
+                    count,
+                    tracks: vec![TrackSize { min, max }],
+                    line_names: Vec::new(),
+                }];
+                let boxes = positions(style, [(); 3].map(|()| fixed(40., 10.)));
+                assert!(boxes[1].x >= 40., "{count:?} {max:?} {boxes:?}");
+                assert_eq!(boxes[2].y, 10., "{count:?} {max:?} {boxes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn intrinsic_auto_repeat_lanes_respect_explicit_track_limit() {
+        // Normal wide container with 200px intrinsic items stays well under 64 tracks (exact 5 tracks).
+        let mut normal = fixed(1000., 400.).with(|style| {
+            style.topology = Some(ContainerTopology::GridLanes);
+            style.grid_template_columns = vec![GridTrack::Repeat {
+                count: RepetitionCount::AutoFill,
+                tracks: vec![TrackSize {
+                    min: GridMin::MinContent,
+                    max: GridMax::MaxContent,
+                }],
+                line_names: Vec::new(),
+            }];
+        });
+        let normal_boxes = positions(normal.clone(), [(); 6].map(|()| fixed(200., 20.)));
+        assert_eq!(normal_boxes[4].x, 800.);
+        assert_eq!(normal_boxes[5].x, 0.);
+        assert_eq!(normal_boxes[5].y, 20.);
+
+        // Pathological 10,000px container with 2px items must clamp to <= 64 tracks instead of 5,000.
+        normal.width = Length::Px(10_000.);
+        let clamped_boxes = positions(normal, [(); 65].map(|()| fixed(2., 10.)));
+        assert_eq!(clamped_boxes[63].y, 0.);
+        assert_eq!(clamped_boxes[64].x, 0.);
+        assert_eq!(clamped_boxes[64].y, 10.);
+    }
+
+    #[test]
+    fn balance_reverses_the_cross_axis_and_honors_minimum_lines() {
+        for wrap in [FlexWrap::Balance, FlexWrap::BalanceReverse] {
+            for lines in [0, 3] {
+                let style = fixed(60., 60.).with(|style| {
+                    style.topology = Some(ContainerTopology::Row);
+                    style.flex_wrap = wrap;
+                    style.flex_line_count = lines;
+                });
+                let boxes = positions(style, [(); 7].map(|()| fixed(10., 10.)));
+                let starts = boxes.iter().filter(|rect| rect.x == 0.).count();
+                assert_eq!(starts, if lines == 0 { 2 } else { 3 });
+                assert_eq!(boxes[0].y > boxes[6].y, wrap == FlexWrap::BalanceReverse);
+                assert_eq!(
+                    boxes.iter().map(|rect| rect.x as i32).max(),
+                    Some(if lines == 0 { 30 } else { 20 })
+                );
+            }
+        }
+    }
+}

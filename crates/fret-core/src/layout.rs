@@ -44,7 +44,10 @@ pub use alignment::{
 };
 pub use calc::{CalcId, CalcLengths};
 pub use geometry::{AvailableSpace, Edges, Line, Size};
-pub use grid::{GridMax, GridMin, GridPlacement, GridTrack, RepetitionCount, TrackSize};
+pub use grid::{
+    FitTolerance, GridLanesDirection, GridMax, GridMin, GridPlacement, GridTrack, RepetitionCount,
+    TrackSize,
+};
 pub use scroll::RevealAlignment;
 
 /// Inline base writing direction (`Ltr` or `Rtl`).
@@ -153,6 +156,8 @@ records! {
         None,
         /// Lets children participate in the ancestor's layout without generating a box.
         Contents,
+        /// Generates a box with masonry packing along one axis.
+        GridLanes,
     }
     #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
     /// Overflow policy for one axis. `Auto` reserves a gutter only when needed.
@@ -1005,9 +1010,12 @@ impl StyleColumns {
         if topology.is_some_and(|topology| {
             matches!(
                 topology,
-                ContainerTopology::Grid | ContainerTopology::Frame | ContainerTopology::Stack
+                ContainerTopology::Grid
+                    | ContainerTopology::GridLanes
+                    | ContainerTopology::Frame
+                    | ContainerTopology::Stack
             )
-        }) || self.flags[id].display() == Display::Grid
+        }) || matches!(self.flags[id].display(), Display::Grid | Display::GridLanes)
         {
             placement.stretch = [
                 stretch(
@@ -1089,9 +1097,11 @@ impl StyleColumns {
             topology,
             Some(ContainerTopology::Frame | ContainerTopology::Stack)
         );
-        let explicit_grid = topology == Some(ContainerTopology::Grid);
+        let lanes =
+            topology == Some(ContainerTopology::GridLanes) || flags.display() == Display::GridLanes;
+        let explicit_grid = topology == Some(ContainerTopology::Grid) || lanes;
         let tracks = |tracks: &[GridTrack]| {
-            grid::admitted_grid_tracks(tracks, explicit_grid)
+            grid::admitted_grid_tracks(tracks, explicit_grid, lanes)
                 .map(|track| track.resolve(context, explicit_grid))
                 .collect()
         };
@@ -1103,7 +1113,7 @@ impl StyleColumns {
         };
         let grid = if cell { None } else { self.grid_style(id) };
         let shared_tracks = previous.grid.as_ref().filter(|tracks| {
-            grid.is_some_and(|grid| grid::tracks_match(grid, tracks, context, explicit_grid))
+            grid.is_some_and(|grid| grid::tracks_match(grid, tracks, context, explicit_grid, lanes))
         });
         let grid = grid.filter(|_| shared_tracks.is_none());
         let normal_to_start = |alignment: AlignItems| {
@@ -1138,6 +1148,7 @@ impl StyleColumns {
             display: match flags.display_for_query(query.display) {
                 Display::None => taffy::Display::None,
                 Display::Grid => taffy::Display::Grid,
+                Display::GridLanes => taffy::Display::GridLanes,
                 Display::Flex | Display::Contents => taffy::Display::Flex,
             },
             flex_direction: self.flex_axis(id, query).to_taffy(),
@@ -1146,6 +1157,20 @@ impl StyleColumns {
                 .or_else(|| self.flex_wrap(id).copied())
                 .unwrap_or_default()
                 .to_taffy(topology == Some(ContainerTopology::Flow)),
+            flex_line_count: query
+                .flex_line_count
+                .or_else(|| self.flex_line_count(id).copied())
+                .unwrap_or_default(),
+            grid_lanes_direction: query
+                .grid_lanes_direction
+                .or_else(|| self.grid_lanes_direction(id).copied())
+                .unwrap_or_default()
+                .to_solver(),
+            fit_tolerance: query
+                .fit_tolerance
+                .or_else(|| self.fit_tolerance(id).copied())
+                .unwrap_or_default()
+                .resolve(context),
             flex_grow: node::solver_length(self.flex_grow(id).copied().unwrap_or_default(), true),
             flex_shrink: node::solver_length(
                 self.flex_shrink(id)
@@ -1165,11 +1190,15 @@ impl StyleColumns {
             grid_auto_rows: grid.map_or_else(Vec::new, |grid| auto_tracks(&grid.grid_auto_rows)),
             grid_auto_columns: grid
                 .map_or_else(Vec::new, |grid| auto_tracks(&grid.grid_auto_columns)),
-            grid_auto_flow: self
-                .grid_auto_flow(id)
-                .copied()
-                .unwrap_or_default()
-                .to_taffy(),
+            grid_auto_flow: match query.dense {
+                Some(true) => taffy::GridAutoFlow::RowDense,
+                Some(false) => taffy::GridAutoFlow::Row,
+                None => self
+                    .grid_auto_flow(id)
+                    .copied()
+                    .unwrap_or_default()
+                    .to_taffy(),
+            },
             grid_row: self
                 .grid_row(id)
                 .map_or_else(Default::default, Line::to_taffy),

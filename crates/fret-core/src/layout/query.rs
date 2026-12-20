@@ -12,8 +12,8 @@ use crate::{DirtyFlags, NodeId, TreeError, UiTree};
 
 use super::solve::{LayoutFlags, LayoutNodes};
 use super::{
-    AlignItems, AxisSizing, Display, DisplayMode, EdgeInsets, FlexWrap, JustifyContent,
-    JustifyItems, LayoutAxis, Length,
+    AlignItems, AxisSizing, Display, DisplayMode, EdgeInsets, FitTolerance, FlexWrap,
+    GridLanesDirection, JustifyContent, JustifyItems, LayoutAxis, Length,
 };
 
 /// Comparison against a container border-box dimension in logical pixels.
@@ -103,6 +103,10 @@ query_layout! {
     display: DisplayMode => "Visibility of a descendant. `Contents` is fixed at mount time.",
     flow_axis: LayoutAxis => "Row or column direction of a flow container, resolved with its inherited writing direction.",
     wrap: FlexWrap => "Flex line wrapping policy.",
+    flex_line_count: u16 => "Minimum number of wrapped flex lines.",
+    grid_lanes_direction: GridLanesDirection => "Orientation of masonry tracks.",
+    dense: bool => "Backfill available gaps in masonry lanes.",
+    fit_tolerance: FitTolerance => "Distance at which lanes are tied.",
     gap: Length => "Fallback gap for both axes.",
     column_gap: Length => "Gap between columns.",
     row_gap: Length => "Gap between rows.",

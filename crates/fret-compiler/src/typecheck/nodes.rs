@@ -253,6 +253,8 @@ pub const BUILTIN_PROPERTY_KEYWORDS: &[(&str, &[&str])] = &[
     ("overflow_y", OverflowKeyword::NAMES),
     ("overscroll", OverscrollKeyword::NAMES),
     ("dir", FlowDirKeyword::NAMES),
+    ("wrap", FlexWrapKeyword::NAMES),
+    ("fit_tolerance", &["infinite"]),
     ("axis", ScrollAxisKeyword::NAMES),
     ("align", AlignItemsKeyword::NAMES),
     ("align_x", AlignAxisKeyword::NAMES),
@@ -386,6 +388,7 @@ pub fn property_keywords(
         NodeProperties::for_node(tag, None, None)
     };
     let keywords: &[&str] = match property {
+        "dir" if tag == "grid_lanes" => GridLanesDirKeyword::NAMES,
         "w" => &["auto", "fill", "fit", "split_lead"],
         "h" | "size" | "len" => &["auto", "fill", "fit"],
         "display" if context != Node => STYLE_DISPLAY,

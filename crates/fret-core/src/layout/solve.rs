@@ -537,6 +537,9 @@ fn style_fingerprint(style: &Style) -> u64 {
     ] {
         value.hash(&mut hash);
     }
+    style.fit_tolerance.hash(&mut hash);
+    style.flex_line_count.hash(&mut hash);
+    (style.grid_lanes_direction as u8, style.grid_auto_flow as u8).hash(&mut hash);
     for edges in [style.inset, style.margin, style.padding] {
         [edges.left, edges.right, edges.top, edges.bottom].hash(&mut hash);
     }
@@ -1328,7 +1331,10 @@ impl Solve<'_> {
         if style.display == TaffyDisplay::Flex && style.flex_wrap != FlexWrap::NoWrap {
             axes[usize::from(super::horizontal(style.flex_direction))] = false;
         }
-        if self.flags[parent].topology == Some(ContainerTopology::Grid) {
+        if matches!(
+            self.flags[parent].topology,
+            Some(ContainerTopology::Grid | ContainerTopology::GridLanes)
+        ) {
             axes = super::grid::supplied_axes(
                 self.authored,
                 parent,
@@ -1440,7 +1446,7 @@ impl Solve<'_> {
         let mut result = match (display, self.child_count(id) > 0) {
             (TaffyDisplay::None, _) => self.hide_branch(id),
             (TaffyDisplay::Flex, true) => self.layout_flex(id, node, input),
-            (TaffyDisplay::Grid, true) => {
+            (TaffyDisplay::Grid | TaffyDisplay::GridLanes, true) => {
                 let children = self.children(id);
                 let participates = |child| {
                     let style = self.outer_style(child);
@@ -1464,17 +1470,78 @@ impl Solve<'_> {
                                 && child.grid_row == Default::default()
                         });
                 self.active_grid_auto_fit = auto_fits;
-                let budgets = if self.flags[node].topology == Some(ContainerTopology::Grid) {
+                let needs_floor = super::grid::needs_intrinsic_repeat_floor(
+                    self.container_style(node),
+                    input,
+                    |handle, basis| self.resolve_calc_value(handle, basis),
+                );
+                let mut intrinsic_floors = [None; 2];
+                for axis in [0, 1] {
+                    if needs_floor[axis] {
+                        let mut floor: f32 = 1.0;
+                        let child_ids: SmallVec<[NodeId; 16]> = self
+                            .children(id)
+                            .iter()
+                            .copied()
+                            .filter(|&child| {
+                                let style = self.outer_style(child);
+                                style.display != TaffyDisplay::None
+                                    && !self.nodes[child].flags.contains(LayoutFlags::EXITING)
+                                    && !style.position.is_out_of_flow()
+                            })
+                            .collect();
+                        for child in child_ids {
+                            let child_input = LayoutInput {
+                                run_mode: RunMode::ComputeSize,
+                                sizing_mode: SizingMode::InherentSize,
+                                axis: if axis == 0 {
+                                    taffy::RequestedAxis::Horizontal
+                                } else {
+                                    taffy::RequestedAxis::Vertical
+                                },
+                                known_dimensions: Size::NONE,
+                                known_dimensions_are_definite: Size {
+                                    width: true,
+                                    height: true,
+                                },
+                                parent_size: input.known_dimensions,
+                                available_space: Size {
+                                    width: AvailableSpace::MinContent,
+                                    height: AvailableSpace::MinContent,
+                                },
+                                vertical_margins_are_collapsible: taffy::Line::FALSE,
+                            };
+                            let out = self.compute_child_layout(taffy_id(child), child_input);
+                            let extent = if axis == 0 {
+                                out.size.width
+                            } else {
+                                out.size.height
+                            };
+                            if extent.is_finite() {
+                                floor = floor.max(extent);
+                            }
+                        }
+                        intrinsic_floors[axis] = Some(floor);
+                    }
+                }
+                let budgets = if self.flags[node].topology == Some(ContainerTopology::Grid)
+                    || display == TaffyDisplay::GridLanes
+                {
                     super::grid::repeat_budgets(
                         self.container_style(node),
                         input,
+                        intrinsic_floors,
                         |handle, basis| self.resolve_calc_value(handle, basis),
                     )
                 } else {
                     [RepeatBudget::Native; 2]
                 };
                 let previous = std::mem::replace(&mut self.grid_repeat_budgets, budgets);
-                let result = compute_grid_layout(self, id, input);
+                let result = if display == TaffyDisplay::GridLanes {
+                    taffy::compute_grid_lanes_layout(self, id, input)
+                } else {
+                    compute_grid_layout(self, id, input)
+                };
                 self.grid_repeat_budgets = previous;
                 result
             }
@@ -1704,7 +1771,10 @@ impl Solve<'_> {
             return false;
         }
         let style = self.style(node);
-        matches!(style.display, TaffyDisplay::Flex | TaffyDisplay::Grid) && fixed_size(style)
+        matches!(
+            style.display,
+            TaffyDisplay::Flex | TaffyDisplay::Grid | TaffyDisplay::GridLanes
+        ) && fixed_size(style)
     }
 }
 
@@ -2116,6 +2186,14 @@ impl LayoutGridContainer for Solve<'_> {
 
     fn get_grid_child_style(&self, id: TaffyId) -> &Style {
         self.outer_style(node_id(id))
+    }
+
+    fn set_detailed_grid_lanes_info(&mut self, id: TaffyId, info: taffy::DetailedGridLanesInfo) {
+        if self.work.deferred.is_none() {
+            self.caches
+                .details
+                .insert(node_id(id), DetailedLayoutInfo::GridLanes(Box::new(info)));
+        }
     }
 
     fn set_detailed_grid_info(&mut self, id: TaffyId, info: DetailedGridInfo) {

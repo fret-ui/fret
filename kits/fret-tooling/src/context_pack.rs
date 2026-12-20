@@ -31,7 +31,7 @@ const GRAMMAR: &[&str] = &[
 ];
 
 const CONTRACTS: &[&str] = &[
-    "Use row, col, flow, grid, stack or frame. Size with w/h, .fit, 1fr or clamp(min, val, max).",
+    "Use row, col, flow, grid, grid_lanes, stack or frame. Size with w/h, .fit, 1fr or clamp(min, val, max).",
     "Use skin and when .hover for paint. Expose as export part name: Skin<Paint> for override part.",
     "...root: Props<Layout> grants ...root. Supply slot content with fill.",
     ": supplies a value, <=> binds a writer, <=>? forwards an optional writer. inout! requires a writer.",

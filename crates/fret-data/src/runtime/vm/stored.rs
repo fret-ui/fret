@@ -337,6 +337,8 @@ pub(super) fn decode_size_bound<'a>(scope: Scope<'a>, value: &'a UiValue) -> VmR
     ))
 }
 
+use fret_core::layout::RepetitionCount;
+
 fn encode_track(track: TrackValue) -> UiValue {
     let breadth = |value| match value {
         TrackBreadth::Auto => UiValue::Null,
@@ -348,12 +350,16 @@ fn encode_track(track: TrackValue) -> UiValue {
     list([
         breadth(track.min),
         breadth(track.max),
-        UiValue::U64(u64::from(track.repeat)),
+        match track.repeat {
+            RepetitionCount::Count(count) => UiValue::U64(u64::from(count)),
+            RepetitionCount::AutoFill => UiValue::Bool(false),
+            RepetitionCount::AutoFit => UiValue::Bool(true),
+        },
     ])
 }
 
 pub(super) fn decode_track(value: &UiValue, scope: Scope<'_>) -> VmResult<TrackValue> {
-    let [min, max, UiValue::U64(repeat)] = values(value)? else {
+    let [min, max, repeat] = values(value)? else {
         return Err(VmFault::Type);
     };
     let breadth = |value: &UiValue| match value {
@@ -369,7 +375,14 @@ pub(super) fn decode_track(value: &UiValue, scope: Scope<'_>) -> VmResult<TrackV
     TrackValue {
         min: breadth(min)?,
         max: breadth(max)?,
-        repeat: u8::try_from(*repeat).map_err(|_| VmFault::Bounds)?,
+        repeat: match repeat {
+            UiValue::U64(count) => {
+                RepetitionCount::Count(u16::try_from(*count).map_err(|_| VmFault::Bounds)?)
+            }
+            UiValue::Bool(false) => RepetitionCount::AutoFill,
+            UiValue::Bool(true) => RepetitionCount::AutoFit,
+            _ => return Err(VmFault::Type),
+        },
     }
     .checked(scope)
 }

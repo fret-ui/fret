@@ -18,8 +18,8 @@ fn deserialized_asset_references_obey_the_parser_contract() {
     let relative = serde_json::from_str::<AssetRef>(r#""../art/./icon.png""#).unwrap();
     assert_eq!(relative.as_str(), "../art/icon.png");
     assert!(serde_json::from_str::<AssetRef>(r#""/art/icon.png""#).is_err());
-    let bytes = bincode::serialize("/art/icon.png").unwrap();
-    assert!(bincode::deserialize::<AssetRef>(&bytes).is_err());
+    let bytes = postcard::to_allocvec("/art/icon.png").unwrap();
+    assert!(postcard::from_bytes::<AssetRef>(&bytes).is_err());
 }
 
 struct Provider<'source> {

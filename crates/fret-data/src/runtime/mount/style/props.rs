@@ -4,8 +4,8 @@ use crate::UiValue;
 use fret_core::{
     NodeId, NodeKind, NodeStyle, PseudoState, UiTree,
     layout::{
-        ContainerQueryLayout, ContainerTopology, DisplayMode, EdgeInsets, LayoutDirection, Length,
-        Overflow,
+        ContainerQueryLayout, ContainerTopology, DisplayMode, EdgeInsets, GridAutoFlow,
+        GridLanesDirection, LayoutDirection, Length, Overflow,
     },
     semantics::{AriaCurrent as Current, Orientation, SemanticsRole, SortDirection},
     text::{EnterKeyHint, ImePurpose, InputMode, TextEditConfig},
@@ -34,6 +34,7 @@ pub(in crate::runtime::mount) fn primitive(symbol: &str, flags: u16) -> (NodeKin
         "col" | "scroll" | "scroll_view" | "toast_viewport" => ContainerTopology::Col,
         "flow" => ContainerTopology::Flow,
         "grid" => ContainerTopology::Grid,
+        "grid_lanes" => ContainerTopology::GridLanes,
         "stack" | "hud_layer" => ContainerTopology::Stack,
         _ => ContainerTopology::Frame,
     });
@@ -872,6 +873,28 @@ impl Projection<'_> {
                     edges.bottom = length.unwrap_or(default.bottom);
                 }
             }
+            Dir if self.style.topology == Some(ContainerTopology::GridLanes) => {
+                self.style.grid_lanes_direction = lanes_direction(value);
+            }
+            Dense => {
+                self.style.grid_auto_flow = if value.as_bool() == Some(true) {
+                    GridAutoFlow::RowDense
+                } else {
+                    GridAutoFlow::Row
+                };
+            }
+            FitTolerance => {
+                self.style.fit_tolerance = if variant(value, "infinite") {
+                    fret_core::layout::FitTolerance::Infinite
+                } else {
+                    value
+                        .as_length()
+                        .and_then(|v| computed_length(&mut self.style, v, density))
+                        .map(fret_core::layout::FitTolerance::Length)
+                        .unwrap_or_default()
+                };
+            }
+            MinLines => self.style.flex_line_count = min_lines(value).unwrap_or_default(),
             Dir | Axis => {
                 if let Some(axis) = value.as_u64().and_then(ScrollAxisKeyword::from_hash) {
                     if self.style.topology == Some(ContainerTopology::Flow) {
@@ -1447,11 +1470,32 @@ fn flow_axis(axis: ScrollAxisKeyword) -> fret_core::layout::LayoutAxis {
 
 fn flex_wrap(value: vm::ValueRef<'_>) -> fret_core::layout::FlexWrap {
     use fret_core::layout::FlexWrap;
-    if value.as_bool() == Some(true) {
-        FlexWrap::Wrap
-    } else {
-        FlexWrap::NoWrap
+    use fret_loader::schema::FlexWrapKeyword as Keyword;
+    match value.as_u64().and_then(Keyword::from_hash) {
+        Some(Keyword::Balance) => FlexWrap::Balance,
+        Some(Keyword::BalanceReverse) => FlexWrap::BalanceReverse,
+        Some(Keyword::WrapReverse) => FlexWrap::WrapReverse,
+        Some(Keyword::Wrap) => FlexWrap::Wrap,
+        Some(Keyword::NoWrap) => FlexWrap::NoWrap,
+        None if value.as_bool() == Some(true) => FlexWrap::Wrap,
+        None => FlexWrap::NoWrap,
     }
+}
+
+fn lanes_direction(value: vm::ValueRef<'_>) -> GridLanesDirection {
+    use fret_loader::schema::GridLanesDirKeyword as Keyword;
+    match value.as_u64().and_then(Keyword::from_hash) {
+        Some(Keyword::Row) => GridLanesDirection::Row,
+        Some(Keyword::Col | Keyword::Column) => GridLanesDirection::Column,
+        _ => GridLanesDirection::Normal,
+    }
+}
+
+fn min_lines(value: vm::ValueRef<'_>) -> Option<u16> {
+    value
+        .as_i64()
+        .filter(|n| (0..=64).contains(n))
+        .map(|n| n as u16)
 }
 
 fn wraps_flex_items(tag: &str) -> bool {
@@ -1480,6 +1524,9 @@ pub(in crate::runtime::mount) fn is_query_layout(name: &str, tag: &str) -> bool 
                     | Size
                     | Display
                     | Dir
+                    | Dense
+                    | FitTolerance
+                    | MinLines
                     | Axis
                     | Gap
                     | GapX
@@ -1528,6 +1575,18 @@ pub(in crate::runtime::mount) fn container_layout(
                 .and_then(ScrollAxisKeyword::from_hash)
                 .map(flow_axis);
         }
+        Dir if base.topology == Some(ContainerTopology::GridLanes) => {
+            layout.grid_lanes_direction = Some(lanes_direction(value));
+        }
+        Dense => layout.dense = value.as_bool(),
+        FitTolerance => {
+            layout.fit_tolerance = if variant(value, "infinite") {
+                Some(fret_core::layout::FitTolerance::Infinite)
+            } else {
+                length(value).map(fret_core::layout::FitTolerance::Length)
+            }
+        }
+        MinLines => layout.flex_line_count = min_lines(value),
         Wrap => layout.wrap = Some(flex_wrap(value)),
         Gap => layout.gap = length(value),
         GapX | ColumnGap => layout.column_gap = length(value),

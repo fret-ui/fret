@@ -1927,13 +1927,17 @@ fn has_root_props(component: &ast::Component) -> bool {
 }
 
 fn child_axes(tag: &str, values: &BTreeMap<String, Expr>, (w, h): Axes) -> Axes {
-    if values.get("wrap").is_some_and(|v| scalar(v) != Some(0)) {
+    if values.get("wrap").map_or(tag == "flow", |v| {
+        !scalar(v).is_some_and(|bits| bits == 0 || bits == blake3_64(b"nowrap"))
+    }) {
         return match tag {
             "row" => (w, Axis::Intrinsic),
             "col" => (Axis::Intrinsic, h),
             "flow" => match values.get("dir").and_then(scalar) {
                 Some(dir) if dir == blake3_64(b"row") => (w, Axis::Intrinsic),
-                Some(dir) if dir == blake3_64(b"col") => (Axis::Intrinsic, h),
+                Some(dir) if dir == blake3_64(b"col") || dir == blake3_64(b"column") => {
+                    (Axis::Intrinsic, h)
+                }
                 _ => (Axis::Intrinsic, Axis::Intrinsic),
             },
             _ => (w, h),

@@ -537,6 +537,12 @@ pub enum BuiltinProp {
     PlaceholderColor,
     /// Explicit toggle state of a button (`aria_pressed`).
     AriaPressed,
+    /// Backfill holes in masonry lanes.
+    Dense,
+    /// Threshold for tied lanes.
+    FitTolerance,
+    /// Minimum number of wrapped flex lines.
+    MinLines,
 }
 
 macro_rules! impl_builtin_props {
@@ -806,6 +812,9 @@ impl_builtin_props! {
         (SafeArea, "safe_area"),
         (Cols, "cols"),
         (Rows, "rows"),
+        (Dense, "dense"),
+        (FitTolerance, "fit_tolerance"),
+        (MinLines, "min_lines"),
         (Len, "len"),
         (EnsureVisibleKey, "ensure_visible_key"),
         (Text, "text"),
@@ -882,16 +891,16 @@ impl BuiltinProp {
             | AriaRoledescription => CAP_A11Y,
             Hit | HitSlop | TouchAction | ForwardFocus | ClearText => CAP_HIT,
             W | H | Size | Len | Min | Max | AspectRatio | Display | Overflow | OverflowX
-            | OverflowY | Overscroll | Direction | Dir | Wrap | ZIndex | AlignX | AlignY
-            | Distribute | CrossStretch | Align | SelfAlign | SelfAlignX | SelfAlignY
-            | SelfCrossAlign | Anchor | OffsetX | OffsetY | Cols | Rows | GridCol | GridRow
-            | ColSpan | RowSpan | SplitScope | Pad | Padding | PadX | PadY | PadStart | PadEnd
-            | PadTop | PadBottom | Margin | MarginX | MarginY | MarginStart | MarginEnd
-            | MarginTop | MarginBottom | Inset | InsetStart | InsetEnd | InsetTop | InsetBottom
-            | Gap | GapX | GapY | RowGap | ColumnGap | BorderWidth | BorderXWidth
-            | BorderYWidth | BorderStartWidth | BorderEndWidth | BorderLeftWidth
-            | BorderRightWidth | BorderTopWidth | BorderBottomWidth | Reverse | SafeArea | Axis
-            | EnsureVisibleKey => CAP_LAYOUT,
+            | OverflowY | Overscroll | Direction | Dir | Dense | FitTolerance | Wrap | MinLines
+            | ZIndex | AlignX | AlignY | Distribute | CrossStretch | Align | SelfAlign
+            | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | OffsetX | OffsetY | Cols
+            | Rows | GridCol | GridRow | ColSpan | RowSpan | SplitScope | Pad | Padding | PadX
+            | PadY | PadStart | PadEnd | PadTop | PadBottom | Margin | MarginX | MarginY
+            | MarginStart | MarginEnd | MarginTop | MarginBottom | Inset | InsetStart
+            | InsetEnd | InsetTop | InsetBottom | Gap | GapX | GapY | RowGap | ColumnGap
+            | BorderWidth | BorderXWidth | BorderYWidth | BorderStartWidth | BorderEndWidth
+            | BorderLeftWidth | BorderRightWidth | BorderTopWidth | BorderBottomWidth | Reverse
+            | SafeArea | Axis | EnsureVisibleKey => CAP_LAYOUT,
             Skin
             | TypographyBoundary
             | Focusable
@@ -980,6 +989,10 @@ impl BuiltinProp {
                 | Overscroll
                 | Direction
                 | Wrap
+                | MinLines
+                | Dense
+                | FitTolerance
+                | Dir
                 | ZIndex
                 | Align
                 | AlignX
@@ -1393,6 +1406,46 @@ define_keyword_enum! {
         Contain => "contain",
         /// Propagate remaining scroll delta to ancestor scroll containers.
         Propagate => "propagate",
+    }
+}
+
+define_keyword_enum! {
+    /// Orientation of masonry tracks.
+    pub enum GridLanesDirKeyword {
+        /// Choose the axis from the template.
+        Normal => "normal",
+        /// Stack horizontally.
+        Row => "row",
+        /// Stack vertically.
+        Col => "col",
+        /// Alias for col.
+        Column => "column",
+    }
+}
+
+define_keyword_enum! {
+    /// Line breaking on flex containers.
+    pub enum FlexWrapKeyword {
+        /// Lay out a single line.
+        NoWrap => "nowrap",
+        /// Wrap greedily.
+        Wrap => "wrap",
+        /// Wrap greedily in reverse order.
+        WrapReverse => "wrap_reverse",
+        /// Balance line lengths.
+        Balance => "balance",
+        /// Balance in reverse cross-axis order.
+        BalanceReverse => "balance_reverse",
+    }
+}
+
+define_keyword_enum! {
+    /// Responsive track repetition modes.
+    pub enum AutoRepeatKeyword {
+        /// Retain empty tracks.
+        AutoFill => "auto_fill",
+        /// Collapse empty tracks.
+        AutoFit => "auto_fit",
     }
 }
 
@@ -2193,10 +2246,11 @@ impl AuthoringSchema {
     /// Element-local properties, indexed by canonical native element spelling.
     pub const ELEMENT_PROPERTIES: &'static [(&'static str, &'static [&'static str])] = &[
         ("box", &[]),
-        ("row", &[]),
-        ("col", &[]),
-        ("flow", props![Dir, Axis, Reverse]),
+        ("row", props![MinLines]),
+        ("col", props![MinLines]),
+        ("flow", props![Dir, Axis, Reverse, MinLines]),
         ("grid", props![Cols, Rows]),
+        ("grid_lanes", props![Cols, Rows, Dir, Dense, FitTolerance]),
         ("stack", &[]),
         ("frame", &[]),
         ("divider", &[]),
@@ -2257,6 +2311,9 @@ impl AuthoringSchema {
         PlaceholderColor,
         Cols,
         Rows,
+        MinLines,
+        Dense,
+        FitTolerance,
     ];
 
     /// Looks up an element by canonical spelling, including elements with no local properties.
@@ -2275,6 +2332,7 @@ impl AuthoringSchema {
                 | "col"
                 | "flow"
                 | "grid"
+                | "grid_lanes"
                 | "stack"
                 | "frame"
                 | "hud_layer"
@@ -2322,6 +2380,11 @@ impl AuthoringSchema {
         (
             "flex_direction",
             "choose `row` or `col`, or set `dir` on `flow`",
+        ),
+        ("masonry", "use `grid_lanes(cols: ..., gap: ...)`"),
+        (
+            "grid_lanes_direction",
+            "use `grid_lanes(dir: .row)` or `grid_lanes(dir: .column)`",
         ),
         ("flex_wrap", "use `wrap: true` on `row`, `col`, or `flow`"),
         (
@@ -3078,6 +3141,9 @@ mod tests {
         check_enum!(OverflowKeyword);
         check_enum!(OverscrollKeyword);
         check_enum!(FlowDirKeyword);
+        check_enum!(FlexWrapKeyword);
+        check_enum!(GridLanesDirKeyword);
+        check_enum!(AutoRepeatKeyword);
         check_enum!(ScrollAxisKeyword);
         check_enum!(AlignItemsKeyword);
         check_enum!(DistributeKeyword);
