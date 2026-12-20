@@ -913,6 +913,190 @@ export component Other() { text(other) }
         assert_eq!(mount.unseeded_externs(&store).unwrap(), &missing[1..]);
         assert!(store.set(title, "Title".into()));
         assert!(mount.unseeded_externs(&store).unwrap().is_empty());
+        let foreign_store = DataStore::new();
+        assert!(mount.unseeded_externs(&foreign_store).is_err());
+    }
+
+    #[test]
+    fn unseeded_externs_traces_global_computed_isolates_context_and_checks_virtual_adapters() {
+        use std::sync::Arc;
+
+        use crate::{
+            ValueKey,
+            patch::{
+                VirtualAdapterError, VirtualAdapters, VirtualAxis, VirtualAxisSize,
+                VirtualAxisWindow, VirtualKeyOracle, VirtualRevision, VirtualWindowItem,
+                VirtualWindowSnapshot,
+            },
+        };
+
+        #[derive(Debug)]
+        struct SingleRowOracle(VirtualRevision);
+
+        impl VirtualKeyOracle for SingleRowOracle {
+            fn revision(&self) -> VirtualRevision {
+                self.0
+            }
+
+            fn key_at(
+                &self,
+                revision: VirtualRevision,
+                axis: VirtualAxis,
+                index: usize,
+            ) -> Result<Option<ValueKey>, VirtualAdapterError> {
+                Ok(
+                    (revision == self.0 && axis == VirtualAxis::Row && index == 0)
+                        .then_some(ValueKey::I64(0)),
+                )
+            }
+
+            fn index_of(
+                &self,
+                revision: VirtualRevision,
+                axis: VirtualAxis,
+                key: &ValueKey,
+            ) -> Result<Option<usize>, VirtualAdapterError> {
+                Ok(
+                    (revision == self.0 && axis == VirtualAxis::Row && *key == ValueKey::I64(0))
+                        .then_some(0),
+                )
+            }
+        }
+
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly via_computed: String = "host.via_computed"
+extern readonly unrelated_state_ext: String = "host.unrelated_state_ext"
+extern readonly rows: VirtualAdapter<Int> = "host.rows"
+state unrelated_global: String = unrelated_state_ext
+computed derived_mid: String = via_computed
+computed derived_title: String = derived_mid
+context theme_name: String
+component ContextReader() {
+    consume theme_name as name: String = "default"
+    text(name)
+}
+export component ComputedEntry() {
+    text(derived_title)
+}
+export component ContextOnly() {
+    col {
+        provide theme_name: "dark"
+        ContextReader()
+    }
+}
+export component UnrelatedStateEntry() {
+    text(unrelated_global)
+}
+export component VirtualEntry(show: Bool = false) {
+    scroll_view(w: 120dp, h: 60dp) {
+        if show {
+            for item in @virtual(rows, extent: 20dp, capacity: 4, overscan: 0) {
+                text(f"{item}")
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let mut store = DataStore::new();
+        // A-P2-1: global computed chain transitively traces extern dependencies.
+        let computed_missing = bundle.unseeded_externs("ComputedEntry", &store).unwrap();
+        assert_eq!(computed_missing.len(), 1);
+        assert_eq!(computed_missing[0].name(), "host.via_computed");
+        assert!(!computed_missing[0].is_virtual_adapter());
+
+        // A-P2-2: OP_LOAD_CONTEXT slot must not index into global state slots.
+        assert!(
+            bundle
+                .unseeded_externs("ContextOnly", &store)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            bundle
+                .unseeded_externs("UnrelatedStateEntry", &store)
+                .unwrap()[0]
+                .name(),
+            "host.unrelated_state_ext"
+        );
+
+        // A-P2-3: VirtualAdapter externs are validated against VirtualAdapters, not DataStore.
+        let fake_store_path = store.path("host.rows");
+        assert!(store.set(fake_store_path, "not-an-adapter".into()));
+        let missing_virtual = bundle.unseeded_externs("VirtualEntry", &store).unwrap();
+        assert_eq!(missing_virtual.len(), 1);
+        assert_eq!(missing_virtual[0].name(), "host.rows");
+        assert!(missing_virtual[0].is_virtual_adapter());
+
+        let mut adapters = VirtualAdapters::default();
+        assert_eq!(
+            bundle
+                .unseeded_externs_with_adapters("VirtualEntry", &store, &adapters)
+                .unwrap(),
+            missing_virtual
+        );
+        let revision = VirtualRevision {
+            generation: 1,
+            revision: 1,
+        };
+        let snapshot = VirtualWindowSnapshot::new(
+            revision,
+            Arc::new(SingleRowOracle(revision)),
+            VirtualAxisWindow {
+                count: 1,
+                visible: 0..1,
+                sticky: Vec::new(),
+                pinned: Vec::new(),
+                sizes: VirtualAxisSize::Fixed(20.0),
+            },
+            None,
+            [VirtualWindowItem {
+                row: 0,
+                column: None,
+                value: UiValue::I64(1),
+                fields: Vec::new(),
+            }],
+        )
+        .unwrap();
+        adapters.insert("host.rows", snapshot).unwrap();
+        assert!(
+            bundle
+                .unseeded_externs_with_adapters("VirtualEntry", &store, &adapters)
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut tree = UiTree::new();
+        let mount_without = bundle
+            .mount(
+                "VirtualEntry",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            mount_without.unseeded_externs(&store).unwrap(),
+            missing_virtual
+        );
+
+        let mut tree_with = UiTree::new();
+        let mount_with = bundle
+            .mount(
+                "VirtualEntry",
+                &mut tree_with,
+                &mut store,
+                BundleMountOptions::default().with_virtual_adapters(&adapters),
+            )
+            .unwrap();
+        assert!(mount_with.unseeded_externs(&store).unwrap().is_empty());
+
+        // A-P2-4: MountedBundle::unseeded_externs rejects a foreign DataStore.
+        let other_store = DataStore::new();
+        assert!(mount_with.unseeded_externs(&other_store).is_err());
     }
 
     #[test]

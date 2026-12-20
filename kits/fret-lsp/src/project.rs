@@ -829,23 +829,16 @@ impl Project {
             },
             |path: &Path| package_path_escapes(boundary, &embedded, path),
         );
-        let mut result =
-            compile_project(&self.catalog.package_files(&fs, package), package, |path| {
-                self.files
-                    .logical(path)
-                    .filter(|_| {
-                        embedded.uri(path).is_none()
-                            || eligible(path) && (path.is_file() || overlays.contains_key(path))
-                    })
-                    .or_else(|| embedded.uri(path).cloned())
-                    .map_or_else(|| path.display().to_string(), |uri| uri.to_string())
-            })?;
-        let anchor = package.ancestors().last()?;
-        for diagnostic in &mut result.diagnostics {
-            diagnostic
-                .resolve_related_sources(|relative| result.sources.get(&anchor.join(relative)));
-        }
-        Some(result)
+        compile_project(&self.catalog.package_files(&fs, package), package, |path| {
+            self.files
+                .logical(path)
+                .filter(|_| {
+                    embedded.uri(path).is_none()
+                        || eligible(path) && (path.is_file() || overlays.contains_key(path))
+                })
+                .or_else(|| embedded.uri(path).cloned())
+                .map_or_else(|| path.display().to_string(), |uri| uri.to_string())
+        })
     }
 
     fn overlay_bytes(&self, uri: &AssetUri, overlays: &Overlays<'_>) -> Option<Vec<u8>> {

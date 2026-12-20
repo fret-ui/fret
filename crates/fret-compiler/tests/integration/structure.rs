@@ -928,6 +928,7 @@ export component App() { Child() { override part face { w: 10dp } } }"#,
 
 #[test]
 fn partial_positional_fill_shows_the_signature_and_a_named_fix() {
+    // Ambiguous single positional binder on a 2-field slot must not guess a concrete field mapping.
     let output = app(
         r#"component Panel() { row { slot header(title: "Hello", count: 1) } }
 export component App() { Panel() { fill header(x) { text(x) } } }"#,
@@ -935,9 +936,51 @@ export component App() { Panel() { fill header(x) { text(x) } } }"#,
     assert!(
         output.diagnostics.iter().any(|d| d.code == "E410"
             && d.message.contains("slot header(title: String, count: Int)")
-            && d.message.contains("(title: x)")),
+            && d.message.contains("Available fields: title, count")
+            && !d.message.contains("(title: x)")),
         "{:?}",
         output.diagnostics
+    );
+
+    // Unambiguous mappings (matching field name or sole remaining field) emit concrete rewrites,
+    // and E410 signatures resolve nominal / derived expression field types.
+    let resolved = app(r#"struct Meta { label: String }
+component Card(meta: Meta) {
+    let derived = meta.label
+    row { slot header(meta: meta, label: derived) }
+}
+component Single() { row { slot badge(title: "Hi") } }
+export component App(m: Meta) {
+    col {
+        Card(meta: m) { fill header(label) { text(label) } }
+        Card(meta: m) { fill header(meta: item, lbl: text_val) { text(text_val) } }
+        Single() { fill badge(wrong: v) { text(v) } }
+    }
+}"#);
+    let e410s: Vec<_> = resolved
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E410")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        e410s.iter().any(
+            |m| m.contains("slot header(meta: app::Meta, label: String)")
+                && m.contains("Try named binders: (label: label)")
+        ),
+        "{e410s:?}"
+    );
+    assert!(
+        e410s.iter().any(
+            |m| m.contains("slot header(meta: app::Meta, label: String)")
+                && m.contains("Try named binders: (meta: item, label: text_val)")
+        ),
+        "{e410s:?}"
+    );
+    assert!(
+        e410s.iter().any(|m| m.contains("slot badge(title: String)")
+            && m.contains("Try named binders: (title: v)")),
+        "{e410s:?}"
     );
 }
 
@@ -1081,4 +1124,153 @@ fn mod_and_forwarded_capability_errors_name_the_original_grant() {
         assert!(!error.message.contains("0x"));
         assert_eq!(error.related_spans[0].path, "app/src/main.fret");
     }
+}
+
+#[test]
+fn shadowed_slot_fill_detects_full_coverage_across_distinct_branch_ancestors() {
+    // Every branch of `content` is covered by an outer fill (`face` or `back`).
+    let covered = usage(
+        r#"component Panel(flag: Bool) {
+    if flag { slot face { slot content {} } } else { slot back { slot content {} } }
+}
+export component Main() {
+    Panel(flag: true) {
+        fill face { row }
+        fill back { row }
+        fill content { frame }
+    }
+}"#,
+        "warn",
+    );
+    assert!(
+        covered
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "shadowed_slot_fill"
+                && d.message.contains("content")
+                && d.message.contains("face")
+                && d.message.contains("back")),
+        "{:?}",
+        covered.diagnostics
+    );
+
+    // Filling only `face` leaves the `else` branch (`back`) uncovered, so `content` is reachable.
+    let partial = usage(
+        r#"component Panel(flag: Bool) {
+    if flag { slot face { slot content {} } } else { slot back { slot content {} } }
+}
+export component Main() {
+    Panel(flag: true) {
+        fill face { row }
+        fill content { frame }
+    }
+}"#,
+        "deny",
+    );
+    assert!(partial.diagnostics.is_empty(), "{:?}", partial.diagnostics);
+}
+
+#[test]
+fn usage_lints_count_input_prompt_and_respect_local_shadowing() {
+    // A-P2-6: input_prompt(action, ...) counts as a use of `action`.
+    let prompt_use = usage(
+        r#"action interact() = "game.interact"
+export component Main() {
+    rich_text(input_prompt(interact))
+}"#,
+        "deny",
+    );
+    assert!(
+        prompt_use.diagnostics.is_empty(),
+        "{:?}",
+        prompt_use.diagnostics
+    );
+
+    // A-P2-7 & A-P2-8: local params / lets / patterns / generic type params must not hide
+    // unused imports or unused externs.
+    let shadowed = usage(
+        r#"import { Label as T } from "./lib.fret"
+import "./lib.fret" as title
+import "./lib.fret" as local_base
+extern readonly secret_ext: String = "host.secret_ext"
+export component GenericBox<T>(value: T, secret_ext: String) {
+    let title = secret_ext
+    text(title)
+}
+export component Main(items: List<String>) {
+    col {
+        for local_base, idx in items key idx {
+            text(local_base)
+        }
+    }
+}"#,
+        "warn",
+    );
+    for (code, needle) in [
+        ("unused_import", "`T`"),
+        ("unused_import", "`title`"),
+        ("unused_import", "`local_base`"),
+        ("unused_extern", "`secret_ext`"),
+    ] {
+        assert!(
+            shadowed
+                .diagnostics
+                .iter()
+                .any(|d| d.code == code && d.message.contains(needle)),
+            "expected {code} mentioning {needle}, got: {:?}",
+            shadowed.diagnostics
+        );
+    }
+}
+
+#[test]
+fn capability_error_attributes_exact_property_directive_and_local_narrowing_span() {
+    // A-P2-20: business parameter named `opacity` on callee must not be blamed; directive `@transition` must be attributed.
+    let biz_param = app(r#"component Card(opacity: Number, ...root: Props<Paint>) {
+    col(...root) { text(f"{opacity}") }
+}
+export component App() {
+    Card(opacity: 0.5, w: 100dp) @transition(prop: .opacity, duration: 120ms) {}
+}"#);
+    let err = biz_param
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E412")
+        .unwrap_or_else(|| panic!("{:?}", biz_param.diagnostics));
+    assert!(!err.message.contains("`opacity`"), "{err:?}");
+    assert!(err.message.contains("property `w`"), "{err:?}");
+    assert!(err.message.contains("directive `@transition`"), "{err:?}");
+    assert!(
+        err.message.contains("Layout") && err.message.contains("Motion"),
+        "{err:?}"
+    );
+
+    // A-P2-21: locally narrowed `export part front = face: Skin<Paint>` points related_spans to the local alias, not the wider imported callee.
+    let mut fs = app_fs(
+        r#"import { Child } from "./child.fret"
+skin WideFront { part front { w: 10dp } }
+export component App() {
+    col(skin: WideFront) {
+        Child() {
+            export part front = face: Skin<Paint>
+        }
+    }
+}"#,
+        "",
+    );
+    let child = "export component Child() { frame as export part face: Skin<Paint, Layout> }";
+    module(&mut fs, "app/src/child.fret", child);
+    let out = compile_package(&fs, "app", None, &CompileOptions::default());
+    let err = out
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E412")
+        .unwrap_or_else(|| panic!("{:?}", out.diagnostics));
+    assert!(err.message.contains("`front`"), "{err:?}");
+    assert!(err.message.contains("property `w`"), "{err:?}");
+    let [grant] = err.related_spans.as_slice() else {
+        panic!("{err:?}");
+    };
+    assert_eq!(grant.path, "app/src/main.fret");
+    assert!(grant.message.contains("export part `front`"), "{grant:?}");
 }

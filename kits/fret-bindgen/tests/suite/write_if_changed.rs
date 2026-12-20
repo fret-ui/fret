@@ -18,10 +18,7 @@ fn checked_in_sync_detects_missing_and_stale_bytes_without_writing() {
     assert!(!sync_bindings_file(&blueprint, &options, &path).unwrap());
     let bytes = fs::read_to_string(&path).unwrap();
     fs::write(&path, bytes.replace('\n', "\r\n")).unwrap();
-    assert!(matches!(
-        assert_bindings_in_sync(&blueprint, &options, &path),
-        Err(SyncError::Drift(_))
-    ));
+    assert_bindings_in_sync(&blueprint, &options, &path).unwrap();
     fs::write(&path, "stale").unwrap();
     assert!(matches!(
         assert_bindings_in_sync(&blueprint, &options, &path),

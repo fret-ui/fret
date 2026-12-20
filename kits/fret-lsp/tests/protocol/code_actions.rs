@@ -468,3 +468,39 @@ async fn wrapper_rewrite_forwards_inputs_and_parts_in_one_versioned_edit() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn wrapper_rewrite_handles_semicolon_calls_private_part_mappings_and_collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = uri(&dir.path().join("main.fret"));
+    let source = concat!(
+        "@fret(1)\n",
+        "component Child() { text(\"Hi\") as export part caption: Skin<Paint> }\n",
+        "export component Wrapper() {\n",
+        "    col as part caption {\n",
+        "        Child() as part local = caption;\n",
+        "    }\n",
+        "}\n",
+    );
+    let mut lsp = Session::new(dir.path()).await;
+    lsp.open(&file, 2, source).await;
+    let issues = lsp.diagnostics(&file, Some(2)).await;
+    assert!(issues.is_empty(), "{issues:?}");
+    let pos = position(source, source.rfind("Child()").unwrap());
+    let result = lsp
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": {"uri": file},
+                "range": {"start": pos, "end": pos},
+                "context": {"diagnostics": [], "only": ["refactor.rewrite"]}
+            }),
+        )
+        .await;
+    assert_eq!(result[0]["kind"], "refactor.rewrite", "{result}");
+    let change = &result[0]["edit"]["documentChanges"][0];
+    assert_eq!(change["textDocument"]["version"], 2);
+    let text = change["edits"][0]["newText"].as_str().unwrap();
+    assert!(text.contains("export part child_caption = caption"), "{text}");
+    assert!(!text.contains("; {"), "{text}");
+}

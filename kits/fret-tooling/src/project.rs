@@ -766,19 +766,43 @@ pub fn compile_project_with_source_budget(
         .cloned()
         .map(|diagnostic| {
             let physical = path(&diagnostic.path);
-            if let Some(source) = sources.borrow().get(&physical) {
-                return Diagnostic::from_compiler(diagnostic, source.uri(), Some(source));
-            }
-            let (uri, source) = diagnostic_sources
-                .entry(physical.clone())
-                .or_insert_with(|| {
-                    let uri = source_uri(&physical);
-                    let source = fs
-                        .read_utf8(&diagnostic.path)
-                        .map(|text| Source::new(&uri, text));
-                    (uri, source)
-                });
-            Diagnostic::from_compiler(diagnostic, uri, source.as_ref())
+            let mut adapted = if let Some(source) = sources.borrow().get(&physical) {
+                Diagnostic::from_compiler(diagnostic, source.uri(), Some(source))
+            } else {
+                let (uri, source) =
+                    diagnostic_sources
+                        .entry(physical.clone())
+                        .or_insert_with(|| {
+                            let uri = source_uri(&physical);
+                            let source = fs
+                                .read_utf8(&diagnostic.path)
+                                .map(|text| Source::new(&uri, text));
+                            (uri, source)
+                        });
+                Diagnostic::from_compiler(diagnostic, uri, source.as_ref())
+            };
+            adapted.resolve_related_targets(|relative| {
+                let related_physical = path(relative);
+                let cached = sources
+                    .borrow()
+                    .get(&related_physical)
+                    .map(|source| (source.uri().to_owned(), Some(source.version().to_owned())));
+                if let Some(found) = cached {
+                    return Some(found);
+                }
+                let (uri, source) = diagnostic_sources
+                    .entry(related_physical.clone())
+                    .or_insert_with(|| {
+                        let uri = source_uri(&related_physical);
+                        let source = fs.read_utf8(relative).map(|text| Source::new(&uri, text));
+                        (uri, source)
+                    });
+                Some((
+                    uri.clone(),
+                    source.as_ref().map(|source| source.version().to_owned()),
+                ))
+            });
+            adapted
         })
         .collect::<Vec<_>>();
     let bundle = compiler_output.fretb.as_deref().and_then(|bytes| {
@@ -1271,6 +1295,43 @@ export component Main() {
         assert_eq!(
             now_hosted[&anchor.join(hosted)],
             fingerprints[&anchor.join(hosted)]
+        );
+    }
+
+    #[test]
+    fn compile_project_resolves_cross_module_related_spans_and_versions() {
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "app/fret.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        let child =
+            "@fret(1)\nexport component Child() { frame as export part face: Skin<Paint> }\n";
+        let main = "@fret(1)\nimport { Child } from \"./child.fret\"\nexport component Main() { Child() { override part face { w: 10dp } } }\n";
+        files.insert_text("app/src/child.fret", child);
+        files.insert_text("app/src/main.fret", main);
+
+        let project = compile_project(&files, Path::new("app"), |path| {
+            format!("logical://{}", path.to_string_lossy().replace('\\', "/"))
+        })
+        .unwrap();
+        let error = project
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E412")
+            .unwrap_or_else(|| panic!("{:?}", project.diagnostics));
+        assert_eq!(error.uri, "logical://app/src/main.fret");
+        let [related] = error.related_spans.as_slice() else {
+            panic!("{error:?}");
+        };
+        assert_eq!(related.uri, "logical://app/src/child.fret");
+        let child_source = project
+            .sources
+            .get(Path::new("app/src/child.fret"))
+            .unwrap();
+        assert_eq!(
+            error.related_span_version(related),
+            Some(child_source.version())
         );
     }
 }

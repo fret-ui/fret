@@ -70,7 +70,7 @@ pub(super) fn text_value(node: &ast::Node) -> Option<Expr> {
         })
 }
 
-fn narrow_bar(source: Source<'_>, parent: &ast::Node) -> bool {
+fn narrow_bar(tokens: &LengthTokens<'_>, source: Source<'_>, parent: &ast::Node) -> bool {
     if !matches!(
         parent.name().map(name).as_deref(),
         Some("row" | "flow" | "button" | "base_button")
@@ -79,13 +79,17 @@ fn narrow_bar(source: Source<'_>, parent: &ast::Node) -> bool {
     {
         return false;
     }
-    ["h", "max_h", "size"].into_iter().any(|key| {
-        let Some((origin, height)) = value(resting_property(source, parent, &[key])) else {
-            return false;
-        };
-        let bound = clamp_args(height.clone()).map_or(height, |[_, _, max]| max);
-        matches!(measure(origin, &bound), Some((height, "dp")) if height <= 40.0)
-    })
+    [&["h", "size"][..], &["max_h"][..]]
+        .into_iter()
+        .any(|keys| {
+            let Some((origin, height)) = value(resting_property(source, parent, keys)) else {
+                return false;
+            };
+            let bound = clamp_args(height.clone()).map_or(height, |[_, _, max]| max);
+            tokens.all(origin, &bound, |(height, unit)| {
+                unit == "dp" && height <= 40.0
+            })
+        })
 }
 
 fn unconstrained(style: Style<'_, '_>) -> bool {
@@ -278,7 +282,7 @@ impl Lints<'_, '_> {
             .map_or_else(|| vec![Vec::new()], |skin| skins::variants(source, skin));
         let styles = || variants.iter().map(|skin| Style { source, node, skin });
         if tag == "text" {
-            if parent.is_some_and(|parent| narrow_bar(source, parent))
+            if parent.is_some_and(|parent| narrow_bar(tokens, source, parent))
                 && text_value(node).is_some_and(|expr| literal(&expr).is_none())
                 && styles().any(unconstrained)
             {

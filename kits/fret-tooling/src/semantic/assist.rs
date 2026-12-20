@@ -1258,21 +1258,21 @@ impl DocumentIndex {
                 {
                     return None;
                 }
-                Some((call, inner))
+                Some((call, origin.index, inner))
             })
             .collect::<Vec<_>>();
-        let (call, inner) = if calls.len() == 1 {
+        let (call, inner_index, inner) = if calls.len() == 1 {
             calls.pop()?
         } else {
             calls
                 .into_iter()
-                .filter(|(c, _)| hits(bytes(c.syntax().range()), byte))
-                .min_by_key(|(c, _)| c.syntax().text().len())?
+                .filter(|(c, _, _)| hits(bytes(c.syntax().range()), byte))
+                .min_by_key(|(c, _, _)| c.syntax().text().len())?
         };
         if inner.type_params().is_some() {
             return None;
         }
-        forwarding_edit(self.source(), wrapper, call, inner)
+        forwarding_edit(self, inner_index, &resolve, wrapper, call, inner)
     }
 }
 
@@ -1286,21 +1286,594 @@ fn exported_parts(component: &ast::Component) -> impl Iterator<Item = String> + 
         } else {
             ast::ExportPart::cast(node)?.name()?
         };
-        Some(part.syntax().text().to_owned())
+        Some(part.syntax().text().trim().to_owned())
     })
 }
 
-fn forwarding_edit(
-    source: &str,
+fn all_part_names(component: &ast::Component) -> std::collections::BTreeSet<String> {
+    component
+        .syntax()
+        .descendants()
+        .filter_map(|node| {
+            let part = if let Some(spec) = ast::PartSpec::cast(node.clone()) {
+                spec.name()?
+            } else {
+                ast::ExportPart::cast(node)?.name()?
+            };
+            Some(part.syntax().text().trim().to_owned())
+        })
+        .collect()
+}
+
+fn is_builtin_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Bool"
+            | "Int"
+            | "u64"
+            | "Number"
+            | "Ratio"
+            | "RatioScale"
+            | "Length"
+            | "NonPercentLength"
+            | "Angle"
+            | "Duration"
+            | "Color"
+            | "Gradient"
+            | "String"
+            | "RichSpan"
+            | "RichText"
+            | "Size"
+            | "TrackSize"
+            | "List"
+            | "Secret"
+            | "VirtualAdapter"
+            | "TextStyle"
+            | "VirtualCell"
+            | "RowKey"
+            | "AssetRef"
+            | "Icon"
+            | "Image"
+            | "Cue"
+            | "Font"
+            | "Cursor"
+    )
+}
+
+fn is_builtin_fn_name(name: &str) -> bool {
+    matches!(
+        name,
+        "secret"
+            | "t"
+            | "span"
+            | "rich"
+            | "input_prompt"
+            | "asset"
+            | "is_provided"
+            | "fit_content"
+            | "minmax"
+            | "repeat"
+            | "ratio"
+            | "abs"
+            | "round"
+            | "floor"
+            | "ceil"
+            | "min"
+            | "max"
+            | "sin"
+            | "cos"
+            | "atan2"
+            | "lerp"
+            | "inverse_lerp"
+            | "remap"
+            | "clamp"
+            | "fr"
+            | "flex_fit"
+            | "pct"
+            | "linear_rgba"
+            | "srgba"
+            | "oklch"
+            | "with_alpha"
+            | "mix_color"
+            | "linear_gradient"
+            | "radial_gradient"
+            | "conic_gradient"
+            | "len"
+    )
+}
+
+fn snake_slug(raw: &str) -> String {
+    let base = raw.rsplit("::").next().unwrap_or(raw);
+    let mut out = String::new();
+    let mut prev_lower_or_digit = false;
+    for ch in base.chars() {
+        if ch.is_ascii_uppercase() {
+            if prev_lower_or_digit && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+            prev_lower_or_digit = false;
+        } else if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+            prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        }
+    }
+    if out.is_empty()
+        || !fret_syntax::is_value_name(&out)
+        || out.starts_with(|c: char| c.is_ascii_digit())
+    {
+        "child".to_owned()
+    } else {
+        out
+    }
+}
+
+fn pick_unique_name(
+    base: &str,
+    prefix: &str,
+    disallowed: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    let prefixed = format!("{prefix}_{base}");
+    if !disallowed.contains(&prefixed) && fret_syntax::is_value_name(&prefixed) {
+        return Some(prefixed);
+    }
+    for suffix in 2..=128 {
+        let candidate = format!("{base}_{suffix}");
+        if !disallowed.contains(&candidate) && fret_syntax::is_value_name(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn same_symbol_namespace(a: SymbolKind, b: SymbolKind) -> bool {
+    if a.is_type() && b.is_type() {
+        return true;
+    }
+    if a.is_value() && b.is_value() {
+        return true;
+    }
+    if matches!(a, SymbolKind::TokenSchema | SymbolKind::TokenAlias)
+        && matches!(b, SymbolKind::TokenSchema | SymbolKind::TokenAlias)
+    {
+        return true;
+    }
+    a == b
+}
+
+fn wrapper_spelling_for<'a>(
+    wrapper_index: &'a DocumentIndex,
+    wrapper_imports: &[ImportedSymbol<'a>],
+    target: SymbolSite<'a>,
+    is_value_context: bool,
+    wrapper_param_names: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    let target_key = (target.index.uri(), target.id);
+    let target_kind = target.symbol().kind;
+    let module_scope = ByteSpan {
+        start: 0,
+        end: wrapper_index.source().len(),
+    };
+    let unqualified_shadowed = |spelling: &str| {
+        if spelling.contains("::") {
+            return false;
+        }
+        if is_value_context && wrapper_param_names.contains(spelling) {
+            return true;
+        }
+        wrapper_index.symbols().iter().enumerate().any(|(id, sym)| {
+            sym.name == spelling
+                && sym.scope == module_scope
+                && same_symbol_namespace(sym.kind, target_kind)
+                && (wrapper_index.uri(), id) != target_key
+        })
+    };
+
+    if target.index.uri() == wrapper_index.uri() {
+        let local_name = &target.symbol().name;
+        if !unqualified_shadowed(local_name) {
+            return Some(local_name.clone());
+        }
+    }
+
+    let mut candidates: Vec<&str> = wrapper_imports
+        .iter()
+        .filter(|item| (item.declaration.index.uri(), item.declaration.id) == target_key)
+        .map(|item| item.spelling.as_str())
+        .filter(|spelling| {
+            if unqualified_shadowed(spelling) {
+                return false;
+            }
+            !wrapper_imports.iter().any(|other| {
+                other.spelling == *spelling
+                    && same_symbol_namespace(other.declaration.symbol().kind, target_kind)
+                    && (other.declaration.index.uri(), other.declaration.id) != target_key
+            })
+        })
+        .collect();
+    candidates.sort_by_key(|spelling| (spelling.contains("::"), spelling.len(), *spelling));
+    candidates.first().map(|s| (*s).to_owned())
+}
+
+fn canonical_type_key<'a>(
+    index: &'a DocumentIndex,
+    ty: &ast::TypeExpr,
+    resolve: &impl Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
+) -> Option<String> {
+    let base_start = ty.syntax().range().start as usize;
+    let mut edits = Vec::new();
+    for node in ty.syntax().descendants() {
+        if node.kind() != K::Name || node.parent().map(|p| p.kind()) != Some(K::TypeExpr) {
+            continue;
+        }
+        let segments: Vec<_> = direct_tokens(&node)
+            .filter(|token| token.kind() == K::Ident)
+            .collect();
+        let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+            return None;
+        };
+        let last_span = bytes(last.range());
+        let reference = index
+            .references()
+            .iter()
+            .find(|r| r.span.bytes == last_span && r.kind != ReferenceKind::ImportAlias);
+        let token_key = if let Some(reference) = reference {
+            match index.resolve_reference(reference, resolve).ok()? {
+                Some((target, _)) => format!("sym:{}:{}", target.index.uri(), target.id),
+                None if reference.qualifier.is_none() && is_builtin_type_name(&reference.name) => {
+                    format!("builtin:{}", reference.name)
+                }
+                None => return None,
+            }
+        } else if segments.len() == 1 && is_builtin_type_name(last.text()) {
+            format!("builtin:{}", last.text())
+        } else {
+            return None;
+        };
+        edits.push((
+            first.range().start as usize - base_start,
+            last.range().end as usize - base_start,
+            token_key,
+        ));
+    }
+    edits.sort_by_key(|(start, _, _)| *start);
+    let mut text = ty.syntax().text().to_owned();
+    for (start, end, replacement) in edits.into_iter().rev() {
+        text.replace_range(start..end, &replacement);
+    }
+    Some(text.split_whitespace().collect())
+}
+
+struct ParamRewriteContext<'a, 'b, F> {
+    wrapper_index: &'a DocumentIndex,
+    wrapper_imports: &'b [ImportedSymbol<'a>],
+    inner_index: &'a DocumentIndex,
+    resolve: &'b F,
+    inner_params_span: ByteSpan,
+    forwarded_param_map: &'b std::collections::BTreeMap<String, String>,
+    wrapper_param_names: &'b std::collections::BTreeSet<String>,
+}
+
+fn rewrite_param_fragment<'a, F>(
+    ctx: &ParamRewriteContext<'a, '_, F>,
+    fragment: &fret_syntax::SyntaxNode,
+) -> Option<String>
+where
+    F: Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
+{
+    let wrapper_index = ctx.wrapper_index;
+    let wrapper_imports = ctx.wrapper_imports;
+    let inner_index = ctx.inner_index;
+    let resolve = ctx.resolve;
+    let inner_params_span = ctx.inner_params_span;
+    let forwarded_param_map = ctx.forwarded_param_map;
+    let wrapper_param_names = ctx.wrapper_param_names;
+    let base_start = fragment.range().start as usize;
+    let module_scope = ByteSpan {
+        start: 0,
+        end: wrapper_index.source().len(),
+    };
+    let wrapper_shadows_builtin = |name: &str, is_type: bool| {
+        let local = wrapper_index.symbols().iter().any(|sym| {
+            sym.name == name
+                && sym.scope == module_scope
+                && if is_type {
+                    sym.kind.is_type()
+                } else {
+                    sym.kind == SymbolKind::Function
+                }
+        });
+        let imported = wrapper_imports.iter().any(|item| {
+            item.spelling == name
+                && if is_type {
+                    item.declaration.symbol().kind.is_type()
+                } else {
+                    item.declaration.symbol().kind == SymbolKind::Function
+                }
+        });
+        local || imported
+    };
+
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for node in fragment.descendants() {
+        if node.kind() == K::Ref {
+            return None;
+        }
+        if node.kind() == K::TokenPath {
+            let path = ast::TokenPath::cast(node)?;
+            let head: Vec<_> = path.head().collect();
+            let (Some(first), Some(last)) = (head.first(), head.last()) else {
+                return None;
+            };
+            let last_span = bytes(last.range());
+            let reference = inner_index
+                .references()
+                .iter()
+                .find(|r| r.kind == ReferenceKind::TokenRoot && r.span.bytes == last_span)?;
+            if reference.qualifier.is_none() && matches!(reference.name.as_str(), "env" | "view") {
+                continue;
+            }
+            let (target, _) = inner_index.resolve_reference(reference, resolve).ok()??;
+            let spelling = wrapper_spelling_for(
+                wrapper_index,
+                wrapper_imports,
+                target,
+                false,
+                wrapper_param_names,
+            )?;
+            edits.push((
+                first.range().start as usize - base_start,
+                last.range().end as usize - base_start,
+                spelling,
+            ));
+            continue;
+        }
+        if node.kind() != K::Name {
+            continue;
+        }
+        let Some(parent_kind) = node.parent().map(|p| p.kind()) else {
+            continue;
+        };
+        if !matches!(
+            parent_kind,
+            K::TypeExpr | K::NameExpr | K::CallExpr | K::VariantName
+        ) {
+            continue;
+        }
+        let segments: Vec<_> = direct_tokens(&node)
+            .filter(|token| token.kind() == K::Ident)
+            .collect();
+        let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+            return None;
+        };
+        if segments.len() >= 2
+            && let Some(prev) = segments.get(segments.len() - 2)
+            && let Some(tq_ref) = inner_index.references().iter().find(|r| {
+                r.kind == ReferenceKind::TypeQualifier && r.span.bytes == bytes(prev.range())
+            })
+        {
+            let (target, _) = inner_index.resolve_reference(tq_ref, resolve).ok()??;
+            let spelling = wrapper_spelling_for(
+                wrapper_index,
+                wrapper_imports,
+                target,
+                false,
+                wrapper_param_names,
+            )?;
+            edits.push((
+                first.range().start as usize - base_start,
+                prev.range().end as usize - base_start,
+                spelling,
+            ));
+            continue;
+        }
+
+        let last_span = bytes(last.range());
+        let leaf_ref = inner_index
+            .references()
+            .iter()
+            .find(|r| r.span.bytes == last_span && r.kind != ReferenceKind::ImportAlias);
+        let Some(leaf_ref) = leaf_ref else {
+            if segments.len() == 1
+                && ((parent_kind == K::TypeExpr
+                    && is_builtin_type_name(last.text())
+                    && !wrapper_shadows_builtin(last.text(), true))
+                    || (parent_kind == K::CallExpr
+                        && is_builtin_fn_name(last.text())
+                        && !wrapper_shadows_builtin(last.text(), false)))
+            {
+                continue;
+            }
+            return None;
+        };
+        match inner_index.resolve_reference(leaf_ref, resolve).ok()? {
+            Some((target, _)) => {
+                let spelling = if target.index.uri() == inner_index.uri()
+                    && target.symbol().kind == SymbolKind::Param
+                    && covers(inner_params_span, target.symbol().span.bytes.start)
+                {
+                    forwarded_param_map.get(&target.symbol().name)?.clone()
+                } else {
+                    wrapper_spelling_for(
+                        wrapper_index,
+                        wrapper_imports,
+                        target,
+                        parent_kind != K::TypeExpr,
+                        wrapper_param_names,
+                    )?
+                };
+                edits.push((
+                    first.range().start as usize - base_start,
+                    last.range().end as usize - base_start,
+                    spelling,
+                ));
+            }
+            None => {
+                let is_safe_builtin = leaf_ref.qualifier.is_none()
+                    && ((leaf_ref.kind == ReferenceKind::Type
+                        && is_builtin_type_name(&leaf_ref.name)
+                        && !wrapper_shadows_builtin(&leaf_ref.name, true))
+                        || (leaf_ref.kind == ReferenceKind::Call
+                            && is_builtin_fn_name(&leaf_ref.name)
+                            && !wrapper_shadows_builtin(&leaf_ref.name, false)));
+                if !is_safe_builtin {
+                    return None;
+                }
+            }
+        }
+    }
+    edits.sort_by_key(|(start, _, _)| *start);
+    for pair in edits.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            return None;
+        }
+    }
+    let mut text = fragment.text().to_owned();
+    for (start, end, replacement) in edits.into_iter().rev() {
+        text.replace_range(start..end, &replacement);
+    }
+    Some(text)
+}
+
+fn collect_skin_parts<'a>(
+    index: &'a DocumentIndex,
+    skin: &ast::Skin,
+    resolve: &impl Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
+    visited: &mut std::collections::BTreeSet<(&'a str, u32)>,
+    parts: &mut std::collections::BTreeSet<String>,
+) {
+    if !visited.insert((index.uri(), skin.syntax().range().start)) {
+        return;
+    }
+    let Some(body) = skin.body() else {
+        return;
+    };
+    for item in body.items() {
+        if let Some(part) = ast::PartSkin::cast(item.syntax().clone())
+            && let Some(key) = part.key().and_then(|k| k.identifier())
+        {
+            parts.insert(key.text().to_owned());
+        } else if let Some(spread) = ast::SkinSpread::cast(item.syntax().clone())
+            && let Some(target_name) = spread.name()
+            && let Some(last) = direct_tokens(target_name.syntax())
+                .filter(|t| t.kind() == K::Ident)
+                .last()
+            && let Some(reference) = index
+                .references()
+                .iter()
+                .find(|r| r.kind == ReferenceKind::Skin && r.span.bytes == bytes(last.range()))
+            && let Ok(Some((origin, _))) = index.resolve_reference(reference, resolve)
+            && let Some(base_skin) = origin.syntax().and_then(ast::Skin::cast)
+        {
+            collect_skin_parts(origin.index, &base_skin, resolve, visited, parts);
+        }
+    }
+}
+
+fn ancestor_skin_parts<'a>(
+    wrapper_index: &'a DocumentIndex,
+    wrapper: &ast::Component,
+    call: &ast::Node,
+    resolve: &impl Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
+) -> std::collections::BTreeSet<String> {
+    let mut parts = std::collections::BTreeSet::new();
+    let mut visited = std::collections::BTreeSet::new();
+    let wrapper_range = wrapper.syntax().range();
+    for ancestor in std::iter::successors(call.syntax().parent(), |p| p.parent()) {
+        if ancestor.range() == wrapper_range {
+            break;
+        }
+        let Some(node) = ast::Node::cast(ancestor.clone()) else {
+            continue;
+        };
+        let Some(skin_actual) = node
+            .actuals()
+            .iter()
+            .flat_map(ast::Actuals::arguments)
+            .find(|arg| {
+                arg.key()
+                    .and_then(|k| k.identifier())
+                    .is_some_and(|id| id.text() == "skin")
+            })
+        else {
+            continue;
+        };
+        let Some(expr) = skin_actual
+            .binding()
+            .and_then(|b| b.expression())
+            .or_else(|| skin_actual.expression())
+        else {
+            continue;
+        };
+        let mut pending = vec![expr];
+        while let Some(current) = pending.pop() {
+            let mut cur = current;
+            while let ast::Expr::Group(ref group) = cur {
+                let Some(inner) = group.expression() else {
+                    break;
+                };
+                cur = inner;
+            }
+            let skin_name = match cur {
+                ast::Expr::Name(v) => v.name(),
+                ast::Expr::Call(v) => v.name(),
+                ast::Expr::List(list) => {
+                    for item in list.items() {
+                        match item {
+                            ast::ListItem::Value(v) => pending.push(v),
+                            ast::ListItem::Spread(s) => pending.extend(s.value()),
+                        }
+                    }
+                    None
+                }
+                ast::Expr::Ternary(t) => {
+                    pending.extend(t.operands().skip(1));
+                    None
+                }
+                ast::Expr::Match(m) => {
+                    pending.extend(m.arms().filter_map(|arm| arm.value()));
+                    None
+                }
+                ast::Expr::Binary(b) if b.operator().is_some_and(|op| op.kind() == K::Coalesce) => {
+                    pending.extend(b.operands());
+                    None
+                }
+                _ => None,
+            };
+            if let Some(skin_name) = skin_name
+                && let Some(last) = direct_tokens(skin_name.syntax())
+                    .filter(|t| t.kind() == K::Ident)
+                    .last()
+                && let Some(reference) = wrapper_index.references().iter().find(|r| {
+                    r.span.bytes == bytes(last.range()) && r.kind != ReferenceKind::ImportAlias
+                })
+                && let Ok(Some((origin, _))) = wrapper_index.resolve_reference(reference, resolve)
+                && let Some(skin) = origin.syntax().and_then(ast::Skin::cast)
+            {
+                collect_skin_parts(origin.index, &skin, resolve, &mut visited, &mut parts);
+            }
+        }
+    }
+    parts
+}
+
+fn forwarding_edit<'a>(
+    wrapper_index: &'a DocumentIndex,
+    inner_index: &'a DocumentIndex,
+    resolve: &impl Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
     wrapper: ast::Component,
     call: ast::Node,
     inner: ast::Component,
 ) -> Option<TextEdit> {
     use ast::ParamMode;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let source = wrapper_index.source();
     let mut declarations = Vec::new();
     let mut actuals = Vec::new();
     let params = wrapper.parameters()?;
+    let inner_params = inner.parameters()?;
+    let inner_params_span = bytes(inner_params.syntax().range());
     let arguments = call.actuals();
     // Inserting named actuals before positional arguments would change their meaning.
     if arguments
@@ -1310,49 +1883,192 @@ fn forwarding_edit(
     {
         return None;
     }
-    for param in inner.parameters()?.parameters() {
+
+    let wrapper_start = wrapper.syntax().range().start as usize;
+    let wrapper_span = bytes(wrapper.syntax().range());
+    let call_offset = call.syntax().range().start as usize;
+    let wrapper_imports = wrapper_index.imported_symbols(wrapper_start, resolve);
+
+    let existing_params: Vec<_> = params.parameters().collect();
+    let mut wrapper_param_names: BTreeSet<String> = existing_params
+        .iter()
+        .filter_map(|p| p.name().map(|n| n.syntax().text().trim().to_owned()))
+        .collect();
+
+    let shadowed_at_call: BTreeSet<String> = wrapper_index
+        .symbols()
+        .iter()
+        .filter(|symbol| {
+            covers(wrapper_span, symbol.span.bytes.start)
+                && covers(symbol.scope, call_offset)
+                && matches!(
+                    symbol.kind,
+                    SymbolKind::Local
+                        | SymbolKind::SlotBinding
+                        | SymbolKind::State
+                        | SymbolKind::Computed
+                        | SymbolKind::Output
+                )
+        })
+        .map(|symbol| symbol.name.clone())
+        .collect();
+
+    let call_slug = call
+        .name()
+        .map(|n| snake_slug(n.syntax().text().trim()))
+        .unwrap_or_else(|| "child".to_owned());
+
+    // Map inner parameter names to wrapper parameter names available for default-value forwarding.
+    let mut forwarded_param_map: BTreeMap<String, String> = BTreeMap::new();
+    for param in inner_params.parameters() {
         let op = match param.mode() {
             ParamMode::Input => ": ",
             ParamMode::Inout => " <=>? ",
             ParamMode::RequiredInout => " <=> ",
             ParamMode::RootProps => continue,
         };
-        let key = param.name()?.syntax().text().to_owned();
-        if arguments
+        let key = param.name()?.syntax().text().trim().to_owned();
+        if let Some(existing_arg) = arguments
             .iter()
             .flat_map(ast::Actuals::arguments)
-            .any(|a| a.key().is_some_and(|k| k.syntax().text() == key))
+            .find(|a| a.key().is_some_and(|k| k.syntax().text().trim() == key))
         {
+            // If the already-supplied actual directly forwards a wrapper parameter, record it
+            // so later defaulted parameters that depend on this parameter can still be ported.
+            let supplied_expr = existing_arg
+                .binding()
+                .and_then(|b| b.expression())
+                .or_else(|| existing_arg.expression());
+            if let Some(ast::Expr::Name(name_expr)) = supplied_expr
+                && let Some(arg_name) = name_expr
+                    .name()
+                    .map(|n| n.syntax().text().trim().to_owned())
+                && wrapper_param_names.contains(&arg_name)
+                && !shadowed_at_call.contains(&arg_name)
+            {
+                forwarded_param_map.insert(key, arg_name);
+            }
             continue;
         }
-        if let Some(existing) = params
-            .parameters()
-            .find(|p| p.name().is_some_and(|n| n.syntax().text() == key))
+
+        let Some(inner_ty) = param.type_expr() else {
+            continue;
+        };
+        let Some(inner_ty_canonical) = canonical_type_key(inner_index, &inner_ty, resolve) else {
+            continue;
+        };
+
+        if let Some(existing) = existing_params
+            .iter()
+            .find(|p| p.name().is_some_and(|n| n.syntax().text().trim() == key))
+            && !shadowed_at_call.contains(&key)
         {
-            if existing.type_expr()?.syntax().text() != param.type_expr()?.syntax().text()
+            let Some(existing_ty) = existing.type_expr() else {
+                continue;
+            };
+            let existing_ty_canonical = canonical_type_key(wrapper_index, &existing_ty, resolve);
+            if existing_ty_canonical.as_deref() != Some(inner_ty_canonical.as_str())
                 || existing.mode() != param.mode()
             {
                 continue;
             }
-        } else {
-            declarations.push(param.syntax().text().to_owned());
+            forwarded_param_map.insert(key.clone(), key.clone());
+            actuals.push(format!("{key}{op}{key}"));
+            continue;
         }
-        actuals.push(format!("{key}{op}{key}"));
+
+        // Choose a collision-free parameter name in wrapper if `key` is shadowed at the call site
+        // or already used by an incompatible parameter on wrapper.
+        let wrapper_name =
+            if !shadowed_at_call.contains(&key) && !wrapper_param_names.contains(&key) {
+                key.clone()
+            } else {
+                let mut disallowed = wrapper_param_names.clone();
+                disallowed.extend(shadowed_at_call.iter().cloned());
+                let Some(chosen) = pick_unique_name(&key, &call_slug, &disallowed) else {
+                    continue;
+                };
+                chosen
+            };
+
+        let rewrite_ctx = ParamRewriteContext {
+            wrapper_index,
+            wrapper_imports: &wrapper_imports,
+            inner_index,
+            resolve,
+            inner_params_span,
+            forwarded_param_map: &forwarded_param_map,
+            wrapper_param_names: &wrapper_param_names,
+        };
+        let Some(rewritten_ty) = rewrite_param_fragment(&rewrite_ctx, inner_ty.syntax()) else {
+            continue;
+        };
+        let rewritten_default = match param.default_value() {
+            Some(default_expr) => {
+                let Some(rewritten) = rewrite_param_fragment(&rewrite_ctx, default_expr.syntax())
+                else {
+                    continue;
+                };
+                Some(rewritten)
+            }
+            None => None,
+        };
+        let mode_prefix = match param.mode() {
+            ParamMode::Input => "",
+            ParamMode::Inout => "inout ",
+            ParamMode::RequiredInout => "inout! ",
+            ParamMode::RootProps => continue,
+        };
+        let decl = match rewritten_default {
+            Some(default_text) => {
+                format!("{mode_prefix}{wrapper_name}: {rewritten_ty} = {default_text}")
+            }
+            None => format!("{mode_prefix}{wrapper_name}: {rewritten_ty}"),
+        };
+        wrapper_param_names.insert(wrapper_name.clone());
+        forwarded_param_map.insert(key.clone(), wrapper_name.clone());
+        declarations.push(decl);
+        actuals.push(format!("{key}{op}{wrapper_name}"));
     }
-    let mut taken: BTreeSet<_> = exported_parts(&wrapper).collect();
-    for part in call.parts() {
-        taken.extend(part.inner_part().map(|p| p.syntax().text().to_owned()));
+
+    // Track ONLY publicly exported forwarded mappings as already exported (A-P2-25).
+    let mut already_forwarded_inner = BTreeSet::new();
+    for part in call.parts().filter(ast::PartSpec::is_exported) {
+        already_forwarded_inner.extend(
+            part.inner_part()
+                .map(|p| p.syntax().text().trim().to_owned()),
+        );
     }
     for part in call
         .items()
         .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()))
     {
-        taken.extend(part.inner_part().map(|p| p.syntax().text().to_owned()));
+        already_forwarded_inner.extend(
+            part.inner_part()
+                .map(|p| p.syntax().text().trim().to_owned()),
+        );
     }
-    let parts = exported_parts(&inner)
-        .filter(|name| taken.insert(name.clone()))
-        .map(|name| format!("export part {name} = {name}\n"))
-        .collect::<String>();
+
+    // Avoid colliding with existing public/private parts in wrapper and ancestor skin part writes (A-P1-5).
+    let mut disallowed_parts = all_part_names(&wrapper);
+    disallowed_parts.extend(ancestor_skin_parts(wrapper_index, &wrapper, &call, resolve));
+
+    let mut parts = String::new();
+    for inner_part in exported_parts(&inner) {
+        if !already_forwarded_inner.insert(inner_part.clone()) {
+            continue;
+        }
+        let public_name = if !disallowed_parts.contains(&inner_part) {
+            inner_part.clone()
+        } else if let Some(alias) = pick_unique_name(&inner_part, &call_slug, &disallowed_parts) {
+            alias
+        } else {
+            continue;
+        };
+        disallowed_parts.insert(public_name.clone());
+        parts.push_str(&format!("export part {public_name} = {inner_part}\n"));
+    }
+
     if actuals.is_empty() && parts.is_empty() {
         return None;
     }
@@ -1366,18 +2082,34 @@ fn forwarding_edit(
                 &format!("\n{parts}"),
             );
         } else {
-            replacement.insert_str(
-                call.syntax().range().end as usize - start,
-                &format!(" {{\n{parts}}}"),
-            );
+            // Insert before any terminating semicolon/newline on bodiless calls (A-P2-26).
+            let insert_at = call
+                .syntax()
+                .children_with_tokens()
+                .filter(|element| match element {
+                    fret_syntax::SyntaxElement::Token(token) => {
+                        !token.kind().is_trivia()
+                            && !matches!(token.kind(), K::Semicolon | K::Newline)
+                    }
+                    fret_syntax::SyntaxElement::Node(_) => true,
+                })
+                .last()
+                .map_or(call.syntax().range().end, |element| element.range().end)
+                as usize;
+            replacement.insert_str(insert_at - start, &format!(" {{\n{parts}}}"));
         }
     }
     if !actuals.is_empty() {
         let joined = actuals.join(", ");
         if let Some(args) = arguments {
+            let suffix = if args.items().next().is_some() {
+                ", "
+            } else {
+                ""
+            };
             replacement.insert_str(
                 args.syntax().range().start as usize + 1 - start,
-                &format!("{joined}, "),
+                &format!("{joined}{suffix}"),
             );
         } else {
             let after = call
@@ -1389,10 +2121,25 @@ fn forwarding_edit(
         }
     }
     if !declarations.is_empty() {
-        replacement.insert_str(
-            params.syntax().range().start as usize + 1 - start,
-            &format!("{}, ", declarations.join(", ")),
-        );
+        let joined = declarations.join(", ");
+        // Place newly added parameters after existing non-root parameters and before `...root` (A-P1-3).
+        let root_pos = existing_params
+            .iter()
+            .position(|p| p.mode() == ParamMode::RootProps)
+            .unwrap_or(existing_params.len());
+        if existing_params.is_empty() {
+            replacement.insert_str(params.syntax().range().start as usize + 1 - start, &joined);
+        } else if root_pos == 0 {
+            replacement.insert_str(
+                existing_params[0].syntax().range().start as usize - start,
+                &format!("{joined}, "),
+            );
+        } else {
+            replacement.insert_str(
+                existing_params[root_pos - 1].syntax().range().end as usize - start,
+                &format!(", {joined}"),
+            );
+        }
     }
     let formatted = fret_compiler::format_source(&format!("@fret(1)\n{replacement}\n")).ok()?;
     let mut replacement = formatted.strip_prefix("@fret(1)")?.trim().to_owned();
