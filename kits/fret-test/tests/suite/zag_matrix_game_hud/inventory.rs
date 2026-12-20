@@ -724,7 +724,7 @@ export component Scene() {
         let mut ui = mount(
             source,
             store([("slots", slots(true)), ("accepted", false.into())]),
-            (480., 730.),
+            (480., 840.),
             Default::default(),
         );
         ui.set_environment(
@@ -756,12 +756,27 @@ export component Scene() {
             .tree
             .bounds(labelled_role(&ui, "Equipped shield", SemanticsRole::Button))
             .unwrap();
-        let title = ui.tree.bounds(text("Equipped shield")).unwrap();
-        let count = ui.tree.bounds(text("×2")).unwrap();
+        let centered_row = |label| {
+            let node = text(label);
+            let bounds = ui.tree.bounds(node).unwrap();
+            let row = ui.tree.bounds(ui.tree.parent(node).unwrap()).unwrap();
+            let top = bounds.y - row.y;
+            let bottom = row.y + row.height - bounds.y - bounds.height;
+            assert!(
+                top >= 0. && bottom >= 0. && (top - bottom).abs() <= 1.,
+                "{label}: {bounds:?} in {row:?}"
+            );
+            row
+        };
+        let title = centered_row("Equipped shield");
+        let count = centered_row("×2");
+        let top = title.y - slot.y;
+        let bottom = slot.y + slot.height - count.y - count.height;
+        assert!(slot.height >= 44. && title.y + title.height <= count.y);
+        assert!(slot.y >= 0. && slot.y + slot.height <= ui.viewport().size[1]);
         assert!(
-            slot.height >= 44.
-                && ((title.y - slot.y) - (slot.y + slot.height - count.y - count.height)).abs()
-                    <= 1.
+            top >= 0. && bottom >= 0. && (top - bottom).abs() <= 1.,
+            "slot {slot:?}, title {title:?}, count {count:?}"
         );
         let device = fret_core::InputDeviceId(17);
         let finger = PointerId::Touch(9);

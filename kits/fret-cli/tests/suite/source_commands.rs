@@ -638,9 +638,14 @@ fn exports_coexisting_token_schemas_and_their_reexported_themes() {
     ]);
     let tokens: serde_json::Value = serde_json::from_str(&body).unwrap();
     let app = &tokens["app"];
-    assert_eq!(app["slider"]["track"]["$value"]["hex"], "#6c6c6c");
+    assert_eq!(
+        app["contrast"]["high"]["$extensions"]["fret"]["type"],
+        "Bool"
+    );
+    assert_eq!(app["contrast"]["high"]["$value"], "false");
+    assert_eq!(app["slider"]["track"]["$value"]["hex"], "#68768f");
     assert_eq!(app["control"]["disabled_fill_mix"]["$value"], 0.22);
-    assert_eq!(app["status"]["danger_solid"]["$value"]["hex"], "#f87171");
+    assert_eq!(app["status"]["danger_solid"]["$value"]["hex"], "#ff8596");
     assert_eq!(app["font"]["line_height"]["$value"], 1.4);
     assert_eq!(app["radius"]["full"]["$type"], "string");
     assert_eq!(

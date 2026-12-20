@@ -655,19 +655,24 @@ impl GalleryApp {
         name: &str,
     ) -> Option<fret_core::PathId> {
         let mount = self.mounts.get(&id)?;
-        ["workspace_page", "studio_gallery", "collections_page"]
-            .into_iter()
-            .filter_map(|key| find_node_by_key(&ui.tree, ui.root, key))
-            .find_map(|scope| {
-                mount
-                    .state_path(Some(scope), name)
-                    .or_else(|| mount.module_local_path(&ui.store, scope, name))
-            })
-            .or_else(|| {
-                mount
-                    .live_nodes()
-                    .find_map(|node| mount.state_path(Some(node), name))
-            })
+        [
+            "workspace_page",
+            "studio_gallery",
+            "collections_page",
+            "gallery_section_title",
+        ]
+        .into_iter()
+        .filter_map(|key| find_node_by_key(&ui.tree, ui.root, key))
+        .find_map(|scope| {
+            mount
+                .state_path(Some(scope), name)
+                .or_else(|| mount.module_local_path(&ui.store, scope, name))
+        })
+        .or_else(|| {
+            mount
+                .live_nodes()
+                .find_map(|node| mount.state_path(Some(node), name))
+        })
     }
 
     fn get_local_str<'a>(
@@ -5041,15 +5046,17 @@ mod tests {
         let [label] = editor.labelled_by() else {
             return Err("expected one password label".into());
         };
-        let [error_text, error_alert] = editor.described_by() else {
-            return Err("expected password error text and its alert container".into());
+        let [error_alert] = editor.described_by() else {
+            return Err("expected one password error alert".into());
         };
         assert_eq!(editor.error_message(), Some(*error_alert));
         let label = published(*label).ok_or("missing public password label")?;
-        let error = published(*error_text).ok_or("missing public password error")?;
         let alert = published(*error_alert).ok_or("missing password error alert")?;
         assert_eq!(alert.role(), Role::Alert);
-        assert!(alert.children().contains(error_text));
+        let [error_text] = alert.children() else {
+            return Err("expected one password error text inside the alert".into());
+        };
+        let error = published(*error_text).ok_or("missing public password error")?;
         assert_eq!(label.label().or(label.value()), Some("Preview password"));
         assert_eq!(
             error.label().or(error.value()),

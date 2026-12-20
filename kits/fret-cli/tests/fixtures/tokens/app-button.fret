@@ -4,12 +4,15 @@ import { Button } from "./app-base.fret"
 import { AppPalette, app_palette_light, app_palette_dark } from "./brand.fret"
 
 component BrandedButton() {
-    Button(
-        label: "Continue",
-        w: 160dp,
-        bg: $AppPalette.accent.primary,
-        color: $AppPalette.text.on_accent,
-    )
+    Button(label: "Continue", w: 160dp) {
+        override part trigger {
+            bg: $AppPalette.accent.primary
+            border_color: $AppPalette.accent.primary
+        }
+        override part caption {
+            color: $AppPalette.text.on_accent
+        }
+    }
 }
 
 export component LightButton() {
