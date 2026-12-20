@@ -1,16 +1,23 @@
 use crate::craft_harness::{
-    SceneBuilder, only, publish_environment, required_bounds, required_text, surface_environment,
+    SceneBuilder, capture_fixture, only, publish_environment, record, required_bounds,
+    required_text, surface_environment,
 };
 
 use std::time::Duration;
 
 use fret_base::CONTROL_TAGS;
 use fret_core::{
-    InputEvent, KeyCode, KeyStroke, PointerId, SeatId,
+    ActiveInputDevice, InputEvent, KeyCode, KeyStroke, NavDirection, NodeId, PointerId, SeatId,
+    TransactionSink, UiAction,
+    input::{GamepadAxis, PointerButton},
     layout::{Direction, ViewportMetrics},
     semantics::SemanticsRole,
 };
-use fret_data::{DataStore, SurfaceEnvironment, patch::MountOptions};
+use fret_data::{DataStore, SurfaceEnvironment, UiValue, patch::MountOptions};
+use fret_game::inventory::{
+    GridCell, InventoryGrid, InventoryMove, InventoryPlacement, InventoryRotation,
+};
+use fret_render::Rect;
 use fret_test::{Finder, FretTester, check_a11y_invariants};
 use fret_tooling::{
     DocumentIndex, catalog::TagScope, source_diagnostics, standard_descriptor_catalog,
@@ -460,4 +467,720 @@ export component Scene() {
     ));
     required_text(&ui, "Blade:");
     required_text(&ui, "Ward:Disabled");
+}
+
+const BLADE: u64 = 7;
+const MEDKIT: u64 = 8;
+const COLUMNS: usize = 5;
+const ROWS: usize = 4;
+const SEAT: SeatId = SeatId::PRIMARY;
+
+fn cell(row: usize, column: usize) -> GridCell {
+    GridCell { row, column }
+}
+
+fn cell_label(position: GridCell, item: Option<u64>) -> String {
+    let name = match item {
+        Some(BLADE) => "Relay blade",
+        Some(MEDKIT) => "Medkit",
+        _ => "Empty",
+    };
+    format!(
+        "{name}, row {} column {}",
+        position.row + 1,
+        position.column + 1
+    )
+}
+
+fn inventory_cell(ui: &FretTester, position: GridCell, item: Option<u64>) -> NodeId {
+    only(
+        ui,
+        Finder::Role(SemanticsRole::GridCell).and(Finder::Label(&cell_label(position, item))),
+    )
+}
+
+fn action_cell(value: &UiValue) -> GridCell {
+    let UiValue::U64(key) = *value else {
+        panic!("expected a cell key, got {value:?}")
+    };
+    let index = usize::try_from(key - 1).unwrap();
+    cell(index / COLUMNS, index % COLUMNS)
+}
+
+fn contains_cell(placement: InventoryPlacement, position: GridCell) -> bool {
+    let [width, height] = placement.footprint();
+    let origin = placement.anchor;
+    (origin.row..origin.row + height).contains(&position.row)
+        && (origin.column..origin.column + width).contains(&position.column)
+}
+
+#[derive(Debug)]
+struct InventoryServer {
+    placement: InventoryPlacement,
+    commits: Vec<InventoryMove>,
+    attempts: usize,
+    reject: bool,
+}
+
+impl TransactionSink<InventoryMove> for InventoryServer {
+    type Receipt = InventoryMove;
+    type Rejection = &'static str;
+
+    fn apply(&mut self, proposal: InventoryMove) -> Result<Self::Receipt, Self::Rejection> {
+        assert_eq!(proposal.item, BLADE);
+        assert_eq!(proposal.from, self.placement);
+        self.attempts += 1;
+        if self.reject {
+            return Err("Server rejected the move");
+        }
+        self.placement = proposal.to;
+        self.commits.push(proposal);
+        Ok(proposal)
+    }
+}
+
+struct InventoryShowcase {
+    ui: FretTester,
+    inventory: InventoryGrid,
+    server: InventoryServer,
+    source: Option<(NodeId, GridCell)>,
+    target: Option<GridCell>,
+    status: &'static str,
+}
+
+impl InventoryShowcase {
+    fn new() -> Self {
+        let placement = InventoryPlacement::new(cell(0, 3), [2, 3]);
+        let mut inventory = InventoryGrid::new(COLUMNS, ROWS).unwrap();
+        inventory.set_item(BLADE, placement).unwrap();
+        inventory
+            .set_item(MEDKIT, InventoryPlacement::new(cell(2, 1), [1, 1]))
+            .unwrap();
+        assert!(inventory.set_cursor(cell(0, 4)));
+        let mut showcase = Self {
+            ui: mount_game_story("combat_and_rpg", (912.0, 860.0)),
+            inventory,
+            server: InventoryServer {
+                placement,
+                commits: Vec::new(),
+                attempts: 0,
+                reject: false,
+            },
+            source: None,
+            target: None,
+            status: "",
+        };
+        showcase.publish();
+        showcase
+    }
+
+    fn publish(&mut self) {
+        let preview = self.inventory.preview();
+        let selected = preview
+            .map(|draft| draft.item)
+            .or_else(|| self.inventory.occupant(self.inventory.cursor()));
+        let cells = (0..ROWS * COLUMNS)
+            .map(|index| {
+                let position = cell(index / COLUMNS, index % COLUMNS);
+                let occupant = self.inventory.occupant(position);
+                let anchor = occupant
+                    .and_then(|id| self.inventory.placement(id))
+                    .map(|item| item.anchor);
+                let in_preview =
+                    preview.is_some_and(|draft| contains_cell(draft.placement, position));
+                let blocked = in_preview
+                    && occupant.is_some_and(|id| Some(id) != preview.map(|draft| draft.item));
+                record([
+                    ("id", u64::try_from(index + 1).unwrap().into()),
+                    ("label", cell_label(position, occupant).into()),
+                    ("occupant", occupant.map_or(UiValue::Null, UiValue::U64)),
+                    ("item_anchor", (anchor == Some(position)).into()),
+                    ("preview", in_preview.into()),
+                    ("conflict", blocked.into()),
+                ])
+            })
+            .collect::<Vec<_>>();
+        let view = self.ui.store.path("combat.inventory.view");
+        let _ = self.ui.store.set(
+            view,
+            record([
+                ("cells", UiValue::List(cells.into())),
+                ("selected", selected.map_or(UiValue::Null, UiValue::U64)),
+                ("picked", preview.is_some().into()),
+                (
+                    "conflict",
+                    preview.is_some_and(|draft| draft.fit.is_err()).into(),
+                ),
+                ("status", self.status.into()),
+            ]),
+        );
+        self.ui.pump(Duration::ZERO).unwrap();
+    }
+
+    fn input(&mut self, event: InputEvent) {
+        let response = self.ui.dispatch(event.clone());
+        let mut restore = None;
+        let mut changed = false;
+        for action in self.ui.take_output().actions {
+            let UiAction::Trigger {
+                action,
+                source,
+                payload,
+                seat,
+                ..
+            } = action
+            else {
+                continue;
+            };
+            assert_eq!(seat, SEAT);
+            match self.ui.store.action_interner().resolve(action).unwrap() {
+                "combat.inventory.pickup" => {
+                    let from = action_cell(payload.as_ref().unwrap());
+                    self.inventory.set_cursor_for_seat(seat, from);
+                    assert!(self.inventory.pick_in(&self.ui.tree, seat));
+                    self.source = Some((source, from));
+                    self.status = "Relay blade picked up";
+                }
+                "combat.inventory.preview" | "combat.inventory.transfer" => {
+                    let UiValue::Object(intent) = payload.unwrap() else {
+                        panic!("missing transfer intent")
+                    };
+                    assert_eq!(action_cell(&intent["from"]), self.source.unwrap().1);
+                    let to = action_cell(&intent["to"]);
+                    if self.target != Some(to) {
+                        self.inventory.set_cursor_for_seat(seat, to);
+                        self.target = Some(to);
+                    }
+                    self.status = if self.inventory.preview().unwrap().fit.is_ok() {
+                        "Ready to place"
+                    } else {
+                        "Placement blocked"
+                    };
+                    if self.ui.store.action_interner().resolve(action)
+                        == Some("combat.inventory.transfer")
+                    {
+                        self.status = match self.inventory.place_in(&self.ui.tree, &mut self.server)
+                        {
+                            Ok(Some(_)) => "Relay blade moved",
+                            Err(fret_game::inventory::InventoryPlaceError::HostRejected(
+                                reason,
+                            )) => {
+                                restore = self.source.map(|(node, _)| node);
+                                reason
+                            }
+                            other => panic!("unexpected move outcome {other:?}"),
+                        };
+                        self.source = None;
+                        self.target = None;
+                    }
+                }
+                "combat.inventory.cancel" => {
+                    let (node, from) = self.source.take().unwrap();
+                    assert_eq!(action_cell(payload.as_ref().unwrap()), from);
+                    assert!(self.inventory.cancel());
+                    self.target = None;
+                    self.status = "Transfer cancelled";
+                    restore = Some(node);
+                }
+                "combat.inventory.rotate" if self.inventory.rotate() => {
+                    self.status = "Relay blade rotated";
+                }
+                _ => continue,
+            }
+            changed = true;
+        }
+        // The host routes the held item's rotation shortcuts through InventoryGrid.
+        let rotation_shortcut = match &event {
+            InputEvent::KeyDown { stroke, .. } => {
+                matches!(&stroke.key, KeyCode::Character(key) if key.eq_ignore_ascii_case("r"))
+            }
+            InputEvent::GamepadButton { button, .. } => *button == KeyCode::GamepadWest,
+            _ => false,
+        };
+        if !response.consumed
+            && rotation_shortcut
+            && self.source.is_some()
+            && self
+                .inventory
+                .handle_input_in(&self.ui.tree, &event, &mut self.server)
+                .unwrap()
+        {
+            self.status = "Relay blade rotated";
+            changed = true;
+        }
+        if changed {
+            self.publish();
+        }
+        if let Some(node) = restore {
+            assert!(self.ui.tree.set_focus_for_seat(self.ui.root(), SEAT, node));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum InventoryInput {
+    Mouse,
+    Keyboard,
+    Gamepad,
+}
+
+fn key_event(key: KeyCode) -> InputEvent {
+    InputEvent::KeyDown {
+        stroke: KeyStroke::logical(key, Default::default()),
+        repeat: false,
+    }
+}
+
+fn center(rect: Rect) -> [f32; 2] {
+    [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]
+}
+
+fn button(point: [f32; 2], down: bool) -> InputEvent {
+    if down {
+        InputEvent::PointerDown {
+            id: PointerId::Mouse,
+            point,
+            button: PointerButton::Primary,
+        }
+    } else {
+        InputEvent::PointerUp {
+            id: PointerId::Mouse,
+            point,
+            button: PointerButton::Primary,
+        }
+    }
+}
+
+fn point_at(point: [f32; 2], previous: [f32; 2]) -> InputEvent {
+    InputEvent::PointerMove {
+        id: PointerId::Mouse,
+        point,
+        delta: [point[0] - previous[0], point[1] - previous[1]],
+    }
+}
+
+#[test]
+fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
+    for device in [
+        InventoryInput::Mouse,
+        InventoryInput::Keyboard,
+        InventoryInput::Gamepad,
+    ] {
+        let mut demo = InventoryShowcase::new();
+        let initial = demo.server.placement;
+        let source_cell = cell(0, 4);
+        let source = inventory_cell(&demo.ui, source_cell, Some(BLADE));
+        let target_cell = cell(1, 1);
+        let target = inventory_cell(&demo.ui, target_cell, None);
+        let medkit = inventory_cell(&demo.ui, cell(2, 1), Some(MEDKIT));
+        let origin = center(required_bounds(&demo.ui, source));
+        let destination = center(required_bounds(&demo.ui, target));
+        let confirm = || match device {
+            InventoryInput::Mouse => button(destination, false),
+            InventoryInput::Keyboard => key_event(KeyCode::Enter),
+            InventoryInput::Gamepad => InputEvent::Confirm {
+                seat: SEAT,
+                device: ActiveInputDevice::Gamepad,
+            },
+        };
+        let navigate = |direction| match device {
+            InventoryInput::Keyboard => key_event(KeyCode::Arrow(direction)),
+            _ => InputEvent::Navigate {
+                direction,
+                seat: SEAT,
+                device: ActiveInputDevice::Gamepad,
+            },
+        };
+        let rotate = || match device {
+            InventoryInput::Gamepad => InputEvent::GamepadButton {
+                seat: SEAT,
+                button: KeyCode::GamepadWest,
+                pressed: true,
+                repeat: false,
+            },
+            _ => key_event(KeyCode::Character("r".into())),
+        };
+        required_text(&demo.ui, "▼ Worse");
+        let weight = only(&demo.ui, Finder::Label("Better, -3.0 kg"));
+        let outcome = demo.ui.tree.parent(weight).unwrap();
+        assert!(demo.ui.tree.children(outcome).iter().any(|&node| {
+            demo.ui
+                .tree
+                .text_content(node)
+                .is_some_and(|copy| copy.as_str() == "▲ Better")
+        }));
+        assert_eq!(
+            demo.ui.tree.text_content(weight).unwrap().as_str(),
+            "▼ -3.0 kg"
+        );
+
+        for attempt in 0..3 {
+            assert!(demo.ui.tree.set_focus_in(demo.ui.root(), source));
+            if matches!(device, InventoryInput::Mouse) {
+                demo.input(button(origin, true));
+                demo.input(button(origin, false));
+            } else {
+                demo.input(confirm());
+            }
+            let pickup = demo.inventory.preview().unwrap_or_else(|| {
+                panic!(
+                    "{device:?} attempt {attempt}: missing pickup at {origin:?}, hit {:?}, focused {:?}, captured {:?}",
+                    demo.ui.tree.hit_test(demo.ui.root(), origin),
+                    demo.ui.tree.focused(),
+                    demo.ui.tree.pointer_capture(PointerId::Mouse),
+                )
+            });
+            assert_eq!(pickup.placement, initial);
+            demo.input(rotate());
+            let wall_kick = demo.inventory.preview().unwrap().placement;
+            assert_eq!(wall_kick.anchor, cell(0, 2), "{device:?}");
+            assert_eq!(wall_kick.footprint(), [3, 2]);
+            assert_eq!(wall_kick.rotation, InventoryRotation::Deg90);
+
+            if matches!(device, InventoryInput::Mouse) {
+                demo.input(button(destination, true));
+            } else {
+                for direction in [
+                    NavDirection::Left,
+                    NavDirection::Left,
+                    NavDirection::Left,
+                    NavDirection::Down,
+                ] {
+                    demo.input(navigate(direction));
+                }
+            }
+            assert_eq!(
+                demo.inventory.preview().unwrap().placement.anchor,
+                target_cell
+            );
+            assert!(demo.inventory.preview().unwrap().fit.is_err());
+            assert!(
+                demo.ui
+                    .tree
+                    .find_by_key(medkit, "inventory-conflict")
+                    .is_some()
+            );
+            assert_eq!(
+                demo.ui.tree.state_attr(target, "data-preview-rejected"),
+                Some("true")
+            );
+            if attempt == 0 {
+                if matches!(device, InventoryInput::Mouse) {
+                    capture_fixture(&mut demo.ui, "p52-inventory-conflict.png");
+                }
+                demo.input(match device {
+                    InventoryInput::Gamepad => InputEvent::Cancel {
+                        seat: SEAT,
+                        device: ActiveInputDevice::Gamepad,
+                    },
+                    _ => key_event(KeyCode::Escape),
+                });
+                if matches!(device, InventoryInput::Mouse) {
+                    demo.input(button(destination, false));
+                }
+                assert_eq!(demo.server.attempts, 0);
+            } else {
+                let clear = cell(0, 1);
+                let clear_node = inventory_cell(&demo.ui, clear, None);
+                let point = center(required_bounds(&demo.ui, clear_node));
+                if matches!(device, InventoryInput::Mouse) {
+                    demo.input(point_at(point, destination));
+                } else {
+                    demo.input(navigate(NavDirection::Up));
+                }
+                assert!(demo.inventory.preview().unwrap().fit.is_ok());
+                demo.server.reject = attempt == 1;
+                demo.input(if matches!(device, InventoryInput::Mouse) {
+                    button(point, false)
+                } else {
+                    confirm()
+                });
+                assert_eq!(demo.server.attempts, attempt);
+            }
+            assert_eq!(demo.inventory.preview(), None);
+            assert!(demo.ui.tree.pointer_capture(PointerId::Mouse).is_none());
+            if attempt < 2 {
+                assert_eq!(demo.ui.tree.focused(), Some(source), "{device:?}");
+                assert_eq!(demo.inventory.cursor(), source_cell);
+                assert_eq!(demo.inventory.placement(BLADE), Some(initial));
+                assert!(demo.server.commits.is_empty());
+                assert!(
+                    demo.ui
+                        .tree
+                        .semantic_flags(only(&demo.ui, Finder::Label("Relay blade")))
+                        .contains(fret_core::semantics::SemanticsFlags::SELECTED)
+                );
+            }
+        }
+        let [proposal] = demo.server.commits.as_slice() else {
+            panic!("expected one commit")
+        };
+        assert_eq!(proposal.from, initial);
+        assert_eq!(proposal.to.anchor, cell(0, 1));
+        assert_eq!(proposal.to.footprint(), [3, 2]);
+        assert_eq!(demo.inventory.placement(BLADE), Some(proposal.to));
+        assert_eq!(demo.inventory.occupant(source_cell), None);
+        assert_eq!(demo.inventory.occupant(cell(1, 3)), Some(BLADE));
+        assert_eq!(inventory_cell(&demo.ui, source_cell, None), source);
+        assert_eq!(demo.inventory.occupant(cell(2, 1)), Some(MEDKIT));
+        if matches!(device, InventoryInput::Mouse) {
+            capture_fixture(&mut demo.ui, "p52-inventory-committed.png");
+        }
+    }
+}
+
+fn wheel_fixture(count: usize) -> String {
+    let items = (0..count)
+        .map(|index| {
+            let disabled = index == 0;
+            format!(r#"{{ id: "{index}", label: "Action {index}", disabled: {disabled} }}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let short_labels = (0..count)
+        .map(|index| format!(r#""A{index}""#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"@fret(1)
+import {{ GameTokens }} from "@fret_ui/game"
+import {{ RadialWheel }} from "@fret_ui/hud_recipes"
+action chosen(String)
+export component Scene() {{
+    stack(w: $view.w, h: $view.h, bg: $GameTokens.curtain) {{
+        RadialWheel(items: [{items}], short_labels: [{short_labels}], disabled_reasons: ["Requires a relay"], anchor: .center, drag_through: true, confirm_radius: 64) {{
+            on select(id) => emit chosen(id)
+        }}
+    }}
+}}"#
+    )
+}
+
+fn encloses(outer: Rect, inner: Rect) -> bool {
+    outer.contains(inner.x, inner.y)
+        && outer.contains(inner.x + inner.width, inner.y + inner.height)
+}
+
+#[test]
+fn radial_wheel_aim_feedback_fits_eight_and_sixteen_sectors() {
+    for count in [8, 16] {
+        let source = wheel_fixture(count);
+        for text_scale in [1.0, 2.0] {
+            let mut ui = SceneBuilder::new(&source, [640, 600])
+                .font_scale(text_scale)
+                .mount();
+            let root = ui.root();
+            let wheel = only(&ui, Finder::Role(SemanticsRole::Menu));
+            let sectors = Finder::Role(SemanticsRole::MenuItem).find(&ui.snapshot());
+            assert_eq!(sectors.len(), count);
+            let shell = required_bounds(&ui, wheel);
+            let origin = center(shell);
+            let ring = ui.tree.find_by_key(wheel, "radial-confirm-ring").unwrap();
+            let ring_bounds = required_bounds(&ui, ring);
+            assert_eq!(center(ring_bounds), origin);
+            assert_eq!([ring_bounds.width, ring_bounds.height], [128.0; 2]);
+            let rects: Vec<_> = sectors
+                .iter()
+                .map(|&sector| required_bounds(&ui, sector))
+                .collect();
+            for (index, (&sector, &bounds)) in sectors.iter().zip(&rects).enumerate() {
+                assert!(
+                    rects[..index]
+                        .iter()
+                        .all(|rect| bounds.intersection(*rect).is_none())
+                );
+                let chip = ui.tree.find_by_key(sector, "radial-chip").unwrap();
+                assert!(
+                    encloses(bounds, required_bounds(&ui, chip)),
+                    "{count} sectors at {text_scale}x, chip {index}"
+                );
+                for x in [bounds.x, bounds.x + bounds.width] {
+                    for y in [bounds.y, bounds.y + bounds.height] {
+                        assert!((x - origin[0]).hypot(y - origin[1]) < shell.width / 2.0);
+                    }
+                }
+            }
+            let east = only(&ui, Finder::Label("Action 0, Requires a relay"));
+            let ready = only(
+                &ui,
+                Finder::Label("Action 1").and(Finder::Role(SemanticsRole::MenuItem)),
+            );
+            let ready_bg = ui.tree.style(ready).unwrap().background;
+            let needle = ui.tree.find_by_key(east, "radial-needle").unwrap();
+            let hub = ui.tree.find_by_key(east, "radial-hub").unwrap();
+            let explanation = ui.tree.find_by_key(hub, "radial-hub-label").unwrap();
+            let hint = ui.tree.find_by_key(east, "radial-cancel-hint").unwrap();
+            assert!(!ui.tree.is_painted(needle));
+            assert!(!ui.tree.is_painted(hint));
+
+            assert!(ui.tree.set_focus_in(root, wheel));
+            ui.dispatch(key_event(KeyCode::Arrow(NavDirection::Right)));
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.tree.state_attr(east, "data-state"), Some("highlighted"));
+            assert!(ui.tree.is_painted(needle));
+            assert_eq!(
+                ui.tree.text_content(explanation).unwrap().as_str(),
+                "Requires a relay"
+            );
+            let hub_bounds = required_bounds(&ui, hub);
+            let caption = required_bounds(&ui, explanation);
+            assert!(
+                encloses(hub_bounds, caption),
+                "{caption:?} in {hub_bounds:?}"
+            );
+            let needle_bounds = ui.tree.visual_bounds(needle).unwrap();
+            assert!((needle_bounds.x - origin[0]).abs() <= 1.0);
+            assert!((center(needle_bounds)[1] - origin[1]).abs() <= 1.0);
+            assert!(needle_bounds.width > 30.0);
+            assert!(
+                rects
+                    .iter()
+                    .all(|rect| hub_bounds.intersection(*rect).is_none())
+            );
+            let hint_bounds = required_bounds(&ui, hint);
+            assert_eq!(
+                ui.tree.text_content(hint).unwrap().as_str(),
+                "Center to cancel"
+            );
+            assert!(
+                encloses(hub_bounds, hint_bounds) && caption.intersection(hint_bounds).is_none()
+            );
+            capture_fixture(
+                &mut ui,
+                &format!("p52-radial-{count}-text-{text_scale}.png"),
+            );
+            ui.dispatch(key_event(KeyCode::Enter));
+            assert!(ui.take_output().actions.is_empty());
+
+            assert!(ui.tree.set_focus_in(root, wheel));
+            ui.dispatch(InputEvent::GamepadAxis {
+                axis: GamepadAxis::RightStickX,
+                value: 0.95,
+                seat: SEAT,
+            });
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.tree.state_attr(east, "data-state"), Some("highlighted"));
+            ui.dispatch(InputEvent::Confirm {
+                device: ActiveInputDevice::Gamepad,
+                seat: SEAT,
+            });
+            assert!(ui.take_output().actions.is_empty());
+            ui.dispatch(InputEvent::GamepadAxis {
+                axis: GamepadAxis::RightStickX,
+                value: 0.0,
+                seat: SEAT,
+            });
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(!ui.tree.is_painted(needle));
+
+            let blocked = [origin[0] + 78.0, origin[1]];
+            ui.dispatch(button(origin, true));
+            ui.dispatch(point_at(blocked, origin));
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(ui.tree.is_painted(explanation));
+            assert!(ui.take_output().actions.is_empty());
+            ui.dispatch(button(blocked, false));
+            assert!(ui.take_output().actions.is_empty());
+
+            let radians = std::f32::consts::TAU / count as f32;
+            let at_radius = |radius: f32| {
+                [
+                    origin[0] + radius * radians.cos(),
+                    origin[1] + radius * radians.sin(),
+                ]
+            };
+            let before = at_radius(60.0);
+            let after = at_radius(70.0);
+            ui.dispatch(button(origin, true));
+            ui.dispatch(point_at(before, origin));
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(ui.take_output().actions.is_empty());
+            assert_eq!(ui.tree.state_attr(ready, "data-state"), Some("highlighted"));
+            assert_ne!(ui.tree.style(ready).unwrap().background, ready_bg);
+            ui.dispatch(point_at(after, before));
+            assert!(matches!(ui.take_output().actions.as_slice(),
+                [UiAction::Trigger { action, payload: Some(UiValue::Str(key)), .. }]
+                    if ui.store.action_interner().resolve(*action) == Some("chosen") && key.as_ref() == "1"));
+            ui.dispatch(button(after, false));
+            assert!(ui.take_output().actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn arabic_mirrors_vital_text_flow_and_preserves_spatial_order() {
+    let source = r#"@fret(1)
+import { GameTokens, VitalBar } from "@fret_ui/game"
+import { CompassBar, CrossHotbar, WorldMarkerPool } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 16dp, gap: 12dp, align_x: .center, bg: $GameTokens.curtain, color: $GameTokens.ink) {
+        VitalBar(label: "الطاقة", readout: "30/50", w: 280dp)
+        CrossHotbar(
+            left: {west: {id: 1, label: "درع"}, east: {id: 2, label: "دحرجة"}},
+            right: {south: {id: 3, label: "قفز"}},
+        )
+        CompassBar(bearing: 0deg, marks: [{id: 1, glyph: "NW", angle: -45deg}, {id: 2, glyph: "NE", angle: 45deg}])
+        stack(w: 320dp, h: 160dp) {
+            WorldMarkerPool(markers: [{id: 1, x: 80, y: 36, label: "يسار"}, {id: 2, x: 240, y: 110, label: "يمين"}])
+        }
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [760, 520]).mount();
+    let root = ui.root();
+    let health = required_text(&ui, "الطاقة");
+    let value = required_text(&ui, "30/50");
+    let east = only(&ui, Finder::Label("B, LT, دحرجة"));
+    let west = only(&ui, Finder::Label("X, LT, درع"));
+    let lt = only(
+        &ui,
+        Finder::Label("LT").and(Finder::Role(SemanticsRole::Group)),
+    );
+    let rt = only(
+        &ui,
+        Finder::Label("RT").and(Finder::Role(SemanticsRole::Group)),
+    );
+    let facing_west = ui.tree.find_by_key(root, "hud-compass-0").unwrap();
+    let facing_east = ui.tree.find_by_key(root, "hud-compass-1").unwrap();
+    let markers = ui.tree.find_by_key(root, "hud-world-markers").unwrap();
+    let left = ui.tree.find_by_key(markers, "hud-marker-0").unwrap();
+    let right = ui.tree.find_by_key(markers, "hud-marker-1").unwrap();
+    let pair = |ui: &FretTester, first, second| {
+        let positions = [first, second].map(|node| center(ui.tree.visual_bounds(node).unwrap()));
+        [
+            positions[1][0] - positions[0][0],
+            positions[1][1] - positions[0][1],
+        ]
+    };
+    let physical = |ui: &FretTester| {
+        [
+            pair(ui, lt, rt),
+            pair(ui, west, east),
+            pair(ui, facing_west, facing_east),
+            pair(ui, left, right),
+        ]
+    };
+    let before = physical(&ui);
+    assert!(before.iter().all(|pair| pair[0] > 0.0), "{before:?}");
+    assert!(near_point(before[3], [160.0, 74.0]), "{before:?}");
+    let label = required_bounds(&ui, health);
+    assert!(label.x < required_bounds(&ui, value).x);
+
+    ui.store.set_system_locale(Some("ar"), Direction::Rtl);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.root_locale(), Some("ar"));
+    let label = required_bounds(&ui, health);
+    let numeric = required_bounds(&ui, value);
+    assert!(label.x >= numeric.x + numeric.width);
+    assert!(
+        physical(&ui)
+            .into_iter()
+            .zip(before)
+            .all(|(actual, expected)| near_point(actual, expected))
+    );
+    check_a11y_invariants(&ui.snapshot()).unwrap();
+    capture_fixture(&mut ui, "p52-game-arabic-rtl.png");
+}
+
+fn near_point([x, y]: [f32; 2], [other_x, other_y]: [f32; 2]) -> bool {
+    (x - other_x).abs().max((y - other_y).abs()) < 0.01
 }

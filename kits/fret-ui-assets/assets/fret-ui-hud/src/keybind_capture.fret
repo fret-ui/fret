@@ -18,15 +18,18 @@ skin CapturePromptSkin {
 
 /// The controller projects capture status. The host accepts or rejects binding changes.
 export component KeybindCapture(
-    action_label: String = "Interact",
+    action_label: String = t("fret-ui-hud-keybind-interact"),
     binding: String = "Key(E)",
     default_value: String? = null,
     allow_modifiers: Bool = true,
     disabled: Bool = false,
     read_only: Bool = false,
     allow_unbind: Bool = false,
-    unbind_label: String = "Clear",
+    unbind_label: String = t("fret-ui-hud-keybind-clear"),
     conflict: String = "",
+    has_conflict: Bool = false,
+    instruction: String = t("fret-ui-hud-keybind-instruction"),
+    cancelled_label: String = t("fret-ui-hud-keybind-cancelled"),
     capturing: Bool = false,
     cancelled: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
@@ -37,9 +40,9 @@ export component KeybindCapture(
     event clear()
     state capture_cancelled: Bool = false
 
-    let instruction = "Press a key or button"
-    let show_cancelled = conflict == "" && (capture_cancelled || cancelled)
-    let feedback = show_cancelled ? "Capture cancelled" : conflict
+    let conflict_text = conflict != "" ? conflict : has_conflict ? t("fret-ui-hud-keybind-conflict") : ""
+    let show_cancelled = conflict_text == "" && (capture_cancelled || cancelled)
+    let feedback = show_cancelled ? cancelled_label : conflict_text
 
     col &capture(
         value: binding,
@@ -107,7 +110,10 @@ export component KeybindCapture(
             if allow_unbind {
                 HudButton(
                     label: unbind_label,
-                    accessible_label: f"{unbind_label} {action_label}",
+                    accessible_label: t(
+                        "fret-ui-hud-keybind-clear-action",
+                        args: { clear: unbind_label, action: action_label },
+                    ),
                     disabled: disabled || read_only || binding == "",
                 ) as export part clear = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::clear()

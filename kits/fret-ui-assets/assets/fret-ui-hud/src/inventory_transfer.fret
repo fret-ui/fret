@@ -6,21 +6,40 @@ export struct TransferSlotItem {
     label: String
 }
 
+export struct TransferCellView {
+    id: RowKey
+    label: String
+    occupant: RowKey? = null
+    item_anchor: Bool = false
+    preview: Bool = false
+    conflict: Bool = false
+}
+
 export struct TransferIntent {
     from: RowKey;
     to: RowKey
 }
 
-skin TransferSlotSkin(high_contrast: Bool = false) {
+skin TransferSlotSkin(
+    occupied: Bool = false,
+    preview: Bool = false,
+    conflict: Bool = false,
+    high_contrast: Bool = false,
+) {
     ...HudActionSurfaceSkin(high_contrast: high_contrast)
     bg: $GameTokens.panel
+    when occupied && !.pressed { bg: $GameTokens.band }
+    when preview && !.pressed {
+        bg: $GameTokens.local_row
+        border_color: $GameTokens.accent
+    }
     when .drop_target && !.disabled {
-        when .invalid {
+        when .invalid || conflict {
             @transition(prop: .border_color, duration: 0ms, curve: .linear)
-            border_color: $GameTokens.damage_ghost
+            border_color: $GameTokens.signal.danger
             border_style: .dashed
         }
-        when !.invalid {
+        when !.invalid && !conflict {
             border_color: $GameTokens.accent
             outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: -2dp }
         }
@@ -29,13 +48,21 @@ skin TransferSlotSkin(high_contrast: Bool = false) {
         bg: $GameTokens.band
         border_color: $GameTokens.accent
     }
+    when conflict && !.drop_target {
+        border_color: $GameTokens.signal.danger
+        border_style: .dashed
+    }
 }
 
 export component InventoryTransfer(
     slots: List<TransferSlotItem> = [],
+    /// Supplies stable cell identities with occupancy and placement feedback for a host inventory.
+    cell_views: List<TransferCellView>? = null,
     enabled: Bool = true,
     wrap: Bool = true,
-    label: String = "Inventory",
+    label: String = t("fret-ui-hud-inventory-transfer"),
+    cell_width: Size = clamp(0px, max(72dp, 3rem) * $GameViewportTokens.scale, 100%),
+    cell_height: Size = clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded),
     preview_rejected: Bool = false,
     drop_rejected: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
@@ -57,33 +84,58 @@ export component InventoryTransfer(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint> {
-        on pickup(source) => emit self::pickup(source)
-        on preview(from: source, to: destination) => emit self::preview(
-            { from: source, to: destination },
-        )
-        on transfer(from: source, to: destination) => emit self::transfer(
-            { from: source, to: destination },
-        )
-        on cancel(source) => emit self::cancel(source)
-        for item in slots key item.id {
-            frame(
-                w: clamp(0px, max(72dp, 3rem) * $GameViewportTokens.scale, 100%),
-                h: clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded),
-                skin: TransferSlotSkin(high_contrast: $env.prefers_high_contrast),
-                role: .grid_cell,
-                a11y_label: item.label,
-                disabled: !enabled,
-                item_key: item.id,
-            ) as export part slot: Skin<Paint, Typography, Motion> {
-                text(
-                    item.label,
-                    w: 1fr,
-                    truncate: true,
-                    max_lines: 1,
-                    text_align: .center,
-                    selectable: false,
-                    a11y: .decorative,
-                )
+        if let cells = cell_views {
+            for view in cells key view.id {
+                col(
+                    w: cell_width,
+                    h: cell_height,
+                    align_y: .center,
+                    skin: TransferSlotSkin(
+                        occupied: view.occupant != null,
+                        preview: view.preview,
+                        conflict: view.conflict,
+                        high_contrast: $env.prefers_high_contrast,
+                    ),
+                    role: .grid_cell,
+                    a11y_label: view.label,
+                    disabled: !enabled,
+                    hit: .opaque,
+                    item_key: view.id,
+                ) as export part slot: Skin<Paint, Typography, Motion> {
+                    slot face(item: view) {
+                        text(
+                            view.label,
+                            w: .fill,
+                            truncate: true,
+                            max_lines: 1,
+                            text_align: .center,
+                            selectable: false,
+                            a11y: .decorative,
+                        )
+                    }
+                }
+            }
+        } else {
+            for item in slots key item.id {
+                frame(
+                    w: cell_width,
+                    h: cell_height,
+                    skin: TransferSlotSkin(high_contrast: $env.prefers_high_contrast),
+                    role: .grid_cell,
+                    a11y_label: item.label,
+                    disabled: !enabled,
+                    item_key: item.id,
+                ) as export part slot: Skin<Paint, Typography, Motion> {
+                    text(
+                        item.label,
+                        w: 1fr,
+                        truncate: true,
+                        max_lines: 1,
+                        text_align: .center,
+                        selectable: false,
+                        a11y: .decorative,
+                    )
+                }
             }
         }
     }

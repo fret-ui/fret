@@ -8,6 +8,10 @@ role = "library"
 "./themes" = "src/themes.fret"
 "./tokens" = "src/tokens.fret"
 
+[i18n]
+canonical = "locales/en.ftl"
+locales = ["fr", "de"]
+
 [lints]
 visual_from_shadows_interactive_pseudo = "deny"
 unbounded_popup_width = "deny"
