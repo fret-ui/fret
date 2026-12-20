@@ -682,7 +682,9 @@ export component LogConsole(
                     }
                 }
                 if has_selection {
-                    for match_row, index in entries key index {
+                    for match_row, index in entries key (
+                        match_row.id == 0u64 ? f"index-{index}" : f"id-{match_row.id}"
+                    ) {
                         if log_selected(match_row, index, current, controlled, fallback, levels) {
                             LogDetailsToggle(
                                 open: expanded,
@@ -872,7 +874,9 @@ export component LogConsole(
                         }
                     }
                 } else {
-                    for entry, index in entries key index {
+                    for entry, index in entries key (
+                        entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
+                    ) {
                         if log_selected(entry, index, current, controlled, fallback, levels) {
                             StudioScrollArea(label: details_view_label, h: 1fr) {
                                 fill {

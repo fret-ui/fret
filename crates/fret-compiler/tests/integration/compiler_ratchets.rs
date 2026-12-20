@@ -1253,7 +1253,7 @@ fn only_portable_size_constructors_cross_host_action_boundaries() {
             let args = args.replace("VALUE", value);
             for boundary in [
                 format!(
-                    "export component App() {{ button {{ on click => emit dispatch({args}) }} }}"
+                    "export component App() {{ button(a11y_label: \"Dispatch\") {{ on click => emit dispatch({args}) }} }}"
                 ),
                 format!(
                     "keymap {{ @shortcut(\"F2\", dispatch({args})) }}\nexport component App() {{ row }}"
@@ -1312,7 +1312,7 @@ struct Bounds { width: Size = .fit, height: Size = 24px }
 action send(Size)
 export component App() {
     let bounds: Bounds = {}
-    button { on click => emit send(VALUE) }
+    button(a11y_label: "Send") { on click => emit send(VALUE) }
 }
 "#;
     for value in ["bounds.height", "true ? bounds.height : bounds.width"] {

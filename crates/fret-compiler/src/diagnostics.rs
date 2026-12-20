@@ -295,6 +295,18 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "explicit fixed or stretch height top-pins the text within its own leaf",
     },
     LintRuleSpec {
+        name: "narrow_single_line_text",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "dynamic text in a narrow horizontal bar omits truncation or a single-line limit",
+    },
+    LintRuleSpec {
+        name: "overlay_in_pane_surface",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "an overlay or full-bleed dismiss backdrop is nested in a regular pane surface",
+    },
+    LintRuleSpec {
         name: "large_px_layout_literal",
         group: LintGroup::Layout,
         default_level: LintLevel::Allow,
@@ -360,6 +372,30 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         default_level: LintLevel::Warn,
         summary: "two sibling nodes or an ancestor and descendant use the same literal key",
     },
+    LintRuleSpec {
+        name: "for_missing_stable_key",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "a dynamic for loop omits a stable key or keys by its loop index",
+    },
+    LintRuleSpec {
+        name: "no_raw_color",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a component or skin uses a raw color instead of a design token",
+    },
+    LintRuleSpec {
+        name: "no_raw_font_size",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a component or skin uses a raw font size instead of a design token",
+    },
+    LintRuleSpec {
+        name: "no_raw_radius",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a component or skin uses a raw radius instead of a design token",
+    },
     // Perf group (120Hz HUD, multi-@theme & Mod quotas)
     LintRuleSpec {
         name: "theme_geom_invalidation_hotspot",
@@ -384,6 +420,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::Perf,
         default_level: LintLevel::Warn,
         summary: "dynamic gradient constructed inside a repeated loop may exhaust dynamic_gradient_slots",
+    },
+    LintRuleSpec {
+        name: "unbounded_scroll_for_loop",
+        group: LintGroup::Perf,
+        default_level: LintLevel::Warn,
+        summary: "a dynamic list loop inside scroll_view is not virtualized",
     },
     // Security & typing ergonomics group
     LintRuleSpec {
@@ -518,6 +560,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::A11y,
         default_level: LintLevel::Warn,
         summary: "accessibility relation property expects a scoped &handle reference rather than a string literal",
+    },
+    LintRuleSpec {
+        name: "icon_only_control_missing_a11y_label",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "an icon-only interactive control has no accessible label or relation",
     },
     LintRuleSpec {
         name: "overlay_dismiss_deadlock",

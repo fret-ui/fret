@@ -3,6 +3,7 @@
 
 mod control_projection;
 mod craft;
+mod design_tokens;
 pub(in crate::typecheck) mod events;
 mod frame_control;
 mod length_tokens;
@@ -11,6 +12,7 @@ mod presentation_cost;
 mod rtl;
 mod sizing;
 mod skins;
+mod surfaces;
 mod text_layout;
 mod visual;
 
@@ -1203,6 +1205,7 @@ impl Lints<'_, '_> {
             layout.split = true;
         }
         let callee = component_call(source, node);
+        self.check_surface(node, &tag, &layout, callee.as_ref());
         if callee.is_none() {
             self.frame_control_children(node, &tag);
         }
@@ -1495,7 +1498,12 @@ pub(super) fn check_source_lints(
                     lints.physical_mod(item.syntax());
                 }
             }
+            let check_tokens = matches!(item.syntax().kind(), K::Component | K::Skin)
+                && lints.design_tokens_enabled();
             for node in item.syntax().descendants() {
+                if check_tokens {
+                    lints.design_tokens(&node);
+                }
                 lints.craft(&node);
                 match node.kind() {
                     K::Node => {

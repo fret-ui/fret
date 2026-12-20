@@ -47,16 +47,7 @@ fn multiline<'a>(node: &ast::Node, style: impl Fn(&[&str]) -> Option<SourcedValu
     }) {
         return false;
     }
-    let copy = actual(node, "text")
-        .or_else(|| actual(node, "content"))
-        .or_else(|| actual(node, "value"))
-        .or_else(|| {
-            node.actuals()?
-                .arguments()
-                .find(|arg| arg.key().is_none())
-                .and_then(|arg| actual_value(&arg))
-        });
-    let explicit_break = copy
+    let explicit_break = text_value(node)
         .as_ref()
         .and_then(literal)
         .and_then(|token| fret_syntax::decode_string_literal(token.text()))
@@ -65,6 +56,46 @@ fn multiline<'a>(node: &ast::Node, style: impl Fn(&[&str]) -> Option<SourcedValu
     explicit_break
         || keyword(&["overflow", "overflow_y"]).as_deref() == Some("clip")
             && keyword(&["overflow_wrap"]).as_deref() == Some("anywhere")
+}
+
+pub(super) fn text_value(node: &ast::Node) -> Option<Expr> {
+    actual(node, "text")
+        .or_else(|| actual(node, "content"))
+        .or_else(|| actual(node, "value"))
+        .or_else(|| {
+            node.actuals()?
+                .arguments()
+                .find(|arg| arg.key().is_none())
+                .and_then(|arg| actual_value(&arg))
+        })
+}
+
+fn narrow_bar(source: Source<'_>, parent: &ast::Node) -> bool {
+    if !matches!(
+        parent.name().map(name).as_deref(),
+        Some("row" | "flow" | "button" | "base_button")
+    ) || wraps_lines(parent)
+        || main_axis(parent) == Some(Axis::Block)
+    {
+        return false;
+    }
+    ["h", "max_h", "size"].into_iter().any(|key| {
+        let Some((origin, height)) = value(resting_property(source, parent, &[key])) else {
+            return false;
+        };
+        let bound = clamp_args(height.clone()).map_or(height, |[_, _, max]| max);
+        matches!(measure(origin, &bound), Some((height, "dp")) if height <= 40.0)
+    })
+}
+
+fn unconstrained(style: Style<'_, '_>) -> bool {
+    let lines = style.get(&["max_lines"]);
+    let truncate = style.get(&["truncate"]);
+    if matches!(lines, Some(SkinValue::Unknown)) || matches!(truncate, Some(SkinValue::Unknown)) {
+        return false;
+    }
+    !value(lines).is_some_and(|(source, expr)| measure(source, &expr) == Some((1.0, "")))
+        && !value(truncate).is_some_and(|(_, expr)| is_true(Some(expr)))
 }
 
 fn fixed_dp(tokens: &LengthTokens<'_>, source: Source<'_>, value: &Expr) -> bool {
@@ -247,6 +278,16 @@ impl Lints<'_, '_> {
             .map_or_else(|| vec![Vec::new()], |skin| skins::variants(source, skin));
         let styles = || variants.iter().map(|skin| Style { source, node, skin });
         if tag == "text" {
+            if parent.is_some_and(|parent| narrow_bar(source, parent))
+                && text_value(node).is_some_and(|expr| literal(&expr).is_none())
+                && styles().any(unconstrained)
+            {
+                self.emit(
+                    "narrow_single_line_text",
+                    node.syntax(),
+                    "give dynamic text in this narrow bar max_lines: 1 or truncate: true",
+                );
+            }
             let parent_axis = parent.and_then(main_axis);
             let align: &[&str] = match parent_axis {
                 Some(Axis::Block) => &[],

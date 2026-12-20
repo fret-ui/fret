@@ -1,9 +1,150 @@
 //! Preserve the authored RowKey distinction before lowering it to a scalar type.
 
 use super::{
-    AstNode, BTreeSet, Controller, Expr, K, Source, SyntaxNode, ast, component_call, key, name,
-    native_controller, ungroup,
+    AstNode, BTreeSet, Controller, Expr, K, Lints, Source, SyntaxNode, ast, component_call, key,
+    name, native_controller, ungroup,
 };
+
+impl Lints<'_, '_> {
+    pub(super) fn list_loop(&mut self, node: &ast::ForNode) {
+        let Some(source) = node
+            .source()
+            .filter(|source| source.virtualization().is_none())
+        else {
+            return;
+        };
+        let Some(iterable) = source.iterable().and_then(ungroup) else {
+            return;
+        };
+        if matches!(iterable, Expr::List(_)) {
+            return;
+        }
+        let key = source.key_expression();
+        if key.as_ref().is_none_or(|expr| index_key(node, expr))
+            && !positional_projection(self.source, node, &iterable)
+        {
+            self.emit(
+                "for_missing_stable_key",
+                key.as_ref().map_or(source.syntax(), AstNode::syntax),
+                "key the loop by a stable item identity instead of its position",
+            );
+        }
+        if inside_scroll(node) && unbounded_input(self.source, &iterable) {
+            self.emit("unbounded_scroll_for_loop", iterable.syntax(),
+                r#"use @virtual(...) or a virtualized list, tree or grid. For a small bounded list set unbounded_scroll_for_loop = "allow" under [lints] in fret.toml"#);
+        }
+    }
+}
+
+fn index_key(node: &ast::ForNode, expr: &Expr) -> bool {
+    let Some(index) = node
+        .patterns()
+        .nth(1)
+        .and_then(|pattern| pattern.binder())
+        .and_then(|binder| binder.identifier())
+    else {
+        return false;
+    };
+    let references = |id: ast::NameExpr| id.name().map(name).as_deref() == Some(index.text());
+    match ungroup(expr.clone()) {
+        Some(Expr::Name(id)) => references(id),
+        Some(Expr::Ternary(_)) => false,
+        _ => expr
+            .syntax()
+            .descendants()
+            .filter_map(ast::NameExpr::cast)
+            .any(references),
+    }
+}
+
+fn positional_projection(source: Source<'_>, node: &ast::ForNode, iterable: &Expr) -> bool {
+    if !matches!(iterable, Expr::Field(_)) {
+        return false;
+    }
+    let Some((owner, list)) = declared_type(source, iterable.clone(), 0) else {
+        return false;
+    };
+    let Some(element) = list
+        .arguments()
+        .and_then(|args| args.types().next())
+        .and_then(|ty| ty.name())
+        .map(name)
+    else {
+        return false;
+    };
+    let unkeyed = element == "Color"
+        || owner
+            .resolve(&element)
+            .and_then(|(_, decl)| ast::Struct::cast(decl.clone()))
+            .is_some_and(|record| {
+                record.fields().all(|field| {
+                    field
+                        .type_expr()
+                        .and_then(|ty| ty.name())
+                        .map(name)
+                        .is_some_and(|ty| {
+                            matches!(ty.as_str(), "Number" | "Color" | "Ratio" | "Length")
+                        })
+                })
+            });
+    unkeyed
+        && node
+            .body()
+            .is_some_and(|body| !retains_state(source, body.syntax(), &mut BTreeSet::new()))
+}
+
+fn inside_scroll(node: &ast::ForNode) -> bool {
+    for parent in std::iter::successors(node.syntax().parent(), |ancestor| ancestor.parent())
+        .cloned()
+        .filter_map(ast::Node::cast)
+    {
+        if parent.name().map(name).as_deref() == Some("scroll_view") {
+            return true;
+        }
+        if super::has_directive(&parent, super::BuiltinDirective::Portal) {
+            break;
+        }
+    }
+    false
+}
+
+fn unbounded_input(source: Source<'_>, iterable: &Expr) -> bool {
+    let Expr::Name(id) = iterable else {
+        return false;
+    };
+    let Some(binding) = id.name().map(name) else {
+        return false;
+    };
+    if source
+        .resolve(&binding)
+        .is_some_and(|(_, decl)| ast::Extern::cast(decl.clone()).is_some())
+    {
+        return true;
+    }
+    let Some(component) = std::iter::successors(id.syntax().parent(), |ancestor| ancestor.parent())
+        .cloned()
+        .find_map(ast::Component::cast)
+    else {
+        return false;
+    };
+    let Some(param) = component.parameters().and_then(|params| {
+        params
+            .parameters()
+            .find(|param| param.name().map(name).as_ref() == Some(&binding))
+    }) else {
+        return false;
+    };
+    if component.wraps().is_some() || param.default_value().is_some() {
+        return false;
+    }
+    param
+        .type_expr()
+        .and_then(|ty| unalias(source, ty, 0))
+        .and_then(|(_, ty)| ty.name())
+        .map(name)
+        .as_deref()
+        == Some("List")
+}
 
 pub(super) fn loses_identity(source: Source<'_>, loop_node: &ast::ForNode, expr: &Expr) -> bool {
     expr.syntax()
