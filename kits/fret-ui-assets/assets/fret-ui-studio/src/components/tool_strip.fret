@@ -217,7 +217,7 @@ component BoundaryExtent(
         hit: .none,
         a11y: .decorative,
     ) {
-        for boundary, index in boundaries key index {
+        for boundary in boundaries key boundary {
             if boundary == id {
                 row(w: vertical ? 24dp : size, h: vertical ? size : 24dp, a11y: .decorative)
             }

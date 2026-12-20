@@ -1210,6 +1210,7 @@ impl Lints<'_, '_> {
             } else if matches!(child.kind(), K::IfNode | K::MatchNode) {
                 self.key_block(&child, locals, ancestors, siblings, active);
             } else if let Some(for_node) = ast::ForNode::cast(child.clone()) {
+                self.list_loop(&for_node);
                 if let Some(source) = for_node.source()
                     && source.virtualization().is_none()
                     && let Some(key_expr) = source.key_expression()
