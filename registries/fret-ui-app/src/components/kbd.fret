@@ -2,7 +2,7 @@
 import { AppTokens } from "../themes/light.fret"
 
 export component Kbd(
-    label: String = "Enter",
+    label: String = t("fret-ui-app-enter"),
     accessible_label: String = label,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {

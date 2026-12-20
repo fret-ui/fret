@@ -36,7 +36,7 @@ skin ChartSurface {
 /// Supply FrameHistoryBarChart::studio_view after updating the recording.
 export component FrameHistoryBarChart(
     view: FrameHistoryView = {},
-    label: String = "Frame history",
+    label: String = t("fret-ui-studio-frame-history"),
     plot_height: Length = 100dp,
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -154,10 +154,10 @@ export struct FlameGraphView {
 /// then publish studio_view. The timeline always runs left to right.
 export component ProfilerFlameGraph(
     view: FlameGraphView = {},
-    label: String = "Flame graph",
-    zoom_out_label: String = "Zoom out",
-    zoom_in_label: String = "Zoom in",
-    fit_label: String = "Fit recording",
+    label: String = t("fret-ui-studio-flame-graph"),
+    zoom_out_label: String = t("fret-ui-studio-zoom-out"),
+    zoom_in_label: String = t("fret-ui-studio-zoom-in"),
+    fit_label: String = t("fret-ui-studio-fit-recording"),
     stages: StageLabels = {},
     stage_ids: List<String> = [],
     plot_height: Size = 120dp,

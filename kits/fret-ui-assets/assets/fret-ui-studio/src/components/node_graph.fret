@@ -35,10 +35,6 @@ export struct GraphViewState {
     preview: GraphConnectionPreview? = null
 }
 
-fn lod_label(lod: String) -> String {
-    match lod { "compact" => "Compact", "overview" => "Overview", _ => "Full" }
-}
-
 component GraphSurface(
     label: String,
     description: String,
@@ -59,7 +55,7 @@ component GraphSurface(
 }
 
 export component NodeGraph(
-    title: String = "Node graph",
+    title: String = t("fret-ui-studio-node-graph"),
     projection: GraphViewState = {},
     show_minimap_toggle: Bool = false,
     inout minimap: Bool = false,
@@ -106,16 +102,28 @@ export component NodeGraph(
                 color: $StudioTokens.text.secondary,
                 selectable: false,
             ) as export part zoom: Skin<Paint, Typography>
-            text(lod_label(projection.lod), color: $StudioTokens.text.secondary, selectable: false)
             text(
-                f"{projection.selection_count} selected",
+                match projection.lod {
+                    "compact" => t("fret-ui-studio-compact"),
+                    "overview" => t("fret-ui-studio-overview"),
+                    _ => t("fret-ui-studio-full"),
+                },
+                color: $StudioTokens.text.secondary,
+                selectable: false,
+            )
+            text(
+                t("fret-ui-studio-selection", args: { count: projection.selection_count }),
                 color: projection.selection_count > 0u64 ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
                 direction: .ltr,
                 font_numeric: .tabular,
                 selectable: false,
             )
             if show_minimap_toggle {
-                ToggleButton(label: "Minimap", icon: $Icons.layers, checked <=>? minimap) {
+                ToggleButton(
+                    label: t("fret-ui-studio-minimap"),
+                    icon: $Icons.layers,
+                    checked <=>? minimap,
+                ) {
                     on change(enabled) => emit self::minimap_change(enabled)
                 }
             }
@@ -126,7 +134,9 @@ export component NodeGraph(
             fill render {
                 GraphSurface(
                     label: title,
-                    description: projection.active_port_name ?? projection.active_descendant_name ?? "Tab through nodes. Arrows pan or move selected nodes. Plus and minus zoom, 0 resets zoom.",
+                    description: projection.active_port_name ?? projection.active_descendant_name ?? t(
+                        "fret-ui-studio-graph-help",
+                    ),
                     rejected: rejected,
                 )
             }
@@ -145,7 +155,9 @@ export component NodeGraph(
                         },
                     ) {}
                     text(
-                        rejected ? projection.preview?.reason ?? "Connection unavailable" : "Valid connection",
+                        rejected ? projection.preview?.reason ?? t(
+                            "fret-ui-studio-connection-unavailable",
+                        ) : t("fret-ui-studio-connection-valid"),
                         w: clamp(0dp, .fit, 1fr),
                         anchor: .top_end,
                         pad: $StudioTokens.space.sm,

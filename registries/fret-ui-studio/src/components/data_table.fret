@@ -75,15 +75,15 @@ export struct TableColumnOption {
 }
 
 export struct ColumnLabels {
-    configure: String = "Configure columns"
-    title: String = "Columns"
-    settings: String = "Column settings"
-    hide: String = "Hide"
-    show: String = "Show"
-    move_label: String = "Move"
-    earlier: String = "earlier"
-    later: String = "later"
-    width: String = "width"
+    configure: String? = null
+    title: String? = null
+    settings: String? = null
+    hide: String? = null
+    show: String? = null
+    move_label: String? = null
+    earlier: String? = null
+    later: String? = null
+    width: String? = null
 }
 
 component ColumnPicker(
@@ -97,8 +97,11 @@ component ColumnPicker(
     state local: Bool = false
     col &host(w: .fit, open <=>? open ?? local)
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        row &trigger(skin: StudioButtonSkin, align_y: .center, a11y_label: labels.configure)
-            as part trigger {
+        row &trigger(
+            skin: StudioButtonSkin,
+            align_y: .center,
+            a11y_label: labels.configure ?? t("fret-ui-studio-configure-columns"),
+        ) as part trigger {
             icon(
                 $Icons.settings,
                 size: 16dp,
@@ -107,7 +110,7 @@ component ColumnPicker(
             ) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            text(labels.title, selectable: false)
+            text(labels.title ?? t("fret-ui-studio-columns"), selectable: false)
         }
         scroll_view(
             key: "column-picker",
@@ -116,7 +119,7 @@ component ColumnPicker(
             axis: .y,
             overscroll: .contain,
             skin: StudioPopupSkin,
-            a11y_label: labels.settings,
+            a11y_label: labels.settings ?? t("fret-ui-studio-column-settings"),
         )
             as part content
             @animation(
@@ -138,7 +141,17 @@ component ColumnPicker(
             for option, index in options key option.id {
                 flow(w: 1fr, h: .fit, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                     IconButton(
-                        label: option.visible ? f"{labels.hide} {option.label}" : f"{labels.show} {option.label}",
+                        label: option.visible ? (
+                            labels.hide == null ? t(
+                                "fret-ui-studio-hide-label",
+                                args: { label: option.label },
+                            ) : f"{labels.hide ?? ""} {option.label}"
+                        ) : (
+                            labels.show == null ? t(
+                                "fret-ui-studio-show-label",
+                                args: { label: option.label },
+                            ) : f"{labels.show ?? ""} {option.label}"
+                        ),
                         icon: option.visible ? $Icons.eye : $Icons.eye_off,
                     ) {
                         on activate => emit self::visibility(option.id, !option.visible)
@@ -146,14 +159,28 @@ component ColumnPicker(
                     text(option.label, w: clamp(4rem, 1fr, 100%), truncate: true, selectable: false)
                     row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
                         IconButton(
-                            label: f"{labels.move_label} {option.label} {labels.earlier}",
+                            label: (
+                                labels.move_label == null && labels.earlier == null ? t(
+                                    "fret-ui-studio-column-earlier",
+                                    args: { label: option.label },
+                                ) : f"{labels.move_label ?? t("fret-ui-studio-move")} {option.label} {labels.earlier ?? t(
+                                    "fret-ui-studio-earlier",
+                                )}"
+                            ),
                             icon: $Icons.arrow_up,
                             disabled: index == 0,
                         ) {
                             on activate => emit self::move_column(option.id, index - 1)
                         }
                         IconButton(
-                            label: f"{labels.move_label} {option.label} {labels.later}",
+                            label: (
+                                labels.move_label == null && labels.later == null ? t(
+                                    "fret-ui-studio-column-later",
+                                    args: { label: option.label },
+                                ) : f"{labels.move_label ?? t("fret-ui-studio-move")} {option.label} {labels.later ?? t(
+                                    "fret-ui-studio-later",
+                                )}"
+                            ),
                             icon: $Icons.arrow_down,
                             disabled: index + 1 == len(options),
                         ) {
@@ -161,7 +188,12 @@ component ColumnPicker(
                         }
                         ScrubNumber(
                             w: max(76dp, 5rem),
-                            accessible_name: f"{option.label} {labels.width}",
+                            accessible_name: (
+                                labels.width == null ? t(
+                                    "fret-ui-studio-column-width",
+                                    args: { label: option.label },
+                                ) : f"{option.label} {labels.width ?? ""}"
+                            ),
                             value: option.width,
                             min: option.min_width,
                             max: option.max_width,
@@ -184,7 +216,7 @@ component ColumnPicker(
 }
 
 export component DataTable(
-    label: String = "Studio data table",
+    label: String = t("fret-ui-studio-data-table"),
     variant: StudioDataTableVariant = .Default,
     row_height: Length = max(
         $StudioDensityTokens.density.row / 1dp,
@@ -195,16 +227,16 @@ export component DataTable(
     icon_names: List<String?> = [],
     filters: List<TableFilterChip> = [],
     column_labels: ColumnLabels = {},
-    remove_prefix: String = "Remove",
-    clear_filters_label: String = "Clear all",
+    remove_prefix: String? = null,
+    clear_filters_label: String = t("fret-ui-studio-clear-all"),
     column_options: List<TableColumnOption> = [],
     inout columns_open: Bool = false,
     rows: List<StudioDataTableRow>? = null,
     selected: RowKey? = null,
     empty: Bool = false,
-    empty_label: String = "No entries",
+    empty_label: String = t("fret-ui-studio-no-entries"),
     loading: Bool = false,
-    loading_label: String = "Loading entries…",
+    loading_label: String = t("fret-ui-studio-loading-entries"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event remove_filter(id: RowKey)
@@ -271,7 +303,10 @@ export component DataTable(
                             selectable: false,
                         )
                         IconButton(
-                            label: f"{remove_prefix} {chip.label}",
+                            label: remove_prefix == null ? t(
+                                "fret-ui-studio-remove-label",
+                                args: { label: chip.label },
+                            ) : f"{remove_prefix ?? ""} {chip.label}",
                             w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
                             h: clamp(
                                 studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),

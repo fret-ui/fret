@@ -1,4 +1,6 @@
 @fret(1)
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
 import { ActivationMode } from "./tabs.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -9,8 +11,8 @@ import { ChoiceItem } from "./select.fret"
 
 import { FocusSkin } from "./button.fret"
 
-skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Bool = false) {
-    let contrast = high_contrast || $AppTokens.contrast.high
+skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
+    ...InstantPressMotionSkin
     h: clamp(
         app_target(coarse, app_row_min_height($AppDensityTokens.control.segment_height)),
         .fit,
@@ -27,11 +29,12 @@ skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Boo
     color: $AppTokens.text.secondary
     border: { width: 1px, color: #00000000 }
     cursor: .default
-    when contrast { color: $AppTokens.text.primary }
+    when $AppTokens.contrast.high || .high_contrast { color: $AppTokens.text.primary }
     when .hover && !.checked && !.disabled && !.pressed {
         bg: $AppTokens.surface.hover
         color: $AppTokens.text.primary
-        border_color: contrast ? $AppTokens.border.strong : $AppTokens.border.default
+        border_color: $AppTokens.border.default
+        when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
     }
     when .checked && !.pressed && !.disabled {
         bg: $AppTokens.surface.raised
@@ -39,7 +42,7 @@ skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Boo
         border_color: $AppTokens.border.strong
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
         when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.75) }
-        when contrast {
+        when $AppTokens.contrast.high || .high_contrast {
             bg: $AppTokens.accent.primary
             color: $AppTokens.text.on_accent
             border_color: $AppTokens.border.strong
@@ -52,14 +55,12 @@ skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Boo
         color: $AppTokens.text.primary
         border_color: $AppTokens.border.strong
         box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .pressed && !.checked && !.disabled {
         bg: $AppTokens.surface.pressed
         color: $AppTokens.text.primary
         border_color: $AppTokens.border.strong
         box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled {
         color: $AppTokens.text.disabled
@@ -67,10 +68,10 @@ skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Boo
         when .checked {
             bg: $AppTokens.surface.raised
             color: $AppTokens.text.secondary
-            border_color: contrast ? $AppTokens.border.strong : $AppTokens.border.default
+            border_color: $AppTokens.border.default
         }
         when !.checked { bg: $AppTokens.surface.elevated }
-        when contrast {
+        when $AppTokens.contrast.high || .high_contrast {
             border_style: .dashed
             border_color: $AppTokens.border.strong
         }
@@ -79,10 +80,9 @@ skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Boo
     ...FocusSkin(invalid: invalid)
     when .focus_visible && !.disabled && !.pressed { box_shadow: null }
     when .focus_visible && .checked && !.disabled && !.pressed {
-        box_shadow: {
-            color: contrast ? $AppTokens.text.on_accent : $AppTokens.border.strong,
-            spread: 2px,
-            inset: true,
+        box_shadow: { color: $AppTokens.border.strong, spread: 2px, inset: true }
+        when $AppTokens.contrast.high || .high_contrast {
+            box_shadow: { color: $AppTokens.text.on_accent, spread: 2px, inset: true }
         }
     }
 }
@@ -90,7 +90,7 @@ skin SegmentSkin(invalid: Bool = false, high_contrast: Bool = false, coarse: Boo
 export component SegmentedControl(
     items: List<ChoiceItem>,
     inout selected: RowKey? = null,
-    label: String = "View",
+    label: String = t("fret-ui-app-view"),
     activation: ActivationMode = .Automatic,
     disabled: Bool = false,
     aria_invalid: Bool = false,
@@ -122,11 +122,7 @@ export component SegmentedControl(
         }
         for item in items key item.id {
             frame(
-                skin: SegmentSkin(
-                    invalid: aria_invalid,
-                    high_contrast: $env.prefers_high_contrast,
-                    coarse: $env.pointer_coarse,
-                ),
+                skin: SegmentSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
                 w: clamp(minimum, .fit, 100%),
                 item_key: item.id,
                 a11y_label: item.label,

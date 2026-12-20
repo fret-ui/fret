@@ -76,7 +76,7 @@ component GridViewport<Selection>(
 }
 
 export component DataGrid(
-    label: String = "Data grid",
+    label: String = t("fret-ui-app-data-grid"),
     viewport_height: Int = 116,
     tile_width: Int = 92,
     tile_height: Int = 54,
@@ -90,7 +90,7 @@ export component DataGrid(
     scroll_axis: ScrollOrientation = .Both,
     empty: Bool = false,
     show_header: Bool = true,
-    empty_label: String = "No items",
+    empty_label: String = t("fret-ui-app-no-items"),
     inout selection: RowKey?,
     inout selected_keys: List<RowKey>,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,

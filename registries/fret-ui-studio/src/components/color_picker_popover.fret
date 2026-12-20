@@ -73,8 +73,6 @@ fn hue_ramp() -> Gradient {
     )
 }
 
-const hex_error: String = "Enter #RRGGBB or #RRGGBBAA."
-
 skin ColorMarkerSkin {
     border: { width: 2px, color: $StudioTokens.picker.marker_light }
     outline: { width: $StudioTokens.border.divider_width, color: $StudioTokens.picker.marker_dark }
@@ -149,22 +147,25 @@ export component ColorPickerPalette(
 
     col(w: 1fr, gap: $StudioTokens.space.sm, ...root) as export part palette: Skin<Paint> {
         flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm, align_y: .center) {
-            PickerButton(label: "Save swatch", disabled: disabled) as part save_swatch = action {
+            PickerButton(label: t("fret-ui-studio-save-swatch"), disabled: disabled)
+                as part save_swatch = action {
                 on activate => emit self::save_swatch()
             }
             if picker_view.sampling {
-                PickerButton(label: "Cancel eyedropper") as part cancel_eyedropper = action {
+                PickerButton(label: t("fret-ui-studio-cancel-eyedropper"))
+                    as part cancel_eyedropper = action {
                     on activate => emit self::cancel_eyedropper()
                 }
             } else if sample_scope != null {
-                PickerButton(label: "Eyedropper", disabled: disabled) as part eyedropper = action {
+                PickerButton(label: t("fret-ui-studio-eyedropper"), disabled: disabled)
+                    as part eyedropper = action {
                     on activate => emit self::eyedropper()
                 }
             }
         }
         if picker_view.sampling {
             text(
-                sample_scope ?? "Choose a color to sample",
+                sample_scope ?? t("fret-ui-studio-choose-sample"),
                 w: 1fr,
                 color: $StudioTokens.text.secondary,
                 a11y_role: .status,
@@ -174,7 +175,11 @@ export component ColorPickerPalette(
         if len(swatches.saved) > 0 {
             flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm, align_y: .center)
                 as export part saved: Skin<Paint> {
-                text("Saved", color: $StudioTokens.text.secondary, selectable: false)
+                text(
+                    t("fret-ui-studio-saved"),
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                )
                 for swatch in swatches.saved key swatch.id {
                     SwatchButton(swatch: swatch, disabled: disabled) as part saved_swatch = swatch {
                         on choose(color) => emit self::saved_swatch(color)
@@ -185,7 +190,11 @@ export component ColorPickerPalette(
         if len(swatches.recent) > 0 {
             flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm, align_y: .center)
                 as export part recent: Skin<Paint> {
-                text("Recent", color: $StudioTokens.text.secondary, selectable: false)
+                text(
+                    t("fret-ui-studio-recent"),
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                )
                 for swatch in swatches.recent key swatch.id {
                     SwatchButton(swatch: swatch, disabled: disabled)
                         as part recent_swatch = swatch {
@@ -308,7 +317,7 @@ component AlphaRamp(color: Color) {
     }
 }
 
-component PickerHueSlider(hue_label: String = "Hue", hue: Number, disabled: Bool) wraps headless::Slider {
+component PickerHueSlider(hue_label: String = t("fret-ui-studio-hue"), hue: Number, disabled: Bool) wraps headless::Slider {
     event change(value: Number)
 
     stack(
@@ -341,7 +350,11 @@ component PickerHueSlider(hue_label: String = "Hue", hue: Number, disabled: Bool
     }
 }
 
-component PickerAlphaSlider(opacity_label: String = "Opacity", alpha: Number, disabled: Bool) wraps headless::Slider {
+component PickerAlphaSlider(
+    opacity_label: String = t("fret-ui-studio-opacity"),
+    alpha: Number,
+    disabled: Bool,
+) wraps headless::Slider {
     event change(value: Number)
 
     stack(w: 1fr, h: 12dp, direction: .ltr, value: alpha * 100.0, step: 1.0, disabled: disabled) {
@@ -362,16 +375,16 @@ component PickerAlphaSlider(opacity_label: String = "Opacity", alpha: Number, di
 }
 
 export component ColorPickerPopover(
-    hue_label: String = "Hue",
-    opacity_label: String = "Opacity",
-    plane_label: String = "Saturation and value",
-    exposure_label: String = "Exposure",
-    hex_label: String = "Hex color",
-    close_label: String = "Close color picker",
+    hue_label: String = t("fret-ui-studio-hue"),
+    opacity_label: String = t("fret-ui-studio-opacity"),
+    plane_label: String = t("fret-ui-studio-saturation-value"),
+    exposure_label: String = t("fret-ui-studio-exposure"),
+    hex_label: String = t("fret-ui-studio-hex-color"),
+    close_label: String = t("fret-ui-studio-close-picker"),
     inout open: Bool = false,
     inout hex: String,
     request_open: Bool = false,
-    label: String = "Color",
+    label: String = t("fret-ui-studio-color"),
     reason: String = "",
     inout picker_view: ColorPickerView = {},
     confirmed_view: ColorPickerView? = null,
@@ -401,6 +414,7 @@ export component ColorPickerPopover(
     // The controller publishes this text port independently of its view object.
     state controller_hex: String = ""
     state previewing: Bool = false
+    let hex_error = t("fret-ui-studio-hex-error")
     let locked = disabled || read_only
     let use_controller_view = open && picker_view.open && (
         previewing || confirmed_view == null || picker_view.linear == confirmed_view?.linear
@@ -680,7 +694,7 @@ export component ColorPickerPopover(
                             aria_errormessage: view.invalid_part == "hex" ? &hex_feedback : null,
                             disabled: disabled,
                             readonly: read_only,
-                            placeholder: mixed ? "Mixed colors" : "#RRGGBB",
+                            placeholder: mixed ? t("fret-ui-studio-mixed-colors") : "#RRGGBB",
                         ) as export part hex: Skin<Paint, Typography> {
                             on change(value) => emit self::hex_change(value)
                         }
@@ -726,7 +740,7 @@ export component ColorPickerPopover(
                         if view.readout != "hex" {
                             ColorChannelField(
                                 label: "H",
-                                accessible_name: "Hue in degrees",
+                                accessible_name: t("fret-ui-studio-hue-degrees"),
                                 channel: .Hue,
                                 value: view.hue,
                                 maximum: 360.0,
@@ -741,7 +755,7 @@ export component ColorPickerPopover(
                             }
                             ColorChannelField(
                                 label: "S",
-                                accessible_name: "Saturation",
+                                accessible_name: t("fret-ui-studio-saturation"),
                                 channel: .Saturation,
                                 value: view.saturation,
                                 disabled: disabled,
@@ -754,7 +768,9 @@ export component ColorPickerPopover(
                             }
                             ColorChannelField(
                                 label: view.plane_mode == 1.0 ? "L" : "V",
-                                accessible_name: view.plane_mode == 1.0 ? "Lightness" : "Value",
+                                accessible_name: view.plane_mode == 1.0 ? t(
+                                    "fret-ui-studio-lightness",
+                                ) : t("fret-ui-studio-value"),
                                 channel: .Tone,
                                 value: view.tone,
                                 disabled: disabled,
@@ -767,7 +783,7 @@ export component ColorPickerPopover(
                             }
                             ColorChannelField(
                                 label: "R",
-                                accessible_name: "Red",
+                                accessible_name: t("fret-ui-studio-red"),
                                 channel: .Red,
                                 value: view.red,
                                 maximum: hdr ? null : 1.0,
@@ -783,7 +799,7 @@ export component ColorPickerPopover(
                             }
                             ColorChannelField(
                                 label: "G",
-                                accessible_name: "Green",
+                                accessible_name: t("fret-ui-studio-green"),
                                 channel: .Green,
                                 value: view.green,
                                 maximum: hdr ? null : 1.0,
@@ -799,7 +815,7 @@ export component ColorPickerPopover(
                             }
                             ColorChannelField(
                                 label: "B",
-                                accessible_name: "Blue",
+                                accessible_name: t("fret-ui-studio-blue"),
                                 channel: .Blue,
                                 value: view.blue,
                                 maximum: hdr ? null : 1.0,
@@ -832,7 +848,7 @@ export component ColorPickerPopover(
                         if hdr {
                             ColorChannelField(
                                 label: "EV",
-                                accessible_name: "Exposure in stops",
+                                accessible_name: t("fret-ui-studio-exposure-stops"),
                                 channel: .Exposure,
                                 value: view.ev,
                                 minimum: null,

@@ -35,7 +35,7 @@ export component SubtitleOverlay(
             caption,
             aria_live: .polite,
             w: .fill,
-            font_size: compact ? 1rem : $GameTokens.title_size * $GameViewportTokens.scale,
+            font_size: compact ? $GameTokens.font_size.subtitle : $GameTokens.title_size * $GameViewportTokens.scale,
             line_height: compact ? 1.2x : $GameTokens.line_height,
             selectable: false,
         ) as export part caption: Skin<Paint, Typography> {

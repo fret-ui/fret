@@ -147,9 +147,7 @@ export component WorkspacePage(
                                 fill(invalid: invalid) {
                                     text_input &workspace_name(
                                         key: "workspace_name",
-                                        skin: app::FieldSkin(
-                                            high_contrast: $env.prefers_high_contrast,
-                                        ),
+                                        skin: app::FieldSkin,
                                         w: 100%,
                                         aria_invalid: invalid,
                                         value <=> project_name using .change,

@@ -60,7 +60,7 @@ export component ObjectiveBanner(
                             title,
                             role: .heading,
                             w: 1fr,
-                            font_size: 0.9375rem,
+                            font_size: $GameTokens.font_size.body,
                             line_height: 1.2x,
                             font_weight: 700,
                             overflow_wrap: .anywhere,

@@ -1,4 +1,6 @@
 @fret(1)
+import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
@@ -19,12 +21,9 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false, coarse: Bool = fal
     color: $AppTokens.text.primary
     cursor: .default
     when coarse { h: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
     ...FocusSkin(invalid: invalid)
 }
@@ -74,7 +73,7 @@ export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Pain
 
 export component Checkbox(
     inout checked: Bool? = false,
-    label: String = "Show grid",
+    label: String = t("fret-ui-app-show-grid"),
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Checkbox {

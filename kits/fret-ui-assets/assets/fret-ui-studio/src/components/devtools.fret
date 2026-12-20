@@ -19,23 +19,6 @@ import { StudioInputSkin } from "./scrub_number.fret"
 
 import { StatusBar } from "./status_bar.fret"
 
-const devtools_tabs: List<DockTab> = [
-    { id: 1u64, label: "Elements" },
-    { id: 2u64, label: "Cascade" },
-    { id: 3u64, label: "Store" },
-    { id: 4u64, label: "Events" },
-    { id: 5u64, label: "Performance" },
-]
-
-const devtools_event_filters: List<EventFilterCommand> = [
-    { id: "all", label: "All" },
-    { id: "input", label: "Input" },
-    { id: "routing", label: "Routing" },
-    { id: "action", label: "Action" },
-    { id: "edit", label: "Edit" },
-    { id: "cue", label: "Cue" },
-]
-
 struct EventFilterCommand {
     id: String
     label: String
@@ -44,11 +27,6 @@ struct EventFilterCommand {
 action devtools_select_element() = "fret.devtools.select-element"
 
 action devtools_toggle_branch() = "fret.devtools.toggle-branch"
-
-const inspection_columns: List<StudioDataTableColumn> = [
-    { id: 1u64, label: "Property" },
-    { id: 2u64, label: "Value" },
-]
 
 export struct DevToolsNode {
     id: RowKey
@@ -94,7 +72,7 @@ component DevToolsElementSelect(
 }
 
 export component DevToolsElement(
-    node: DevToolsNode = { id: 0u64, label: "Element" },
+    node: DevToolsNode = { id: 0u64, label: t("fret-ui-studio-element") },
     a11y_label: String? = null,
     a11y_description: String? = null,
     tab_index: Int? = null,
@@ -119,7 +97,10 @@ export component DevToolsElement(
         }
         if node.branch {
             IconButton(
-                label: node.expanded ? f"Collapse {node.label}" : f"Expand {node.label}",
+                label: node.expanded ? t(
+                    "fret-ui-studio-collapse-label",
+                    args: { label: node.label },
+                ) : t("fret-ui-studio-expand-label", args: { label: node.label }),
                 icon: node.expanded ? $Icons.chevron_down : $Icons.chevron_right,
                 mirror_rtl: !node.expanded,
                 aria_expanded: node.expanded,
@@ -187,7 +168,10 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                     focusable: true,
                     hit: .opaque,
                     a11y_role: .button,
-                    a11y_label: expanded ? f"Collapse {label}" : f"Expand {label}",
+                    a11y_label: expanded ? t(
+                        "fret-ui-studio-collapse-label",
+                        args: { label: label },
+                    ) : t("fret-ui-studio-expand-label", args: { label: label }),
                     aria_expanded: expanded,
                 ) {
                     on click => emit devtools_toggle_branch()
@@ -272,32 +256,18 @@ struct OverlayCommand {
     label: String
 }
 
-const overlay_commands: List<OverlayCommand> = [
-    { id: .BoxModel, label: "Box model" },
-    { id: .Clips, label: "Clips" },
-    { id: .Dirty, label: "Dirty" },
-    { id: .Batches, label: "Batches" },
-]
-
 struct StateCommand {
     id: DevToolsState;
     label: String
 }
 
-const state_commands: List<StateCommand> = [
-    { id: .Hover, label: "Hover" },
-    { id: .FocusVisible, label: "Focus ring" },
-    { id: .Pressed, label: "Pressed" },
-    { id: .Disabled, label: "Disabled" },
-]
-
 export component DevTools(
-    tools_label: String = "DevTools",
-    paths_label: String = "Find store paths",
-    value_label: String = "Proposed value",
-    nodes_label: String = "Find nodes",
-    overlays_label: String = "Inspection overlays",
-    states_label: String = "Preview states",
+    tools_label: String = t("fret-ui-studio-devtools"),
+    paths_label: String = t("fret-ui-studio-find-paths"),
+    value_label: String = t("fret-ui-studio-proposed-value"),
+    nodes_label: String = t("fret-ui-studio-find-nodes"),
+    overlays_label: String = t("fret-ui-studio-inspection-overlays"),
+    states_label: String = t("fret-ui-studio-preview-states"),
     inout view: RowKey? = 1u64,
     inout element_query: String = "",
     inout store_query: String = "",
@@ -350,6 +320,37 @@ export component DevTools(
     state local_previews: List<Bool> = [false, false, false, false]
     state local_view: RowKey? = 1u64
     state local_event_filter: String = "all"
+    let devtools_tabs: List<DockTab> = [
+        { id: 1u64, label: t("fret-ui-studio-elements") },
+        { id: 2u64, label: t("fret-ui-studio-cascade") },
+        { id: 3u64, label: t("fret-ui-studio-store") },
+        { id: 4u64, label: t("fret-ui-studio-events") },
+        { id: 5u64, label: t("fret-ui-studio-performance") },
+    ]
+    let devtools_event_filters: List<EventFilterCommand> = [
+        { id: "all", label: t("fret-ui-studio-all") },
+        { id: "input", label: t("fret-ui-studio-input") },
+        { id: "routing", label: t("fret-ui-studio-routing") },
+        { id: "action", label: t("fret-ui-studio-action") },
+        { id: "edit", label: t("fret-ui-studio-edit") },
+        { id: "cue", label: t("fret-ui-studio-cue") },
+    ]
+    let inspection_columns: List<StudioDataTableColumn> = [
+        { id: 1u64, label: t("fret-ui-studio-property") },
+        { id: 2u64, label: t("fret-ui-studio-value") },
+    ]
+    let overlay_commands: List<OverlayCommand> = [
+        { id: .BoxModel, label: t("fret-ui-studio-box-model") },
+        { id: .Clips, label: t("fret-ui-studio-clips") },
+        { id: .Dirty, label: t("fret-ui-studio-dirty") },
+        { id: .Batches, label: t("fret-ui-studio-batches") },
+    ]
+    let state_commands: List<StateCommand> = [
+        { id: .Hover, label: t("fret-ui-studio-hover") },
+        { id: .FocusVisible, label: t("fret-ui-studio-focus-ring") },
+        { id: .Pressed, label: t("fret-ui-studio-pressed") },
+        { id: .Disabled, label: t("fret-ui-studio-disabled") },
+    ]
     let active_key = is_provided(view) ? view : local_view
     let show_elements = active_key != 2u64 && active_key != 3u64 && active_key != 4u64 && active_key != 5u64
     let active_event_filter = is_provided(event_filter) ? event_filter : local_event_filter
@@ -386,10 +387,10 @@ export component DevTools(
                 export part tabs = strip: Skin<Paint>
                 on change(key) => emit self::select_view(key)
                 fill tools {
-                    IconButton(label: "Pick an element", icon: $Icons.search) {
+                    IconButton(label: t("fret-ui-studio-pick-element"), icon: $Icons.search) {
                         on activate => emit self::pick()
                     }
-                    IconButton(label: "Close DevTools", icon: $Icons.close) {
+                    IconButton(label: t("fret-ui-studio-close-devtools"), icon: $Icons.close) {
                         on activate => emit self::close()
                     }
                 }
@@ -407,7 +408,7 @@ export component DevTools(
                         value <=>? element_query using .change,
                         skin: StudioInputSkin,
                         a11y_label: nodes_label,
-                        placeholder: "Find nodes…",
+                        placeholder: t("fret-ui-studio-find-nodes-placeholder"),
                     ) {
                         on change(value) => emit self::filter_elements(value)
                     }
@@ -464,7 +465,10 @@ export component DevTools(
                                 }
                             }
                         }
-                        StudioAction(label: "Hard Reset State", disabled: !can_reset_state) {
+                        StudioAction(
+                            label: t("fret-ui-studio-reset-state"),
+                            disabled: !can_reset_state,
+                        ) {
                             on activate => emit self::hard_reset_state()
                         }
                     }
@@ -489,7 +493,7 @@ export component DevTools(
                     }
                     if len(accessibility) > 0 {
                         DataTable(
-                            label: "Accessibility",
+                            label: t("fret-ui-studio-accessibility"),
                             columns: inspection_columns,
                             rows: accessibility,
                         ) as export part accessibility_details = table: Skin<Paint>
@@ -498,11 +502,11 @@ export component DevTools(
                 col(w: 1fr, h: 1fr, display: active_key == 2u64 ? .auto : .none)
                     as export part style: Skin<Paint> {
                     DataTable(
-                        label: "Cascade",
+                        label: t("fret-ui-studio-cascade"),
                         columns: inspection_columns,
                         rows: cascade,
                         viewport_height: 1fr,
-                        empty_label: "Select an authored node in Elements",
+                        empty_label: t("fret-ui-studio-select-node"),
                         h: 1fr,
                     ) as export part cascade = table: Skin<Paint>
                 }
@@ -519,12 +523,12 @@ export component DevTools(
                             value <=>? store_query using .change,
                             skin: StudioInputSkin,
                             a11y_label: paths_label,
-                            placeholder: "Find store paths…",
+                            placeholder: t("fret-ui-studio-find-paths-placeholder"),
                         ) {
                             on change(value) => emit self::filter_store(value)
                         }
                         IconButton(
-                            label: "Previous page",
+                            label: t("fret-ui-studio-previous-page"),
                             icon: $Icons.chevron_left,
                             disabled: !can_page_back,
                             mirror_rtl: true,
@@ -541,7 +545,7 @@ export component DevTools(
                             )
                         }
                         IconButton(
-                            label: "Next page",
+                            label: t("fret-ui-studio-next-page"),
                             icon: $Icons.chevron_right,
                             disabled: !can_page_forward,
                             mirror_rtl: true,
@@ -558,7 +562,7 @@ export component DevTools(
                     ) {
                         for path in store_paths key path.id {
                             StudioAction(
-                                label: path.redacted ? "Redacted" : path.label,
+                                label: path.redacted ? t("fret-ui-studio-redacted") : path.label,
                                 w: 1fr,
                                 disabled: path.disabled || path.redacted,
                                 bg: path.id == store_selected?.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.control,
@@ -577,7 +581,9 @@ export component DevTools(
                                 readonly: !editable,
                                 disabled: path.redacted || path.disabled,
                                 a11y_label: value_label,
-                                placeholder: path.redacted ? "Redacted" : "Proposed value",
+                                placeholder: path.redacted ? t("fret-ui-studio-redacted") : t(
+                                    "fret-ui-studio-proposed-value",
+                                ),
                                 font_family: $StudioTokens.font.mono,
                             ) {
                                 on submit => {
@@ -586,7 +592,7 @@ export component DevTools(
                                     }
                                 }
                             }
-                            StudioAction(label: "Apply", disabled: !editable) {
+                            StudioAction(label: t("fret-ui-studio-apply"), disabled: !editable) {
                                 on activate => emit self::apply_draft(path.id, store_draft)
                             }
                         }
@@ -613,7 +619,7 @@ export component DevTools(
                         bg: $StudioTokens.surface.section,
                         border_bottom_width: $StudioTokens.border.divider_width,
                         border_color: $StudioTokens.border.default,
-                        a11y_label: "Event filter",
+                        a11y_label: t("fret-ui-studio-event-filter"),
                     ) {
                         for chip in devtools_event_filters key chip.id {
                             DevToolsToggle(
@@ -632,7 +638,7 @@ export component DevTools(
                         }
                     }
                     LogConsole(
-                        label: "Event trace",
+                        label: t("fret-ui-studio-event-trace"),
                         rows: events,
                         view_height: 1fr,
                         h: 1fr,
@@ -641,7 +647,9 @@ export component DevTools(
                     ) {
                         fill tools {
                             StudioAction(
-                                label: paused ? "Resume trace" : "Pause trace",
+                                label: paused ? t("fret-ui-studio-resume-trace") : t(
+                                    "fret-ui-studio-pause-trace",
+                                ),
                                 icon: paused ? $Icons.play : $Icons.pause,
                             ) {
                                 on activate => emit self::pause_events()
@@ -653,10 +661,13 @@ export component DevTools(
                     as export part perf: Skin<Paint> {
                     col(w: 1fr, h: 1fr, gap: $StudioTokens.space.sm)
                         as export part performance: Skin<Paint> {
-                        StudioCanvas(label: "Performance history", h: 104dp, focusable: false)
-                            as export part perf_plot = canvas: Skin<Paint>
+                        StudioCanvas(
+                            label: t("fret-ui-studio-performance-history"),
+                            h: 104dp,
+                            focusable: false,
+                        ) as export part perf_plot = canvas: Skin<Paint>
                         DataTable(
-                            label: "Performance metrics",
+                            label: t("fret-ui-studio-performance-metrics"),
                             columns: inspection_columns,
                             rows: performance,
                             viewport_height: 1fr,

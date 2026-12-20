@@ -1,7 +1,27 @@
 @fret(1)
-import { AppTokens } from "../themes/light.fret"
+import { motion_instant, AppTokens } from "../themes/light.fret"
 
 export enum OverlayElevation { Popup, Modal }
+
+// Layer controls use scrim_blur, while CommandPalette calls it backdrop_blur.
+export(package) struct ModalScrim {
+    color: Color
+    blur: Length
+}
+
+export(package) fn modal_scrim(high: Bool, reduced: Bool) -> ModalScrim = {
+    color: $AppTokens.scrim.modal,
+    blur: high || reduced || $AppTokens.contrast.high ? 0px : $AppTokens.overlay.blur,
+}
+
+export(package) skin InstantPressMotionSkin {
+    when .pressed && !.disabled { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
+}
+
+export(package) skin InteractiveSurfaceMotionSkin {
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    ...InstantPressMotionSkin
+}
 
 // Safe to forward through Props that grant layout, paint and typography only.
 export(package) skin OverlaySurfaceSkin {
@@ -54,7 +74,7 @@ export(package) keyframes modal_exit {
 export skin PopupMotionSkin {
     @animation(
         frames: popup_enter,
-        duration: 120ms,
+        duration: $AppTokens.motion.normal,
         track: "popup.enter",
         curve: .ease_out,
         phase: .enter,
@@ -78,7 +98,7 @@ export skin ModalMotionSkin {
     )
     @animation(
         frames: modal_exit,
-        duration: 120ms,
+        duration: $AppTokens.motion.normal,
         track: "modal.exit",
         curve: .ease_in,
         phase: .exit,

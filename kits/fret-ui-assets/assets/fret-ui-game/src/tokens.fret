@@ -22,6 +22,18 @@ export tokens GameTokens as hud {
     font: String = "Inter, Noto Sans, system-ui, sans-serif"
     label_size: Length = 0.875rem
     title_size: Length = 1.25rem
+    font_size {
+        radial_compact: Length = 0.5rem
+        radial_hint: Length = 0.5625rem
+        radial_value: Length = 0.625rem
+        radial_label: Length = 0.6875rem
+        caption: Length = 0.8125rem
+        body: Length = 0.9375rem
+        subtitle: Length = 1rem
+        marker: Length = 16dp
+        compass: Length = 18dp
+        threat: Length = 22dp
+    }
     fit_floor: Ratio = 0.8
     label_budget: Int = 26
     space_xs: Length = 4dp

@@ -14,6 +14,7 @@ import {
 } from "./button.fret"
 
 import {
+    modal_scrim,
     OverlaySurfaceSkin,
     OverlayTitleSkin,
     OverlayDescriptionSkin,
@@ -25,17 +26,17 @@ export enum DialogPresentation { Modal, Embedded }
 export enum DialogRole { Dialog, AlertDialog }
 
 export component Dialog(
-    close_label: String = "Close",
+    close_label: String = t("fret-ui-app-close"),
     inout open: Bool = false,
     presentation: DialogPresentation = .Modal,
     modal: Bool = true,
     role: DialogRole = .Dialog,
-    title: String = "Project settings",
+    title: String = t("fret-ui-app-dialog-title"),
     description: String = "",
-    trigger_label: String = "Open settings",
+    trigger_label: String = t("fret-ui-app-dialog-open"),
     attached: Bool = false,
-    cancel_label: String = "Cancel",
-    confirm_label: String = "Save changes",
+    cancel_label: String = t("fret-ui-app-cancel"),
+    confirm_label: String = t("fret-ui-app-dialog-save"),
     request_open: Bool = false,
     request_close: Bool = false,
     request_dismiss: Bool = false,
@@ -167,7 +168,7 @@ export component Dialog(
 }
 
 component ModalDialog(
-    close_label: String = "Close",
+    close_label: String = t("fret-ui-app-close"),
     inout open: Bool = false,
     modal: Bool,
     role: DialogRole,
@@ -183,6 +184,7 @@ component ModalDialog(
     event open()
     event close()
     event dismiss()
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "dialog",
         w: 100%,
@@ -194,13 +196,13 @@ component ModalDialog(
         delegate_dismiss: request_dismiss,
         dismiss_on_backdrop: dismiss_on_backdrop,
         allow_alert_backdrop: role == .AlertDialog && dismiss_on_backdrop,
-        scrim_color: $AppTokens.scrim.modal,
-        scrim_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
+        scrim_color: scrim.color,
+        scrim_blur: scrim.blur,
     ) {
         row(
             key: "dialog_trigger",
             w: .fit,
-            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl,
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
@@ -249,7 +251,7 @@ component ModalDialog(
 }
 
 component DialogPanel(
-    close_label: String = "Close",
+    close_label: String = t("fret-ui-app-close"),
     title: String,
     description: String,
     role: DialogRole,

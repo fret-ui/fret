@@ -50,7 +50,7 @@ export component HoldAction(
             emit self::press()
         }
         row &trigger(
-            skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
+            skin: HudActionSkin,
             w: clamp(120dp * $GameViewportTokens.scale, .fit, .unbounded),
             align_x: .center,
             align_y: .center,

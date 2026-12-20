@@ -70,7 +70,7 @@ export component KeybindCapture(
         row(w: .fill, gap: $GameTokens.space_sm, align_y: .center, wrap: true) {
             HudLabel(label: action_label, w: 1fr) as export part label: Skin<Paint, Typography>
             row &trigger(
-                skin: HudActionSurfaceSkin(high_contrast: $env.prefers_high_contrast),
+                skin: HudActionSurfaceSkin,
                 w: clamp(96dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
                 role: .button,
                 disabled: disabled,

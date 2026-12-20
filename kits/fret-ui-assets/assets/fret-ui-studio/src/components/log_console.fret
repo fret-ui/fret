@@ -45,10 +45,6 @@ export struct LogMetadata {
     icon_name: String? = null
 }
 
-fn level_caption(level: LogSeverity) -> String {
-    match level { .Info => "Info", .Warning => "Warn", .Error => "Error", .Success => "Success" }
-}
-
 fn level_ink(level: LogSeverity) -> Color {
     match level {
         .Info => $StudioTokens.status.info,
@@ -188,7 +184,12 @@ export component LogRow(
                     )
                 }
                 text(
-                    entry.level_label ?? level_caption(entry.level),
+                    entry.level_label ?? match entry.level {
+                        .Info => t("fret-ui-studio-info"),
+                        .Warning => t("fret-ui-studio-warn"),
+                        .Error => t("fret-ui-studio-error"),
+                        .Success => t("fret-ui-studio-success"),
+                    },
                     w: 1fr,
                     color: level_ink(entry.level),
                     overflow_wrap: .anywhere,
@@ -245,7 +246,7 @@ export component LogRow(
 }
 
 component LogFilter(
-    show_prefix: String = "Show",
+    show_prefix: String? = null,
     label: String,
     inout checked: Bool = true,
     counts: LogSeverityCount? = null,
@@ -256,7 +257,7 @@ component LogFilter(
     row &filter(
         skin: StudioSelectionSkin,
         align_y: .center,
-        a11y_label: f"{show_prefix} {label}",
+        a11y_label: show_prefix == null ? t("fret-ui-studio-show-label", args: { label: label }) : f"{show_prefix ?? ""} {label}",
         value <=>? checked,
     ) as part trigger {
         on change => emit self::change()
@@ -427,7 +428,12 @@ component LogDetails(entry: LogEntry, metadata: LogMetadata) {
                 selectable: true,
             )
             text(
-                entry.level_label ?? level_caption(entry.level),
+                entry.level_label ?? match entry.level {
+                    .Info => t("fret-ui-studio-info"),
+                    .Warning => t("fret-ui-studio-warn"),
+                    .Error => t("fret-ui-studio-error"),
+                    .Success => t("fret-ui-studio-success"),
+                },
                 color: level_ink(entry.level),
                 selectable: true,
             )
@@ -473,27 +479,27 @@ component LogDetailsToggle(open: Bool, label: String, height: Length) {
 }
 
 export component LogConsole(
-    info_label: String = "Info",
-    warnings_label: String = "Warnings",
-    errors_label: String = "Errors",
-    success_label: String = "Success",
-    show_prefix: String = "Show",
-    search_label: String = "Search log messages",
-    details_label: String = "Show details",
-    hide_details_label: String = "Hide details",
-    resize_details_label: String = "Resize log details",
-    details_view_label: String = "Log details",
-    collapse_label: String = "Collapse repeated messages",
-    collapse_caption: String = "Collapse",
-    new_suffix: String = "new",
-    search_placeholder: String = "Search logs…",
-    label: String = "Output",
+    info_label: String = t("fret-ui-studio-info"),
+    warnings_label: String = t("fret-ui-studio-warnings"),
+    errors_label: String = t("fret-ui-studio-errors"),
+    success_label: String = t("fret-ui-studio-success"),
+    show_prefix: String? = null,
+    search_label: String = t("fret-ui-studio-search-log"),
+    details_label: String = t("fret-ui-studio-show-details"),
+    hide_details_label: String = t("fret-ui-studio-hide-details"),
+    resize_details_label: String = t("fret-ui-studio-resize-log"),
+    details_view_label: String = t("fret-ui-studio-log-details"),
+    collapse_label: String = t("fret-ui-studio-collapse-repeated"),
+    collapse_caption: String = t("fret-ui-studio-collapse"),
+    new_suffix: String? = null,
+    search_placeholder: String = t("fret-ui-studio-search-log-placeholder"),
+    label: String = t("fret-ui-studio-output"),
     count: String? = null,
     /// Supply rows matching the trimmed, case-insensitive query from `search`.
     rows: List<LogEntry>? = null,
     /// Metadata follows the query result order, before severity filtering.
     metadata: List<LogMetadata> = [],
-    clear_label: String = "Clear",
+    clear_label: String = t("fret-ui-studio-clear"),
     can_clear: Bool = true,
     view_height: Size = 120dp,
     filters: Bool = true,
@@ -502,7 +508,7 @@ export component LogConsole(
     severity_counts: LogSeverityCounts = {},
     new_count: Int = 0,
     empty: Bool = false,
-    empty_label: String = "No entries",
+    empty_label: String = t("fret-ui-studio-no-entries"),
     inout search: String = "",
     inout info: Bool = true,
     inout warning: Bool = true,
@@ -658,7 +664,10 @@ export component LogConsole(
             fill actions {
                 if new_count > 0 {
                     StudioAction(
-                        label: f"{new_count} {new_suffix}",
+                        label: new_suffix == null ? t(
+                            "fret-ui-studio-log-new",
+                            args: { count: new_count },
+                        ) : f"{new_count} {new_suffix ?? ""}",
                         h: header_action_height,
                         pad_x: action_padding,
                     ) {

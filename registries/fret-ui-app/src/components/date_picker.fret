@@ -22,11 +22,11 @@ export struct DatePickerView {
 export component DatePicker(
     view: DatePickerView,
     calendar_view: CalendarView,
-    label: String = "Date",
+    label: String = t("fret-ui-app-date"),
     placeholder: String = "",
     disabled: Bool = false,
-    trigger_label: String = "Choose date",
-    dialog_label: String = "Choose a date",
+    trigger_label: String = t("fret-ui-app-date-open"),
+    dialog_label: String = t("fret-ui-app-date-dialog"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DatePicker {
     event dismiss()
@@ -37,7 +37,7 @@ export component DatePicker(
         row &anchor(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
             text_input &input(
                 w: 1fr,
-                skin: FieldSkin(invalid: view.invalid, high_contrast: $env.prefers_high_contrast),
+                skin: FieldSkin(invalid: view.invalid),
                 value: view.draft,
                 disabled: disabled,
                 placeholder: placeholder,
@@ -48,7 +48,7 @@ export component DatePicker(
                 direction: .ltr,
             ) as export part input: Skin<Paint, Typography>
             frame &picker_trigger(
-                skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                skin: AppControl,
                 a11y_label: trigger_label,
                 disabled: disabled,
                 aria_expanded: view.open && !disabled,

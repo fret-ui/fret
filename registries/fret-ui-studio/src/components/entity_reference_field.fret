@@ -10,13 +10,13 @@ import {
 } from "./asset_reference_field.fret"
 
 export component EntityReferenceField(
-    label: String = "Entity",
+    label: String = t("fret-ui-studio-entity"),
     reference: String = "",
-    placeholder: String = "None (Entity)",
+    placeholder: String = t("fret-ui-studio-no-entity"),
     status: ReferenceFieldStatus? = null,
     subtitle: String = "",
     reason: String = "",
-    pending_label: String = "Resolving...",
+    pending_label: String = t("fret-ui-studio-resolving"),
     drag_state: ReferenceDragState = .Idle,
     read_only: Bool = false,
     disabled: Bool = false,

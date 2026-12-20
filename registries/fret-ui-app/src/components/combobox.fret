@@ -25,7 +25,11 @@ import {
     choice_results_limit,
 } from "./select.fret"
 
-import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import {
+    InteractiveSurfaceMotionSkin,
+    ElevatedSurfaceSkin,
+    PopupMotionSkin,
+} from "./overlay_motion.fret"
 
 // Selection metadata is independent of the existing host and virtual ChoiceItem schema.
 export struct SelectedItem {
@@ -40,12 +44,9 @@ skin ChipCloseSkin {
     align_x: .center
     align_y: .center
     radius: $AppTokens.radius.xs
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
 }
 
 export component Combobox(
@@ -54,22 +55,22 @@ export component Combobox(
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
     inout value: RowKey? = null,
-    label: String = "Option",
+    label: String = t("fret-ui-app-option"),
     description: String = "",
     error: String = "",
     required: Bool = false,
     required_message: String = "",
     message_mode: FieldMessageMode? = null,
-    placeholder: String = "Choose an option",
-    search_label: String = "Filter options",
+    placeholder: String = t("fret-ui-app-choose-option"),
+    search_label: String = t("fret-ui-app-filter-options"),
     selected_items: List<SelectedItem> = [],
     loading: Bool = false,
-    loading_label: String = "Loading…",
+    loading_label: String = t("fret-ui-app-loading"),
     load_error: String = "",
-    retry_label: String = "Retry",
+    retry_label: String = t("fret-ui-app-retry"),
     results_revision: Int? = null,
     query_revision: Int? = null,
-    empty_label: String = "No matching options",
+    empty_label: String = t("fret-ui-app-no-matching-options"),
     results_height: Int = 144,
     inout open: Bool? = null,
     disabled: Bool = false,
@@ -136,7 +137,7 @@ export component Combobox(
                     slot retry {
                         button(
                             a11y_label: retry_label,
-                            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                            skin: AppControl,
                             h: clamp(32dp, .fit, .unbounded),
                             disabled: disabled,
                         ) as export part retry: Skin<Paint> {
@@ -170,10 +171,10 @@ component ComboboxControl(
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
     inout value: RowKey? = null,
-    label: String = "Option",
+    label: String = t("fret-ui-app-option"),
     invalid: Bool = false,
-    placeholder: String = "Choose an option",
-    search_label: String = "Filter options",
+    placeholder: String = t("fret-ui-app-choose-option"),
+    search_label: String = t("fret-ui-app-filter-options"),
     selected_items: List<SelectedItem> = [],
     loading: Bool = false,
     load_error: String = "",
@@ -199,7 +200,7 @@ component ComboboxControl(
         when results_revision != null { results_revision: results_revision }
         row &trigger(
             w: 100%,
-            skin: FieldSkin(invalid: invalid, high_contrast: $env.prefers_high_contrast),
+            skin: FieldSkin(invalid: invalid),
             align_y: .center,
             disabled: disabled,
             a11y_label: label,
@@ -285,22 +286,22 @@ skin TagInputPopupSkin {
 export component TagInput(
     items: List<ChoiceItem>,
     remote: Bool = false,
-    remove_prefix: String = "Remove",
+    remove_prefix: String? = null,
     inout value: List<RowKey> = [],
-    label: String = "Tags",
+    label: String = t("fret-ui-app-tags"),
     description: String = "",
     error: String = "",
     message_mode: FieldMessageMode? = null,
-    placeholder: String = "Find tags",
+    placeholder: String = t("fret-ui-app-find-tags"),
     selected_items: List<SelectedItem>? = null,
     loading: Bool = false,
-    loading_label: String = "Loading…",
+    loading_label: String = t("fret-ui-app-loading"),
     load_error: String = "",
     show_error_retry: Bool = false,
-    retry_label: String = "Retry",
+    retry_label: String = t("fret-ui-app-retry"),
     results_revision: Int? = null,
     query_revision: Int? = null,
-    empty_label: String = "No matching tags",
+    empty_label: String = t("fret-ui-app-no-matching-tags"),
     results_height: Length? = null,
     inout open: Bool? = null,
     disabled: Bool = false,
@@ -372,7 +373,7 @@ export component TagInput(
                 slot retry {
                     button(
                         a11y_label: retry_label,
-                        skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                        skin: AppControl,
                         h: clamp(32dp, .fit, .unbounded),
                         disabled: disabled,
                     ) as export part retry: Skin<Paint> {
@@ -399,15 +400,15 @@ export component TagInput(
 component TagEditor(
     items: List<ChoiceItem>,
     remote: Bool = false,
-    remove_prefix: String = "Remove",
+    remove_prefix: String? = null,
     inout value: List<RowKey> = [],
-    label: String = "Tags",
+    label: String = t("fret-ui-app-tags"),
     description: String = "",
     error: String = "",
     message_mode: FieldMessageMode = .Auto,
     show_error_retry: Bool = false,
     retry_label: String,
-    placeholder: String = "Find tags",
+    placeholder: String = t("fret-ui-app-find-tags"),
     selected_items: List<SelectedItem> = [],
     loading: Bool = false,
     load_error: String = "",
@@ -424,6 +425,7 @@ component TagEditor(
     event dismiss()
     event create(String)
     let results_limit = choice_results_limit(results_height ?? 240dp)
+    let remote_prefix = remove_prefix ?? t("fret-ui-app-remove")
     let close_size = $env.pointer_coarse ? 44dp : 32dp
     let has_error = error != ""
     let replace_hint = message_mode == .ReplaceHint
@@ -434,7 +436,7 @@ component TagEditor(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         multiple: true,
-        remove_prefix: remove_prefix,
+        remove_prefix: remote ? remote_prefix : remove_prefix,
         local_filter: local_filter,
         close_on_select: close_on_select,
         selected_items: selected_items,
@@ -466,7 +468,7 @@ component TagEditor(
             forward_focus: &input,
             w: 100%,
             gap: $AppTokens.space.sm,
-            skin: FieldSkin(invalid: error != "", high_contrast: $env.prefers_high_contrast),
+            skin: FieldSkin(invalid: error != ""),
             h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
             aria_invalid: error != "",
         ) as export part frame: Skin<Paint> @visual_from(&input, .focused, .invalid, .disabled) {
@@ -474,7 +476,7 @@ component TagEditor(
                 if remote {
                     row(
                         w: clamp(0dp, .fit, 100%),
-                        skin: TagBorder(high_contrast: $env.prefers_high_contrast),
+                        skin: TagBorder,
                         pad_start: $AppTokens.space.sm,
                         gap: $AppTokens.space.xs,
                         align_y: .center,
@@ -495,7 +497,7 @@ component TagEditor(
                             skin: ChipCloseSkin,
                             size: close_size,
                             item_key: tag,
-                            a11y_label: remove_prefix,
+                            a11y_label: remote_prefix,
                         ) as export part chip_remove: Skin<Paint> {
                             icon(
                                 $Icons.close,
@@ -525,7 +527,7 @@ component TagEditor(
                             let label = item.label
                             row(
                                 w: clamp(0dp, .fit, 100%),
-                                skin: TagBorder(high_contrast: $env.prefers_high_contrast),
+                                skin: TagBorder,
                                 pad_start: $AppTokens.space.sm,
                                 gap: $AppTokens.space.xs,
                                 align_y: .center,
@@ -547,7 +549,10 @@ component TagEditor(
                                     skin: ChipCloseSkin,
                                     size: close_size,
                                     item_key: tag,
-                                    a11y_label: f"{remove_prefix} {label}",
+                                    a11y_label: remove_prefix == null ? t(
+                                        "fret-ui-app-remove-tag",
+                                        args: { label: label },
+                                    ) : f"{remove_prefix ?? ""} {label}",
                                 ) as export part chip_remove: Skin<Paint> {
                                     Icon(
                                         glyph: $Icons.close,
@@ -617,7 +622,7 @@ component TagEditor(
                 if show_error_retry && retry_label != "" {
                     button(
                         a11y_label: retry_label,
-                        skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                        skin: AppControl,
                         w: clamp(0dp, .fit, 100%),
                         h: clamp(32dp, .fit, .unbounded),
                         disabled: disabled,
@@ -662,6 +667,15 @@ component TagEditor(
     }
 }
 
+component AutocompleteInput(label: String, placeholder: String?) {
+    text_input(
+        w: 100%,
+        skin: FieldSkin,
+        placeholder: placeholder ?? t("fret-ui-app-start-typing"),
+        a11y_label: label,
+    ) as export part input: Skin<Paint, Typography>
+}
+
 export component Autocomplete<T>(
     items: List<ChoiceItem> = [],
     options: List<SelectOption<T>> = [],
@@ -669,16 +683,16 @@ export component Autocomplete<T>(
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
     inout! value: T,
-    label: String = "Search",
-    placeholder: String = "Start typing",
+    label: String = t("fret-ui-app-search"),
+    placeholder: String? = null,
     loading: Bool = false,
-    loading_label: String = "Loading…",
+    loading_label: String = t("fret-ui-app-loading"),
     error: String = "",
     results_revision: Int? = null,
     results_height: Int = 140,
     inout open: Bool? = null,
     disabled: Bool = false,
-    empty_label: String = "No matching options",
+    empty_label: String = t("fret-ui-app-no-matching-options"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Autocomplete {
     event dismiss()
@@ -701,12 +715,8 @@ export component Autocomplete<T>(
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         when results_revision != null { results_revision: results_revision }
         text(label, selectable: false)
-        text_input &input(
-            w: 100%,
-            skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
-            placeholder: placeholder,
-            a11y_label: label,
-        ) as export part input: Skin<Paint, Typography>
+        AutocompleteInput &input(label: label, placeholder: placeholder)
+            as export part input = input
         col(
             w: clamp(0dp, 272dp, 100vw),
             skin: [ElevatedSurfaceSkin, PopupMotionSkin],

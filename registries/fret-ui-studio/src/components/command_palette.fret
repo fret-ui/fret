@@ -38,13 +38,13 @@ keyframes command_palette_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 keyframes command_palette_enter { from { opacity: 0.0 } to { opacity: 1.0 } }
 
 export component CommandPalette(
-    palette_label: String = "Command palette",
-    search_label: String = "Search commands",
+    palette_label: String = t("fret-ui-studio-command-palette"),
+    search_label: String = t("fret-ui-studio-command-search"),
     inout open: Bool,
     inout query: String = "",
     commands: List<CommandItem>? = null,
     loading: Bool = false,
-    loading_label: String = "Loading…",
+    loading_label: String = t("fret-ui-studio-loading"),
     error: String = "",
     results_revision: Int? = null,
     ...root: Props<Layout, Paint, A11y>,
@@ -81,7 +81,11 @@ export component CommandPalette(
             row(skin: StudioButtonSkin, align_y: .center, a11y_label: palette_label)
                 as export part trigger: Skin<Paint> {
                 on click => emit self::open()
-                text("Commands", color: $StudioTokens.text.primary, selectable: false) {
+                text(
+                    t("fret-ui-studio-commands"),
+                    color: $StudioTokens.text.primary,
+                    selectable: false,
+                ) {
                     when .disabled { color: $StudioTokens.text.disabled }
                 }
             }
@@ -116,7 +120,7 @@ export component CommandPalette(
                 skin: StudioInputSkin,
                 value <=>? query ?? local_query using .change,
                 a11y_label: search_label,
-                placeholder: "Type a command…",
+                placeholder: t("fret-ui-studio-command-placeholder"),
             ) as export part input: Skin<Paint, Typography> {
                 on submit => emit self::submit()
             }
@@ -218,7 +222,7 @@ export component CommandPalette(
                     }
                 }
                 text(
-                    "No matching commands",
+                    t("fret-ui-studio-command-empty"),
                     color: $StudioTokens.text.secondary,
                     selectable: false,
                     a11y_role: .status,

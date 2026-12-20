@@ -24,8 +24,8 @@ keyframes spin_icon { from { rotate: 0deg } to { rotate: 360deg } }
 
 export component ProgressBar(
     value: Number? = null,
-    label: String = "Progress",
-    busy_label: String = "In progress",
+    label: String = t("fret-ui-app-progress"),
+    busy_label: String = t("fret-ui-app-in-progress"),
     show_value: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -89,8 +89,8 @@ export component ProgressBar(
 
 export component Progress(
     value: Number? = null,
-    label: String = "Progress",
-    busy_label: String = "In progress",
+    label: String = t("fret-ui-app-progress"),
+    busy_label: String = t("fret-ui-app-in-progress"),
     show_value: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -107,7 +107,7 @@ export component Progress(
 }
 
 export component Spinner(
-    label: String = "Loading",
+    label: String = t("fret-ui-app-spinner"),
     size: Length = 16dp,
     color: Color = $AppTokens.accent.brand,
     show_label: Bool = false,
@@ -142,14 +142,14 @@ fn meter_zone(reading: Number, low: Number, high: Number) -> Int {
 
 export component Meter(
     value: Number,
-    label: String = "Meter",
+    label: String = t("fret-ui-app-meter"),
     min: Int = 0,
     max: Int = 100,
     low: Number = min,
     high: Number = max,
     optimum: Number? = null,
     show_value: Bool = true,
-    invalid_reading: String = "Unavailable",
+    invalid_reading: String = t("fret-ui-app-unavailable"),
     value_text: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Meter {
@@ -210,7 +210,7 @@ export enum SparkTone { Neutral, Accent, Success, Warning, Danger }
 export component SparkBar(
     value: Number,
     max: Number = 100.0,
-    label: String = "Metric",
+    label: String = t("fret-ui-app-metric"),
     tone: SparkTone = .Neutral,
     bar_width: Int = 72,
     show_value: Bool = true,
@@ -263,7 +263,7 @@ export component SparkBar(
 export component CapacityMeter(
     value: Number,
     max: Number = 100.0,
-    label: String = "Capacity",
+    label: String = t("fret-ui-app-capacity"),
     value_text: String? = null,
     warn_at: Number = 0.7,
     danger_at: Number = 0.9,

@@ -6,10 +6,10 @@ import { Icon, Icons } from "@fret_ui/icons"
 import { AppTextSkin, FocusSkin } from "./button.fret"
 
 export component FileDropzone(
-    label: String = "Drop files here",
+    label: String = t("fret-ui-app-dropzone-label"),
     hint: String = "",
-    browse_label: String = "Browse files",
-    keyboard_hint: String = "Press Enter to browse for files.",
+    browse_label: String = t("fret-ui-app-dropzone-browse"),
+    keyboard_hint: String = t("fret-ui-app-dropzone-hint"),
     accept: String = "",
     multiple: Bool = true,
     max_files: Int? = null,

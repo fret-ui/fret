@@ -14,7 +14,7 @@ export skin JoinedButtonSkin(orientation: LayoutOrientation = .Horizontal) {
 }
 
 export component ButtonGroup(
-    label: String = "Actions",
+    label: String = t("fret-ui-app-actions"),
     orientation: LayoutOrientation = .Horizontal,
     attached: Bool = false,
     disabled: Bool = false,

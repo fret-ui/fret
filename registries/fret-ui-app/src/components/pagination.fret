@@ -22,13 +22,13 @@ fn page_window(current: Int, last: Int) -> List<Int> {
 }
 
 export component Pagination(
-    page_prefix: String = "Page",
+    page_prefix: String = t("fret-ui-app-page"),
     inout! page: Int,
     page_count: Int = 1,
     normalized_page: Int? = null,
-    label: String = "Pagination",
-    previous_label: String = "Previous",
-    next_label: String = "Next",
+    label: String = t("fret-ui-app-pagination"),
+    previous_label: String = t("fret-ui-app-previous"),
+    next_label: String = t("fret-ui-app-next"),
     disabled: Bool = false,
     show_pages: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,

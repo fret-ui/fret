@@ -6,7 +6,7 @@ import { LayoutOrientation } from "./separator.fret"
 import { AppTextSkin } from "./button.fret"
 
 export component Toolbar(
-    label: String = "Toolbar",
+    label: String = t("fret-ui-app-toolbar"),
     orientation: LayoutOrientation = .Horizontal,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,

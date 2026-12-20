@@ -64,12 +64,6 @@ struct TimelineModeChoice {
     label: String
 }
 
-const timeline_modes: List<TimelineModeChoice> = [
-    { id: "DopeSheet", label: "Dope Sheet" },
-    { id: "CurveEditor", label: "Curve" },
-    { id: "Split", label: "Split" },
-]
-
 skin TimelineReadoutSkin(primary: Bool = false) {
     h: clamp($StudioDensityTokens.density.input, .fit, 56dp)
     align_y: .center
@@ -137,7 +131,7 @@ component TimelineRuler(
                         bg: region.enabled ? $StudioTokens.accent.subtle : $StudioTokens.surface.hover,
                         hit: .opaque,
                         cursor: .grab,
-                        a11y_label: "Loop region",
+                        a11y_label: t("fret-ui-studio-loop-region"),
                     ) {
                         on click => emit self::loop_range_change(region.start, region.end)
                     }
@@ -152,7 +146,7 @@ component TimelineRuler(
                             hit: .opaque,
                             hit_slop: 3dp,
                             cursor: .ew_resize,
-                            a11y_label: "Loop start",
+                            a11y_label: t("fret-ui-studio-loop-start"),
                         ) as export part loop_start: Skin<Paint> {
                             on click => emit self::loop_range_change(region.start, region.end)
                         }
@@ -168,7 +162,7 @@ component TimelineRuler(
                             hit: .opaque,
                             hit_slop: 3dp,
                             cursor: .ew_resize,
-                            a11y_label: "Loop end",
+                            a11y_label: t("fret-ui-studio-loop-end"),
                         ) as export part loop_end: Skin<Paint> {
                             on click => emit self::loop_range_change(region.start, region.end)
                         }
@@ -234,7 +228,7 @@ component TimelineRuler(
 }
 
 component DopeSheetSurface(
-    tracks_label: String = "Keyframe tracks",
+    tracks_label: String = t("fret-ui-studio-keyframe-tracks"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::TimelineDopeSheet {
     render_slot(
@@ -250,7 +244,7 @@ component DopeSheetSurface(
 }
 
 component CurveEditorSurface(
-    curves_label: String = "Value curves",
+    curves_label: String = t("fret-ui-studio-value-curves"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::TimelineCurveEditor {
     render_slot(
@@ -298,10 +292,10 @@ component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout,
 }
 
 export component DopeSheet(
-    muted_label: String = "muted",
-    locked_label: String = "locked",
-    collapsed_label: String = "collapsed",
-    tracks_label: String = "Keyframe tracks",
+    muted_label: String = t("fret-ui-studio-track-muted"),
+    locked_label: String = t("fret-ui-studio-track-locked"),
+    collapsed_label: String = t("fret-ui-studio-track-collapsed"),
+    tracks_label: String = t("fret-ui-studio-keyframe-tracks"),
     rows: List<TimelineTrackRow> = [],
     ruler: List<TimelineRulerTick> = [],
     track_width: Length = 112dp,
@@ -323,7 +317,7 @@ export component DopeSheet(
         as export part sheet: Skin<Paint> {
         if show_ruler {
             TimelineRuler(
-                label: "Tracks",
+                label: t("fret-ui-studio-tracks"),
                 track_width: track_width,
                 ticks: ruler,
                 playhead: playhead,
@@ -370,7 +364,10 @@ export component DopeSheet(
                             tab_index: -1,
                             hit: .opaque,
                             selected: track.selected,
-                            a11y_label: f"Select {track.label}",
+                            a11y_label: t(
+                                "fret-ui-studio-select-label",
+                                args: { label: track.label },
+                            ),
                         ) {
                             when .focus_visible {
                                 outline: {
@@ -422,7 +419,10 @@ export component DopeSheet(
                                 hit: .passthrough
                             }
                             ToggleButton(
-                                label: track.muted ? "Muted" : f"Mute {track.label}",
+                                label: track.muted ? t("fret-ui-studio-muted") : t(
+                                    "fret-ui-studio-mute-label",
+                                    args: { label: track.label },
+                                ),
                                 icon: $Icons.volume_off,
                                 checked: track.muted,
                                 size: action_size,
@@ -430,7 +430,10 @@ export component DopeSheet(
                                 on change(next) => emit self::track_mute(track.id, next)
                             }
                             ToggleButton(
-                                label: track.locked ? "Locked" : f"Lock {track.label}",
+                                label: track.locked ? t("fret-ui-studio-locked") : t(
+                                    "fret-ui-studio-lock-label",
+                                    args: { label: track.label },
+                                ),
                                 icon: $Icons.lock,
                                 checked: track.locked,
                                 size: action_size,
@@ -441,7 +444,7 @@ export component DopeSheet(
                     }
                 }
             }
-            StudioCanvas(label: "Dope sheet", cursor: .crosshair)
+            StudioCanvas(label: t("fret-ui-studio-dope-sheet-canvas"), cursor: .crosshair)
                 as export part canvas = canvas: Skin<Paint> {
                 fill render {
                     DopeSheetSurface(tracks_label: tracks_label)
@@ -455,7 +458,7 @@ export component DopeSheet(
 }
 
 export component CurveEditor(
-    curves_label: String = "Value curves",
+    curves_label: String = t("fret-ui-studio-value-curves"),
     ruler: List<TimelineRulerTick> = [],
     track_width: Length = 112dp,
     show_ruler: Bool = true,
@@ -472,7 +475,7 @@ export component CurveEditor(
         as export part editor: Skin<Paint> {
         if show_ruler {
             TimelineRuler(
-                label: "Curves",
+                label: t("fret-ui-studio-curves"),
                 track_width: track_width,
                 ticks: ruler,
                 playhead: playhead,
@@ -495,10 +498,14 @@ export component CurveEditor(
                 border_end_color: $StudioTokens.border.separator,
             ) as export part channels: Skin<Paint> {
                 slot channels {
-                    text("Value", color: $StudioTokens.text.secondary, selectable: false)
+                    text(
+                        t("fret-ui-studio-value"),
+                        color: $StudioTokens.text.secondary,
+                        selectable: false,
+                    )
                 }
             }
-            StudioCanvas(label: "Value curves", cursor: .crosshair)
+            StudioCanvas(label: t("fret-ui-studio-value-curves"), cursor: .crosshair)
                 as export part canvas = canvas: Skin<Paint> {
                 fill render {
                     CurveEditorSurface(curves_label: curves_label)
@@ -532,7 +539,10 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
         }
         on change(next) => emit self::change(next)
         text(
-            checked ? f"{label} on" : f"{label} off",
+            checked ? t("fret-ui-studio-toggle-on", args: { label: label }) : t(
+                "fret-ui-studio-toggle-off",
+                args: { label: label },
+            ),
             color: checked ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
             selectable: false,
         )
@@ -540,11 +550,16 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
 }
 
 component TimelineModeControl(
-    view_label: String = "Timeline view",
+    view_label: String = t("fret-ui-studio-timeline-view"),
     inout mode: String = "DopeSheet",
 ) wraps headless::RadioGroup {
     event change(mode: String)
 
+    let timeline_modes: List<TimelineModeChoice> = [
+        { id: "DopeSheet", label: t("fret-ui-studio-dope-sheet") },
+        { id: "CurveEditor", label: t("fret-ui-studio-curve") },
+        { id: "Split", label: t("fret-ui-studio-split") },
+    ]
     row(
         w: .fit,
         gap: $StudioTokens.space.xs,
@@ -575,7 +590,7 @@ component TimelineModeControl(
 
 // Keep both render slots mounted across mode switches. Only Split exposes a focusable divider.
 component TimelineSplitPanel(
-    resize_label: String = "Resize timeline panes",
+    resize_label: String = t("fret-ui-studio-resize-timeline"),
     mode: String,
     inout split_ratio: Number = 0.5,
 ) wraps headless::SplitPane {
@@ -635,13 +650,13 @@ component TimelineSplitPanel(
 }
 
 export component TimelineEditor(
-    muted_label: String = "muted",
-    locked_label: String = "locked",
-    collapsed_label: String = "collapsed",
-    tracks_label: String = "Keyframe tracks",
-    curves_label: String = "Value curves",
-    view_label: String = "Timeline view",
-    resize_label: String = "Resize timeline panes",
+    muted_label: String = t("fret-ui-studio-track-muted"),
+    locked_label: String = t("fret-ui-studio-track-locked"),
+    collapsed_label: String = t("fret-ui-studio-track-collapsed"),
+    tracks_label: String = t("fret-ui-studio-keyframe-tracks"),
+    curves_label: String = t("fret-ui-studio-value-curves"),
+    view_label: String = t("fret-ui-studio-timeline-view"),
+    resize_label: String = t("fret-ui-studio-resize-timeline"),
     range_label: String? = null,
     inout mode: String = "DopeSheet",
     inout split_ratio: Number = 0.5,
@@ -717,19 +732,27 @@ export component TimelineEditor(
                 ) {
                     if show_transport {
                         row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
-                            IconButton(label: "Step back", icon: $Icons.chevron_left) {
+                            IconButton(
+                                label: t("fret-ui-studio-step-back"),
+                                icon: $Icons.chevron_left,
+                            ) {
                                 on activate => emit self::step_back()
                             }
                             IconButton(
-                                label: playing ? "Pause" : "Play",
+                                label: playing ? t("fret-ui-studio-pause") : t(
+                                    "fret-ui-studio-play",
+                                ),
                                 icon: playing ? $Icons.pause : $Icons.play,
                             ) {
                                 on activate => emit self::play_pause()
                             }
-                            IconButton(label: "Stop", icon: $Icons.stop) {
+                            IconButton(label: t("fret-ui-studio-stop"), icon: $Icons.stop) {
                                 on activate => emit self::stop()
                             }
-                            IconButton(label: "Step forward", icon: $Icons.chevron_right) {
+                            IconButton(
+                                label: t("fret-ui-studio-step-forward"),
+                                icon: $Icons.chevron_right,
+                            ) {
                                 on activate => emit self::step_forward()
                             }
                         }
@@ -737,7 +760,10 @@ export component TimelineEditor(
                     row(skin: TimelineReadoutSkin(primary: true), direction: .ltr)
                         as export part playhead: Skin<Paint, Typography> {
                         text(
-                            timecode ?? f"Frame {round(playhead * fps):.0}",
+                            timecode ?? t(
+                                "fret-ui-studio-frame",
+                                args: { label: f"{round(playhead * fps):.0}" },
+                            ),
                             key: "timeline-playhead",
                             color: $StudioTokens.text.primary,
                             selectable: false,
@@ -745,7 +771,10 @@ export component TimelineEditor(
                     }
                     row(skin: TimelineReadoutSkin, direction: .ltr) {
                         text(
-                            fps == round(fps) ? f"{fps:.0} fps" : f"{fps:.2} fps",
+                            fps == round(fps) ? t(
+                                "fret-ui-studio-fps",
+                                args: { label: f"{fps:.0}" },
+                            ) : t("fret-ui-studio-fps", args: { label: f"{fps:.2}" }),
                             color: $StudioTokens.text.secondary,
                             selectable: false,
                         )
@@ -769,10 +798,10 @@ export component TimelineEditor(
                     gap: $StudioTokens.space.sm,
                 ) {
                     when container.w >= 460dp { grid_col: 3; col_span: 1; grid_row: 1 }
-                    TimelineToggle(label: "Loop", checked: loop_enabled) {
+                    TimelineToggle(label: t("fret-ui-studio-loop"), checked: loop_enabled) {
                         on change(next) => emit self::loop_change(next)
                     }
-                    TimelineToggle(label: "Snap", checked: snap_enabled) {
+                    TimelineToggle(label: t("fret-ui-studio-snap"), checked: snap_enabled) {
                         on change(next) => emit self::snap_change(next)
                     }
                     row(skin: TimelineReadoutSkin, direction: .ltr) {
@@ -793,7 +822,7 @@ export component TimelineEditor(
         }
         if mode == "Split" {
             TimelineRuler(
-                label: "Tracks",
+                label: t("fret-ui-studio-tracks"),
                 track_width: track_width,
                 ticks: ruler,
                 playhead: playhead,
@@ -848,7 +877,11 @@ export component TimelineEditor(
                     on loop_range_change(start, end) => emit self::loop_range_change(start, end)
                     fill channels {
                         slot channels {
-                            text("Value", color: $StudioTokens.text.secondary, selectable: false)
+                            text(
+                                t("fret-ui-studio-value"),
+                                color: $StudioTokens.text.secondary,
+                                selectable: false,
+                            )
                         }
                     }
                     fill canvas {
@@ -867,7 +900,10 @@ export component TimelineEditor(
                 pad_start: track_width,
                 bg: $StudioTokens.surface.track,
                 hit: .opaque,
-                a11y_label: range_label ?? f"Visible time {range_start} to {range_end}",
+                a11y_label: range_label ?? t(
+                    "fret-ui-studio-visible-time",
+                    args: { start: range_start, end: range_end },
+                ),
             ) as export part range_bar: Skin<Paint> {
                 on click => emit self::range_change(bar.domain_start, bar.domain_end)
                 row(w: 1fr, h: 1fr, direction: .ltr, hit: .passthrough) {
@@ -886,7 +922,7 @@ export component TimelineEditor(
                         bg: $StudioTokens.border.strong,
                         hit: .opaque,
                         cursor: .grab,
-                        a11y_label: "Pan visible range",
+                        a11y_label: t("fret-ui-studio-pan-range"),
                     ) {
                         on click => emit self::range_change(range_start, range_end)
                         frame(
@@ -897,7 +933,7 @@ export component TimelineEditor(
                             hit: .opaque,
                             hit_slop: 2dp,
                             cursor: .ew_resize,
-                            a11y_label: "Resize visible range start",
+                            a11y_label: t("fret-ui-studio-resize-range-start"),
                         ) {
                             on click => emit self::range_change(range_start, range_end)
                         }
@@ -909,7 +945,7 @@ export component TimelineEditor(
                             hit: .opaque,
                             hit_slop: 2dp,
                             cursor: .ew_resize,
-                            a11y_label: "Resize visible range end",
+                            a11y_label: t("fret-ui-studio-resize-range-end"),
                         ) {
                             on click => emit self::range_change(range_start, range_end)
                         }

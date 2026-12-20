@@ -60,7 +60,7 @@ export component StatusIcon(
 }
 
 export component Badge(
-    label: String = "Ready",
+    label: String = t("fret-ui-app-ready"),
     tone: StatusTone = .Info,
     dot: Bool = false,
     pill: Bool = false,

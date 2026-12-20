@@ -152,7 +152,7 @@ component OutlinerGuides(visible: Bool) {
 export component OutlinerRow(
     lock_visible: Bool = false,
     layer_visible: Bool = false,
-    label: String = "Object",
+    label: String = t("fret-ui-studio-object"),
     row_key: RowKey = 0u64,
     compact: Bool = false,
     indent: Length = 0dp,
@@ -293,7 +293,7 @@ export(package) fn outliner_pool_row_height(text_scale: Number, coarse: Bool) ->
 export(package) component OutlinerPoolRow(
     lock_visible: Bool = false,
     layer_visible: Bool = false,
-    label: String = "Object",
+    label: String = t("fret-ui-studio-object"),
     label_stem: String = "",
     label_suffix: String = "",
     row_key: String = "",

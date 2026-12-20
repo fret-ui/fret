@@ -36,7 +36,7 @@ skin BreadcrumbButtonSkin {
 export component Breadcrumb(
     icon_names: List<String?> = [],
     items: List<BreadcrumbItem> = [],
-    label: String = "Location",
+    label: String = t("fret-ui-studio-location"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(RowKey)

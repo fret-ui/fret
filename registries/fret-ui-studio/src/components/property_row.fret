@@ -34,15 +34,6 @@ fn keyframe_ink(keyframe_state: KeyframeState) -> Color {
     }
 }
 
-fn keyframe_caption(keyframe_state: KeyframeState) -> String {
-    match keyframe_state {
-        .Keyed => "Keyed",
-        .Animated => "Animated",
-        .Driven => "Driven",
-        .None => "",
-    }
-}
-
 export component PropertyGroup(
     label: String,
     label_ratio: Ratio = 0.34,
@@ -82,7 +73,12 @@ export(package) component PropertyEditor(...root: Props<Layout, Paint, A11y>) wr
 }
 
 component KeyframeDiamond(label: String, mark: KeyframeState) {
-    let caption = keyframe_caption(mark)
+    let caption = match mark {
+        .Keyed => t("fret-ui-studio-keyed"),
+        .Animated => t("fret-ui-studio-animated"),
+        .Driven => t("fret-ui-studio-driven"),
+        .None => "",
+    }
     frame(
         key: "keyframe-diamond",
         w: 9dp,
@@ -132,9 +128,9 @@ component PropertyActionButton(
 }
 
 export component PropertyRow(
-    read_only_label: String = "Read only",
-    mixed_label: String = "Mixed values",
-    label: String = "Property",
+    read_only_label: String = t("fret-ui-studio-read-only"),
+    mixed_label: String = t("fret-ui-studio-mixed-values"),
+    label: String = t("fret-ui-studio-property"),
     label_indent: Length = 0dp,
     channels: Int = 0,
     // The override marker and reset affordance describe stored overrides.
@@ -266,7 +262,7 @@ export component PropertyRow(
                                     $env.pointer_coarse,
                                     $StudioDensityTokens.density.row,
                                 ),
-                                label: f"Copy {label}",
+                                label: t("fret-ui-studio-copy-label", args: { label: label }),
                                 icon: $Icons.copy,
                                 disabled: disabled,
                             ) as export part copy = trigger: Skin<Paint> {
@@ -284,7 +280,7 @@ export component PropertyRow(
                     if show_reset {
                         PropertyActionButton(
                             key: "reset",
-                            label: f"Revert {label}",
+                            label: t("fret-ui-studio-revert-label", args: { label: label }),
                             icon: $Icons.reset,
                             icon_color: $StudioTokens.override.bar,
                             disabled: disabled || read_only,
@@ -297,7 +293,7 @@ export component PropertyRow(
                             key: "keyframe",
                             mark: keyframe_state,
                             field_name: label,
-                            label: f"Keyframe {label}",
+                            label: t("fret-ui-studio-keyframe-label", args: { label: label }),
                             icon: $Icons.keyframe,
                             icon_color: keyframe_ink(keyframe_state),
                             disabled: disabled || read_only || keyframe_state == .Driven,
@@ -321,7 +317,7 @@ export component PropertyRow(
             ) {
                 if mixed {
                     text(
-                        "Mixed",
+                        t("fret-ui-studio-mixed"),
                         key: "mixed",
                         color: $StudioTokens.status.warning,
                         selectable: false,
@@ -330,7 +326,12 @@ export component PropertyRow(
                     )
                 }
                 if keyframe_state == .Driven {
-                    let status = keyframe_caption(keyframe_state)
+                    let status = match keyframe_state {
+                        .Keyed => t("fret-ui-studio-keyed"),
+                        .Animated => t("fret-ui-studio-animated"),
+                        .Driven => t("fret-ui-studio-driven"),
+                        .None => "",
+                    }
                     text(
                         status,
                         color: keyframe_ink(keyframe_state),
@@ -357,9 +358,9 @@ export component PropertyRow(
 }
 
 export component ColorField(
-    label: String = "Color",
+    label: String = t("fret-ui-studio-color"),
     swatch: Color = $StudioTokens.accent.primary,
-    caption: String = "Edit color",
+    caption: String = t("fret-ui-studio-edit-color"),
     hdr: Bool = false,
     exposure: String? = null,
     disabled: Bool = false,
@@ -417,9 +418,9 @@ export component ColorField(
 }
 
 export component AssetReferenceField(
-    label: String = "Asset",
+    label: String = t("fret-ui-studio-asset"),
     reference: String = "",
-    placeholder: String = "Choose asset…",
+    placeholder: String = t("fret-ui-studio-choose-asset"),
     disabled: Bool = false,
     reason: String = "",
     ...root: Props<Layout, Paint, A11y>,

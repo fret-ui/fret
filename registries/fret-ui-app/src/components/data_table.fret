@@ -111,7 +111,10 @@ component TableRow(
         role: .row,
         focusable: true,
         hit: .opaque,
-        a11y_label: len(row.cells) > 0 ? row.cells[0].label : f"Row {row.id}",
+        a11y_label: len(row.cells) > 0 ? row.cells[0].label : t(
+            "fret-ui-app-table-row",
+            args: { id: f"{row.id}" },
+        ),
     ) as export part row: Skin<Paint, Typography> {
         on click => emit self::select(row.id)
         when selected == row.id { selected: true }
@@ -150,7 +153,7 @@ component SortHeading(label: String, direction: SortDirection) {
 }
 
 export component DataTable(
-    label: String = "Data table",
+    label: String = t("fret-ui-app-data-table"),
     variant: DataTableVariant = .Default,
     row_height: Int = 30,
     viewport_height: Int = 96,
@@ -165,7 +168,7 @@ export component DataTable(
     loading: Bool = false,
     empty: Bool = false,
     show_header: Bool = true,
-    empty_label: String = "No rows",
+    empty_label: String = t("fret-ui-app-no-rows"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(row: RowKey)

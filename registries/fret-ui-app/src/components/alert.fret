@@ -4,7 +4,7 @@ import { AppTokens } from "../themes/light.fret"
 import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "./badge.fret"
 
 export component Alert(
-    title: String = "Notice",
+    title: String = t("fret-ui-app-notice"),
     description: String = "",
     tone: StatusTone = .Info,
     show_actions: Bool = true,

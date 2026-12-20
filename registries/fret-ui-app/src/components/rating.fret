@@ -55,7 +55,7 @@ export component Rating(
     allow_clear: Bool = false,
     read_only: Bool = false,
     disabled: Bool = false,
-    a11y_label: String = "Rating",
+    a11y_label: String = t("fret-ui-app-rating"),
     item_label: String = "",
     show_value: Bool = false,
     aria_invalid: Bool = false,

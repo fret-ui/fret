@@ -11,7 +11,12 @@ import { DialogPresentation } from "./dialog.fret"
 
 import { OptionSkin } from "./select.fret"
 
-import { ElevatedSurfaceSkin, OverlayTitleSkin, ModalMotionSkin } from "./overlay_motion.fret"
+import {
+    modal_scrim,
+    ElevatedSurfaceSkin,
+    OverlayTitleSkin,
+    ModalMotionSkin,
+} from "./overlay_motion.fret"
 
 export struct CommandItem {
     id: RowKey,
@@ -207,11 +212,8 @@ component CommandPalettePanel(
     row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
         text(title, w: 1fr, skin: OverlayTitleSkin, selectable: false)
         if show_close {
-            frame(
-                key: "command_palette_close",
-                skin: AppControl(high_contrast: $env.prefers_high_contrast),
-                a11y_label: close_label,
-            ) as export part close: Skin<Paint> {
+            frame(key: "command_palette_close", skin: AppControl, a11y_label: close_label)
+                as export part close: Skin<Paint> {
                 Icon(glyph: $Icons.close, color: $AppTokens.text.secondary, a11y: .decorative)
             }
         }
@@ -219,7 +221,7 @@ component CommandPalettePanel(
     text_input(
         key: "command_palette_search",
         w: 100%,
-        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+        skin: FieldSkin,
         value <=>? query using .change,
         placeholder: search_label,
         a11y_label: search_label,
@@ -283,32 +285,33 @@ export component CommandPalette(
     inout open: Bool = false,
     presentation: DialogPresentation = .Modal,
     show_trigger: Bool = true,
-    title: String = "Command palette",
-    trigger_label: String = "Open command palette",
-    close_label: String = "Close",
-    search_label: String = "Search commands",
-    empty_label: String = "No matching commands",
+    title: String = t("fret-ui-app-command-palette"),
+    trigger_label: String = t("fret-ui-app-command-open"),
+    close_label: String = t("fret-ui-app-close"),
+    search_label: String = t("fret-ui-app-command-search"),
+    empty_label: String = t("fret-ui-app-command-empty"),
     loading: Bool = false,
-    loading_label: String = "Loading…",
+    loading_label: String = t("fret-ui-app-loading"),
     error: String = "",
     results_revision: Int? = null,
     placement_inset: Length = 0px,
     results_height: Int = 288,
     show_close: Bool = false,
     show_footer_hints: Bool = true,
-    footer_hint: String = "Up/Down Navigate · Enter Run · Esc Close",
+    footer_hint: String = t("fret-ui-app-command-hint"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette {
     event open()
     event dismiss()
     event select(RowKey)
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     let empty_items: List<CommandItem> = []
     let rows = items ?? empty_items
     let result_matches = matches ?? (query == "" ? rows : empty_items)
     CommandPaletteSurface(
         embedded: presentation == .Embedded,
         title: title,
-        backdrop_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
+        backdrop_blur: scrim.blur,
         loading: loading,
         error: error != "",
         results_revision: results_revision,
@@ -318,14 +321,14 @@ export component CommandPalette(
         placement_inset: placement_inset,
         presentation: presentation == .Embedded ? "embedded" : "modal",
         authored_results: virtualized || items != null || matches != null,
-        scrim_color: $AppTokens.scrim.modal,
+        scrim_color: scrim.color,
     ) as export part root = root: Skin<Paint> {
         export part content = content
         on dismiss => emit self::dismiss()
         fill trigger {
             row &palette_trigger(
                 key: "command_palette_trigger",
-                skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                skin: AppControl,
                 w: .fit,
                 align_y: .center,
                 a11y_label: trigger_label,

@@ -22,6 +22,81 @@ use crate::{
 };
 
 #[test]
+fn interactive_surfaces_inherit_fast_hover_and_instant_press() {
+    for theme in crate::palette::APP_THEMES {
+        let mut ui = mount(
+            "app",
+            theme,
+            r#"import "@fret_ui/app/core""#,
+            "Checkbox()",
+            DataStore::new(),
+        );
+        ui.tree.set_reduced_motion(false);
+        ui.pump_until_settled().unwrap();
+        let trigger = keyed(&ui, "checkbox");
+        let point = center(&ui, trigger);
+        let palette = registry_palette("app", theme);
+        let background = |ui: &FretTester| ui.tree.style(trigger).unwrap().background;
+        let resting = background(&ui);
+        ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point));
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(40)).unwrap();
+        let middle = background(&ui);
+        assert_ne!(middle, resting, "{theme}");
+        assert_ne!(middle, palette("$surface.hover"), "{theme}");
+        ui.pump(Duration::from_millis(40)).unwrap();
+        assert_eq!(background(&ui), palette("$surface.hover"), "{theme}");
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point));
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(background(&ui), palette("$surface.pressed"), "{theme}");
+    }
+}
+
+#[test]
+fn modal_scrim_tracks_surface_preferences_for_all_app_overlays() {
+    for name in [
+        "Dialog",
+        "ConfirmDialog",
+        "CommandPalette",
+        "Sheet",
+        "Drawer",
+    ] {
+        let mut ui = mount(
+            "app",
+            "light",
+            r#"import "@fret_ui/app/core"
+            state opened: Bool = true"#,
+            &format!("{name}(open <=> opened)"),
+            DataStore::new(),
+        );
+        for (high, reduced, blur) in [
+            (false, false, 8.0),
+            (true, false, 0.0),
+            (false, true, 0.0),
+            (false, false, 8.0),
+        ] {
+            let mut environment = crate::craft_harness::surface_environment([360.0, 420.0]);
+            environment.high_contrast = high;
+            environment.reduced_transparency = reduced;
+            environment.reduced_motion = Some(true);
+            ui.set_environment(environment);
+            ui.pump(Duration::ZERO).unwrap();
+            let layer = ui.tree.surface_layers(ui.root()).next().expect(name);
+            assert_eq!(layer.kind, LayerKind::Modal, "{name}");
+            assert_eq!(
+                layer.scrim_color,
+                registry_palette("app", "light")("$scrim.modal"),
+                "{name}"
+            );
+            assert_eq!(
+                layer.backdrop_blur, blur,
+                "{name}, high={high}, reduced={reduced}"
+            );
+        }
+    }
+}
+
+#[test]
 fn number_field_stepper_uses_the_uncommitted_display_value() {
     let mut store = DataStore::new();
     let amount = store.path("amount");

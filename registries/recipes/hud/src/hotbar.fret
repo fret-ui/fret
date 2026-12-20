@@ -90,7 +90,7 @@ component HotbarTrigger(
         quantity != null ? f"{quantity ?? ""}, {time}" : time
     ) : quantity
     col &trigger(
-        skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
+        skin: HudActionSkin,
         h: max(68dp * $GameViewportTokens.scale, 4.25rem + 24dp),
         w: clamp(68dp * $GameViewportTokens.scale, .fit, 180dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs,

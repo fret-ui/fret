@@ -15,7 +15,7 @@ export struct StepItem {
 export component Stepper(
     steps: List<StepItem> = [],
     current: RowKey? = null,
-    label: String = "Steps",
+    label: String = t("fret-ui-app-steps"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event request_step(RowKey)
@@ -69,7 +69,7 @@ export component Stepper(
                 fill suffix {
                     if step.completed {
                         text &completed(
-                            "Completed",
+                            t("fret-ui-app-completed"),
                             font_size: $AppTokens.font.size_xs,
                             selectable: false,
                         )

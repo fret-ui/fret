@@ -197,10 +197,11 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
     }
 }
 
-skin InspectorOptionSkin(high_contrast: Bool) {
+skin InspectorOptionSkin {
     ...StudioSelectionSkin
     border: { width: 0px, color: #0000 }
-    border_start_width: high_contrast ? 4dp : $StudioTokens.border.choice_focus_width
+    border_start_width: $StudioTokens.border.choice_focus_width
+    when .high_contrast { border_start_width: 4dp }
     when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.text } }
     when .active && !.pressed {
         bg: $StudioTokens.surface.hover
@@ -227,7 +228,7 @@ component InspectorChoiceField(
             a11y_description: reason,
         ) as part trigger {
             text(
-                "Choose value",
+                t("fret-ui-studio-choose-value"),
                 w: 1fr,
                 truncate: true,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
@@ -269,7 +270,7 @@ component InspectorChoiceField(
                 row(
                     w: 1fr,
                     align_y: .center,
-                    skin: InspectorOptionSkin(high_contrast: $env.prefers_high_contrast),
+                    skin: InspectorOptionSkin,
                     item_key: choice.id,
                     a11y_label: choice.label,
                 ) as part option {
@@ -307,7 +308,7 @@ component InspectorTextField(
             disabled: disabled,
             a11y_label: label,
             a11y_description: reason,
-            placeholder: mixed ? "Mixed" : "",
+            placeholder: mixed ? t("fret-ui-studio-mixed") : "",
         ) as part input
     }
 }
@@ -353,10 +354,10 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                     settings: {
                         label: "↔",
                         accessible_name: field.label,
-                        reason: field.status.mixed ? "Mixed" : reason,
+                        reason: field.status.mixed ? t("fret-ui-studio-mixed") : reason,
                         disabled: disabled,
                         read_only: read_only,
-                        placeholder: field.status.mixed ? "Mixed" : "—",
+                        placeholder: field.status.mixed ? t("fret-ui-studio-mixed") : "—",
                         min: field.numeric.min,
                         max: field.numeric.max,
                         soft_min: field.status.mixed ? field.numeric.mixed_min : field.numeric.soft_min,
@@ -470,7 +471,10 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                             on activate => emit self::asset_choose(field.id, field.path)
                         }
                         if reference != "" && !locked {
-                            IconButton(label: f"Clear {field.label}", icon: $Icons.close) {
+                            IconButton(
+                                label: t("fret-ui-studio-clear-label", args: { label: field.label }),
+                                icon: $Icons.close,
+                            ) {
                                 on activate => emit self::asset_clear(field.id, field.path)
                             }
                         }
@@ -480,10 +484,12 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
             .Collection => {
                 slot collection(field: field) {
                     let collection_caption = match field.kind {
-                        .List => f"list ({field.count})",
-                        .Map => f"map ({field.count})",
-                        .Optional => field.count > 0 ? "some" : "none",
-                        _ => f"record ({field.count})",
+                        .List => t("fret-ui-studio-list", args: { label: f"{field.count}" }),
+                        .Map => t("fret-ui-studio-map", args: { label: f"{field.count}" }),
+                        .Optional => field.count > 0 ? t("fret-ui-studio-some") : t(
+                            "fret-ui-studio-none",
+                        ),
+                        _ => t("fret-ui-studio-record", args: { label: f"{field.count}" }),
                     }
                     flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                         text(
@@ -497,7 +503,13 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                             match field.kind {
                                 .Optional => {
                                     if field.count == 0 {
-                                        IconButton(label: f"Set {field.label}", icon: $Icons.plus) {
+                                        IconButton(
+                                            label: t(
+                                                "fret-ui-studio-set-label",
+                                                args: { label: field.label },
+                                            ),
+                                            icon: $Icons.plus,
+                                        ) {
                                             on activate => emit self::collection_set_present(
                                                 target_path,
                                                 true,
@@ -505,7 +517,10 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                                         }
                                     } else {
                                         IconButton(
-                                            label: f"Clear {field.label}",
+                                            label: t(
+                                                "fret-ui-studio-clear-label",
+                                                args: { label: field.label },
+                                            ),
                                             icon: $Icons.minus,
                                         ) {
                                             on activate => emit self::collection_set_present(
@@ -516,12 +531,21 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                                     }
                                 }
                                 .List => {
-                                    IconButton(label: f"Add to {field.label}", icon: $Icons.plus) {
+                                    IconButton(
+                                        label: t(
+                                            "fret-ui-studio-add-to",
+                                            args: { label: field.label },
+                                        ),
+                                        icon: $Icons.plus,
+                                    ) {
                                         on activate => emit self::collection_add(target_path)
                                     }
                                     if field.count > 0 {
                                         IconButton(
-                                            label: f"Remove from {field.label}",
+                                            label: t(
+                                                "fret-ui-studio-remove-from",
+                                                args: { label: field.label },
+                                            ),
                                             icon: $Icons.minus,
                                         ) {
                                             on activate => emit self::collection_remove(
@@ -532,7 +556,10 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                                     }
                                     if field.count > 1 {
                                         IconButton(
-                                            label: f"Move item up in {field.label}",
+                                            label: t(
+                                                "fret-ui-studio-move-up",
+                                                args: { label: field.label },
+                                            ),
                                             icon: $Icons.chevron_up,
                                         ) {
                                             on activate => emit self::collection_move(
@@ -542,7 +569,10 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                                             )
                                         }
                                         IconButton(
-                                            label: f"Move item down in {field.label}",
+                                            label: t(
+                                                "fret-ui-studio-move-down",
+                                                args: { label: field.label },
+                                            ),
                                             icon: $Icons.chevron_down,
                                         ) {
                                             on activate => emit self::collection_move(
@@ -554,12 +584,21 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
                                     }
                                 }
                                 .Map => {
-                                    IconButton(label: f"Add to {field.label}", icon: $Icons.plus) {
+                                    IconButton(
+                                        label: t(
+                                            "fret-ui-studio-add-to",
+                                            args: { label: field.label },
+                                        ),
+                                        icon: $Icons.plus,
+                                    ) {
                                         on activate => emit self::collection_add(target_path)
                                     }
                                     if field.count > 0 {
                                         IconButton(
-                                            label: f"Remove from {field.label}",
+                                            label: t(
+                                                "fret-ui-studio-remove-from",
+                                                args: { label: field.label },
+                                            ),
                                             icon: $Icons.minus,
                                         ) {
                                             on activate => emit self::collection_remove(
@@ -577,7 +616,11 @@ component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
             }
             .Unavailable => {
                 if len(field.channels) == 0 {
-                    text("Unavailable", color: $StudioTokens.text.secondary, selectable: false)
+                    text(
+                        t("fret-ui-studio-unavailable"),
+                        color: $StudioTokens.text.secondary,
+                        selectable: false,
+                    )
                 }
             }
         }
@@ -628,8 +671,8 @@ component InspectorChannelField(
             label: channel.label,
             axis: channel.axis,
             accessible_name: channel.label == "" ? field_label : f"{field_label} {channel.label}",
-            reason: channel.mixed ? "Mixed" : channel.reason,
-            placeholder: channel.mixed ? "Mixed" : "—",
+            reason: channel.mixed ? t("fret-ui-studio-mixed") : channel.reason,
+            placeholder: channel.mixed ? t("fret-ui-studio-mixed") : "—",
             min: numeric.min,
             max: numeric.max,
             soft_min: channel.mixed ? channel.mixed_min : numeric.soft_min,
@@ -652,8 +695,8 @@ component InspectorChannelField(
 }
 
 export component WorkbenchInspector(
-    inspector_label: String = "Property inspector",
-    filter_label: String = "Filter properties",
+    inspector_label: String = t("fret-ui-studio-property-inspector"),
+    filter_label: String = t("fret-ui-studio-filter-properties"),
     model: InspectorModel = {},
     inout query: String = "",
     pinned: Bool = false,
@@ -713,7 +756,9 @@ export component WorkbenchInspector(
             }
             ToggleButton(
                 key: "inspector-pin",
-                label: pinned ? "Follow selection" : "Pin inspector",
+                label: pinned ? t("fret-ui-studio-follow-selection") : t(
+                    "fret-ui-studio-pin-inspector",
+                ),
                 icon: $Icons.pin,
                 checked: pinned,
                 disabled: disabled || (!pinned && len(model.targets) == 0),
@@ -739,7 +784,9 @@ export component WorkbenchInspector(
                 provide studio_label_ratio: label_ratio
                 if len(model.groups) == 0 {
                     text(
-                        len(model.targets) == 0 ? "No selection" : "No matching properties",
+                        len(model.targets) == 0 ? t("fret-ui-studio-no-selection") : t(
+                            "fret-ui-studio-no-matching-properties",
+                        ),
                         w: 1fr,
                         pad: $StudioTokens.space.md,
                         color: $StudioTokens.text.secondary,
@@ -888,8 +935,8 @@ export component WorkbenchInspector(
 }
 
 export component PropertyInspector(
-    inspector_label: String = "Property inspector",
-    filter_label: String = "Filter properties",
+    inspector_label: String = t("fret-ui-studio-property-inspector"),
+    filter_label: String = t("fret-ui-studio-filter-properties"),
     model: InspectorModel = {},
     inout query: String = "",
     pinned: Bool = false,

@@ -12,7 +12,7 @@ fn resolved_track_radius(radius_md: Length, radius_full: Length, track_height: L
 
 export component Switch(
     inout checked: Bool = false,
-    label: String = "Auto-save",
+    label: String = t("fret-ui-app-auto-save"),
     block: Bool = false,
     aria_invalid: Bool = false,
     enter_activates: Bool = true,
@@ -115,7 +115,7 @@ export component Switch(
             )
                 as export part thumb: Skin<Paint>
                 @visual_from(&trigger, .checked, .disabled)
-                @transition(prop: .x, duration: 120ms, curve: .ease_out) {
+                @transition(prop: .x, duration: $AppTokens.motion.normal, curve: .ease_out) {
                 when .checked { bg: $AppTokens.text.on_selection; transform: { x: thumb_travel } }
                 when .rtl && .checked { transform: { x: 0dp - thumb_travel } }
                 when .disabled { bg: $AppTokens.text.disabled }

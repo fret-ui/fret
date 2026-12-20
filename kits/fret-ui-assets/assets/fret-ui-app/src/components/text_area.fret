@@ -6,7 +6,7 @@ component TextAreaFrame(height: Int) {
         key: "text_area_frame",
         w: 100%,
         h: height * 1dp,
-        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+        skin: FieldSkin,
         focus_mode: .click,
         forward_focus: &editor,
     )
@@ -18,7 +18,7 @@ component TextAreaFrame(height: Int) {
 
 export component TextArea(
     inout value: String = "",
-    label: String = "Notes",
+    label: String = t("fret-ui-app-notes"),
     placeholder: String = "",
     description: String = "",
     error: String = "",

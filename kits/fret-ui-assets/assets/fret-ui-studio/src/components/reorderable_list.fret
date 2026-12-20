@@ -70,7 +70,7 @@ export(package) component ReorderRow() {
 /// reorder request in the model and refresh rows by key to preserve focus.
 /// For flat siblings both the center ("inside") and lower zone insert after.
 export component ReorderableList(
-    label: String = "Reorder items",
+    label: String = t("fret-ui-studio-reorder"),
     icon_name: String? = null,
     inout selection: List<RowKey> = [],
     drag_kind: Int = 1,

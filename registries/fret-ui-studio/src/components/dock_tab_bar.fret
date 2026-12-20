@@ -59,8 +59,8 @@ skin DockCloseSkin {
 }
 
 export component DockTabBar(
-    label: String = "Workspace",
-    unsaved_label: String = "unsaved changes",
+    label: String = t("fret-ui-studio-workspace"),
+    unsaved_label: String = t("fret-ui-studio-unsaved"),
     icon_names: List<String?> = [],
     tabs: List<DockTab> = [],
     inout active: RowKey? = null,
@@ -189,7 +189,10 @@ export component DockTabBar(
                                                     skin: DockCloseSkin,
                                                     item_key: tab.id,
                                                     disabled: tab.disabled,
-                                                    a11y_label: tab.close_label ?? f"Close {tab.label}",
+                                                    a11y_label: tab.close_label ?? t(
+                                                        "fret-ui-studio-close-label",
+                                                        args: { label: tab.label },
+                                                    ),
                                                 ) as export part close: Skin<Paint> {
                                                     Icon(
                                                         glyph: $Icons.dock_close,

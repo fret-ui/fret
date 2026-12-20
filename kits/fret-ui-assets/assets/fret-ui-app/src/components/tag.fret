@@ -1,24 +1,23 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-export(package) skin TagBorder(high_contrast: Bool) {
-    let contrast = high_contrast || $AppTokens.contrast.high
+export(package) skin TagBorder {
     border: { width: 1px, color: $AppTokens.border.subtle }
-    when contrast { border_color: $AppTokens.border.strong }
+    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
     when .disabled {
         color: $AppTokens.text.disabled
-        when contrast { border_style: .dashed }
+        when $AppTokens.contrast.high || .high_contrast { border_style: .dashed }
     }
 }
 
 export component Tag(
     disabled: Bool = false,
-    label: String = "Tag",
+    label: String = t("fret-ui-app-tag"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     row(
         w: clamp(0dp, .fit, 100%),
-        skin: TagBorder(high_contrast: $env.prefers_high_contrast),
+        skin: TagBorder,
         disabled: disabled,
         align_y: .center,
         gap: $AppTokens.space.xs,

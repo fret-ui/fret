@@ -32,7 +32,7 @@ export skin StudioScrollThumbSkin {
 }
 
 export component StudioScrollArea(
-    label: String = "Scroll area",
+    label: String = t("fret-ui-studio-scroll-area"),
     orientation: StudioScrollOrientation = .Vertical,
     visibility: StudioScrollVisibility = .Overlay,
     reverse: Bool = false,

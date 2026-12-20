@@ -21,7 +21,7 @@ import {
 } from "./outliner_row.fret"
 
 export component TreeOutlinerRow(
-    item: OutlinerItem = { id: 0u64, label: "Object" },
+    item: OutlinerItem = { id: 0u64, label: t("fret-ui-studio-object") },
     label_suffix: String = "",
     drop_zone: String = "",
     show_guides: Bool = false,
@@ -226,7 +226,10 @@ component OutlinerPoolActions(
         fill accessories {
             OutlinerPoolActionButton(
                 key: "visibility",
-                label: actions.visible ? f"Hide {label}" : f"Show {label}",
+                label: actions.visible ? t("fret-ui-studio-hide-label", args: { label: label }) : t(
+                    "fret-ui-studio-show-label",
+                    args: { label: label },
+                ),
                 glyph: actions.visible ? $Icons.eye : $Icons.eye_off,
                 available: actions.can_toggle_visibility,
                 disabled: disabled,
@@ -241,7 +244,10 @@ component OutlinerPoolActions(
         fill lock_action {
             OutlinerPoolActionButton(
                 key: "lock",
-                label: actions.locked ? f"Unlock {label}" : f"Lock {label}",
+                label: actions.locked ? t("fret-ui-studio-unlock-label", args: { label: label }) : t(
+                    "fret-ui-studio-lock-label",
+                    args: { label: label },
+                ),
                 glyph: actions.locked ? $Icons.lock : $Icons.unlock,
                 available: actions.can_toggle_lock,
                 pressed: actions.locked,
@@ -254,7 +260,7 @@ component OutlinerPoolActions(
         fill layer_action {
             OutlinerPoolActionButton(
                 key: "layer",
-                label: f"Change layer for {label}",
+                label: t("fret-ui-studio-change-layer", args: { label: label }),
                 glyph: $Icons.layers,
                 available: actions.can_change_layer,
                 disabled: disabled,
@@ -352,7 +358,7 @@ export enum TreeOutlinerMode { Virtual, Inline }
 /// Virtual uses the host's tree_view pool even with items or a rows fill.
 /// Pass mode: .Inline explicitly to render the keyed list or rows fill.
 export component TreeOutliner(
-    label: String = "Outliner",
+    label: String = t("fret-ui-studio-outliner"),
     items: List<OutlinerItem>? = null,
     inout selection: List<RowKey> = [],
     view_height: Size = 144dp,
@@ -361,7 +367,7 @@ export component TreeOutliner(
     activate_on_click: Bool = false,
     swipe_toggle: Bool = false,
     empty: Bool = false,
-    empty_label: String = "No objects",
+    empty_label: String = t("fret-ui-studio-no-objects"),
     compact: Bool = false,
     show_guides: Bool = drag_kind != null || external_drop_kind != null,
     row_template: String = compact ? (
@@ -370,7 +376,7 @@ export component TreeOutliner(
     row_capacity: Int = 32,
     content_key: String = "outliner-content",
     loading: Bool = false,
-    loading_label: String = "Loading objects…",
+    loading_label: String = t("fret-ui-studio-loading-objects"),
     // Inline hosts project the active insertion zone without changing OutlinerItem records.
     drop_target: RowKey? = null,
     drop_zone: String = "inside",

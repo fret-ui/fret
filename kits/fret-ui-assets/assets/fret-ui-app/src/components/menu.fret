@@ -7,7 +7,11 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, ValidatedAppControl, FocusSkin } from "./button.fret"
 
-import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import {
+    InteractiveSurfaceMotionSkin,
+    ElevatedSurfaceSkin,
+    PopupMotionSkin,
+} from "./overlay_motion.fret"
 
 export enum MenuItemKind { Action, Checkbox, Radio, Submenu, Separator, Label }
 
@@ -47,13 +51,10 @@ skin MenuEntrySkin(selected: Bool = false, validates: Bool = true) {
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
     cursor: .default
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled && !selected { bg: $AppTokens.surface.hover }
     when selected { bg: $AppTokens.accent.selection_subtle }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed;
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .default }
     when .focus_visible && .disabled {
         outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
@@ -533,8 +534,8 @@ export component Submenu(
     item: MenuItem = { id: 0 },
     selected: RowKey? = null,
     close_on_select: Bool? = null,
-    depth_label: String = "Menu depth limit",
-    palette_label: String = "Command palette",
+    depth_label: String = t("fret-ui-app-menu-depth"),
+    palette_label: String = t("fret-ui-app-command-palette"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(RowKey)
@@ -577,11 +578,11 @@ export component Menu(
     items: List<MenuItem> = [],
     selected: RowKey? = null,
     close_on_select: Bool? = null,
-    depth_label: String = "Menu depth limit",
-    palette_label: String = "Command palette",
+    depth_label: String = t("fret-ui-app-menu-depth"),
+    palette_label: String = t("fret-ui-app-command-palette"),
     inout open: Bool?,
     title: String = "",
-    trigger_label: String = "Open menu",
+    trigger_label: String = t("fret-ui-app-menu-open"),
     attached: Bool = false,
     menu_group: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -595,7 +596,7 @@ export component Menu(
         row &trigger(
             key: "menu_trigger",
             w: .fit,
-            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl,
             display: attached ? .contents : .auto,
             align_y: .center,
             a11y_label: trigger_label,
@@ -662,9 +663,9 @@ export component ContextMenu(
     items: List<MenuItem> = [],
     selected: RowKey? = null,
     close_on_select: Bool? = null,
-    depth_label: String = "Menu depth limit",
-    palette_label: String = "Command palette",
-    label: String = "Context menu",
+    depth_label: String = t("fret-ui-app-menu-depth"),
+    palette_label: String = t("fret-ui-app-command-palette"),
+    label: String = t("fret-ui-app-context-menu"),
     attached: Bool = false,
     placement_point: (Number, Number)? = null,
     menu_group: String? = null,
@@ -686,7 +687,7 @@ export component ContextMenu(
     ) as export part root: Skin<Paint> {
         row(
             key: "menu_trigger",
-            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl,
             display: attached ? .contents : .auto,
             a11y_label: label,
         ) as export part trigger: Skin<Paint, Typography> {

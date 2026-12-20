@@ -151,6 +151,264 @@ fn assert_descriptions(ui: &FretTester, descriptions: &[(&str, &str)]) {
     }
 }
 
+fn localized_scene(source: &str) -> FretTester {
+    crate::package_fixtures::mount(
+        source,
+        "Scene",
+        (880.0, 1040.0),
+        fret_base::CONTROL_TAGS,
+        DataStore::new(),
+    )
+}
+
+fn switch_locale(ui: &mut FretTester, locale: &str) {
+    ui.store.set_system_locale(Some(locale), Direction::Ltr);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.root_locale(), Some(locale));
+}
+
+#[test]
+fn command_palettes_and_autocomplete_refresh_placeholders_without_remounting() {
+    for (source, placeholders, empty) in [
+        (
+            r#"@fret(1)
+import "@fret_ui/app/core" as app
+export component Scene() {
+    state query: String = ""
+    col(w: 480dp) {
+        app::Autocomplete(value <=> query)
+        app::CommandPalette(open: true, items: [], presentation: .Embedded)
+    }
+}
+"#,
+            [
+                "Start typing",
+                "Commencez à saisir du texte",
+                "Eingabe beginnen",
+            ],
+            [
+                "No matching commands",
+                "Aucune commande correspondante",
+                "Keine passenden Befehle",
+            ],
+        ),
+        (
+            r#"@fret(1)
+import "@fret_ui/studio" as studio
+export component Scene() {
+    state opened: Bool = true
+    studio::CommandPalette(open <=> opened, commands: [])
+}
+"#,
+            [
+                "Type a command…",
+                "Saisissez une commande…",
+                "Befehl eingeben…",
+            ],
+            [
+                "No matching commands",
+                "Aucune commande correspondante",
+                "Keine passenden Befehle",
+            ],
+        ),
+    ] {
+        let mut ui = localized_scene(source);
+        for (index, locale) in ["en", "fr", "de"].into_iter().enumerate() {
+            switch_locale(&mut ui, locale);
+            let expected = placeholders[index];
+            assert!(
+                ui.tree.node_ids().any(|node| ui
+                    .tree
+                    .semantic_node(node)
+                    .is_some_and(|semantic| semantic.placeholder.as_deref() == Some(expected))),
+                "missing placeholder {expected:?}"
+            );
+            assert_texts(&ui, &[empty[index]]);
+        }
+    }
+}
+
+#[test]
+fn app_defaults_and_search_announcements_follow_the_live_locale() {
+    let mut ui = localized_scene(
+        r#"@fret(1)
+import "@fret_ui/app/core" as app
+import { light } from "@fret_ui/app/themes"
+
+export component Scene() {
+    state page: Int = 2
+    state picked: List<RowKey> = [1u64, 7u64]
+    col(w: 800dp, gap: 8dp, bg: #FFFFFF) @theme(apply: light) {
+        app::SearchInput(match_count: 0)
+        app::SearchInput(match_count: 1)
+        app::SearchInput(match_count: 3)
+        app::SearchInput(match_count: 7, match_label: "Seven hits", label: "Host search")
+        app::TagInput(value <=> picked, items: [], selected_items: [{id: 1u64, label: "Design"}])
+        app::Form(show_submit: true, show_reset: true)
+        app::FileDropzone(show_browse: true)
+        app::Pagination(page <=> page, page_count: 3)
+        app::Dialog(open: true, presentation: .Embedded, show_cancel: true, show_confirm: true)
+        app::Toast(open: true, show_dismiss: true, title: "Host toast", dismiss_label: "Got it")
+    }
+}
+"#,
+    );
+    for (locale, texts, names) in [
+        (
+            "en",
+            [
+                "Submit",
+                "Reset",
+                "Drop files here",
+                "Project settings",
+                "Cancel",
+                "Save changes",
+            ],
+            [
+                "Remove Design",
+                "Remove 7",
+                "0 matches",
+                "1 match",
+                "3 matches",
+                "Search",
+                "Close",
+                "Next",
+            ],
+        ),
+        (
+            "fr",
+            [
+                "Envoyer",
+                "Réinitialiser",
+                "Déposez les fichiers ici",
+                "Paramètres du projet",
+                "Annuler",
+                "Enregistrer les modifications",
+            ],
+            [
+                "Supprimer Design",
+                "Supprimer 7",
+                "Aucun résultat",
+                "1 résultat",
+                "3 résultats",
+                "Rechercher",
+                "Fermer",
+                "Suivant",
+            ],
+        ),
+        (
+            "de",
+            [
+                "Absenden",
+                "Zurücksetzen",
+                "Dateien hier ablegen",
+                "Projekteinstellungen",
+                "Abbrechen",
+                "Änderungen speichern",
+            ],
+            [
+                "Entfernen: Design",
+                "Entfernen: 7",
+                "0 Treffer",
+                "1 Treffer",
+                "3 Treffer",
+                "Suchen",
+                "Schließen",
+                "Weiter",
+            ],
+        ),
+    ] {
+        switch_locale(&mut ui, locale);
+        assert_texts(&ui, &texts);
+        assert_names(&ui, &names);
+        assert_names(&ui, &["Seven hits", "Host search", "Got it"]);
+        assert_texts(&ui, &["Host toast"]);
+        crate::craft_harness::capture_fixture(&mut ui, &format!("p53-app-{locale}.png"));
+    }
+}
+
+#[test]
+fn studio_panels_localize_empty_states_actions_and_counts_in_place() {
+    let mut ui = localized_scene(
+        r#"@fret(1)
+import "@fret_ui/studio" as studio
+import { studio_dark } from "@fret_ui/studio/themes"
+
+export component Scene() {
+    col(w: 820dp, gap: 8dp, bg: #15181E) @theme(apply: studio_dark) {
+        studio::WorkbenchTitlebar(controls: true, minimize_label: "Host minimize")
+        studio::MenuBar()
+        studio::TreeOutliner(empty: true, view_height: 88dp)
+        studio::LogConsole(rows: [], new_count: 1, clear_label: "Host clear")
+        studio::LogConsole(rows: [], new_count: 4, empty_label: "Host empty")
+        studio::StatusBar(frame: 12.0)
+        studio::StatusBar(label: "Host status")
+    }
+}
+"#,
+    );
+    for (locale, texts, names) in [
+        (
+            "en",
+            [
+                "Ready",
+                "Frame 12",
+                "No objects",
+                "No entries",
+                "1 new",
+                "4 new",
+            ],
+            [
+                "Close window",
+                "Search log messages",
+                "Show Warnings",
+                "Main menu",
+            ],
+        ),
+        (
+            "fr",
+            [
+                "Prêt",
+                "Image 12",
+                "Aucun objet",
+                "Aucune entrée",
+                "1 nouveau message",
+                "4 nouveaux messages",
+            ],
+            [
+                "Fermer la fenêtre",
+                "Rechercher dans les messages du journal",
+                "Afficher « Avertissements »",
+                "Menu principal",
+            ],
+        ),
+        (
+            "de",
+            [
+                "Bereit",
+                "Frame 12",
+                "Keine Objekte",
+                "Keine Einträge",
+                "1 neue Meldung",
+                "4 neue Meldungen",
+            ],
+            [
+                "Fenster schließen",
+                "Protokollmeldungen durchsuchen",
+                "Warnungen anzeigen",
+                "Hauptmenü",
+            ],
+        ),
+    ] {
+        switch_locale(&mut ui, locale);
+        assert_texts(&ui, &texts);
+        assert_names(&ui, &names);
+        assert_names(&ui, &["Host minimize", "Host clear"]);
+        assert_texts(&ui, &["Host status", "Host empty"]);
+        crate::craft_harness::capture_fixture(&mut ui, &format!("p53-studio-{locale}.png"));
+    }
+}
+
 #[test]
 fn game_packages_resolve_fluent_plural_messages_and_host_overrides() {
     let mut ui = crate::package_fixtures::mount(
@@ -589,6 +847,18 @@ fn mounted_controls_republish_accessible_names_on_locale_changes() {
         ),
         (
             Catalog {
+                locale: "es",
+                messages: &[],
+            },
+            [
+                "Decrease value",
+                "Increase value",
+                "Expand or collapse",
+                "Object name",
+            ],
+        ),
+        (
+            Catalog {
                 locale: "de",
                 messages: &[
                     ("fret-ui-app-number-field-increase", "{label} erhöhen"),
@@ -596,10 +866,10 @@ fn mounted_controls_republish_accessible_names_on_locale_changes() {
                 ],
             },
             [
-                "Decrease value",
+                "Samples verringern",
                 "Samples erhöhen",
                 "Auf- oder zuklappen",
-                "Object name",
+                "Objektname",
             ],
         ),
     ] {

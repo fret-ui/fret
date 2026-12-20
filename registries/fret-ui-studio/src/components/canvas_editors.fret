@@ -83,8 +83,8 @@ component CanvasModeButton(label: String, selected: Bool, disabled: Bool) wraps 
 }
 
 export component CanvasEditors(
-    curve_label: String = "Curve",
-    gradient_label: String = "Gradient",
+    curve_label: String = t("fret-ui-studio-curve"),
+    gradient_label: String = t("fret-ui-studio-gradient"),
     curve_height: Size = 92dp,
     gradient_height: Size = 92dp,
     disabled: Bool = false,
@@ -148,48 +148,52 @@ export component CanvasEditors(
                         wrap: true,
                         align_y: .center,
                         gap: $StudioTokens.space.xs,
-                        a11y_label: f"{curve_label} controls",
+                        a11y_label: t("fret-ui-studio-controls", args: { label: curve_label }),
                     ) {
                         CanvasModeButton(
-                            label: "Auto",
+                            label: t("fret-ui-studio-auto"),
                             selected: tangent_mode == .Auto,
                             disabled: disabled,
                         ) {
                             on activate => emit self::tangent_mode_change(.Auto)
                         }
                         CanvasModeButton(
-                            label: "Linear",
+                            label: t("fret-ui-studio-linear"),
                             selected: tangent_mode == .Linear,
                             disabled: disabled,
                         ) {
                             on activate => emit self::tangent_mode_change(.Linear)
                         }
                         CanvasModeButton(
-                            label: "Linked",
+                            label: t("fret-ui-studio-linked"),
                             selected: tangent_mode == .Linked,
                             disabled: disabled,
                         ) {
                             on activate => emit self::tangent_mode_change(.Linked)
                         }
                         CanvasModeButton(
-                            label: "Broken",
+                            label: t("fret-ui-studio-broken"),
                             selected: tangent_mode == .Broken,
                             disabled: disabled,
                         ) {
                             on activate => emit self::tangent_mode_change(.Broken)
                         }
-                        IconButton(label: "Add curve key", icon: $Icons.plus, disabled: disabled) {
+                        IconButton(
+                            label: t("fret-ui-studio-add-curve-key"),
+                            icon: $Icons.plus,
+                            disabled: disabled,
+                        ) {
                             on activate => emit self::add_key()
                         }
                         IconButton(
-                            label: "Delete curve key",
+                            label: t("fret-ui-studio-delete-curve-key"),
                             icon: $Icons.minus,
                             disabled: disabled || selected_key_count <= 0,
                         ) {
                             on activate => emit self::delete_key()
                         }
                         IconButton(
-                            label: "Reset curve view",
+                            label: t("fret-ui-studio-reset-curve-view"),
                             icon: $Icons.reset,
                             disabled: disabled,
                         ) {
@@ -239,10 +243,10 @@ export component CanvasEditors(
                         wrap: true,
                         align_y: .center,
                         gap: $StudioTokens.space.xs,
-                        a11y_label: f"{gradient_label} controls",
+                        a11y_label: t("fret-ui-studio-controls", args: { label: gradient_label }),
                     ) {
                         CanvasModeButton(
-                            label: "Linear",
+                            label: t("fret-ui-studio-linear"),
                             selected: gradient_interpolation == .LinearRgb,
                             disabled: disabled,
                         ) {
@@ -256,28 +260,28 @@ export component CanvasEditors(
                             on activate => emit self::interpolation_change(.Oklab)
                         }
                         CanvasModeButton(
-                            label: "Step",
+                            label: t("fret-ui-studio-step"),
                             selected: gradient_interpolation == .Step,
                             disabled: disabled,
                         ) {
                             on activate => emit self::interpolation_change(.Step)
                         }
                         IconButton(
-                            label: "Add gradient stop",
+                            label: t("fret-ui-studio-add-gradient-stop"),
                             icon: $Icons.plus,
                             disabled: disabled,
                         ) {
                             on activate => emit self::add_stop()
                         }
                         IconButton(
-                            label: "Delete gradient stop",
+                            label: t("fret-ui-studio-delete-gradient-stop"),
                             icon: $Icons.minus,
                             disabled: disabled || selected_stop_position == null,
                         ) {
                             on activate => emit self::delete_stop()
                         }
                         IconButton(
-                            label: "Reset gradient view",
+                            label: t("fret-ui-studio-reset-gradient-view"),
                             icon: $Icons.reset,
                             disabled: disabled,
                         ) {
@@ -298,8 +302,8 @@ export component CanvasEditors(
                         }
                         if selected_stop_position != null {
                             ScrubNumber(
-                                label: "Pos",
-                                accessible_name: "Stop position",
+                                label: t("fret-ui-studio-position-short"),
+                                accessible_name: t("fret-ui-studio-stop-position"),
                                 value: selected_stop_position,
                                 min: 0.0,
                                 max: 1.0,
@@ -434,7 +438,7 @@ component CanvasHandle(
 /// key coordinates to set_key_positions and lock changes to set_tangent_mode.
 export component BezierCurve(
     view: BezierCurveView = {},
-    label: String = "Bézier curve",
+    label: String = t("fret-ui-studio-bezier-curve"),
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -447,7 +451,9 @@ export component BezierCurve(
             text(label, font_weight: 600, selectable: false)
             if let active = view.active {
                 CanvasModeButton(
-                    label: active.linked ? "Linked" : "Link tangents",
+                    label: active.linked ? t("fret-ui-studio-linked") : t(
+                        "fret-ui-studio-link-tangents",
+                    ),
                     selected: active.linked,
                     disabled: disabled,
                 ) {
@@ -456,7 +462,7 @@ export component BezierCurve(
                 ScrubNumber(
                     w: max(80dp, 5rem),
                     label: "X",
-                    accessible_name: "Key time",
+                    accessible_name: t("fret-ui-studio-key-time"),
                     value: active.x,
                     disabled: disabled,
                 ) {
@@ -469,7 +475,7 @@ export component BezierCurve(
                 ScrubNumber(
                     w: max(80dp, 5rem),
                     label: "Y",
-                    accessible_name: "Key value",
+                    accessible_name: t("fret-ui-studio-key-value"),
                     value: active.y,
                     disabled: disabled,
                 ) {
@@ -519,8 +525,13 @@ export component BezierCurve(
                 }
                 for handle in view.handles key f"{handle.id}-{handle.side == .Key}-{handle.side == .In}" {
                     let side = match handle.side { .Key => "key", .In => "in", .Out => "out" }
+                    let handle_id = f"{handle.id}"
                     CanvasHandle(
-                        label: f"Curve {side} {handle.id}",
+                        label: match handle.side {
+                            .Key => t("fret-ui-studio-curve-key", args: { label: handle_id }),
+                            .In => t("fret-ui-studio-curve-in", args: { label: handle_id }),
+                            .Out => t("fret-ui-studio-curve-out", args: { label: handle_id }),
+                        },
                         w: 12dp,
                         h: 100% + 10dp,
                         offset_y: -5dp,
@@ -548,7 +559,7 @@ export component BezierCurve(
 /// keyboard adjustable. The host supplies its own color picker on edit_color.
 export component GradientRamp(
     view: GradientRampView = {},
-    label: String = "Gradient ramp",
+    label: String = t("fret-ui-studio-gradient-ramp"),
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -560,20 +571,20 @@ export component GradientRamp(
     col(skin: EditorSurface, ...root, a11y_label: label) as export part editor: Skin<Paint> {
         flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
             text(label, font_weight: 600, selectable: false)
-            IconButton(label: "Add stop", icon: $Icons.plus, disabled: disabled) {
+            IconButton(label: t("fret-ui-studio-add-stop"), icon: $Icons.plus, disabled: disabled) {
                 on activate => emit self::add_stop()
             }
             if let active = view.active {
                 IconButton(
-                    label: "Delete stop",
+                    label: t("fret-ui-studio-delete-stop"),
                     icon: $Icons.minus,
                     disabled: disabled || len(view.stops) <= 2,
                 ) {
                     on activate => emit self::delete_stop(active.id)
                 }
                 ScrubNumber(
-                    label: "Pos",
-                    accessible_name: "Stop position",
+                    label: t("fret-ui-studio-position-short"),
+                    accessible_name: t("fret-ui-studio-stop-position"),
                     w: max(100dp, 6.5rem),
                     value: active.position,
                     min: 0.0,
@@ -588,7 +599,7 @@ export component GradientRamp(
                         }
                     }
                 }
-                IconButton(label: "Edit stop color", disabled: disabled) {
+                IconButton(label: t("fret-ui-studio-edit-stop-color"), disabled: disabled) {
                     on activate => emit self::edit_color(active.id)
                     fill {
                         frame(
@@ -618,7 +629,7 @@ export component GradientRamp(
                         offset_x: -8dp,
                         h: 100%,
                         vertical: false,
-                        label: "Active stop",
+                        label: t("fret-ui-studio-active-stop"),
                         value: active.position,
                         ink: active.color,
                         disabled: disabled,
@@ -634,7 +645,10 @@ export component GradientRamp(
                             offset_x: pct(stop.position * 100.0) - 8dp,
                             offset_y: 4dp,
                             disabled: disabled,
-                            a11y_label: f"Select stop {stop.id}",
+                            a11y_label: t(
+                                "fret-ui-studio-select-stop",
+                                args: { label: f"{stop.id}" },
+                            ),
                             bg: stop.color,
                             border: { width: 1px, color: $StudioTokens.text.secondary },
                             radius: $StudioTokens.radius.xs,

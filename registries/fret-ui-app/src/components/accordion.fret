@@ -44,7 +44,7 @@ export component Accordion<T>(
                         row &trigger(
                             key: "accordion_toggle",
                             w: 100%,
-                            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
+                            skin: ValidatedAppControl,
                             align_x: .start,
                             align_y: .center,
                             hit: .opaque,
@@ -68,7 +68,11 @@ export component Accordion<T>(
                             )
                                 as export part indicator: Skin<Paint>
                                 @visual_from(&trigger, .open, .disabled)
-                                @transition(prop: .rotate, duration: 120ms, curve: .ease_out) {
+                                @transition(
+                                    prop: .rotate,
+                                    duration: $AppTokens.motion.normal,
+                                    curve: .ease_out,
+                                ) {
                                 when .open { rotate: 180deg }
                                 when .disabled { color: $AppTokens.text.disabled }
                             }
@@ -91,7 +95,7 @@ export component Accordion<T>(
 }
 
 export component Collapsible(
-    label: String = "Details",
+    label: String = t("fret-ui-app-details"),
     inout open: Bool,
     reveal_duration: Int = 160,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -107,7 +111,7 @@ export component Collapsible(
         row &trigger(
             key: "collapsible_toggle",
             w: 100%,
-            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl,
             align_x: .start,
             align_y: .center,
             hit: .opaque,
@@ -123,7 +127,11 @@ export component Collapsible(
                     a11y: .decorative,
                 )
                     @visual_from(&trigger, .open, .disabled)
-                    @transition(prop: .rotate, duration: 120ms, curve: .ease_out) {
+                    @transition(
+                        prop: .rotate,
+                        duration: $AppTokens.motion.normal,
+                        curve: .ease_out,
+                    ) {
                     when .open { rotate: 180deg }
                     when .disabled { color: $AppTokens.text.disabled }
                 }
