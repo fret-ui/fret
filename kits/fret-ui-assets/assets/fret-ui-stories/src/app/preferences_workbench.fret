@@ -97,7 +97,7 @@ component PreferencesPage(current: Preferences, saved: Preferences) {
                     description: "Write a recovery copy while you work.",
                     divider: true,
                 ) {
-                    app::Switch(label: "Auto-save", checked: current.autosave, w: 46%) {
+                    app::Switch(label: "Auto-save", checked: current.autosave) {
                         on change(value) => emit self::change({ ...current, autosave: value })
                     }
                 }
@@ -105,7 +105,7 @@ component PreferencesPage(current: Preferences, saved: Preferences) {
                     label: "Startup",
                     description: "Reopen your workspace on launch.",
                 ) {
-                    app::Switch(label: "Restore windows", checked: current.restore, w: 46%) {
+                    app::Switch(label: "Restore windows", checked: current.restore) {
                         on change(value) => emit self::change({ ...current, restore: value })
                     }
                 }

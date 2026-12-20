@@ -29,7 +29,7 @@ use crate::{
 const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
 const DIRECTIONS: [Direction; 2] = [Direction::Ltr, Direction::Rtl];
 const GERMAN: &str = "Einstellungen für Barrierefreiheit und Benutzeroberfläche";
-const CJK: &str = "高解像度エクスポート設定とカラープロファイル";
+const CJK: &str = "高解像度エクスポート設定とカラープロファイルの自動保存と共有プレビュー出力";
 const EXPORT: &str = "@fret_ui/stories/src/app/export_preview.fret";
 const PREFERENCES: &str = "@fret_ui/stories/src/app/preferences_workbench.fret";
 const LIBRARY: &str = "@fret_ui/stories/src/app/list_detail.fret";
@@ -56,10 +56,10 @@ export component Scene() {
             fill {
                 app::SettingsRow(label: title, description: detail, unit: "px", divider: true, key: "setting") {
                     fill leading { frame(key: "leading", w: 16dp, h: 16dp, bg: $app::AppTokens.text.muted, a11y: .decorative) }
-                    fill trailing { app::Switch(label: "Enable", w: 40%) }
+                    fill trailing { app::Switch(label: "Enable") }
                 }
                 app::SettingsRow(label: "Preview", key: "preview_setting") {
-                    app::Switch(label: "Show", w: 40%)
+                    app::Switch(label: "Show")
                 }
             }
         }

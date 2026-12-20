@@ -114,7 +114,6 @@ export component ExportPreviewWorkbench() {
                         app::Switch(
                             label: "Transparent",
                             checked <=> alpha,
-                            w: 46%,
                             disabled: busy || !supports_alpha,
                         )
                     }
@@ -122,12 +121,7 @@ export component ExportPreviewWorkbench() {
                         label: "Color profile",
                         description: "Preserve the project’s color space.",
                     ) {
-                        app::Switch(
-                            label: "Embed profile",
-                            checked <=> profile,
-                            w: 46%,
-                            disabled: busy,
-                        )
+                        app::Switch(label: "Embed profile", checked <=> profile, disabled: busy)
                     }
                     if submitted && error == "" {
                         fieldset(a11y_label: "Export status") {

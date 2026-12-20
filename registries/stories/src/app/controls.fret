@@ -1,8 +1,10 @@
-// fret-story {"schema": 1, "title": "App input and choice controls", "symbols": ["Input", "InputGroup", "Autocomplete", "CheckboxGroup", "RangeSlider", "Rating", "Stepper", "Toggle", "ToggleGroup", "ButtonGroup", "Button"], "viewport": [720, 760]}
+// fret-story {"schema": 1, "title": "App input and choice controls", "symbols": ["Input", "InputGroup", "Autocomplete", "CheckboxGroup", "RangeSlider", "Rating", "Stepper", "Toggle", "ToggleGroup", "ButtonGroup", "Button", "IconButton"], "viewport": [720, 760]}
 @fret(1)
 @story("app.controls")
 
 import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
 
 import { light, dark, high_contrast } from "./support/themes/index.fret"
 
@@ -59,5 +61,6 @@ export component Story() {
                 }
             }
         }
+        app::IconButton(icon: $Icons.close, a11y_label: "Reset controls", variant: .Outline)
     }
 }
