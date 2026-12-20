@@ -32,7 +32,7 @@ fn exemplars() -> Vec<&'static str> {
 
 fn example(index: usize) -> Module {
     let sources = exemplars();
-    assert_eq!(sources.len(), 3);
+    assert_eq!(sources.len(), 4);
     let source = sources[index];
     let parsed = parse(source);
     assert_eq!(parsed.revision(), Some("1"));
@@ -213,12 +213,14 @@ fn inventory_transfer_mod_and_secret_type() {
     let badge = &parts[2];
     assert_eq!(badge.capabilities().unwrap().capabilities().count(), 2);
 
-    let script = module.mod_overrides().next().unwrap();
+    let mod_module = example(2);
+    let script = mod_module.mod_overrides().next().unwrap();
     assert_eq!(
         script.component().unwrap().syntax().text(),
         "InventoryTransfer"
     );
     assert_eq!(script.body().unwrap().parts().count(), 2);
+    assert!(module.mod_overrides().next().is_none());
     let lobby = component(&module, "StreamerLobbyBadge");
     let lobby_type = lobby
         .parameters()
@@ -244,7 +246,7 @@ fn inventory_transfer_mod_and_secret_type() {
 
 #[test]
 fn phantom_hud_choreography_and_portal() {
-    let module = example(2);
+    let module = example(3);
     let motion = component(&module, "PhantomHud");
     let choreo = motion
         .syntax()
