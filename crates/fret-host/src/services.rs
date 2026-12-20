@@ -4,10 +4,12 @@
 pub mod eyedropper;
 pub mod file_dialog;
 pub mod menu;
+mod remote_selection;
 
 pub use eyedropper::*;
 pub use file_dialog::*;
 pub use menu::*;
+pub use remote_selection::{RemoteSelectionGate, RemoteSelectionTicket};
 
 #[derive(Debug, Default)]
 pub struct PlatformServices {

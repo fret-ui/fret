@@ -29,6 +29,7 @@ pub use fret_driver::driver_core;
 pub mod gamepad;
 pub mod hot_reload;
 pub mod services;
+pub use services::{RemoteSelectionGate, RemoteSelectionTicket};
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "shell/mod.rs"]
 pub mod session;

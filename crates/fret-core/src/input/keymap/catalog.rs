@@ -8,8 +8,8 @@ use super::{
     WhenOperand,
 };
 use crate::{
-    ActionId, CommandRegistry, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId, PhysicalKey,
-    ShortcutPlatform, UiValue,
+    ActionId, CommandRegistry, ContextTag, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId,
+    PhysicalKey, ShortcutPlatform, UiTree,
 };
 
 impl ShortcutPlatform {
@@ -187,7 +187,7 @@ impl ShortcutEntry {
         self.when.as_deref()
     }
 
-    fn overlaps(&self, other: &Self) -> bool {
+    fn overlaps(&self, other: &Self, catalog: &ShortcutCatalog) -> bool {
         if self.editor_only
             && other
                 .binding()
@@ -206,6 +206,28 @@ impl ShortcutEntry {
                 .is_some_and(|binding| binding.route == KeyRoutePolicy::HoverThenFocus)
         }) {
             return true;
+        }
+        if let (ShortcutOwner::MountedBinding(left), ShortcutOwner::MountedBinding(right)) =
+            (self.owner, other.owner)
+            && let (Some(first), Some(second)) = (
+                catalog.mount_routes.get(&left),
+                catalog.mount_routes.get(&right),
+            )
+            && !first.contains(&right)
+            && !second.contains(&left)
+        {
+            return false;
+        }
+        if let (Some(left), Some(right)) = (
+            self.binding().and_then(|binding| binding.context.as_ref()),
+            other.binding().and_then(|binding| binding.context.as_ref()),
+        ) && left != right
+            && catalog
+                .exclusive_tags
+                .iter()
+                .any(|group| group.contains(left) && group.contains(right))
+        {
+            return false;
         }
         match (self.when(), other.when()) {
             (Some(left), Some(right)) => !disjoint(left, false, right, false),
@@ -249,6 +271,8 @@ pub struct ShortcutCatalog {
     platform: ShortcutPlatform,
     entries: Vec<ShortcutEntry>,
     sequences: FxHashMap<Vec<Modifiers>, Vec<ResolvedSequence>>,
+    mount_routes: FxHashMap<NodeId, Vec<NodeId>>,
+    exclusive_tags: Vec<Vec<ContextTag>>,
 }
 
 impl ShortcutCatalog {
@@ -258,6 +282,8 @@ impl ShortcutCatalog {
             platform,
             entries: Vec::new(),
             sequences: FxHashMap::default(),
+            mount_routes: FxHashMap::default(),
+            exclusive_tags: Vec::new(),
         };
         catalog.builtins();
         catalog
@@ -334,6 +360,39 @@ impl ShortcutCatalog {
         catalog
     }
 
+    /// Snapshots mounted ancestors and active layer openers. Rebuild after reparenting or
+    /// changing presentations. Without a tree, distinct mounts may share a route.
+    pub fn from_sources_with_tree(platform: ShortcutPlatform, tree: &UiTree) -> Self {
+        let map = tree.keymap();
+        let mut catalog = Self::from_sources(platform, map, tree.commands());
+        for (&root, mount) in &map.mounts {
+            if !mount.is_live() {
+                continue;
+            }
+            let mut route: Vec<_> = std::iter::successors(Some(root), |&node| tree.parent(node))
+                .filter(|node| map.mounts.contains_key(node))
+                .collect();
+            if tree.containing_layer(root).is_some() {
+                route.extend(
+                    map.mounts
+                        .keys()
+                        .copied()
+                        .filter(|&node| tree.scope_contains(node, root)),
+                );
+                route.push(tree.interaction_root(root));
+            }
+            catalog.mount_routes.insert(root, route);
+        }
+        catalog
+    }
+
+    /// Declares a host guarantee that at most one of these tags can occur on a single
+    /// route, including ancestors and openers. Each call adds an independent group.
+    pub fn with_exclusive_tags(mut self, tags: impl IntoIterator<Item = ContextTag>) -> Self {
+        self.exclusive_tags.push(tags.into_iter().collect());
+        self
+    }
+
     /// All declarations including hints that have no machine-readable chord.
     pub fn entries(&self) -> &[ShortcutEntry] {
         &self.entries
@@ -352,7 +411,7 @@ impl ShortcutCatalog {
                         .iter()
                         .zip(later.strokes.iter())
                         .all(|(a, b)| strokes_overlap(a, b))
-                        && self.entries[earlier.entry].overlaps(&self.entries[later.entry])
+                        && self.entries[earlier.entry].overlaps(&self.entries[later.entry], self)
                     {
                         pairs.push((later.entry, earlier.entry, earlier.strokes.as_ref()));
                     }
@@ -610,20 +669,29 @@ fn disjoint(left: &WhenExpr, negate_left: bool, right: &WhenExpr, negate_right: 
     if left == right {
         return negate_left != negate_right;
     }
-    match left {
-        Not(inner) => return disjoint(inner, !negate_left, right, negate_right),
-        And(first, second) | Or(first, second) => {
-            let excludes = |expr| disjoint(expr, negate_left, right, negate_right);
-            return if matches!(left, And(..)) != negate_left {
-                excludes(first) || excludes(second)
-            } else {
-                excludes(first) && excludes(second)
-            };
-        }
-        _ => {}
+    if let Not(inner) = left {
+        return disjoint(inner, !negate_left, right, negate_right);
     }
-    if matches!(right, Not(_) | And(..) | Or(..)) {
-        return disjoint(right, negate_right, left, negate_left);
+    if let Not(inner) = right {
+        return disjoint(left, negate_left, inner, !negate_right);
+    }
+    let excludes_left = |expr| disjoint(expr, negate_left, right, negate_right);
+    let excludes_right = |expr| disjoint(left, negate_left, expr, negate_right);
+    if let And(first, second) | Or(first, second) = left
+        && matches!(left, Or(..)) != negate_left
+    {
+        return excludes_left(first) && excludes_left(second);
+    }
+    if let And(first, second) | Or(first, second) = right
+        && matches!(right, Or(..)) != negate_right
+    {
+        return excludes_right(first) && excludes_right(second);
+    }
+    if let And(first, second) | Or(first, second) = left {
+        return excludes_left(first) || excludes_left(second);
+    }
+    if let And(first, second) | Or(first, second) = right {
+        return excludes_right(first) || excludes_right(second);
     }
     let (Some(left), Some(right)) = (
         comparison(left, negate_left),
@@ -640,17 +708,12 @@ fn disjoint(left: &WhenExpr, negate_left: bool, right: &WhenExpr, negate_right: 
     let (WhenOperand::Value(first), WhenOperand::Value(second)) = (left.1, right.1) else {
         return false;
     };
-    let ordering = match (first, second) {
-        (UiValue::I64(first), UiValue::I64(second)) => first.cmp(second),
-        (UiValue::U64(first), UiValue::U64(second)) => first.cmp(second),
-        (UiValue::F64(first), UiValue::F64(second)) if first == second => {
-            return left.2 & right.2 == 0;
-        }
-        (UiValue::F64(first), UiValue::F64(second)) => first.total_cmp(second),
-        (UiValue::Bool(first), UiValue::Bool(second)) => first.cmp(second),
-        (UiValue::Str(first), UiValue::Str(second)) => first.cmp(second),
-        _ => return true,
+    let Some(ordering) = super::when::value_order(first, second) else {
+        return true;
     };
+    if ordering.is_eq() {
+        return left.2 & right.2 == 0;
+    }
     let (lower, upper) = if ordering.is_lt() {
         (left.2, right.2)
     } else {
@@ -687,5 +750,22 @@ fn comparison(expr: &WhenExpr, negated: bool) -> Option<(&WhenOperand, &WhenOper
         ))
     } else {
         Some((left, right, mask))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use WhenExpr::{And, Defined, Not, Or};
+
+    #[test]
+    fn different_conjuncts_can_exclude_each_alternative_in_either_order() {
+        let editing = Box::new(Defined("editing".into()));
+        let active = Box::new(Defined("active".into()));
+        let both = And(editing.clone(), active.clone());
+        let either_missing = Or(Box::new(Not(editing)), Box::new(Not(active)));
+        assert!(disjoint(&both, false, &either_missing, false));
+        assert!(disjoint(&either_missing, false, &both, false));
+        assert!(!disjoint(&both, false, &either_missing, true));
     }
 }

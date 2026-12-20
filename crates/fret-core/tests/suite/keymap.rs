@@ -230,6 +230,102 @@ fn catalog_includes_only_live_registered_mount_bindings_with_valid_conditions() 
 }
 
 #[test]
+fn catalog_tracks_sibling_panels_nested_documents_and_global_collisions_in_order() {
+    use fret_core::ShortcutCatalog;
+    let (mut tree, root, scene) = setup();
+    let graph = focusable(&mut tree, root);
+    let document = focusable(&mut tree, scene);
+    commands(
+        &mut tree,
+        &[ActionId(1), ActionId(2), ActionId(3), ActionId(4)],
+    );
+    let save = |id| KeyBinding::new(KeyChord::from_hint("Primary+S").unwrap(), ActionId(id));
+    assert!(tree.install_keymap(scene, vec![save(1)]));
+    assert!(tree.install_keymap(graph, vec![save(2)]));
+    let catalog =
+        |tree: &UiTree| ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, tree);
+    assert!(catalog(&tree).conflicts().is_empty());
+    assert_eq!(
+        ShortcutCatalog::from_sources(ShortcutPlatform::Control, tree.keymap(), tree.commands())
+            .conflicts()
+            .len(),
+        1
+    );
+    assert!(tree.install_keymap(document, vec![save(3), save(4)]));
+    tree.keymap_mut().bind(save(0));
+    let snapshot = catalog(&tree);
+    let pairs: Vec<_> = snapshot
+        .conflicts()
+        .iter()
+        .map(|pair| {
+            (
+                pair.first().action().unwrap().0,
+                pair.second().action().unwrap().0,
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        [(0, 1), (0, 2), (0, 3), (1, 3), (0, 4), (1, 4), (3, 4)]
+    );
+}
+
+#[test]
+fn catalog_only_excludes_explicitly_exclusive_tags_on_the_same_route() {
+    use fret_core::{KeyRoutePolicy, ShortcutCatalog};
+    let (mut tree, _, _) = setup();
+    for (id, name) in ["scene", "graph", "scene", "graph"].into_iter().enumerate() {
+        let mut binding = KeyBinding::new(
+            KeyChord::from_hint("Primary+Z").unwrap(),
+            ActionId(id as u32),
+        );
+        binding.context = Some(ContextTag(name.into()));
+        if id == 3 {
+            binding.route = KeyRoutePolicy::HoverThenFocus;
+        }
+        tree.keymap_mut().bind(binding);
+    }
+    let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);
+    assert_eq!(catalog.conflicts().len(), 6);
+    let catalog =
+        catalog.with_exclusive_tags([ContextTag("scene".into()), ContextTag("graph".into())]);
+    assert_eq!(catalog.conflicts().len(), 4);
+}
+
+#[test]
+fn catalog_excludes_only_proven_disjoint_focus_predicates() {
+    use fret_core::{ShortcutCatalog, WhenExpr::*, WhenOperand::*};
+    let panel = || Slot("panel".into());
+    let scene = Eq(panel(), Value("scene".into()));
+    let graph = Eq(panel(), Value("graph".into()));
+    let editing = Defined("editing".into());
+    let either = Or(Box::new(scene.clone()), Box::new(graph.clone()));
+    for (left, right, expected) in [
+        (scene.clone(), graph.clone(), 0),
+        (scene.clone(), Ne(panel(), Value("scene".into())), 0),
+        (editing.clone(), Not(Box::new(editing.clone())), 0),
+        (
+            And(Box::new(scene.clone()), Box::new(editing.clone())),
+            And(Box::new(editing), Box::new(graph)),
+            0,
+        ),
+        (either.clone(), Eq(panel(), Value("timeline".into())), 0),
+        (either, scene.clone(), 1),
+        (scene, Eq(panel(), Slot("active".into())), 1),
+    ] {
+        let (mut tree, _, _) = setup();
+        for (id, expr) in [(1, &left), (2, &right)] {
+            let mut binding =
+                KeyBinding::new(KeyChord::from_hint("Primary+S").unwrap(), ActionId(id));
+            binding.when = Some(tree.keymap_mut().compile_when(expr).unwrap());
+            tree.keymap_mut().bind(binding);
+        }
+        let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);
+        assert_eq!(catalog.conflicts().len(), expected, "{left:?} vs {right:?}");
+    }
+}
+
+#[test]
 fn catalog_keeps_exclusive_conditions_on_independent_hover_and_focus_routes() {
     use fret_core::{KeyRoutePolicy, ShortcutCatalog, WhenExpr};
     let (mut tree, _, _) = setup();
