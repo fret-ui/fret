@@ -1859,6 +1859,8 @@ records! {
         config: HostConfig, surfaces: Surfaces, windows: Windows,
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
+        #[cfg(feature = "system-fonts")]
+        pending_font_density: bool,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
         gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
         platform_services: Option<Box<crate::services::PlatformServices>>,
@@ -2215,6 +2217,8 @@ impl HostSession {
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
         ) -> Self = {
             let primary = primary.into();
+            #[cfg(feature = "system-fonts")]
+            let pending_font_density = text.is_none() && policy == FontPolicy::SystemFallback;
             let text = text.map_or_else(|| fonts::text_cache(policy), |text| *text);
             Self {
                 #[cfg(feature = "backend-wgpu")]
@@ -2231,6 +2235,8 @@ impl HostSession {
                 #[cfg(feature = "external-driver")]
                 headless_active: SurfaceId::ROOT,
                 text,
+                #[cfg(feature = "system-fonts")]
+                pending_font_density,
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
@@ -2361,13 +2367,15 @@ impl HostSession {
         #[cfg(feature = "external-driver")]
         let handler = handler.with_external_driver(external);
         #[cfg(target_os = "ios")]
-        return events.run_app(handler).map_err(Into::into);
+        return events.run_app(Box::new(handler)).map_err(Into::into);
         #[cfg(not(target_os = "ios"))]
         {
-            use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
             let mut events = events;
+            let Some(on_demand) = events.run_on_demand_ext() else {
+                return events.run_app(Box::new(handler)).map_err(Into::into);
+            };
             let mut handler = handler;
-            let result = events.run_app_on_demand(&mut handler);
+            let result = on_demand.run_app_on_demand(&mut handler);
             #[cfg(feature = "external-driver")]
             handler.detach_external_driver();
             result?;

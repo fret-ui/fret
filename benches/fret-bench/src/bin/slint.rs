@@ -303,7 +303,7 @@ fn scroll(platform: &HeadlessPlatform) -> Report {
 }
 
 fn resize(platform: &HeadlessPlatform) -> Report {
-    use slint::fontique_07::{fontique::Blob, shared_collection};
+    use slint::fontique_012::{fontique::Blob, shared_collection};
 
     let fonts = shared_collection().register_fonts(Blob::new(Arc::new(font_test_data::AHEM)), None);
     assert!(!fonts.is_empty(), "registered the B5 test font");

@@ -111,6 +111,14 @@ impl HostSession {
             window
         };
         let mut window = window;
+        #[cfg(feature = "system-fonts")]
+        if id == HostWindowId::PRIMARY && self.pending_font_density {
+            crate::session::fonts::system::apply_display_scale(
+                &mut self.text,
+                window.window.scale_factor() as f32,
+            );
+            self.pending_font_density = false;
+        }
         window.titlebar.window = id;
         setup(&mut window);
         if !DEFER_WINDOW_REVEAL {

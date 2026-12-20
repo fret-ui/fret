@@ -484,6 +484,7 @@ pub struct GraphController {
     snapshot: GraphSnapshot,
     geometry: GraphGeometry,
     view: ViewPanner,
+    camera: jellyflow::ViewportAnimator,
     pan_owner: KeyboardOwner,
     viewport: Rect,
     config: GraphConfig,
@@ -518,6 +519,7 @@ impl GraphController {
             geometry: GraphGeometry::new(&snapshot),
             snapshot,
             view,
+            camera: jellyflow::ViewportAnimator::default(),
             pan_owner: KeyboardOwner {
                 device: InputDeviceId::DEFAULT,
                 seat: SeatId::PRIMARY,
@@ -754,6 +756,7 @@ impl GraphController {
         if self.is_busy() || !self.view.set_view(center, zoom) {
             return false;
         }
+        self.camera.cancel();
         self.hover = GraphHit::Canvas;
         true
     }
@@ -761,6 +764,9 @@ impl GraphController {
     pub fn set_viewport(&mut self, viewport: Rect) -> bool {
         if self.is_busy() || !self.view.set_pane(viewport) {
             return false;
+        }
+        if self.viewport != viewport {
+            self.camera.cancel();
         }
         self.viewport = viewport;
         self.hover = GraphHit::Canvas;
@@ -771,8 +777,96 @@ impl GraphController {
         if self.is_busy() || !self.view.zoom_at(position.map(f64::from), factor) {
             return false;
         }
+        self.camera.cancel();
         self.hover = self.hit_test(position);
         true
+    }
+
+    /// Fit a world rectangle inside the unobscured pane. Advance animated moves with
+    /// [Self::advance_viewport] using the host's frame delta in seconds.
+    pub fn frame_bounds(
+        &mut self,
+        bounds: Rect,
+        insets: crate::ViewInsets,
+        transition: crate::ViewportTransition,
+    ) -> bool {
+        use jellyflow::{
+            CanvasPoint, CanvasRect, CanvasSize, ViewportConstraints, ViewportTransform, ZoomRange,
+            fit_viewport_with_insets,
+        };
+
+        if self.is_busy() || !insets.is_finite() {
+            return false;
+        }
+        let size = self.camera_size();
+        let min = self.config.min_zoom as f32;
+        let max = self.config.max_zoom as f32;
+        if min <= 0.0 || !max.is_finite() {
+            return false;
+        }
+        let rect = CanvasRect::new(
+            CanvasPoint::new(bounds.x, bounds.y),
+            CanvasSize::new(bounds.width, bounds.height),
+        );
+        let Some(target) = fit_viewport_with_insets(rect, size, insets, min, max) else {
+            return false;
+        };
+        let [x, y] = self.view.center();
+        let zoom = self.view.zoom();
+        let pan = CanvasPoint::new(
+            (f64::from(size.width) * 0.5 / zoom - x) as f32,
+            (f64::from(size.height) * 0.5 / zoom - y) as f32,
+        );
+        let Some(from) = ViewportTransform::new(pan, zoom as f32) else {
+            return false;
+        };
+        let Some(initial) = self.camera.start_with_zoom_range(
+            from,
+            target,
+            None,
+            transition,
+            ViewportConstraints::unconstrained(),
+            ZoomRange::new(min, max),
+        ) else {
+            return false;
+        };
+        self.camera.is_active() || self.apply_camera(initial)
+    }
+
+    /// Whether the host should schedule another camera frame.
+    pub fn is_viewport_moving(&self) -> bool {
+        self.camera.is_active()
+    }
+
+    /// Returns true when the viewport changed, including the final settled frame.
+    pub fn advance_viewport(&mut self, dt_secs: f32) -> bool {
+        if self.is_busy() {
+            self.camera.cancel();
+            return false;
+        }
+        let Some(sample) = self.camera.advance(
+            dt_secs,
+            self.camera_size(),
+            jellyflow::ViewportConstraints::unconstrained(),
+        ) else {
+            return false;
+        };
+        self.apply_camera(sample)
+    }
+
+    fn camera_size(&self) -> jellyflow::ViewSize {
+        jellyflow::ViewSize::new(self.viewport.width, self.viewport.height)
+    }
+
+    fn apply_camera(&mut self, transform: jellyflow::ViewportTransform) -> bool {
+        let size = self.camera_size();
+        let zoom = f64::from(transform.zoom);
+        let center = [
+            f64::from(size.width) * 0.5 / zoom - f64::from(transform.pan.x),
+            f64::from(size.height) * 0.5 / zoom - f64::from(transform.pan.y),
+        ];
+        self.hover = GraphHit::Canvas;
+        self.view.set_view(center, zoom)
     }
 
     pub fn cancel_gesture<S: TransactionSink<GraphTransaction> + ?Sized>(
@@ -793,6 +887,7 @@ impl GraphController {
         sink: &mut S,
     ) -> Result<(), S::Rejection> {
         let outcome = self.cancel(None, sink);
+        self.camera.cancel();
         self.selection.core.retain_with_topology(
             &self.snapshot,
             &snapshot,
@@ -898,6 +993,7 @@ impl GraphController {
                 if self.is_busy() || !self.pane_geometry().contains(position) {
                     return Ok(false);
                 }
+                self.camera.cancel();
                 if self
                     .view
                     .begin_pan(pointer, button, position.map(f64::from), space_held)
@@ -962,6 +1058,7 @@ impl GraphController {
                 } else {
                     original.from()
                 };
+                self.camera.cancel();
                 self.begin_connection(
                     owner(pointer),
                     position,

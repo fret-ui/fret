@@ -623,7 +623,7 @@ fn host_owned_recovery_rebuilds_the_instance_and_device() {
 #[ignore = "requires a native desktop session and GPU"]
 fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
     use winit::application::ApplicationHandler;
-    use winit::event_loop::{ActiveEventLoop, EventLoop, run_on_demand::EventLoopExtRunOnDemand};
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
     #[cfg(target_os = "windows")]
     use winit::platform::windows::EventLoopBuilderExtWindows;
     #[cfg(target_os = "linux")]
@@ -742,7 +742,11 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
     let mut events = builder.build().unwrap();
     let (proxy, _receiver) = HostEventProxy::channel(events.create_proxy());
     let mut smoke = Smoke(Some(proxy));
-    events.run_app_on_demand(&mut smoke).unwrap();
+    events
+        .run_on_demand_ext()
+        .unwrap()
+        .run_app_on_demand(&mut smoke)
+        .unwrap();
     assert!(smoke.0.is_none());
 }
 
@@ -753,7 +757,7 @@ fn oversized_unused_upload_cannot_block_two_windows_after_gpu_replacement() {
     use fret_core::behaviors::KeepLifecycle;
     use winit::application::ApplicationHandler;
     use winit::event::WindowEvent;
-    use winit::event_loop::{ActiveEventLoop, EventLoop, run_on_demand::EventLoopExtRunOnDemand};
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
     #[cfg(target_os = "windows")]
     use winit::platform::windows::EventLoopBuilderExtWindows;
     #[cfg(target_os = "linux")]
@@ -885,7 +889,11 @@ fn oversized_unused_upload_cannot_block_two_windows_after_gpu_replacement() {
     let mut events = builder.build().unwrap();
     let (proxy, _receiver) = HostEventProxy::channel(events.create_proxy());
     let mut smoke = Smoke(Some(proxy));
-    events.run_app_on_demand(&mut smoke).unwrap();
+    events
+        .run_on_demand_ext()
+        .unwrap()
+        .run_app_on_demand(&mut smoke)
+        .unwrap();
     assert!(smoke.0.is_none());
 }
 

@@ -4,9 +4,8 @@ use fret_bench::{
     B4_X_STEP, B4_Y_STEP, Report, measure, print_reports, sample, scroll_offset, wanted,
 };
 use gpui::{
-    AnyView, AnyWindowHandle, Bounds, Entity, ListAlignment, ListState, Pixels, StyledText,
-    TestAppContext, TextLayout, Window, WindowBounds, WindowHandle, WindowOptions, div, list,
-    point, prelude::*, px, rgb, size,
+    AnyWindowHandle, Entity, ListAlignment, ListState, Pixels, StyleRefinement, StyledText,
+    TestAppContext, TextLayout, Window, WindowHandle, div, list, prelude::*, px, rgb, size,
 };
 
 const VIEWPORT_WIDTH: f32 = 960.0;
@@ -46,23 +45,8 @@ fn test_window<V: Render + 'static>(
     height: f32,
     build: impl FnOnce(&mut Context<V>) -> V,
 ) -> (TestAppContext, WindowHandle<V>) {
-    let app = TestAppContext::single();
-    let window = app
-        .update(|cx| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: point(px(0.0), px(0.0)),
-                        size: size(px(width), px(height)),
-                    })),
-                    focus: false,
-                    show: false,
-                    ..Default::default()
-                },
-                |_, cx| cx.new(build),
-            )
-        })
-        .expect("open a GPUI test window");
+    let mut app = TestAppContext::single();
+    let window = app.open_window(size(px(width), px(height)), |_, cx| build(cx));
     // test-support draws dirty windows synchronously when an app update flushes effects.
     (app, window)
 }
@@ -73,17 +57,20 @@ enum GridEdit {
 }
 
 struct TileGrid {
-    rows: Vec<AnyView>,
+    rows: Vec<Entity<TileRow>>,
+    row_style: StyleRefinement,
     edited: Entity<TileRow>,
 }
 
 impl Render for TileGrid {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .children(self.rows.iter().cloned())
+        let style = self.row_style.clone();
+        div().size_full().flex().flex_col().children(
+            self.rows
+                .iter()
+                .cloned()
+                .map(move |row| row.cached(style.clone())),
+        )
     }
 }
 
@@ -147,10 +134,8 @@ fn tile_grid(edit: GridEdit) -> Report {
             .style()
             .clone();
         TileGrid {
-            rows: rows
-                .into_iter()
-                .map(|row| AnyView::from(row).cached(style.clone()))
-                .collect(),
+            rows,
+            row_style: style,
             edited,
         }
     });

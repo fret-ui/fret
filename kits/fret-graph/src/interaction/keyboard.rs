@@ -233,6 +233,7 @@ impl GraphController {
         };
         let padding = f64::from(self.viewport.width.min(self.viewport.height) * 0.12).min(32.0);
         if self.view.fit_to_bounds(bounds, padding) {
+            self.camera.cancel();
             self.hover = GraphHit::Canvas;
             true
         } else {

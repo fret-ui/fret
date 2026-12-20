@@ -74,23 +74,26 @@ fn apply(
 pub(super) fn read(environment: &mut HostEnvironment) {
     use std::{collections::HashMap, time::Duration};
 
-    use zbus::{blocking::connection, zvariant::OwnedValue};
+    use zbus::{OwnedVariant, connection};
 
-    type Settings = HashMap<String, HashMap<String, OwnedValue>>;
-    let load = || -> zbus::Result<Settings> {
-        let connection = connection::Builder::session()?
+    type Settings = HashMap<String, HashMap<String, OwnedVariant>>;
+    let settings: zbus::Result<Settings> = zbus::block_on(async {
+        let connection = connection::Builder::session()
             .method_timeout(Duration::from_millis(250))
-            .build()?;
-        let reply = connection.call_method(
-            Some("org.freedesktop.portal.Desktop"),
-            "/org/freedesktop/portal/desktop",
-            Some("org.freedesktop.portal.Settings"),
-            "ReadAll",
-            &READ_ALL_NAMESPACES,
-        )?;
+            .build()
+            .await?;
+        let reply = connection
+            .call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.Settings"),
+                "ReadAll",
+                &READ_ALL_NAMESPACES,
+            )
+            .await?;
         reply.body().deserialize()
-    };
-    if let Ok(settings) = load() {
+    });
+    if let Ok(settings) = settings {
         apply(environment, |namespace, name| {
             let value = settings.get(namespace)?.get(name)?;
             u32::try_from(value)
@@ -110,7 +113,6 @@ mod tests {
     #[test]
     fn read_all_body_has_array_of_strings_signature() {
         let message = zbus::Message::method_call("/org/freedesktop/portal/desktop", "ReadAll")
-            .unwrap()
             .build(&READ_ALL_NAMESPACES)
             .unwrap();
         assert_eq!(message.body().signature().to_string(), "as");
