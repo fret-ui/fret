@@ -7,7 +7,6 @@ import {
     HudActionSurfaceSkin,
     HudLabel,
     HudProgress,
-    ActivationReason,
     SlotActivation,
     activation_ink,
     slot_activation_with_labels,
@@ -18,10 +17,8 @@ export enum CrossTrigger { Left, Right }
 export struct CrossHotbarAction {
     id: RowKey
     label: String
-    icon: AssetRef<Image>? = null
     cooldown: Number = 0.0
     disabled: Bool = false
-    queued: Bool = false
     insufficient_resource: Bool = false
 }
 
@@ -32,7 +29,24 @@ export struct CrossHotbarSet {
     south: CrossHotbarAction? = null
 }
 
+export struct CrossHotbarState {
+    icon: AssetRef<Image>? = null
+    icon_ready: Bool = false
+    queued: Bool = false
+    charges: Int? = null
+    max_charges: Int? = null
+    recharge: Number = 0.0
+}
+
+export struct CrossHotbarStates {
+    north: CrossHotbarState? = null
+    west: CrossHotbarState? = null
+    east: CrossHotbarState? = null
+    south: CrossHotbarState? = null
+}
+
 struct CrossHotbarFace {
+    extra: CrossHotbarState?
     key: Int
     ability: CrossHotbarAction?
     glyph: String
@@ -43,6 +57,7 @@ struct CrossHotbarFace {
 
 fn cross_activation(
     ability: CrossHotbarAction?,
+    extra: CrossHotbarState?,
     queue: Bool,
     cooldown_label: String,
     resource_shortage_badge: String,
@@ -57,7 +72,7 @@ fn cross_activation(
         ability?.insufficient_resource ?? false,
         clamp(0.0, ability?.cooldown ?? 0.0, 1.0),
         queue,
-        ability?.queued ?? false,
+        extra?.queued ?? false,
         cooldown_label,
         resource_shortage_badge,
         resource_shortage_label,
@@ -70,6 +85,7 @@ fn cross_activation(
 
 component FaceSlotButton(
     ability: CrossHotbarAction?,
+    extra: CrossHotbarState?,
     glyph: String,
     name: String,
     empty_label: String,
@@ -106,23 +122,25 @@ component FaceSlotButton(
         stack(w: 100%, h: 100%, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
             slot face(item: ability, activation: activation, selected: selected) {
                 col(w: .fill, h: .fill, gap: 2dp, align_x: .center, align_y: .center) {
-                    if let picture = ability?.icon {
-                        image(
-                            picture,
-                            key: "slot-art",
-                            w: .fill,
-                            h: 1.4rem,
-                            fit: .contain,
-                            a11y: .decorative,
-                            hit: .none,
-                        ) as export part art: Skin<Paint>
-                    } else {
-                        HudLabel(
-                            label: glyph,
-                            key: "slot-glyph",
-                            font_weight: 700,
-                            text_align: .center,
-                        )
+                    slot content(item: ability) {
+                        if let picture = (extra?.icon_ready ?? false) ? extra?.icon : null {
+                            image(
+                                picture,
+                                key: "slot-art",
+                                w: .fill,
+                                h: 1.4rem,
+                                fit: .contain,
+                                a11y: .decorative,
+                                hit: .none,
+                            ) as export part art: Skin<Paint>
+                        } else {
+                            HudLabel(
+                                label: glyph,
+                                key: "slot-glyph",
+                                font_weight: 700,
+                                text_align: .center,
+                            ) as export part binding: Skin<Paint, Typography>
+                        }
                     }
                     HudLabel(
                         label: label,
@@ -148,7 +166,25 @@ component FaceSlotButton(
                             selectable: false,
                         ) as export part status: Skin<Paint, Typography>
                     }
-                    if activation.reason == ActivationReason::Cooldown {
+                    if let charges = extra?.charges {
+                        if let maximum = extra?.max_charges {
+                            text(
+                                f"{charges}/{maximum}",
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                selectable: false,
+                            ) as export part charges: Skin<Paint, Typography>
+                            if charges > 0 && charges < maximum && (extra?.recharge ?? 0.0) > 0.0 {
+                                HudProgress(
+                                    label: label,
+                                    progress: extra?.recharge ?? 0.0,
+                                    ink: $GameTokens.accent,
+                                    h: 2dp,
+                                ) as export part recharge = track: Skin<Paint>
+                            }
+                        }
+                    }
+                    if cooldown > 0.0 {
                         HudProgress(
                             label: cooldown_label,
                             progress: cooldown,
@@ -164,6 +200,7 @@ component FaceSlotButton(
 
 component FaceAction(
     ability: CrossHotbarAction?,
+    extra: CrossHotbarState?,
     glyph: String,
     name: String,
     empty_label: String,
@@ -182,6 +219,7 @@ component FaceAction(
                 let _face_selected = selected
                 FaceSlotButton(
                     ability: entry,
+                    extra: extra,
                     glyph: glyph,
                     name: name,
                     empty_label: empty_label,
@@ -190,7 +228,17 @@ component FaceAction(
                     activation: activation,
                     selected: selected,
                 ) {
+                    export part binding = binding
+                    export part label = label
+                    export part status = status
+                    export part art = art
+                    export part cooldown = cooldown
+                    export part charges = charges
+                    export part recharge = recharge
                     on activate(id) => emit self::activate(id)
+                    fill content(item: _face_item, relay: true) {
+                        slot content(item: _face_item)
+                    }
                     fill face(
                         item: _face_item,
                         activation: _face_activation,
@@ -211,6 +259,7 @@ component FaceAction(
             let _face_selected = selected
             FaceSlotButton(
                 ability: null,
+                extra: extra,
                 glyph: glyph,
                 name: name,
                 empty_label: empty_label,
@@ -219,7 +268,17 @@ component FaceAction(
                 activation: activation,
                 selected: selected,
             ) {
+                export part binding = binding
+                export part label = label
+                export part status = status
+                export part art = art
+                export part cooldown = cooldown
+                export part charges = charges
+                export part recharge = recharge
                 on activate(id) => emit self::activate(id)
+                fill content(item: _face_item, relay: true) {
+                    slot content(item: _face_item)
+                }
                 fill face(
                     item: _face_item,
                     activation: _face_activation,
@@ -240,6 +299,8 @@ component FaceAction(
 export component CrossHotbar(
     left: CrossHotbarSet? = null,
     right: CrossHotbarSet? = null,
+    left_states: CrossHotbarStates? = null,
+    right_states: CrossHotbarStates? = null,
     active: CrossTrigger? = null,
     label: String = t("fret-ui-hud-cross-hotbar"),
     device: PromptDevice = .Xbox,
@@ -287,6 +348,7 @@ export component CrossHotbar(
             let lhs = bank == 0
             let trigger = lhs ? CrossTrigger::Left : CrossTrigger::Right
             let actions = lhs ? left : right
+            let extras = lhs ? left_states : right_states
             let title = lhs ? left_label : right_label
             let current = trigger == active
             let north = actions?.north
@@ -295,6 +357,7 @@ export component CrossHotbar(
             let south = actions?.south
             let north_activation = cross_activation(
                 north,
+                extras?.north,
                 allow_cooldown_queue,
                 cooldown_label,
                 resource_shortage_badge,
@@ -306,6 +369,7 @@ export component CrossHotbar(
             )
             let west_activation = cross_activation(
                 west,
+                extras?.west,
                 allow_cooldown_queue,
                 cooldown_label,
                 resource_shortage_badge,
@@ -317,6 +381,7 @@ export component CrossHotbar(
             )
             let east_activation = cross_activation(
                 east,
+                extras?.east,
                 allow_cooldown_queue,
                 cooldown_label,
                 resource_shortage_badge,
@@ -328,6 +393,7 @@ export component CrossHotbar(
             )
             let south_activation = cross_activation(
                 south,
+                extras?.south,
                 allow_cooldown_queue,
                 cooldown_label,
                 resource_shortage_badge,
@@ -341,6 +407,7 @@ export component CrossHotbar(
                 {
                     key: 0,
                     ability: north,
+                    extra: extras?.north,
                     glyph: north_glyph,
                     row: 1,
                     col: 2,
@@ -349,6 +416,7 @@ export component CrossHotbar(
                 {
                     key: 1,
                     ability: west,
+                    extra: extras?.west,
                     glyph: west_glyph,
                     row: 2,
                     col: 1,
@@ -357,6 +425,7 @@ export component CrossHotbar(
                 {
                     key: 2,
                     ability: east,
+                    extra: extras?.east,
                     glyph: east_glyph,
                     row: 2,
                     col: 3,
@@ -365,6 +434,7 @@ export component CrossHotbar(
                 {
                     key: 3,
                     ability: south,
+                    extra: extras?.south,
                     glyph: south_glyph,
                     row: 3,
                     col: 2,
@@ -394,7 +464,8 @@ export component CrossHotbar(
                     font_weight: 700,
                 )
                 grid(
-                    cols: [1fr, 1fr, 1fr],
+                    w: .fill,
+                    cols: [minmax(0dp, 1fr), minmax(0dp, 1fr), minmax(0dp, 1fr)],
                     rows: [
                         minmax(54dp * $GameViewportTokens.scale, .fit),
                         minmax(54dp * $GameViewportTokens.scale, .fit),
@@ -403,8 +474,6 @@ export component CrossHotbar(
                     gap: $GameTokens.space_xs * $GameViewportTokens.scale,
                 ) {
                     when container.w < 285dp {
-                        w: .fill
-                        cols: [minmax(0dp, 1fr), minmax(0dp, 1fr), minmax(0dp, 1fr)]
                         rows: [
                             44dp * $GameViewportTokens.scale,
                             44dp * $GameViewportTokens.scale,
@@ -418,6 +487,7 @@ export component CrossHotbar(
                         frame(grid_row: cell.row, grid_col: cell.col, w: .fill) {
                             FaceAction(
                                 ability: cell.ability,
+                                extra: cell.extra,
                                 glyph: cell.glyph,
                                 name: title,
                                 empty_label: empty_label,
@@ -426,7 +496,17 @@ export component CrossHotbar(
                                 activation: cell.activation,
                                 selected: current,
                             ) {
+                                export part binding = binding
+                                export part label = label
+                                export part status = status
+                                export part art = art
+                                export part cooldown = cooldown
+                                export part charges = charges
+                                export part recharge = recharge
                                 on activate(id) => emit self::activate(trigger, id)
+                                fill content(item: _face_item, relay: true) {
+                                    slot content(item: _face_item)
+                                }
                                 fill face(
                                     item: _face_item,
                                     activation: _face_activation,

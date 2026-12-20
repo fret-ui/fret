@@ -118,7 +118,7 @@ export component Scene() {
             ..
         }
     )));
-    let disabled = find(&ui, Finder::Label("Resupply"));
+    let disabled = find(&ui, Finder::Label("Resupply, Unavailable"));
     let enabled = find(&ui, Finder::Label("Regroup"));
     let disabled = ui.tree.style(disabled).unwrap();
     let enabled = ui.tree.style(enabled).unwrap();

@@ -64,6 +64,7 @@ export component InventoryTransfer(
     cell_width: Size = clamp(0px, max(72dp, 3rem) * $GameViewportTokens.scale, 100%),
     cell_height: Size = clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded),
     preview_rejected: Bool = false,
+    preview_target: RowKey? = null,
     drop_rejected: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::SlotTransfer {
@@ -78,6 +79,7 @@ export component InventoryTransfer(
         enabled: enabled,
         wrap: wrap,
         preview_rejected: preview_rejected,
+        preview_target: preview_target,
         drop_rejected: drop_rejected,
         gap: $GameTokens.space_sm * $GameViewportTokens.scale,
         role: .grid,

@@ -21,6 +21,7 @@ export struct PromptBinding {
     action_label: String
     keyboard: String
     gamepad: String = ""
+    active_glyph: String? = null
 }
 
 /// Map physical buttons from Xbox notation, preserving custom binding names.
@@ -90,7 +91,7 @@ export component PromptLegend(
         ...root,
     ) as export part root: Skin<Paint> {
         for prompt in prompts key prompt.id {
-            let glyph = prompt_glyph(device, prompt.keyboard, prompt.gamepad)
+            let glyph = prompt.active_glyph ?? prompt_glyph(device, prompt.keyboard, prompt.gamepad)
             if glyph != "" {
                 ActionPromptChip(glyph: glyph, action_label: prompt.action_label)
             }

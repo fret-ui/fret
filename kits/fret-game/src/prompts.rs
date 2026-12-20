@@ -368,8 +368,6 @@ impl HotbarSlotBinding {
         );
         fields.insert(SmolStr::new_static("disabled"), UiValue::Bool(false));
         fields.insert(SmolStr::new_static("cooldown"), UiValue::F64(0.0));
-        fields.insert(SmolStr::new_static("recharge"), UiValue::F64(0.0));
-        fields.insert(SmolStr::new_static("queued"), UiValue::Bool(false));
         fields.insert(
             SmolStr::new_static("binding"),
             if self.binding.is_empty() {
@@ -379,19 +377,7 @@ impl HotbarSlotBinding {
             },
         );
         // Extern records include every field, including nullable slot decorations.
-        for name in [
-            "icon",
-            "charges",
-            "max_charges",
-            "cooldown_text",
-            "count",
-            "resource_shortage_badge",
-            "resource_shortage_label",
-            "disabled_badge",
-            "disabled_label",
-            "queue_ready_label",
-            "queued_label",
-        ] {
+        for name in ["cooldown_text", "count"] {
             fields.insert(SmolStr::new_static(name), UiValue::Null);
         }
         fields.insert(
@@ -450,6 +436,7 @@ impl PromptLegendEntry {
             SmolStr::new_static("gamepad"),
             UiValue::from(self.gamepad.as_str()),
         );
+        fields.insert("active_glyph".into(), self.active_glyph.as_str().into());
         UiValue::Object(Arc::new(fields))
     }
 }
@@ -555,7 +542,38 @@ impl ActiveDevicePrompts {
     ) -> bool {
         let mut changed = store.set(device_path, self.prompt_legend_device_value());
         if let Some(path) = hotbar_slots_path {
-            changed |= store.set(path, self.hotbar_slots_value());
+            // A live bar owns its order, occupants and combat metadata. Seed only an uninitialized path.
+            let slots = match store.get(path) {
+                Some(UiValue::List(slots)) => UiValue::List(
+                    slots
+                        .iter()
+                        .map(|slot| {
+                            let UiValue::Object(fields) = slot else {
+                                return slot.clone();
+                            };
+                            let Some(hint) = self
+                                .hotbar
+                                .iter()
+                                .find(|hint| fields.get("id") == Some(&hint.id.to_value()))
+                            else {
+                                return slot.clone();
+                            };
+                            let mut fields = fields.as_ref().clone();
+                            fields.insert(
+                                "binding".into(),
+                                if hint.binding.is_empty() {
+                                    UiValue::Null
+                                } else {
+                                    hint.binding().into()
+                                },
+                            );
+                            UiValue::Object(Arc::new(fields))
+                        })
+                        .collect(),
+                ),
+                _ => self.hotbar_slots_value(),
+            };
+            changed |= store.set(path, slots);
         }
         if let Some(path) = legend_prompts_path {
             changed |= store.set(path, self.legend_prompts_value());
@@ -567,7 +585,8 @@ impl ActiveDevicePrompts {
 #[derive(Debug, Clone)]
 struct SeatOverride {
     stamp: SeatStamp,
-    generic_gamepad: bool,
+    tree: fret_core::TreeId,
+    style: Option<GamepadGlyphStyle>,
     custom_bindings: Option<Vec<UnifiedBinding>>,
 }
 
@@ -634,13 +653,13 @@ impl SeatBindingMap {
             tree.set_controller_glyph_family_for_seat(seat, family);
         }
         let entry = self.seat_override_mut(tree, seat);
-        entry.generic_gamepad = style == GamepadGlyphStyle::Generic;
+        entry.style = Some(style);
     }
 
     /// Returns the gamepad glyph style that applies when `seat` uses a gamepad.
     pub fn seat_gamepad_style(&self, tree: &UiTree, seat: SeatId) -> GamepadGlyphStyle {
-        if self.is_generic_gamepad_seat(tree, seat) {
-            return GamepadGlyphStyle::Generic;
+        if let Some(style) = self.configured_style(tree, seat) {
+            return style;
         }
         GamepadGlyphStyle::from_controller_glyph_family(tree.controller_glyph_family_for_seat(seat))
             .unwrap_or_default()
@@ -658,10 +677,7 @@ impl SeatBindingMap {
 
     /// Resolves the seat's active prompt device (including `GamepadGlyphStyle::Generic`).
     pub fn prompt_device_for_seat(&self, tree: &UiTree, seat: SeatId) -> SeatPromptDevice {
-        let generic_override = self
-            .is_generic_gamepad_seat(tree, seat)
-            .then_some(GamepadGlyphStyle::Generic);
-        SeatPromptDevice::for_seat_with_gamepad_style(tree, seat, generic_override)
+        SeatPromptDevice::for_seat_with_gamepad_style(tree, seat, self.configured_style(tree, seat))
     }
 
     /// Projects both Hotbar slot key hints and `PromptLegend` entries for `seat` atomically.
@@ -684,7 +700,7 @@ impl SeatBindingMap {
         let bindings = self
             .seats
             .get(&seat)
-            .filter(|entry| tree.is_seat_stamp_live(entry.stamp))
+            .filter(|entry| entry.tree == tree.id() && tree.is_seat_stamp_live(entry.stamp))
             .and_then(|entry| entry.custom_bindings.as_deref())
             .unwrap_or(&self.bindings);
 
@@ -718,26 +734,29 @@ impl SeatBindingMap {
     /// Drops stale per-seat overrides whose `SeatStamp` has been retired by Core.
     pub fn prune_retired_seats(&mut self, tree: &UiTree) {
         self.seats
-            .retain(|_, entry| tree.is_seat_stamp_live(entry.stamp));
+            .retain(|_, entry| entry.tree == tree.id() && tree.is_seat_stamp_live(entry.stamp));
     }
 
-    fn is_generic_gamepad_seat(&self, tree: &UiTree, seat: SeatId) -> bool {
+    fn configured_style(&self, tree: &UiTree, seat: SeatId) -> Option<GamepadGlyphStyle> {
         self.seats
             .get(&seat)
-            .is_some_and(|entry| tree.is_seat_stamp_live(entry.stamp) && entry.generic_gamepad)
+            .filter(|entry| entry.tree == tree.id() && tree.is_seat_stamp_live(entry.stamp))
+            .and_then(|entry| entry.style)
     }
 
     fn seat_override_mut(&mut self, tree: &UiTree, seat: SeatId) -> &mut SeatOverride {
         let stamp = tree.seat_stamp(seat);
         let entry = self.seats.entry(seat).or_insert_with(|| SeatOverride {
             stamp,
-            generic_gamepad: false,
+            tree: tree.id(),
+            style: None,
             custom_bindings: None,
         });
-        if entry.stamp != stamp {
+        if entry.tree != tree.id() || entry.stamp != stamp {
             *entry = SeatOverride {
                 stamp,
-                generic_gamepad: false,
+                tree: tree.id(),
+                style: None,
                 custom_bindings: None,
             };
         }

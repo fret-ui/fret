@@ -67,7 +67,7 @@ export component ChatOverlay(
     let latest_id: RowKey? = len(messages) > 0 ? messages[len(messages) - 1].id : null
     let follow_latest = auto_follow && (!open || pinned_to_bottom)
     let reveal_key: RowKey? = follow_latest ? latest_id : anchor_message_id
-    let default_unread_label = unread_count == 1 ? "1 new message" : f"{unread_count} new messages"
+    let default_unread_label = t("fret-ui-hud-chat-unread", args: { count: unread_count })
     let resolved_unread_label = (unread_label ?? "") != "" ? unread_label ?? "" : default_unread_label
     col &chat(
         skin: HudPanelSkin,

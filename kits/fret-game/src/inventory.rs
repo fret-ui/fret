@@ -11,6 +11,8 @@ use thiserror::Error;
 
 use crate::valid_rect;
 
+pub mod showcase;
+
 pub use fret_core::behaviors::selection::GridCell;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

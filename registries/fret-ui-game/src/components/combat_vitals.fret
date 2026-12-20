@@ -39,6 +39,7 @@ component VitalTrack(
         ...root,
     ) as export part segment: Skin<Paint> {
         HudFill(fraction: ghost, ink: $GameTokens.damage_ghost)
+            as export part trail = ink: Skin<Paint>
         HudFill(
             fraction: current,
             ink: ink,
@@ -125,6 +126,7 @@ export component VitalBar(
                     ) {
                         export part segment = segment: Skin<Paint>
                         export part current = current: Skin<Paint>
+                        export part trail = trail: Skin<Paint>
                     }
                 }
             } else {
@@ -138,6 +140,7 @@ export component VitalBar(
                 ) {
                     export part segment = segment: Skin<Paint>
                     export part current = current: Skin<Paint>
+                    export part trail = trail: Skin<Paint>
                 }
             }
         }

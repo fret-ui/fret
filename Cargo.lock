@@ -1355,6 +1355,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-game"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "fret-base",
+ "fret-core",
+ "fret-data",
+ "fret-render",
+ "rustc-hash 2.1.5",
+ "smallvec",
+ "smol_str",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fret-grid"
 version = "0.1.0"
 dependencies = [
@@ -1390,6 +1405,7 @@ dependencies = [
  "fret-dockspace",
  "fret-dopesheet",
  "fret-driver",
+ "fret-game",
  "fret-grid",
  "fret-inspector",
  "fret-loader",

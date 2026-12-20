@@ -126,3 +126,73 @@ impl ResourceBar {
         }
     }
 }
+
+/// Retained numeric projection for an unsegmented VitalBar between authored state changes.
+/// Rebind after a reload. Publish threshold changes, localized copy and shield changes
+/// through the authored inputs. The host supplies the root, current and trail parts.
+#[derive(Debug, Clone, Copy)]
+pub struct VitalBarFills {
+    root: fret_core::OccupantId,
+    current: fret_core::OccupantId,
+    trail: fret_core::OccupantId,
+}
+
+impl VitalBarFills {
+    pub fn bind(
+        tree: &fret_core::UiTree,
+        root: fret_core::NodeId,
+        current: fret_core::NodeId,
+        trail: fret_core::NodeId,
+    ) -> Option<Self> {
+        tree.authored_semantics(root)?.numeric?;
+        if current == trail || tree.parent(current) != tree.parent(trail) {
+            return None;
+        }
+        let mut parent = tree.parent(current)?;
+        while parent != root {
+            parent = tree.parent(parent)?;
+        }
+        Some(Self {
+            root: tree.occupant_id(root)?,
+            current: tree.occupant_id(current)?,
+            trail: tree.occupant_id(trail)?,
+        })
+    }
+
+    /// Updates the visible fractions and accessible percentage without a store flush.
+    pub fn project(&self, tree: &mut fret_core::UiTree, current: f32, trail: f32) -> bool {
+        if ![self.root, self.current, self.trail]
+            .iter()
+            .all(|id| id.is_live_in(tree))
+        {
+            return false;
+        }
+        let Some(mut semantics) = tree.authored_semantics(self.root.node).cloned() else {
+            return false;
+        };
+        let Some(numeric) = semantics.numeric.as_mut() else {
+            return false;
+        };
+        let current = unit(current);
+        numeric.value = f64::from(current) * 100.;
+        let rtl = tree.resolved_layout_direction(self.root.node) == fret_core::Direction::Rtl;
+        for (node, fraction) in [
+            (self.current.node, current),
+            (self.trail.node, unit(trail).max(current)),
+        ] {
+            let mut transform = tree.transform(node).unwrap_or_default();
+            transform.origin = [if rtl { 1. } else { 0. }, 0.5];
+            transform.scale[0] = fraction;
+            if tree
+                .node_mut(node)
+                .and_then(|mut part| part.set_transform(transform))
+                .is_err()
+            {
+                return false;
+            }
+        }
+        tree.node_mut(self.root.node)
+            .and_then(|mut bar| bar.set_semantics(Some(semantics)))
+            .is_ok()
+    }
+}

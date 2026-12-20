@@ -144,7 +144,7 @@ component RadialMenuView(
                 let x = cos(angle) * radius * 1dp
                 let y = sin(angle) * radius * 1dp
                 let disabled_reason = index < len(disabled_reasons) ? disabled_reasons[index] : null
-                let explain = item.disabled && disabled_reason != null
+                let explain = item.disabled
                 let reason = (disabled_reason ?? "") == "" ? unavailable_label : disabled_reason ?? ""
                 stack &sector(
                     skin: RadialWedgeSkin(
@@ -158,7 +158,6 @@ component RadialMenuView(
                     offset_x: x,
                     offset_y: y,
                     item_key: explain ? unavailable_key : item.id,
-                    disabled: item.disabled && !explain,
                     read_only: explain,
                     a11y_label: explain ? t(
                         "fret-ui-hud-radial-reason",
@@ -269,7 +268,7 @@ component RadialMenuView(
 export component RadialWheel(
     items: List<RadialItem> = [],
     short_labels: List<String> = [],
-    /// A reason at an item's index keeps its disabled sector aimable. An empty string uses the default.
+    /// Disabled sectors remain aimable. Missing or empty reasons use the localized fallback.
     disabled_reasons: List<String?> = [],
     value: String? = null,
     default_value: String? = null,

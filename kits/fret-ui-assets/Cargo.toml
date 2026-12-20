@@ -43,7 +43,7 @@ fret-inspector.workspace = true
 fret-render = { workspace = true }
 fret-syntax.workspace = true
 fret-table = { workspace = true }
-fret-test = { workspace = true, features = ["cpu-golden", "surface-audit"] }
+fret-test = { workspace = true, features = ["cpu-golden", "surface-audit", "allocations"] }
 fret-timeline = { path = "../fret-timeline" }
 fret-tooling.workspace = true
 skrifa = "0.50"

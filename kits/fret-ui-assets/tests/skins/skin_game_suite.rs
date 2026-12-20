@@ -8,15 +8,13 @@ use std::time::Duration;
 use fret_base::CONTROL_TAGS;
 use fret_core::{
     ActiveInputDevice, InputEvent, KeyCode, KeyStroke, NavDirection, NodeId, PointerId, SeatId,
-    TransactionSink, UiAction,
+    UiAction,
     input::{GamepadAxis, PointerButton},
     layout::{Direction, ViewportMetrics},
     semantics::SemanticsRole,
 };
 use fret_data::{DataStore, SurfaceEnvironment, UiValue, patch::MountOptions};
-use fret_game::inventory::{
-    GridCell, InventoryGrid, InventoryMove, InventoryPlacement, InventoryRotation,
-};
+use fret_game::inventory::{GridCell, InventoryRotation, showcase::cell_label};
 use fret_render::Rect;
 use fret_test::{Finder, FretTester, check_a11y_invariants};
 use fret_tooling::{
@@ -471,25 +469,10 @@ export component Scene() {
 
 const BLADE: u64 = 7;
 const MEDKIT: u64 = 8;
-const COLUMNS: usize = 5;
-const ROWS: usize = 4;
 const SEAT: SeatId = SeatId::PRIMARY;
 
 fn cell(row: usize, column: usize) -> GridCell {
     GridCell { row, column }
-}
-
-fn cell_label(position: GridCell, item: Option<u64>) -> String {
-    let name = match item {
-        Some(BLADE) => "Relay blade",
-        Some(MEDKIT) => "Medkit",
-        _ => "Empty",
-    };
-    format!(
-        "{name}, row {} column {}",
-        position.row + 1,
-        position.column + 1
-    )
 }
 
 fn inventory_cell(ui: &FretTester, position: GridCell, item: Option<u64>) -> NodeId {
@@ -499,218 +482,35 @@ fn inventory_cell(ui: &FretTester, position: GridCell, item: Option<u64>) -> Nod
     )
 }
 
-fn action_cell(value: &UiValue) -> GridCell {
-    let UiValue::U64(key) = *value else {
-        panic!("expected a cell key, got {value:?}")
-    };
-    let index = usize::try_from(key - 1).unwrap();
-    cell(index / COLUMNS, index % COLUMNS)
-}
-
-fn contains_cell(placement: InventoryPlacement, position: GridCell) -> bool {
-    let [width, height] = placement.footprint();
-    let origin = placement.anchor;
-    (origin.row..origin.row + height).contains(&position.row)
-        && (origin.column..origin.column + width).contains(&position.column)
-}
-
-#[derive(Debug)]
-struct InventoryServer {
-    placement: InventoryPlacement,
-    commits: Vec<InventoryMove>,
-    attempts: usize,
-    reject: bool,
-}
-
-impl TransactionSink<InventoryMove> for InventoryServer {
-    type Receipt = InventoryMove;
-    type Rejection = &'static str;
-
-    fn apply(&mut self, proposal: InventoryMove) -> Result<Self::Receipt, Self::Rejection> {
-        assert_eq!(proposal.item, BLADE);
-        assert_eq!(proposal.from, self.placement);
-        self.attempts += 1;
-        if self.reject {
-            return Err("Server rejected the move");
-        }
-        self.placement = proposal.to;
-        self.commits.push(proposal);
-        Ok(proposal)
-    }
-}
-
 struct InventoryShowcase {
     ui: FretTester,
-    inventory: InventoryGrid,
-    server: InventoryServer,
-    source: Option<(NodeId, GridCell)>,
-    target: Option<GridCell>,
-    status: &'static str,
+    host: fret_game::inventory::showcase::InventoryShowcase,
 }
-
 impl InventoryShowcase {
     fn new() -> Self {
-        let placement = InventoryPlacement::new(cell(0, 3), [2, 3]);
-        let mut inventory = InventoryGrid::new(COLUMNS, ROWS).unwrap();
-        inventory.set_item(BLADE, placement).unwrap();
-        inventory
-            .set_item(MEDKIT, InventoryPlacement::new(cell(2, 1), [1, 1]))
-            .unwrap();
-        assert!(inventory.set_cursor(cell(0, 4)));
-        let mut showcase = Self {
-            ui: mount_game_story("combat_and_rpg", (912.0, 860.0)),
-            inventory,
-            server: InventoryServer {
-                placement,
-                commits: Vec::new(),
-                attempts: 0,
-                reject: false,
-            },
-            source: None,
-            target: None,
-            status: "",
-        };
-        showcase.publish();
-        showcase
+        let mut store = DataStore::new();
+        let host = fret_game::inventory::showcase::InventoryShowcase::mount(&mut store, SEAT);
+        let mut ui = FretTester::mount_with_options(
+            load_story("@fret_ui/stories/src/game/combat_and_rpg.fret"),
+            "Story",
+            (912.0, 860.0),
+            &standard_tags(),
+            store,
+            MountOptions::default(),
+        )
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        Self { ui, host }
     }
-
-    fn publish(&mut self) {
-        let preview = self.inventory.preview();
-        let selected = preview
-            .map(|draft| draft.item)
-            .or_else(|| self.inventory.occupant(self.inventory.cursor()));
-        let cells = (0..ROWS * COLUMNS)
-            .map(|index| {
-                let position = cell(index / COLUMNS, index % COLUMNS);
-                let occupant = self.inventory.occupant(position);
-                let anchor = occupant
-                    .and_then(|id| self.inventory.placement(id))
-                    .map(|item| item.anchor);
-                let in_preview =
-                    preview.is_some_and(|draft| contains_cell(draft.placement, position));
-                let blocked = in_preview
-                    && occupant.is_some_and(|id| Some(id) != preview.map(|draft| draft.item));
-                record([
-                    ("id", u64::try_from(index + 1).unwrap().into()),
-                    ("label", cell_label(position, occupant).into()),
-                    ("occupant", occupant.map_or(UiValue::Null, UiValue::U64)),
-                    ("item_anchor", (anchor == Some(position)).into()),
-                    ("preview", in_preview.into()),
-                    ("conflict", blocked.into()),
-                ])
-            })
-            .collect::<Vec<_>>();
-        let view = self.ui.store.path("combat.inventory.view");
-        let _ = self.ui.store.set(
-            view,
-            record([
-                ("cells", UiValue::List(cells.into())),
-                ("selected", selected.map_or(UiValue::Null, UiValue::U64)),
-                ("picked", preview.is_some().into()),
-                (
-                    "conflict",
-                    preview.is_some_and(|draft| draft.fit.is_err()).into(),
-                ),
-                ("status", self.status.into()),
-            ]),
-        );
-        self.ui.pump(Duration::ZERO).unwrap();
-    }
-
     fn input(&mut self, event: InputEvent) {
         let response = self.ui.dispatch(event.clone());
-        let mut restore = None;
-        let mut changed = false;
-        for action in self.ui.take_output().actions {
-            let UiAction::Trigger {
-                action,
-                source,
-                payload,
-                seat,
-                ..
-            } = action
-            else {
-                continue;
-            };
-            assert_eq!(seat, SEAT);
-            match self.ui.store.action_interner().resolve(action).unwrap() {
-                "combat.inventory.pickup" => {
-                    let from = action_cell(payload.as_ref().unwrap());
-                    self.inventory.set_cursor_for_seat(seat, from);
-                    assert!(self.inventory.pick_in(&self.ui.tree, seat));
-                    self.source = Some((source, from));
-                    self.status = "Relay blade picked up";
-                }
-                "combat.inventory.preview" | "combat.inventory.transfer" => {
-                    let UiValue::Object(intent) = payload.unwrap() else {
-                        panic!("missing transfer intent")
-                    };
-                    assert_eq!(action_cell(&intent["from"]), self.source.unwrap().1);
-                    let to = action_cell(&intent["to"]);
-                    if self.target != Some(to) {
-                        self.inventory.set_cursor_for_seat(seat, to);
-                        self.target = Some(to);
-                    }
-                    self.status = if self.inventory.preview().unwrap().fit.is_ok() {
-                        "Ready to place"
-                    } else {
-                        "Placement blocked"
-                    };
-                    if self.ui.store.action_interner().resolve(action)
-                        == Some("combat.inventory.transfer")
-                    {
-                        self.status = match self.inventory.place_in(&self.ui.tree, &mut self.server)
-                        {
-                            Ok(Some(_)) => "Relay blade moved",
-                            Err(fret_game::inventory::InventoryPlaceError::HostRejected(
-                                reason,
-                            )) => {
-                                restore = self.source.map(|(node, _)| node);
-                                reason
-                            }
-                            other => panic!("unexpected move outcome {other:?}"),
-                        };
-                        self.source = None;
-                        self.target = None;
-                    }
-                }
-                "combat.inventory.cancel" => {
-                    let (node, from) = self.source.take().unwrap();
-                    assert_eq!(action_cell(payload.as_ref().unwrap()), from);
-                    assert!(self.inventory.cancel());
-                    self.target = None;
-                    self.status = "Transfer cancelled";
-                    restore = Some(node);
-                }
-                "combat.inventory.rotate" if self.inventory.rotate() => {
-                    self.status = "Relay blade rotated";
-                }
-                _ => continue,
-            }
-            changed = true;
+        let actions = self.ui.take_output().actions;
+        let restore = self.host.route(&self.ui.tree, &mut self.ui.store, &actions);
+        if !response.consumed {
+            self.host
+                .shortcut(&self.ui.tree, &mut self.ui.store, &event);
         }
-        // The host routes the held item's rotation shortcuts through InventoryGrid.
-        let rotation_shortcut = match &event {
-            InputEvent::KeyDown { stroke, .. } => {
-                matches!(&stroke.key, KeyCode::Character(key) if key.eq_ignore_ascii_case("r"))
-            }
-            InputEvent::GamepadButton { button, .. } => *button == KeyCode::GamepadWest,
-            _ => false,
-        };
-        if !response.consumed
-            && rotation_shortcut
-            && self.source.is_some()
-            && self
-                .inventory
-                .handle_input_in(&self.ui.tree, &event, &mut self.server)
-                .unwrap()
-        {
-            self.status = "Relay blade rotated";
-            changed = true;
-        }
-        if changed {
-            self.publish();
-        }
+        self.ui.pump(Duration::ZERO).unwrap();
         if let Some(node) = restore {
             assert!(self.ui.tree.set_focus_for_seat(self.ui.root(), SEAT, node));
         }
@@ -767,7 +567,7 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
         InventoryInput::Gamepad,
     ] {
         let mut demo = InventoryShowcase::new();
-        let initial = demo.server.placement;
+        let initial = demo.host.grid().placement(BLADE).unwrap();
         let source_cell = cell(0, 4);
         let source = inventory_cell(&demo.ui, source_cell, Some(BLADE));
         let target_cell = cell(1, 1);
@@ -814,7 +614,7 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
             "▼ -3.0 kg"
         );
 
-        for attempt in 0..3 {
+        for attempt in [None, Some(0), Some(1), Some(2)] {
             assert!(demo.ui.tree.set_focus_in(demo.ui.root(), source));
             if matches!(device, InventoryInput::Mouse) {
                 demo.input(button(origin, true));
@@ -822,9 +622,9 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
             } else {
                 demo.input(confirm());
             }
-            let pickup = demo.inventory.preview().unwrap_or_else(|| {
+            let pickup = demo.host.grid().preview().unwrap_or_else(|| {
                 panic!(
-                    "{device:?} attempt {attempt}: missing pickup at {origin:?}, hit {:?}, focused {:?}, captured {:?}",
+                    "{device:?} attempt {attempt:?}: missing pickup at {origin:?}, hit {:?}, focused {:?}, captured {:?}",
                     demo.ui.tree.hit_test(demo.ui.root(), origin),
                     demo.ui.tree.focused(),
                     demo.ui.tree.pointer_capture(PointerId::Mouse),
@@ -832,7 +632,7 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
             });
             assert_eq!(pickup.placement, initial);
             demo.input(rotate());
-            let wall_kick = demo.inventory.preview().unwrap().placement;
+            let wall_kick = demo.host.grid().preview().unwrap().placement;
             assert_eq!(wall_kick.anchor, cell(0, 2), "{device:?}");
             assert_eq!(wall_kick.footprint(), [3, 2]);
             assert_eq!(wall_kick.rotation, InventoryRotation::Deg90);
@@ -850,10 +650,10 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                 }
             }
             assert_eq!(
-                demo.inventory.preview().unwrap().placement.anchor,
+                demo.host.grid().preview().unwrap().placement.anchor,
                 target_cell
             );
-            assert!(demo.inventory.preview().unwrap().fit.is_err());
+            assert!(demo.host.grid().preview().unwrap().fit.is_err());
             assert!(
                 demo.ui
                     .tree
@@ -864,6 +664,38 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                 demo.ui.tree.state_attr(target, "data-preview-rejected"),
                 Some("true")
             );
+            if attempt.is_none() {
+                // Both footprints intersect the medkit, including after the second rotation.
+                let next = inventory_cell(&demo.ui, cell(1, 0), None);
+                let point = center(required_bounds(&demo.ui, next));
+                let mouse = matches!(device, InventoryInput::Mouse);
+                demo.input(if mouse {
+                    point_at(point, destination)
+                } else {
+                    navigate(NavDirection::Left)
+                });
+                assert_eq!(
+                    demo.ui.tree.state_attr(next, "data-preview-rejected"),
+                    Some("true")
+                );
+                demo.input(rotate());
+                assert!(demo.host.grid().preview().unwrap().fit.is_err());
+                assert_eq!(
+                    demo.ui.tree.state_attr(next, "data-preview-rejected"),
+                    Some("true")
+                );
+                demo.input(if mouse {
+                    button(point, false)
+                } else {
+                    confirm()
+                });
+                assert_eq!(demo.host.attempts(), 0);
+                assert!(demo.host.commits().is_empty());
+                assert_eq!(demo.ui.tree.focused(), Some(source));
+                assert_eq!(demo.host.grid().preview(), None);
+                continue;
+            }
+            let attempt = attempt.unwrap();
             if attempt == 0 {
                 if matches!(device, InventoryInput::Mouse) {
                     capture_fixture(&mut demo.ui, "p52-inventory-conflict.png");
@@ -878,7 +710,7 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                 if matches!(device, InventoryInput::Mouse) {
                     demo.input(button(destination, false));
                 }
-                assert_eq!(demo.server.attempts, 0);
+                assert_eq!(demo.host.attempts(), 0);
             } else {
                 let clear = cell(0, 1);
                 let clear_node = inventory_cell(&demo.ui, clear, None);
@@ -888,22 +720,22 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                 } else {
                     demo.input(navigate(NavDirection::Up));
                 }
-                assert!(demo.inventory.preview().unwrap().fit.is_ok());
-                demo.server.reject = attempt == 1;
+                assert!(demo.host.grid().preview().unwrap().fit.is_ok());
+                demo.host.set_reject_moves(attempt == 1);
                 demo.input(if matches!(device, InventoryInput::Mouse) {
                     button(point, false)
                 } else {
                     confirm()
                 });
-                assert_eq!(demo.server.attempts, attempt);
+                assert_eq!(demo.host.attempts(), attempt);
             }
-            assert_eq!(demo.inventory.preview(), None);
+            assert_eq!(demo.host.grid().preview(), None);
             assert!(demo.ui.tree.pointer_capture(PointerId::Mouse).is_none());
             if attempt < 2 {
                 assert_eq!(demo.ui.tree.focused(), Some(source), "{device:?}");
-                assert_eq!(demo.inventory.cursor(), source_cell);
-                assert_eq!(demo.inventory.placement(BLADE), Some(initial));
-                assert!(demo.server.commits.is_empty());
+                assert_eq!(demo.host.grid().cursor(), source_cell);
+                assert_eq!(demo.host.grid().placement(BLADE), Some(initial));
+                assert!(demo.host.commits().is_empty());
                 assert!(
                     demo.ui
                         .tree
@@ -912,17 +744,17 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                 );
             }
         }
-        let [proposal] = demo.server.commits.as_slice() else {
+        let [proposal] = demo.host.commits() else {
             panic!("expected one commit")
         };
         assert_eq!(proposal.from, initial);
         assert_eq!(proposal.to.anchor, cell(0, 1));
         assert_eq!(proposal.to.footprint(), [3, 2]);
-        assert_eq!(demo.inventory.placement(BLADE), Some(proposal.to));
-        assert_eq!(demo.inventory.occupant(source_cell), None);
-        assert_eq!(demo.inventory.occupant(cell(1, 3)), Some(BLADE));
+        assert_eq!(demo.host.grid().placement(BLADE), Some(proposal.to));
+        assert_eq!(demo.host.grid().occupant(source_cell), None);
+        assert_eq!(demo.host.grid().occupant(cell(1, 3)), Some(BLADE));
         assert_eq!(inventory_cell(&demo.ui, source_cell, None), source);
-        assert_eq!(demo.inventory.occupant(cell(2, 1)), Some(MEDKIT));
+        assert_eq!(demo.host.grid().occupant(cell(2, 1)), Some(MEDKIT));
         if matches!(device, InventoryInput::Mouse) {
             capture_fixture(&mut demo.ui, "p52-inventory-committed.png");
         }
@@ -1183,4 +1015,430 @@ export component Scene() {
 
 fn near_point([x, y]: [f32; 2], [other_x, other_y]: [f32; 2]) -> bool {
     (x - other_x).abs().max((y - other_y).abs()) < 0.01
+}
+
+#[test]
+fn radial_center_cancels_a_held_trigger_and_disabled_fallback_cannot_commit() {
+    let source = wheel_fixture(8).replace(", disabled_reasons: [\"Requires a relay\"]", "");
+    let mut ui = SceneBuilder::new(&source, [640, 600]).mount();
+    let wheel = only(&ui, Finder::Role(SemanticsRole::Menu));
+    let axis = |axis, value| InputEvent::GamepadAxis {
+        seat: SEAT,
+        axis,
+        value,
+    };
+    for (direction, name) in [(1., "Action 0, Unavailable"), (-1., "Action 4")] {
+        assert!(ui.tree.set_focus_in(ui.root(), wheel));
+        ui.dispatch(axis(GamepadAxis::R2, 0.95));
+        ui.dispatch(axis(GamepadAxis::RightStickX, direction));
+        ui.pump(Duration::ZERO).unwrap();
+        let sector = only(
+            &ui,
+            Finder::Label(name).and(Finder::Role(SemanticsRole::MenuItem)),
+        );
+        let needle = ui.tree.find_by_key(sector, "radial-needle").unwrap();
+        assert!(ui.tree.is_painted(needle));
+        if direction > 0. {
+            let label = ui.tree.find_by_key(sector, "radial-hub-label").unwrap();
+            assert_eq!(ui.tree.text_content(label).unwrap().as_str(), "Unavailable");
+            ui.dispatch(InputEvent::Confirm {
+                seat: SEAT,
+                device: ActiveInputDevice::Gamepad,
+            });
+        } else {
+            ui.dispatch(axis(GamepadAxis::RightStickX, 0.));
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(!ui.tree.is_painted(needle));
+        }
+        ui.dispatch(axis(GamepadAxis::R2, 0.));
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(ui.take_output().actions.is_empty());
+        ui.dispatch(axis(GamepadAxis::RightStickX, 0.));
+        ui.pump(Duration::from_millis(100)).unwrap();
+    }
+}
+
+#[test]
+fn story_chat_incoming_during_preedit_preserves_editor_draft_and_anchor() {
+    let mut ui = mount_game_story("hud_kit_suite", (1024., 816.));
+    let path = ui.store.path("hud.chat.messages");
+    let messages = |count: u64| {
+        UiValue::List(
+            (1..=count)
+                .map(|id| {
+                    record([
+                        ("id", id.into()),
+                        ("author", "Iris".into()),
+                        ("body", format!("Line {id}").into()),
+                    ])
+                })
+                .collect(),
+        )
+    };
+    assert!(ui.store.set(path, messages(17)));
+    ui.pump_until_settled().unwrap();
+    let editor = ui.tree.find_by_key(ui.root(), "hud-chat-input").unwrap();
+    let log = ui.tree.find_by_key(ui.root(), "hud-chat-log").unwrap();
+    assert!(ui.tree.set_focus_in(ui.root(), editor));
+    ui.dispatch(InputEvent::TextCommit("draft".into()));
+    ui.pump(Duration::ZERO).unwrap();
+    let mut scroll = fret_game::chat::ChatScrollState::new();
+    scroll.reconcile_scroll(&mut ui.tree, log, true);
+    assert!(ui.tree.set_scroll_offset(log, [0., 42.]));
+    scroll.observe_scroll(&ui.tree, log, true);
+    let anchor = scroll.anchor_message_id().cloned().unwrap();
+    assert!(
+        ui.dispatch(InputEvent::ImePreedit {
+            text: "你好".into(),
+            selection_utf16: None
+        })
+        .consumed
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let marked = ui.ime_query().unwrap().marked_range_utf16.unwrap();
+    let before = ui.tree.text_content(editor).unwrap().as_str().to_owned();
+    assert!(before.contains("draft"));
+    scroll.observe_and_notify_incoming(&ui.tree, log, fret_base::RowKey::Uint(18), true);
+    let [pinned, anchor_path, unread] =
+        ["hud.chat.pinned", "hud.chat.anchor", "hud.chat.unread"].map(|name| ui.store.path(name));
+    scroll
+        .project(true)
+        .publish_to_store(&mut ui.store, pinned, Some(anchor_path), unread);
+    assert!(ui.store.set(path, messages(18)));
+    ui.pump(Duration::ZERO).unwrap();
+    scroll.reconcile_scroll(&mut ui.tree, log, true);
+    assert_eq!(
+        ui.tree.find_by_key(ui.root(), "hud-chat-input"),
+        Some(editor)
+    );
+    assert_eq!(ui.tree.focused(), Some(editor));
+    assert_eq!(ui.ime_query().unwrap().marked_range_utf16, Some(marked));
+    assert_eq!(ui.tree.text_for_range_utf16(editor, marked), Some("你好"));
+    assert_eq!(ui.tree.text_content(editor).unwrap().as_str(), before);
+    assert_eq!(scroll.anchor_message_id(), Some(&anchor));
+    assert_eq!(ui.tree.scroll_offset(log)[1], 42.);
+    required_text(&ui, "1 new message");
+}
+
+#[test]
+fn inventory_queue_matrix_blocks_duplicate_actions() {
+    let source = r#"@fret(1)
+import { InventoryGrid } from "@fret_ui/game"
+action equip(RowKey)
+export component Scene() {
+    InventoryGrid(slot_views: [
+        {item: {id: 1u64, label: "Ward"}, cooldown: 0.5, allow_cooldown_queue: true},
+        {item: {id: 2u64, label: "Roll"}, cooldown: 0.5, allow_cooldown_queue: true},
+        {item: {id: 3u64, label: "Run"}, cooldown: 0.5},
+        {item: {id: 4u64, label: "Cast"}, cooldown: 0.0},
+    ], slot_states: [{id: 1u64, queued: true}, {id: 2u64}, {id: 3u64}, {id: 4u64, queued: true}]) {
+        on activate(id) => emit equip(id)
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [600, 260]).mount();
+    for (label, badge, enabled) in [
+        ("Ward, Queued", "Queued", false),
+        ("Roll, Queue ready", "Queue ready", true),
+        ("Run, Cooldown", "Cooldown", false),
+        ("Cast", "", true),
+    ] {
+        let node = only(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert_eq!(
+            ui.tree
+                .semantic_flags(node)
+                .contains(fret_core::semantics::SemanticsFlags::DISABLED),
+            !enabled
+        );
+        if !badge.is_empty() {
+            required_text(&ui, badge);
+        }
+        let point = center(required_bounds(&ui, node));
+        ui.dispatch(button(point, true));
+        ui.dispatch(button(point, false));
+        assert_eq!(ui.take_output().actions.len(), usize::from(enabled));
+    }
+}
+
+#[test]
+fn baseline_host_records_mount_and_reload_without_extension_fields() {
+    let source = r#"@fret(1)
+import "@fret_ui/game" as game
+import "@fret_ui/hud_recipes" as hud
+extern readonly hot: List<hud::HotbarSlot>
+extern readonly cross: hud::CrossHotbarAction
+extern readonly items: List<game::InventorySlot>
+extern readonly views: List<game::InventorySlotView>
+export component Scene() {
+    col(w: 100%) {
+        hud::Hotbar(slots: hot)
+        hud::CrossHotbar(left: {north: cross})
+        game::InventoryGrid(slots: items)
+        game::InventoryGrid(slot_views: views)
+    }
+}"#;
+    let mut store = DataStore::new();
+    let item = |label: &str| {
+        record([
+            ("id", 1u64.into()),
+            ("label", label.into()),
+            ("quantity", 1i64.into()),
+            ("rarity", 0u64.into()),
+            ("disabled", false.into()),
+        ])
+    };
+    let view = record([
+        ("item", item("Ring")),
+        ("show_rarity", false.into()),
+        ("details", "".into()),
+        ("cooldown", UiValue::F64(0.)),
+        ("insufficient_resource", false.into()),
+        ("allow_cooldown_queue", false.into()),
+    ]);
+    let hot = record([
+        ("id", 1u64.into()),
+        ("label", "Flare".into()),
+        ("disabled", false.into()),
+        ("cooldown", UiValue::F64(0.)),
+        ("binding", "Q".into()),
+        ("cooldown_text", UiValue::Null),
+        ("count", UiValue::Null),
+        ("insufficient_resource", false.into()),
+    ]);
+    let cross = record([
+        ("id", 2u64.into()),
+        ("label", "Swap".into()),
+        ("cooldown", UiValue::F64(0.)),
+        ("disabled", false.into()),
+        ("insufficient_resource", false.into()),
+    ]);
+    for (name, value) in [
+        ("hot", vec![hot].into()),
+        ("cross", cross),
+        ("items", vec![item("Helm")].into()),
+        ("views", vec![view].into()),
+    ] {
+        let path = store.path(name);
+        assert!(store.set(path, value));
+    }
+    let mut ui = crate::package_fixtures::mount(source, "Scene", (800., 850.), CONTROL_TAGS, store);
+    for reload in [false, true] {
+        if reload {
+            ui.reload(crate::package_fixtures::fixture(
+                &source.replace("col(w: 100%)", "col(w: 100%, gap: 2dp)"),
+            ))
+            .unwrap();
+        }
+        ui.pump_until_settled().unwrap();
+        for label in ["Helm", "Ring", "Flare", "Swap"] {
+            required_text(&ui, label);
+        }
+    }
+}
+
+#[test]
+fn fullscreen_hud_switches_resolved_legend_and_hotbar_together() {
+    use fret_game::prompts::{GamepadGlyphStyle, SeatBindingMap, UnifiedBinding};
+    let source = r#"@fret(1)
+import { FullscreenHud } from "@fret_ui/stories/game/tactical_hud.fret"
+import { PromptBinding, PromptDevice } from "@fret_ui/game"
+import { HotbarSlot } from "@fret_ui/hud_recipes"
+extern readonly device: PromptDevice
+extern readonly slots: List<HotbarSlot>
+extern readonly prompts: List<PromptBinding>
+export component Scene() {
+    FullscreenHud(prompt_device: device, slot_bindings: slots, prompt_bindings: prompts)
+}"#;
+    let mut map = SeatBindingMap::new();
+    map.add_binding(
+        UnifiedBinding::hotbar_slot(1u64, "Ward", "Q", "B")
+            .with_touch("Swipe")
+            .with_gamepad_override(GamepadGlyphStyle::Nintendo, "A"),
+    );
+    let mut store = DataStore::new();
+    let [device, slots, prompts] = ["device", "slots", "prompts"].map(|name| store.path(name));
+    map.project_seat(&fret_core::UiTree::new(), SEAT)
+        .publish_to_store(&mut store, device, Some(slots), Some(prompts));
+    let mut ui = SceneBuilder::new(source, [1280, 720]).store(store).mount();
+    map.set_seat_gamepad_style(&mut ui.tree, SEAT, GamepadGlyphStyle::Nintendo);
+    for (input, glyph) in [
+        (ActiveInputDevice::Keyboard, "Q"),
+        (ActiveInputDevice::Gamepad, "A"),
+        (ActiveInputDevice::Touch, "Swipe"),
+    ] {
+        map.set_seat_device(&mut ui.tree, SEAT, input);
+        map.project_seat(&ui.tree, SEAT).publish_to_store(
+            &mut ui.store,
+            device,
+            Some(slots),
+            Some(prompts),
+        );
+        ui.pump_until_settled().unwrap();
+        assert_eq!(
+            ui.tree
+                .node_ids()
+                .filter(|&node| ui
+                    .tree
+                    .text_content(node)
+                    .is_some_and(|text| text.as_str() == glyph))
+                .count(),
+            2,
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn slot_parts_cue_and_dual_active_rails_are_observable() {
+    let source = r#"@fret(1)
+import { Hotbar, CrossHotbar, HudCueProfile, accessible } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: 100%) {
+        Hotbar(current: 1u64, cue: HudCueProfile::Click, slots: [
+            {id: 1u64, label: "Pulse", binding: "Q"},
+            {id: 2u64, label: "Ward", binding: "W", cooldown: 0.4, cooldown_text: "4 s"}],
+            slot_states: [{id: 1u64}, {id: 2u64, charges: 1, max_charges: 3, recharge: 0.5, queued: true}]) {
+            override part label { color: #FFFFFF }
+            override part charges { color: #FFFFFF }
+            override part status { color: #FFFFFF }
+            override part cooldown { bg: #334455 }
+            override part recharge { bg: #445566 }
+            override part art { opacity: 0.9 }
+        }
+        CrossHotbar(left: {north: {id: 3u64, label: "Jump"}}) {
+            override part label { color: #FFFFFF }
+            override part binding { color: #FFFFFF }
+            override part charges { color: #FFFFFF }
+            override part recharge { bg: #445566 }
+            override part status { color: #FFFFFF }
+            override part cooldown { bg: #334455 }
+            override part art { opacity: 0.9 }
+        }
+    }
+}"#;
+    for (theme, ink) in [
+        ("", fret_render::Color::from_srgb8(185, 233, 220, 255)),
+        (" @theme(apply: accessible)", fret_render::Color::WHITE),
+    ] {
+        let source = source.replace("col(w: 100%) {", &format!("col(w: 100%){theme} {{"));
+        let ui = SceneBuilder::new(&source, [800, 580]).mount();
+        assert_eq!(
+            ui.tree.style(required_text(&ui, "Q")).unwrap().text_color,
+            ink
+        );
+        let ward = only(
+            &ui,
+            Finder::Label("Ward, Queued").and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert!(
+            ui.tree
+                .semantic_node(ward)
+                .unwrap()
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("4 s")
+        );
+        let [block, recharge] = ["slot-cooldown", "slot-recharge"].map(|key| {
+            let rail = ui.tree.find_by_key(ward, key).unwrap();
+            assert!(
+                ui.tree
+                    .children(rail)
+                    .iter()
+                    .any(|&id| ui.tree.is_painted(id) && required_bounds(&ui, id).width > 0.)
+            );
+            required_bounds(&ui, rail)
+        });
+        assert_eq!([block.height, recharge.height], [3., 2.]);
+        assert!(block.intersection(recharge).is_none());
+    }
+}
+
+#[test]
+fn slot_layers_keep_interaction_on_the_same_button() {
+    for (component, label, disabled, relay) in [
+        (
+            r#"hud::Hotbar(slots: [{id: 1u64, label: "One"}, {id: 2u64, label: "Two", disabled: true}])"#,
+            "One",
+            "Two, Disabled",
+            "on activate(id) => emit used()",
+        ),
+        (
+            r#"hud::CrossHotbar(left: {north: {id: 1u64, label: "One"}, west: {id: 2u64, label: "Two", disabled: true}})"#,
+            "Y, LT, One",
+            "X, LT, Two, Disabled",
+            "on activate(trigger, id) => emit used()",
+        ),
+        (
+            r#"game::InventorySlotCard(id: 1u64, label: "One")"#,
+            "One",
+            "Two, Disabled",
+            "on activate => emit used()",
+        ),
+    ] {
+        let mut reference = None;
+        for layer in ["", "content", "face"] {
+            let fill = if layer.is_empty() {
+                String::new()
+            } else {
+                format!(r#"fill {layer} {{ text("•", selectable: false) }}"#)
+            };
+            let other = if component.starts_with("game") {
+                format!(
+                    r#"game::InventorySlotCard(id: 2u64, label: "Two", disabled: true) {{ {fill} {relay} }}"#
+                )
+            } else {
+                String::new()
+            };
+            let source = format!(
+                r#"@fret(1)
+import "@fret_ui/game" as game
+import "@fret_ui/hud_recipes" as hud
+action used()
+export component Scene() {{
+    col(w: 100%) {{
+        {component} {{ {fill} {relay} }}
+        {other}
+    }}
+}}"#
+            );
+            let mut ui = SceneBuilder::new(&source, [700, 500]).mount();
+            let find = |name| {
+                only(
+                    &ui,
+                    Finder::Label(name).and(Finder::Role(SemanticsRole::Button)),
+                )
+            };
+            let enabled = find(label);
+            let blocked = find(disabled);
+            let bounds = required_bounds(&ui, enabled);
+            let id = ui.tree.occupant_id(enabled).unwrap();
+            assert_eq!(
+                *reference.get_or_insert(bounds),
+                bounds,
+                "{component} {layer}"
+            );
+            assert_eq!(ui.tree.hit_test(ui.root(), center(bounds)), Some(enabled));
+            assert!(
+                ui.tree
+                    .semantic_flags(blocked)
+                    .contains(fret_core::semantics::SemanticsFlags::DISABLED)
+            );
+            assert!(!ui.tree.set_focus_in(ui.root(), blocked));
+            ui.dispatch(key_event(KeyCode::Tab));
+            assert_eq!(ui.tree.focused(), Some(enabled));
+            ui.dispatch(InputEvent::Confirm {
+                seat: SEAT,
+                device: ActiveInputDevice::Gamepad,
+            });
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.tree.occupant_id(enabled), Some(id));
+            assert!(matches!(
+                ui.take_output().actions.as_slice(),
+                [UiAction::Trigger { seat: SEAT, .. }]
+            ));
+        }
+    }
 }

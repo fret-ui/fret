@@ -30,3 +30,7 @@ fret-ui-game-vital-mana = Mana
 fret-ui-game-vital-stamina = Stamina
 fret-ui-game-vital-shield = Shield
 fret-ui-game-vital-critical = Critical
+fret-ui-game-aura-stack = stack
+fret-ui-game-aura-stacks = stacks
+fret-ui-game-aura-seconds = seconds remaining
+fret-ui-game-aura-short-seconds = s

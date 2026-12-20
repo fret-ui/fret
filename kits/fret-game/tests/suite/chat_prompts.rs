@@ -423,3 +423,133 @@ fn seat_binding_map_isolates_per_seat_devices_glyph_families_and_reuses_buffer()
         });
     assert!(matches!(customized, UiValue::List(items) if items.len() == 3));
 }
+
+#[test]
+fn history_reconciliation_yields_to_input_and_reclamps_without_allocations() {
+    for count in [17, 100] {
+        let ids: Vec<u64> = (1..=count).collect();
+        let (mut tree, _, _, log) = spawn_chat_log_tree(&ids, 20.0, 60.0);
+        let mut state = ChatScrollState::new();
+        state.reconcile_scroll(&mut tree, log, true);
+        state.observe_and_notify_incoming(&tree, log, RowKey::Uint(count + 1), true);
+        assert!(tree.set_scroll_offset(log, [0., 67.]));
+        state.reconcile_scroll(&mut tree, log, true);
+        assert_eq!(state.anchor_message_id(), Some(&RowKey::Uint(4)));
+        assert_eq!(state.unread_count(), 1);
+        assert_eq!(tree.scroll_offset(log)[1], 67.);
+        let (_, allocs) = fret_test::measure_allocations(|| {
+            for _ in 0..120 {
+                assert!(!state.reconcile_scroll(&mut tree, log, true));
+            }
+        });
+        assert_eq!(allocs, 0);
+        replace_chat_rows(&mut tree, log, &ids[..6], 20., 60.);
+        state.reconcile_scroll(&mut tree, log, true);
+        assert_eq!(tree.scroll_offset(log)[1], 60.);
+        assert!(state.pinned_to_bottom());
+        assert_eq!(state.anchor_message_id(), None);
+        assert_eq!(state.unread_count(), 0);
+        assert!(tree.set_scroll_offset(log, [0., 32.]));
+        state.observe_and_notify_incoming(&tree, log, RowKey::Uint(8), true);
+        tree.node_mut(log)
+            .unwrap()
+            .edit_style(|style| style.h = Some(AxisSizing::Length(Length::Px(100.))))
+            .unwrap();
+        tree.layout(fret_core::layout::LayoutPass::new(ViewportMetrics::new([
+            320., 240.,
+        ])));
+        state.reconcile_scroll(&mut tree, log, true);
+        assert!(state.pinned_to_bottom());
+        assert_eq!(state.unread_count(), 0);
+        tree.node_mut(log)
+            .unwrap()
+            .edit_style(|style| style.h = Some(AxisSizing::Length(Length::Px(60.))))
+            .unwrap();
+        tree.layout(fret_core::layout::LayoutPass::new(ViewportMetrics::new([
+            320., 240.,
+        ])));
+        state.reconcile_scroll(&mut tree, log, true);
+        for jump in [false, true] {
+            if jump {
+                state.jump_to_latest()
+            } else {
+                state.on_self_send(RowKey::Uint(7))
+            }
+            assert!(tree.set_scroll_offset(log, [0., 12.]));
+            state.reconcile_scroll(&mut tree, log, true);
+            assert_eq!(tree.scroll_offset(log)[1], 60.);
+        }
+    }
+}
+
+#[test]
+fn prompts_merge_only_binding_and_isolate_tree_identity() {
+    let seat = SeatId::PRIMARY;
+    let mut tree = UiTree::new();
+    let mut map = SeatBindingMap::new();
+    map.set_seat_gamepad_style(&mut tree, seat, GamepadGlyphStyle::Nintendo);
+    map.set_seat_bindings(
+        &tree,
+        seat,
+        [UnifiedBinding::hotbar_slot(1u64, "Ward", "Q", "B")
+            .with_touch("Swipe")
+            .with_gamepad_override(GamepadGlyphStyle::Nintendo, "A")],
+    );
+    let mut store = DataStore::new();
+    let path = store.path("slots");
+    let device = store.path("device");
+    let live = map
+        .project_seat(&tree, seat)
+        .hotbar_slots_value_with(|_, fields| {
+            for (k, v) in [
+                ("cooldown", UiValue::F64(0.42)),
+                ("recharge", 0.75.into()),
+                ("queued", true.into()),
+                ("disabled", true.into()),
+                ("insufficient_resource", true.into()),
+                ("charges", 2i64.into()),
+                ("max_charges", 3i64.into()),
+            ] {
+                fields.insert(k.into(), v);
+            }
+        });
+    assert!(store.set(path, live.clone()));
+    for (input, glyph) in [
+        (ActiveInputDevice::Gamepad, "A"),
+        (ActiveInputDevice::Touch, "Swipe"),
+        (ActiveInputDevice::Keyboard, "Q"),
+    ] {
+        map.set_seat_device(&mut tree, seat, input);
+        assert_eq!(
+            map.seat_gamepad_style(&tree, seat),
+            GamepadGlyphStyle::Nintendo
+        );
+        let projected = map.project_seat(&tree, seat);
+        projected.publish_to_store(&mut store, device, Some(path), None);
+        let UiValue::List(original) = &live else {
+            panic!()
+        };
+        let UiValue::Object(fields) = &original[0] else {
+            panic!()
+        };
+        let mut expected = fields.as_ref().clone();
+        expected.insert("binding".into(), glyph.into());
+        assert_eq!(
+            store.get(path),
+            Some(&UiValue::List(
+                vec![UiValue::Object(expected.into())].into()
+            ))
+        );
+        let UiValue::Object(prompt) = projected.legend_entries()[0].to_prompt_binding_value()
+        else {
+            panic!()
+        };
+        assert_eq!(prompt["active_glyph"], UiValue::from(glyph));
+    }
+    let fresh = UiTree::new();
+    assert_eq!(
+        map.seat_gamepad_style(&fresh, seat),
+        GamepadGlyphStyle::Xbox
+    );
+    assert!(map.project_seat(&fresh, seat).hotbar_bindings().is_empty());
+}

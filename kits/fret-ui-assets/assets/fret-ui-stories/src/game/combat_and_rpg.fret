@@ -13,6 +13,7 @@ struct InventoryShowcaseView {
     selected: RowKey? = null
     picked: Bool = false
     conflict: Bool = false
+    target: RowKey? = null
     status: String = ""
 }
 
@@ -69,7 +70,13 @@ component BladeAppearance(label: String) {
         hit: .none,
         a11y: .decorative,
     ) {
-        text("◆", key: "relay-blade-mark", color: $game::GameTokens.rarity.rare, selectable: false)
+        frame(
+            key: "relay-blade-mark",
+            size: 7dp,
+            bg: $game::GameTokens.rarity.rare,
+            transform: { rotate: 45deg },
+            hit: .none,
+        )
         text(
             label,
             font_weight: 700,
@@ -94,6 +101,7 @@ component InventoryShowcase() {
                     key: "field-inventory",
                     cell_views: cells,
                     preview_rejected: inventory_view?.conflict ?? false,
+                    preview_target: inventory_view?.target,
                     w: 100%,
                     gap: 4dp,
                     cell_width: clamp(0dp, 18%, 64dp),

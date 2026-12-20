@@ -153,6 +153,7 @@ fret-cpu = { workspace = true }
 fret-datetime = { path = "../../kits/fret-datetime" }
 fret-devtools = { workspace = true }
 fret-dopesheet = { path = "../../kits/fret-dopesheet" }
+fret-game = { path = "../../kits/fret-game" }
 fret-grid = { path = "../../kits/fret-grid" }
 fret-inspector = { workspace = true }
 fret-loader = { workspace = true }

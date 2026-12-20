@@ -3,6 +3,7 @@ fret-ui-game-interact = Interagir
 fret-ui-game-inventory = Inventaire
 fret-ui-game-inventory-quantity =
     { $count ->
+        [0] 0 objets
         [one] un objet
        *[other] { $count } objets
     }
@@ -30,3 +31,7 @@ fret-ui-game-vital-mana = Mana
 fret-ui-game-vital-stamina = Endurance
 fret-ui-game-vital-shield = Bouclier
 fret-ui-game-vital-critical = Critique
+fret-ui-game-aura-stack = cumul
+fret-ui-game-aura-stacks = cumuls
+fret-ui-game-aura-seconds = secondes restantes
+fret-ui-game-aura-short-seconds = s
