@@ -97,6 +97,12 @@ impl Checker<'_> {
         // Check the taint of the assembled value as well as its leaves. This
         // includes composite style sinks such as transform and background image.
         let value = match (n, structure::ungroup(ast)?) {
+            ("cols" | "rows", ast::Expr::Call(call))
+                if call.name().is_some_and(|n| name(&n) == "repeat") =>
+            {
+                let track = self.expr(site, env, ast::Expr::Call(call), Some(TY_TRACK_SIZE_ID))?;
+                self.slotted(site, &node, hint?, vec![track])?
+            }
             (_, ast::Expr::Record(record)) if let Some(layout) = RecordLayout::of(n) => {
                 self.property_record(site, env, &record, layout, restrict)?
             }
@@ -181,6 +187,7 @@ impl Checker<'_> {
         let integer_range = match n {
             "caret_blink_ms" => Some(0..=i64::from(u32::MAX)),
             "max_length" => Some(0..=i64::MAX),
+            "min_lines" => Some(0..=64),
             _ => None,
         };
         if let Some(range) = integer_range
@@ -205,7 +212,18 @@ impl Checker<'_> {
         if invalid_placement {
             self.error(site, &node, "E309", format!("`{n}` must be in 1..=64"));
         }
-        if let Some(cases) = nodes::builtin_property_keywords(n) {
+        let cases = if n == "dir"
+            && node
+                .ancestors()
+                .find_map(ast::Node::cast)
+                .and_then(|node| node.name())
+                .is_some_and(|n| name(&n) == "grid_lanes")
+        {
+            Some(fret_loader::schema::GridLanesDirKeyword::NAMES)
+        } else {
+            nodes::builtin_property_keywords(n)
+        };
+        if let Some(cases) = cases {
             self.property_keyword(
                 site,
                 &node,
@@ -249,11 +267,15 @@ impl Checker<'_> {
             n,
             "nine_slice_x" | "nine_slice_y" | "visible_chars_mode" | "cursor"
         );
-        let allows_bool = matches!(n, "aria_current" | "focusable" | "pixel_snap" | "truncate");
+        let allows_bool = matches!(
+            n,
+            "wrap" | "aria_current" | "focusable" | "pixel_snap" | "truncate"
+        );
         let valid_type = (allows_null || !optional(value.ty))
             && match base(value.ty) {
                 TY_U64_ID => true,
                 TY_BOOL_ID => allows_bool,
+                TY_LENGTH_ID => n == "fit_tolerance",
                 TY_STRING_ID => allows_string,
                 TY_ASSET_CURSOR_ID => n == "cursor",
                 TY_NULL_BASE_ID => allows_null,
@@ -639,8 +661,8 @@ pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
         | "y" => TY_LENGTH_ID,
         "color" | "border_color" | "tint" | "fill" => TY_COLOR_ID,
         "fallback_color" => nullable(TY_COLOR_ID),
-        "font_weight" | "max_lines" | "iterations_count" | "grid_col" | "grid_row" | "col_span"
-        | "row_span" | "max_length" => TY_INT_ID,
+        "min_lines" | "font_weight" | "max_lines" | "iterations_count" | "grid_col"
+        | "grid_row" | "col_span" | "row_span" | "max_length" => TY_INT_ID,
         "caret_blink_ms" | "visible_chars" => nullable(TY_INT_ID),
         "aspect_ratio" | "visible_ratio" | "radial_fill" | "backdrop_saturation" => {
             nullable(TY_NUMBER_ID)
@@ -657,7 +679,7 @@ pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
         "duration" | "delay" => TY_DURATION_ID,
         "src" => TY_ASSET_IMAGE_ID,
         "texture" | "fallback_texture" => nullable(TY_ASSET_IMAGE_ID),
-        "wrap"
+        "dense"
         | "reverse"
         | "cross_stretch"
         | "selectable"

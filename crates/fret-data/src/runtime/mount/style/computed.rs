@@ -346,16 +346,25 @@ pub(super) fn grid_tracks(
     value: vm::ValueRef<'_>,
     density: f32,
 ) -> Option<Vec<fret_core::layout::GridTrack>> {
-    use fret_core::layout::{GridMax, GridMin, GridTrack, TrackSize};
+    use fret_core::layout::{GridMax, GridMin, GridTrack, RepetitionCount, TrackSize};
     use vm::TrackBreadth as B;
     let count = value.len()?;
     if count > 64 {
         return None;
     }
     let mut tracks = Vec::with_capacity(count);
+    let mut automatic = false;
     for i in 0..count {
         let vm::TrackValue { min, max, repeat } = value.field(i)?.as_track()?;
-        if tracks.len() + usize::from(repeat) > 64 {
+        let copies = match repeat {
+            RepetitionCount::Count(n) => usize::from(n),
+            _ if automatic => return None,
+            _ => {
+                automatic = true;
+                1
+            }
+        };
+        if tracks.len() + copies > 64 {
             return None;
         }
         let min = match min {
@@ -371,10 +380,17 @@ pub(super) fn grid_tracks(
             B::Fraction(n) => GridMax::Fraction(n),
             B::FitContent(v) => GridMax::FitContent(computed_length(style, v, density)?),
         };
-        tracks.extend(std::iter::repeat_n(
-            GridTrack::Single(TrackSize { min, max }),
-            usize::from(repeat),
-        ));
+        let track = TrackSize { min, max };
+        match repeat {
+            RepetitionCount::Count(_) => {
+                tracks.extend(std::iter::repeat_n(GridTrack::Single(track), copies))
+            }
+            count => tracks.push(GridTrack::Repeat {
+                count,
+                tracks: vec![track],
+                line_names: Vec::new(),
+            }),
+        }
     }
     Some(tracks)
 }

@@ -232,7 +232,7 @@ fn cost(tag: Option<&str>, property: &Property, properties: &[Property]) -> Opti
             && tag.is_none_or(|tag| {
                 matches!(
                     tag,
-                    "row" | "col" | "flow" | "stack" | "grid" | "frame" | "text"
+                    "row" | "col" | "flow" | "stack" | "grid" | "grid_lanes" | "frame" | "text"
                 )
             })
             && !properties

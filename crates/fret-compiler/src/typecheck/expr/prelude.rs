@@ -340,6 +340,45 @@ impl Checker<'_> {
             );
             return None;
         }
+        if mode == SIZE_REPEAT
+            && let [count, track] = args
+            && let ast::Expr::DotEnum(keyword) = structure::ungroup(count.value()?)?
+        {
+            use fret_loader::schema::AutoRepeatKeyword;
+            let mode = match AutoRepeatKeyword::from_name(keyword.member()?.text()) {
+                Some(AutoRepeatKeyword::AutoFill) => SIZE_AUTO_FILL,
+                Some(AutoRepeatKeyword::AutoFit) => SIZE_AUTO_FIT,
+                None => {
+                    self.error(
+                        site,
+                        syntax,
+                        "E205",
+                        "repeat expects .auto_fill, .auto_fit or a constant Int",
+                    );
+                    return None;
+                }
+            };
+            let track = self.expr(site, env, track.value()?, Some(TY_TRACK_SIZE_ID))?;
+            let analysis = self.static_values();
+            if keyword.arguments().next().is_some()
+                || analysis.has_auto_repeat(&track)
+                || analysis.track_repeat_count(&track) != 1
+            {
+                self.error(
+                    site,
+                    syntax,
+                    "E309",
+                    "automatic repetition requires one track",
+                );
+                return None;
+            }
+            return Some(apply(
+                TY_TRACK_SIZE_ID,
+                OP_CONSTRUCT_SIZE,
+                mode,
+                vec![track],
+            ));
+        }
         let mut values = args
             .iter()
             .zip(types)
@@ -378,6 +417,7 @@ impl Checker<'_> {
                     return None;
                 };
                 if !(1..=MAX_GRID_TRACKS as i64).contains(&count)
+                    || analysis.has_auto_repeat(track)
                     || count as usize * analysis.track_repeat_count(track) > MAX_GRID_TRACKS
                 {
                     self.error(site, syntax, "E309", "repeat must expand to 1..=64 tracks");
@@ -409,6 +449,19 @@ impl Checker<'_> {
 }
 
 impl<'a> StaticValues<'a> {
+    pub(super) fn has_auto_repeat(&self, track: &'a Expr) -> bool {
+        self.origins(track).flatten().any(|track| {
+            matches!(
+                track.kind,
+                ExprKind::Apply {
+                    opcode: OP_CONSTRUCT_SIZE,
+                    mode: SIZE_AUTO_FILL | SIZE_AUTO_FIT,
+                    ..
+                }
+            )
+        })
+    }
+
     pub(super) fn track_repeat_count(&self, track: &'a Expr) -> usize {
         self.origins(track)
             .flatten()

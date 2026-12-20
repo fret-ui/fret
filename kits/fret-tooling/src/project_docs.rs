@@ -82,7 +82,7 @@ pub(crate) fn expression_docs() -> Vec<Value> {
         ("radial_gradient", "radial_gradient(stops, center?)"),
         ("ratio", "ratio(x)"),
         ("remap", "remap(v, in_lo, in_hi, out_lo, out_hi)"),
-        ("repeat", "repeat(n, track)"),
+        ("repeat", "repeat(count | .auto_fill | .auto_fit, track)"),
         ("rich", "rich(spans)"),
         ("round", "round(x)"),
         ("sin", "sin(angle)"),

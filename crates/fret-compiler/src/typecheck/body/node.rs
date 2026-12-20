@@ -234,7 +234,7 @@ impl Checker<'_> {
                 }
                 if matches!(
                     n.as_str(),
-                    "row" | "col" | "flow" | "grid" | "stack" | "frame"
+                    "row" | "col" | "flow" | "grid" | "grid_lanes" | "stack" | "frame"
                 ) && k == "src"
                 {
                     self.error(
@@ -355,7 +355,7 @@ impl Checker<'_> {
                 } else if let Some(e) = ast_value {
                     let expected = if (matches!(
                         n.as_str(),
-                        "grid" | "scroll" | "scroll_view" | "scroll-view"
+                        "grid" | "grid_lanes" | "scroll" | "scroll_view" | "scroll-view"
                     ) || callee.is_some())
                         && matches!(k.as_str(), "cols" | "rows")
                     {

@@ -12,6 +12,54 @@ use crate::{UiValue, tree::style::GridStyle};
 
 use super::{CalcLengths, Length, LengthContext, Line, calc::numeric_length};
 
+/// Axis on which a masonry container defines grid tracks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum GridLanesDirection {
+    /// Prefer columns unless only rows were specified.
+    #[default]
+    Normal,
+    /// Lay out rows and stack horizontally.
+    Row,
+    /// Lay out columns and stack vertically.
+    Column,
+}
+
+impl GridLanesDirection {
+    pub(super) const fn to_solver(self) -> taffy::GridLanesDirection {
+        match self {
+            Self::Normal => taffy::GridLanesDirection::Normal,
+            Self::Row => taffy::GridLanesDirection::Row,
+            Self::Column => taffy::GridLanesDirection::Column,
+        }
+    }
+}
+
+/// How far a lane can trail the shortest lane and still tie for placement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FitTolerance {
+    /// Resolve percentages against the grid-axis content box.
+    Length(Length),
+    /// Always follow the placement cursor.
+    Infinite,
+}
+
+impl Default for FitTolerance {
+    fn default() -> Self {
+        Self::Length(Length::Px(0.0))
+    }
+}
+
+impl FitTolerance {
+    pub(super) fn resolve(self, context: LengthContext<'_>) -> taffy::FitTolerance {
+        match self {
+            Self::Length(length) => taffy::FitTolerance(
+                length.to_taffy_non_negative(context, LengthPercentage::length(0.0)),
+            ),
+            Self::Infinite => taffy::FitTolerance::INFINITE,
+        }
+    }
+}
+
 /// Repetition of a group of explicit grid tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepetitionCount {
@@ -220,7 +268,7 @@ impl GridTrack {
         }
     }
 
-    fn admitted_track_count(&self) -> Option<usize> {
+    fn admitted_track_count(&self, lanes: bool) -> Option<usize> {
         match self {
             Self::Single(_) => Some(1),
             Self::Repeat {
@@ -235,7 +283,7 @@ impl GridTrack {
                 && tracks
                     .iter()
                     .copied()
-                    .all(TrackSize::has_positive_repeat_bound))
+                    .all(|track| track.has_positive_repeat_bound() || lanes && track.intrinsic()))
             .then_some(tracks.len()),
         }
     }
@@ -254,10 +302,11 @@ pub(super) fn tracks_match(
     previous: &GridTracks,
     context: LengthContext<'_>,
     explicit_grid: bool,
+    lanes: bool,
 ) -> bool {
     let template_matches = |tracks: &[GridTrack], previous: &[TemplateTrack]| {
         let mut previous = previous.iter();
-        admitted_grid_tracks(tracks, explicit_grid).all(|track| {
+        admitted_grid_tracks(tracks, explicit_grid, lanes).all(|track| {
             previous
                 .next()
                 .is_some_and(|resolved| track.matches_resolved(resolved, context, explicit_grid))
@@ -281,6 +330,24 @@ pub(super) fn tracks_match(
 }
 
 impl TrackSize {
+    fn intrinsic(self) -> bool {
+        let intrinsic = |length| {
+            matches!(
+                length,
+                Length::Auto | Length::MinContent | Length::MaxContent
+            )
+        };
+        let min = match self.min {
+            GridMin::Length(length) => intrinsic(length),
+            _ => true,
+        };
+        min && match self.max {
+            GridMax::Length(length) => intrinsic(length),
+            GridMax::Fraction(_) => false,
+            _ => true,
+        }
+    }
+
     fn has_positive_repeat_bound(self) -> bool {
         let positive = |length| match length {
             Length::Px(value)
@@ -356,13 +423,14 @@ impl TrackSize {
 pub(super) fn admitted_grid_tracks(
     tracks: &[GridTrack],
     explicit_grid: bool,
+    lanes: bool,
 ) -> impl Iterator<Item = &GridTrack> {
     let mut remaining = EXPLICIT_TRACK_LIMIT;
     tracks.iter().map_while(move |track| {
         if explicit_grid {
             // Reserve at least one copy of each admitted pattern. The assigned
             // size determines how many copies can be used during the solve.
-            remaining = remaining.checked_sub(track.admitted_track_count()?)?;
+            remaining = remaining.checked_sub(track.admitted_track_count(lanes)?)?;
         }
         Some(track)
     })
@@ -624,6 +692,7 @@ pub(super) enum RepeatBudget {
 pub(super) fn repeat_budgets(
     style: &SolverStyle,
     input: LayoutInput,
+    intrinsic_floors: [Option<f32>; 2],
     calc: impl Fn(CalcHandle, f32) -> f32,
 ) -> [RepeatBudget; 2] {
     let Some(grid) = &style.grid else {
@@ -680,26 +749,121 @@ pub(super) fn repeat_budgets(
     [
         axis_repeat_budget(
             &grid.columns,
+            style.display == taffy::Display::GridLanes,
             inner.width,
             upper.width.is_some(),
             style.gap.width.percentage(),
+            intrinsic_floors[0],
             &calc,
         ),
         axis_repeat_budget(
             &grid.rows,
+            style.display == taffy::Display::GridLanes,
             inner.height,
             upper.height.is_some(),
             style.gap.height.percentage(),
+            intrinsic_floors[1],
             &calc,
+        ),
+    ]
+}
+
+pub(super) fn needs_intrinsic_repeat_floor(
+    style: &SolverStyle,
+    input: LayoutInput,
+    calc: impl Fn(CalcHandle, f32) -> f32,
+) -> [bool; 2] {
+    if style.display != taffy::Display::GridLanes {
+        return [false; 2];
+    }
+    let Some(grid) = &style.grid else {
+        return [false; 2];
+    };
+    let check = |template: &[TemplateTrack], inner: Option<f32>, use_upper_bound: bool, gap| {
+        matches!(
+            axis_repeat_budget(
+                template,
+                true,
+                inner,
+                use_upper_bound,
+                gap,
+                Some(1.0),
+                &calc
+            ),
+            RepeatBudget::Count(_)
+        ) && template.iter().any(|track| {
+            matches!(
+                track,
+                TemplateTrack::Repeat(repeat)
+                    if !matches!(repeat.count, SolverCount::Count(_))
+                        && repeat.tracks.iter().any(|t| !t.materialize().has_fixed_component())
+            )
+        })
+    };
+    let ratio = style.aspect_ratio;
+    let max = style
+        .max_size()
+        .maybe_resolve(input.parent_size, &calc)
+        .maybe_apply_aspect_ratio(ratio);
+    let min = style
+        .min_size()
+        .maybe_resolve(input.parent_size, &calc)
+        .maybe_apply_aspect_ratio(ratio);
+    let preferred = if input.sizing_mode == SizingMode::InherentSize {
+        style
+            .size()
+            .maybe_resolve(input.parent_size, &calc)
+            .maybe_apply_aspect_ratio(ratio)
+    } else {
+        Size::NONE
+    };
+    let padding_border = (style
+        .padding()
+        .resolve_or_zero(input.parent_size.width, &calc)
+        + style
+            .border()
+            .resolve_or_zero(input.parent_size.width, &calc))
+    .sum_axes();
+    let gutters = Size {
+        width: style.overflow.y,
+        height: style.overflow.x,
+    }
+    .map(|overflow| {
+        if overflow == taffy::Overflow::Scroll {
+            style.scrollbar_width
+        } else {
+            0.0
+        }
+    });
+    let upper = input.known_dimensions.or(preferred).or(max);
+    let inner = upper
+        .or(min)
+        .maybe_clamp(min, max)
+        .maybe_max(padding_border)
+        .maybe_sub(padding_border + gutters);
+    [
+        check(
+            &grid.columns,
+            inner.width,
+            upper.width.is_some(),
+            style.gap.width.percentage(),
+        ),
+        check(
+            &grid.rows,
+            inner.height,
+            upper.height.is_some(),
+            style.gap.height.percentage(),
         ),
     ]
 }
 
 fn axis_repeat_budget(
     template: &[TemplateTrack],
+    lanes: bool,
     inner: Option<f32>,
     use_upper_bound: bool,
     gap: LengthPercentage,
+    intrinsic_floor: Option<f32>,
     calc: impl Fn(CalcHandle, f32) -> f32,
 ) -> RepeatBudget {
     let sizing = |track: &Track| track.materialize();
@@ -707,6 +871,7 @@ fn axis_repeat_budget(
     let mut fixed_count = 0;
     let mut fixed_space = 0.0;
     let mut compatible = true;
+    let mut intrinsic = false;
     let basis = inner.filter(|size| size.is_finite());
     let bound = |track: TrackSizingFunction| {
         let min = track.min.definite_value(basis, &calc);
@@ -726,10 +891,13 @@ fn axis_repeat_budget(
                 }
             },
         };
-        compatible &= group
-            .iter()
-            .map(sizing)
-            .all(|track| track.has_fixed_component());
+        for track in group.iter().map(sizing) {
+            if !track.has_fixed_component() {
+                intrinsic = true;
+                compatible &=
+                    lanes && count == 0 && track.min.is_intrinsic() && track.max.is_intrinsic();
+            }
+        }
         fixed_count += count * group.len();
         if count != 0 && basis.is_some() {
             fixed_space += group.iter().map(sizing).map(bound).sum::<f32>() * count as f32;
@@ -765,10 +933,35 @@ fn axis_repeat_budget(
         };
         (extra as usize).saturating_add(1)
     };
+    if intrinsic {
+        // Grid Lanes measures a hypothetical repetition (floored at 1px per track) before
+        // counting tracks. Enforce EXPLICIT_TRACK_LIMIT whenever the worst-case or measured
+        // intrinsic track floor would expand past the explicit track budget.
+        let floor = intrinsic_floor
+            .filter(|value| value.is_finite())
+            .unwrap_or(1.0)
+            .max(1.0);
+        let estimated_pattern: f32 = tracks
+            .iter()
+            .map(sizing)
+            .map(|track| {
+                if track.has_fixed_component() {
+                    bound(track).max(1.0)
+                } else {
+                    floor
+                }
+            })
+            .sum();
+        return if count(estimated_pattern) <= limit {
+            RepeatBudget::Native
+        } else {
+            RepeatBudget::Count(limit.max(1) as u16)
+        };
+    }
     if count(tracks.iter().map(sizing).map(bound).sum()) <= limit {
         return RepeatBudget::Native;
     }
-    if auto.count == SolverCount::AutoFill {
+    if lanes || auto.count == SolverCount::AutoFill {
         return RepeatBudget::Count(limit as u16);
     }
 
@@ -1028,6 +1221,12 @@ impl GridContainerStyle for GridStyleRef<'_> {
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
         None
     }
+    fn grid_lanes_direction(&self) -> taffy::GridLanesDirection {
+        self.style.grid_lanes_direction
+    }
+    fn fit_tolerance(&self) -> taffy::FitTolerance {
+        taffy::FitTolerance(self.style.fit_tolerance.percentage())
+    }
     fn grid_auto_flow(&self) -> taffy::GridAutoFlow {
         // In Taffy's grid solve, placement runs after explicit track counting
         // and before track initialization. AutoFit keeps its native collapse
@@ -1140,7 +1339,7 @@ pub(super) fn supplied_axes(
             )
         };
         let mut offset = 0;
-        for entry in admitted_grid_tracks(tracks, true) {
+        for entry in admitted_grid_tracks(tracks, true, false) {
             let (sizes, count) = match entry {
                 GridTrack::Single(size) => (core::slice::from_ref(size), 1),
                 GridTrack::Repeat {

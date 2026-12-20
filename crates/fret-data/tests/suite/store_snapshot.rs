@@ -61,9 +61,9 @@ fn snapshot_round_trips_public_sources_by_name() {
     assert_eq!(json.matches("first").count(), 1);
     let decoded: DataSnapshot = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, snapshot);
-    let binary = bincode::serialize(&snapshot).unwrap();
+    let binary = postcard::to_allocvec(&snapshot).unwrap();
     assert_eq!(
-        bincode::deserialize::<DataSnapshot>(&binary).unwrap(),
+        postcard::from_bytes::<DataSnapshot>(&binary).unwrap(),
         snapshot
     );
 

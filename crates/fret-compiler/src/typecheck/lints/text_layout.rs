@@ -8,7 +8,7 @@ use super::sizing::{
 };
 use super::{
     AstNode, Expr, Lints, Source, actual, actual_value, ast, component_call, component_root,
-    decorative, dot, flow_roots, is_true, literal, measure, name, skins, ungroup,
+    decorative, dot, flow_roots, is_true, literal, measure, name, skins, ungroup, wraps_lines,
 };
 
 fn value(property: Option<SkinValue<'_>>) -> Option<SourcedValue<'_>> {
@@ -167,9 +167,7 @@ fn unaligned_control(
     children: &[ast::Node],
 ) -> bool {
     let horizontal = matches!(tag, "row" | "button" | "base_button");
-    if !(horizontal || matches!(tag, "col" | "box" | "frame"))
-        || is_true(actual(style.node, "wrap"))
-    {
+    if !(horizontal || matches!(tag, "col" | "box" | "frame")) || wraps_lines(style.node) {
         return false;
     }
     // Painted horizontal pills can be passive. General page layout can have
@@ -237,6 +235,7 @@ impl Lints<'_, '_> {
                 | "flow"
                 | "stack"
                 | "grid"
+                | "grid_lanes"
                 | "button"
                 | "base_button"
         ) {
@@ -262,7 +261,14 @@ impl Lints<'_, '_> {
                     .is_some_and(|tag| {
                         matches!(
                             tag.as_str(),
-                            "grid" | "row" | "stack" | "box" | "frame" | "button" | "base_button"
+                            "grid"
+                                | "grid_lanes"
+                                | "row"
+                                | "stack"
+                                | "box"
+                                | "frame"
+                                | "button"
+                                | "base_button"
                         )
                     }) =>
                 {

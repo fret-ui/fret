@@ -547,7 +547,7 @@ fn grid_projects_fractional_track_sizes() {
             TrackBreadth::Length(LengthValue::Unit(LengthUnit::Px, 0.0))
         );
         assert_eq!(track.max, TrackBreadth::Fraction(weight));
-        assert_eq!(track.repeat, 1);
+        assert_eq!(track.repeat, fret_core::layout::RepetitionCount::Count(1));
     }
 }
 

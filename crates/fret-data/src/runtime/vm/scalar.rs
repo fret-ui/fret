@@ -1,6 +1,6 @@
 use core::cmp::Ordering;
 
-use fret_core::layout::{Length, ViewportMetrics};
+use fret_core::layout::{Length, RepetitionCount, ViewportMetrics};
 use fret_loader::{
     expr_dag::*,
     ink_and_text::{
@@ -15,7 +15,7 @@ use super::value::{Payload, Read, Scope};
 use super::{Operands, Register, ValSlot, VmFault, VmResult};
 
 const LENGTH_PERCENT: u32 = 6;
-const MAX_TRACK_REPEAT: u8 = 64;
+const MAX_TRACK_REPEAT: u16 = 64;
 const MAX_STOPS: usize = 8;
 
 /// The ABI's length units with percentages expressed from zero to one hundred.
@@ -359,12 +359,12 @@ pub(in crate::runtime) enum TrackBreadth {
 pub(in crate::runtime) struct TrackValue {
     pub(in crate::runtime) min: TrackBreadth,
     pub(in crate::runtime) max: TrackBreadth,
-    pub(in crate::runtime) repeat: u8,
+    pub(in crate::runtime) repeat: RepetitionCount,
 }
 
 impl TrackValue {
     pub(super) fn checked(self, scope: Scope<'_>) -> VmResult<Self> {
-        if !(1..=MAX_TRACK_REPEAT).contains(&self.repeat)
+        if matches!(self.repeat, RepetitionCount::Count(n) if !(1..=MAX_TRACK_REPEAT).contains(&n))
             || !matches!(
                 self.min,
                 TrackBreadth::Auto | TrackBreadth::Fit | TrackBreadth::Length(_)
@@ -394,8 +394,20 @@ pub(super) enum Track<'a> {
     Simple(SizeAtom),
     FitContent(Register),
     MinMax([Register; 2]),
-    Repeat { count: u8, track: Register },
+    Repeat {
+        count: RepetitionCount,
+        track: Register,
+    },
     Stored(&'a fret_core::value::UiValue),
+}
+
+fn combine_repeats(outer: RepetitionCount, inner: RepetitionCount) -> VmResult<RepetitionCount> {
+    use RepetitionCount::Count;
+    match (outer, inner) {
+        (Count(1), count) | (count, Count(1)) => Ok(count),
+        (Count(a), Count(b)) => a.checked_mul(b).map(Count).ok_or(VmFault::Bounds),
+        _ => Err(VmFault::Bounds),
+    }
 }
 
 impl<'a> Track<'a> {
@@ -415,13 +427,13 @@ impl<'a> Track<'a> {
         Ok(TrackValue {
             min,
             max,
-            repeat: 1,
+            repeat: RepetitionCount::Count(1),
         })
     }
 
     pub(super) fn project(self, read: Read<'_, 'a>) -> VmResult<TrackValue> {
         let mut value = self;
-        let mut repeat = 1u8;
+        let mut repeat = RepetitionCount::Count(1);
         for _ in 0..super::MAX_DAG_LEN {
             let result = match value {
                 Self::Simple(atom) => Self::from_atom(atom)?,
@@ -432,16 +444,16 @@ impl<'a> Track<'a> {
                     TrackValue {
                         min: TrackBreadth::Auto,
                         max: TrackBreadth::FitContent(value),
-                        repeat: 1,
+                        repeat: RepetitionCount::Count(1),
                     }
                 }
                 Self::MinMax([a, b]) => TrackValue {
                     min: Self::bound(read.reg(a)?.get()?, read.scope)?,
                     max: Self::bound(read.reg(b)?.get()?, read.scope)?,
-                    repeat: 1,
+                    repeat: RepetitionCount::Count(1),
                 },
                 Self::Repeat { count, track } => {
-                    repeat = repeat.checked_mul(count).ok_or(VmFault::Bounds)?;
+                    repeat = combine_repeats(repeat, count)?;
                     let Payload::Track(next) = read.reg(track)?.get()? else {
                         return Err(VmFault::Type);
                     };
@@ -451,7 +463,7 @@ impl<'a> Track<'a> {
                 Self::Stored(track) => super::stored::decode_track(track, read.scope)?,
             };
             return TrackValue {
-                repeat: repeat.checked_mul(result.repeat).ok_or(VmFault::Bounds)?,
+                repeat: combine_repeats(repeat, result.repeat)?,
                 ..result
             }
             .checked(read.scope);
@@ -466,7 +478,7 @@ impl<'a> Track<'a> {
             Payload::Track(Self::Stored(value)) => super::stored::decode_track(value, scope)?,
             _ => return Err(VmFault::Type),
         };
-        if track.repeat == 1
+        if track.repeat == RepetitionCount::Count(1)
             && (track.min == track.max
                 || matches!(
                     (track.min, track.max),
@@ -1010,6 +1022,18 @@ pub(super) fn size<'a>(x: Operands<'_, 'a>, mode: u16) -> VmResult<Payload<'a>> 
             }
             Track::MinMax([a_index, b_index])
         }
+        SIZE_AUTO_FILL | SIZE_AUTO_FIT if a.ty.id == TY_TRACK_SIZE_ID => {
+            x.shape(1, 2)?;
+            let count = if mode == SIZE_AUTO_FILL {
+                RepetitionCount::AutoFill
+            } else {
+                RepetitionCount::AutoFit
+            };
+            Track::Repeat {
+                count,
+                track: a_index,
+            }
+        }
         SIZE_REPEAT => {
             x.shape(3, 0)?;
             let (track, b) = x.register(1)?;
@@ -1022,7 +1046,10 @@ pub(super) fn size<'a>(x: Operands<'_, 'a>, mode: u16) -> VmResult<Payload<'a>> 
                 _ => return Err(VmFault::Type),
             }
             .map_err(|_| VmFault::Bounds)?;
-            Track::Repeat { count, track }
+            Track::Repeat {
+                count: RepetitionCount::Count(u16::from(count)),
+                track,
+            }
         }
         _ => return Err(VmFault::Type),
     };

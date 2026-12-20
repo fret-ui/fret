@@ -138,7 +138,17 @@ fn shrinkable_scroll_child(mut source: Source<'_>, mut node: ast::Node, axes: [b
         let sizes = Axis::BOTH.map(|axis| props.size(axis));
         return matches!(
             node.name().map(name).as_deref(),
-            Some("row" | "col" | "flow" | "grid" | "stack" | "frame" | "box" | "scroll_view")
+            Some(
+                "row"
+                    | "col"
+                    | "flow"
+                    | "grid"
+                    | "grid_lanes"
+                    | "stack"
+                    | "frame"
+                    | "box"
+                    | "scroll_view"
+            )
         ) && !matches!(props.display().as_deref(), Some("contents" | "none"))
             && sizes.iter().enumerate().any(|(axis, size)| {
                 axes[axis]
@@ -167,12 +177,21 @@ struct Parent<'a> {
 impl Parent<'_> {
     fn definite(self, axis: Axis) -> bool {
         self.definite[axis as usize]
-            && !(main_axis(self.node).is_some_and(|main| main != axis)
-                && is_true(actual(self.node, "wrap")))
+            && !(main_axis(self.node).is_some_and(|main| main != axis) && wraps_lines(self.node))
     }
 
     fn cross_stretches(self, axis: Axis) -> bool {
         self.cross_stretch[axis as usize]
+    }
+}
+
+fn wraps_lines(node: &ast::Node) -> bool {
+    let wrap = actual(node, "wrap");
+    match wrap.as_ref().and_then(dot).as_deref() {
+        Some("nowrap") => false,
+        Some("wrap" | "wrap_reverse" | "balance" | "balance_reverse") => true,
+        _ if node.name().is_some_and(|tag| name(tag) == "flow") => !is_false(wrap),
+        _ => is_true(wrap),
     }
 }
 
@@ -259,7 +278,7 @@ fn container_cross_stretch(node: &ast::Node) -> [bool; 2] {
             Some(Axis::Block) => [stretch_prop || align_x_stretch, false],
             _ => [false, stretch_prop || align_y_stretch],
         },
-        "grid" => [align_x_stretch, align_y_stretch],
+        "grid" | "grid_lanes" => [align_x_stretch, align_y_stretch],
         _ => [false, false],
     }
 }
@@ -349,9 +368,7 @@ fn split_pane_root_violation(syntax: &SyntaxNode) -> Option<SyntaxNode> {
     match syntax.kind() {
         K::Node => {
             let node = ast::Node::cast(syntax.clone())?;
-            let tag = node.name().map(name).unwrap_or_default();
-            if (tag == "flow" && !is_false(actual(&node, "wrap"))) || is_true(actual(&node, "wrap"))
-            {
+            if wraps_lines(&node) {
                 return Some(node.syntax().clone());
             }
             None
@@ -1043,8 +1060,7 @@ impl Lints<'_, '_> {
                 "give this scroll content container .fit or a definite size on each scroll axis",
             );
         }
-        if Controller::for_tag(&tag) == Some(Controller::SplitPane) && is_true(actual(node, "wrap"))
-        {
+        if Controller::for_tag(&tag) == Some(Controller::SplitPane) && wraps_lines(node) {
             self.emit(
                 "incompatible_controller_topology",
                 site,

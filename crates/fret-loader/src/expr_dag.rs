@@ -120,9 +120,11 @@ pub const SIZE_FIT_CONTENT: u16 = 3;
 pub const SIZE_TRACK_FR: u16 = 4;
 pub const SIZE_FROM_LENGTH: u16 = 5;
 pub const SIZE_REPEAT: u16 = 6;
+pub const SIZE_AUTO_FILL: u16 = 7;
+pub const SIZE_AUTO_FIT: u16 = 8;
 // Pure-opcode owners reuse the sizing modes as a separate arithmetic range.
 pub const ARITH_SIZE_MODE_BASE: u16 = 32;
-pub const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_REPEAT;
+pub const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_AUTO_FIT;
 
 /// Queries over a verified bundle-local type table.
 pub trait DagTypeTable {
@@ -422,6 +424,9 @@ fn size_type(operands: [Option<u16>; 3], b: u16, mode: u16) -> Option<u16> {
             Some(TY_SIZE_SPEC_ID)
         }
         ([Some(n), None, None], SIZE_TRACK_FR) if b == 0 && number(n) => Some(TY_TRACK_SIZE_ID),
+        ([Some(TY_TRACK_SIZE_ID), None, None], SIZE_AUTO_FILL | SIZE_AUTO_FIT) if b == 0 => {
+            Some(TY_TRACK_SIZE_ID)
+        }
         ([Some(TY_LENGTH_ID), None, None], SIZE_FIT_CONTENT) if b == 0 => Some(TY_TRACK_SIZE_ID),
         ([Some(TY_LENGTH_ID), None, None], SIZE_FROM_LENGTH) if b == 0 => Some(TY_SIZE_SPEC_ID),
         ([Some(a), Some(b), None], SIZE_MINMAX)

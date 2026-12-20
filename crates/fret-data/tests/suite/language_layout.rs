@@ -490,3 +490,178 @@ export component Main() {
         assert!(list.is_balanced());
     }
 }
+
+#[test]
+fn responsive_tracks_resize_and_masonry_props_update_in_place() {
+    use fret_core::layout::{FitTolerance, GridAutoFlow, Length};
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let source = r#"@fret(1)
+extern readonly tolerance: Length
+extern readonly pack: Bool
+skin Columns { cols: [repeat(.auto_fit, minmax(40px, 1fr))] }
+export component Main() {
+    col(w: 100vw, h: 160px) {
+        grid_lanes &wall(w: 100vw, h: 80px, cols: repeat(.auto_fill, minmax(40dp, 1fr)),
+            fit_tolerance: tolerance, dense: pack, dir: .normal) {
+            frame(w: 10px, h: 30px)
+            frame &second(w: 10px, h: 20px)
+            frame &third(size: 10px)
+        }
+        grid(w: 100vw, h: 40px, skin: Columns) {
+            frame(size: 10px)
+            frame &last(size: 10px)
+        }
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = [store.path("tolerance"), store.path("pack")];
+    store.set(paths[0], Length::Px(0.).into());
+    store.set(paths[1], false.into());
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let [wall, second, third, last] =
+        ["wall", "second", "third", "last"].map(|name| mount.named_node(name).unwrap());
+    let resize = |tree: &mut UiTree, width| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([width, 160.])))
+    };
+    resize(&mut tree, 150.);
+    assert_eq!(tree.local_bounds(second).unwrap().x, 50.);
+    assert_eq!(tree.local_bounds(third).unwrap().x, 100.);
+    assert_eq!(tree.local_bounds(last).unwrap().x, 75.);
+    resize(&mut tree, 100.);
+    assert_eq!(
+        tree.local_bounds(third),
+        Some(Rect::new(50., 20., 10., 10.))
+    );
+    store.set(paths[0], Length::Px(12.).into());
+    mount.flush(&mut tree, &mut store).unwrap();
+    resize(&mut tree, 100.);
+    assert_eq!(tree.local_bounds(third), Some(Rect::new(0., 30., 10., 10.)));
+    store.set(paths[1], true.into());
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.style(wall).unwrap().grid_auto_flow,
+        GridAutoFlow::RowDense
+    );
+    let revised = FretBundle::compile_single_module(
+        &source.replace("fit_tolerance: tolerance", "fit_tolerance: .infinite"),
+    )
+    .unwrap();
+    mount
+        .reload(&revised, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(mount.named_node("wall"), Some(wall));
+    assert_eq!(
+        tree.style(wall).unwrap().fit_tolerance,
+        FitTolerance::Infinite
+    );
+}
+
+#[test]
+fn balanced_wrap_survives_skin_query_and_live_minimum_changes() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly minimum: Int
+extern readonly balanced: Bool
+skin Greedy { wrap: true }
+export component Main() {
+    col(w: 100vw, h: 120px) @container(axis: .inline) {
+        flow &chips(w: 60px, skin: Greedy, min_lines: minimum) {
+            when balanced { wrap: .balance }
+            frame(size: 10px)
+            frame(size: 10px)
+            frame(size: 10px)
+            frame(size: 10px)
+            frame(size: 10px)
+            frame(size: 10px)
+            frame(size: 10px)
+        }
+        row &query(w: 100px, wrap: .nowrap) {
+            when container.w > 120px { wrap: .balance; min_lines: 2 }
+            frame(size: 10px)
+            frame(size: 10px)
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = [store.path("minimum"), store.path("balanced")];
+    store.set(paths[0], 0_i64.into());
+    store.set(paths[1], false.into());
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&paths),
+        )
+        .unwrap();
+    let chips = mount.named_node("chips").unwrap();
+    let query = mount.named_node("query").unwrap();
+    let starts = |tree: &UiTree, parent| {
+        tree.children(parent)
+            .iter()
+            .filter(|&&id| tree.local_bounds(id).unwrap().x == 0.)
+            .count()
+    };
+    for (balanced, minimum, width, first_row, lines) in [
+        (false, 0_i64, 100., 6, 2),
+        (true, 0, 200., 4, 2),
+        (true, 3, 100., 3, 3),
+    ] {
+        store.set(paths[0], minimum.into());
+        store.set(paths[1], balanced.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([width, 120.])));
+        assert_eq!(starts(&tree, chips), lines);
+        assert_eq!(
+            tree.children(chips)
+                .iter()
+                .take_while(|&&id| tree.local_bounds(id).unwrap().y == 0.)
+                .count(),
+            first_row
+        );
+        assert_eq!(starts(&tree, query), if width > 120. { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn grid_lanes_and_balanced_wrap_validate_closed_domains() {
+    use fret_data::runtime::FretBundle;
+    let compile = |node: &str| {
+        FretBundle::compile_single_module(&format!(
+            "@fret(1)\nexport component Main() {{ {node} }}"
+        ))
+    };
+    for node in [
+        "grid_lanes(dir: .row, rows: [repeat(.auto_fill, .fit)], fit_tolerance: 5% + 2dp)",
+        "grid_lanes(dir: .column, fit_tolerance: .infinite) { frame(grid_col: 2, col_span: 2) }",
+        "grid_lanes(dir: .col, fit_tolerance: 10%) { frame(grid_row: 1, row_span: 64) }",
+        "col(wrap: .balance_reverse, min_lines: 64)",
+        "row(wrap: .wrap_reverse)",
+        "flow(wrap: .wrap)",
+        "row(wrap: false)",
+    ] {
+        compile(node).unwrap_or_else(|err| panic!("{node}: {err:?}"));
+    }
+    for node in [
+        "grid_lanes(dir: .x)",
+        "grid_lanes(dense: 2)",
+        "grid_lanes(fit_tolerance: .auto)",
+        "grid_lanes { frame(col_span: 65) }",
+        "grid(cols: [repeat(.auto_fill, 1dp), repeat(.auto_fit, 2dp)])",
+        "grid(cols: [repeat(2, repeat(.auto_fill, 1dp))])",
+        "grid(cols: [repeat(.invalid, 20dp)])",
+        "flow(wrap: .reverse)",
+        "row(min_lines: 65)",
+        "row(min_lines: -1)",
+    ] {
+        assert!(compile(node).is_err(), "{node}");
+    }
+}

@@ -129,7 +129,16 @@ impl Lints<'_, '_> {
             || matches!(wrapped, Some(Controller::Button | Controller::HoldButton))
             || !matches!(
                 tag,
-                "row" | "col" | "frame" | "stack" | "flow" | "grid" | "box" | "text" | "icon"
+                "row"
+                    | "col"
+                    | "frame"
+                    | "stack"
+                    | "flow"
+                    | "grid"
+                    | "grid_lanes"
+                    | "box"
+                    | "text"
+                    | "icon"
             )
         {
             return;
