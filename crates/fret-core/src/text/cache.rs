@@ -364,6 +364,18 @@ impl CachedTextLayout {
             })
     }
 
+    // A selectable label retains the full layout for selection. With explicit trim,
+    // its expanded scissor cannot be relied on to hide excluded glyphs or links.
+    fn preserve_lines(&self, has_edit: bool, editable: bool) -> bool {
+        has_edit
+            && (editable
+                || self.style.max_lines.is_none()
+                || !matches!(
+                    self.style.text_box_trim,
+                    TextBoxTrim::CapAlphabetic | TextBoxTrim::CapBaseline
+                ))
+    }
+
     fn block(&self, editing: bool) -> TextBlock {
         if let Some(line) = self.numeric {
             return line
@@ -400,29 +412,57 @@ impl CachedTextLayout {
 
     // Trim changes the measured line box. Restore only the omitted vertical metrics
     // for the leaf's own scissor, keeping its horizontal edges and ancestor clips.
-    fn restore_trimmed_ink(&self, clip: &mut fret_render::ClipBox, content: Rect, origin_y: f32) {
-        if self.cap_trim.is_none()
-            || self.presentation.editable
-            || (self.numeric.is_none() && self.layout.len() != 1)
-        {
+    fn restore_trimmed_ink(
+        &self,
+        clip: &mut fret_render::ClipBox,
+        content: Rect,
+        origin_y: f32,
+        editable: bool,
+        snap: Option<PixelSnap>,
+    ) {
+        let Some(trim) = self.cap_trim else { return };
+        // Editability is deliberately absent from the shared shaping key.
+        if editable {
             return;
         }
+        let scale = self.scale();
         let block = self.block(false);
-        let height = self.height();
-        if block.height >= height || block.height > content.height + 0.5 / self.scale() {
+        if block.height > content.height + 0.5 / scale {
             return;
         }
-        let mut top = origin_y;
-        let mut bottom = origin_y + height;
-        if let Some(line) = self.layout.get(0) {
-            let metrics = line.metrics();
-            top = top.min(origin_y + metrics.content_block_min_coord / self.scale());
-            bottom = bottom.max(origin_y + metrics.content_block_max_coord / self.scale());
+        let (height, top, bottom) = if let Some(line) = self.numeric {
+            (line.height, 0.0, line.height)
+        } else {
+            // Match display_lines: omitted lines must contribute neither ink nor leading.
+            let count = line_count(&self.layout, self.style.max_lines);
+            let (Some(first), Some(last)) = (
+                self.layout.get(0),
+                count.checked_sub(1).and_then(|i| self.layout.get(i)),
+            ) else {
+                return;
+            };
+            let height = untrimmed_height(&self.layout, count) / scale;
+            (
+                height,
+                (first.metrics().content_block_min_coord / scale).min(0.0),
+                (last.metrics().content_block_max_coord / scale).max(height),
+            )
+        };
+        if block.height >= height {
+            return;
         }
-        let above = (content.y - top).max(0.0);
-        let below = (bottom - (content.y + content.height)).max(0.0);
-        clip.bounds.y -= above;
-        clip.bounds.height += above + below;
+        let padding = clip.resolve(snap).bounds;
+        let above = (padding.y - (origin_y + top)).max(0.0);
+        let below = if trim.trim_descent {
+            (origin_y + bottom - (padding.y + padding.height)).max(0.0)
+        } else {
+            0.0
+        };
+        if above > 0.0 || below > 0.0 {
+            let outer = snap.map_or(clip.bounds, |snap| snap.rect(clip.bounds));
+            clip.bounds.y = outer.y - above;
+            clip.bounds.height = outer.height + above + below;
+        }
     }
 
     fn local_origin(&self, tree: &UiTree, id: NodeId, content: Rect) -> [f32; 2] {
@@ -616,13 +656,20 @@ impl EditorLine {
     }
 }
 
-fn text_block(layout: &TextLayout, count: usize, trim: Option<CapTrim>) -> TextBlock {
-    let last = || count.checked_sub(1).and_then(|index| layout.get(index));
-    let untrimmed = if count == layout.len() {
+fn untrimmed_height(layout: &TextLayout, count: usize) -> f32 {
+    if count == layout.len() {
         layout.height()
     } else {
-        last().map_or(0.0, |line| line.metrics().block_max_coord)
-    };
+        count
+            .checked_sub(1)
+            .and_then(|index| layout.get(index))
+            .map_or(0.0, |line| line.metrics().block_max_coord)
+    }
+}
+
+fn text_block(layout: &TextLayout, count: usize, trim: Option<CapTrim>) -> TextBlock {
+    let last = || count.checked_sub(1).and_then(|index| layout.get(index));
+    let untrimmed = untrimmed_height(layout, count);
     let scale = layout.scale();
     let mut block = TextBlock {
         height: untrimmed / scale,
@@ -2029,7 +2076,9 @@ impl TextLayoutCache {
         );
         let width = entry.width_key(Some(bounds.width), entry.layout.scale());
         self.shaper.reflow(entry, width);
-        if prepare_ellipsis && tree.text_edit(id).is_none() {
+        if prepare_ellipsis
+            && !entry.preserve_lines(tree.text_edit(id).is_some(), presentation.editable)
+        {
             self.shaper.prepare_ellipsis(key, entry, width);
         }
         Some((self.entries.finish(key), bounds))
@@ -2109,8 +2158,13 @@ impl TextLayoutCache {
     /// Private/masked text is excluded.
     pub fn display_block_height(&mut self, tree: &UiTree, id: NodeId) -> Option<f32> {
         let (entry, _) = self.geometry(tree, id, false)?;
-        let height = (!entry.presentation.is_masked())
-            .then(|| entry.block(tree.text_edit(id).is_some()).height);
+        let height = (!entry.presentation.is_masked()).then(|| {
+            let preserve = entry.preserve_lines(
+                tree.text_edit(id).is_some(),
+                tree.text_presentation(id).editable,
+            );
+            entry.block(preserve).height
+        });
         self.entries.discard_transient();
         height
     }
@@ -2421,11 +2475,12 @@ impl TextLayoutCache {
         tree: &UiTree,
         id: NodeId,
     ) -> impl Iterator<Item = (u64, Rect)> + '_ {
-        let preserve_text = tree.text_edit(id).is_some();
+        let has_edit = tree.text_edit(id).is_some();
+        let presentation = tree.text_presentation(id);
         let reveal = tree.shaping_text_content(id).and_then(|content| {
             after_shape_limit(
                 tree.text_layout_inputs(id).1,
-                tree.text_presentation(id),
+                presentation,
                 content.as_str(),
             )
         });
@@ -2433,6 +2488,7 @@ impl TextLayoutCache {
             .filter(|(entry, _)| entry.rich.is_some())
             .into_iter()
             .flat_map(move |(entry, _)| {
+                let preserve_text = entry.preserve_lines(has_edit, presentation.editable);
                 let top_trim = entry.block(preserve_text).top_trim;
                 entry
                     .inline_rects(preserve_text, reveal)
@@ -2455,13 +2511,20 @@ impl TextLayoutCache {
             let presentation = tree.text_presentation(id);
             let (entry, bounds) = self.geometry(tree, id, true)?;
             let rich = entry.rich.as_ref()?;
-            let keep_full = tree.text_edit(id).is_some();
+            let keep_full =
+                entry.preserve_lines(tree.text_edit(id).is_some(), presentation.editable);
             let axes = text_clip_axes(tree, id, bounds, (style, presentation), entry).0;
             let [origin_x, origin_y] = entry.projected_origin(tree, id, bounds);
             if axes != [false; 2] {
                 let mut clip = tree.padding_clip(id, outer, axes);
                 if axes[1] {
-                    entry.restore_trimmed_ink(&mut clip, bounds, origin_y);
+                    entry.restore_trimmed_ink(
+                        &mut clip,
+                        bounds,
+                        origin_y,
+                        presentation.editable,
+                        tree.text_snap(id),
+                    );
                 }
                 if !clip.resolve(tree.text_snap(id)).contains(point) {
                     return None;
@@ -2900,7 +2963,8 @@ impl TextLayoutCache {
             .map(|modifier| modifier.unit)
             .filter(|_| !presentation.is_private());
         let width = entry.width_key(max_width, scale);
-        let preserve_text = purpose == ShapePurpose::Edit
+        let preserve_text = entry
+            .preserve_lines(purpose == ShapePurpose::Edit, presentation.editable)
             && (entry.style.max_lines.is_some() || entry.style.text_overflow.is_ellipsis());
         let glyph_key = (width, preserve_text);
         let track_groups = track_reveal || modifier_unit.is_some();
@@ -3228,7 +3292,8 @@ impl TextLayoutCache {
         let [sx, sy] = selection_geometry
             .as_ref()
             .map_or([0.0; 2], |(_, _, scroll)| *scroll);
-        let origin = origin_for(entry, [sx, sy], edit.is_some(), align);
+        let preserve = entry.preserve_lines(edit.is_some(), presentation.editable);
+        let origin = origin_for(entry, [sx, sy], preserve, align);
         let placeholder = TextPresentation::placeholder(edit, semantic);
         let content_overflow =
             placeholder.is_some() || edit_overflow || presentation.editable && [sx, sy] != [0.0; 2];
@@ -3237,7 +3302,13 @@ impl TextLayoutCache {
         let outer_clip = (axes != [false; 2]).then(|| {
             let mut clip = sample_clip(tree.padding_clip(id, clip_outer, axes));
             if axes[1] {
-                entry.restore_trimmed_ink(&mut clip, visible, origin[1]);
+                entry.restore_trimmed_ink(
+                    &mut clip,
+                    visible,
+                    origin[1],
+                    presentation.editable,
+                    sample.map_or(snap, |sample| sample.snap),
+                );
             }
             clip
         });
@@ -3450,7 +3521,10 @@ fn text_clip_axes(
         line.block.height < untrimmed_height
     });
     let vertical_overflow = if trimmed {
-        entry.block(tree.text_edit(id).is_some()).height > bounds.height
+        entry
+            .block(entry.preserve_lines(tree.text_edit(id).is_some(), presentation.editable))
+            .height
+            > bounds.height
     } else {
         untrimmed_height > bounds.height
     };

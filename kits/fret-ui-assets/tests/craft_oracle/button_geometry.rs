@@ -1,14 +1,110 @@
 use crate::craft_harness::{
-    SceneBuilder, keyed, only, required_bounds, required_text, text_glyphs,
+    SceneBuilder, keyed, only, paint_commands, required_bounds, required_text,
 };
 use fret_base::Toast;
 use fret_core::{NodeId, semantics::SemanticsRole};
-use fret_render::Rect;
+use fret_render::{Color, DrawCmd, GlyphRunSource, PixelSnap, Rect};
 use fret_test::{Finder, FretTester};
+use skrifa::{
+    FontRef, GlyphId, MetadataProvider,
+    instance::{LocationRef, NormalizedCoord, Size},
+};
 
 const DENSITIES: [&str; 3] = ["compact", "regular", "comfortable"];
 
-fn centered(ui: &FretTester, caption: &str) -> Rect {
+// Mark just the caption for a paint pass. An icon or another text run may precede it.
+fn caption_metrics(ui: &mut FretTester, label: NodeId, caption: &str) -> (f32, f32) {
+    let original = ui.tree.node_foreground(label);
+    let marker = Color::from_srgb8(17, 83, 197, 255);
+    assert!(!crate::craft_harness::text_glyphs(ui).any(|(color, _)| color == marker));
+    ui.tree
+        .node_mut(label)
+        .unwrap()
+        .set_text_color(marker)
+        .unwrap();
+    ui.pump_until_settled().unwrap();
+    let metrics = marked_metrics(ui, marker, caption);
+    ui.tree
+        .node_mut(label)
+        .unwrap()
+        .set_text_color(original)
+        .unwrap();
+    ui.pump_until_settled().unwrap();
+    metrics
+}
+
+fn marked_metrics(ui: &FretTester, marker: Color, caption: &str) -> (f32, f32) {
+    let list = ui.draw_list();
+    let scale = ui.scale_factor();
+    let mut clips = Vec::new();
+    let mut metrics = None;
+    for (cmd, world) in paint_commands(ui) {
+        match cmd {
+            DrawCmd::PushClip(shape) => {
+                let contour = list
+                    .resolve_clip(*shape, PixelSnap::new(scale, world))
+                    .unwrap();
+                clips.push((contour, world.inverse(0.0).unwrap()));
+            }
+            DrawCmd::PopClip => {
+                clips.pop().unwrap();
+            }
+            DrawCmd::GlyphRun {
+                source: GlyphRunSource::Text { start, count },
+                color,
+                ..
+            } if *color == marker => {
+                for glyph in &list.glyphs()[*start as usize..(*start + *count) as usize] {
+                    let font = ui.glyph_font(glyph.key.font_id).unwrap();
+                    let face =
+                        FontRef::from_index(font.face.data.as_ref(), font.face.index).unwrap();
+                    let glyph_id = GlyphId::from(glyph.key.glyph_id);
+                    if face.charmap().map(' ') == Some(glyph_id) {
+                        continue;
+                    }
+                    let size = f32::from(glyph.key.size_px_q4) / 16.0;
+                    let coords: Vec<_> = font
+                        .normalized_coords
+                        .iter()
+                        .copied()
+                        .map(NormalizedCoord::from_bits)
+                        .collect();
+                    let bounds = face
+                        .glyph_metrics(Size::new(size), LocationRef::new(&coords))
+                        .bounds(glyph_id)
+                        .expect("caption glyph bounds");
+                    assert!(bounds.x_min < bounds.x_max && bounds.y_min < bounds.y_max);
+                    let baseline = world.point([glyph.x, glyph.y])[1];
+                    let cap = font.cap_height_ratio * size / scale;
+                    metrics.get_or_insert((baseline, cap));
+                    // Intersect in each clip's own space, including rounded corners and open axes.
+                    let pad = if font.synthesis.embolden() {
+                        size / 32.0
+                    } else {
+                        0.0
+                    };
+                    let skew = font.synthesis.skew().unwrap_or_default().to_radians().tan();
+                    for x in [bounds.x_min - pad, bounds.x_max + pad] {
+                        for y in [bounds.y_min - pad, bounds.y_max + pad] {
+                            let point = world
+                                .point([glyph.x + (x + skew * y) / scale, glyph.y - y / scale]);
+                            for &(clip, inverse) in &clips {
+                                assert!(
+                                    clip.contains(inverse.point(point)),
+                                    "{caption} ink clipped at {point:?} by {clip:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    metrics.unwrap_or_else(|| panic!("missing glyphs for {caption}"))
+}
+
+fn centered(ui: &mut FretTester, caption: &str) -> Rect {
     let label = required_text(ui, caption);
     let owner = std::iter::successors(ui.tree.parent(label), |&id| ui.tree.parent(id))
         .find(|&id| {
@@ -24,16 +120,15 @@ fn centered(ui: &FretTester, caption: &str) -> Rect {
         })
         .unwrap_or_else(|| panic!("missing control for {caption}"));
     let button = required_bounds(ui, owner);
-    let text = required_bounds(ui, label);
-    let glyph = text_glyphs(ui)
-        .map(|(_, glyph)| glyph)
-        .find(|glyph| button.contains(glyph.x, glyph.y))
-        .unwrap_or_else(|| panic!("missing glyph for {caption} in {button:?}"));
-    let cap = ui.glyph_font(glyph.key.font_id).unwrap().cap_height_ratio
-        * f32::from(glyph.key.size_px_q4)
-        / (16.0 * ui.scale_factor());
-    let top = glyph.y - cap - button.y;
-    let bottom = button.y + button.height - glyph.y;
+    let content = ui
+        .tree
+        .find_by_key(owner, "button_content")
+        .filter(|&id| ui.tree.children(id).len() > 1)
+        .unwrap_or(label);
+    let text = required_bounds(ui, content);
+    let (baseline, cap) = caption_metrics(ui, label, caption);
+    let top = baseline - cap - button.y;
+    let bottom = button.y + button.height - baseline;
     let left = text.x - button.x;
     let right = button.x + button.width - text.x - text.width;
     assert!(
@@ -79,6 +174,9 @@ export component Scene() {
                 fill prefix { Icon(glyph: $Icons.settings, color: null, a11y: .decorative) }
             }
             Toggle(label: "Pinned")
+            Button(label: "Mapping") {
+                fill prefix { Icon(glyph: $Icons.settings, color: null, a11y: .decorative) }
+            }
         }
         SearchInput(query <=> query)
         Tabs(selected <=> selected, items: [{id: 1u64, label: "Files"}, {id: 2u64, label: "Edit"}])
@@ -94,8 +192,8 @@ export component Scene() {
             .push_toast(&mut ui.tree, viewport, Toast::new("Done", None))
             .unwrap();
         ui.pump_until_settled().unwrap();
-        for name in ["Apply", "Pinned", "Files", "Edit", "Day", "Week"] {
-            centered(&ui, name);
+        for name in ["Apply", "Mapping", "Pinned", "Files", "Edit", "Day", "Week"] {
+            centered(&mut ui, name);
         }
         for (name, width) in [
             ("Minimum", 120.0),
@@ -103,11 +201,11 @@ export component Scene() {
             ("Explicit", 160.0),
             ("Block", 480.0),
         ] {
-            let rect = centered(&ui, name);
+            let rect = centered(&mut ui, name);
             assert!((rect.width - width).abs() <= 0.5, "{name} {rect:?}");
         }
         for name in ["Reset", "Submit"] {
-            assert!(centered(&ui, name).width >= 88.0);
+            assert!(centered(&mut ui, name).width >= 88.0);
         }
         for name in ["Remove", "Small", "Settings"] {
             let owner = only(
@@ -197,8 +295,8 @@ export component Scene() {
             if panel == "Dialog" {
                 square(&ui, keyed(&ui, "dialog_close"));
             }
-            let cancel = centered(&ui, "Cancel");
-            let save = centered(&ui, "Save changes");
+            let cancel = centered(&mut ui, "Cancel");
+            let save = centered(&mut ui, "Save changes");
             assert!(
                 cancel.width >= 88.0 && save.width >= 88.0,
                 "{cancel:?} {save:?}"
@@ -220,8 +318,8 @@ export component Scene() {
     }
 }"#;
     for density in ["compact", "studio_standard", "studio_comfortable"] {
-        let ui = SceneBuilder::new(&source.replace("DENSITY", density), [320, 128]).mount();
-        centered(&ui, "Workspace");
+        let mut ui = SceneBuilder::new(&source.replace("DENSITY", density), [320, 128]).mount();
+        centered(&mut ui, "Workspace");
         square(&ui, only(&ui, Finder::Label("Options")));
     }
 }
@@ -274,4 +372,28 @@ export component Scene() {
             }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "Mapping ink clipped")]
+fn caption_oracle_rejects_a_descender_cut_by_an_ancestor() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+export component Scene() {
+    col(w: 160dp, h: 64dp, align_y: .center) {
+        row(overflow_y: .clip) {
+            text("Mapping", overflow: .clip)
+        }
+    }
+}"#,
+        [160, 64],
+    )
+    .mount();
+    let label = required_text(&ui, "Mapping");
+    assert!(ui.tree.node_mut(label).unwrap().apply_property(
+        "text-box-trim",
+        &fret_core::UiValue::Str("cap-alphabetic".into())
+    ));
+    ui.pump_until_settled().unwrap();
+    caption_metrics(&mut ui, label, "Mapping");
 }

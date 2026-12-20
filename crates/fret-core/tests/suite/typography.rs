@@ -1376,3 +1376,298 @@ fn cap_baseline_restores_the_top_but_never_enlarges_a_multiline_or_short_viewpor
         }
     }
 }
+
+#[test]
+fn leaf_roles_remeasure_and_reposition_under_an_optical_owner() {
+    let (mut tree, parent, _, label) = composite_label();
+    set_role(&mut tree, parent, Role::Button);
+    let mut cache = font_cache(AHEM);
+    let mut paint = PaintCache::new();
+    let mut draw = DrawList::new();
+    let mut check = |tree: &mut UiTree, optical: bool| {
+        solve(tree, &mut cache);
+        extract_draw_list(tree, parent, &mut cache, &mut paint, 1.0, &mut draw);
+        let bounds = tree.bounds(label).unwrap();
+        let baseline = draw.glyphs()[0].y - bounds.y;
+        assert_eq!(bounds.height, if optical { 12.0 } else { 30.0 });
+        assert!(
+            (baseline - if optical { 12.0 } else { 19.5 }).abs() <= 0.5,
+            "{baseline}"
+        );
+        tree.clear_dirty();
+    };
+    for boundary in [Role::Group, Role::Status] {
+        set_role(&mut tree, label, Role::Text);
+        check(&mut tree, true);
+        for role in [Some(boundary), Some(Role::Text), Some(boundary), None] {
+            tree.set_control_semantics(
+                label,
+                role.map(|role| ControlSemantics {
+                    role,
+                    ..Default::default()
+                }),
+            );
+            check(&mut tree, role != Some(boundary));
+        }
+        set_role(&mut tree, label, boundary);
+        check(&mut tree, false);
+        tree.set_control_semantics(
+            label,
+            Some(ControlSemantics {
+                role: Role::Text,
+                ..Default::default()
+            }),
+        );
+        check(&mut tree, true);
+        tree.set_control_semantics(label, None);
+        check(&mut tree, false);
+        set_role(&mut tree, label, Role::Text);
+        check(&mut tree, true);
+    }
+}
+
+#[test]
+fn inherited_trim_and_own_center_alignment_change_independently() {
+    let (mut tree, parent, _, label) = composite_label();
+    set_role(&mut tree, parent, Role::Button);
+    set_role(&mut tree, label, Role::Text);
+    tree.node_mut(label)
+        .unwrap()
+        .edit_style(|s| s.height = Length::Px(32.0))
+        .unwrap();
+    let mut cache = font_cache(AHEM);
+    let mut draw = DrawList::new();
+    for (role, baseline) in [(None, 12.0), (Some(Role::Button), 22.0), (None, 12.0)] {
+        tree.set_control_semantics(
+            label,
+            role.map(|role| ControlSemantics {
+                role,
+                ..Default::default()
+            }),
+        );
+        solve(&mut tree, &mut cache);
+        extract_draw_list(
+            &tree,
+            parent,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut draw,
+        );
+        assert_eq!(draw.glyphs()[0].y - tree.bounds(label).unwrap().y, baseline);
+    }
+}
+
+#[test]
+fn optical_scope_switch_skips_independent_subtrees_without_warmed_allocations() {
+    let (mut tree, parent, row, label) = composite_label();
+    let island = tree
+        .spawn_child(parent, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    set_role(&mut tree, island, Role::Group);
+    let nested = tree
+        .spawn_child(island, NodeKind::Text("local".into()), NodeStyle::default())
+        .unwrap();
+    for _ in 0..128 {
+        tree.spawn_child(row, NodeKind::Text("label".into()), NodeStyle::default())
+            .unwrap();
+    }
+    let toggle = |tree: &mut UiTree| {
+        for role in [Role::Button, Role::Group] {
+            tree.clear_dirty();
+            tree.set_control_semantics(
+                parent,
+                Some(ControlSemantics {
+                    role,
+                    ..Default::default()
+                }),
+            );
+            assert!(
+                tree.dirty_flags(label)
+                    .contains(fret_core::DirtyFlags::LAYOUT)
+            );
+            assert!(tree.dirty_flags(nested).is_empty());
+        }
+    };
+    toggle(&mut tree);
+    let allocations = allocation_counter::measure(|| toggle(&mut tree));
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+fn trimmed_label(tree: &mut UiTree, text: &str, style: NodeStyle) -> NodeId {
+    let id = tree.spawn(NodeKind::Text(text.into()), style);
+    let mut node = tree.node_mut(id).unwrap();
+    assert!(node.apply_property("font-size", &UiValue::I64(15)));
+    assert!(node.apply_property("line-height", &UiValue::I64(30)));
+    assert!(node.apply_property("text-box-trim", &UiValue::Str("cap-alphabetic".into())));
+    id
+}
+
+fn box_clips(draw: &DrawList) -> impl Iterator<Item = fret_render::ClipBox> + '_ {
+    draw.commands().iter().filter_map(|cmd| match cmd {
+        DrawCmd::PushClip(fret_render::ClipShape::Box(clip)) => Some(*clip),
+        _ => None,
+    })
+}
+
+#[test]
+fn explicit_cap_trim_restores_only_visible_lines_and_respects_short_viewports() {
+    let mut cache = font_cache(AHEM);
+    for (limit, visible, short) in [
+        (None, 3, false),
+        (Some(2), 2, false),
+        (Some(1), 1, false),
+        (Some(2), 2, true),
+    ] {
+        let mut tree = UiTree::new();
+        let label = trimmed_label(
+            &mut tree,
+            "Ag\nAg\nAg",
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.0);
+                s.overflow_y = fret_core::layout::Overflow::Clip;
+                if short {
+                    s.height = Length::Px(32.0);
+                }
+            }),
+        );
+        if let Some(limit) = limit {
+            assert!(
+                tree.node_mut(label)
+                    .unwrap()
+                    .apply_property("max-lines", &UiValue::I64(limit))
+            );
+        }
+        solve(&mut tree, &mut cache);
+        let mut draw = DrawList::new();
+        extract_draw_list(
+            &tree,
+            label,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut draw,
+        );
+        assert_eq!(draw.glyphs().len(), visible * 2);
+        tree.set_text_selectable(label, true);
+        extract_draw_list(
+            &tree,
+            label,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut draw,
+        );
+        assert_eq!(draw.glyphs().len(), visible * 2);
+        let clip = box_clips(&draw).next().unwrap().resolve(None);
+        let baseline = draw.glyphs().last().unwrap().y;
+        if short {
+            assert_eq!(clip.bounds, tree.bounds(label).unwrap());
+            assert!(!clip.contains([1.0, baseline]));
+        } else {
+            assert!(clip.contains([1.0, draw.glyphs()[0].y - 13.0]));
+            assert!(clip.contains([1.0, baseline + 2.5]));
+            assert!(!clip.contains([1.0, baseline + 15.0]));
+            assert_eq!(clip.bounds.height, 30.0 * visible as f32);
+        }
+    }
+}
+
+#[test]
+fn trimmed_ink_only_expands_missing_padding_inside_snapped_borders() {
+    use fret_core::layout::EdgeInsets;
+    use fret_render::{Affine2d, BorderWidths, ClipBox, Corners, PixelSnap};
+    let mut cache = font_cache(AHEM);
+    for padding in [3.0, 14.0] {
+        let mut tree = UiTree::new();
+        let label = trimmed_label(
+            &mut tree,
+            "Ag",
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.0);
+                s.padding = EdgeInsets::all(Length::Px(padding));
+                s.border_width = 2.0;
+                s.corners = Corners::all(4.0);
+                s.clip_children = true;
+            }),
+        );
+        solve(&mut tree, &mut cache);
+        let outer = tree.bounds(label).unwrap();
+        let mut draw = DrawList::new();
+        extract_draw_list(
+            &tree,
+            label,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut draw,
+        );
+        let snap = PixelSnap::new(1.0, Affine2d::IDENTITY);
+        let original =
+            ClipBox::padding_box(outer, Corners::all(4.0), BorderWidths::all(2.0), [true; 2]);
+        let clip = box_clips(&draw).next().unwrap();
+        let actual = clip.resolve(snap);
+        let expected = original.resolve(snap);
+        assert_eq!(actual.radii, expected.radii);
+        assert_eq!(actual.axes, expected.axes);
+        assert_eq!(actual.bounds.x, expected.bounds.x);
+        assert_eq!(actual.bounds.width, expected.bounds.width);
+        if padding > 10.0 {
+            assert_eq!(clip, original);
+        } else {
+            assert_eq!(actual.bounds.height, 30.0);
+            assert!(actual.contains([50.0, draw.glyphs()[0].y + 2.5]));
+        }
+    }
+}
+
+#[test]
+fn live_multiline_editor_keeps_selection_and_scrolled_draft_inside_explicit_clip() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let id = trimmed_label(
+        &mut tree,
+        "Ag",
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(80.0);
+            s.height = Length::Px(12.0);
+            s.clip_children = true;
+            s.focus_mode = fret_core::FocusMode::All;
+        }),
+    );
+    let mut draw = DrawList::new();
+    let mut paint = PaintCache::new();
+    solve(&mut tree, &mut cache);
+    extract_draw_list(&tree, id, &mut cache, &mut paint, 1.0, &mut draw);
+    assert_eq!(box_clips(&draw).next().unwrap().bounds.height, 30.0);
+    cache.track_reshapes(4);
+    tree.set_text_input(
+        id,
+        Some(TextEditConfig::default().with(|c| c.multiline = true)),
+    );
+    assert!(tree.set_focus_in(id, id));
+    for (draft, selection) in [("Ag", [0, 2]), ("Ag\nAg\nAg", [6, 8])] {
+        tree.set_text_authoritative(id, draft).unwrap();
+        assert!(tree.set_text_selection_utf16(id, selection));
+        solve(&mut tree, &mut cache);
+        extract_draw_list(&tree, id, &mut cache, &mut paint, 1.0, &mut draw);
+        let bounds = tree.bounds(id).unwrap();
+        let mut clips = box_clips(&draw).peekable();
+        assert!(clips.peek().is_some());
+        assert!(clips.all(|clip| clip.resolve(None).bounds == bounds));
+        assert!(
+            draw.commands()
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if fill.a < 1.0))
+        );
+        if draft.contains('\n') {
+            assert!(draw.glyphs()[0].y < bounds.y, "expected vertical scrolling");
+        } else {
+            assert_eq!(
+                cache.drain_reshapes().0.count(),
+                0,
+                "unchanged draft must reuse shaping"
+            );
+        }
+    }
+}

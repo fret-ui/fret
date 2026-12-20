@@ -72,17 +72,16 @@ impl TextPresentation {
             single_line,
             optical_control: single_line
                 || !has_layout_children()
-                    && match SemanticsRole::effective(own, controls.get(id)) {
-                        SemanticsRole::Text | SemanticsRole::Auto | SemanticsRole::Box => {
+                    && SemanticsRole::effective(own, controls.get(id))
+                        .optical_leaf()
+                        .unwrap_or_else(|| {
                             Self::optical_ancestor(
                                 links.get(id).and_then(|link| link.parent),
                                 links,
                                 semantics,
                                 controls,
                             )
-                        }
-                        role => role.optical_scope() == Some(true),
-                    },
+                        }),
             editable: config.is_some() || edit.is_some_and(TextEditState::is_editing),
         }
     }
