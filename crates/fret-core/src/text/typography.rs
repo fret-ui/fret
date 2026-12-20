@@ -362,6 +362,7 @@ pub(super) struct VisualGroup {
     pub(super) x: Range<f32>,
     pub(super) glyphs: Range<usize>,
     pub(super) text: Range<usize>,
+    pub(super) is_rtl: bool,
 }
 
 /// Walk shaped clusters in visual order, keeping each ligature together.
@@ -395,14 +396,15 @@ pub(super) fn visual_groups(line: Line<'_, Brush>) -> impl Iterator<Item = Visua
                     let bytes = cluster.text_range();
                     text = text.start.min(bytes.start)..text.end.max(bytes.end);
                 }
-                Some((advance, count, text))
+                Some((advance, count, text, rtl))
             })
         })
-        .map(move |(advance, count, text)| {
+        .map(move |(advance, count, text, is_rtl)| {
             let group = VisualGroup {
                 x: x..x + advance,
                 glyphs: glyphs..glyphs + count,
                 text,
+                is_rtl,
             };
             x += advance;
             glyphs += count;

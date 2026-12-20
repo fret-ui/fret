@@ -698,6 +698,13 @@ impl UiTree {
         /// The seat's command context captured before this layer received focus.
         pub fn layer_command_context(&self, root: NodeId, seat: SeatId) -> Option<&Arc<CommandContext>> =
             self.layers.entry(root)?.command_openings.iter().find(|(owner, _)| *owner == seat).map(|(_, context)| context);
+        pub(crate) fn layer_command_contexts(&self, root: NodeId) -> impl Iterator<Item = &CommandContext> + '_ =
+            self.layers.entry(root).into_iter().flat_map(|entry| {
+                entry
+                    .command_openings
+                    .iter()
+                    .map(|(_, context)| context.as_ref())
+            });
         pub(crate) fn layer_selection_context(&self, source: NodeId, seat: SeatId) -> Option<Arc<CommandContext>> = {
             if self.layers.open.is_empty() { return None; }
             let entry = self.layers.entry(self.routed_root(source))?;

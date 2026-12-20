@@ -8,7 +8,10 @@ use std::{
 
 use fret_tooling::{
     RelatedSpan,
-    oracle::{Measurements, OracleFinding, OracleStatus, OracleVerdict},
+    oracle::{
+        BaselineEvidence, Measurements, OracleFinding, OracleStatus, OracleVerdict,
+        SiblingTruncationCollision,
+    },
 };
 use serde::Serialize;
 
@@ -16,7 +19,7 @@ use crate::{
     CliResult,
     files::Sources,
     next,
-    preview::{self, PreviewOptions, Status},
+    preview::{self, LayoutCoverageLimit, PreviewOptions, Status},
     set_once, source_option, utf8,
 };
 
@@ -40,10 +43,19 @@ impl fmt::Display for Cell {
 }
 
 #[derive(Serialize)]
+struct LimitedCell {
+    #[serde(flatten)]
+    cell: Cell,
+    limits: Vec<LayoutCoverageLimit>,
+}
+
+#[derive(Serialize)]
 struct Evidence {
     #[serde(flatten)]
     cell: Cell,
     measurements: Measurements,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    truncation_collision: Option<SiblingTruncationCollision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     overflow_px: Option<[f32; 4]>,
 }
@@ -56,6 +68,8 @@ struct Finding {
     node_key: Option<String>,
     node_id: Option<fret_core::NodeId>,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline: Option<BaselineEvidence>,
     related_spans: Vec<RelatedSpan>,
     cells: Vec<Evidence>,
 }
@@ -65,6 +79,7 @@ struct Summary {
     tested: usize,
     passed: usize,
     failed: usize,
+    limited: usize,
     unique_findings: usize,
 }
 
@@ -72,6 +87,7 @@ struct Summary {
 struct Report {
     summary: Summary,
     cells: Vec<Cell>,
+    limited_cells: Vec<LimitedCell>,
     findings: Vec<Finding>,
 }
 
@@ -81,12 +97,26 @@ impl Report {
             tested,
             passed,
             failed,
+            limited,
             unique_findings,
         } = self.summary;
         writeln!(
             out,
-            "Layout audit (CPU) — {tested} cells tested, {passed} passed, {failed} failed, {unique_findings} unique findings"
+            "Layout audit (CPU) — {tested} cells tested, {passed} passed, {failed} failed, {limited} limited, {unique_findings} unique findings"
         )?;
+        for entry in &self.limited_cells {
+            writeln!(out, "coverage-limited {}", entry.cell)?;
+            for limit in &entry.limits {
+                write!(out, "  {} {:?}", limit.kind, limit.resource)?;
+                if let Some(code) = limit.coverage_limit {
+                    write!(out, " ({code:?})")?;
+                }
+                if let Some(message) = &limit.message {
+                    write!(out, " — {message}")?;
+                }
+                writeln!(out)?;
+            }
+        }
         for finding in &self.findings {
             write!(out, "{}", finding.rule_id)?;
             if let Some(key) = &finding.node_key {
@@ -95,6 +125,18 @@ impl Report {
                 write!(out, " {node:?}")?;
             }
             writeln!(out, " — {}", finding.message)?;
+            if let Some(baseline) = &finding.baseline {
+                let label = if baseline.expired {
+                    "expired waiver"
+                } else {
+                    "waived"
+                };
+                writeln!(
+                    out,
+                    "  {label} ({}, {}) — {}",
+                    baseline.owner, baseline.expires, baseline.rationale
+                )?;
+            }
             for location in &finding.related_spans {
                 writeln!(
                     out,
@@ -104,6 +146,9 @@ impl Report {
             }
             for evidence in &finding.cells {
                 write!(out, "  {}", evidence.cell)?;
+                if let Some(collision) = &evidence.truncation_collision {
+                    write!(out, " visible={:?}", collision.visible)?;
+                }
                 if let Some(overflow) = evidence.overflow_px {
                     write!(out, " overflow (left, top, right, bottom) {overflow:?}")?;
                 }
@@ -125,7 +170,7 @@ impl Report {
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let mut options = PreviewOptions {
         audit: true,
-        check_interactive: true,
+        layout_only: true,
         ..Default::default()
     };
     let mut sources = Sources::default();
@@ -190,9 +235,14 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let project = files.compile_entry(&uri)?;
     let baseline = preview::load_audit_baseline(&files, &uri)?;
     let mut provider = files.into_provider()?;
-    let prepared = project
+    let prepared_project = project
         .as_ref()
         .map(|project| preview::prepare_project(&*provider, &uri, project, &options.catalog));
+    let prepared_source = if prepared_project.is_none() {
+        Some(preview::prepare_uri(&mut *provider, &uri, &options)?)
+    } else {
+        None
+    };
     let mut report = Report::default();
     let mut groups = BTreeMap::new();
     for [width, height] in sizes {
@@ -204,9 +254,10 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
             };
             options.size = [width, height];
             options.scale = scale;
-            let mut result = match &prepared {
-                Some(project) => project.render(&options)?,
-                None => preview::preview_uri(&mut *provider, &uri, &options)?,
+            let mut result = match (&prepared_project, &prepared_source) {
+                (Some(project), _) => project.render(&options)?,
+                (None, Some(source)) => source.render(&options)?,
+                (None, None) => unreachable!("prepared source or project is always constructed"),
             }
             .report;
             if result.phases.mount != Status::Passed {
@@ -219,6 +270,14 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
             if let Some((baseline, file, today)) = &baseline {
                 result.apply_baseline(baseline, file, *today);
             }
+            let cell_limits = result.layout_coverage_limits();
+            let limited = !cell_limits.is_empty();
+            if limited {
+                report.limited_cells.push(LimitedCell {
+                    cell,
+                    limits: cell_limits,
+                });
+            }
             let mut failed = false;
             for finding in result.oracle.findings {
                 let Some(rule) = finding.layout_rule_id() else {
@@ -226,15 +285,18 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
                 };
                 if finding.verdict != OracleVerdict::Fail
                     || finding.status != OracleStatus::Enforced
-                    || finding
-                        .baseline
-                        .as_ref()
-                        .is_some_and(|entry| !entry.expired)
                 {
                     continue;
                 }
-                failed = true;
+                let active_waiver = finding
+                    .baseline
+                    .as_ref()
+                    .is_some_and(|entry| !entry.expired);
+                if !active_waiver {
+                    failed = true;
+                }
                 let rule_id = rule.to_owned();
+                let truncation_collision = finding.truncation_collision().cloned();
                 let OracleFinding {
                     node_key,
                     node_id,
@@ -242,16 +304,18 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
                     related_spans,
                     measurements,
                     overflow_px,
+                    baseline,
                     ..
                 } = finding;
-                // Conditional branches can reuse a node slot at another size.
-                let key = (
-                    rule_id.clone(),
-                    node_id,
-                    node_key.clone(),
-                    related_spans.clone(),
-                    message.clone(),
-                );
+                // Deduplicate by stable rule + participating node/source identity rather than
+                // width-dependent message prose (such as truncated prefixes).
+                let mut source_spans: Vec<_> = related_spans
+                    .iter()
+                    .map(|span| (span.uri.clone(), span.span.start, span.span.end))
+                    .collect();
+                source_spans.sort();
+                source_spans.dedup();
+                let key = (rule_id.clone(), node_id, node_key.clone(), source_spans);
                 let group = groups.entry(key).or_insert_with(|| Finding {
                     rule_id,
                     verdict: finding.verdict,
@@ -259,22 +323,25 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
                     node_key,
                     node_id,
                     message,
+                    baseline,
                     related_spans,
                     cells: Vec::new(),
                 });
                 group.cells.push(Evidence {
                     cell,
                     measurements,
+                    truncation_collision,
                     overflow_px,
                 });
             }
             report.cells.push(cell);
             report.summary.failed += usize::from(failed);
+            report.summary.passed += usize::from(!failed && !limited);
         }
     }
     report.findings = groups.into_values().collect();
     report.summary.tested = report.cells.len();
-    report.summary.passed = report.summary.tested - report.summary.failed;
+    report.summary.limited = report.limited_cells.len();
     report.summary.unique_findings = report.findings.len();
     let mut out = io::stdout().lock();
     if json {
@@ -283,5 +350,5 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     } else {
         report.write_text(&mut out)?;
     }
-    Ok(report.summary.failed == 0)
+    Ok(report.summary.failed == 0 && report.limited_cells.is_empty())
 }

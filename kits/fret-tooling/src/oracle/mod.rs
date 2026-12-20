@@ -54,6 +54,7 @@ use self::baseline::{AuditBaseline, AuditBaselineMatch, AuditDate};
 use crate::{Applicability, RelatedSpan};
 
 pub const SCHEMA_VERSION: u32 = 1;
+pub const SIBLING_TRUNCATION_COLLISION_RULE: &str = "layout.sibling_truncation_collision";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,10 +118,8 @@ pub enum Measurements {
         available: [f32; 2],
         measured: [f32; 2],
         lines: Option<[usize; 2]>,
-    },
-    SiblingTruncationCollision {
-        visible: String,
-        originals: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        truncation_collision: Option<SiblingTruncationCollision>,
     },
     ConcentricRadius {
         outer: f32,
@@ -224,6 +223,22 @@ pub struct OracleFinding {
     pub baseline: Option<BaselineEvidence>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SiblingTruncationCollision {
+    pub visible: String,
+    pub originals: Vec<String>,
+}
+
+impl SiblingTruncationCollision {
+    pub fn new(visible: impl Into<String>, originals: Vec<String>) -> Self {
+        Self {
+            visible: visible.into(),
+            originals,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineEvidence {
     pub owner: String,
@@ -236,17 +251,23 @@ impl OracleFinding {
     /// The layout-specific rule within preview's existing issue families.
     pub fn layout_rule_id(&self) -> Option<&str> {
         match self.rule_id.as_str() {
-            "truncated_text"
-                if matches!(
-                    self.measurements,
-                    Measurements::SiblingTruncationCollision { .. }
-                ) =>
-            {
-                Some("layout.sibling_truncation_collision")
-            }
-            "invalid_rect" | "zero_width" | "zero_height" | "clipped_child" | "truncated_text" => {
-                Some(&self.rule_id)
-            }
+            "invalid_rect"
+            | "zero_width"
+            | "zero_height"
+            | "clipped_child"
+            | "truncated_text"
+            | SIBLING_TRUNCATION_COLLISION_RULE => Some(&self.rule_id),
+            _ => None,
+        }
+    }
+
+    /// Structured sibling-truncation collision details carried inside v1 `Measurements::Text`.
+    pub fn truncation_collision(&self) -> Option<&SiblingTruncationCollision> {
+        match &self.measurements {
+            Measurements::Text {
+                truncation_collision,
+                ..
+            } => truncation_collision.as_ref(),
             _ => None,
         }
     }

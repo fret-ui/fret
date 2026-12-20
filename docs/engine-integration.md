@@ -276,22 +276,28 @@ multiple windows share a model.
 #### Gate remote search and selection responses
 
 Keep one `fret_host::RemoteSelectionGate` per independent stream. Call `begin_request()`
-on each committed query, retry or selection validation. Call `invalidate()` when switching
-documents, retiring a control or replacing remote intent with a local selection.
+on each committed query, retry or selection validation. Call `invalidate()` when closing
+the popup, resetting the query, switching documents, retiring a control or replacing
+remote intent with a local selection.
 
 ```rust,ignore
 let ticket = gate.begin_request();
 search.send((ticket, collection.query_revision(), query));
 
-// On the UI thread, before changing any bindings
-if let Some(page) = gate.commit_if_current(reply.ticket, reply.page) {
+// When the popup closes or the query resets before a response arrives:
+gate.invalidate();
+
+// On the UI thread, before changing any bindings:
+if let Some(page) = gate.commit_if_current(reply.ticket, reply.page)
+    && reply.query_revision == collection.query_revision()
+{
     publish_page(&mut store, reply.query_revision, page);
 }
 ```
 
-Each ticket accepts one terminal response. Keep the committed collection revision with
-the request and publish rows, revision and loading/error state together. IME preedit
-keeps the current revision. [Remote selection](remote-selection.md)
+Each ticket accepts one terminal response. Re-check the captured `query_revision()` against
+the live control before publishing rows, revision and loading/error state together. IME
+preedit keeps the current revision. [Remote selection](remote-selection.md)
 
 ### 4. Sync and render
 

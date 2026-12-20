@@ -626,6 +626,7 @@ fn intersects_clips(rect: Rect, clips: &[Clip]) -> bool {
 
 pub(super) fn interactive(tree: &UiTree, node: NodeId) -> bool {
     matches!(tree.focus_mode(node), FocusMode::All | FocusMode::Click)
+        || tree.has_drop_target(node)
         || [
             EventKind::Click,
             EventKind::named("press"),
@@ -634,6 +635,7 @@ pub(super) fn interactive(tree: &UiTree, node: NodeId) -> bool {
             EventKind::PointerDown,
             EventKind::PointerUp,
             EventKind::DoubleClick,
+            EventKind::Drop,
         ]
         .iter()
         .any(|event| tree.has_node_event(node, event))
@@ -679,10 +681,44 @@ fn text_loss(
 ) -> Option<Measurements> {
     let bounds = tree.content_bounds(node)?;
     let mut available = [bounds.width, bounds.height];
-    if let Some(clip) = clips.iter().rev().find(|clip| clip.axes[1])
-        && !clip.intentional[1]
-    {
-        available[1] = available[1].min(clip.bounds.height);
+    // Map ancestor surface-space clip height into the node's local coordinate space
+    // so scaled ancestors/nodes compare text height and clip height in the same space.
+    let local_y_vector =
+        tree.bounds(node)
+            .zip(tree.world_homography(node))
+            .and_then(|(outer, homography)| {
+                let dx = bounds.x - outer.x;
+                let dy = bounds.y - outer.y;
+                let delta = bounds.height.max(metrics.size[1]).max(1.0);
+                let cx = dx + bounds.width * 0.5;
+                let top = homography.point([cx, dy])?;
+                let bot = homography.point([cx, dy + delta])?;
+                Some([
+                    (bot[0] - top[0]).abs() / delta,
+                    (bot[1] - top[1]).abs() / delta,
+                ])
+            });
+    let [rot_x_scale, y_scale] = local_y_vector.unwrap_or([0.0, 1.0]);
+    if y_scale.is_finite() && y_scale > 1e-6 {
+        for clip in clips.iter().rev() {
+            if !clip.axes[1] {
+                continue;
+            }
+            if clip.intentional[1] {
+                break;
+            }
+            available[1] = available[1].min(clip.bounds.height / y_scale);
+        }
+    } else if rot_x_scale.is_finite() && rot_x_scale > 1e-6 {
+        for clip in clips.iter().rev() {
+            if !clip.axes[0] {
+                continue;
+            }
+            if clip.intentional[0] {
+                break;
+            }
+            available[1] = available[1].min(clip.bounds.width / rot_x_scale);
+        }
     }
     let lines = metrics
         .max_lines
@@ -692,10 +728,8 @@ fn text_loss(
     let elide = !requires_full_text && metrics.overflow != TextOverflow::Clip;
     let height = match lines {
         Some([actual, limit]) if elide && actual > limit => text
-            .semantic_lines(tree, node)
-            .take(limit)
-            .map(|(_, line)| line.height)
-            .sum(),
+            .display_block_height(tree, node)
+            .unwrap_or(metrics.size[1]),
         _ => metrics.size[1],
     };
     (height > available[1] + TOLERANCE
@@ -707,5 +741,6 @@ fn text_loss(
             available,
             measured: metrics.size,
             lines,
+            truncation_collision: None,
         })
 }

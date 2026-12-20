@@ -134,6 +134,12 @@ impl Breach {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GlyphPassKind {
+    Primary,
+    Shadow,
+}
+
 #[derive(Default)]
 pub(super) struct DrawCursor {
     command: usize,
@@ -149,6 +155,14 @@ impl DrawCursor {
     // Core supplies the owner and glyph slice. Walk the same command stream to associate
     // the active clip scopes and distinguish the real glyph pass from its shadow.
     pub(super) fn advance(&mut self, draw: &DrawList, run: &TextGlyphRun<'_>) -> bool {
+        self.advance_pass(draw, run) == Some(GlyphPassKind::Primary)
+    }
+
+    pub(super) fn advance_pass(
+        &mut self,
+        draw: &DrawList,
+        run: &TextGlyphRun<'_>,
+    ) -> Option<GlyphPassKind> {
         for command in &draw.commands()[self.command..] {
             self.command += 1;
             match *command {
@@ -177,13 +191,20 @@ impl DrawCursor {
                         .get(start..start.saturating_add(count))
                         .is_some_and(|glyphs| std::ptr::eq(glyphs, run.glyphs))
                     {
-                        return matches!(source, GlyphRunSource::Text { .. }) && !tint_color_glyphs;
+                        if !matches!(source, GlyphRunSource::Text { .. }) {
+                            return None;
+                        }
+                        return Some(if tint_color_glyphs {
+                            GlyphPassKind::Shadow
+                        } else {
+                            GlyphPassKind::Primary
+                        });
                     }
                 }
                 _ => {}
             }
         }
-        false
+        None
     }
 
     fn own_clip(&self, outer: Rect, snap: Option<PixelSnap>, explicit_y: bool) -> Option<Rect> {
