@@ -6,6 +6,13 @@ export(package) const motion_instant: Duration = 0ms
 
 export tokens AppTokens as app {
     motion {
+        popup_exit: Duration = 100ms
+        modal_enter: Duration = 150ms
+        edge_enter: Duration = 240ms
+        edge_exit: Duration = 180ms
+        spin: Duration = 800ms
+        progress_sweep: Duration = 600ms
+        skeleton_pulse: Duration = 900ms
         instant: Duration = 0ms
         fast: Duration = 80ms
         normal: Duration = 120ms
@@ -126,6 +133,8 @@ export tokens AppTokens as app {
         xl: Length = 24dp
     }
     radius {
+        badge_marker: Length = 3dp
+        slider_thumb: Length = 9dp
         xs: Length = 4dp
         sm: Length = 6dp
         md: Length = 8dp
@@ -134,6 +143,9 @@ export tokens AppTokens as app {
         "2xl": Length = 16dp
         full: Length = $app.radius.md == 0dp ? 0dp : 50vmax
         pill: Length = $app.radius.full
+    }
+    avatar {
+        size: Length = 2rem
     }
     font {
         ui: String = "Inter Variable"

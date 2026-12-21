@@ -7,7 +7,7 @@ import { HudFocusSkin, HudLabel, HudPanelSkin, hud_fade_in, hud_fade_out } from 
 
 // Supply the underlying HUD in content to include it in the local focus scope.
 export component PauseMenuShell(
-    title: String = "Paused",
+    title: String = t("fret-ui-game-paused"),
     status: String = "",
     controller_hint: String = "",
     keyboard_hint: String = "",
@@ -49,7 +49,12 @@ export component PauseMenuShell(
                 a11y_label: title,
             )
                 @portal(to: &pause_host)
-                @animation(frames: hud_fade_in, track: "arrival", duration: 140ms, phase: .enter)
+                @animation(
+                    frames: hud_fade_in,
+                    track: "arrival",
+                    duration: $GameTokens.motion.popup_enter,
+                    phase: .enter,
+                )
                 @animation(
                     frames: hud_fade_out,
                     track: "departure",

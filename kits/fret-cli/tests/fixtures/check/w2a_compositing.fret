@@ -1,6 +1,9 @@
 @fret(1)
 
 extern readonly graphics_slot: Int = "graphics.slot"
+tokens Motion {
+    lean: Duration = 1000ms
+}
 keyframes lean {
     from { opacity: 0.4 }
     to { opacity: 1.0 }
@@ -8,7 +11,7 @@ keyframes lean {
 skin Projected {
     blend_mode: .lighten
     transform: { rotate: 12deg, x: -16dp }
-    @animation(frames: lean, track: "lean", duration: 1000ms, curve: .linear)
+    @animation(frames: lean, track: "lean", duration: $Motion.lean, curve: .linear)
 }
 export component Main() {
     stack(w: 320dp, h: 180dp) {

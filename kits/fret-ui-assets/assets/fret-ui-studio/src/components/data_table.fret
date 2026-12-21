@@ -124,16 +124,16 @@ component ColumnPicker(
             as part content
             @animation(
                 frames: studio_popup_enter,
-                duration: 120ms,
+                duration: $StudioTokens.motion.popup_enter,
                 track: "studio.columns.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: 100ms,
+                duration: $StudioTokens.motion.popup_exit,
                 track: "studio.columns.exit",
-                curve: .ease_in,
+                curve: .ease_out,
                 phase: .exit,
             )
             @portal(to: &host)

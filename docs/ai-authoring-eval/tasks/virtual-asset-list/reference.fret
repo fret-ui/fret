@@ -11,6 +11,12 @@ extern readonly selected: RowKey? = "assets.selected"
 
 action select_asset(id: RowKey) = "assets.select"
 
+tokens AssetListTokens as list {
+    row: Color = #1e293b
+    selected: Color = #294a7a
+    ink: Color = #f8fafc
+}
+
 export component AssetList() {
     let row_extent = 1.5rem
     scroll_view &viewport(
@@ -30,10 +36,10 @@ export component AssetList() {
                 role: .option,
                 a11y_label: item.label,
                 disabled: item.disabled,
-                bg: #1e293b,
-                color: #f8fafc,
+                bg: $list.row,
+                color: $list.ink,
             ) as part option {
-                when item.id == selected { bg: #294a7a }
+                when item.id == selected { bg: $list.selected }
                 when .disabled { opacity: 0.55 }
                 on press => {
                     if !item.disabled {

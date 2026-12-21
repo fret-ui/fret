@@ -863,10 +863,10 @@ export component RegistryApp(hold_ms: Int?) {
             fill suffix { Button(label: "Inner suffix") }
         }
         Wrapped() { fill entry { Button(label: "Relayed inner") } }
-        button { rating { row as part item } }
-        button { Rating() }
+        button as part raw_rating { rating { row as part item } }
+        button as part raw_component_rating { Rating() }
         Wrapped() { fill entry { Rating() } }
-        button { CheckboxGroup(items: [{ id: 1u64, label: "Choice" }]) }
+        button as part raw_checkbox_group { CheckboxGroup(items: [{ id: 1u64, label: "Choice" }]) }
         DataTable()
         Dialog()
         Menu()

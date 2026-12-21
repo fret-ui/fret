@@ -22,9 +22,9 @@ export component DialogBox(
     line: String = "",
     reveal_progress: Number = 1.0,
     choices: List<DialogChoice> = [],
-    label: String = "Dialogue",
-    advance_label: String = "Continue",
-    cancel_label: String = "Cancel",
+    label: String = t("fret-ui-hud-dialogue"),
+    advance_label: String = t("fret-ui-hud-dialogue-continue"),
+    cancel_label: String = t("fret-ui-hud-radial-cancel"),
     show_advance: Bool = false,
     show_cancel: Bool = false,
     cue: HudCueProfile? = null,
@@ -47,12 +47,17 @@ export component DialogBox(
         a11y_label: label,
         ...root,
     )
-        @animation(frames: hud_fade_in, track: "dialog-arrival", duration: 150ms, phase: .enter)
+        @animation(
+            frames: hud_fade_in,
+            track: "dialog-arrival",
+            duration: $GameTokens.motion.dialog_enter,
+            phase: .enter,
+        )
         @animation(
             frames: hud_fade_out,
             track: "dialog-departure",
             duration: $GameTokens.motion.normal,
-            curve: .ease_in,
+            curve: .ease_out,
             phase: .exit,
         )
         as export part root: Skin<Paint, Typography, Motion> {

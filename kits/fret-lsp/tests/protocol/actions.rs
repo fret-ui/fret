@@ -144,8 +144,8 @@ keymap {
 component Local() {
     event resize(Size)
     row(w: 120px) {
-        frame(w: .fill) { on click => emit self::resize(.fit) }
-        frame(w: flex_fit(1)) { on click => emit self::resize(fr(1)) }
+        frame(w: .fill) as part fill_item { on click => emit self::resize(.fit) }
+        frame(w: flex_fit(1)) as part flex_item { on click => emit self::resize(fr(1)) }
         frame(w: clamp(12px, .fit, 60px))
     }
 }

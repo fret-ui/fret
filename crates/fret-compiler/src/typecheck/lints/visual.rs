@@ -531,6 +531,15 @@ impl Lints<'_, '_> {
                 Some("item"),
             ));
         }
+        if matches!(control, Some(VisualControl::Native(Controller::Button)))
+            && actual(node, "item_key").is_some()
+            && (part_keys(node).any(|part| matches!(part.as_str(), "item" | "option"))
+                || context.pooled_root
+                || actual(node, "draggable").is_some())
+        {
+            // A standalone button can also be mounted as an option of an enclosing collection.
+            available |= mask(&["active", "drop_target"]);
+        }
         if forwarding(node) {
             available |= mask(&[
                 "selected",

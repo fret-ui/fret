@@ -13,7 +13,7 @@ export struct CombatEvent {
 
 export component CombatFeed(
     events: List<CombatEvent> = [],
-    label: String = "Combat feed",
+    label: String = t("fret-ui-hud-combat-feed"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::GameCombatFeed {
     let first = max(0, len(events) - len(feed_slots))

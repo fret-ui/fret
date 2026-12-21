@@ -6,6 +6,10 @@ import { GameTokens, GameViewportTokens, HudButton, HudLabel } from "@fret_ui/ga
 
 import "@fret_ui/hud_recipes" as hud
 
+tokens MinimapStoryTokens {
+    marker_size: Length = 12dp
+}
+
 action activate_ability(trigger: hud::CrossTrigger, ability: RowKey) = "hud.demo.ability"
 
 action activate_touch(RowKey) = "hud.demo.touch"
@@ -114,14 +118,14 @@ export component Story() {
                                     w: 64%,
                                     h: 62%,
                                     border: { width: 1px, color: $GameTokens.outline },
-                                    radius: 4dp,
+                                    radius: $GameTokens.radius / 2,
                                 )
                                 frame(
                                     anchor: .top_start,
                                     offset_x: 44%,
                                     offset_y: 40%,
-                                    size: 12dp * zoom,
-                                    radius: 6dp * zoom,
+                                    size: $MinimapStoryTokens.marker_size * zoom,
+                                    radius: $MinimapStoryTokens.marker_size * zoom / 2,
                                     bg: $GameTokens.accent,
                                 )
                             }

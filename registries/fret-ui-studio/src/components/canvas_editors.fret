@@ -5,9 +5,18 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
+import { IconButton, StudioButtonSurface, StudioSelectionSkin } from "./icon_button.fret"
 
 import { ScrubNumber } from "./scrub_number.fret"
+
+skin GradientStopButtonSkin {
+    border: { width: 1px, color: $StudioTokens.text.secondary }
+    radius: $StudioTokens.radius.xs
+    when .hover || .pressed { border_color: $StudioTokens.text.primary }
+    when .focus_visible {
+        outline: { width: $StudioTokens.focus.width, offset: 1dp, color: $StudioTokens.focus.color }
+    }
+}
 
 export(package) skin CanvasFocusSkin {
     when .focus_visible {
@@ -639,7 +648,7 @@ export component GradientRamp(
                 }
                 for stop in view.stops key stop.id {
                     if stop.id != view.active?.id {
-                        button(
+                        StudioButtonSurface(
                             size: 16dp,
                             anchor: .top_start,
                             offset_x: pct(stop.position * 100.0) - 8dp,
@@ -650,18 +659,9 @@ export component GradientRamp(
                                 args: { label: f"{stop.id}" },
                             ),
                             bg: stop.color,
-                            border: { width: 1px, color: $StudioTokens.text.secondary },
-                            radius: $StudioTokens.radius.xs,
+                            skin: GradientStopButtonSkin,
                         ) {
-                            when .hover || .pressed { border_color: $StudioTokens.text.primary }
-                            when .focus_visible {
-                                outline: {
-                                    width: $StudioTokens.focus.width,
-                                    offset: 1dp,
-                                    color: $StudioTokens.focus.color,
-                                }
-                            }
-                            on click => emit self::select(stop.id)
+                            on activate => emit self::select(stop.id)
                         }
                     }
                 }

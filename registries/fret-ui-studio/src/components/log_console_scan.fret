@@ -1,0 +1,101 @@
+@fret(1)
+import { LogEntry, LogMetadata, LogSeverity } from "./log_console_rows.fret"
+
+export(package) fn metadata_at(metadata: List<LogMetadata>, index: Int) -> LogMetadata {
+    index < len(metadata) ? metadata[index] : {}
+}
+
+fn same_log_message(prior: LogEntry, entry: LogEntry, left: LogMetadata, right: LogMetadata) -> Bool {
+    prior.level == entry.level && prior.message == entry.message && prior.detail == entry.detail && left.category == right.category && left.stack_trace == right.stack_trace
+}
+
+export(package) struct LogLevels {
+    info: Bool
+    warning: Bool
+    error: Bool
+    success: Bool
+}
+
+export(package) fn log_visible(level: LogSeverity, levels: LogLevels) -> Bool {
+    match level {
+        .Info => levels.info,
+        .Warning => levels.warning,
+        .Error => levels.error,
+        .Success => levels.success,
+    }
+}
+
+// Each inline fold stays within the v1 expression budget. Bound work to a
+// 16-entry page and start a fresh group at a page boundary, retaining every
+// occurrence. Streaming hosts can project arbitrary runs through the rows slot.
+struct LogRun {
+    index: Int
+    remaining: Int
+    repeats: Int = 0
+}
+
+fn log_step(
+    rows: List<LogEntry>,
+    metadata: List<LogMetadata>,
+    entry: LogEntry,
+    current: LogMetadata,
+    levels: LogLevels,
+    run: LogRun,
+    step: Int,
+) -> LogRun {
+    let i = run.index
+    run.remaining == 0 || i < 0 || i >= len(rows) ? run : !log_visible(rows[i].level, levels) ? {
+        index: i + step,
+        remaining: run.remaining - 1,
+        repeats: run.repeats,
+    } : same_log_message(rows[i], entry, metadata_at(metadata, i), current) ? {
+        index: i + step,
+        remaining: run.remaining - 1,
+        repeats: run.repeats + max(1, rows[i].repeats),
+    } : { index: i, remaining: 0, repeats: run.repeats }
+}
+
+// Keep each step in its own expression. A nested fold would exceed the v1
+// instruction budget. The same scan finds a predecessor and sums followers.
+export(package) component LogScan(
+    rows: List<LogEntry>,
+    metadata: List<LogMetadata>,
+    entry: LogEntry,
+    levels: LogLevels,
+    index: Int,
+    step: Int,
+    limit: Int,
+) {
+    let current = metadata_at(metadata, index)
+    let start: LogRun = { index: index + step, remaining: limit }
+    let s1 = log_step(rows, metadata, entry, current, levels, start, step)
+    let s2 = log_step(rows, metadata, entry, current, levels, s1, step)
+    let s3 = log_step(rows, metadata, entry, current, levels, s2, step)
+    let s4 = log_step(rows, metadata, entry, current, levels, s3, step)
+    let s5 = log_step(rows, metadata, entry, current, levels, s4, step)
+    let s6 = log_step(rows, metadata, entry, current, levels, s5, step)
+    let s7 = log_step(rows, metadata, entry, current, levels, s6, step)
+    let s8 = log_step(rows, metadata, entry, current, levels, s7, step)
+    let s9 = log_step(rows, metadata, entry, current, levels, s8, step)
+    let s10 = log_step(rows, metadata, entry, current, levels, s9, step)
+    let s11 = log_step(rows, metadata, entry, current, levels, s10, step)
+    let s12 = log_step(rows, metadata, entry, current, levels, s11, step)
+    let s13 = log_step(rows, metadata, entry, current, levels, s12, step)
+    let s14 = log_step(rows, metadata, entry, current, levels, s13, step)
+    let s15 = log_step(rows, metadata, entry, current, levels, s14, step)
+    slot result(repeats: s15.repeats)
+}
+
+export(package) fn log_selected(
+    entry: LogEntry,
+    index: Int,
+    current: RowKey?,
+    controlled: Bool,
+    fallback: Int,
+    levels: LogLevels,
+) -> Bool {
+    current == entry.id && (entry.id != 0u64 || (!controlled && index == fallback)) && log_visible(
+        entry.level,
+        levels,
+    )
+}

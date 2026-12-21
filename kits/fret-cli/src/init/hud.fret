@@ -1,4 +1,10 @@
 @fret(1)
+tokens ShieldTokens {
+    background: Color = #151d2a
+    control: Color = #244151
+    label: Color = #b0f1ec
+}
+
 component ChargeShield() wraps headless::HoldButton {
     state charged: Bool = false
 
@@ -6,8 +12,8 @@ component ChargeShield() wraps headless::HoldButton {
         on press => set charged = true
         row &trigger(
             pad: 12dp,
-            bg: #244151,
-            color: #b0f1ec,
+            bg: $ShieldTokens.control,
+            color: $ShieldTokens.label,
             role: .button,
             a11y_label: "Charge shield",
         ) as export part trigger: Skin<Paint> {
@@ -17,7 +23,7 @@ component ChargeShield() wraps headless::HoldButton {
 }
 
 export component Main() {
-    col(pad: 24dp, bg: #151d2a) {
+    col(pad: 24dp, bg: $ShieldTokens.background) {
         ChargeShield()
     }
 }

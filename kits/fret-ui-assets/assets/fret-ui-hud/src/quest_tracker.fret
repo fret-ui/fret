@@ -44,9 +44,9 @@ component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?, feedback
 
 export component QuestTracker(
     quests: List<Quest> = [],
-    label: String = "Quests",
-    track_label: String = "Track",
-    tracked_label: String = "Untrack",
+    label: String = t("fret-ui-hud-quests"),
+    track_label: String = t("fret-ui-hud-quest-track"),
+    tracked_label: String = t("fret-ui-hud-quest-untrack"),
     show_track: Bool = false,
     completion_announcement: String = "",
     cue: HudCueProfile? = null,

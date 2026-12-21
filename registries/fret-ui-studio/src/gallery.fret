@@ -237,13 +237,18 @@ export component GalleryTint() {
                 hit: .none,
                 a11y: .decorative,
             ) {}
-            text("Edit tint", truncate: true, selectable: false)
+            text(t("fret-ui-studio-gallery-edit-tint"), truncate: true, selectable: false)
         }
     }
 }
 
 export component GalleryDensityPicker(inout density: GalleryDensity = .Standard) {
-    flow(wrap: true, gap: $StudioTokens.space.xs, role: .group, a11y_label: "Density") {
+    flow(
+        wrap: true,
+        gap: $StudioTokens.space.xs,
+        role: .group,
+        a11y_label: t("fret-ui-studio-gallery-density"),
+    ) {
         for choice in densities key choice.id {
             StudioAction(
                 label: choice.label,
@@ -293,7 +298,7 @@ export component Gallery(
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
         ...root,
-        a11y_label: "Studio gallery",
+        a11y_label: t("fret-ui-studio-gallery-label"),
     )
         as export part workspace: Skin<Paint>
         @theme(
@@ -329,7 +334,12 @@ export component Gallery(
             gap: $StudioTokens.space.xl,
             pad: $StudioTokens.space.sm,
         ) {
-            flow(wrap: true, gap: $StudioTokens.space.xs, role: .group, a11y_label: "Theme") {
+            flow(
+                wrap: true,
+                gap: $StudioTokens.space.xs,
+                role: .group,
+                a11y_label: t("fret-ui-studio-gallery-theme"),
+            ) {
                 for choice in palettes key choice.id {
                     StudioAction(
                         label: choice.label,
@@ -398,14 +408,18 @@ export component Gallery(
                                                 render_slot(
                                                     w: 1fr,
                                                     h: 1fr,
-                                                    a11y_label: "Scene viewport",
+                                                    a11y_label: t(
+                                                        "fret-ui-studio-gallery-scene-viewport",
+                                                    ),
                                                 )
                                                 Icon(
                                                     glyph: $Icons.mesh,
                                                     size: 48dp,
                                                     color: $StudioTokens.border.strong,
                                                     anchor: .center,
-                                                    a11y_label: "Telescope",
+                                                    a11y_label: t(
+                                                        "fret-ui-studio-gallery-telescope",
+                                                    ),
                                                 )
                                             }
                                         }

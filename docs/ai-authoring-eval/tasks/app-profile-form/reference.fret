@@ -7,13 +7,21 @@ extern readonly trimmed_name: String = "profile.trimmed_name"
 
 action save_profile(display_name: String, weekly_digest: Bool) = "profile.save"
 
+tokens FormTokens as form {
+    surface: Color = #152037
+    field: Color = #263244
+    accent: Color = #2563eb
+    ink: Color = #f8fafc
+    radius_sm: Length = 6dp
+}
+
 component NameInput(inout! value: String) wraps headless::TextInput {
     frame &editor(
         w: 1fr,
         h: 36dp,
         align_y: .center,
         pad_x: 8dp,
-        bg: #263244,
+        bg: $form.field,
         a11y_label: "Display name",
     ) as part input {
         text(value, w: 1fr, truncate: true)
@@ -29,13 +37,13 @@ component DigestSwitch(inout! checked: Bool) wraps headless::Switch {
 }
 
 skin SaveSkin {
-    bg: #2563eb
-    radius: 6dp
+    bg: $form.accent
+    radius: $form.radius_sm
     when .disabled { opacity: 0.5 }
 }
 
 export component ProfileForm() {
-    col(w: 320dp, pad: 12dp, gap: 12dp, color: #f8fafc, bg: #152037) {
+    col(w: 320dp, pad: 12dp, gap: 12dp, color: $form.ink, bg: $form.surface) {
         text("Display name", selectable: false)
         NameInput(value <=> draft_name)
         DigestSwitch(checked <=> draft_digest)

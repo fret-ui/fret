@@ -16,10 +16,12 @@ skin CapturePromptSkin {
     when .disabled { color: $GameTokens.muted }
 }
 
+const default_binding: String = "Key(E)"
+
 /// The controller projects capture status. The host accepts or rejects binding changes.
 export component KeybindCapture(
     action_label: String = t("fret-ui-hud-keybind-interact"),
-    binding: String = "Key(E)",
+    binding: String = default_binding,
     default_value: String? = null,
     allow_modifiers: Bool = true,
     disabled: Bool = false,

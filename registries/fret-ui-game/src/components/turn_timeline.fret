@@ -16,11 +16,11 @@ export struct TurnUnit {
 export component TurnTimeline(
     units: List<TurnUnit> = [],
     active: RowKey? = null,
-    label: String = "Turn order",
-    current_label: String = "Now",
-    ally_label: String = "Ally",
-    enemy_label: String = "Enemy",
-    neutral_label: String = "Neutral",
+    label: String = t("fret-ui-game-turn-order"),
+    current_label: String = t("fret-ui-game-turn-now"),
+    ally_label: String = t("fret-ui-game-ally"),
+    enemy_label: String = t("fret-ui-game-enemy"),
+    neutral_label: String = t("fret-ui-game-neutral"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     flow &timeline(

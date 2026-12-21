@@ -9,7 +9,16 @@ extern readonly orders: List<SquadOrder> = "hud.orders"
 
 action command_order(String) = "hud.command_order"
 
-component OrderRadial(orders: List<SquadOrder>, deadzone: Length = 20dp) wraps headless::RadialMenu {
+tokens RadialTokens as wheel {
+    center: Color = #1e2b3e
+    item: Color = #31415d
+    selected: Color = #315ca8
+    ink: Color = #f8fafc
+    deadzone: Length = 20dp
+    radius_sm: Length = 6dp
+}
+
+component OrderRadial(orders: List<SquadOrder>, deadzone: Length = $wheel.deadzone) wraps headless::RadialMenu {
     event change(String?)
 
     stack &wheel(w: 240dp, h: 240dp, deadzone: deadzone, a11y_label: "Squad orders") {
@@ -18,7 +27,7 @@ component OrderRadial(orders: List<SquadOrder>, deadzone: Length = 20dp) wraps h
             h: deadzone * 2,
             anchor: .center,
             radius: deadzone,
-            bg: #1e2b3e,
+            bg: $wheel.center,
             hit: .none,
             a11y: .decorative,
         )
@@ -32,11 +41,11 @@ component OrderRadial(orders: List<SquadOrder>, deadzone: Length = 20dp) wraps h
                 a11y_label: order.label,
                 disabled: order.disabled,
                 pad: 6dp,
-                radius: 6dp,
-                bg: #31415d,
-                color: #f8fafc,
+                radius: $wheel.radius_sm,
+                bg: $wheel.item,
+                color: $wheel.ink,
             ) as part item {
-                when .selected { bg: #315ca8 }
+                when .selected { bg: $wheel.selected }
                 when .disabled { opacity: 0.55 }
                 text(order.label, selectable: false)
             }
@@ -45,7 +54,7 @@ component OrderRadial(orders: List<SquadOrder>, deadzone: Length = 20dp) wraps h
 }
 
 export component SquadOrders() {
-    OrderRadial(orders: orders, deadzone: 20dp) {
+    OrderRadial(orders: orders, deadzone: $wheel.deadzone) {
         on change(id) => {
             if let confirmed = id {
                 emit command_order(confirmed)

@@ -67,24 +67,28 @@ projections with `a11y: .decorative`.
 ```fret
 @fret(1)
 
+tokens ActionTokens as ui {
+    accent: Color = #2563eb
+    accent_hover: Color = #1d4ed8
+    accent_pressed: Color = #1e40af
+    focus: Color = #fff
+    motion_fast: Duration = 100ms
+}
+
 action save() = "settings.save"
 
 skin ActionButtonSkin {
     h: clamp(32dp, .fit, 48dp)
     pad_x: 12dp
     pad_y: 8dp
-    bg: #2563eb
-    @transition(prop: .bg, duration: 100ms, curve: .ease_out)
-    when .hover && !.disabled {
-        bg: #1d4ed8
-    }
+    bg: $ui.accent
+    @transition(prop: .bg, duration: $ui.motion_fast, curve: .ease_out)
+    when .hover && !.disabled { bg: $ui.accent_hover }
     when .pressed && !.disabled {
-        bg: #1e40af
+        bg: $ui.accent_pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .focus_visible {
-        outline: { width: 2dp, offset: 2dp, color: #fff }
-    }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
 }
 
 component ActionButton(label: String, ...root: Props<Layout, Paint>) wraps headless::Button {

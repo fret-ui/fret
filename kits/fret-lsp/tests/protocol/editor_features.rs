@@ -2,14 +2,14 @@
 async fn hardware_inlays_use_authored_evidence_and_the_visible_utf16_range() {
     let directory = tempfile::tempdir().unwrap();
     let file = uri(&directory.path().join("hardware.fret"));
-    let flat = "        row(bg: #fff)";
-    let rounded = "        row(bg: #fff, radius: 4dp)";
+    let flat = "        row(bg: $T.bg)";
+    let rounded = "        row(bg: $T.bg, radius: $T.r)";
     let expensive = "        row(isolation: .isolate, backdrop_blur: 8dp)";
     let numeric = "        /* 🦊 */ text(\"123.45 ms\", font_numeric: .tabular)";
     let nonnumeric = "        text(\"🦊\", font_numeric: .tabular)";
     let disabled = "        row(isolation: .auto, backdrop_blur: 0dp)";
     let source = format!(
-        "@fret(1)\r\nexport component Main() {{\r\n    col {{\r\n{flat}\r\n{rounded}\r\n{expensive}\r\n{numeric}\r\n{nonnumeric}\r\n{disabled}\r\n        // backdrop_blur: 16dp\r\n    }}\r\n}}\r\n"
+        "@fret(1)\r\ntokens T {{ bg: Color = #fff; r: Length = 4dp }}\r\nexport component Main() {{\r\n    col {{\r\n{flat}\r\n{rounded}\r\n{expensive}\r\n{numeric}\r\n{nonnumeric}\r\n{disabled}\r\n        // backdrop_blur: 16dp\r\n    }}\r\n}}\r\n"
     );
     let mut lsp = Session::new(directory.path()).await;
     lsp.open(&file, 1, &source).await;
@@ -20,7 +20,7 @@ async fn hardware_inlays_use_authored_evidence_and_the_visible_utf16_range() {
             "end": {"line": end, "character": 0}
         }})
     };
-    let hints = lsp.request("textDocument/inlayHint", request(0, 12)).await;
+    let hints = lsp.request("textDocument/inlayHint", request(0, 13)).await;
     let labels = |line| {
         hints
             .as_array()
@@ -31,34 +31,34 @@ async fn hardware_inlays_use_authored_evidence_and_the_visible_utf16_range() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    assert!(labels(3).contains("fs_simple"), "{hints}");
-    assert!(labels(4).contains("fs_main"), "{hints}");
-    assert!(!labels(4).contains("fs_simple"), "{hints}");
-    assert!(labels(5).contains("isolation"), "{hints}");
-    assert!(labels(5).contains("backdrop-blur"), "{hints}");
-    assert!(labels(6).contains("tabular-ascii"), "{hints}");
+    assert!(labels(4).contains("fs_simple"), "{hints}");
+    assert!(labels(5).contains("fs_main"), "{hints}");
+    assert!(!labels(5).contains("fs_simple"), "{hints}");
+    assert!(labels(6).contains("isolation"), "{hints}");
+    assert!(labels(6).contains("backdrop-blur"), "{hints}");
+    assert!(labels(7).contains("tabular-ascii"), "{hints}");
     let numeric_end =
         source.find(numeric).unwrap() + numeric.find(".tabular").unwrap() + ".tabular".len();
     assert!(hints.as_array().unwrap().iter().any(|hint| {
         hint["position"] == position(&source, numeric_end)
             && hint["label"].as_str().unwrap().contains("tabular-ascii")
     }));
-    for line in [7, 8, 9] {
+    for line in [8, 9, 10] {
         assert!(labels(line).is_empty(), "{hints}");
     }
-    let visible = lsp.request("textDocument/inlayHint", request(5, 6)).await;
+    let visible = lsp.request("textDocument/inlayHint", request(6, 7)).await;
     assert_eq!(visible.as_array().unwrap().len(), 2);
     assert!(
         visible
             .as_array()
             .unwrap()
             .iter()
-            .all(|hint| { hint["position"]["line"] == 5 && hint.get("textEdits").is_none() })
+            .all(|hint| { hint["position"]["line"] == 6 && hint.get("textEdits").is_none() })
     );
 
-    let draft = source.replace("radius: 4dp", "radius: 0dp");
+    let draft = source.replace("radius: $T.r", "radius: 0dp");
     lsp.replace_text(&file, 2, draft).await;
-    let updated = lsp.request("textDocument/inlayHint", request(4, 5)).await;
+    let updated = lsp.request("textDocument/inlayHint", request(5, 6)).await;
     assert_eq!(updated.as_array().unwrap().len(), 1);
     assert!(updated[0]["label"].as_str().unwrap().contains("fs_simple"));
 }

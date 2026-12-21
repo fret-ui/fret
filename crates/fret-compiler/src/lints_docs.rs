@@ -32,10 +32,10 @@ impl LintRuleSpec {
                 fix: "Remove the repeated flag or manifest entry.",
             },
             "no_raw_duration" => LintExplanation {
-                rationale: "Shared motion tokens keep themes consistent. Zero (including 0ms) is allowed for instantaneous feedback.",
+                rationale: "Shared Duration tokens keep @transition and @animation timing consistent across themes. Zero (including 0ms) is allowed for instantaneous feedback.",
                 bad: "@fret(1)\nskin Hover { @transition(prop: .bg, duration: 80ms) }",
                 good: "@fret(1)\ntokens Motion { fast: Duration = 80ms }\nskin Hover { @transition(prop: .bg, duration: $Motion.fast) }",
-                fix: "Move nonzero transition durations to a Duration token.",
+                fix: "Declare nonzero durations in a token schema, customize them in themes, and reference the tokens from motion directives.",
             },
             "no_raw_interactive_shell" => LintExplanation {
                 rationale: "Hand-built click targets bypass shared keyboard, focus and disabled behavior.",
@@ -44,7 +44,7 @@ impl LintRuleSpec {
                 fix: "Use Button or IconButton. Define primitive triggers with a headless controller.",
             },
             "no_hardcoded_builtin_copy" => LintExplanation {
-                rationale: "English defaults and labels in public library components survive locale changes.",
+                rationale: "In libraries that declare [i18n], English defaults and labels in public components bypass locale changes.",
                 bad: "@fret(1)\nexport component Demo() {\n    text(\"Save\")\n}",
                 good: "@fret(1)\nexport component Demo() {\n    text(t(\"save\"))\n}",
                 fix: "Localize visible and accessible text or require a translated input from the caller.",

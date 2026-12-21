@@ -1,0 +1,48 @@
+@fret(1)
+export struct TimelineTrackRow {
+    id: String
+    label: String
+    top: Length
+    height: Length
+    group: Bool = false
+    child: Bool = false
+    collapsed: Bool = false
+    muted: Bool = false
+    locked: Bool = false
+    selected: Bool = false
+}
+
+export struct TimelineRulerTick {
+    id: String
+    x: Length
+    major: Bool = false
+    label: String = ""
+}
+
+export struct TimelineLoopRegion {
+    start: Number
+    end: Number
+    enabled: Bool = false
+    visible: Bool = false
+    start_x: Length = 0dp
+    end_x: Length = 0dp
+    start_handle: Bool = false
+    end_handle: Bool = false
+}
+
+export struct TimelineMarker {
+    id: String
+    label: String
+    time: Number
+    x: Length
+    dragging: Bool = false
+}
+
+export struct TimelineRangeBar {
+    domain_start: Number
+    domain_end: Number
+    start: Number
+    end: Number
+    start_fraction: Number
+    end_fraction: Number
+}

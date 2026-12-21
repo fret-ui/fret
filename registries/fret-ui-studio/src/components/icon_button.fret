@@ -5,6 +5,15 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
+export(package) component StudioButtonSurface(...root: Props<Layout, Paint, Typography, A11y, Hit>) wraps headless::Button {
+    event activate()
+
+    row(...root) as export part trigger: Skin<Paint, Typography> {
+        on click => emit self::activate()
+        slot
+    }
+}
+
 export(package) skin StudioButtonSkin {
     align_x: .center
     align_y: .center

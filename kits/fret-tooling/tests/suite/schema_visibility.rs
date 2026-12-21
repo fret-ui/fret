@@ -572,7 +572,8 @@ fn library_schema_json(source: &str) -> String {
 #[test]
 fn checked_schema_reports_slot_fallback_and_forwarded_call_site_constraints() {
     let source = r#"@fret(1)
-skin Decorated { part content { bg: #fff } }
+tokens T { c: Color = #fff }
+skin Decorated { part content { bg: $T.c } }
 component Body(flag: Bool) {
     row(skin: Decorated) {
         for item in [1, 2] key item {
@@ -626,8 +627,9 @@ export component Panel(flag: Bool = false) {
 #[test]
 fn checked_schema_serializes_relay_targets_in_the_same_order_for_either_branch_order() {
     let source = r#"@fret(1)
-skin ChromeSkin { part chrome { bg: #fff } }
-skin ContentSkin { part content { color: #fff } }
+tokens T { c: Color = #fff }
+skin ChromeSkin { part chrome { bg: $T.c } }
+skin ContentSkin { part content { color: $T.c } }
 component Chrome() { row(skin: ChromeSkin) { slot body(part: chrome) } }
 component Content() { row(skin: ContentSkin) { slot body(part: content) } }
 export component Panel(flag: Bool = false) {

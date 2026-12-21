@@ -24,7 +24,7 @@ export component App(side: String, active: Bool) {
 "#;
     let defaults = check(
         source,
-        "unbounded_popup_width='deny'\npressed_shadowed_by_selection='deny'\nunprojected_control_pseudo='deny'",
+        "unbounded_popup_width='deny'\npressed_shadowed_by_selection='deny'\nunprojected_control_pseudo='deny'\nno_raw_color='allow'",
     );
     assert!(
         defaults.diagnostics.is_empty(),

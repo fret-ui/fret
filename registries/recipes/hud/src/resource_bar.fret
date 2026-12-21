@@ -86,7 +86,7 @@ component ResourceTrack(
 /// With no authored sample, project the four full-width fills through GameHudMount before painting.
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
 export component ResourceBar(
-    label: String = "Health",
+    label: String = t("fret-ui-hud-health"),
     readout: String = "",
     kind: ResourceKind = .Health,
     current: Number? = null,

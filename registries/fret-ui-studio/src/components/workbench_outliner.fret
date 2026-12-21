@@ -13,6 +13,7 @@ import {
     OutlinerActions,
     TreeOutliner,
     TreeOutlinerMode,
+    inside_drop_zone,
 } from "./tree_outliner.fret"
 
 export struct WorkbenchOutlinerItem {
@@ -127,7 +128,7 @@ export component WorkbenchOutliner(
     // Inline hosts project the active insertion zone without changing OutlinerItem records.
     drop_target: RowKey? = null,
     show_guides: Bool = false,
-    drop_zone: String = "inside",
+    drop_zone: String = inside_drop_zone,
     mode: TreeOutlinerMode = .Virtual,
     ...root: Props<Layout, Paint, A11y>,
 ) {

@@ -87,7 +87,7 @@ export component Badge(
                 frame(
                     w: 6dp,
                     h: 6dp,
-                    radius: $AppTokens.radius.md == 0dp ? 0dp : 3dp,
+                    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.badge_marker,
                     bg: status_ink(tone),
                     a11y: .decorative,
                 )

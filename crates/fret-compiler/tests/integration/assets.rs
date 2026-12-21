@@ -150,7 +150,7 @@ export component Widget() {
         image("assets/duplicate.png")
         sprite(texture: "status.atlas.json/tile")
         icon("assets/mark.svg")
-        button(cue_asset: click_cue) { text("Start", font_family: "Panel") }
+        button(cue_asset: click_cue) as part trigger { text("Start", font_family: "Panel") }
     }
 }
 "#,

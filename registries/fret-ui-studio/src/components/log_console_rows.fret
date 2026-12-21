@@ -1,0 +1,233 @@
+@fret(1)
+import { NamedIcon } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens } from "../themes/density.fret"
+
+export enum LogSeverity { Info, Warning, Error, Success }
+
+export struct LogSeverityCount {
+    raw: Int = 0
+    groups: Int = 0
+}
+
+export struct LogSeverityCounts {
+    info: LogSeverityCount? = null
+    warning: LogSeverityCount? = null
+    error: LogSeverityCount? = null
+    success: LogSeverityCount? = null
+}
+
+/// Supply unique non-zero IDs for stable identity across appends and reorders.
+/// Zero is reserved for standalone LogRow and positional inline fallbacks.
+export struct LogEntry {
+    id: RowKey = 0u64
+    time: String = ""
+    level: LogSeverity = .Info
+    level_label: String? = null
+    message: String = ""
+    repeats: Int = 1
+    detail: String = ""
+}
+
+export struct VirtualLogEntry {
+    entry: LogEntry
+    metadata: LogMetadata = {}
+}
+
+export struct LogMetadata {
+    category: String = ""
+    stack_trace: String = ""
+    icon_name: String? = null
+}
+
+fn level_ink(level: LogSeverity) -> Color {
+    match level {
+        .Info => $StudioTokens.status.info,
+        .Warning => $StudioTokens.status.warning,
+        .Error => $StudioTokens.status.danger,
+        .Success => $StudioTokens.status.success,
+    }
+}
+
+export(package) skin LogTimeSkin {
+    font_family: $StudioTokens.font.mono
+    font_numeric: .tabular
+    direction: .ltr
+}
+
+export component LogRow(
+    selectable: Bool = true,
+    icon_name: String? = null,
+    entry: LogEntry = {},
+    repeat_label: String = entry.repeats > 1 ? f"×{entry.repeats}" : "",
+    single_line: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    let meta_width = max(58dp, 3.625rem)
+    col(w: 1fr, pad_x: $StudioTokens.space.sm, ...root) as export part entry: Skin<Paint> {
+        flow(w: 1fr, dir: .row, wrap: !single_line, align_y: .start, gap: $StudioTokens.space.md)
+            @container(axis: .inline) {
+            row(
+                w: clamp(0dp, max(64dp, 6.25rem), 100%),
+                h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                align_y: .center,
+            ) {
+                when single_line && container.w < 20rem { display: .none }
+                text &time(
+                    entry.time,
+                    w: 1fr,
+                    skin: LogTimeSkin,
+                    color: $StudioTokens.text.secondary,
+                    overflow_wrap: .anywhere,
+                    truncate: single_line,
+                    selectable: false,
+                ) as export part time: Skin<Paint, Typography>
+            }
+            row(
+                w: clamp(0dp, meta_width, 100%),
+                h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                align_y: .center,
+            ) {
+                when single_line && container.w < 12rem { display: .none }
+                if let name = icon_name {
+                    NamedIcon(
+                        name: name,
+                        size: 14dp,
+                        color: level_ink(entry.level),
+                        a11y: .decorative,
+                    )
+                }
+                text(
+                    entry.level_label ?? match entry.level {
+                        .Info => t("fret-ui-studio-info"),
+                        .Warning => t("fret-ui-studio-warn"),
+                        .Error => t("fret-ui-studio-error"),
+                        .Success => t("fret-ui-studio-success"),
+                    },
+                    w: 1fr,
+                    color: level_ink(entry.level),
+                    overflow_wrap: .anywhere,
+                    truncate: single_line,
+                    selectable: false,
+                ) as export part severity: Skin<Paint, Typography>
+            }
+            col(w: clamp(6rem, 1fr, 100%)) {
+                when container.w < 6rem { w: 100% }
+                flow(
+                    w: 100%,
+                    h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                    dir: .row,
+                    wrap: !single_line,
+                    align_y: .center,
+                    gap: $StudioTokens.space.md,
+                ) {
+                    text &message(
+                        entry.message,
+                        w: clamp(4rem, 1fr, 100%),
+                        line_height: 1.4x,
+                        overflow_wrap: .anywhere,
+                        truncate: single_line,
+                        color: $StudioTokens.text.primary,
+                        selectable: selectable,
+                    ) as export part message: Skin<Paint, Typography> {
+                        when container.w < 4rem { w: 100% }
+                    }
+                    if repeat_label != "" {
+                        text &repeats(
+                            repeat_label,
+                            w: clamp(0dp, meta_width, 100%),
+                            skin: LogTimeSkin,
+                            color: $StudioTokens.text.secondary,
+                            text_align: .end,
+                            overflow_wrap: .anywhere,
+                            truncate: single_line,
+                            selectable: false,
+                        ) as export part repeats: Skin<Paint, Typography>
+                    }
+                }
+                if !single_line && entry.detail != "" {
+                    text(
+                        entry.detail,
+                        w: 100%,
+                        h: clamp(max(16dp, 1rem), .fit, .unbounded),
+                        font_size: $StudioTokens.font.size_sm,
+                        line_height: 1.4545455x,
+                        color: $StudioTokens.text.secondary,
+                        overflow_wrap: .anywhere,
+                        selectable: selectable,
+                    ) as export part detail: Skin<Paint, Typography>
+                }
+            }
+        }
+    }
+}
+
+export(package) component LogSelection(
+    entry: LogEntry,
+    selected: Bool,
+    ...root: Props<Layout, Paint>,
+) wraps headless::Button {
+    event select()
+    row(
+        align_x: .center,
+        align_y: .center,
+        ...root,
+        hit: .opaque,
+        a11y_label: entry.message,
+        selected: selected,
+        bg: selected ? $StudioTokens.accent.subtle : #0000,
+    ) {
+        when .hover && !selected { bg: $StudioTokens.surface.hover }
+        when .pressed { bg: $StudioTokens.surface.pressed }
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        on click => emit self::select()
+        slot
+    }
+}
+
+export(package) component LogDetails(entry: LogEntry, metadata: LogMetadata) {
+    col(w: 1fr, gap: $StudioTokens.space.sm, pad: $StudioTokens.space.md) {
+        flow(w: 1fr, wrap: true, gap: $StudioTokens.space.md) {
+            text(
+                entry.time,
+                skin: LogTimeSkin,
+                color: $StudioTokens.text.secondary,
+                selectable: true,
+            )
+            text(
+                entry.level_label ?? match entry.level {
+                    .Info => t("fret-ui-studio-info"),
+                    .Warning => t("fret-ui-studio-warn"),
+                    .Error => t("fret-ui-studio-error"),
+                    .Success => t("fret-ui-studio-success"),
+                },
+                color: level_ink(entry.level),
+                selectable: true,
+            )
+            text(metadata.category, font_weight: 600, selectable: true, overflow_wrap: .anywhere)
+        }
+        text(entry.message, w: 1fr, overflow_wrap: .anywhere, selectable: true)
+        if entry.detail != "" {
+            text(entry.detail, w: 1fr, overflow_wrap: .anywhere, selectable: true)
+        }
+        if metadata.stack_trace != "" {
+            text(
+                metadata.stack_trace,
+                w: 1fr,
+                direction: .ltr,
+                font_family: $StudioTokens.font.mono,
+                color: $StudioTokens.text.secondary,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            )
+        }
+    }
+}

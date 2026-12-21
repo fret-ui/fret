@@ -189,7 +189,7 @@ skin WorkbenchButton {
     font_size: $Studio.font.size_sm
     text_align: .center
     cursor: .default
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    @transition(prop: .bg, duration: $Studio.motion.hover_duration, curve: .ease_out)
     when .hover && !.disabled { bg: $Studio.surface.hover }
     when .pressed && !.disabled {
         bg: $Studio.surface.pressed
@@ -319,7 +319,7 @@ export component EditorWorkspace() {
                                         button &asset_zoom_out(
                                             skin: WorkbenchButton,
                                             a11y_label: "Smaller asset tiles",
-                                        ) {
+                                        ) as part asset_zoom_out {
                                             on click => emit editor_asset_zoom_out()
                                             text("−", selectable: false)
                                         }
@@ -332,7 +332,7 @@ export component EditorWorkspace() {
                                         button &asset_zoom_in(
                                             skin: WorkbenchButton,
                                             a11y_label: "Larger asset tiles",
-                                        ) {
+                                        ) as part asset_zoom_in {
                                             on click => emit editor_asset_zoom_in()
                                             text("+", selectable: false)
                                         }
@@ -438,7 +438,7 @@ export component EditorConsole() {
                 key: "console_window",
                 skin: WorkbenchButton,
                 a11y_label: editor_window_action,
-            ) {
+            ) as part console_window {
                 on click => emit editor_window()
                 text(editor_window_action, selectable: false)
             }
@@ -461,15 +461,17 @@ export component EditorConsole() {
             on latest => emit editor_latest()
             on clear => emit editor_clear_log()
             fill tools {
-                button &row_mode(skin: WorkbenchButton, a11y_label: editor_row_mode_text) {
+                button &row_mode(skin: WorkbenchButton, a11y_label: editor_row_mode_text)
+                    as part row_mode {
                     on click => emit editor_row_mode()
                     text(editor_row_mode_text, selectable: false)
                 }
-                button &latest(skin: WorkbenchButton, a11y_label: "Latest") {
+                button &latest(skin: WorkbenchButton, a11y_label: "Latest") as part latest {
                     on click => emit editor_latest()
                     text("Latest", selectable: false)
                 }
-                button &append(key: "append", skin: WorkbenchButton, a11y_label: "Append entry") {
+                button &append(key: "append", skin: WorkbenchButton, a11y_label: "Append entry")
+                    as part append {
                     on click => emit editor_append()
                     text("Append entry", selectable: false)
                 }
@@ -487,10 +489,8 @@ export component EditorPreview() {
             apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
         ) {
         row(skin: WorkbenchToolbar) {
-            button &preview_window(
-                skin: WorkbenchButton,
-                a11y_label: editor_preview_window_action,
-            ) {
+            button &preview_window(skin: WorkbenchButton, a11y_label: editor_preview_window_action)
+                as part preview_window {
                 on click => emit editor_preview_window()
                 text(editor_preview_window_action, selectable: false)
             }
@@ -532,7 +532,7 @@ export component DetachedInspector() {
                 a11y_label: "Follow active document",
                 pad: 10dp,
                 bg: $Studio.surface.control,
-            ) {
+            ) as part panel_unpin {
                 on click => emit panel_unpin()
                 text("Follow active document", selectable: false)
             }

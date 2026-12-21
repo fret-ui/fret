@@ -11,6 +11,9 @@ export tokens InspectorTokens as studio {
     ink: Color = #ebf0f8
     muted: Color = #adbdd3
     focus: Color = #9ac7ff
+    radius_sm: Length = 4dp
+    radius_md: Length = 6dp
+    heading_size: Length = 1.5rem
 }
 
 export theme light for InspectorTokens {
@@ -49,7 +52,7 @@ skin InspectorControl(selected: Bool = false) {
     pad_x: 10dp
     bg: $studio.control
     border: { width: 1px, color: $studio.border }
-    radius: 4dp
+    radius: $studio.radius_sm
     when .hover && !.disabled && !selected { bg: $studio.hover }
     when selected { bg: $studio.active }
     when .focus_visible { outline: { width: 2dp, color: $studio.focus } }
@@ -75,7 +78,7 @@ component CameraSection(inout! open: Bool) wraps headless::Collapsible {
             pad: 10dp,
             gap: 8dp,
             bg: $studio.panel,
-            radius: 6dp,
+            radius: $studio.radius_md,
             display: open ? .auto : .none,
         ) as export part content: Skin<Paint> {
             slot
@@ -108,8 +111,20 @@ export component Demo(is_light: Bool = false) {
         @theme(
             apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : InspectorTokens,
         ) {
-        text("Scene inspector", font_size: 1.5rem, font_weight: 650, selectable: false)
-        row(w: .fill, pad: 8dp, gap: 8dp, align_y: .center, bg: $studio.panel, radius: 4dp) {
+        text(
+            "Scene inspector",
+            font_size: $studio.heading_size,
+            font_weight: 650,
+            selectable: false,
+        )
+        row(
+            w: .fill,
+            pad: 8dp,
+            gap: 8dp,
+            align_y: .center,
+            bg: $studio.panel,
+            radius: $studio.radius_sm,
+        ) {
             text("Scene · Orbital Relay", w: 1fr, truncate: true, selectable: false)
             text(f"Depth {depth:.2}", color: $studio.muted, selectable: true)
         }

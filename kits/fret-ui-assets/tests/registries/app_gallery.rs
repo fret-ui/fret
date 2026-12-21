@@ -70,6 +70,7 @@ export component Main() {
 "#,
         &[(CATALOG, &catalog)],
     );
+    let gallery_label = PseudoLocalizer::transform("Component gallery", Direction::Rtl);
     for size in [(1220.0, 860.0), (960.0, 720.0), (720.0, 640.0)] {
         let mut store = gallery_data();
         store.set_system_locale(Some("en"), Direction::Rtl);
@@ -87,7 +88,7 @@ export component Main() {
                 &ui,
                 Finder::Role(SemanticsRole::Heading)
                     .and(Finder::Key("gallery_section_title"))
-                    .within(Finder::Label("Component gallery")),
+                    .within(Finder::Label(&gallery_label)),
             );
             assert!(
                 matches!(ui.tree.text_content(heading), Some(fret_core::text::TextContent::Plain(value)) if value.contains('\u{202e}') && value.contains('~')),

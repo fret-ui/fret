@@ -53,6 +53,9 @@ export tokens PanelTokens as ui {
     font {
         body: Length = 0.875rem
     }
+    motion {
+        fast: Duration = 80ms
+    }
 }
 
 export theme light for PanelTokens {
@@ -86,7 +89,7 @@ export skin ActionButtonSkin(tone: ActionTone = .Quiet) {
         bg: $ui.surface.accent
         border_color: $ui.border.accent
     }
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    @transition(prop: .bg, duration: $ui.motion.fast, curve: .ease_out)
     when .hover && !.disabled {
         bg: $ui.surface.hover
         when tone == .Strong {

@@ -115,6 +115,12 @@ export component TransformWorkbench(secret_token: Secret<String>) {
 
 export enum ChargeState { Charging, Ready }
 
+tokens ChargeHudTokens as hud {
+    surface: Color = #181d2b
+    ink: Color = #ffffff
+    accent: Color = #b0f1ec
+}
+
 action charge() = "hud.charge"
 
 keyframes ready_pulse {
@@ -133,13 +139,13 @@ export component ChargeHud() {
         }
     }
 
-    grid(cols: [140dp, 1fr], gap: 12dp, pad: 12dp, bg: #181d2b) {
+    grid(cols: [140dp, 1fr], gap: 12dp, pad: 12dp, bg: $hud.surface) {
         text(
             match charge_state {
                 .Charging => "Charging",
                 .Ready => "Ready",
             },
-            color: #b0f1ec,
+            color: $hud.accent,
         )
 
         // Production interactive HUD hold-to-confirm controls bind a `wraps headless::*` controller
@@ -149,7 +155,7 @@ export component ChargeHud() {
                 set charge_state = .Ready
                 emit charge()
             }
-            rich_text(rich([span("Tap ", color: #ffffff), span("to charge", color: #b0f1ec)]))
+            rich_text(rich([span("Tap ", color: $hud.ink), span("to charge", color: $hud.accent)]))
         }
     }
 }

@@ -4,6 +4,8 @@ export tokens StudioTokens as studio {
     status: Color = #232e40
     ink: Color = #e6edf7
     muted: Color = #a9b9ce
+    radius_md: Length = 6dp
+    heading_size: Length = 1.375rem
 }
 
 export tokens AppTokens as app {
@@ -12,6 +14,8 @@ export tokens AppTokens as app {
     ink: Color = #edf5ff
     border: Color = #657c97
     focus: Color = #a5caff
+    radius_sm: Length = 6dp
+    radius_lg: Length = 8dp
 }
 
 export theme light for AppTokens {
@@ -27,7 +31,7 @@ skin AppField {
     pad_x: 10dp
     bg: $app.field
     color: $app.ink
-    radius: 6dp
+    radius: $app.radius_sm
     border: { width: 1px, color: $app.border }
     when .focus_visible { outline: { width: 2dp, color: $app.focus } }
 }
@@ -59,8 +63,20 @@ export component Demo() {
         color: $studio.ink,
         line_height: 1.4x,
     ) {
-        text("Two skins, one surface", font_size: 1.375rem, font_weight: 650, selectable: false)
-        row(w: .fill, pad: 10dp, gap: 8dp, align_y: .center, bg: $studio.status, radius: 6dp) {
+        text(
+            "Two skins, one surface",
+            font_size: $studio.heading_size,
+            font_weight: 650,
+            selectable: false,
+        )
+        row(
+            w: .fill,
+            pad: 10dp,
+            gap: 8dp,
+            align_y: .center,
+            bg: $studio.status,
+            radius: $studio.radius_md,
+        ) {
             text(project, w: 1fr, truncate: true, selectable: false)
             text(f"{samples:.0} samples", color: $studio.muted, selectable: false)
         }
@@ -72,7 +88,7 @@ export component Demo() {
             align_y: .center,
             bg: $app.surface,
             color: $app.ink,
-            radius: 8dp,
+            radius: $app.radius_lg,
         ) @theme(apply: light) {
             text("Project name", selectable: false)
             ProjectInput &project_name(value <=> project)

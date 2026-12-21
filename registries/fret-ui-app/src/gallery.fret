@@ -98,6 +98,8 @@ keymap GalleryShortcuts {
     @shortcut("Ctrl+K", showcase_palette_open, allow_in_text_input: true)
 }
 
+const balanced_quality: String = "Balanced"
+
 const default_quality: List<ChoiceItem> = [
     { id: 1, label: "Draft" },
     { id: 2, label: "Balanced" },
@@ -232,7 +234,7 @@ component RecentExport(name: String, detail: String, label: String, tone: Status
 
 component GalleryWorkspace(
     hosted_collections: Bool,
-    inout selected_render_quality: String? = "Balanced",
+    inout selected_render_quality: String? = balanced_quality,
 ) {
     state export_choice: RowKey? = 0u64
     let show_review = hosted_collections ? show_review_export ?? true : export_choice != 2u64
@@ -734,7 +736,7 @@ component GalleryCommandPalette() {
 
 export component Gallery(
     hosted_collections: Bool = false,
-    inout selected_render_quality: String? = "Balanced",
+    inout selected_render_quality: String? = balanced_quality,
     show_palette: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -773,7 +775,7 @@ export component Gallery(
                 w: 100%,
                 h: clamp(0dp, 1fr, 100vh),
                 axis: .y,
-                a11y_label: "Component gallery",
+                a11y_label: t("fret-ui-app-gallery-label"),
             ) as export part viewport: Skin<Paint> {
                 match section {
                     2 => {

@@ -116,31 +116,31 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     LintRuleSpec {
         name: "no_raw_duration",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
-        summary: "a transition uses a nonzero literal duration instead of a motion token",
+        default_level: LintLevel::Warn,
+        summary: "a transition or animation uses a nonzero literal duration instead of a motion token",
     },
     LintRuleSpec {
         name: "no_raw_interactive_shell",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
+        default_level: LintLevel::Warn,
         summary: "a composite builds its own clickable shell or raw button",
     },
     LintRuleSpec {
         name: "no_hardcoded_builtin_copy",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
-        summary: "an exported library component embeds English UI copy",
+        default_level: LintLevel::Warn,
+        summary: "a public component in a library with [i18n] embeds English UI copy",
     },
     LintRuleSpec {
         name: "redundant_high_contrast_param",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
+        default_level: LintLevel::Warn,
         summary: "a Boolean parameter duplicates the ambient contrast preference",
     },
     LintRuleSpec {
         name: "non_square_icon_button",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
+        default_level: LintLevel::Warn,
         summary: "an icon-only button sets just one size axis",
     },
     LintRuleSpec {
@@ -424,19 +424,19 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     LintRuleSpec {
         name: "no_raw_color",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
+        default_level: LintLevel::Warn,
         summary: "a component or skin uses a raw color instead of a design token",
     },
     LintRuleSpec {
         name: "no_raw_font_size",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
+        default_level: LintLevel::Warn,
         summary: "a component or skin uses a raw font size instead of a design token",
     },
     LintRuleSpec {
         name: "no_raw_radius",
         group: LintGroup::Craft,
-        default_level: LintLevel::Allow,
+        default_level: LintLevel::Warn,
         summary: "a component or skin uses a raw radius instead of a design token",
     },
     // Perf group (120Hz HUD, multi-@theme & Mod quotas)

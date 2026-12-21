@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 46] = [
+const STUDIO_MODULES: [&str; 53] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -30,6 +30,9 @@ const STUDIO_MODULES: [&str; 46] = [
     "src/components/icon_button.fret",
     "src/components/inspector_section.fret",
     "src/components/log_console.fret",
+    "src/components/log_console_chrome.fret",
+    "src/components/log_console_rows.fret",
+    "src/components/log_console_scan.fret",
     "src/components/menu_bar.fret",
     "src/components/node_graph.fret",
     "src/components/outliner_row.fret",
@@ -41,6 +44,8 @@ const STUDIO_MODULES: [&str; 46] = [
     "src/components/split_panel.fret",
     "src/components/status_bar.fret",
     "src/components/timeline_editor.fret",
+    "src/components/timeline_editor_model.fret",
+    "src/components/timeline_editor_tracks.fret",
     "src/components/toggle_button.fret",
     "src/components/tool_strip.fret",
     "src/components/tree_outliner.fret",
@@ -48,6 +53,8 @@ const STUDIO_MODULES: [&str; 46] = [
     "src/components/vec_rows.fret",
     "src/components/workbench_color_picker.fret",
     "src/components/workbench_inspector.fret",
+    "src/components/workbench_inspector_editors.fret",
+    "src/components/workbench_inspector_model.fret",
     "src/components/workbench_outliner.fret",
     "src/components/workbench_preview.fret",
     "src/components/workbench_titlebar.fret",

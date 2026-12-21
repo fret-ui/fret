@@ -1,0 +1,129 @@
+@fret(1)
+import { ColorPickerView } from "./color_picker_popover.fret"
+
+import { ScrubAxis } from "./scrub_number.fret"
+
+export enum InspectorValue {
+    Number(Number?),
+    Boolean(Bool?),
+    Text(String),
+    Choice(RowKey?),
+    Color(Color?),
+    Unavailable,
+    Asset(String),
+    Collection,
+}
+
+export enum InspectorConsensus { Same(Number), SameNull, Mixed, Unavailable(String) }
+
+export enum InspectorNumberKind { Float, Int, UInt }
+
+export enum InspectorFieldKind {
+    Unavailable,
+    Number,
+    Int,
+    UInt,
+    Boolean,
+    Text,
+    Choice,
+    Color,
+    Rgb,
+    Asset,
+    List,
+    Map,
+    Record,
+    Optional,
+}
+
+export struct InspectorNumeric {
+    kind: InspectorNumberKind = .Float
+    min: Number? = null
+    max: Number? = null
+    mixed_min: Number? = null
+    mixed_max: Number? = null
+    soft_min: Number? = null
+    soft_max: Number? = null
+    step: Number? = null
+    unit: String? = null
+    speed: Number = 0.01
+    precision: Int = 2
+}
+
+export struct InspectorChannel {
+    id: RowKey
+    label: String
+    value: Number? = null
+    consensus: InspectorConsensus = .SameNull
+    mixed: Bool = false
+    mixed_min: Number? = null
+    mixed_max: Number? = null
+    axis: ScrubAxis = .None
+    read_only: Bool = false
+    reason: String = ""
+}
+
+export struct InspectorChoice {
+    id: RowKey
+    label: String
+}
+
+export struct InspectorRowStatus {
+    overridden: Bool = false
+    can_keyframe: Bool = false
+    keyframed: Bool = false
+    animated_unkeyed: Bool = false
+    driven: Bool = false
+    mixed: Bool = false
+    read_only: Bool = false
+    reason: String? = null
+    can_copy: Bool = false
+}
+
+export struct InspectorBinding {
+    id: String
+    index: Int
+}
+
+export struct InspectorField {
+    editors: List<InspectorBinding> = []
+    axes: List<InspectorBinding> = []
+    id: RowKey
+    label: String
+    path: String? = null
+    address: String = ""
+    kind: InspectorFieldKind = .Unavailable
+    depth: Int = 0
+    count: Int = 0
+    asset_types: List<String> = []
+    numeric: InspectorNumeric = {}
+    value: InspectorValue = .Unavailable
+    uint_value: u64? = null
+    status: InspectorRowStatus = {}
+    channels: List<InspectorChannel> = []
+    choices: List<InspectorChoice> = []
+    picker_view: ColorPickerView? = null
+}
+
+export struct InspectorGroup {
+    id: RowKey
+    label: String
+    fields: List<InspectorField>
+    expanded: Bool = true
+}
+
+export struct InspectorModel {
+    document: RowKey = 0u64
+    targets: List<RowKey> = []
+    groups: List<InspectorGroup> = []
+}
+
+export struct InspectorEditRequest {
+    field: RowKey
+    channel: RowKey? = null
+    value: InspectorValue
+}
+
+export struct InspectorColorEdit {
+    path: String
+    value: Color
+}

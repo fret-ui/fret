@@ -458,16 +458,16 @@ component MenuFlyout(
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: 120ms,
+                duration: $StudioTokens.motion.popup_enter,
                 track: "studio.menu.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: 100ms,
+                duration: $StudioTokens.motion.popup_exit,
                 track: "studio.menu.exit",
-                curve: .ease_in,
+                curve: .ease_out,
                 phase: .exit,
             ) {
             slot items
@@ -657,16 +657,16 @@ export component ContextMenu(
             @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
-                duration: 120ms,
+                duration: $StudioTokens.motion.popup_enter,
                 track: "studio.context_menu.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: 100ms,
+                duration: $StudioTokens.motion.popup_exit,
                 track: "studio.context_menu.exit",
-                curve: .ease_in,
+                curve: .ease_out,
                 phase: .exit,
             ) {
             on dismiss => emit self::dismiss()

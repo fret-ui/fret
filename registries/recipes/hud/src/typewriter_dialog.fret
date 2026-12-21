@@ -15,8 +15,8 @@ export component TypewriterDialog(
     punctuation_pause: Number = 3.0,
     paused: Bool = false,
     disabled: Bool = false,
-    advance_label: String = "Continue",
-    skip_label: String = "Skip",
+    advance_label: String = t("fret-ui-hud-dialogue-continue"),
+    skip_label: String = t("fret-ui-hud-dialogue-skip"),
     revealing: Bool? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Typewriter {
@@ -36,12 +36,17 @@ export component TypewriterDialog(
         a11y_label: speaker == "" ? "Dialogue" : speaker,
         ...root,
     )
-        @animation(frames: hud_fade_in, track: "arrival", duration: 160ms, phase: .enter)
+        @animation(
+            frames: hud_fade_in,
+            track: "arrival",
+            duration: $GameTokens.motion.modal_enter,
+            phase: .enter,
+        )
         @animation(
             frames: hud_fade_out,
             track: "departure",
             duration: $GameTokens.motion.normal,
-            curve: .ease_in,
+            curve: .ease_out,
             phase: .exit,
         )
         as export part root: Skin<Paint, Typography, Motion> {

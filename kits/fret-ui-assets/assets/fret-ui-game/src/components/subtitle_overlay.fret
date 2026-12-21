@@ -8,7 +8,7 @@ import { HudPanelSkin } from "./primitives.fret"
 export component SubtitleOverlay(
     speaker: String = "",
     caption: String = "",
-    label: String = "Subtitles",
+    label: String = t("fret-ui-game-subtitles"),
     reduced_transparency: Bool = $env.prefers_reduced_transparency,
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,

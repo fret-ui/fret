@@ -7,11 +7,15 @@ export tokens TraceTokens as trace {
     hover: Color = #2b425b
     ink: Color = #dcf1ff
     muted: Color = #a7c4db
+    radius_sm: Length = 4dp
+    radius_md: Length = 6dp
+    label_size: Length = 0.75rem
+    heading_size: Length = 1.4375rem
 }
 
 skin TraceRow {
     pad_x: 8dp
-    radius: 4dp
+    radius: $trace.radius_sm
     when .hover && !.disabled { bg: $trace.hover }
 }
 
@@ -26,10 +30,10 @@ export component Demo() {
         color: $trace.ink,
         line_height: 1.4x,
     ) {
-        text("Event trace", font_size: 1.4375rem, font_weight: 700, selectable: false)
+        text("Event trace", font_size: $trace.heading_size, font_weight: 700, selectable: false)
         text(
             "10,000 rows · 32-slot virtual window",
-            font_size: 0.75rem,
+            font_size: $trace.label_size,
             color: $trace.muted,
             selectable: false,
         )
@@ -40,7 +44,7 @@ export component Demo() {
             axis: .y,
             pad: 6dp,
             bg: $trace.viewport,
-            radius: 6dp,
+            radius: $trace.radius_md,
         ) {
             for entry in @virtual(trace_rows, extent: row_extent, capacity: 32, overscan: 2) {
                 row(w: .fill, h: row_extent, align_y: .center, skin: TraceRow) {

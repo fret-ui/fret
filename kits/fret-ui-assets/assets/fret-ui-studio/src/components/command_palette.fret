@@ -158,7 +158,7 @@ export component CommandPalette(
                 frames: command_palette_exit,
                 duration: $StudioTokens.motion.popup_duration,
                 track: "studio.command_palette.exit",
-                curve: .ease_in,
+                curve: .ease_out,
                 phase: .exit,
             ) {
             on dismiss => emit self::close()

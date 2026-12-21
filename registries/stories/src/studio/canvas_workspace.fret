@@ -32,6 +32,16 @@ export {
 
 const curve: AssetRef<Icon> = "assets/timeline_curve.svg"
 
+tokens SunsetRamp {
+    dusk: Color = #1f3555
+    twilight: Color = #344775
+    indigo: Color = #525990
+    violet: Color = #7665a6
+    rose: Color = #ad739c
+    coral: Color = #d88a83
+    amber: Color = #f6b973
+}
+
 const tracks: List<TimelineTrackRow> = [
     { id: "1", label: "Camera rig", top: 0dp, height: 24dp, group: true },
     { id: "2", label: "Dolly", top: 24dp, height: 24dp, child: true, selected: true },
@@ -237,12 +247,20 @@ component CanvasWorkspace() {
         }
         GradientRamp(
             view: {
-                samples: [#1f3555, #344775, #525990, #7665a6, #ad739c, #d88a83, #f6b973],
-                stops: [
-                    { id: 1u64, position: 0.0, color: #1f3555 },
-                    { id: 2u64, position: 1.0, color: #f6b973 },
+                samples: [
+                    $SunsetRamp.dusk,
+                    $SunsetRamp.twilight,
+                    $SunsetRamp.indigo,
+                    $SunsetRamp.violet,
+                    $SunsetRamp.rose,
+                    $SunsetRamp.coral,
+                    $SunsetRamp.amber,
                 ],
-                active: { id: 1u64, position: 0.0, color: #1f3555 },
+                stops: [
+                    { id: 1u64, position: 0.0, color: $SunsetRamp.dusk },
+                    { id: 2u64, position: 1.0, color: $SunsetRamp.amber },
+                ],
+                active: { id: 1u64, position: 0.0, color: $SunsetRamp.dusk },
             },
         )
         FrameHistoryBarChart(

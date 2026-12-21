@@ -24,6 +24,14 @@ canonical = "locales/en.ftl"
 locales = ["fr", "de"]
 
 [lints]
+no_raw_color = "deny"
+no_raw_font_size = "deny"
+no_raw_radius = "deny"
+no_raw_duration = "deny"
+non_square_icon_button = "deny"
+redundant_high_contrast_param = "deny"
+no_raw_interactive_shell = "deny"
+no_hardcoded_builtin_copy = "deny"
 visual_from_shadows_interactive_pseudo = "deny"
 unbounded_popup_width = "deny"
 pressed_shadowed_by_selection = "deny"

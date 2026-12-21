@@ -69,7 +69,7 @@ export component ProgressBar(
                     as export part fill: Skin<Paint>
                     @animation(
                         frames: progress_pulse,
-                        duration: 600ms,
+                        duration: $AppTokens.motion.progress_sweep,
                         track: "indeterminate",
                         iterations: .infinite,
                         direction: .alternate,
@@ -124,7 +124,7 @@ export component Spinner(
         icon($Icons.refresh, w: size, h: size, color: color, a11y: .decorative)
             @animation(
                 frames: spin_icon,
-                duration: 800ms,
+                duration: $AppTokens.motion.spin,
                 track: "spin",
                 iterations: .infinite,
                 curve: .linear,

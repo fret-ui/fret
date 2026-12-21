@@ -1,15 +1,42 @@
 @fret(1)
 extern settings_show_details: Bool = "settings.show_details"
 
+tokens SettingsTokens as st {
+    surface {
+        page: Color = #151f2c
+        control: Color = #32465b
+        checked: Color = #245d51
+        track: Color = #172331
+        track_checked: Color = #287d6a
+        thumb: Color = #f2f6fa
+    }
+    text {
+        primary: Color = #f2f6fa
+        muted: Color = #becbd9
+    }
+    focus {
+        ring: Color = #a1d4ff
+    }
+    radius {
+        control: Length = 8dp
+        track: Length = 9dp
+        thumb: Length = 7dp
+    }
+    font {
+        heading: Length = 1.375rem
+        body: Length = 0.9375rem
+    }
+}
+
 skin DetailsSwitch {
     w: clamp(0dp, 248dp, 100%)
     h: clamp(44px, .fit, 100%)
     pad: 8px
     align_y: .center
-    bg: #32465b
-    radius: 8dp
-    when .checked { bg: #245d51 }
-    when .focus_visible { outline: { color: #a1d4ff, width: 1px, offset: 2dp } }
+    bg: $st.surface.control
+    radius: $st.radius.control
+    when .checked { bg: $st.surface.checked }
+    when .focus_visible { outline: { color: $st.focus.ring, width: 1px, offset: 2dp } }
 }
 
 export component Settings() {
@@ -19,10 +46,10 @@ export component Settings() {
         pad: 12px,
         gap: 6px,
         align_x: .stretch,
-        bg: #151f2c,
-        color: #f2f6fa,
+        bg: $st.surface.page,
+        color: $st.text.primary,
     ) {
-        text &settings_heading("Settings", key: "settings-heading", font_size: 1.375rem)
+        text &settings_heading("Settings", key: "settings-heading", font_size: $st.font.heading)
         switch &details(value <=> settings_show_details) {
             row &details_toggle(
                 key: "details-toggle",
@@ -34,17 +61,17 @@ export component Settings() {
                     direction: .ltr,
                     w: 32dp,
                     h: 18dp,
-                    radius: 9dp,
-                    bg: #172331,
+                    radius: $st.radius.track,
+                    bg: $st.surface.track,
                     hit: .none,
                     a11y: .decorative,
                 ) @visual_from(&details_toggle, .checked) {
-                    when .checked { bg: #287d6a }
+                    when .checked { bg: $st.surface.track_checked }
                     frame(
                         w: 14dp,
                         h: 14dp,
-                        radius: 7dp,
-                        bg: #f2f6fa,
+                        radius: $st.radius.thumb,
+                        bg: $st.surface.thumb,
                         anchor: .start,
                         offset_x: 2dp,
                         hit: .none,
@@ -57,7 +84,7 @@ export component Settings() {
                 text(
                     "Show details",
                     key: "details-label",
-                    font_size: 0.9375rem,
+                    font_size: $st.font.body,
                     selectable: false,
                     hit: .none,
                 )
@@ -66,8 +93,8 @@ export component Settings() {
         text &details_status(
             settings_show_details ? "Connection: online" : "Details are hidden",
             key: "details-status",
-            font_size: 0.9375rem,
-            color: #becbd9,
+            font_size: $st.font.body,
+            color: $st.text.muted,
         )
     }
 }

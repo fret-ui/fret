@@ -42,7 +42,12 @@ component ToastCard(
     )
         as export part item: Skin<Paint, Typography>
         @transition(prop: .opacity, duration: $AppTokens.motion.normal, curve: .ease_out)
-        @animation(frames: toast_exit, duration: 100ms, track: "toast.exit", phase: .exit) {
+        @animation(
+            frames: toast_exit,
+            duration: $AppTokens.motion.popup_exit,
+            track: "toast.exit",
+            phase: .exit,
+        ) {
         when .open { opacity: 1.0 }
         StatusIcon(tone: tone) as export part indicator = icon
         text(

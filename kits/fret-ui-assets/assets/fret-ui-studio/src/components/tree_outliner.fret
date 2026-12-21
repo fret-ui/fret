@@ -13,6 +13,8 @@ import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioIconButtonSkin } from "./icon_button.fret"
 
+export(package) const inside_drop_zone: String = "inside"
+
 import {
     OutlinerItem,
     OutlinerPoolRow,
@@ -379,7 +381,7 @@ export component TreeOutliner(
     loading_label: String = t("fret-ui-studio-loading-objects"),
     // Inline hosts project the active insertion zone without changing OutlinerItem records.
     drop_target: RowKey? = null,
-    drop_zone: String = "inside",
+    drop_zone: String = inside_drop_zone,
     mode: TreeOutlinerMode = .Virtual,
     ...root: Props<Layout, Paint, A11y>,
 ) {

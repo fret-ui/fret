@@ -6,6 +6,8 @@ export tokens DispatchTokens as desk {
     ink: Color = #f0f5fe
     muted: Color = #a5c8ed
     focus: Color = #8fd6ff
+    radius_md: Length = 6dp
+    heading_size: Length = 1.4375rem
 }
 
 export theme light for DispatchTokens {
@@ -30,7 +32,7 @@ skin DispatchControl {
     h: clamp(44dp, .fit, 72dp)
     pad_x: 14dp
     bg: $desk.control
-    radius: 6dp
+    radius: $desk.radius_md
     when .hover && !.disabled { bg: $desk.hover }
     when .focus_visible { outline: { width: 2dp, color: $desk.focus } }
 }
@@ -66,7 +68,7 @@ export component Demo(is_light: Bool = false) {
         @theme(
             apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : DispatchTokens,
         ) {
-        text("Dispatch note", font_size: 1.4375rem, font_weight: 650, selectable: false)
+        text("Dispatch note", font_size: $desk.heading_size, font_weight: 650, selectable: false)
         DispatchInput &draft(value <=> note using .enter)
         text(
             f"Committed: {note}",

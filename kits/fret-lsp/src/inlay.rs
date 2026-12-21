@@ -35,17 +35,88 @@ impl Property {
         matches!(&self.value, Expr::Literal(value) if value.value().is_some_and(|token| token.text() == "null"))
     }
 
-    fn visible_color(&self) -> Option<bool> {
-        let Expr::Literal(value) = &self.value else {
-            return None;
-        };
-        let token = value.value().filter(|token| token.kind() == K::Color)?;
-        Some(match token.text().len() {
-            5 => !token.text().ends_with('0'),
-            9 => !token.text().ends_with("00"),
-            _ => true,
-        })
+    fn visible_color(&self, root: &SyntaxNode) -> Option<bool> {
+        match &self.value {
+            Expr::Literal(value) => literal_color_visible(value),
+            Expr::Token(query) => query_color_visible(query, root),
+            _ => None,
+        }
     }
+}
+
+fn literal_color_visible(value: &ast::LiteralExpr) -> Option<bool> {
+    let token = value.value().filter(|token| token.kind() == K::Color)?;
+    Some(match token.text().len() {
+        5 => !token.text().ends_with('0'),
+        9 => !token.text().ends_with("00"),
+        _ => true,
+    })
+}
+
+fn token_key_name(key: &ast::TokenKey) -> Option<String> {
+    let token = key.spelling()?;
+    if token.kind() == K::Ident {
+        Some(token.text().to_owned())
+    } else {
+        fret_syntax::decode_string_literal(token.text())
+    }
+}
+
+fn token_segment_name(segment: &ast::TokenSegment) -> Option<String> {
+    match segment {
+        ast::TokenSegment::Field(field) => Some(field.identifier()?.text().to_owned()),
+        ast::TokenSegment::StringIndex(token) => fret_syntax::decode_string_literal(token.text()),
+    }
+}
+
+fn resolve_local_token_value(root: &SyntaxNode, schema: &str, segments: &[String]) -> Option<Expr> {
+    let (last, parents) = segments.split_last()?;
+    let tokens = ast::Module::cast(root.clone())?.tokens().find(|decl| {
+        decl.name().is_some_and(|name| path(&name) == schema)
+            || decl.alias().is_some_and(|alias| path(&alias) == schema)
+    })?;
+    if parents.is_empty() {
+        return tokens
+            .fields()
+            .find(|field| field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last))
+            .and_then(|field| field.value());
+    }
+    let mut group = tokens.groups().find(|group| {
+        group.key().and_then(|key| token_key_name(&key)).as_deref() == Some(parents[0].as_str())
+    })?;
+    for parent in &parents[1..] {
+        let next = group.groups().find(|nested| {
+            nested.key().and_then(|key| token_key_name(&key)).as_deref() == Some(parent.as_str())
+        })?;
+        group = next;
+    }
+    group
+        .fields()
+        .find(|field| field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last))
+        .and_then(|field| field.value())
+}
+
+fn query_color_visible(query: &ast::Query, root: &SyntaxNode) -> Option<bool> {
+    let token_path = query.path()?;
+    let head: Vec<_> = token_path.head().collect();
+    let first = head.first()?.text();
+    if matches!(first, "env" | "view" | "container") {
+        return None;
+    }
+    let segments: Vec<String> = token_path
+        .segments()
+        .map(|segment| token_segment_name(&segment))
+        .collect::<Option<_>>()?;
+    if segments.is_empty() {
+        return None;
+    }
+    if head.len() == 1
+        && let Some(value) = resolve_local_token_value(root, first, &segments)
+        && let Expr::Literal(literal) = &value
+    {
+        return literal_color_visible(literal);
+    }
+    Some(true)
 }
 
 pub(crate) fn hints(index: &DocumentIndex, source: &Source, visible: ByteSpan) -> Vec<InlayHint> {
@@ -56,7 +127,8 @@ pub(crate) fn hints(index: &DocumentIndex, source: &Source, visible: ByteSpan) -
         return Vec::new();
     }
     let mut hints = Vec::new();
-    let mut pending = vec![index.parse().root()];
+    let root = index.parse().root();
+    let mut pending = vec![root.clone()];
     while let Some(owner) = pending.pop() {
         let span = bytes(owner.range());
         if span.end < visible.start || span.start >= visible.end {
@@ -80,7 +152,7 @@ pub(crate) fn hints(index: &DocumentIndex, source: &Source, visible: ByteSpan) -
             if anchor < visible.start || anchor >= visible.end {
                 continue;
             }
-            let Some((label, detail)) = cost(tag.as_deref(), property, &properties) else {
+            let Some((label, detail)) = cost(&root, tag.as_deref(), property, &properties) else {
                 continue;
             };
             let Some(position) = range(
@@ -182,7 +254,12 @@ fn string_literal(value: &Expr) -> Option<String> {
 
 type Hint = (&'static str, &'static str);
 
-fn cost(tag: Option<&str>, property: &Property, properties: &[Property]) -> Option<Hint> {
+fn cost(
+    root: &SyntaxNode,
+    tag: Option<&str>,
+    property: &Property,
+    properties: &[Property],
+) -> Option<Hint> {
     if property.is_null() {
         return None;
     }
@@ -228,7 +305,7 @@ fn cost(tag: Option<&str>, property: &Property, properties: &[Property]) -> Opti
                 "A positive resolved radius requires a scene capture and filter pass.",
             )),
         },
-        "bg" if property.visible_color() == Some(true)
+        "bg" if property.visible_color(root) == Some(true)
             && tag.is_none_or(|tag| {
                 matches!(
                     tag,

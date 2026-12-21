@@ -13,7 +13,10 @@ skin SliderThumbSkin(invalid: Bool = false) {
     let contrast = $AppTokens.contrast.high
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.strong }
-    radius: $AppTokens.radius.md == 0dp ? 0dp : min($AppTokens.radius.pill, 9dp)
+    radius: $AppTokens.radius.md == 0dp ? 0dp : min(
+        $AppTokens.radius.pill,
+        $AppTokens.radius.slider_thumb,
+    )
     cursor: .default
     ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.accent.subtle }

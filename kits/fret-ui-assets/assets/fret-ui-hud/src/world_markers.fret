@@ -28,7 +28,7 @@ export struct WorldMarker {
 
 export component WorldMarkerPool(
     markers: List<WorldMarker> = [],
-    label: String = "World markers",
+    label: String = t("fret-ui-hud-world-markers"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::GameWorldMarkers {
     let surface_rtl = $view.is_rtl
@@ -68,7 +68,7 @@ export component WorldMarkerPool(
                 bg: $GameTokens.panel,
                 border: { width: $GameTokens.outline_width, color: ink },
                 border_style: occluded && ($env.prefers_high_contrast || $GameTokens.high_contrast) ? .dashed : .solid,
-                radius: $GameTokens.radius == 0dp ? 0dp : 999dp,
+                radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
                 opacity: marker == null ? 0.0 : occluded && !$env.prefers_high_contrast && !$GameTokens.high_contrast ? 0.35 : 1.0,
                 role: .group,
                 a11y: marker == null ? .decorative : .auto,

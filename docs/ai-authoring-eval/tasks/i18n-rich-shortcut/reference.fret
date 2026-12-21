@@ -3,14 +3,19 @@ extern readonly ability_name: String = "hud.ability_name"
 
 action hold_ability() = "hud.hold_ability"
 
+tokens HintTokens as hint {
+    surface: Color = #1c2c3f
+    ink: Color = #f8fafc
+}
+
 export component LocalizedAbilityHint(hold_duration: Duration = 650ms) wraps headless::HoldButton {
     row &trigger(
         w: 320dp,
         pad: 8dp,
         hold_duration: hold_duration,
         a11y_label: "Charge ability",
-        bg: #1c2c3f,
-        color: #f8fafc,
+        bg: $hint.surface,
+        color: $hint.ink,
     ) @input_seat(.hud) as part trigger {
         on press => emit hold_ability()
         rich_text(

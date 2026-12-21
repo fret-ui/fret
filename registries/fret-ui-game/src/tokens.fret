@@ -1,6 +1,13 @@
 @fret(1)
 export tokens GameTokens as hud {
     motion {
+        popup_enter: Duration = 140ms
+        modal_enter: Duration = 160ms
+        dialog_enter: Duration = 150ms
+        toast_exit: Duration = 150ms
+        curtain: Duration = 180ms
+        modal_exit: Duration = 140ms
+        hold_confirm: Duration = 500ms
         instant: Duration = 0ms
         fast: Duration = 80ms
         normal: Duration = 120ms
@@ -20,6 +27,8 @@ export tokens GameTokens as hud {
     halo: Color = #02050DEC
     outline_width: Length = 1px
     radius: Length = 8dp
+    marker_radius: Length = 3dp
+    round_radius: Length = 999dp
     halo_blur: Length = 8dp
     focus_width: Length = 2px
     high_contrast: Bool = false

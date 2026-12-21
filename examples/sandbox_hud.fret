@@ -29,6 +29,11 @@ tokens SandboxTokens as hud {
     accent: Color = #75f4d4
     control: Color = #233e53
     focus: Color = #245b56
+    radius_control: Length = 6px
+    font_hint: Length = 13px
+    font_body: Length = 14px
+    font_status: Length = 17px
+    font_title: Length = 24px
 }
 
 export theme amber for SandboxTokens {
@@ -44,11 +49,11 @@ skin SandboxControl {
     h: clamp(36px, .fit, 56px)
     align_x: .center
     align_y: .center
-    radius: 6px
+    radius: $hud.radius_control
     border: { width: 2px, color: $hud.control }
     bg: $hud.control
     color: $hud.foreground
-    font_size: 14px
+    font_size: $hud.font_body
     text_align: .center
     when .focus_visible {
         bg: $hud.focus
@@ -87,7 +92,7 @@ export component SandboxHud() {
                     he ? "מערכות טיסה" : "Flight systems",
                     key: "title",
                     h: 32px,
-                    font_size: 24px,
+                    font_size: $hud.font_title,
                 )
                 row(h: 76px, gap: 12px, align_y: .center) {
                     stack(w: 96px, h: 76px, hit: .none) {
@@ -103,7 +108,7 @@ export component SandboxHud() {
                         key: "status",
                         w: 1fr,
                         h: 24px,
-                        font_size: 17px,
+                        font_size: $hud.font_status,
                     )
                 }
                 row(gap: 8px) {
@@ -129,7 +134,7 @@ export component SandboxHud() {
                 text(
                     he ? "חצים לבחירה ולחצן אישור" : "D-pad + A  /  Arrows + Enter",
                     h: 20px,
-                    font_size: 13px,
+                    font_size: $hud.font_hint,
                     color: $hud.muted,
                 )
             }
@@ -156,7 +161,7 @@ export component SandboxHud() {
                 text(
                     he ? "תצוגת הסצנה" : "Scene viewport",
                     h: 20px,
-                    font_size: 14px,
+                    font_size: $hud.font_body,
                     color: $hud.muted,
                 )
                 viewport &preview_image(

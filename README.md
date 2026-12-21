@@ -106,21 +106,24 @@ action cast(u64) = "hud.cast"
 export tokens HudTokens as hud {
     button: Color = #244986
     hover: Color = #2e5da6
+    on_button: Color = #fff
     focus: Color = #a6caff
+    radius: Length = 6dp
 }
 
 export theme high_contrast for HudTokens {
     button = #000
     hover = #292929
+    on_button = #fff
     focus = #ffdf6b
 }
 
 skin CastButtonSkin {
     h: clamp(44dp, .fit, 72dp)
     pad_x: 14dp
-    radius: 6dp
+    radius: $hud.radius
     bg: $hud.button
-    color: #fff
+    color: $hud.on_button
     when .hover && !.disabled { bg: $hud.hover }
     when .focus_visible {
         outline: { width: 2dp, color: $hud.focus }

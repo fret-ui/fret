@@ -9,6 +9,13 @@ action cancel_delete() = "projects.cancel_delete"
 
 action delete_project(u64) = "projects.delete"
 
+tokens DialogTokens as ui {
+    panel: Color = #202630
+    action: Color = #30394a
+    danger: Color = #a52936
+    ink: Color = #f8fafc
+}
+
 component ConfirmDialog(open: Bool) wraps headless::AlertDialog {
     event request_open()
     event request_cancel()
@@ -16,7 +23,7 @@ component ConfirmDialog(open: Bool) wraps headless::AlertDialog {
 
     col &host(w: 340dp, h: 320dp, gap: 8dp)
         @portal_host(space: .local, clip: .panel, modal: .local) {
-        row &trigger(a11y_label: "Delete project", pad: 8dp, bg: #30394a, color: #f8fafc)
+        row &trigger(a11y_label: "Delete project", pad: 8dp, bg: $ui.action, color: $ui.ink)
             as part trigger {
             on press => emit self::request_open()
             text("Delete project", selectable: false)
@@ -26,8 +33,8 @@ component ConfirmDialog(open: Bool) wraps headless::AlertDialog {
                 w: 320dp,
                 pad: 16dp,
                 gap: 8dp,
-                bg: #202630,
-                color: #f8fafc,
+                bg: $ui.panel,
+                color: $ui.ink,
                 a11y_label: "Delete project?",
             )
                 @portal(to: &host)
@@ -37,11 +44,11 @@ component ConfirmDialog(open: Bool) wraps headless::AlertDialog {
                 text("Delete project?")
                 text("The project and its saved settings will be removed.", w: 1fr)
                 row(gap: 8dp) {
-                    row(role: .button, a11y_label: "Cancel", pad: 8dp, bg: #30394a) {
+                    row(role: .button, a11y_label: "Cancel", pad: 8dp, bg: $ui.action) {
                         on press => emit self::request_cancel()
                         text("Cancel", selectable: false)
                     }
-                    row(role: .button, a11y_label: "Confirm delete", pad: 8dp, bg: #a52936) {
+                    row(role: .button, a11y_label: "Confirm delete", pad: 8dp, bg: $ui.danger) {
                         on press => emit self::confirm()
                         text("Delete project", selectable: false)
                     }
