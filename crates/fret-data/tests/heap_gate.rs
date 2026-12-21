@@ -27,7 +27,9 @@ const COMPACT_TRIVIA: &str = "/*........*/";
 const DENSE_TRIVIA: &str = "/**//**//**/";
 
 fn source(trivia: &str) -> String {
-    let mut source = String::from("@fret(1)\n// Café\nexport component Main() {\ncol &grid {\n");
+    let mut source = String::from(
+        "@fret(1)\n// Café\ntokens Bench {\n    cell_bg: Color = #ffffff\n}\nexport component Main() {\ncol &grid {\n",
+    );
     source.push_str(trivia);
     source.push('\n');
     for cell_count in cells_per_row() {
@@ -35,7 +37,7 @@ fn source(trivia: &str) -> String {
         source.push_str(trivia);
         source.push('\n');
         for _ in 0..cell_count {
-            source.push_str("frame(w: 24px, h: 16px, pad: 2px, bg: #ffffff) ");
+            source.push_str("frame(w: 24px, h: 16px, pad: 2px, bg: $Bench.cell_bg) ");
             source.push_str(trivia);
             source.push('\n');
         }

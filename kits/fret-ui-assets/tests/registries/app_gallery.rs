@@ -8,7 +8,7 @@ use fret_test::{Finder, FretTester};
 use crate::{
     craft_harness::{key_down, only, publish_environment, surface_environment},
     fixtures::{mount_registry_blueprint, mount_registry_fixture, mounted_path},
-    gallery::{gallery_data, gallery_section},
+    gallery::{gallery_data, gallery_section, gallery_section_with_label},
     package_fixtures,
 };
 
@@ -71,11 +71,12 @@ export component Main() {
         &[(CATALOG, &catalog)],
     );
     let gallery_label = PseudoLocalizer::transform("Component gallery", Direction::Rtl);
+    let section_label = PseudoLocalizer::transform("Gallery section", Direction::Rtl);
     for size in [(1220.0, 860.0), (960.0, 720.0), (720.0, 640.0)] {
         let mut store = gallery_data();
         store.set_system_locale(Some("en"), Direction::Rtl);
         let mut ui = mount_registry_blueprint("app", "Main", blueprint.clone(), size, store);
-        let selected = gallery_section(&ui);
+        let selected = gallery_section_with_label(&ui, &section_label);
         for section in SECTIONS {
             assert!(
                 ui.store

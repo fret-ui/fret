@@ -217,6 +217,23 @@ skin InspectorCommand(coarse: Bool) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
+component InspectorCommandButton(
+    label: String,
+    glyph: String,
+    disabled: Bool = false,
+) wraps headless::Button {
+    event activate()
+
+    row(
+        skin: InspectorCommand(coarse: $env.pointer_coarse),
+        a11y_label: label,
+        disabled: disabled,
+    ) as export part trigger: Skin<Paint, Typography> {
+        on click => emit self::activate()
+        text(glyph, selectable: false)
+    }
+}
+
 skin NumberHandle(axis: ScrubAxis, coarse: Bool) {
     w: clamp(coarse ? 44dp : 18dp, .fit, .unbounded)
     pad_x: 2dp
@@ -603,18 +620,12 @@ export component PropertyInspector() {
                                             if item.id == field.address {
                                                 row(w: .fill, align_y: .center, gap: editor_gap) {
                                                     if item.optional == true {
-                                                        button(
-                                                            skin: InspectorCommand(
-                                                                coarse: $env.pointer_coarse,
-                                                            ),
-                                                            a11y_label: item.present == true ? "Remove optional value" : "Add optional value",
+                                                        InspectorCommandButton(
+                                                            label: item.present == true ? "Remove optional value" : "Add optional value",
+                                                            glyph: item.present == true ? "−" : "+",
                                                             disabled: locked,
                                                         ) {
-                                                            on click => emit optional_value(item.id)
-                                                            text(
-                                                                item.present == true ? "−" : "+",
-                                                                selectable: false,
-                                                            )
+                                                            on activate => emit optional_value(item.id)
                                                         }
                                                     }
                                                     if item.kind == "float" {
@@ -710,53 +721,41 @@ export component PropertyInspector() {
                                                             mixed ? "—" : f"{item.count ?? 0}",
                                                             w: 1fr,
                                                         )
-                                                        button(
-                                                            skin: InspectorCommand(
-                                                                coarse: $env.pointer_coarse,
-                                                            ),
+                                                        InspectorCommandButton(
+                                                            label: item.kind == "list" ? "Add list item" : "Add map entry",
+                                                            glyph: "+",
                                                             disabled: locked,
-                                                            a11y_label: item.kind == "list" ? "Add list item" : "Add map entry",
                                                         ) {
-                                                            on click => {
+                                                            on activate => {
                                                                 if item.kind == "list" {
                                                                     emit list_add(item.id)
                                                                 } else {
                                                                     emit map_add(item.id)
                                                                 }
                                                             }
-                                                            text("+", selectable: false)
                                                         }
                                                     }
                                                     if item.list_item == true {
-                                                        button(
-                                                            skin: InspectorCommand(
-                                                                coarse: $env.pointer_coarse,
-                                                            ),
-                                                            a11y_label: "Move list item up",
+                                                        InspectorCommandButton(
+                                                            label: "Move list item up",
+                                                            glyph: "↑",
                                                             disabled: locked || item.label == "0",
                                                         ) {
-                                                            on click => emit list_up(item.id)
-                                                            text("↑", selectable: false)
+                                                            on activate => emit list_up(item.id)
                                                         }
-                                                        button(
-                                                            skin: InspectorCommand(
-                                                                coarse: $env.pointer_coarse,
-                                                            ),
-                                                            a11y_label: "Move list item down",
+                                                        InspectorCommandButton(
+                                                            label: "Move list item down",
+                                                            glyph: "↓",
                                                             disabled: locked,
                                                         ) {
-                                                            on click => emit list_down(item.id)
-                                                            text("↓", selectable: false)
+                                                            on activate => emit list_down(item.id)
                                                         }
-                                                        button(
-                                                            skin: InspectorCommand(
-                                                                coarse: $env.pointer_coarse,
-                                                            ),
-                                                            a11y_label: "Remove list item",
+                                                        InspectorCommandButton(
+                                                            label: "Remove list item",
+                                                            glyph: "×",
                                                             disabled: locked,
                                                         ) {
-                                                            on click => emit list_remove(item.id)
-                                                            text("×", selectable: false)
+                                                            on activate => emit list_remove(item.id)
                                                         }
                                                     }
                                                 }
@@ -772,15 +771,12 @@ export component PropertyInspector() {
                                                         disabled: locked,
                                                         aria_invalid: (item.error ?? "") != "",
                                                     )
-                                                    button(
-                                                        skin: InspectorCommand(
-                                                            coarse: $env.pointer_coarse,
-                                                        ),
-                                                        a11y_label: "Remove map entry",
+                                                    InspectorCommandButton(
+                                                        label: "Remove map entry",
+                                                        glyph: "×",
                                                         disabled: locked,
                                                     ) {
-                                                        on click => emit map_remove(item.id)
-                                                        text("×", selectable: false)
+                                                        on activate => emit map_remove(item.id)
                                                     }
                                                 }
                                             }

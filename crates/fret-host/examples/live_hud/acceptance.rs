@@ -209,7 +209,7 @@ pub(super) fn input_only(root: &Path) -> Result<()> {
 }
 
 fn enlarge_title(source: &str) -> Result<String> {
-    let edited = source.replacen("font_size: 34px", "font_size: 35px", 1);
+    let edited = source.replacen("title: Length = 34px", "title: Length = 35px", 1);
     if edited == source {
         return Err("headless acceptance needs the original HUD title font size".into());
     }

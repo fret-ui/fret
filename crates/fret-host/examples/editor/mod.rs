@@ -2620,6 +2620,14 @@ const EDITOR_REGISTRIES: &[(&str, &str)] = &[
     ("icons", "fret-ui-icons"),
 ];
 const CRAFT_LINTS: &[&str] = &[
+    "no_raw_color",
+    "no_raw_font_size",
+    "no_raw_radius",
+    "no_raw_duration",
+    "non_square_icon_button",
+    "redundant_high_contrast_param",
+    "no_raw_interactive_shell",
+    "no_hardcoded_builtin_copy",
     "visual_from_shadows_interactive_pseudo",
     "unbounded_popup_width",
     "pressed_shadowed_by_selection",

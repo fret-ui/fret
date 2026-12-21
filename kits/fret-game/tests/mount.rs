@@ -71,7 +71,15 @@ canonical = "locales/en.ftl"
         ),
         (
             "app/locales/en.ftl".into(),
-            include_bytes!("../../../registries/fret-ui-studio/locales/en.ftl").to_vec(),
+            concat!(
+                include_str!("../../../registries/fret-ui-studio/locales/en.ftl"),
+                "\n",
+                include_str!("../../../registries/fret-ui-game/locales/en.ftl"),
+                "\n",
+                include_str!("../../../registries/recipes/hud/locales/en.ftl"),
+            )
+            .as_bytes()
+            .to_vec(),
         ),
         (
             "icons/fret.toml".into(),
@@ -1024,7 +1032,11 @@ fn insert_live_recipe_game_sources(assets: &mut MemoryAssetProvider, entry: &str
     for (path, source) in [
         (
             "locales/en.ftl",
-            include_str!("../../../registries/fret-ui-game/locales/en.ftl"),
+            concat!(
+                include_str!("../../../registries/fret-ui-game/locales/en.ftl"),
+                "\n",
+                include_str!("../../../registries/recipes/hud/locales/en.ftl"),
+            ),
         ),
         (
             "src/tokens.fret",

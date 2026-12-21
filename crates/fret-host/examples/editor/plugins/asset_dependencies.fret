@@ -46,7 +46,7 @@ component Details(dep: Dependency, ...root: Props<Layout>) {
             w: .fill,
             overflow_wrap: .anywhere,
             color: $Studio.text.secondary,
-            font_size: 0.75rem,
+            font_size: $Studio.font.size_md,
             selectable: true,
         )
     }
@@ -55,7 +55,7 @@ component Details(dep: Dependency, ...root: Props<Layout>) {
 component Badge(status: String) {
     row(
         bg: status == "Resolved" ? $Studio.status.success_tint : status == "Missing" ? $Studio.status.danger_tint : $Studio.status.warning_tint,
-        radius: 3dp,
+        radius: $Studio.radius.sm,
         pad_x: 8dp,
         pad_y: 3dp,
     ) {

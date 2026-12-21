@@ -43,7 +43,12 @@ fn studio_gallery_monospace_label_paints_fira_mono_for_both_generics() {
 
 #[track_caller]
 pub(super) fn gallery_section(tester: &FretTester) -> fret_data::PathId {
-    let [group] = Finder::Label("Gallery section")
+    gallery_section_with_label(tester, "Gallery section")
+}
+
+#[track_caller]
+pub(super) fn gallery_section_with_label(tester: &FretTester, label: &str) -> fret_data::PathId {
+    let [group] = Finder::Label(label)
         .and(Finder::Role(SemanticsRole::RadioGroup))
         .find(&tester.snapshot())
         .try_into()
