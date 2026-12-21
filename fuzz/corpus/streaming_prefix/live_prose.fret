@@ -1,0 +1,5 @@
+@fret(1)
+export component Main() {
+    col(gap: 8dp) {
+        text("Retained 世界 🌍")
+        text("Live text \u{1f

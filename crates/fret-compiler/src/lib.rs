@@ -11,6 +11,7 @@ mod library_api;
 pub mod manifest;
 mod material;
 mod public_interface;
+pub mod streaming;
 
 pub use diagnostics::{
     BUILTIN_LINT_RULES, CompilerDiagnostic, LintGroup, LintLevel, LintRuleSpec, LintSetting,
@@ -233,6 +234,9 @@ pub use component_contracts::{
     ComponentContract, ComponentContracts, SlotCardinality, SlotContract, SlotField,
 };
 pub use semver_check::{AbiSnapshot, ExportedTokenAbi, HostSlotPresence, diff_app_abi};
+pub use streaming::{
+    StreamingCompileContext, StreamingCompileOutcome, StreamingCompiler, StreamingProgress,
+};
 pub use typecheck::Taint;
 
 /// Canonical closed built-in property and dot-enum tables shared with runtime parity tests.

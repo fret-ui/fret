@@ -1,0 +1,5 @@
+@fret(1)
+export component Main() {
+    col {
+        text("retained")
+        row(gap: 1dp) @theme(apply: [dark, (light +

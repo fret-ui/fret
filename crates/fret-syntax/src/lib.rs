@@ -15,6 +15,7 @@ mod parser;
 mod revision;
 mod source;
 mod span;
+pub mod streaming;
 mod string_literal;
 
 pub use cst::*;
@@ -26,6 +27,9 @@ pub use revision::header_completion_range;
 pub use source::*;
 pub use span::*;
 use std::sync::Arc;
+pub use streaming::{
+    StreamingOpenSpan, StreamingPrefix, StreamingPrefixStats, prepare_streaming_prefix,
+};
 pub use string_literal::{
     decode_cooked_string_body, decode_string_literal, string_literal_body_range,
 };
