@@ -74,7 +74,7 @@ export fn prompt_glyph(device: PromptDevice, keyboard: String, gamepad: String) 
 
 export component PromptLegend(
     prompts: List<PromptBinding> = [],
-    label: String = "Controls",
+    label: String = t("fret-ui-game-controls"),
     device: PromptDevice = .Keyboard,
     ...root: Props<Layout, Paint, A11y>,
 ) {

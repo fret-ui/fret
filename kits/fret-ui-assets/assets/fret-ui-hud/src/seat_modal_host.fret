@@ -13,7 +13,7 @@ import {
 export component SeatModalHost(
     dismiss_on_escape: Bool = true,
     open: Bool = false,
-    title: String = "Paused",
+    title: String = t("fret-ui-hud-paused"),
     reduced_transparency: Bool = $env.prefers_reduced_transparency,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
@@ -43,8 +43,18 @@ export component SeatModalHost(
                 a11y_label: title,
             )
                 @portal(to: &pane)
-                @animation(frames: hud_fade_in, track: "arrival", duration: 160ms, phase: .enter)
-                @animation(frames: hud_fade_out, track: "departure", duration: 140ms, phase: .exit)
+                @animation(
+                    frames: hud_fade_in,
+                    track: "arrival",
+                    duration: $GameTokens.motion.modal_enter,
+                    phase: .enter,
+                )
+                @animation(
+                    frames: hud_fade_out,
+                    track: "departure",
+                    duration: $GameTokens.motion.modal_exit,
+                    phase: .exit,
+                )
                 as export part modal: Skin<Paint, Motion> {
                 on dismiss => emit self::dismiss()
                 scroll_view &dialog(

@@ -12,7 +12,7 @@ export struct ThreatDirection {
 export component ThreatRing(
     threats: List<ThreatDirection> = [],
     show_guide: Bool = false,
-    label: String = "Incoming threats",
+    label: String = t("fret-ui-hud-incoming-threats"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::GameThreatRing {
     stack &ring(
@@ -28,7 +28,7 @@ export component ThreatRing(
                 size: 88dp * $GameViewportTokens.scale,
                 anchor: .center,
                 border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-                radius: $GameTokens.radius == 0dp ? 0dp : 999dp,
+                radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
                 a11y: .decorative,
             ) as export part guide: Skin<Paint>
         }

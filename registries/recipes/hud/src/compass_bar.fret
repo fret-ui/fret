@@ -79,7 +79,7 @@ export component CompassBar(
     labels: List<String> = [],
     marks: List<CompassMark> = [],
     bearing: Angle = 0deg,
-    label: String = "Compass",
+    label: String = t("fret-ui-hud-compass"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col &compass(

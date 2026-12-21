@@ -5,16 +5,18 @@ use serde_json::{Value, json};
 
 const MAIN: &str = r##"@fret(1)
 import "./helper.fret" as helper
+tokens Surface { bg: Color = #fff; fg: Color = #000 }
 export component Main() {
-    col(w: 320dp, h: 120dp, bg: #fff) {
-        text("Title", color: #000)
+    col(w: 320dp, h: 120dp, bg: $Surface.bg) {
+        text("Title", color: $Surface.fg)
         helper::Message()
     }
 }
 "##;
 const HELPER: &str = r##"@fret(1)
+tokens Copy { fg: Color = #000; muted: Color = #aaa }
 export component Message() {
-    text("Original", color: #000)
+    text("Original", color: $Copy.fg)
 }
 "##;
 
@@ -72,10 +74,13 @@ fn validates_all_touched_sources_and_only_publishes_a_verified_set() {
     fs::write(&helper, HELPER).unwrap();
     let title = replacement("main.fret", MAIN, "Title", "New title");
 
-    for (candidate, expected) in [("text(", "compile"), ("color: #aaa", "text_contrast")] {
+    for (candidate, expected) in [
+        ("text(", "compile"),
+        ("color: $Copy.muted", "text_contrast"),
+    ] {
         let (find, insert) = match expected {
-            "compile" => ("text(\"Original\", color: #000)", candidate.to_owned()),
-            _ => ("color: #000", candidate.to_owned()),
+            "compile" => ("text(\"Original\", color: $Copy.fg)", candidate.to_owned()),
+            _ => ("color: $Copy.fg", candidate.to_owned()),
         };
         let result = edit(
             root,
@@ -162,9 +167,10 @@ fn applies_a_protocol_one_patch_through_the_same_verifier() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let source = r##"@fret(1)
+tokens Surface { bg: Color = #fff }
 state title: String = "Old"
 export component Main() {
-    col(bg: #fff) {
+    col(bg: $Surface.bg) {
         text(title, selectable: false)
     }
 }
@@ -199,9 +205,10 @@ fn budgeted_context_and_machine_fix_can_drive_the_transaction() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let source = r##"@fret(1)
+tokens Surface { bg: Color = #fff; fg: Color = #000 }
 export component Main() {
-    row(bg: #fff) {
-        text("Fret", color: #000, selectable: false)
+    row(bg: $Surface.bg) {
+        text("Fret", color: $Surface.fg, selectable: false)
     }
 }
 "##;
@@ -214,7 +221,7 @@ export component Main() {
     assert!(pack["targets"].to_string().contains("text_input"));
     assert!(pack["contracts"].to_string().contains("<=>"));
 
-    let source = source.replace("row(bg: #fff)", "row() &panel");
+    let source = source.replace("row(bg: $Surface.bg)", "row() &panel");
     fs::write(root.join("main.fret"), &source).unwrap();
     let fixes = report(root, &["check", "main.fret", "--format=json"], false);
     let records = fixes.as_array().unwrap();

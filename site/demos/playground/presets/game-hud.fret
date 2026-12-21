@@ -10,6 +10,11 @@ export tokens FlightTokens as hud {
     hover: Color = #244653
     pressed: Color = #1b3540
     focus: Color = #f4c887
+    radius_xs: Length = 2dp
+    radius_dot: Length = 4dp
+    radius_md: Length = 5dp
+    label_size: Length = 0.75rem
+    heading_size: Length = 1.625rem
 }
 
 export theme light for FlightTokens {
@@ -48,7 +53,7 @@ computed shield_fill: Length = pct(shield_max > 0 ? ratio(shield_sample / shield
 skin ConsoleControl {
     h: clamp(44dp, .fit, 72dp)
     pad_x: 12dp
-    radius: 5dp
+    radius: $hud.radius_md
     bg: $hud.panel
     border: { width: 1px, color: $hud.border }
     when .hover && !.disabled { bg: $hud.hover }
@@ -57,12 +62,12 @@ skin ConsoleControl {
 }
 
 component Meter(label: String, reading: String, tint: Color, level: Size) {
-    col(w: 1fr, pad: 10dp, gap: 6dp, bg: $hud.panel, radius: 5dp)
+    col(w: 1fr, pad: 10dp, gap: 6dp, bg: $hud.panel, radius: $hud.radius_md)
         as export part surface: Skin<Paint> {
-        text(label, color: $hud.muted, font_size: 0.75rem, selectable: false)
+        text(label, color: $hud.muted, font_size: $hud.label_size, selectable: false)
         text(reading, w: .fill, truncate: true, selectable: false)
-        frame(w: .fill, h: 5dp, bg: $hud.track, radius: 2dp, a11y: .decorative) {
-            frame(w: level, h: .fill, bg: tint, radius: 2dp)
+        frame(w: .fill, h: 5dp, bg: $hud.track, radius: $hud.radius_xs, a11y: .decorative) {
+            frame(w: level, h: .fill, bg: tint, radius: $hud.radius_xs)
         }
     }
 }
@@ -97,10 +102,15 @@ export component Demo(is_light: Bool = false) {
         line_height: 1.4x,
     ) @theme(apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : FlightTokens) {
         row(gap: 9dp, align_y: .center) {
-            frame(w: 8dp, h: 8dp, radius: 4dp, bg: $hud.accent, a11y: .decorative)
-            text("FLIGHT TELEMETRY", font_size: 0.75rem, color: $hud.muted, selectable: false)
+            frame(w: 8dp, h: 8dp, radius: $hud.radius_dot, bg: $hud.accent, a11y: .decorative)
+            text(
+                "FLIGHT TELEMETRY",
+                font_size: $hud.label_size,
+                color: $hud.muted,
+                selectable: false,
+            )
         }
-        text("Orbital Relay", font_size: 1.625rem, font_weight: 700, selectable: false)
+        text("Orbital Relay", font_size: $hud.heading_size, font_weight: 700, selectable: false)
         row &meters(w: .fill, gap: 8dp) {
             // Meter order begins.
             Meter &shield(
@@ -123,7 +133,7 @@ export component Demo(is_light: Bool = false) {
         text(
             "SQUAD CALLSIGN · ENTER TO COMMIT",
             color: $hud.muted,
-            font_size: 0.75rem,
+            font_size: $hud.label_size,
             selectable: false,
         )
         CallsignInput &callsign(value <=> callsign using .enter)

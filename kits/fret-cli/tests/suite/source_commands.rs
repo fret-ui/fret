@@ -262,13 +262,14 @@ fn check_publishes_the_five_machine_fixes_and_rechecks_the_result() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("main.fret");
     let source = r#"@fret(1)
+tokens Type { body: Length = 14px }
 enum Axis { Horizontal, Vertical }
 export component Main() wraps headless::Toggle {
     let unused = 2
     let axis: Axis = .Horizonta
     row &host {
         row() as part trigge {
-            text(axis == .Horizontal ? "Wide" : "Tall", font_siz: 14px)
+            text(axis == .Horizontal ? "Wide" : "Tall", font_siz: $Type.body)
             frame(curso: .row_resize) {}
         }
     }
@@ -298,7 +299,7 @@ export component Main() wraps headless::Toggle {
         "let _unused",
         "let axis: Axis = .Horizontal",
         "as part trigger",
-        "font_size: 14px",
+        "font_size: $Type.body",
         "cursor: .row_resize",
     ] {
         assert!(fixed.contains(text), "{fixed}");
@@ -383,8 +384,9 @@ fn check_fix_keeps_inline_values_when_another_entry_supplies_a_skin() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("library.fret");
     let library = r#"@fret(1)
+tokens Surface { base: Color = #fff }
 export component Result(...root: Props<Layout, Paint>) {
-    frame(...root, w: 32px, h: 120px, bg: #fff) {}
+    frame(...root, w: 32px, h: 120px, bg: $Surface.base) {}
 }
 "#;
     fs::write(&path, library).unwrap();
@@ -394,7 +396,8 @@ export component Result(...root: Props<Layout, Paint>) {
         root.path().join("styled.fret"),
         r#"@fret(1)
 import { Result } from "./library.fret"
-skin Tinted { bg: #345 }
+tokens Tint { bg: Color = #345 }
+skin Tinted { bg: $Tint.bg }
 export component Main() { Result(skin: Tinted) }
 "#,
     )

@@ -81,9 +81,9 @@ export skin PopupMotionSkin {
     )
     @animation(
         frames: popup_exit,
-        duration: 100ms,
+        duration: $AppTokens.motion.popup_exit,
         track: "popup.exit",
-        curve: .ease_in,
+        curve: .ease_out,
         phase: .exit,
     )
 }
@@ -91,7 +91,7 @@ export skin PopupMotionSkin {
 export skin ModalMotionSkin {
     @animation(
         frames: modal_enter,
-        duration: 150ms,
+        duration: $AppTokens.motion.modal_enter,
         track: "modal.enter",
         curve: .ease_out,
         phase: .enter,
@@ -100,7 +100,7 @@ export skin ModalMotionSkin {
         frames: modal_exit,
         duration: $AppTokens.motion.normal,
         track: "modal.exit",
-        curve: .ease_in,
+        curve: .ease_out,
         phase: .exit,
     )
 }

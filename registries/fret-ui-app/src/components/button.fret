@@ -343,7 +343,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
             icon($Icons.refresh, size: 16dp, a11y: .decorative)
                 @animation(
                     frames: rotate_loading,
-                    duration: 800ms,
+                    duration: $AppTokens.motion.spin,
                     track: "loading",
                     iterations: .infinite,
                     curve: .linear,

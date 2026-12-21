@@ -22,7 +22,7 @@ export component Skeleton(
         when !$env.prefers_reduced_motion && !$env.prefers_high_contrast {
             @animation(
                 frames: skeleton_pulse,
-                duration: 900ms,
+                duration: $AppTokens.motion.skeleton_pulse,
                 iterations: .infinite,
                 direction: .alternate,
                 track: "skeleton.pulse",

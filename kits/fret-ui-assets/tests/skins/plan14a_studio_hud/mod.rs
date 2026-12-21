@@ -145,7 +145,7 @@ fn compile_with_cues(imports: &str, body: &str, cue: Option<&str>) -> Arc<Compil
             state query: String = ""
             col(w: 100%, h: 100%, gap: 10px, pad: 8px) {{
                 {body}
-                button(key: "other", a11y_label: "Other player", w: 124px, h: 28px)
+                button(key: "other", a11y_label: "Other player", w: 124px, h: 28px) as part other
             }}
         }}
         "#

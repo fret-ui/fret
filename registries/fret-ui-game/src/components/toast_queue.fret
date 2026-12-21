@@ -16,10 +16,10 @@ export struct GameToast {
 
 export component ToastQueue(
     notifications: List<GameToast> = [],
-    label: String = "Notifications",
-    achievement_label: String = "Achievement",
-    loot_label: String = "Loot",
-    system_label: String = "System",
+    label: String = t("fret-ui-game-notifications"),
+    achievement_label: String = t("fret-ui-game-achievement"),
+    loot_label: String = t("fret-ui-game-loot"),
+    system_label: String = t("fret-ui-game-system"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col &queue(
@@ -62,8 +62,8 @@ export component ToastQueue(
                 @animation(
                     frames: hud_fade_out,
                     track: "departure",
-                    duration: 150ms,
-                    curve: .ease_in,
+                    duration: $GameTokens.motion.toast_exit,
+                    curve: .ease_out,
                     phase: .exit,
                 )
                 as export part notice: Skin<Paint, Typography, Motion> {

@@ -591,6 +591,9 @@ export tokens StudioTokens as st {
         md: Length = 12dp
         lg: Length = 16dp
     }
+    radius {
+        sm: Length = 4dp
+    }
     type {
         body_md: TextStyle = { font_family: "Inter", font_size: 0.875rem, font_weight: 400, line_height: 1.4x }
         kicker: TextStyle = { font_family: "JetBrains Mono", font_size: 0.75rem, font_weight: 500, line_height: 1.5x }
@@ -615,7 +618,7 @@ export(package) extern readonly active_node: SceneNode? = "studio.active_node"
 export(package) action select_node(id: RowKey) = "studio.select"
 
 skin BaseRowSkin {
-    radius: 4dp
+    radius: $st.radius.sm
     pad_x: $st.space.sm
     when .hover { bg: $st.surface.hover }
 }
@@ -726,6 +729,21 @@ export struct TransferSlotItem {
     reservation_code: Secret<String>
 }
 
+tokens SlotTokens as slot_ui {
+    rarity {
+        epic: Color = #aa75e6
+        legendary: Color = #ffd166
+        legendary_ink: Color = #0b0d12
+    }
+    radius {
+        badge: Length = 3dp
+    }
+    font {
+        badge: Length = 0.65rem
+        hotkey: Length = 0.7rem
+    }
+}
+
 export skin AbilitySlotSkin(rarity: Rarity? = .Common, state: SlotState = .Ready) {
     size: 64dp
     pad: 4dp
@@ -736,8 +754,8 @@ export skin AbilitySlotSkin(rarity: Rarity? = .Common, state: SlotState = .Ready
     font_family: $GameTokens.font
     cursor: .pointer
 
-    when rarity == .Epic { border_color: #aa75e6 }
-    when rarity == .Legendary { border_color: #ffd166 }
+    when rarity == .Epic { border_color: $slot_ui.rarity.epic }
+    when rarity == .Legendary { border_color: $slot_ui.rarity.legendary }
     when .hover && state != .Locked {
         bg: $GameTokens.band
         transform: { scale: 1.04 }
@@ -748,13 +766,13 @@ export skin AbilitySlotSkin(rarity: Rarity? = .Common, state: SlotState = .Ready
 
     part badge {
         pad_x: 4dp
-        radius: 3dp
-        font_size: 0.65rem
+        radius: $slot_ui.radius.badge
+        font_size: $slot_ui.font.badge
         font_weight: 700
-        when rarity == .Legendary { bg: #ffd166; color: #0b0d12 }
+        when rarity == .Legendary { bg: $slot_ui.rarity.legendary; color: $slot_ui.rarity.legendary_ink }
     }
     part hotkey {
-        font_size: 0.7rem
+        font_size: $slot_ui.font.hotkey
         color: $GameTokens.muted
         when state == .Cooldown || state == .Oom { opacity: 0.35 }
         when .hover { color: $GameTokens.ink } // projects automatically from host stack .hover
@@ -812,6 +830,7 @@ import { GameTokens } from "@fret_ui/game"
 
 tokens CombatIcons as combat {
     threat_arc: AssetRef<Icon> = "assets/threat_arc.png"
+    cutin_title: Length = 2rem
 }
 
 component ProgressBar(value: Ratio, ...root: Props<Layout>) {
@@ -872,7 +891,7 @@ export component PhantomHud() {
                 pad_y: 16dp,
                 bg: linear_rgba($env.hdr_headroom, 0.12, 0.04, 1.0),
             ) @portal(to: &root) {
-                text("RIFT OPEN", font_size: 2rem, font_weight: 800, line_height: 1.1x, letter_spacing: 0.08rem)
+                text("RIFT OPEN", font_size: $combat.cutin_title, font_weight: 800, line_height: 1.1x, letter_spacing: 0.08rem)
             }
         }
     }

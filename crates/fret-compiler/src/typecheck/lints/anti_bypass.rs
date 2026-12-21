@@ -1,6 +1,6 @@
 use super::{
-    AstNode, BuiltinDirective, Expr, Lints, actual, ast, component_call, dot, literal,
-    milliseconds, name, named_argument, named_part, surfaces, text_layout,
+    AstNode, BuiltinDirective, Expr, Lints, actual, ast, component_call, dot, key, literal,
+    milliseconds, name, named_argument, surfaces, text_layout,
 };
 
 const DURATION: &str = "no_raw_duration";
@@ -38,6 +38,21 @@ fn primitive(component: &ast::Component) -> bool {
         })
 }
 
+// A node attached as a named non-root part (e.g. `as part trigger`,
+// `as export part close`, `as export part row`, `as export part option`) is
+// projected by an owning controller or public part contract; wrapping it in
+// `headless::Button` would trigger a controller projection conflict.
+fn has_non_root_part(node: &ast::Node) -> bool {
+    node.parts()
+        .any(|part| key(part.name()).as_deref().is_some_and(|p| p != "root"))
+}
+
+fn raw_button_disallowed(source: super::Source<'_>, manifest: &crate::PackageManifest) -> bool {
+    manifest.role == crate::PackageRole::Library
+        || source.resolve("Button").is_some()
+        || source.resolve("IconButton").is_some()
+}
+
 fn icon_button(source: super::Source<'_>, node: &ast::Node, tag: &str) -> bool {
     if tag == "button" {
         return !surfaces::has_content(node) && actual(node, "label").is_none();
@@ -54,7 +69,11 @@ fn icon_button(source: super::Source<'_>, node: &ast::Node, tag: &str) -> bool {
 impl Lints<'_, '_> {
     pub(super) fn raw_duration(&mut self, directive: &ast::DirectiveAttachment) {
         if self.enabled(DURATION)
-            && directive.builtin() == Some(BuiltinDirective::Transition)
+            && self.manifest.role != crate::PackageRole::Mod
+            && matches!(
+                directive.builtin(),
+                Some(BuiltinDirective::Transition | BuiltinDirective::Animation)
+            )
             && let Some(duration) = named_argument(directive, "duration")
             && literal(&duration).is_some()
             && milliseconds(self.source, &duration).is_some_and(|ms| ms > 0.0)
@@ -62,7 +81,7 @@ impl Lints<'_, '_> {
             self.emit(
                 DURATION,
                 duration.syntax(),
-                "use a Duration token for nonzero transition timing",
+                "use a Duration token for nonzero transition or animation timing",
             );
         }
     }
@@ -111,6 +130,7 @@ impl Lints<'_, '_> {
     pub(super) fn component_conventions(&mut self, component: &ast::Component) -> (bool, bool) {
         let copy = self.enabled(COPY)
             && self.manifest.role == crate::PackageRole::Library
+            && self.manifest.i18n.is_some()
             && component.visibility().is_some_and(|v| !v.is_package());
         let contrast = self.enabled(CONTRAST);
         if (copy || contrast)
@@ -124,7 +144,20 @@ impl Lints<'_, '_> {
                     && !param.name().map(name).is_some_and(|id| {
                         matches!(
                             id.as_str(),
-                            "key" | "id" | "path" | "icon" | "url" | "lang" | "font_family"
+                            "key"
+                                | "id"
+                                | "path"
+                                | "icon"
+                                | "url"
+                                | "lang"
+                                | "font_family"
+                                | "visibility"
+                                | "content_padding"
+                                | "overscroll"
+                                | "collision"
+                                | "commit"
+                                | "mode"
+                                | "cue_haptic"
                         ) || id.ends_with("_key")
                             || id.ends_with("_id")
                     })
@@ -151,9 +184,9 @@ impl Lints<'_, '_> {
             self.copy(actual(node, "a11y_label"));
         }
         if shell
-            && (tag == "button"
+            && !has_non_root_part(node)
+            && ((tag == "button" && raw_button_disallowed(self.source, self.manifest))
                 || matches!(tag.as_str(), "row" | "col" | "frame") && click_handler(node))
-            && named_part(node, "trigger").is_none()
         {
             self.emit(
                 SHELL,

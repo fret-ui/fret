@@ -1,6 +1,10 @@
 @fret(1)
+tokens KnobTokens as knob {
+    surface: Color = #27344f
+    dial: Color = #ffffff
+}
 export component Main() wraps headless::Knob {
-    row &knob(w: 120dp, h: 48dp, bg: #27344f, a11y_label: "Studio knob") {
-        box &dial(w: 24dp, h: 24dp, bg: #ffffff) as export part dial: Skin<Paint>
+    row &knob(w: 120dp, h: 48dp, bg: $knob.surface, a11y_label: "Studio knob") {
+        box &dial(w: 24dp, h: 24dp, bg: $knob.dial) as export part dial: Skin<Paint>
     }
 }

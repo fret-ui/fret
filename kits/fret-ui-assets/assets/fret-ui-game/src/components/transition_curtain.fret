@@ -7,7 +7,7 @@ import { HudLabel, HudTypography, hud_fade_in, hud_fade_out } from "./primitives
 
 export component TransitionCurtain(
     covered: Bool = false,
-    label: String = "Loading",
+    label: String = t("fret-ui-game-loading"),
     tip: String = "",
     loading_text: String? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
@@ -41,12 +41,17 @@ export component TransitionCurtain(
                     a11y_label: label,
                     aria_busy: true,
                 )
-                    @animation(frames: hud_fade_in, track: "cover", duration: 180ms, phase: .enter)
+                    @animation(
+                        frames: hud_fade_in,
+                        track: "cover",
+                        duration: $GameTokens.motion.curtain,
+                        phase: .enter,
+                    )
                     @animation(
                         frames: hud_fade_out,
                         track: "uncover",
-                        duration: 180ms,
-                        curve: .ease_in,
+                        duration: $GameTokens.motion.curtain,
+                        curve: .ease_out,
                         phase: .exit,
                     )
                     as export part cover: Skin<Paint, Typography, Motion> {

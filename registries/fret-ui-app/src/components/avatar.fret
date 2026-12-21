@@ -8,7 +8,7 @@ export component Avatar(
     initials: String = "",
     texture: AssetRef<Image>? = null,
     image_error: Bool = false,
-    size: Length = max(2rem, $AppDensityTokens.control.height),
+    size: Length = max($AppTokens.avatar.size, $AppDensityTokens.control.height),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     stack(

@@ -41,14 +41,14 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Left || (edge == .Start && !.rtl) || (edge == .End && .rtl) {
         @animation(
             frames: left_enter,
-            duration: 240ms,
+            duration: $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
         )
         @animation(
             frames: left_exit,
-            duration: 180ms,
+            duration: $AppTokens.motion.edge_exit,
             track: "edge.exit",
             curve: .ease_in,
             phase: .exit,
@@ -57,14 +57,14 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Right || (edge == .End && !.rtl) || (edge == .Start && .rtl) {
         @animation(
             frames: right_enter,
-            duration: 240ms,
+            duration: $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
         )
         @animation(
             frames: right_exit,
-            duration: 180ms,
+            duration: $AppTokens.motion.edge_exit,
             track: "edge.exit",
             curve: .ease_in,
             phase: .exit,
@@ -75,14 +75,14 @@ skin EdgeMotion(edge: OverlayEdge) {
         radius_top_end: 0dp
         @animation(
             frames: top_enter,
-            duration: 240ms,
+            duration: $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
         )
         @animation(
             frames: top_exit,
-            duration: 180ms,
+            duration: $AppTokens.motion.edge_exit,
             track: "edge.exit",
             curve: .ease_in,
             phase: .exit,
@@ -93,14 +93,14 @@ skin EdgeMotion(edge: OverlayEdge) {
         radius_bottom_end: 0dp
         @animation(
             frames: bottom_enter,
-            duration: 240ms,
+            duration: $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
         )
         @animation(
             frames: bottom_exit,
-            duration: 180ms,
+            duration: $AppTokens.motion.edge_exit,
             track: "edge.exit",
             curve: .ease_in,
             phase: .exit,

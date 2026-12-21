@@ -5,14 +5,22 @@ extern readonly shield_max: Number = "hud.shield_max"
 
 action shield_details() = "hud.shield_details"
 
+tokens ShieldTokens as hud {
+    surface: Color = #152137
+    ink: Color = #eef6fc
+    track: Color = #233047
+    fill: Color = #78d9ed
+    action: Color = #2c4163
+}
+
 export component ShieldHud() {
     let fraction = shield_max > 0.0 ? clamp(0.0, shield / shield_max, 1.0) : 0.0
 
-    col(w: 220dp, pad: 12dp, gap: 6dp, bg: #152137, color: #eef6fc, font_numeric: .tabular) {
+    col(w: 220dp, pad: 12dp, gap: 6dp, bg: $hud.surface, color: $hud.ink, font_numeric: .tabular) {
         stack(
             w: 1fr,
             h: 8dp,
-            bg: #233047,
+            bg: $hud.track,
             role: .meter,
             a11y_label: "Shield",
             aria_valuemin: 0,
@@ -22,7 +30,7 @@ export component ShieldHud() {
             frame(
                 w: .fill,
                 h: .fill,
-                bg: #78d9ed,
+                bg: $hud.fill,
                 transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                 a11y: .decorative,
             )
@@ -34,7 +42,7 @@ export component ShieldHud() {
             h: clamp(28dp, .fit, 56dp),
             align_y: .center,
             pad_x: 8dp,
-            bg: #2c4163,
+            bg: $hud.action,
         ) {
             on press => emit shield_details()
             text("Shield details", selectable: false)

@@ -94,7 +94,7 @@ component RadialMenuView(
         skin: HudFocusSkin,
         bg: $GameTokens.panel,
         border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-        radius: $GameTokens.radius == 0dp ? 0dp : 999dp,
+        radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
         overflow: .clip,
         hit: .opaque,
         role: .menu,
@@ -110,12 +110,17 @@ component RadialMenuView(
         cue_asset: feedback?.asset,
         cue_haptic: feedback?.haptic ?? "light",
     )
-        @animation(frames: hud_fade_in, track: "arrival", duration: 140ms, phase: .enter)
+        @animation(
+            frames: hud_fade_in,
+            track: "arrival",
+            duration: $GameTokens.motion.popup_enter,
+            phase: .enter,
+        )
         @animation(
             frames: hud_fade_out,
             track: "departure",
             duration: $GameTokens.motion.normal,
-            curve: .ease_in,
+            curve: .ease_out,
             phase: .exit,
         )
         as export part wheel: Skin<Paint, Typography, Motion> {
@@ -134,7 +139,7 @@ component RadialMenuView(
                     anchor: .center,
                     border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
                     border_style: .dashed,
-                    radius: 999dp,
+                    radius: $GameTokens.round_radius,
                     hit: .none,
                     a11y: .decorative,
                 )

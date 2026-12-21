@@ -8,12 +8,12 @@ import { HudLabel, HudPanelSkin, HudProgress, hud_fade_in, hud_fade_out } from "
 export enum ObjectiveUrgency { Normal, Urgent, Complete }
 
 export component ObjectiveBanner(
-    title: String = "Objective",
+    title: String = t("fret-ui-game-objective"),
     progress: Number = 0.0,
     urgency: ObjectiveUrgency = .Normal,
-    normal_label: String = "In progress",
-    urgent_label: String = "Urgent",
-    complete_label: String = "Complete",
+    normal_label: String = t("fret-ui-game-objective-progress"),
+    urgent_label: String = t("fret-ui-game-objective-urgent"),
+    complete_label: String = t("fret-ui-game-objective-complete"),
     shown: Bool = true,
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
@@ -45,12 +45,17 @@ export component ObjectiveBanner(
                 role: .group,
                 a11y_label: title,
             )
-                @animation(frames: hud_fade_in, track: "arrival", duration: 140ms, phase: .enter)
+                @animation(
+                    frames: hud_fade_in,
+                    track: "arrival",
+                    duration: $GameTokens.motion.popup_enter,
+                    phase: .enter,
+                )
                 @animation(
                     frames: hud_fade_out,
                     track: "departure",
                     duration: $GameTokens.motion.normal,
-                    curve: .ease_in,
+                    curve: .ease_out,
                     phase: .exit,
                 )
                 as export part banner: Skin<Paint, Typography, Motion> {

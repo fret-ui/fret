@@ -12,12 +12,17 @@ extern active_document: RowKey? = "editor.active_document"
 
 action close_document(document: RowKey) = "editor.close_document"
 
+tokens DockTokens as dock {
+    handle: Color = #394253
+    active_tab: Color = #31476c
+}
+
 component SplitPane(inout! value: Number, ...root: Props<Layout>) wraps headless::SplitPane {
     row(...root, gap: 6dp) {
         col(w: fr(value)) as part first {
             slot first
         }
-        frame(w: 6dp, h: .fill, bg: #394253) as part handle
+        frame(w: 6dp, h: .fill, bg: $dock.handle) as part handle
         col(w: fr(1.0 - value)) as part second {
             slot second
         }
@@ -30,7 +35,7 @@ component DockTabBar(tabs: List<DockTab>, inout! active: RowKey?) wraps headless
     row(gap: 4dp, a11y_label: "Documents") as part strip {
         for tab in tabs key tab.id {
             row &tab_row(gap: 4dp, pad: 4dp, item_key: tab.id) as part tab {
-                when tab.id == active { bg: #31476c }
+                when tab.id == active { bg: $dock.active_tab }
                 on press => emit write_intent(active, tab.id)
                 text(tab.dirty ? f"{tab.label} •" : tab.label, selectable: false)
                 if tab.closable {

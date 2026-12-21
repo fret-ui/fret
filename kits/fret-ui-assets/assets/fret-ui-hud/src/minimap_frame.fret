@@ -2,13 +2,13 @@
 import { GameTokens, GameViewportTokens, HudButton, HudLabel, HudPanelSkin } from "@fret_ui/game"
 
 export component MinimapFrame(
-    label: String = "Minimap",
+    label: String = t("fret-ui-hud-minimap"),
     coordinates: String = "",
     north_label: String = "N",
     north_bearing: Angle = 0deg,
     render_id: Int? = null,
-    zoom_in_label: String = "Zoom in",
-    zoom_out_label: String = "Zoom out",
+    zoom_in_label: String = t("fret-ui-hud-minimap-zoom-in"),
+    zoom_out_label: String = t("fret-ui-hud-minimap-zoom-out"),
     can_zoom_in: Bool = true,
     can_zoom_out: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,

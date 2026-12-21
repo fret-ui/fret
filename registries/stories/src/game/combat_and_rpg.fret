@@ -6,6 +6,10 @@ import "@fret_ui/game" as game
 
 import "@fret_ui/hud_recipes" as hud
 
+tokens CombatStoryTokens {
+    inventory_caption: Length = 0.75rem
+}
+
 // The host publishes InventoryGrid cells in row-major order with stable 1-based keys.
 // Input events carry cell keys. Occupant IDs follow items when they move.
 struct InventoryShowcaseView {
@@ -113,7 +117,12 @@ component InventoryShowcase() {
                     on transfer(intent) => emit inventory_transfer(intent)
                     on cancel(cell) => emit inventory_cancel(cell)
                     fill face(item: cell) {
-                        col(w: .fill, align_y: .center, font_size: 0.75rem, hit: .none) {
+                        col(
+                            w: .fill,
+                            align_y: .center,
+                            font_size: $CombatStoryTokens.inventory_caption,
+                            hit: .none,
+                        ) {
                             if cell.conflict {
                                 text(
                                     "×",

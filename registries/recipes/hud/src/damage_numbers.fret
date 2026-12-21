@@ -16,7 +16,7 @@ export struct DamageNumber {
 /// GameHudMount projects damage numbers into these fixed pane-local slots.
 export component DamageNumberPool(
     values: List<DamageNumber> = [],
-    label: String = "Combat damage",
+    label: String = t("fret-ui-hud-combat-damage"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::GameDamageNumbers {
     stack &pool(

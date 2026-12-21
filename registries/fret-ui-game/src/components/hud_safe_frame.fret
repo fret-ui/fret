@@ -18,8 +18,8 @@ export enum HudViewport { Desktop, Handheld, Tv }
 export component HudSafeFrame(
     band: HudSafeBand = .Action,
     viewport: HudViewport? = null,
-    high_contrast: Bool = $env.prefers_high_contrast,
-    label: String = "HUD safe area",
+    high_contrast: Bool? = null,
+    label: String = t("fret-ui-game-safe-area"),
     respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
@@ -37,7 +37,7 @@ export component HudSafeFrame(
         @theme(
             apply: [
                 viewport == HudViewport::Desktop ? desktop : viewport == HudViewport::Handheld ? handheld : viewport == HudViewport::Tv ? tv : null,
-                high_contrast ? hud_high_contrast : null,
+                (high_contrast ?? ($env.prefers_high_contrast || $GameTokens.high_contrast)) ? hud_high_contrast : null,
             ],
         )
         as export part root: Skin<Paint> {

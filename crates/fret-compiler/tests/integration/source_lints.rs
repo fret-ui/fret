@@ -2519,7 +2519,7 @@ fn unbounded_dialog_and_dead_event_are_reported_at_the_owner() {
     let fixed = check(
         &source.replace(
             "360dp)",
-            "clamp(0dp, 360dp, 100vw)) { on click => emit self::close() }",
+            "clamp(0dp, 360dp, 100vw)) { on dismiss => emit self::close() }",
         ),
         levels,
     );
@@ -2870,7 +2870,7 @@ fn unbounded_scroll_for_loop_checks_direct_inputs_and_virtual_identity() {
 }
 
 #[test]
-fn design_token_rules_are_opt_in_for_nodes_and_skins() {
+fn design_token_rules_warn_by_default_for_nodes_and_skins() {
     for (rule, property) in [
         ("no_raw_color", "color: #ff0"),
         ("no_raw_font_size", "font_size: 14dp"),
@@ -2880,10 +2880,9 @@ fn design_token_rules_are_opt_in_for_nodes_and_skins() {
             format!("export component App() {{ row({property}) }}"),
             format!("skin Raw {{ {property} }} export component App() {{ row(skin: Raw) }}"),
         ] {
-            assert_lint_levels(rule, &source, None);
+            assert_lint_levels(rule, &source, Some(Severity::Warning));
         }
     }
-    let config = "no_raw_color = 'warn'\nno_raw_radius = 'warn'\nno_raw_font_size = 'warn'";
     let clean = check(
         r#"
         tokens Palette as palette { paint: Color = #fff; curve: Length = 4dp; size: Length = 12dp }
@@ -2896,7 +2895,7 @@ fn design_token_rules_are_opt_in_for_nodes_and_skins() {
                 row(bg: srgba(1.0, 0.0, 0.0, 0.0), radius: 0px)
             }
         }"#,
-        config,
+        "",
     );
     assert!(clean.fretb.is_some(), "{:#?}", clean.diagnostics);
     for rule in ["no_raw_color", "no_raw_radius", "no_raw_font_size"] {
@@ -2911,7 +2910,7 @@ fn design_token_rules_are_opt_in_for_nodes_and_skins() {
     ] {
         let output = check(
             &format!("export component App() {{ frame(bg: {paint}) }}"),
-            config,
+            "",
         );
         assert!(output.fretb.is_some(), "{paint} {:#?}", output.diagnostics);
         assert_eq!(

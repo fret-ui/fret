@@ -24,7 +24,7 @@ component PartyBadge(label: String, ink: Color) {
         label,
         pad_x: $GameTokens.space_xs,
         bg: $GameTokens.curtain,
-        radius: $GameTokens.radius == 0dp ? 0dp : 3dp,
+        radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.marker_radius,
         color: ink,
         overflow_wrap: .anywhere,
         selectable: false,
@@ -32,11 +32,11 @@ component PartyBadge(label: String, ink: Color) {
 }
 
 export component PartyFrame(
-    label: String = "Party",
+    label: String = t("fret-ui-game-party"),
     members: List<PartyMember> = [],
-    leader_label: String = "Leader",
-    downed_label: String = "Downed",
-    health_label: String = "Health",
+    leader_label: String = t("fret-ui-game-party-leader"),
+    downed_label: String = t("fret-ui-game-party-downed"),
+    health_label: String = t("fret-ui-game-vital-health"),
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {

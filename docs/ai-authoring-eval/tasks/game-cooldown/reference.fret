@@ -7,16 +7,23 @@ extern readonly total: Number = "hud.cooldown_total"
 
 action activate_ability(u64) = "hud.activate_ability"
 
+tokens CooldownTokens as hud {
+    ink: Color = #f8fafc
+    action: Color = #30394a
+    track: Color = #202331
+    fill: Color = #e6ad61
+}
+
 export component AbilityCooldown() {
     let fraction = total > 0.0 ? clamp(0.0, remaining / total, 1.0) : 0.0
 
-    col(w: 160dp, gap: 4dp, color: #f8fafc, font_numeric: .tabular) {
+    col(w: 160dp, gap: 4dp, color: $hud.ink, font_numeric: .tabular) {
         row &activate(
             role: .button,
             a11y_label: "Activate Rift",
             disabled: remaining > 0.0,
             pad: 8dp,
-            bg: #30394a,
+            bg: $hud.action,
         ) {
             on press => {
                 if remaining <= 0.0 {
@@ -28,7 +35,7 @@ export component AbilityCooldown() {
         stack(
             w: 1fr,
             h: 6dp,
-            bg: #202331,
+            bg: $hud.track,
             role: .progressbar,
             a11y_label: "Cooldown remaining",
             aria_valuemin: 0,
@@ -38,7 +45,7 @@ export component AbilityCooldown() {
             frame(
                 w: .fill,
                 h: .fill,
-                bg: #e6ad61,
+                bg: $hud.fill,
                 transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                 a11y: .decorative,
             )

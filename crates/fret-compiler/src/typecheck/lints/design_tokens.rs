@@ -226,6 +226,9 @@ impl Lints<'_, '_> {
                 return;
             };
         let Some(value) = value else { return };
+        if is_business_param {
+            return;
+        }
         let expressions = || value.syntax().descendants().filter_map(Expr::cast);
         if self.enabled(COLOR) && expressions().any(|expr| raw_color(self.source, &expr)) {
             self.emit(
@@ -233,9 +236,6 @@ impl Lints<'_, '_> {
                 site,
                 "use a color token for component and skin paint",
             );
-        }
-        if is_business_param {
-            return;
         }
         let Some(property) = property else { return };
         let (rule, help) = match property.as_str() {

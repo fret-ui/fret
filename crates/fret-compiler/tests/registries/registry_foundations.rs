@@ -235,9 +235,9 @@ fn registry_components_can_import_themes_from_a_sibling_directory() {
 import { AppTokens } from "../themes/light.fret"
 import { dark } from "../themes/dark.fret"
 
-export component ThemeProbe() {
+export component ThemeProbe(label: String) {
     frame(bg: $AppTokens.surface.base) @theme(apply: dark) {
-        text("Probe", text_style: $AppTokens.font.body)
+        text(label, text_style: $AppTokens.font.body)
     }
 }
 "#,
@@ -271,7 +271,7 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        406,
+        427,
         "expected all 7 foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
@@ -524,7 +524,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
     assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
-    assert_eq!(base_slots, 421);
+    assert_eq!(base_slots, 442);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());
 }

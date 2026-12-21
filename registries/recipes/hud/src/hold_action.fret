@@ -97,7 +97,7 @@ export component HoldAction(
                         )
                             @animation(
                                 frames: show_confirm,
-                                duration: 500ms,
+                                duration: $GameTokens.motion.hold_confirm,
                                 track: "hold_confirm",
                                 restart: confirmations,
                                 reduced_motion: .keep,

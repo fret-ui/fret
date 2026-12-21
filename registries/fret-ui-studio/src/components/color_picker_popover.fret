@@ -472,16 +472,16 @@ export component ColorPickerPopover(
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: 120ms,
+                duration: $StudioTokens.motion.popup_enter,
                 track: "studio.color_picker.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: 100ms,
+                duration: $StudioTokens.motion.popup_exit,
                 track: "studio.color_picker.exit",
-                curve: .ease_in,
+                curve: .ease_out,
                 phase: .exit,
             ) {
             on dismiss => {

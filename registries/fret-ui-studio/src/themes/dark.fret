@@ -67,6 +67,8 @@ export tokens StudioTokens as studio {
         invalid_color: Color = $studio.status.danger
     }
     motion {
+        popup_enter: Duration = 120ms
+        popup_exit: Duration = 100ms
         hover_duration: Duration = 80ms
         popup_duration: Duration = 90ms
         tooltip_delay: Duration = 450ms

@@ -14,21 +14,31 @@ action jump(u64) = "replay.jump"
 
 action sync_index(track: String, markers: List<ReplayMarker>) = "replay.index"
 
+tokens ReplayTokens as replay {
+    action: Color = #30394a
+    ink: Color = #f8fafc
+}
+
 export component MarkerBridge() {
-    row(gap: 8dp, color: #f8fafc) {
-        row &pause(role: .button, a11y_label: "Pause", pad: 8dp, bg: #30394a) {
+    row(gap: 8dp, color: $replay.ink) {
+        row &pause(role: .button, a11y_label: "Pause", pad: 8dp, bg: $replay.action) {
             on press => emit pause()
             text("Pause", selectable: false)
         }
-        row &clear_note(role: .button, a11y_label: "Clear note", pad: 8dp, bg: #30394a) {
+        row &clear_note(role: .button, a11y_label: "Clear note", pad: 8dp, bg: $replay.action) {
             on press => emit note(null)
             text("Clear note", selectable: false)
         }
-        row &jump(role: .button, a11y_label: "Jump to last tick", pad: 8dp, bg: #30394a) {
+        row &jump(role: .button, a11y_label: "Jump to last tick", pad: 8dp, bg: $replay.action) {
             on press => emit jump(18_446_744_073_709_551_615u64)
             text("Jump to last tick", selectable: false)
         }
-        row &sync_index(role: .button, a11y_label: "Sync marker index", pad: 8dp, bg: #30394a) {
+        row &sync_index(
+            role: .button,
+            a11y_label: "Sync marker index",
+            pad: 8dp,
+            bg: $replay.action,
+        ) {
             on press => emit sync_index(track: "main", markers: markers)
             text("Sync marker index", selectable: false)
         }

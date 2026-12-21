@@ -1,5 +1,6 @@
 @fret(1)
 
+tokens Palette { exposed: Color = #123456 }
 skin KeyedSkin { opacity: 0.8 }
 component Child(...root: Props<Paint>) {
     box &keyed(skin: KeyedSkin(), ...root) as export part endpoint: Skin<Paint>
@@ -10,7 +11,7 @@ component Wrapper(...root: Props<Paint>) {
 component Unkeyed(...root: Props<Layout>) { box &forwarded(...root) }
 export component Main() {
     row {
-        Wrapper() { override part exposed { bg: #123456 } }
+        Wrapper() { override part exposed { bg: $Palette.exposed } }
         Unkeyed(w: 32px)
     }
 }

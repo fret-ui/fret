@@ -13,17 +13,17 @@ export struct CastTick {
 export enum CastStatus { Casting, Interrupted, Failed, Completed }
 
 export component CastBar(
-    spell: String = "Casting",
+    spell: String = t("fret-ui-game-casting"),
     progress: Number = 0.0,
     remaining_seconds: Number = 0.0,
     interruptible: Bool = true,
     channel_ticks: List<CastTick> = [],
-    interruptible_label: String = "Interruptible",
-    shielded_label: String = "Shielded",
+    interruptible_label: String = t("fret-ui-game-interruptible"),
+    shielded_label: String = t("fret-ui-game-shielded"),
     status: CastStatus = .Casting,
-    interrupted_label: String = "Interrupted",
-    failed_label: String = "Failed",
-    completed_label: String = "Completed",
+    interrupted_label: String = t("fret-ui-game-interrupted"),
+    failed_label: String = t("fret-ui-game-cast-failed"),
+    completed_label: String = t("fret-ui-game-cast-completed"),
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {

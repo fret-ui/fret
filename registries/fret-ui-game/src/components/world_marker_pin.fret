@@ -8,7 +8,7 @@ import { HudTypography } from "./primitives.fret"
 import { Faction, faction_ink } from "./scoreboard.fret"
 
 export component WorldMarkerPin(
-    label: String = "Objective",
+    label: String = t("fret-ui-game-objective"),
     distance: String = "",
     faction: Faction = .Neutral,
     offscreen: Bool = false,

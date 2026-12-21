@@ -17,19 +17,44 @@ action hud_scan() = "hud.scan"
 
 action hud_shield() = "hud.shield"
 
+tokens HudChrome as chrome {
+    surface {
+        panel: Color = #182637
+        skill: Color = #172c3c
+        skill_hover: Color = #244154
+        skill_pressed: Color = #0e594f
+        field: Color = #132332
+    }
+    border {
+        control: Color = #354f66
+    }
+    radius {
+        sm: Length = 6px
+        md: Length = 9px
+    }
+    font {
+        xs: Length = 12px
+        kicker: Length = 13px
+        body: Length = 14px
+        skill: Length = 16px
+        status: Length = 21px
+        title: Length = 34px
+    }
+}
+
 skin HudSkill {
     w: 1fr
     h: clamp(52px, .fit, 72px)
     align_x: .center
     align_y: .center
-    border: { width: 2px, color: #354f66 }
-    radius: 9px
-    bg: #172c3c
+    border: { width: 2px, color: $chrome.border.control }
+    radius: $chrome.radius.md
+    bg: $chrome.surface.skill
     color: $HudTokens.text
-    font_size: 16px
+    font_size: $chrome.font.skill
     text_align: .center
-    when .hover { bg: #244154 }
-    when .pressed { bg: #0e594f }
+    when .hover { bg: $chrome.surface.skill_hover }
+    when .pressed { bg: $chrome.surface.skill_pressed }
     when .focused { border_color: $HudTokens.accent }
     when .focus_visible { bg: $HudTokens.focus }
 }
@@ -38,17 +63,17 @@ skin CrewNote {
     w: 1fr
     h: clamp(48px, .fit, 72px)
     pad: 10px
-    font_size: 14px
+    font_size: $chrome.font.body
     color: $HudTokens.text
-    bg: #132332
-    border: { width: 1px, color: #354f66 }
-    radius: 6px
+    bg: $chrome.surface.field
+    border: { width: 1px, color: $chrome.border.control }
+    radius: $chrome.radius.sm
     when .focused { border_color: $HudTokens.accent }
 }
 
 skin LogLine {
     h: 18px
-    font_size: 12px
+    font_size: $chrome.font.xs
     color: $HudTokens.muted
 }
 
@@ -62,7 +87,7 @@ export component PlayerHud() {
             w: clamp(0px, 100%, 552px),
             pad: 20px,
             gap: 8px,
-            bg: #182637,
+            bg: $chrome.surface.panel,
             bg_image: {
                 src: atlas,
                 slice: {
@@ -73,20 +98,30 @@ export component PlayerHud() {
                 },
             },
         ) {
-            text("ORBITAL STATION / 07", h: 20px, font_size: 13px, color: $HudTokens.accent)
+            text(
+                "ORBITAL STATION / 07",
+                h: 20px,
+                font_size: $chrome.font.kicker,
+                color: $HudTokens.accent,
+            )
             text &title(
                 "Field operations",
                 key: "title",
                 h: 44px,
-                font_size: 34px,
+                font_size: $chrome.font.title,
                 font_weight: 700,
             )
             row(h: 128px, gap: 20px, align_y: .center) {
                 frame &cooldown(key: "cooldown", w: 128px, h: 128px, hit: .none)
                     @material("hud_glow.wgsl")
                 col(w: 1fr, gap: 6px) {
-                    text("SYSTEM COOLDOWN", h: 24px, font_size: 14px, color: $HudTokens.muted)
-                    text(status, h: 30px, color: $HudTokens.accent, font_size: 21px)
+                    text(
+                        "SYSTEM COOLDOWN",
+                        h: 24px,
+                        font_size: $chrome.font.body,
+                        color: $HudTokens.muted,
+                    )
+                    text(status, h: 30px, color: $HudTokens.accent, font_size: $chrome.font.status)
                 }
             }
             row &upper(key: "upper", gap: 12px) {
@@ -115,8 +150,8 @@ export component PlayerHud() {
                     w: 220px,
                     h: 48px,
                     pad: 6px,
-                    bg: #132332,
-                    radius: 6px,
+                    bg: $chrome.surface.field,
+                    radius: $chrome.radius.sm,
                 ) {
                     text("08:41  Dock link established", skin: LogLine)
                     text("08:43  Shield array online", skin: LogLine)

@@ -46,3 +46,29 @@ fret-ui-hud-chat-unread =
         [one] { $count } nouveau message
        *[other] { $count } nouveaux messages
     }
+fret-ui-hud-chat = Discussion
+fret-ui-hud-chat-message = Message de discussion
+fret-ui-hud-chat-placeholder = Saisir un message…
+fret-ui-hud-chat-send = Envoyer
+fret-ui-hud-combat-feed = Journal de combat
+fret-ui-hud-compass = Boussole
+fret-ui-hud-combat-damage = Dégâts de combat
+fret-ui-hud-dialogue = Dialogue
+fret-ui-hud-dialogue-continue = Continuer
+fret-ui-hud-dialogue-skip = Passer
+fret-ui-hud-minimap = Minicarte
+fret-ui-hud-minimap-zoom-in = Agrandir
+fret-ui-hud-minimap-zoom-out = Réduire
+fret-ui-hud-nearby-units = Unités proches
+fret-ui-hud-ally = Allié
+fret-ui-hud-enemy = Ennemi
+fret-ui-hud-elite = Élite
+fret-ui-hud-health = Santé
+fret-ui-hud-quests = Quêtes
+fret-ui-hud-quest-track = Suivre
+fret-ui-hud-quest-untrack = Arrêter le suivi
+fret-ui-hud-paused = En pause
+fret-ui-hud-incoming-threats = Menaces entrantes
+fret-ui-hud-touch-controls = Commandes tactiles
+fret-ui-hud-stick-move = Se déplacer
+fret-ui-hud-world-markers = Repères du monde

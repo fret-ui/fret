@@ -1,0 +1,175 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens } from "../themes/density.fret"
+
+import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
+
+import { LogSeverityCount, LogTimeSkin } from "./log_console_rows.fret"
+
+export(package) component LogFilter(
+    show_prefix: String? = null,
+    label: String,
+    inout checked: Bool = true,
+    counts: LogSeverityCount? = null,
+    collapse: Bool = false,
+) wraps headless::Checkbox {
+    event change()
+
+    row &filter(
+        skin: StudioSelectionSkin,
+        align_y: .center,
+        a11y_label: show_prefix == null ? t("fret-ui-studio-show-label", args: { label: label }) : f"{show_prefix ?? ""} {label}",
+        value <=>? checked,
+    ) as part trigger {
+        on change => emit self::change()
+        text(label, color: $StudioTokens.text.primary, selectable: false) {
+            when .disabled { color: $StudioTokens.text.disabled }
+        }
+        if let count = counts {
+            text(
+                collapse && count.raw != count.groups ? f"{count.groups}/{count.raw}" : f"{count.raw}",
+                skin: LogTimeSkin,
+                color: $StudioTokens.text.secondary,
+                selectable: false,
+            ) @visual_from(&filter, .disabled) {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+        }
+    }
+}
+
+skin LogHeaderSkin(compact: Bool = false) {
+    w: 1fr
+    h: clamp($StudioDensityTokens.density.section, .fit, .unbounded)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.default
+    when compact {
+        pad_x: $StudioTokens.space.xs
+        gap: $StudioTokens.space.xs
+    }
+}
+
+skin LogFiltersSkin(compact: Bool = false) {
+    w: 100%
+    gap: $StudioTokens.space.sm
+    pad_y: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    when !compact {
+        border_top: {
+            width: $StudioTokens.border.divider_width,
+            color: $StudioTokens.border.default,
+        }
+    }
+    when compact {
+        w: clamp(5.5rem, 1fr, 100%)
+        gap: $StudioTokens.space.xs
+        pad_y: 0dp
+        font_size: $StudioTokens.font.size_sm
+    }
+}
+
+export(package) component LogToolbar(compact: Bool, filters: Bool) {
+    flow(key: "header", skin: LogHeaderSkin(compact: compact), wrap: true, align_y: .center)
+        @container(axis: .inline)
+        as export part header: Skin<Paint> {
+        slot heading
+        slot actions
+        if filters {
+            flow(skin: LogFiltersSkin(compact: compact), wrap: true, align_y: .center)
+                as export part filters: Skin<Paint> {
+                when container.w < 108dp { w: 100% }
+                when container.w < 6rem { w: 100% }
+                slot controls
+            }
+        }
+    }
+}
+
+// Keep the selected row mounted during event publication and preserve scroll position.
+// Like TimelineSplitPanel, only expose a resize target while both panes are visible.
+component LogSplit(resize_label: String, open: Bool, height: Size) wraps headless::SplitPane {
+    state ratio: Number = 0.5
+    col(
+        w: 1fr,
+        h: height,
+        orientation: .vertical,
+        value <=> ratio,
+        reset_ratio: 0.5,
+        min_first: open ? 32.0 * $view.hud_scale : 0.0,
+        min_second: open ? 48.0 * $view.hud_scale : 0.0,
+        max_second: open ? null : 0,
+    ) {
+        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as part first {
+            slot list
+        }
+        frame(
+            w: 1fr,
+            h: $StudioTokens.border.divider_width,
+            display: open ? .auto : .none,
+            hit_slop: 3.5dp,
+            cursor: .row_resize,
+            bg: $StudioTokens.border.separator,
+            a11y_label: resize_label,
+        ) as export part handle: Skin<Paint> {
+            when .hover { bg: $StudioTokens.accent.text }
+            when .pressed || .active { bg: $StudioTokens.focus.color }
+            when .focus_visible {
+                outline: {
+                    width: $StudioTokens.focus.width,
+                    offset: $StudioTokens.focus.offset,
+                    color: $StudioTokens.focus.color,
+                }
+            }
+        }
+        col(
+            key: "collapse-when-empty",
+            w: 1fr,
+            h: 1fr,
+            display: open ? .auto : .none,
+            overflow: .clip,
+            hit: .passthrough,
+        ) as part second {
+            if open {
+                slot details
+            }
+        }
+    }
+}
+
+export(package) component LogPanes(
+    resize_label: String,
+    open: Bool,
+    inline_rows: Bool,
+    height: Size,
+) {
+    if inline_rows || open {
+        LogSplit(resize_label: resize_label, open: open, height: height) {
+            fill list {
+                slot list(size: 1fr)
+            }
+            fill details {
+                slot details
+            }
+        }
+    } else {
+        slot list(size: height)
+    }
+}
+
+export(package) component LogDetailsToggle(open: Bool, label: String, height: Length) {
+    event toggle(next: Bool)
+    IconButton(
+        label: label,
+        icon: open ? $Icons.chevron_down : $Icons.chevron_up,
+        w: height,
+        h: height,
+    ) {
+        on activate => emit self::toggle(!open)
+    }
+}

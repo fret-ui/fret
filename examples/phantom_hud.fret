@@ -6,6 +6,46 @@ tokens RiftInk as rift {
     amber: Color = #ffca59
     red: Color = #f13e55
     edge: Color = #793843
+    title_outline: Color = #210f1b
+    title_shadow: Color = #8a1734
+    plate: Color = #1c101d
+    command: Color = #371b2b
+    command_hover: Color = #643144
+    charge_key: Color = #74243a
+    sector: Color = #2b1626
+    meter_track: Color = #4a2531
+    copy_shadow: Color = #140d18
+    wheel_inner: Color = #502431
+    wheel_outer: Color = #170e20
+    header_base: Color = #160e1d
+    header_band: Color = #5b1831
+    header_grad_start: Color = #381329
+    header_grad_end: Color = #651632
+    header_stripe: Color = #301321
+    footer_base: Color = #130d18
+    footer_band: Color = #401628
+    footer_inner: Color = #1d101e
+    sentinel_track: Color = #65243a
+    ring_base: Color = #7e293f
+    transmission_bg: Color = #221226f5
+    portrait_bg: Color = #6d213b
+    cutin_start: Color = #8f2346
+    cutin_mid: Color = #b31842
+    cutin_end: Color = #e8603c
+    cutin_accent: Color = #ec8d4f
+    wheel_radius: Length = 32px
+    cutin_enter: Duration = 160ms
+    font {
+        micro: Length = 11px
+        sector: Length = 12px
+        cooldown: Length = 13px
+        command: Length = 14px
+        wheel: Length = 15px
+        dialogue: Length = 20px
+        sentinel: Length = 23px
+        pause: Length = 27px
+        title: Length = 57px
+    }
 }
 
 extern readonly hp_bar: Length = "hud.hp_bar"
@@ -65,24 +105,24 @@ action phantom_ultimate() = "phantom.ultimate"
 skin RiftMicro {
     h: 18px
     color: $rift.dim
-    font_size: 11px
+    font_size: $rift.font.micro
     font_weight: 700
     letter_spacing: 2px
 }
 
 skin RiftTitle {
     color: $rift.paper
-    font_size: 57px
+    font_size: $rift.font.title
     font_weight: 900
     font_style: .italic
     letter_spacing: -2px
     max_lines: 1
-    text_outline: { width: 2px, color: #210f1b }
-    text_shadow: { offset_x: 5px, offset_y: 6px, color: #8a1734, blur: 0px }
+    text_outline: { width: 2px, color: $rift.title_outline }
+    text_shadow: { offset_x: 5px, offset_y: 6px, color: $rift.title_shadow, blur: 0px }
 }
 
 skin RiftPlate {
-    bg: #1c101d
+    bg: $rift.plate
     border: { width: 1px, color: $rift.edge }
 }
 
@@ -92,12 +132,12 @@ skin RiftCommand {
     align_x: .center
     align_y: .center
     text_align: .center
-    font_size: 14px
+    font_size: $rift.font.command
     font_weight: 700
     color: $rift.paper
-    bg: #371b2b
+    bg: $rift.command
     border: { width: 1px, color: $rift.edge }
-    when .hover { bg: #643144 }
+    when .hover { bg: $rift.command_hover }
     when .focus_visible {
         bg: $rift.amber
         color: $rift.ink
@@ -110,7 +150,7 @@ skin RiftChargeKey {
     ...RiftCommand
     w: .fill
     h: .fill
-    bg: #74243a
+    bg: $rift.charge_key
     when .focus_visible {
         bg: $rift.amber
         color: $rift.ink
@@ -126,10 +166,10 @@ skin SkillSector {
     h: 32px
     align_x: .center
     align_y: .center
-    font_size: 12px
+    font_size: $rift.font.sector
     font_weight: 700
     color: $rift.paper
-    bg: #2b1626
+    bg: $rift.sector
     border: { width: 1px, color: $rift.edge }
     when .selected {
         color: $rift.ink
@@ -140,14 +180,14 @@ skin SkillSector {
 
 skin RiftMeter {
     h: 5px
-    bg: #4a2531
+    bg: $rift.meter_track
 }
 
 skin DialogueCopy {
-    font_size: 20px
+    font_size: $rift.font.dialogue
     line_height: 1.3x
     color: $rift.paper
-    text_shadow: { offset_x: 0px, offset_y: 2px, color: #140d18, blur: 0px }
+    text_shadow: { offset_x: 0px, offset_y: 2px, color: $rift.copy_shadow, blur: 0px }
 }
 
 keyframes cutin_in { from { opacity: 0.0 } to { opacity: 1.0 } }
@@ -197,13 +237,19 @@ component SkillWheel() wraps headless::RadialMenu {
             w: 328px,
             h: 252px,
             anchor: .center,
-            radius: 32px,
-            bg: radial_gradient([(#502431, 0%), (#170e20, 100%)]),
+            radius: $rift.wheel_radius,
+            bg: radial_gradient([($rift.wheel_inner, 0%), ($rift.wheel_outer, 100%)]),
             border: { width: 2px, color: $rift.edge },
             hit: .none,
         )
         image(ring_texture, w: 114px, h: 114px, anchor: .center, tint: $rift.red, hit: .none)
-        text("RIFT ARSENAL", anchor: .center, font_size: 15px, font_weight: 800, color: $rift.amber)
+        text(
+            "RIFT ARSENAL",
+            anchor: .center,
+            font_size: $rift.font.wheel,
+            font_weight: 800,
+            color: $rift.amber,
+        )
         SkillOption &edge_skill(label: "EDGE", key: "edge-skill", left: 252px, top: 117px)
             as part item = surface
         SkillOption(label: "WARP", left: 224px, top: 193px) as part item = surface
@@ -219,15 +265,22 @@ component SkillWheel() wraps headless::RadialMenu {
 
 export component PhantomHud() {
     hud_layer &hud_panel(color: $rift.paper, w: 100vw, h: 100vh, hit: .passthrough) {
-        stack(w: .fill, h: 170px, bg: #160e1d, hit: .none) {
-            frame(w: 78%, h: 168px, bg: #5b1831)
-            frame(w: 74%, h: 168px, bg: linear_gradient(0deg, [(#381329, 0%), (#651632, 100%)]))
-            frame(w: .fill, h: 46px, bg: #301321, offset_y: 124px)
-            frame(w: .fill, h: 42px, bg: #160e1d, offset_y: 128px)
+        stack(w: .fill, h: 170px, bg: $rift.header_base, hit: .none) {
+            frame(w: 78%, h: 168px, bg: $rift.header_band)
+            frame(
+                w: 74%,
+                h: 168px,
+                bg: linear_gradient(
+                    0deg,
+                    [($rift.header_grad_start, 0%), ($rift.header_grad_end, 100%)],
+                ),
+            )
+            frame(w: .fill, h: 46px, bg: $rift.header_stripe, offset_y: 124px)
+            frame(w: .fill, h: 42px, bg: $rift.header_base, offset_y: 128px)
         }
-        stack(w: 100%, h: 176px, bg: #130d18, hit: .none, anchor: .bottom_start) {
-            frame(w: 100%, h: 170px, bg: #401628, anchor: .bottom_start)
-            frame(w: 100%, h: 146px, bg: #1d101e, anchor: .bottom_start)
+        stack(w: 100%, h: 176px, bg: $rift.footer_base, hit: .none, anchor: .bottom_start) {
+            frame(w: 100%, h: 170px, bg: $rift.footer_band, anchor: .bottom_start)
+            frame(w: 100%, h: 146px, bg: $rift.footer_inner, anchor: .bottom_start)
         }
         render_slot(key: "arena", id: 8, hit: .none, w: .fill, h: 100% - 266px, offset_y: 138px)
         col(w: 535px, h: 105px, hit: .none, offset_x: 39px, offset_y: 23px) {
@@ -280,13 +333,13 @@ export component PhantomHud() {
             text(
                 "CORE SENTINEL",
                 h: 34px,
-                font_size: 23px,
+                font_size: $rift.font.sentinel,
                 font_style: .italic,
                 font_weight: 800,
                 color: $rift.paper,
                 text_effect: "shake(0.45, 12)",
             )
-            frame(w: 150px, h: 3px, bg: #65243a) {
+            frame(w: 150px, h: 3px, bg: $rift.sentinel_track) {
                 frame(w: sentinel_bar, bg: $rift.red, h: .fill)
             }
         }
@@ -357,7 +410,7 @@ export component PhantomHud() {
         ) {
             row(w: 232px, h: 60px, gap: 8px, align_y: .center, hit: .none) {
                 stack(w: 50px, h: 50px) {
-                    image(ring_texture, w: .fill, h: .fill, tint: #7e293f)
+                    image(ring_texture, w: .fill, h: .fill, tint: $rift.ring_base)
                     image &cooldown(
                         ring_texture,
                         key: "cooldown",
@@ -368,7 +421,7 @@ export component PhantomHud() {
                 }
                 col(w: 171px) {
                     text(skill_label, color: $rift.amber, skin: RiftMicro)
-                    text(cooldown_label, h: 20px, font_size: 13px)
+                    text(cooldown_label, h: 20px, font_size: $rift.font.cooldown)
                 }
             }
             RiftCharge()
@@ -403,7 +456,7 @@ export component PhantomHud() {
                 key: "transmission",
                 w: 488px,
                 h: 126px,
-                bg: #221226f5,
+                bg: $rift.transmission_bg,
                 hit: .none,
                 anchor: .bottom_center,
                 offset_y: -192px,
@@ -418,7 +471,7 @@ export component PhantomHud() {
                     nine_slice_y: .tile,
                     omit_center: true,
                 )
-                frame(w: 108px, h: 103px, bg: #6d213b, offset_x: 13px, offset_y: 11px) {
+                frame(w: 108px, h: 103px, bg: $rift.portrait_bg, offset_x: 13px, offset_y: 11px) {
                     image(portrait_texture, w: 100%, h: 100%, hit: .none)
                 }
                 col(w: 328px, h: 93px, gap: 5px, offset_x: 135px, offset_y: 15px) {
@@ -450,7 +503,7 @@ export component PhantomHud() {
             )
                 @animation(
                     frames: cutin_in,
-                    duration: 160ms,
+                    duration: $rift.cutin_enter,
                     track: "cutin",
                     curve: .ease_out,
                     phase: .enter,
@@ -459,7 +512,14 @@ export component PhantomHud() {
                     frame(
                         w: .fill,
                         h: .fill,
-                        bg: linear_gradient(0deg, [(#8f2346, 0%), (#b31842, 50%), (#e8603c, 100%)]),
+                        bg: linear_gradient(
+                            0deg,
+                            [
+                                ($rift.cutin_start, 0%),
+                                ($rift.cutin_mid, 50%),
+                                ($rift.cutin_end, 100%),
+                            ],
+                        ),
                     )
                     frame(
                         w: .fill,
@@ -470,7 +530,7 @@ export component PhantomHud() {
                         offset_y: 76px,
                     )
                     frame(w: .fill, h: 3px, bg: $rift.paper, offset_y: 151px)
-                    frame(w: .fill, h: 8px, bg: #ec8d4f, offset_y: 177px)
+                    frame(w: .fill, h: 8px, bg: $rift.cutin_accent, offset_y: 177px)
                     image(
                         portrait_texture,
                         w: 274px,
@@ -509,7 +569,7 @@ export component PhantomHud() {
                     "ARENA PAUSED",
                     w: 100%,
                     h: .fit,
-                    font_size: 27px,
+                    font_size: $rift.font.pause,
                     font_weight: 800,
                     text_align: .center,
                     color: $rift.amber,

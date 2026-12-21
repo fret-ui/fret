@@ -12,11 +12,11 @@ export struct DamageShare {
 }
 
 export component DeathRecap(
-    title: String = "Death recap",
+    title: String = t("fret-ui-game-death-recap"),
     killer: String = "",
     lethal_source: String = "",
-    killer_label: String = "Eliminated by",
-    source_label: String = "Lethal source",
+    killer_label: String = t("fret-ui-game-eliminated-by"),
+    source_label: String = t("fret-ui-game-lethal-source"),
     damage: List<DamageShare> = [],
     respawn_countdown: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,

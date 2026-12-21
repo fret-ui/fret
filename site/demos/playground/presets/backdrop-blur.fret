@@ -8,12 +8,21 @@ export tokens GlassTokens as optics {
     backdrop: Color = oklch(0.36, 0.14, 248deg)
     cool: Color = oklch(0.74, 0.19, 173deg)
     warm: Color = oklch(0.76, 0.21, 40deg)
+    glass_bg: Color = #0b182caa
+    glass_border: Color = #ffffff70
+    radius_control: Length = 5dp
+    radius_glass: Length = 8dp
+    radius_stage: Length = 10dp
+    radius_orb: Length = 16dp
+    label_size: Length = 0.75rem
+    status_size: Length = 1.125rem
+    heading_size: Length = 1.5rem
 }
 
 skin BlurButtonSkin {
     h: clamp(44dp, .fit, 72dp)
     pad_x: 12dp
-    radius: 5dp
+    radius: $optics.radius_control
     bg: $optics.control
     when .hover && !.disabled { bg: $optics.hover }
     when .focus_visible { outline: { width: 2dp, color: $optics.focus } }
@@ -39,15 +48,21 @@ export component Demo() {
         color: $optics.ink,
         line_height: 1.4x,
     ) {
-        text("Color & glass", font_size: 1.5rem, font_weight: 700, selectable: false)
-        stack &sample(w: .fill, h: 208dp, bg: $optics.backdrop, radius: 10dp, overflow: .clip) {
+        text("Color & glass", font_size: $optics.heading_size, font_weight: 700, selectable: false)
+        stack &sample(
+            w: .fill,
+            h: 208dp,
+            bg: $optics.backdrop,
+            radius: $optics.radius_stage,
+            overflow: .clip,
+        ) {
             frame(
                 w: 40%,
                 h: 135dp,
                 anchor: .top_start,
                 offset_x: 24dp,
                 offset_y: 18dp,
-                radius: 16dp,
+                radius: $optics.radius_orb,
                 bg: $optics.cool,
                 a11y: .decorative,
             )
@@ -57,7 +72,7 @@ export component Demo() {
                 anchor: .bottom_end,
                 offset_x: -16dp,
                 offset_y: -24dp,
-                radius: 16dp,
+                radius: $optics.radius_orb,
                 bg: $optics.warm,
                 a11y: .decorative,
             )
@@ -66,13 +81,17 @@ export component Demo() {
                 anchor: .center,
                 pad: 14dp,
                 gap: 6dp,
-                radius: 8dp,
-                bg: #0b182caa,
-                border: { width: 1px, color: #ffffff70 },
+                radius: $optics.radius_glass,
+                bg: $optics.glass_bg,
+                border: { width: 1px, color: $optics.glass_border },
                 backdrop_blur: frosted ? 12dp : 0dp,
             ) as export part glass: Skin<Paint> {
-                text("OPTICAL SAMPLE", font_size: 0.75rem, selectable: false)
-                text(frosted ? "12 dp blur" : "Clear glass", font_size: 1.125rem, selectable: false)
+                text("OPTICAL SAMPLE", font_size: $optics.label_size, selectable: false)
+                text(
+                    frosted ? "12 dp blur" : "Clear glass",
+                    font_size: $optics.status_size,
+                    selectable: false,
+                )
             }
         }
         BlurButton &blur_switch() {

@@ -1,0 +1,470 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
+import { StudioCanvas } from "./canvas_editors.fret"
+
+import { ToggleButton } from "./toggle_button.fret"
+
+import {
+    TimelineTrackRow,
+    TimelineRulerTick,
+    TimelineLoopRegion,
+    TimelineMarker,
+} from "./timeline_editor_model.fret"
+
+export(package) component TimelineHitTarget(
+    focusable: Bool = false,
+    ...root: Props<Layout, Paint, A11y, Hit>,
+) wraps headless::Button {
+    event activate()
+
+    frame(...root, focusable: focusable) as export part trigger: Skin<Paint> {
+        on click => emit self::activate()
+    }
+}
+
+export(package) component TimelineRuler(
+    label: String,
+    track_width: Length,
+    ticks: List<TimelineRulerTick>,
+    playhead: Number = 0.0,
+    loop_region: TimelineLoopRegion? = null,
+    markers: List<TimelineMarker> = [],
+) {
+    event seek(time: Number)
+    event select_marker(id: String)
+    event loop_range_change(start: Number, end: Number)
+
+    row(
+        w: 1fr,
+        h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
+        align_y: .center,
+        bg: $StudioTokens.surface.section,
+        border_bottom_width: $StudioTokens.border.divider_width,
+        border_bottom_color: $StudioTokens.border.separator,
+    ) {
+        text(
+            label,
+            w: track_width,
+            pad_start: $StudioTokens.space.lg,
+            font_weight: 600,
+            truncate: true,
+            color: $StudioTokens.text.primary,
+            selectable: false,
+        )
+        stack(
+            key: "timeline_ruler",
+            w: 1fr,
+            h: 1fr,
+            direction: .ltr,
+            overflow: .clip,
+            hit: .opaque,
+            cursor: .grab,
+            a11y_label: label,
+        ) as export part ruler: Skin<Paint> {
+            on click => emit self::seek(playhead)
+            if let region = loop_region {
+                if region.visible {
+                    TimelineHitTarget(
+                        key: "timeline_loop",
+                        w: region.end_x - region.start_x,
+                        h: 1fr,
+                        offset_x: region.start_x,
+                        anchor: .top_start,
+                        bg: region.enabled ? $StudioTokens.accent.subtle : $StudioTokens.surface.hover,
+                        hit: .opaque,
+                        cursor: .grab,
+                        a11y_label: t("fret-ui-studio-loop-region"),
+                    ) {
+                        on activate => emit self::loop_range_change(region.start, region.end)
+                    }
+                    if region.start_handle {
+                        TimelineHitTarget(
+                            key: "timeline_loop_start",
+                            w: 3dp,
+                            h: 1fr,
+                            offset_x: region.start_x,
+                            anchor: .top_start,
+                            bg: $StudioTokens.accent.primary,
+                            hit: .opaque,
+                            hit_slop: 3dp,
+                            cursor: .ew_resize,
+                            a11y_label: t("fret-ui-studio-loop-start"),
+                        ) as export part loop_start = trigger: Skin<Paint> {
+                            on activate => emit self::loop_range_change(region.start, region.end)
+                        }
+                    }
+                    if region.end_handle {
+                        TimelineHitTarget(
+                            key: "timeline_loop_end",
+                            w: 3dp,
+                            h: 1fr,
+                            offset_x: region.end_x - 3dp,
+                            anchor: .top_start,
+                            bg: $StudioTokens.accent.primary,
+                            hit: .opaque,
+                            hit_slop: 3dp,
+                            cursor: .ew_resize,
+                            a11y_label: t("fret-ui-studio-loop-end"),
+                        ) as export part loop_end = trigger: Skin<Paint> {
+                            on activate => emit self::loop_range_change(region.start, region.end)
+                        }
+                    }
+                }
+            }
+            for tick in ticks key tick.id {
+                frame(
+                    w: $StudioTokens.border.hairline_width,
+                    h: tick.major ? 7dp : 4dp,
+                    anchor: .bottom_start,
+                    offset_x: tick.x,
+                    hit: .none,
+                    bg: tick.major ? $StudioTokens.border.strong : $StudioTokens.border.default,
+                    a11y: .decorative,
+                ) {}
+                if tick.major && tick.label != "" {
+                    text(
+                        tick.label,
+                        w: .fit,
+                        anchor: .top_start,
+                        offset_x: tick.x + 4dp,
+                        font_family: $StudioTokens.font.mono,
+                        font_size: $StudioTokens.font.size_sm,
+                        font_numeric: .tabular,
+                        direction: .ltr,
+                        color: $StudioTokens.text.muted,
+                        truncate: true,
+                        selectable: false,
+                        hit: .none,
+                    )
+                }
+            }
+            for marker in markers key marker.id {
+                TimelineHitTarget(
+                    key: "timeline_marker",
+                    w: 5dp,
+                    h: 10dp,
+                    anchor: .bottom_start,
+                    offset_x: marker.x - 2dp,
+                    bg: marker.dragging ? $StudioTokens.accent.text : $StudioTokens.status.warning,
+                    a11y_role: .button,
+                    a11y_label: marker.label,
+                    focusable: true,
+                    hit: .opaque,
+                    cursor: .grab,
+                ) {
+                    override part trigger {
+                        when .focus_visible {
+                            outline: {
+                                width: $StudioTokens.focus.width,
+                                offset: $StudioTokens.focus.offset,
+                                color: $StudioTokens.focus.color,
+                            }
+                        }
+                    }
+                    on activate => {
+                        emit self::select_marker(marker.id)
+                        emit self::seek(marker.time)
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DopeSheetSurface(
+    tracks_label: String = t("fret-ui-studio-keyframe-tracks"),
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::TimelineDopeSheet {
+    render_slot(
+        w: 1fr,
+        h: 1fr,
+        ...root,
+        key: "timeline-dope-sheet",
+        focusable: true,
+        hit: .opaque,
+        cursor: .crosshair,
+        a11y_label: tracks_label,
+    )
+}
+
+component CurveEditorSurface(
+    curves_label: String = t("fret-ui-studio-value-curves"),
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::TimelineCurveEditor {
+    render_slot(
+        w: 1fr,
+        h: 1fr,
+        ...root,
+        key: "timeline-curve-editor",
+        focusable: true,
+        hit: .opaque,
+        cursor: .crosshair,
+        a11y_label: curves_label,
+    )
+}
+
+component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout, Paint, A11y>) wraps headless::Button {
+    event activate()
+    let target = studio_target($env.pointer_coarse, 12dp)
+    row(
+        size: target,
+        align_x: .center,
+        align_y: .center,
+        anchor: .start,
+        hit_slop: 4dp,
+        aria_expanded: !collapsed,
+        a11y_label: label,
+        ...root,
+    ) as part trigger {
+        when .hover { bg: $StudioTokens.surface.hover }
+        when .pressed { bg: $StudioTokens.surface.pressed }
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: $StudioTokens.focus.offset,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        on press => emit self::activate()
+        icon(
+            collapsed ? $Icons.chevron_right : $Icons.chevron_down,
+            size: $StudioTokens.control.icon_size_small,
+            mirror_rtl: collapsed,
+            a11y: .decorative,
+        )
+    }
+}
+
+export component DopeSheet(
+    muted_label: String = t("fret-ui-studio-track-muted"),
+    locked_label: String = t("fret-ui-studio-track-locked"),
+    collapsed_label: String = t("fret-ui-studio-track-collapsed"),
+    tracks_label: String = t("fret-ui-studio-keyframe-tracks"),
+    rows: List<TimelineTrackRow> = [],
+    ruler: List<TimelineRulerTick> = [],
+    track_width: Length = 112dp,
+    show_ruler: Bool = true,
+    playhead: Number = 0.0,
+    loop_region: TimelineLoopRegion? = null,
+    markers: List<TimelineMarker> = [],
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event track_select(id: String)
+    event track_expand(id: String, expanded: Bool)
+    event track_mute(id: String, muted: Bool)
+    event track_lock(id: String, locked: Bool)
+    event seek(time: Number)
+    event select_marker(id: String)
+    event loop_range_change(start: Number, end: Number)
+
+    col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root)
+        as export part sheet: Skin<Paint> {
+        if show_ruler {
+            TimelineRuler(
+                label: t("fret-ui-studio-tracks"),
+                track_width: track_width,
+                ticks: ruler,
+                playhead: playhead,
+                loop_region: loop_region,
+                markers: markers,
+            ) as export part ruler = ruler: Skin<Paint> {
+                export part loop_start = loop_start: Skin<Paint>
+                export part loop_end = loop_end: Skin<Paint>
+                on seek(time) => emit self::seek(time)
+                on select_marker(id) => emit self::select_marker(id)
+                on loop_range_change(start, end) => emit self::loop_range_change(start, end)
+            }
+        }
+        row(w: 1fr, h: show_ruler ? clamp(64dp, 1fr, .unbounded) : 1fr) {
+            stack(
+                w: track_width,
+                h: 1fr,
+                overflow: .clip,
+                border_end_width: $StudioTokens.border.divider_width,
+                border_end_color: $StudioTokens.border.separator,
+            ) as export part tracks: Skin<Paint> {
+                let action_size = studio_target($env.pointer_coarse, 20dp)
+                let disclosure_size = studio_target($env.pointer_coarse, 12dp)
+                for track in rows key track.id {
+                    let muted_suffix = track.muted ? f", {muted_label}" : ""
+                    let locked_suffix = track.locked ? f", {locked_label}" : ""
+                    let collapsed_suffix = track.collapsed ? f", {collapsed_label}" : ""
+                    let show_actions = track.muted || track.locked || $StudioDensityTokens.density.input >= 30dp
+                    let row_bg = track.selected ? $StudioTokens.accent.subtle : track.group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
+                    let start_pad = track.child ? $StudioTokens.space.lg * 2.0 : $StudioTokens.space.lg
+                    stack &track_row(
+                        w: 1fr,
+                        h: track.height,
+                        anchor: .top_start,
+                        offset_y: track.top,
+                        border_bottom_width: $StudioTokens.border.divider_width,
+                        border_bottom_color: $StudioTokens.border.hairline,
+                        bg: row_bg,
+                    ) {
+                        TimelineHitTarget(
+                            w: 1fr,
+                            h: 1fr,
+                            focusable: true,
+                            tab_index: -1,
+                            hit: .opaque,
+                            selected: track.selected,
+                            a11y_label: t(
+                                "fret-ui-studio-select-label",
+                                args: { label: track.label },
+                            ),
+                        ) {
+                            override part trigger {
+                                when .focus_visible {
+                                    outline: {
+                                        width: $StudioTokens.focus.width,
+                                        offset: -$StudioTokens.focus.width,
+                                        color: $StudioTokens.focus.color,
+                                    }
+                                }
+                            }
+                            on activate => emit self::track_select(track.id)
+                        }
+                        if track.group {
+                            TrackDisclosure(
+                                label: track.label,
+                                collapsed: track.collapsed,
+                                margin_start: start_pad,
+                            ) {
+                                on activate => emit self::track_expand(track.id, track.collapsed)
+                            }
+                        }
+                        text(
+                            track.label,
+                            w: 1fr,
+                            self_align_y: .center,
+                            pad_start: start_pad + (
+                                track.group ? disclosure_size + $StudioTokens.space.xs : 0dp
+                            ),
+                            pad_end: $StudioTokens.space.sm + (
+                                show_actions ? action_size * 2.0 + $StudioTokens.space.xs * 2.0 : 0dp
+                            ),
+                            hit: .none,
+                            color: track.muted ? $StudioTokens.text.muted : $StudioTokens.text.primary,
+                            font_weight: track.group ? 600 : 400,
+                            max_lines: 1,
+                            truncate: true,
+                            selectable: false,
+                            a11y_label: f"{track.label}{muted_suffix}{locked_suffix}{collapsed_suffix}",
+                        )
+                        row(
+                            w: .fit,
+                            gap: $StudioTokens.space.xs,
+                            anchor: .end,
+                            margin_end: $StudioTokens.space.sm,
+                            bg: row_bg,
+                            opacity: show_actions ? 1.0 : 0.0,
+                            hit: show_actions ? .passthrough : .none,
+                        ) @visual_from(&track_row, .hover, .focused) {
+                            when .hover || .focused {
+                                opacity: 1.0
+                                hit: .passthrough
+                            }
+                            ToggleButton(
+                                label: track.muted ? t("fret-ui-studio-muted") : t(
+                                    "fret-ui-studio-mute-label",
+                                    args: { label: track.label },
+                                ),
+                                icon: $Icons.volume_off,
+                                checked: track.muted,
+                                size: action_size,
+                            ) {
+                                on change(next) => emit self::track_mute(track.id, next)
+                            }
+                            ToggleButton(
+                                label: track.locked ? t("fret-ui-studio-locked") : t(
+                                    "fret-ui-studio-lock-label",
+                                    args: { label: track.label },
+                                ),
+                                icon: $Icons.lock,
+                                checked: track.locked,
+                                size: action_size,
+                            ) {
+                                on change(next) => emit self::track_lock(track.id, next)
+                            }
+                        }
+                    }
+                }
+            }
+            StudioCanvas(label: t("fret-ui-studio-dope-sheet-canvas"), cursor: .crosshair)
+                as export part canvas = canvas: Skin<Paint> {
+                fill render {
+                    DopeSheetSurface(tracks_label: tracks_label)
+                }
+                fill overlay {
+                    slot canvas
+                }
+            }
+        }
+    }
+}
+
+export component CurveEditor(
+    curves_label: String = t("fret-ui-studio-value-curves"),
+    ruler: List<TimelineRulerTick> = [],
+    track_width: Length = 112dp,
+    show_ruler: Bool = true,
+    playhead: Number = 0.0,
+    loop_region: TimelineLoopRegion? = null,
+    markers: List<TimelineMarker> = [],
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event seek(time: Number)
+    event select_marker(id: String)
+    event loop_range_change(start: Number, end: Number)
+
+    col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root)
+        as export part editor: Skin<Paint> {
+        if show_ruler {
+            TimelineRuler(
+                label: t("fret-ui-studio-curves"),
+                track_width: track_width,
+                ticks: ruler,
+                playhead: playhead,
+                loop_region: loop_region,
+                markers: markers,
+            ) as export part ruler = ruler: Skin<Paint> {
+                export part loop_start = loop_start: Skin<Paint>
+                export part loop_end = loop_end: Skin<Paint>
+                on seek(time) => emit self::seek(time)
+                on select_marker(id) => emit self::select_marker(id)
+                on loop_range_change(start, end) => emit self::loop_range_change(start, end)
+            }
+        }
+        row(w: 1fr, h: show_ruler ? clamp(64dp, 1fr, .unbounded) : 1fr) {
+            col(
+                w: track_width,
+                h: 1fr,
+                pad_start: $StudioTokens.space.lg,
+                border_end_width: $StudioTokens.border.divider_width,
+                border_end_color: $StudioTokens.border.separator,
+            ) as export part channels: Skin<Paint> {
+                slot channels {
+                    text(
+                        t("fret-ui-studio-value"),
+                        color: $StudioTokens.text.secondary,
+                        selectable: false,
+                    )
+                }
+            }
+            StudioCanvas(label: t("fret-ui-studio-value-curves"), cursor: .crosshair)
+                as export part canvas = canvas: Skin<Paint> {
+                fill render {
+                    CurveEditorSurface(curves_label: curves_label)
+                }
+                fill overlay {
+                    slot canvas
+                }
+            }
+        }
+    }
+}

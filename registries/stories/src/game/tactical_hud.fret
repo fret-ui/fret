@@ -127,6 +127,29 @@ const abilities: List<HotbarSlot> = [
     { id: 4u64, label: "Heal", binding: "4", count: 3 },
 ]
 
+tokens RelayScene {
+    sky: Color = #111827
+    horizon: Color = #375461
+    valley: Color = #151d2c
+    glow: Color = #9adacc55
+    haze: Color = #54839124
+    haze_edge: Color = #54839100
+    left_ridge: Color = #223644
+    right_ridge: Color = #253846
+    beam: Color = #80dfc49c
+    relay_base: Color = #202d3b
+    relay_tower: Color = #344c55
+    relay_signal: Color = #80dfc4
+    relay_platform: Color = #15222e
+    ground: Color = #172630
+    foreground: Color = #0b1220
+    reticle: Color = #c7efe6a0
+}
+
+skin RelayHotbarCaption {
+    font_size: $game::GameTokens.font_size.caption
+}
+
 component RelayBackdrop() {
     stack(
         w: .fill,
@@ -135,13 +158,18 @@ component RelayBackdrop() {
         overflow: .clip,
         hit: .none,
         a11y: .decorative,
-        bg: linear_gradient(180deg, [(#111827, 0.0), (#375461, 0.52), (#151d2c, 1.0)]),
+        bg: linear_gradient(
+            180deg,
+            [($RelayScene.sky, 0.0), ($RelayScene.horizon, 0.52), ($RelayScene.valley, 1.0)],
+        ),
     ) {
         frame(
             w: 56%,
             h: 74%,
             anchor: .center,
-            bg: radial_gradient([(#9adacc55, 0.0), (#54839124, 0.55), (#54839100, 1.0)]),
+            bg: radial_gradient(
+                [($RelayScene.glow, 0.0), ($RelayScene.haze, 0.55), ($RelayScene.haze_edge, 1.0)],
+            ),
         )
         frame(
             w: 36%,
@@ -150,7 +178,7 @@ component RelayBackdrop() {
             offset_x: -8vw,
             offset_y: 13vh,
             transform: { rotate: 24deg },
-            bg: #223644,
+            bg: $RelayScene.left_ridge,
         )
         frame(
             w: 44%,
@@ -159,22 +187,22 @@ component RelayBackdrop() {
             offset_x: 12vw,
             offset_y: 17vh,
             transform: { rotate: -28deg },
-            bg: #253846,
+            bg: $RelayScene.right_ridge,
         )
         // The relay and its beam stay at the world position when the HUD mirrors.
-        frame(w: 3dp, h: 38%, anchor: .top, offset_y: 15vh, bg: #80dfc49c)
-        frame(w: 12%, h: 33%, anchor: .center, offset_y: 8vh, bg: #202d3b)
-        frame(w: 7%, h: 25%, anchor: .center, offset_y: 5vh, bg: #344c55)
-        frame(w: 2%, h: 22%, anchor: .center, offset_y: 5vh, bg: #80dfc4)
-        frame(w: 30%, h: 5%, anchor: .center, offset_y: 22vh, bg: #15222e)
+        frame(w: 3dp, h: 38%, anchor: .top, offset_y: 15vh, bg: $RelayScene.beam)
+        frame(w: 12%, h: 33%, anchor: .center, offset_y: 8vh, bg: $RelayScene.relay_base)
+        frame(w: 7%, h: 25%, anchor: .center, offset_y: 5vh, bg: $RelayScene.relay_tower)
+        frame(w: 2%, h: 22%, anchor: .center, offset_y: 5vh, bg: $RelayScene.relay_signal)
+        frame(w: 30%, h: 5%, anchor: .center, offset_y: 22vh, bg: $RelayScene.relay_platform)
         frame(
             w: .fill,
             h: 30%,
             anchor: .bottom,
-            bg: linear_gradient(180deg, [(#172630, 0.0), (#0b1220, 1.0)]),
+            bg: linear_gradient(180deg, [($RelayScene.ground, 0.0), ($RelayScene.foreground, 1.0)]),
         )
-        frame(w: 1px, h: 12dp, anchor: .center, bg: #c7efe6a0)
-        frame(w: 12dp, h: 1px, anchor: .center, bg: #c7efe6a0)
+        frame(w: 1px, h: 12dp, anchor: .center, bg: $RelayScene.reticle)
+        frame(w: 12dp, h: 1px, anchor: .center, bg: $RelayScene.reticle)
     }
 }
 
@@ -347,7 +375,7 @@ export component FullscreenHud(
                                     align_y: .center,
                                     gap: 4dp,
                                     color: $game::GameTokens.ink,
-                                    font_size: 0.8125rem,
+                                    skin: RelayHotbarCaption,
                                     line_height: 1.2x,
                                 ) {
                                     text(ability.label, font_weight: 700, selectable: false)

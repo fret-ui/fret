@@ -49,6 +49,31 @@ Avoid React/HTML-style wrapper stacks (`div` inside `div`). Extra wrapper nodes 
 ```fret
 @fret(1)
 
+tokens InspectorCardTokens as card {
+    surface {
+        panel: Color = #181c24
+        badge: Color = #243045
+        field: Color = #212733
+    }
+    border {
+        axis_x: Color = #ef4444
+    }
+    text {
+        primary: Color = #f1f5f9
+        secondary: Color = #94a3b8
+        value: Color = #e2e8f0
+        badge: Color = #93c5fd
+    }
+    radius {
+        sm: Length = 4dp
+        md: Length = 8dp
+    }
+    font {
+        sm: Length = 0.75rem
+        body: Length = 0.875rem
+    }
+}
+
 export component InspectorCard() {
     state lead_ratio: Ratio = 0.36
 
@@ -57,10 +82,10 @@ export component InspectorCard() {
         h: 240dp,
         pad: 12dp,
         gap: 8dp,
-        bg: #181c24,
-        radius: 8dp,
-        color: #f1f5f9,
-        font_size: 0.875rem,
+        bg: $card.surface.panel,
+        radius: $card.radius.md,
+        color: $card.text.primary,
+        font_size: $card.font.body,
         line_height: 1.4x,
     ) {
         row(w: 1fr, pad_bottom: 6dp, gap: 8dp, align_y: .center, align_x: .space_between) {
@@ -68,10 +93,10 @@ export component InspectorCard() {
             frame(
                 h: clamp(20dp, .fit, 36dp),
                 pad_x: 6dp,
-                bg: #243045,
-                radius: 4dp,
-                color: #93c5fd,
-                font_size: 0.75rem,
+                bg: $card.surface.badge,
+                radius: $card.radius.sm,
+                color: $card.text.badge,
+                font_size: $card.font.sm,
                 line_height: 1.3x,
             ) {
                 text("LOCAL", selectable: false)
@@ -85,18 +110,24 @@ export component InspectorCard() {
             split_scope: { ratio: lead_ratio, min: 96dp, max: 180dp },
         ) {
             row(w: 1fr, gap: 8dp, align_y: .center) {
-                text("Position X", w: .split_lead, color: #94a3b8, truncate: true, selectable: false)
+                text(
+                    "Position X",
+                    w: .split_lead,
+                    color: $card.text.secondary,
+                    truncate: true,
+                    selectable: false,
+                )
                 row(
                     w: 1fr,
                     h: clamp(24dp, .fit, 48dp),
                     pad_x: 8dp,
                     align_y: .center,
-                    bg: #212733,
-                    radius: 4dp,
-                    border: { width: 1dp, color: #ef4444 },
+                    bg: $card.surface.field,
+                    radius: $card.radius.sm,
+                    border: { width: 1dp, color: $card.border.axis_x },
                     direction: .ltr,
                 ) {
-                    text("-4.182 m", w: 1fr, color: #e2e8f0, selectable: true)
+                    text("-4.182 m", w: 1fr, color: $card.text.value, selectable: true)
                 }
             }
         }
@@ -164,33 +195,61 @@ export struct AccountDraft {
     api_token: Secret<String>
 }
 
+tokens OptionStackTokens as opt {
+    surface {
+        panel: Color = #0f172a
+        row: Color = #1e293b
+        hover: Color = #273449
+        selected: Color = #1d4ed8
+        pressed: Color = #1e40af
+    }
+    border {
+        subtle: Color = #334155
+        accent: Color = #3b82f6
+        selected: Color = #60a5fa
+        focus: Color = #93c5fd
+    }
+    text {
+        primary: Color = #f8fafc
+    }
+    radius {
+        sm: Length = 6dp
+    }
+    font {
+        body: Length = 0.875rem
+    }
+    motion {
+        fast: Duration = 80ms
+    }
+}
+
 export skin OptionRowSkin(tone: PillTone = .Neutral, chosen: Bool = false) {
     h: clamp(28dp, .fit, 56dp)
     pad_x: 10dp
     gap: 8dp
-    radius: 6dp
-    border: { width: 1dp, color: #334155 }
-    bg: #1e293b
+    radius: $opt.radius.sm
+    border: { width: 1dp, color: $opt.border.subtle }
+    bg: $opt.surface.row
     when tone == .Accent {
-        border_color: #3b82f6
+        border_color: $opt.border.accent
     }
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    @transition(prop: .bg, duration: $opt.motion.fast, curve: .ease_out)
     when .hover && !.disabled {
-        bg: #273449
+        bg: $opt.surface.hover
     }
     when chosen {
-        bg: #1d4ed8
-        border_color: #60a5fa
+        bg: $opt.surface.selected
+        border_color: $opt.border.selected
         when .hover && !.disabled {
-            bg: #1d4ed8
+            bg: $opt.surface.selected
         }
     }
     when .pressed && !.disabled {
-        bg: #1e40af
+        bg: $opt.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .focus_visible {
-        border_color: #93c5fd
+        border_color: $opt.border.focus
     }
     when .disabled {
         opacity: 0.45
@@ -221,7 +280,15 @@ export component OptionStack(
     inout! active_key: RowKey,
     tone: PillTone = .Neutral,
 ) {
-    col(w: 320dp, pad: 8dp, gap: 6dp, bg: #0f172a, color: #f8fafc, font_size: 0.875rem, line_height: 1.4x) {
+    col(
+        w: 320dp,
+        pad: 8dp,
+        gap: 6dp,
+        bg: $opt.surface.panel,
+        color: $opt.text.primary,
+        font_size: $opt.font.body,
+        line_height: 1.4x,
+    ) {
         row(w: 1fr, gap: 8dp, align_y: .center) {
             text(draft.username, w: 100dp, truncate: true, selectable: true)
             // Extrinsic fixed box + clipping prevents secret length from affecting sibling layout.

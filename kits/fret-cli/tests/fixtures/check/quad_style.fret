@@ -1,12 +1,18 @@
 @fret(1)
 
-tokens GlassTokens as glass { bevel: Color = #ffffff29 }
+tokens GlassTokens as glass {
+    bevel: Color = #ffffff29
+    start: Color = #f00
+    end: Color = #00f
+    radius: Length = 6dp
+    hover_fade: Duration = 160ms
+}
 export skin Glass {
-    bg: linear_gradient(90deg, [(#f00, 0%), (#00f, 100%)])
+    bg: linear_gradient(90deg, [($glass.start, 0%), ($glass.end, 100%)])
     border: { width: 1dp, color: $glass.bevel }
-    radius: 6dp
+    radius: $glass.radius
     backdrop_blur: 8dp
-    @transition(prop: .opacity, duration: 160ms, curve: .linear)
+    @transition(prop: .opacity, duration: $glass.hover_fade, curve: .linear)
     when .hover { opacity: 0.9 }
 }
 export component Main() { box(skin: Glass(), w: 100dp, h: 60dp) }

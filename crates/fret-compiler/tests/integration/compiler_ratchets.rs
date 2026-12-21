@@ -142,13 +142,14 @@ fn builtin_properties_are_closed_in_actuals_when_blocks_skins_and_root_forwardin
     clean(&package(
         "app",
         r#"
+tokens T { r: Length = 4dp; c: Color = #fff }
 component Channel(inout selection: RowKey?) {
     row(value <=>? selection)
 }
 export component App() {
     state selection: RowKey? = null
     col(pad_start: 8dp, border_start_width: 1px, overflow: .clip) {
-        row(align_y: .center, radius_bottom_start: 4dp, transform: { x: 2dp, scale: 1.0 })
+        row(align_y: .center, radius_bottom_start: $T.r, transform: { x: 2dp, scale: 1.0 })
         scroll_view(axis: .y, overscroll: .contain, ensure_visible_key: 1u64) {
             text("Wrapped", overflow_wrap: .anywhere, aria_label: "Label", max_lines: 2)
         }
@@ -156,7 +157,7 @@ export component App() {
         row(value: selection)
         row(value <=> selection)
         Channel(selection <=> selection)
-        icon(fill: #fff)
+        icon(fill: $T.c)
         meter(unit: "kg", width: "custom")
         host_slot(key: "inspector")
         render_slot(id: 7)
@@ -215,8 +216,9 @@ fn display_modes_are_closed_and_do_not_typecheck_struct_fields_as_style() {
     clean(&package(
         "app",
         r##"
+tokens T { c: Color = #fff }
 struct Palette { display: Color }
-export component App(open: Bool, palette: Palette = { display: #fff }) {
+export component App(open: Bool, palette: Palette = { display: $T.c }) {
     let mode = open ? .auto : null
     row(display: .auto, bg: palette.display) {
         col(display: .none)
@@ -442,8 +444,9 @@ export component App() { col { Editor(); slider(collision: .swap, orientation: "
 #[test]
 fn forwarding_icon_fill_requires_paint_capability() {
     let source = r##"
+tokens T { c: Color = #fff }
 component Glyph(...root: Props<Layout>) { icon(...root) }
-export component App() { Glyph(fill: #fff) }
+export component App() { Glyph(fill: $T.c) }
 "##;
     rejects(&package("app", source), "E412", "capabilities");
     for caps in ["Paint", "Layout, Paint"] {
@@ -1293,7 +1296,7 @@ fn only_portable_size_constructors_cross_host_action_boundaries() {
 component Gauge() {{
     event resize(Size)
     row(w: 120px) {{
-        frame(w: {sizing}) {{ on click => emit self::resize({sizing}) }}
+        frame(w: {sizing}) as part handle {{ on click => emit self::resize({sizing}) }}
     }}
 }}
 export component App() {{ Gauge }}
@@ -1343,15 +1346,16 @@ fn skin_variant_diagnostic_counts_past_u16() {
 #[test]
 fn composed_skins_apply_the_lut_budget_to_each_table() {
     let source = r#"
+tokens T { a: Color = #aaa; b: Color = #888 }
 export component App() { row(skin: [Selection, Chrome]) }
 skin Selection(active: Bool = false, flagged: Bool = false, pinned: Bool = false) {
-    when active && .hover && .pressed && .disabled && .selected && .checked { bg: #aaa }
+    when active && .hover && .pressed && .disabled && .selected && .checked { bg: $T.a }
 }
 skin Chrome(compact: Bool = false, tinted: Bool = false, raised: Bool = false) {
     ...RtlPaint
     when raised && .hover && .invalid && .open && .active && .focused { opacity: 0.5 }
 }
-skin RtlPaint { when .rtl { bg: #888 } }
+skin RtlPaint { when .rtl { bg: $T.b } }
 "#;
     let independent_tables = package("app", source);
     clean(&independent_tables);

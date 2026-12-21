@@ -4,6 +4,11 @@
 
 import "@fret_ui/studio" as studio
 
+tokens EditorSwatches {
+    fern: Color = #789e42
+    iris: Color = #4859a1
+}
+
 export {
     studio_dark as dark,
     studio_light as light,
@@ -43,13 +48,23 @@ export component Story() {
             picker_view: { hue: 0.25, saturation: 0.5, tone: 0.8 },
             swatches: {
                 saved: [
-                    { id: 3u64, label: "Fern", color: #789e42, display: #789e42 },
-                    { id: 4u64, label: "Iris", color: #4859a1, display: #4859a1 },
+                    {
+                        id: 3u64,
+                        label: "Fern",
+                        color: $EditorSwatches.fern,
+                        display: $EditorSwatches.fern,
+                    },
+                    {
+                        id: 4u64,
+                        label: "Iris",
+                        color: $EditorSwatches.iris,
+                        display: $EditorSwatches.iris,
+                    },
                 ],
             },
         )
         studio::WorkbenchColorPicker(
-            color: #789e42,
+            color: $EditorSwatches.fern,
             label: "Tint",
             hex <=> tint_hex,
             read_only: true,

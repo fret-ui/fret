@@ -26,14 +26,25 @@ fn discovery_needs_no_manifest_or_source() {
         assert!(list.status.success());
         assert!(String::from_utf8_lossy(&list.stdout).contains("no_raw_duration"));
         let list = json(&run(&[command, "--list-lints", "--format=json"]));
-        assert!(
-            list.as_array()
+        for rule in [
+            "no_raw_color",
+            "no_raw_font_size",
+            "no_raw_radius",
+            "no_raw_duration",
+            "non_square_icon_button",
+            "redundant_high_contrast_param",
+            "no_raw_interactive_shell",
+            "no_hardcoded_builtin_copy",
+        ] {
+            let rule = list
+                .as_array()
                 .unwrap()
                 .iter()
-                .any(|item| item["name"] == "no_raw_duration"
-                    && item["group"] == "craft"
-                    && item["default_level"] == "allow")
-        );
+                .find(|item| item["name"] == rule)
+                .unwrap();
+            assert_eq!(rule["group"], "craft");
+            assert_eq!(rule["default_level"], "warn");
+        }
         let doc = run(&[command, "--explain", "no-raw-duration"]);
         assert!(doc.status.success());
         let text = String::from_utf8_lossy(&doc.stdout);
@@ -168,6 +179,9 @@ fn standalone_check_and_lint_honor_overrides() {
     )
     .unwrap();
     for command in ["check", "lint"] {
+        let output = run(dir.path(), &[command, "main.fret", "--format=json"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(json(&output)[0]["rule"], "no_raw_duration", "{output:?}");
         let output = run(
             dir.path(),
             &[

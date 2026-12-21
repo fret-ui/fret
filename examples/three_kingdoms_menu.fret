@@ -6,6 +6,55 @@ tokens KingdomsInk as tk {
     crimson: Color = #de163d
     crimson_deep: Color = #b80f30
     sub_muted: Color = #c9bfc4
+    tag_bg: Color = #0f0c14
+    card_bg: Color = #100c17
+    card_border: Color = #5a4c56
+    card_hover: Color = #241628
+    card_active: Color = #16101f
+    row_bg: Color = #17101f
+    row_border: Color = #462436
+    row_hover: Color = #29182f
+    button_bg: Color = #120e1a
+    button_border: Color = #7a6a74
+    sub_active_ink: Color = #241e29
+    desc_active_ink: Color = #3c2b35
+    meter_track: Color = #26182c
+    panel_bg: Color = #14101c
+    panel_border: Color = #7c5c3e
+    hero_shadow: Color = #0a080d
+    white: Color = #ffffff
+    footer_bg: Color = #0f0c16
+    footer_hint: Color = #ec3f5c
+    summary_bg: Color = #0f0b16
+    hp_text: Color = #7ef2a6
+    sp_text: Color = #78c8ff
+    dossier_bg: Color = #16101e
+    dossier_border: Color = #54283c
+    bar_track: Color = #24192b
+    hp_fill: Color = #38d97c
+    sp_fill: Color = #48a9ff
+    attrs_bg: Color = #130d1b
+    stat_ldr: Color = #e84b3c
+    stat_int: Color = #4ea8ff
+    stat_agi: Color = #3cd69b
+    slowmo_bg: Color = #0f0b14
+    font {
+        xs: Length = 11px
+        sm: Length = 12px
+        caption: Length = 13px
+        body: Length = 14px
+        sub: Length = 15px
+        md: Length = 16px
+        row: Length = 20px
+        quote: Length = 22px
+        name: Length = 24px
+        compact_heading: Length = 36px
+        floating: Length = 46px
+        hero_en: Length = 50px
+        active_item: Length = 52px
+        party_heading: Length = 62px
+        callout: Length = 82px
+    }
 }
 
 // ── Screen & Choreography State ──────────────────────────────────────────
@@ -248,7 +297,7 @@ action sub_pick_3() = "tk.sub.3"
 action sub_confirm() = "tk.sub.confirm"
 
 skin FloatingLabel {
-    font_size: 46px
+    font_size: $tk.font.floating
     font_weight: 900
     color: $tk.ivory
     text_outline: { width: 2.3px, color: $tk.ink }
@@ -256,7 +305,7 @@ skin FloatingLabel {
 }
 
 skin MicroTag {
-    bg: #0f0c14
+    bg: $tk.tag_bg
     pad_x: 6px
     pad_y: 2px
 }
@@ -270,14 +319,14 @@ skin HeroCard(active: Bool) {
     w: 96px
     h: clamp(44px, .fit, 64px)
     pad: 2px
-    bg: #100c17
-    border: { width: 1px, color: #5a4c56 }
+    bg: $tk.card_bg
+    border: { width: 1px, color: $tk.card_border }
     when .hover {
         border_color: $tk.ivory
-        bg: #241628
+        bg: $tk.card_hover
     }
     when active {
-        bg: #16101f
+        bg: $tk.card_active
         border: { width: 2px, color: $tk.gold }
     }
 }
@@ -286,11 +335,11 @@ skin MenuRow(active: Bool) {
     ...MenuFocus
     w: .fill
     h: clamp(58px, .fit, 112px)
-    bg: #17101f
-    border: { width: 1px, color: #462436 }
+    bg: $tk.row_bg
+    border: { width: 1px, color: $tk.row_border }
     pad_x: 16px
     when .hover {
-        bg: #29182f
+        bg: $tk.row_hover
         border_color: $tk.crimson
     }
     when active {
@@ -303,8 +352,8 @@ skin MenuRow(active: Bool) {
 skin HudButton {
     ...MenuFocus
     h: clamp(32px, .fit, 48px)
-    bg: #120e1a
-    border: { width: 1px, color: #7a6a74 }
+    bg: $tk.button_bg
+    border: { width: 1px, color: $tk.button_border }
     pad_x: 12px
     when .hover {
         bg: $tk.crimson
@@ -359,7 +408,7 @@ component PartyMenuItem(
                         offset_x: -6px,
                         offset_y: 6px,
                         rotate: 1.2deg,
-                        tint: #0f0c14,
+                        tint: $tk.tag_bg,
                     )
                     image(ribbon_texture, w: 362px, h: 76px, offset_x: -4px, tint: $tk.crimson)
                     image(
@@ -378,9 +427,19 @@ component PartyMenuItem(
                         align_y: .center,
                         gap: 12px,
                     ) {
-                        text(num, font_size: 16px, font_weight: 900, color: $tk.crimson)
-                        text(label, font_size: 52px, font_weight: 900, color: $tk.ink)
-                        text(sub, font_size: 15px, font_weight: 800, color: #241e29)
+                        text(num, font_size: $tk.font.md, font_weight: 900, color: $tk.crimson)
+                        text(
+                            label,
+                            font_size: $tk.font.active_item,
+                            font_weight: 900,
+                            color: $tk.ink,
+                        )
+                        text(
+                            sub,
+                            font_size: $tk.font.sub,
+                            font_weight: 800,
+                            color: $tk.sub_active_ink,
+                        )
                     }
                     image(
                         crown_texture,
@@ -400,9 +459,9 @@ component PartyMenuItem(
                     gap: 12px,
                     hit: .none,
                 ) {
-                    text(num, skin: MicroTag, font_size: 13px, font_weight: 800)
+                    text(num, skin: MicroTag, font_size: $tk.font.caption, font_weight: 800)
                     text(label, skin: FloatingLabel)
-                    text(sub, skin: MicroTag, font_size: 12px, font_weight: 800)
+                    text(sub, skin: MicroTag, font_size: $tk.font.sm, font_weight: 800)
                 }
             }
         }
@@ -414,7 +473,7 @@ component HeroCardButton(
     portrait: AssetRef<Image>,
     active: Bool,
     portrait_size: Length = 38px,
-    label_size: Length = 13px,
+    label_size: Length = $tk.font.caption,
 ) wraps headless::Button {
     event pick()
 
@@ -441,15 +500,25 @@ component SubMenuRow(
         on press => emit self::pick()
         image(icon, size: 40px, hit: .none)
         col(w: 1fr, gap: 3px) {
-            text(label, font_size: 20px, font_weight: 900, color: active ? $tk.ink : $tk.ivory)
+            text(
+                label,
+                font_size: $tk.font.row,
+                font_weight: 900,
+                color: active ? $tk.ink : $tk.ivory,
+            )
             text(
                 description,
-                font_size: 13px,
+                font_size: $tk.font.caption,
                 font_weight: 600,
-                color: active ? #3c2b35 : $tk.sub_muted,
+                color: active ? $tk.desc_active_ink : $tk.sub_muted,
             )
         }
-        text(meta, font_size: 14px, font_weight: 900, color: active ? $tk.crimson : $tk.gold)
+        text(
+            meta,
+            font_size: $tk.font.body,
+            font_weight: 900,
+            color: active ? $tk.crimson : $tk.gold,
+        )
         if equipped {
             image(stamp_texture, size: 34px, hit: .none)
         }
@@ -458,15 +527,16 @@ component SubMenuRow(
 
 component StatMeter(label: String, value: String, bar: Length, ink: Color) {
     row(align_y: .center, gap: 14px) {
-        text(label, w: 92px, font_size: 14px, font_weight: 800, color: $tk.gold)
-        frame(w: 1fr, h: 14px, bg: #26182c) {
+        text(label, w: 92px, font_size: $tk.font.body, font_weight: 800, color: $tk.gold)
+        frame(w: 1fr, h: 14px, bg: $tk.meter_track) {
             frame(w: bar, h: .fill, bg: ink)
         }
-        text(value, w: 40px, font_size: 16px, font_weight: 900, text_align: .end)
+        text(value, w: 40px, font_size: $tk.font.md, font_weight: 900, text_align: .end)
     }
 }
 
 export component ThreeKingdomsMenu() {
+    let compact_viewport = 100vh <= 600px
     hud_layer &root_stage(
         color: $tk.ivory,
         w: 100vw,
@@ -482,19 +552,24 @@ export component ThreeKingdomsMenu() {
                 frame(
                     w: 340px,
                     h: 78px,
-                    bg: #14101c,
+                    bg: $tk.panel_bg,
                     border_width: 1px,
-                    border_color: #7c5c3e,
+                    border_color: $tk.panel_border,
                     pad_start: 18px,
                     pad_top: 14px,
                     offset_x: 26px,
                     offset_y: 24px,
                 ) {
                     col(gap: 6px) {
-                        text("长坂坡北道 · 军令", font_size: 15px, font_weight: 800, color: $tk.gold)
+                        text(
+                            "长坂坡北道 · 军令",
+                            font_size: $tk.font.sub,
+                            font_weight: 800,
+                            color: $tk.gold,
+                        )
                         text(
                             "前往中军大营整备兵装  [按 M / 点击军议]",
-                            font_size: 14px,
+                            font_size: $tk.font.body,
                             font_weight: 600,
                             color: $tk.ivory,
                         )
@@ -504,7 +579,7 @@ export component ThreeKingdomsMenu() {
                     key: "overworld-open",
                     w: 244px,
                     h: 40px,
-                    bg: #14101c,
+                    bg: $tk.panel_bg,
                     border_width: 2px,
                     border_color: $tk.crimson,
                     align_y: .center,
@@ -519,7 +594,7 @@ export component ThreeKingdomsMenu() {
                         text(
                             "先遣：赵云  |  开启军议 [M]",
                             anchor: .center,
-                            font_size: 14px,
+                            font_size: $tk.font.body,
                             font_weight: 800,
                             color: $tk.ivory,
                         )
@@ -539,12 +614,12 @@ export component ThreeKingdomsMenu() {
             ) {
                 text(
                     "MENU",
-                    font_size: 82px,
+                    font_size: $tk.font.callout,
                     font_weight: 900,
                     color: $tk.ivory,
                     text_shadow: { offset_x: 4px, offset_y: 4px, color: $tk.ink, blur: 0px },
                 )
-                text(callout_quote, font_size: 22px, font_weight: 800, color: $tk.ivory)
+                text(callout_quote, font_size: $tk.font.quote, font_weight: 800, color: $tk.ivory)
             }
         }
         // Fullscreen hero art with the host-driven camera transform
@@ -555,7 +630,7 @@ export component ThreeKingdomsMenu() {
                 w: 1px * hero_width,
                 h: 1px * hero_height,
                 rotate: 1rad * hero_rot,
-                tint: hero_silhouette ? #0a080d : #ffffff,
+                tint: hero_silhouette ? $tk.hero_shadow : $tk.white,
                 fit: .contain,
                 hit: .none,
                 offset_x: 1px * hero_left,
@@ -568,11 +643,11 @@ export component ThreeKingdomsMenu() {
             stack(w: .fill, h: .fill, hit: .passthrough) {
                 // Party heading
                 stack(w: 440px, h: 170px, x: 1px * header_dx, hit: .none, offset_x: -16px) {
-                    frame(w: 430px, h: 100vh <= 600px ? 110px : 162px, bg: $tk.ivory)
+                    frame(w: 430px, h: compact_viewport ? 110px : 162px, bg: $tk.ivory)
                     stack(w: 360px, h: 42px, bg: $tk.ink, offset_x: 8px) {
                         text(
                             "三国志 · 军议",
-                            font_size: 16px,
+                            font_size: $tk.font.md,
                             font_weight: 800,
                             color: $tk.ivory,
                             offset_x: 28px,
@@ -583,17 +658,17 @@ export component ThreeKingdomsMenu() {
                         rotate: -7deg,
                         gap: 0px,
                         offset_x: 44px,
-                        offset_y: 100vh <= 600px ? 36px : 48px,
+                        offset_y: compact_viewport ? 36px : 48px,
                     ) {
                         text(
                             "PARTY",
-                            font_size: 100vh <= 600px ? 36px : 62px,
+                            font_size: compact_viewport ? $tk.font.compact_heading : $tk.font.party_heading,
                             font_weight: 900,
                             color: $tk.ink,
                         )
                         text(
                             "MENU",
-                            font_size: 100vh <= 600px ? 13px : 15px,
+                            font_size: compact_viewport ? $tk.font.caption : $tk.font.sub,
                             font_weight: 900,
                             letter_spacing: 2px,
                             color: $tk.crimson,
@@ -683,7 +758,7 @@ export component ThreeKingdomsMenu() {
                         label: "诸葛亮",
                         portrait: avatar2,
                         active: hero2_active,
-                        label_size: 12px,
+                        label_size: $tk.font.sm,
                     ) {
                         on pick => emit hero_pick_2()
                     }
@@ -700,16 +775,21 @@ export component ThreeKingdomsMenu() {
                     w: 100vw <= 1060px ? 420px : 492px,
                     h: 86px,
                     y: 1px * footer_dy,
-                    bg: #0f0c16,
+                    bg: $tk.footer_bg,
                     anchor: .bottom_start,
                 ) {
                     col(gap: 8px, offset_x: 22px, offset_y: 18px) {
-                        text(footer_quote, font_size: 15px, font_weight: 800, color: $tk.ivory)
+                        text(
+                            footer_quote,
+                            font_size: $tk.font.sub,
+                            font_weight: 800,
+                            color: $tk.ivory,
+                        )
                         text(
                             "↑↓ SELECT  |  ENTER 决定  |  Q/E 换将  |  R 重播  |  M/ESC 舆图",
-                            font_size: 12px,
+                            font_size: $tk.font.sm,
                             font_weight: 800,
-                            color: #ec3f5c,
+                            color: $tk.footer_hint,
                         )
                     }
                 }
@@ -736,13 +816,18 @@ export component ThreeKingdomsMenu() {
                     col(rotate: -6.8deg, gap: 2px, hit: .none, offset_x: 44px, offset_y: 34px) {
                         text(
                             hero_en_name,
-                            font_size: 50px,
+                            font_size: $tk.font.hero_en,
                             font_weight: 900,
                             color: $tk.ivory,
                             text_outline: { width: 2.4px, color: $tk.ink },
                             text_shadow: { offset_x: 3px, offset_y: 3px, color: $tk.ink, blur: 0px },
                         )
-                        text(hero_cn_title, font_size: 15px, font_weight: 800, color: $tk.ivory)
+                        text(
+                            hero_cn_title,
+                            font_size: $tk.font.sub,
+                            font_weight: 800,
+                            color: $tk.ivory,
+                        )
                     }
                     MenuButton &return_map_btn(
                         key: "return-map",
@@ -757,7 +842,7 @@ export component ThreeKingdomsMenu() {
                             text(
                                 "返回舆图 / Esc",
                                 anchor: .center,
-                                font_size: 13px,
+                                font_size: $tk.font.caption,
                                 font_weight: 800,
                                 color: $tk.ivory,
                             )
@@ -792,7 +877,7 @@ export component ThreeKingdomsMenu() {
                     col(rotate: -4deg, z_index: 30, gap: 0px, offset_x: 24px, offset_y: 16px) {
                         text(
                             sub_title_cn,
-                            font_size: 46px,
+                            font_size: $tk.font.floating,
                             font_weight: 900,
                             color: $tk.ivory,
                             text_outline: { width: 2.2px, color: $tk.ink },
@@ -800,7 +885,7 @@ export component ThreeKingdomsMenu() {
                         )
                         text(
                             sub_title_en,
-                            font_size: 13px,
+                            font_size: $tk.font.caption,
                             font_weight: 900,
                             letter_spacing: 3px,
                             color: $tk.gold,
@@ -808,29 +893,34 @@ export component ThreeKingdomsMenu() {
                         )
                     }
                     // Bottom-left Hero Summary Strip
-                    stack(w: 400px, h: 82px, bg: #0f0b16, anchor: .bottom_start) {
+                    stack(w: 400px, h: 82px, bg: $tk.summary_bg, anchor: .bottom_start) {
                         col(gap: 4px, offset_x: 22px, offset_y: 14px) {
                             row(gap: 12px, align_y: .center) {
                                 text(
                                     hero_cn_name,
-                                    font_size: 24px,
+                                    font_size: $tk.font.name,
                                     font_weight: 900,
                                     color: $tk.ivory,
                                 )
-                                text(hero_role, font_size: 13px, font_weight: 800, color: $tk.gold)
+                                text(
+                                    hero_role,
+                                    font_size: $tk.font.caption,
+                                    font_weight: 800,
+                                    color: $tk.gold,
+                                )
                             }
                             row(gap: 18px) {
                                 text(
                                     hero_hp_text,
-                                    font_size: 13px,
+                                    font_size: $tk.font.caption,
                                     font_weight: 800,
-                                    color: #7ef2a6,
+                                    color: $tk.hp_text,
                                 )
                                 text(
                                     hero_sp_text,
-                                    font_size: 13px,
+                                    font_size: $tk.font.caption,
                                     font_weight: 800,
-                                    color: #78c8ff,
+                                    color: $tk.sp_text,
                                 )
                             }
                         }
@@ -843,7 +933,7 @@ export component ThreeKingdomsMenu() {
                         portrait: avatar0,
                         active: hero0_active,
                         portrait_size: 34px,
-                        label_size: 12px,
+                        label_size: $tk.font.sm,
                     ) {
                         on pick => emit hero_pick_0()
                     }
@@ -852,7 +942,7 @@ export component ThreeKingdomsMenu() {
                         portrait: avatar1,
                         active: hero1_active,
                         portrait_size: 34px,
-                        label_size: 12px,
+                        label_size: $tk.font.sm,
                     ) {
                         on pick => emit hero_pick_1()
                     }
@@ -861,7 +951,7 @@ export component ThreeKingdomsMenu() {
                         portrait: avatar2,
                         active: hero2_active,
                         portrait_size: 34px,
-                        label_size: 11px,
+                        label_size: $tk.font.xs,
                     ) {
                         on pick => emit hero_pick_2()
                     }
@@ -870,7 +960,7 @@ export component ThreeKingdomsMenu() {
                         portrait: avatar3,
                         active: hero3_active,
                         portrait_size: 34px,
-                        label_size: 12px,
+                        label_size: $tk.font.sm,
                     ) {
                         on pick => emit hero_pick_3()
                     }
@@ -884,7 +974,7 @@ export component ThreeKingdomsMenu() {
                             text(
                                 "返回主菜单 [Esc]",
                                 anchor: .center,
-                                font_size: 13px,
+                                font_size: $tk.font.caption,
                                 font_weight: 800,
                                 color: $tk.ivory,
                             )
@@ -906,20 +996,20 @@ export component ThreeKingdomsMenu() {
                             frame(
                                 w: .fill,
                                 pad: 20px,
-                                bg: #16101e,
+                                bg: $tk.dossier_bg,
                                 border_width: 1px,
-                                border_color: #54283c,
+                                border_color: $tk.dossier_border,
                             ) {
                                 col(gap: 10px) {
                                     text(
                                         hero_cn_title,
-                                        font_size: 20px,
+                                        font_size: $tk.font.row,
                                         font_weight: 900,
                                         color: $tk.gold,
                                     )
                                     text(
                                         hero_bio,
-                                        font_size: 14px,
+                                        font_size: $tk.font.body,
                                         font_weight: 600,
                                         color: $tk.ivory,
                                         line_height: 1.571x,
@@ -931,23 +1021,23 @@ export component ThreeKingdomsMenu() {
                                 col(gap: 6px, w: 1fr) {
                                     text(
                                         hero_hp_text,
-                                        font_size: 14px,
+                                        font_size: $tk.font.body,
                                         font_weight: 800,
-                                        color: #7ef2a6,
+                                        color: $tk.hp_text,
                                     )
-                                    frame(w: .fill, h: 14px, bg: #24192b) {
-                                        frame(w: hero_hp_bar, h: 100%, bg: #38d97c)
+                                    frame(w: .fill, h: 14px, bg: $tk.bar_track) {
+                                        frame(w: hero_hp_bar, h: 100%, bg: $tk.hp_fill)
                                     }
                                 }
                                 col(gap: 6px, w: 1fr) {
                                     text(
                                         hero_sp_text,
-                                        font_size: 14px,
+                                        font_size: $tk.font.body,
                                         font_weight: 800,
-                                        color: #78c8ff,
+                                        color: $tk.sp_text,
                                     )
-                                    frame(w: .fill, h: 14px, bg: #24192b) {
-                                        frame(w: hero_sp_bar, h: 100%, bg: #48a9ff)
+                                    frame(w: .fill, h: 14px, bg: $tk.bar_track) {
+                                        frame(w: hero_sp_bar, h: 100%, bg: $tk.sp_fill)
                                     }
                                 }
                             }
@@ -956,9 +1046,9 @@ export component ThreeKingdomsMenu() {
                                 w: .fill,
                                 gap: 12px,
                                 pad: 18px,
-                                bg: #130d1b,
+                                bg: $tk.attrs_bg,
                                 border_width: 1px,
-                                border_color: #462436,
+                                border_color: $tk.row_border,
                             ) {
                                 StatMeter(
                                     label: "武力  STR",
@@ -970,19 +1060,19 @@ export component ThreeKingdomsMenu() {
                                     label: "统帅  LDR",
                                     value: stat1_val,
                                     bar: stat1_bar,
-                                    ink: #e84b3c,
+                                    ink: $tk.stat_ldr,
                                 )
                                 StatMeter(
                                     label: "智力  INT",
                                     value: stat2_val,
                                     bar: stat2_bar,
-                                    ink: #4ea8ff,
+                                    ink: $tk.stat_int,
                                 )
                                 StatMeter(
                                     label: "速度  AGI",
                                     value: stat3_val,
                                     bar: stat3_bar,
-                                    ink: #3cd69b,
+                                    ink: $tk.stat_agi,
                                 )
                                 StatMeter(
                                     label: "魅力  CHA",
@@ -1038,9 +1128,9 @@ export component ThreeKingdomsMenu() {
                                 w: .fill,
                                 h: clamp(60px, .fit, .unbounded),
                                 pad_y: 4px,
-                                bg: #130d1b,
+                                bg: $tk.attrs_bg,
                                 border_width: 1px,
-                                border_color: #462436,
+                                border_color: $tk.row_border,
                                 pad_start: 16px,
                                 pad_end: 14px,
                                 align_y: .center,
@@ -1049,13 +1139,13 @@ export component ThreeKingdomsMenu() {
                                 col(w: 1fr, gap: 2px, pad_end: 8px) {
                                     text(
                                         stat_delta_hint,
-                                        font_size: 14px,
+                                        font_size: $tk.font.body,
                                         font_weight: 800,
                                         color: $tk.gold,
                                     )
                                     text(
                                         sub_notice,
-                                        font_size: 12px,
+                                        font_size: $tk.font.sm,
                                         font_weight: 700,
                                         color: $tk.sub_muted,
                                     )
@@ -1080,7 +1170,7 @@ export component ThreeKingdomsMenu() {
                                                 sub_is_skills ? "演武演示 [Enter]" : "使用军备 [Enter]"
                                             ),
                                             anchor: .center,
-                                            font_size: 14px,
+                                            font_size: $tk.font.body,
                                             font_weight: 900,
                                             color: $tk.ivory,
                                         )
@@ -1095,7 +1185,7 @@ export component ThreeKingdomsMenu() {
         // Slow-motion indicator
         if slowmo_badge != "" {
             frame(
-                bg: #0f0b14,
+                bg: $tk.slowmo_bg,
                 border_width: 1px,
                 border_color: $tk.gold,
                 pad_start: 10px,
@@ -1107,7 +1197,7 @@ export component ThreeKingdomsMenu() {
                 offset_x: 16px,
                 offset_y: -92px,
             ) {
-                text(slowmo_badge, font_size: 12px, font_weight: 800, color: $tk.gold)
+                text(slowmo_badge, font_size: $tk.font.sm, font_weight: 800, color: $tk.gold)
             }
         }
     }

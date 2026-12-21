@@ -10,6 +10,11 @@ export tokens SettingsTokens as app {
     muted: Color = #b0c3df
     focus: Color = #a5caff
     accent: Color = #7db8fd
+    radius_xs: Length = 2dp
+    radius_sm: Length = 4dp
+    radius_dot: Length = 5dp
+    radius_md: Length = 6dp
+    heading_size: Length = 1.5rem
 }
 
 export theme light for SettingsTokens {
@@ -38,7 +43,7 @@ skin SettingsControl {
     h: clamp(44dp, .fit, 72dp)
     pad_x: 12dp
     bg: $app.field
-    radius: 6dp
+    radius: $app.radius_md
     border: { width: 1px, color: $app.border }
     when .hover && !.disabled { bg: $app.hover }
     when .focus_visible { outline: { width: 2dp, color: $app.focus } }
@@ -57,7 +62,7 @@ component GuideSwitch(inout! value: Bool) wraps headless::Toggle {
         frame(
             w: 10dp,
             h: 10dp,
-            radius: 5dp,
+            radius: $app.radius_dot,
             bg: value ? $app.accent : $app.border,
             a11y: .decorative,
         )
@@ -68,7 +73,7 @@ component GuideSwitch(inout! value: Bool) wraps headless::Toggle {
 skin RangeThumb {
     w: 16dp
     h: 20dp
-    radius: 4dp
+    radius: $app.radius_sm
     bg: $app.accent
     when .focus_visible { outline: { width: 2dp, color: $app.focus } }
 }
@@ -79,7 +84,7 @@ component SampleRange(inout! value: List<Number>, min: Number = 0.0, max: Number
             w: .fill,
             h: 4dp,
             bg: $app.border,
-            radius: 2dp,
+            radius: $app.radius_xs,
             anchor: .center,
             hit: .none,
             a11y: .decorative,
@@ -126,7 +131,7 @@ export component Demo(is_light: Bool = false) {
         @theme(
             apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : SettingsTokens,
         ) {
-        text("Project settings", font_size: 1.5rem, font_weight: 650, selectable: false)
+        text("Project settings", font_size: $app.heading_size, font_weight: 650, selectable: false)
         grid(w: .fill, cols: [.fit, 1fr], gap: 12dp, align_y: .center) {
             text("Project name", color: $app.muted, selectable: false)
             ProjectInput &title_field(value <=> title)

@@ -14,11 +14,11 @@ export struct Nameplate {
 
 export component NameplatePool(
     plates: List<Nameplate> = [],
-    label: String = "Nearby units",
-    ally_label: String = "Ally",
-    hostile_label: String = "Enemy",
-    elite_label: String = "Elite",
-    health_label: String = "Health",
+    label: String = t("fret-ui-hud-nearby-units"),
+    ally_label: String = t("fret-ui-hud-ally"),
+    hostile_label: String = t("fret-ui-hud-enemy"),
+    elite_label: String = t("fret-ui-hud-elite"),
+    health_label: String = t("fret-ui-hud-health"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
     let surface_rtl = $view.is_rtl

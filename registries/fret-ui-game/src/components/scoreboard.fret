@@ -140,14 +140,14 @@ component ScoreboardCells(
 }
 
 export component Scoreboard(
-    title: String = "Scoreboard",
+    title: String = t("fret-ui-game-scoreboard"),
     teams: List<ScoreboardTeam> = [],
     local_player: RowKey? = null,
-    local_label: String = "You",
-    rank_label: String = "Rank",
-    callsign_label: String = "Callsign",
-    kda_label: String = "K / D / A",
-    ping_label: String = "Ping (ms)",
+    local_label: String = t("fret-ui-game-scoreboard-you"),
+    rank_label: String = t("fret-ui-game-scoreboard-rank"),
+    callsign_label: String = t("fret-ui-game-scoreboard-callsign"),
+    kda_label: String = t("fret-ui-game-scoreboard-kda"),
+    ping_label: String = t("fret-ui-game-scoreboard-ping"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     scroll_view &board(
