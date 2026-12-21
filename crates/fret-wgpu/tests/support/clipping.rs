@@ -272,11 +272,10 @@ fn translated_and_deeply_inset_padding_clips_share_the_painted_contour() {
                 Color::WHITE,
                 BorderWidths(border),
                 1.0,
-                QuadPaint {
-                    corners,
-                    decoration: Some(decoration),
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| {
+                    paint.corners = corners;
+                    paint.decoration = Some(decoration);
+                }),
             );
             renderer
                 .prepare(&mut state, &queue, &quad, TARGET, surface)
@@ -356,10 +355,7 @@ fn unscaled_asymmetric_padding_clip_matches_the_painted_edge_alpha() {
         Color::WHITE,
         border,
         1.0,
-        QuadPaint {
-            corners,
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| paint.corners = corners),
     );
     let other = bounds.translated([0.0, 48.0]);
     let shape = ClipBox::padding_box(other, corners, border, [true; 2]);
@@ -507,11 +503,10 @@ fn rounded_padding_clip_matches_the_painted_inner_edge_alpha() {
         Color::WHITE,
         border,
         1.0,
-        QuadPaint {
-            corners,
-            decoration: Some(decoration),
-            ..QuadPaint::default()
-        },
+        QuadPaint::default().with(|paint| {
+            paint.corners = corners;
+            paint.decoration = Some(decoration);
+        }),
     );
     let other = bounds.translated([40.0, 0.0]);
     list.push(DrawCmd::PushClip(ClipShape::padding_box(
@@ -665,10 +660,7 @@ fn rounded_textures_cull_in_surface_space_and_upload_only_live_clips() {
                 texture,
                 UvRect::FULL,
                 GREEN,
-                fret_render::TexturePaint {
-                    corners,
-                    ..Default::default()
-                },
+                fret_render::TexturePaint::default().with(|paint| paint.corners = corners),
             );
         }
         list.push(DrawCmd::PopTransform);
@@ -972,10 +964,7 @@ fn rounded_sprite_and_external_texture_corners_intersect_parent_clips() {
                 texture,
                 uv,
                 tint,
-                fret_render::TexturePaint {
-                    corners,
-                    ..Default::default()
-                },
+                fret_render::TexturePaint::default().with(|paint| paint.corners = corners),
             );
         }
         list.push(DrawCmd::PopClip);

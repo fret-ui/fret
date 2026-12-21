@@ -122,14 +122,13 @@ pub(super) fn paint_inline_prompts(
                         hold.texture,
                         hold.uv,
                         hold.tint.modulate_alpha(opacity),
-                        TexturePaint {
-                            radial_fill: Some(SpriteRadialFill {
+                        TexturePaint::default().with(|paint| {
+                            paint.radial_fill = Some(SpriteRadialFill {
                                 amount: hold.progress.clamp(0.0, 1.0),
                                 start_angle: 0.0,
                                 clockwise: true,
-                            }),
-                            ..Default::default()
-                        },
+                            })
+                        }),
                     );
                 }
             }
@@ -148,10 +147,7 @@ pub(super) fn paint_inline_prompts(
                     *fill,
                     Default::default(),
                     opacity,
-                    QuadPaint {
-                        corners,
-                        ..Default::default()
-                    },
+                    QuadPaint::default().with(|paint| paint.corners = corners),
                 );
                 if caption.is_empty() || ink.a <= 0.0 || bounds.height <= 0.0 {
                     continue;

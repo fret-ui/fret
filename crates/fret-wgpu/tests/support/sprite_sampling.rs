@@ -245,10 +245,7 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
     let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
     let mut state = gpu.create_pass_state();
     let mut list = DrawList::new();
-    let nearest = TexturePaint {
-        sampling: TextureSampling::Nearest,
-        ..Default::default()
-    };
+    let nearest = TexturePaint::default().with(|paint| paint.sampling = TextureSampling::Nearest);
     let axes = [
         (0.0, 2.0),
         (-1.0, 1.0),
@@ -673,10 +670,7 @@ fn rendering_hooks_match_cpu_and_gpu_at_atlas_edges_and_border_miters() {
         Color::from_srgb8(20, 24, 32, 255),
         BorderWidths([4.0, 8.0, 10.0, 6.0]),
         1.0,
-        QuadPaint {
-            decoration: Some(decoration),
-            ..QuadPaint::default()
-        },
+        QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
     );
     // Reverse the fractional atlas range. The first and last texels overlap it only partly.
     let uv = UvRect {
@@ -684,10 +678,7 @@ fn rendering_hooks_match_cpu_and_gpu_at_atlas_edges_and_border_miters() {
         u1: 0.21,
         ..UvRect::FULL
     };
-    let nearest = TexturePaint {
-        sampling: TextureSampling::Nearest,
-        ..TexturePaint::default()
-    };
+    let nearest = TexturePaint::default().with(|paint| paint.sampling = TextureSampling::Nearest);
     for (row, push) in [DrawList::push_sprite, DrawList::push_external_texture_paint]
         .into_iter()
         .enumerate()
@@ -1023,10 +1014,7 @@ fn hidpi_atlas_keeps_asymmetric_nine_slice_borders_the_same_logical_width() {
         id,
         uv,
         Color::WHITE,
-        fret_render::TexturePaint {
-            nine_slice,
-            ..Default::default()
-        },
+        fret_render::TexturePaint::default().with(|paint| paint.nine_slice = nine_slice),
     );
 
     for scale in [1, 2] {
@@ -1070,16 +1058,15 @@ fn contained_nine_slice_keeps_mip_gradients_at_zero_left_and_top_edges() {
     renderer
         .register_external_texture(id, texture_desc(&atlas))
         .unwrap();
-    let paint = fret_render::TexturePaint {
-        nine_slice: Some(NineSliceInsets {
+    let paint = fret_render::TexturePaint::default().with(|paint| {
+        paint.nine_slice = Some(NineSliceInsets {
             left: 0.0,
             right: 2.0,
             top: 0.0,
             bottom: 2.0,
             inset_scale: 2.0,
-        }),
-        ..Default::default()
-    };
+        })
+    });
     let mut list = DrawList::new();
     for (bounds, u1, v1) in [
         (Rect::new(8.0, 8.0, 8.0, 10.0), 1.0, 0.5),
@@ -1178,10 +1165,7 @@ fn non_finite_nine_slice_fields_leave_valid_edges_sampling_the_atlas() {
             texture,
             UvRect::FULL,
             Color::WHITE,
-            fret_render::TexturePaint {
-                nine_slice: Some(nine_slice),
-                ..Default::default()
-            },
+            fret_render::TexturePaint::default().with(|paint| paint.nine_slice = Some(nine_slice)),
         );
     }
     renderer
@@ -1257,15 +1241,14 @@ fn sprite_tiles_and_radial_sweeps_match_cpu_uv_mapping() {
             Rect::new(4.0 + index as f32 * 24.0, 4.0, 17.0, height),
             uv,
             TextureFit::Fill,
-            TexturePaint {
-                nine_slice,
-                nine_slice_style: NineSliceStyle {
+            TexturePaint::default().with(|paint| {
+                paint.nine_slice = nine_slice;
+                paint.nine_slice_style = NineSliceStyle {
                     horizontal_stretch,
                     vertical_stretch,
                     omit_center,
-                },
-                ..Default::default()
-            },
+                };
+            }),
         ));
     }
     let wide = UvRect {
@@ -1286,14 +1269,13 @@ fn sprite_tiles_and_radial_sweeps_match_cpu_uv_mapping() {
             Rect::new(4.0 + index as f32 * 24.0, 32.0, 20.0, 20.0),
             wide,
             fit,
-            TexturePaint {
-                radial_fill: Some(SpriteRadialFill {
+            TexturePaint::default().with(|paint| {
+                paint.radial_fill = Some(SpriteRadialFill {
                     amount,
                     start_angle: -0.63,
                     clockwise,
-                }),
-                ..Default::default()
-            },
+                })
+            }),
         ));
     }
     let mut list = DrawList::new();
@@ -1547,15 +1529,14 @@ fn nine_slice_tile_border_seam_keeps_mip0_without_dpdx_spike() {
         id,
         UvRect::FULL,
         Color::WHITE,
-        TexturePaint {
-            nine_slice: Some(NineSliceInsets::all(1.0)),
-            nine_slice_style: NineSliceStyle {
+        TexturePaint::default().with(|paint| {
+            paint.nine_slice = Some(NineSliceInsets::all(1.0));
+            paint.nine_slice_style = NineSliceStyle {
                 horizontal_stretch: AxisStretchMode::Tile,
                 vertical_stretch: AxisStretchMode::Tile,
                 omit_center: false,
-            },
-            ..Default::default()
-        },
+            };
+        }),
         TextureFit::Fill,
     );
 

@@ -155,9 +155,12 @@ impl Geometry {
         let bounded_aa = shaped && !safe.is_empty();
         let flags = (u32::from(planar) * PLANAR)
             | (u32::from(bounded_aa) * BOUNDED_AA)
-            // Host boundaries also clip focus rings. Only square boundaries use
-            // the shader's hard box test, which bypasses the rounded contour.
-            | (u32::from(shape.hard && !rounded) * HARD_BOX);
+            | if rounded {
+                super::instances::corner_exponent_bits(shape.corner_smoothing)
+            } else {
+                // Only square host boundaries use the shader's hard box test.
+                u32::from(shape.hard) * HARD_BOX
+            };
 
         let mut shaped_parent = parent.shaped_chain;
         let affine_box =
@@ -256,18 +259,17 @@ impl Geometry {
     pub(super) fn texture_clip(
         &mut self,
         parent: ClipState,
-        bounds: Rect,
-        corners: Corners,
+        shape: ClipBox,
         transform: usize,
         screen_scale: Option<f32>,
         max_paths: u32,
     ) -> Result<ClipState, RenderError> {
-        if corners == Corners::default() && axis_aligned(self.transforms[transform]) {
+        if shape.corners == Corners::default() && axis_aligned(self.transforms[transform]) {
             return Ok(parent);
         }
         self.clip_shape(
             parent,
-            ClipBox::new(bounds, corners).resolve(None),
+            shape.resolve(None),
             transform,
             screen_scale,
             max_paths,

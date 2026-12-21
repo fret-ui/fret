@@ -52,10 +52,7 @@ fn sdr_ign_matches_cpu_on_quads_and_external_textures_and_skips_float_targets() 
             fill,
             Default::default(),
             1.0,
-            QuadPaint {
-                corners: Corners::all(5.0),
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| paint.corners = Corners::all(5.0)),
         );
         list.push(super::external(id.0, area(columns[2]), fill));
     }
@@ -161,11 +158,11 @@ fn quad_opacity_fades_opaque_fill_and_border_once() {
             Color::WHITE,
             fret_render::BorderWidths::all(border_width),
             0.5,
-            fret_render::QuadPaint {
-                border_color: Color::BLACK,
-                corners: Corners::default(),
-                decoration: None,
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::BLACK;
+                paint.corners = Corners::default();
+                paint.decoration = None;
+            }),
         );
     }
     renderer
@@ -300,11 +297,11 @@ fn translucent_quad_decorations_composite_before_opacity() {
         GREEN.modulate_alpha(0.5),
         fret_render::BorderWidths::all(4.0),
         0.5,
-        fret_render::QuadPaint {
-            border_color: RED.modulate_alpha(0.5),
-            corners: Corners::default(),
-            decoration: Some(decoration),
-        },
+        fret_render::QuadPaint::default().with(|paint| {
+            paint.border_color = RED.modulate_alpha(0.5);
+            paint.corners = Corners::default();
+            paint.decoration = Some(decoration);
+        }),
     );
     renderer
         .prepare(&mut state, &queue, &list, TARGET, SURFACE)

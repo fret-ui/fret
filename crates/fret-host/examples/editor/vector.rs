@@ -923,10 +923,7 @@ fn draw_gradient(out: &mut DrawList, gradient: &GradientRamp, track: Rect, opaci
             first,
             BorderWidths::default(),
             opacity,
-            QuadPaint {
-                decoration,
-                ..QuadPaint::default()
-            },
+            QuadPaint::default().with(|paint| paint.decoration = decoration),
         );
     }
 }

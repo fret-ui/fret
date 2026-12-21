@@ -1,11 +1,11 @@
-use std::{fmt, num::NonZeroU32};
+use std::{fmt, num::NonZeroU32, sync::Arc};
 
-use fret_render::Color;
+use fret_render::{Color, Gradient, GradientView};
 
 use crate::{
     DirtyFlags, NodeId, NodeKind, UiTree,
     runtime::{StrRef, TextLeafPayload},
-    text::{ResolvedTextStyle, TextContent, TextOverflow, TextShadow, TextStroke},
+    text::{ResolvedTextStyle, TextContent, TextOverflow, TextShadow, TextStroke, TextStyle},
 };
 
 use super::KindColumn;
@@ -287,6 +287,30 @@ impl UiTree {
                 self.mark_dirty(id, DirtyFlags::PAINT);
             }
         }
+    }
+
+    /// Updates the leaf's glyph fill without changing its shaping metrics.
+    pub fn set_node_text_gradient(&mut self, id: NodeId, gradient: Option<GradientView<'_>>) {
+        if self.text_content(id).is_none() || self.is_exiting_snapshot(id) {
+            return;
+        }
+        if let Some(style) = self.text_styles.get_mut(id) {
+            if style.gradient.as_deref().map(Gradient::as_view) == gradient {
+                return;
+            }
+            match (&mut style.gradient, gradient) {
+                (Some(current), Some(next)) => Arc::make_mut(current).replace_from(next),
+                (slot, next) => *slot = next.map(|view| Arc::new(view.into())),
+            }
+        } else if let Some(gradient) = gradient {
+            self.text_styles.insert(
+                id,
+                TextStyle::default().with(|style| style.gradient = Some(Arc::new(gradient.into()))),
+            );
+        } else {
+            return;
+        }
+        self.mark_dirty(id, DirtyFlags::PAINT);
     }
 
     pub(super) fn resolve_leaf_text_effects(&self, id: NodeId) -> TextEffects {

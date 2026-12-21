@@ -537,11 +537,12 @@ impl Painter2D {
                     color,
                     BorderWidths::all(width),
                     1.0,
-                    QuadPaint {
-                        border_color: stroke.map_or(Color::TRANSPARENT, |stroke| stroke.color),
-                        corners: Corners::all(outer),
-                        decoration: None,
-                    },
+                    QuadPaint::default().with(|paint| {
+                        paint.border_color =
+                            stroke.map_or(Color::TRANSPARENT, |stroke| stroke.color);
+                        paint.corners = Corners::all(outer);
+                        paint.decoration = None;
+                    }),
                 );
             }
         });

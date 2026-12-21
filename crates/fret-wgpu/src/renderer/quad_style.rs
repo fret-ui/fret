@@ -4,7 +4,7 @@ use fret_render::{
     QuadDecorationView, Rect,
 };
 
-use super::instances::{QuadContour, Word, unit_opacity};
+use super::instances::{QuadContour, Word, corner_exponent_bits, unit_opacity};
 use super::{Bounds, Matrix, affine_xy};
 
 const SIMPLE_PRIMITIVE_FLAG: u32 = 1;
@@ -14,6 +14,7 @@ const PROJECTED_AA_FLAG: u32 = 8;
 const DASHED_FLAG: u32 = 1;
 const PADDING_BOX_CLIP_FLAG: u32 = 2;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1 << 14;
+const BORDER_GRADIENT_FLAG: u32 = 1 << 15;
 
 pub(super) struct PackedQuadStyle<'a> {
     pub(super) effects: [f32; 4],
@@ -97,6 +98,7 @@ pub(super) struct QuadRasterStyle {
     pub snap: Option<PixelSnap>,
     pub projected: bool,
     pub indexed_gradient: bool,
+    pub corner_smoothing: f32,
 }
 
 #[inline]
@@ -110,6 +112,7 @@ pub(super) fn pack_quad_style(
         snap,
         projected,
         indexed_gradient,
+        corner_smoothing,
     }: QuadRasterStyle,
 ) -> PackedQuadStyle<'_> {
     let opacity = unit_opacity(opacity);
@@ -143,10 +146,17 @@ pub(super) fn pack_quad_style(
             .fold((ring_offset + ring_width).max(0.0), |pad, shadow| {
                 pad.max(shadow.outer_outset())
             });
+        let border_gradient = decoration
+            .border_gradient
+            .filter(|gradient| !gradient.stops().is_empty());
+        let border_colors = decoration
+            .border_colors
+            .filter(|_| border_gradient.is_none());
         let features = (u32::from(decoration.border_style == BorderStyle::Dashed) * DASHED_FLAG)
             | (u32::from(decoration.background_clip == BackgroundClip::PaddingBox)
                 * PADDING_BOX_CLIP_FLAG)
-            | (u32::from(decoration.border_colors.is_some()) * PER_SIDE_BORDER_COLOR_FLAG);
+            | (u32::from(border_colors.is_some()) * PER_SIDE_BORDER_COLOR_FLAG)
+            | (u32::from(border_gradient.is_some()) * BORDER_GRADIENT_FLAG);
         let gradient = decoration
             .gradient
             .filter(|gradient| !gradient.stops().is_empty());
@@ -156,9 +166,10 @@ pub(super) fn pack_quad_style(
                 ring_width,
                 ring_offset,
                 features,
-                border_colors: decoration.border_colors,
+                border_colors,
                 shadows,
                 gradient,
+                border_gradient,
                 snap,
             });
         }
@@ -171,6 +182,9 @@ pub(super) fn pack_quad_style(
     }
     if !projected && !analytic {
         flags |= SIMPLE_PRIMITIVE_FLAG;
+    }
+    if radii != [0.0; 4] {
+        flags |= corner_exponent_bits(corner_smoothing);
     }
     PackedQuadStyle {
         effects: [0.0, f32::from_bits(flags), opacity, pad],
@@ -191,6 +205,7 @@ pub(super) struct PackedDecoration<'a> {
     border_colors: Option<BorderColors>,
     shadows: &'a [BoxShadow],
     gradient: Option<GradientView<'a>>,
+    border_gradient: Option<GradientView<'a>>,
     snap: Option<PixelSnap>,
 }
 
@@ -241,10 +256,15 @@ impl PackedDecoration<'_> {
                     .map(|color| premultiplied(color).map(f32::to_bits)),
             );
         }
+        if let Some(gradient) = self.border_gradient {
+            let header = words.len();
+            words.push([0; 4]);
+            words[header][0] = write_gradient(words, gradient);
+        }
     }
 }
 
-fn write_gradient(words: &mut Vec<Word>, gradient: GradientView<'_>) -> u32 {
+pub(super) fn write_gradient(words: &mut Vec<Word>, gradient: GradientView<'_>) -> u32 {
     let center_coord = |value: f32| {
         if value.is_finite() {
             finite_length(value)

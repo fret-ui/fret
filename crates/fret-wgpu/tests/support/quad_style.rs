@@ -49,11 +49,10 @@ fn preserved_styled_quad_edges_match_cpu_at_quarter_pixel_offsets() {
                 GREEN,
                 BorderWidths::all(2.0 / dpi),
                 1.0,
-                QuadPaint {
-                    border_color: RED,
-                    corners: Corners::all(4.0 / dpi),
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| {
+                    paint.border_color = RED;
+                    paint.corners = Corners::all(4.0 / dpi);
+                }),
             );
         }
         list.push(DrawCmd::PopTransform);
@@ -165,10 +164,7 @@ fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
             Color::TRANSPARENT,
             Default::default(),
             1.0,
-            QuadPaint {
-                decoration: Some(decorated),
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| paint.decoration = Some(decorated)),
         );
         let row = list
             .paint_payloads_mut()
@@ -209,10 +205,7 @@ fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
             RED,
             Default::default(),
             1.0,
-            QuadPaint {
-                decoration: Some(inset),
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| paint.decoration = Some(inset)),
         );
         list.push(DrawCmd::PopTransform);
         renderer
@@ -314,11 +307,11 @@ fn stacked_outer_shadows_and_one_logical_pixel_inset_bevels_are_sharp_at_each_dp
             GREEN,
             BorderWidths::all(pixel),
             0.5,
-            QuadPaint {
-                border_color: Color::WHITE.modulate_alpha(0.10),
-                corners: Corners::all(4.0 * pixel),
-                decoration: Some(decoration),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::WHITE.modulate_alpha(0.10);
+                paint.corners = Corners::all(4.0 * pixel);
+                paint.decoration = Some(decoration);
+            }),
         );
         let stats = renderer
             .prepare(&mut state, &queue, &list, TARGET, surface)
@@ -369,11 +362,10 @@ fn background_clip_keeps_dashes_on_the_fill_and_solids_can_use_either_box() {
             GREEN,
             BorderWidths::all(2.0),
             1.0,
-            QuadPaint {
-                border_color: RED.modulate_alpha(0.5),
-                decoration: Some(decoration),
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = RED.modulate_alpha(0.5);
+                paint.decoration = Some(decoration);
+            }),
         );
     }
     let stats = renderer
@@ -469,10 +461,7 @@ fn gradient_kinds_and_color_spaces_use_all_stop_words_and_premultiply_alpha() {
                 BLUE,
                 BorderWidths::default(),
                 1.0,
-                QuadPaint {
-                    decoration: Some(decoration),
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
             );
         }
     }
@@ -536,11 +525,11 @@ fn focus_ring_clears_the_parent_clip_and_respects_surface_bounds_and_paint_order
             GREEN,
             fret_render::BorderWidths::all(1.0),
             1.0,
-            fret_render::QuadPaint {
-                border_color: RED,
-                corners: Corners::default(),
-                decoration: Some(decoration),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = RED;
+                paint.corners = Corners::default();
+                paint.decoration = Some(decoration);
+            }),
         )
     };
     focus(&mut list, Rect::new(80.0, 28.0, 15.0, 20.0));
@@ -641,11 +630,11 @@ fn abutting_ring_keeps_edge_coverage_without_a_shadow_contact_band() {
             GREEN,
             fret_render::BorderWidths::default(),
             1.0,
-            fret_render::QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::default(),
-                decoration: Some(decoration),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::default();
+                paint.decoration = Some(decoration);
+            }),
         );
     }
     list.push(DrawCmd::PopTransform);
@@ -694,11 +683,11 @@ fn blurred_outer_shadows_scale_with_alpha_and_vanish_for_a_collapsed_caster() {
             GREEN,
             fret_render::BorderWidths::default(),
             1.0,
-            fret_render::QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::default(),
-                decoration: Some(decoration),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::default();
+                paint.decoration = Some(decoration);
+            }),
         );
     }
     renderer
@@ -737,11 +726,11 @@ fn inactive_rings_add_neither_upload_bytes_nor_pixels() {
             GREEN,
             fret_render::BorderWidths::default(),
             1.0,
-            fret_render::QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::default(),
-                decoration: Some(decoration),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::default();
+                paint.decoration = Some(decoration);
+            }),
         );
     }
     let stats = renderer
@@ -788,11 +777,11 @@ fn offset_shadow_preserves_its_tint_and_the_last_clipped_pixel_without_contact()
             Color::WHITE,
             fret_render::BorderWidths::default(),
             1.0,
-            fret_render::QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::default(),
-                decoration: Some(decoration),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::default();
+                paint.decoration = Some(decoration);
+            }),
         );
     };
     shadow(
@@ -875,11 +864,11 @@ fn inset_shadow_only_tints_the_covered_interior_of_a_translucent_border() {
         GREEN,
         fret_render::BorderWidths([4.25, 4.0, 4.0, 4.0]),
         1.0,
-        fret_render::QuadPaint {
-            border_color: RED.modulate_alpha(0.5),
-            corners: Corners::all(6.0),
-            decoration: Some(decoration),
-        },
+        fret_render::QuadPaint::default().with(|paint| {
+            paint.border_color = RED.modulate_alpha(0.5);
+            paint.corners = Corners::all(6.0);
+            paint.decoration = Some(decoration);
+        }),
     );
     list.push(DrawCmd::PopTransform);
     renderer
@@ -934,11 +923,11 @@ fn invalid_quad_bounds_and_shadow_parameters_do_not_corrupt_the_frame() {
             fill,
             fret_render::BorderWidths::default(),
             opacity,
-            fret_render::QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(2.0),
-                decoration: Some(decoration),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(2.0);
+                paint.decoration = Some(decoration);
+            }),
         )
     };
     for (x, blur) in [

@@ -392,6 +392,7 @@ impl Scene {
                 offset,
                 stroke_width,
                 tint_color_glyphs,
+                gradient,
             } => {
                 if draw.bounds.is_empty() || unit(color.a) == 0.0 {
                     return;
@@ -465,7 +466,7 @@ impl Scene {
                             match cache.glyph_for_replay(
                                 setup.list.font_scope(),
                                 glyph,
-                                (offset, stroke_width),
+                                (offset, stroke_width, gradient.is_some()),
                                 (
                                     draw.space.world,
                                     setup.scale,
@@ -592,6 +593,11 @@ impl Scene {
 
 fn validate_paint(list: &DrawList, command: &DrawCmd) -> Result<(), CpuRenderError> {
     match *command {
+        DrawCmd::GlyphRun {
+            gradient: Some(id), ..
+        } if list.glyph_gradient(id).is_none() => {
+            return Err(CpuRenderError::InvalidDrawList);
+        }
         DrawCmd::SdfQuad {
             paint: Some(id), ..
         } => {

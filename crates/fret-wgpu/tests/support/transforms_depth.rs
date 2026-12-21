@@ -240,10 +240,7 @@ fn transparent_builtin_fragments_leave_depth_and_stencil_unwritten() {
         GREEN,
         Default::default(),
         1.0,
-        QuadPaint {
-            corners: Corners::all(12.0),
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| paint.corners = Corners::all(12.0)),
     );
     let icon = Icon::new([IconPath::new(
         "M0 0H24V24H0Z M6 6V18H18V6Z",
@@ -670,22 +667,22 @@ fn offscreen_primitives_sample_clip_and_blend_with_perspective_depth() {
         red,
         fret_render::BorderWidths([3.0, 1.0, 2.0, 4.0]),
         1.0,
-        fret_render::QuadPaint {
-            border_color: green,
-            corners: Corners::all(6.0),
-            decoration: Some(drop_decoration),
-        },
+        fret_render::QuadPaint::default().with(|paint| {
+            paint.border_color = green;
+            paint.corners = Corners::all(6.0);
+            paint.decoration = Some(drop_decoration);
+        }),
     );
     list.push_quad(
         Rect::new(44.0, 8.0, 24.0, 24.0),
         Color::WHITE,
         fret_render::BorderWidths::default(),
         1.0,
-        fret_render::QuadPaint {
-            border_color: Color::TRANSPARENT,
-            corners: Corners::all(4.0),
-            decoration: Some(inset_decoration),
-        },
+        fret_render::QuadPaint::default().with(|paint| {
+            paint.border_color = Color::TRANSPARENT;
+            paint.corners = Corners::all(4.0);
+            paint.decoration = Some(inset_decoration);
+        }),
     );
     let drop_shadow = |list: &mut DrawList, x, opacity| {
         list.push_quad(
@@ -693,11 +690,11 @@ fn offscreen_primitives_sample_clip_and_blend_with_perspective_depth() {
             Color::TRANSPARENT,
             fret_render::BorderWidths::default(),
             opacity,
-            fret_render::QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(4.0),
-                decoration: Some(drop_decoration),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(4.0);
+                paint.decoration = Some(drop_decoration);
+            }),
         )
     };
     drop_shadow(&mut list, 84.0, 1.0);
@@ -707,10 +704,8 @@ fn offscreen_primitives_sample_clip_and_blend_with_perspective_depth() {
         TextureId(1),
         UvRect::FULL,
         Color::WHITE,
-        fret_render::TexturePaint {
-            nine_slice: Some(NineSliceInsets::all(2.0)),
-            ..Default::default()
-        },
+        fret_render::TexturePaint::default()
+            .with(|paint| paint.nine_slice = Some(NineSliceInsets::all(2.0))),
     );
     list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
         52.0, 46.0, 18.0, 18.0,

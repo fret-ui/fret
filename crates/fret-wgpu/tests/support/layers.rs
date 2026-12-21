@@ -1199,10 +1199,7 @@ fn signed_focus_rings_match_cpu_pixels_and_screen_snapping_at_each_dpi() {
                 GREEN,
                 BorderWidths::default(),
                 1.0,
-                QuadPaint {
-                    decoration: Some(decoration),
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
             );
         }
         list.push(DrawCmd::PopLayer);
@@ -1316,11 +1313,11 @@ fn rounded_padding_box_border_and_inset_ring_keep_shared_aa_samples_opaque() {
             GREEN,
             BorderWidths::all(2.0),
             1.0,
-            QuadPaint {
-                corners: Corners::all(10.0),
-                border_color: RED,
-                decoration: Some(decoration),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.corners = Corners::all(10.0);
+                paint.border_color = RED;
+                paint.decoration = Some(decoration);
+            }),
         );
     }
     renderer

@@ -606,6 +606,7 @@ impl Projection<'_> {
                 }
             }
             TypographyBoundary => self.typography_reset = variant(value, "reset"),
+            TextGradient => self.typography.gradient = value.as_gradient(),
             TextOutline => {
                 // Verified record members are in lexical key order.
                 self.typography.stroke = (|| {
@@ -1074,6 +1075,17 @@ impl Projection<'_> {
             | BorderRightColor | BorderTopColor | BorderBottomColor => {
                 self.border_color(border_edge(prop), value.as_color(), defaults.border_color);
             }
+            BorderGradient => {
+                let gradient = value.as_gradient().map(|gradient| {
+                    paint::gradient_paint(&gradient, fret_render::GradientColorSpace::Oklab).into()
+                });
+                if gradient.is_some() || self.style.decoration.is_some() {
+                    self.style
+                        .decoration
+                        .get_or_insert_default()
+                        .border_gradient = gradient;
+                }
+            }
             BorderWidth | BorderXWidth | BorderYWidth | BorderLeftWidth | BorderRightWidth
             | BorderTopWidth | BorderBottomWidth | BorderStartWidth | BorderEndWidth => {
                 let width = self.pixels(value).map(|width| width.max(0.0));
@@ -1115,6 +1127,11 @@ impl Projection<'_> {
                     .pixels(value)
                     .map(|n| fret_render::Corners::all(n.max(0.0)))
                     .unwrap_or(defaults.corners)
+            }
+            CornerSmoothing => {
+                self.style.corner_smoothing = number(value)
+                    .map(fret_render::corner_smoothing)
+                    .unwrap_or(defaults.corner_smoothing);
             }
             RadiusTopStart => {
                 self.style.logical_corners[0] = self.pixels(value).map(|n| n.max(0.0))

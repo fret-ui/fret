@@ -175,6 +175,8 @@ pub enum BuiltinProp {
     BorderBottom,
     /// Uniform border color (`border_color`).
     BorderColor,
+    /// Gradient filling the painted border (`border_gradient`).
+    BorderGradient,
     /// Border stroke style (`border_style`).
     BorderStyle,
     /// Uniform border width (`border_width`).
@@ -209,6 +211,8 @@ pub enum BuiltinProp {
     BorderBottomColor,
     /// Uniform corner radius (`radius`).
     Radius,
+    /// Continuous corner curvature (`corner_smoothing`).
+    CornerSmoothing,
     /// Logical top-start corner radius (`radius_top_start`).
     RadiusTopStart,
     /// Logical top-end corner radius (`radius_top_end`).
@@ -295,6 +299,8 @@ pub enum BuiltinProp {
     TextOutline,
     /// Text drop shadow (`text_shadow`).
     TextShadow,
+    /// Gradient filling text glyphs (`text_gradient`).
+    TextGradient,
     /// Typography inheritance boundary (`typography_boundary`).
     TypographyBoundary,
     /// Fractional text reveal (`visible_ratio`).
@@ -679,6 +685,7 @@ impl_builtin_props! {
         (BorderTop, "border_top"),
         (BorderBottom, "border_bottom"),
         (BorderColor, "border_color"),
+        (BorderGradient, "border_gradient"),
         (BorderStyle, "border_style"),
         (BorderWidth, "border_width"),
         (BorderXWidth, "border_x_width"),
@@ -696,6 +703,7 @@ impl_builtin_props! {
         (BorderTopColor, "border_top_color"),
         (BorderBottomColor, "border_bottom_color"),
         (Radius, "radius"),
+        (CornerSmoothing, "corner_smoothing"),
         (RadiusTopStart, "radius_top_start"),
         (RadiusTopEnd, "radius_top_end"),
         (RadiusBottomStart, "radius_bottom_start"),
@@ -738,6 +746,7 @@ impl_builtin_props! {
         (Truncate, "truncate"),
         (TextOutline, "text_outline"),
         (TextShadow, "text_shadow"),
+        (TextGradient, "text_gradient"),
         (TypographyBoundary, "typography_boundary"),
         (VisibleRatio, "visible_ratio"),
         (VisibleChars, "visible_chars"),
@@ -886,18 +895,17 @@ impl BuiltinProp {
         use BuiltinProp::*;
         match self {
             Bg | BgClip | BgImage | Outline | Opacity | PixelSnap | Tint | Visible
-            | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
-            | BorderRightColor | BorderTopColor | BorderBottomColor | BorderStyle | Radius
-            | RadiusTopStart | RadiusTopEnd | RadiusBottomStart | RadiusBottomEnd | Cursor
-            | Fill | Fit | Sampling | StrokeWidth | FillRule | StrokeLinecap | StrokeLinejoin => {
-                CAP_PAINT
-            }
+            | BorderColor | BorderGradient | CornerSmoothing | BorderStartColor
+            | BorderEndColor | BorderLeftColor | BorderRightColor | BorderTopColor
+            | BorderBottomColor | BorderStyle | Radius | RadiusTopStart | RadiusTopEnd
+            | RadiusBottomStart | RadiusBottomEnd | Cursor | Fill | Fit | Sampling
+            | StrokeWidth | FillRule | StrokeLinecap | StrokeLinejoin => CAP_PAINT,
             Border | BorderStart | BorderEnd | BorderTop | BorderBottom => CAP_PAINT | CAP_LAYOUT,
             BackdropBlur | FilterBlur | DropShadow | Mask | BackdropSaturation | BoxShadow
             | ClipPath | BlendMode | Isolation | ColorMatrix | Filter => CAP_COMPOSITE,
             Color | FontFamily | FontSize | FontWeight | LineHeight | TextAlign | FontStyle
             | FontNumeric | LetterSpacing | Lang | OverflowWrap | TextStyle | MaxLines
-            | Truncate | TextOutline | TextShadow | VisibleRatio | VisibleChars
+            | Truncate | TextOutline | TextShadow | TextGradient | VisibleRatio | VisibleChars
             | VisibleCharsMode | TextEffect | CaretColor | SelectionColor | PlaceholderColor => {
                 CAP_TYPOGRAPHY
             }
@@ -1071,6 +1079,7 @@ impl BuiltinProp {
                 | BorderTop
                 | BorderBottom
                 | BorderColor
+                | BorderGradient
                 | BorderStyle
                 | BorderWidth
                 | BorderXWidth
@@ -1088,6 +1097,7 @@ impl BuiltinProp {
                 | BorderTopColor
                 | BorderBottomColor
                 | Radius
+                | CornerSmoothing
                 | RadiusTopStart
                 | RadiusTopEnd
                 | RadiusBottomStart
@@ -1130,6 +1140,7 @@ impl BuiltinProp {
                 | Truncate
                 | TextOutline
                 | TextShadow
+                | TextGradient
                 | TypographyBoundary
                 | VisibleRatio
                 | VisibleChars

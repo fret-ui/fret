@@ -2,6 +2,7 @@ const FRET_GLYPH_DISPLAY_SRGB: u32 = 2u;
 const FRET_TUNE_GLYPH_COVERAGE: u32 = 8u;
 const FRET_EXACT_GLYPH_GRID: u32 = 16u;
 const DISTANCE_MTSDF: u32 = 1u << 3u;
+const GLYPH_GRADIENT: u32 = 1u << 4u;
 
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(0) var distance_atlas: texture_2d_array<f32>;
@@ -43,6 +44,29 @@ fn glyph_coverage(mask: f32, color: vec3<f32>, packed_mask: u32) -> f32 {
     return coverage;
 }
 
+fn glyph_clip(input: FretVertex, refs: vec4<u32>) -> f32 {
+    var handle = refs.x;
+    if (refs.w & GLYPH_GRADIENT) != 0u {
+        handle = fret_instances[fret_aux_record(handle)].x;
+    }
+    return fret_clip_coverage(input, handle);
+}
+
+fn glyph_gradient(input: FretVertex, refs: vec4<u32>, mask: f32, opacity: f32, clip: f32) -> vec4<f32> {
+    let base = fret_aux_record(refs.x);
+    let packed = fret_instances[base].y;
+    let bounds = fret_float_word(base + 1u);
+    let point = input.point - bounds.xy - bounds.zw * 0.5;
+    let color = gradient_fill(base + 2u, (packed >> 6u) & 3u,
+                              (packed >> 8u) & 15u, (packed >> 12u) & 3u, point, bounds.zw);
+    if color.a <= 0.0 { return vec4<f32>(0.0); }
+    var coverage = mask;
+    if (refs.w & GLYPH_KIND_MASK) == MONOCHROME_TEXT {
+        coverage = glyph_coverage(mask, color.rgb / color.a, refs.w);
+    }
+    return fret_target_color(color * (opacity * coverage * clip));
+}
+
 @fragment
 fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
@@ -59,9 +83,15 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     } else {
         texel = textureSampleLevel(atlas, atlas_sampler, pos / vec2<f32>(textureDimensions(atlas)), 0.0);
     }
-    let clip = fret_clip_coverage(input, refs.x);
+    let clip = glyph_clip(input, refs);
     if clip == 0.0 { discard; }
     let color = fret_float_word(word + 1u);
+    if (refs.w & GLYPH_GRADIENT) != 0u {
+        let mask = select(texel.r, texel.a, (refs.w & GLYPH_KIND_MASK) == COLOR_TINT_MASK);
+        let out = glyph_gradient(input, refs, mask, color.a, clip);
+        fret_discard_transparent(out.a);
+        return out;
+    }
     var coverage: f32;
     switch refs.w & GLYPH_KIND_MASK {
         case MONOCHROME_TEXT: { coverage = glyph_coverage(texel.r, color.rgb, refs.w); }
@@ -84,7 +114,21 @@ fn median3(r: f32, g: f32, b: f32) -> f32 {
     return max(min(r, g), min(max(r, g), b));
 }
 
+fn glyph_distance_texel(pos: vec2<f32>, high: vec2<f32>, layer: i32) -> vec4<f32> {
+    // Keep subtexel distance precision for the gradient and its AA derivative.
+    let center = pos - 0.5;
+    let first = vec2<i32>(floor(center));
+    let last = min(first + 1, vec2<i32>(high) - 1);
+    let weight = fract(center);
+    let top = mix(textureLoad(distance_atlas, first, layer, 0),
+                  textureLoad(distance_atlas, vec2<i32>(last.x, first.y), layer, 0), weight.x);
+    let bottom = mix(textureLoad(distance_atlas, vec2<i32>(first.x, last.y), layer, 0),
+                     textureLoad(distance_atlas, last, layer, 0), weight.x);
+    return mix(top, bottom, weight.y);
+}
+
 @fragment
+@diagnostic(off, derivative_uniformity)
 fn fs_distance(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
     let refs = fret_instances[word + 2u];
@@ -92,18 +136,33 @@ fn fs_distance(input: FretVertex) -> @location(0) vec4<f32> {
     let high = vec2<f32>(vec2<u32>(refs.z & 0xffffu, refs.z >> 16u));
     let pos = clamp(mix(low, high, input.unit), low + 0.5, high - 0.5);
     let uv = pos / vec2<f32>(textureDimensions(distance_atlas));
-    let raw = textureSampleLevel(distance_atlas, atlas_sampler, uv, i32(refs.w >> 16u), 0.0);
+    let layer = i32(refs.w >> 16u);
+    let gradient = (refs.w & GLYPH_GRADIENT) != 0u;
+    var raw: vec4<f32>;
+    if gradient {
+        raw = glyph_distance_texel(pos, high, layer);
+    } else {
+        raw = textureSampleLevel(distance_atlas, atlas_sampler, uv, layer, 0.0);
+    }
     var field = raw.r;
     if (refs.w & DISTANCE_MTSDF) != 0u {
         let msdf = median3(raw.r, raw.g, raw.b);
         // Use true distance where edge extensions stray far from the silhouette.
         field = select(msdf, raw.a, abs(msdf - raw.a) > 0.25);
     }
-    let aa = max(fwidth(field), 1.0 / 255.0);
+    var aa: f32;
+    if gradient { aa = fwidthFine(field); }
+    else { aa = fwidth(field); }
+    aa = max(aa, 1.0 / 255.0);
     let mask = saturate((field - 128.0 / 255.0) / aa + 0.5);
-    let clip = fret_clip_coverage(input, refs.x);
+    let clip = glyph_clip(input, refs);
     if clip == 0.0 || mask == 0.0 { discard; }
     let color = fret_float_word(word + 1u);
+    if gradient {
+        let out = glyph_gradient(input, refs, mask, color.a, clip);
+        fret_discard_transparent(out.a);
+        return out;
+    }
     let alpha = color.a * glyph_coverage(mask, color.rgb, refs.w) * clip;
     let out = fret_target_color(vec4<f32>(color.rgb * alpha, alpha));
     fret_discard_transparent(out.a);

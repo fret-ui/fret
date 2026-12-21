@@ -1,10 +1,14 @@
-use fret_render::raster::{RasterContent, RasterImage};
+use crate::Rect;
 
-pub(super) const SPREAD: u32 = 6;
+use super::{RasterContent, RasterImage, fit_image};
+
+/// Glyph distance encoded on either side of the contour, in texels.
+pub const GLYPH_DISTANCE_SPREAD: u32 = 6;
 const FAR: f64 = 1e12;
 
-#[derive(Default)]
-pub(super) struct DistanceField {
+/// Reusable scratch for converting an outline coverage tile to a signed distance field.
+#[derive(Debug, Default)]
+pub struct GlyphDistanceField {
     inside: Vec<f64>,
     outside: Vec<f64>,
     line: Vec<f64>,
@@ -12,9 +16,41 @@ pub(super) struct DistanceField {
     edges: Vec<f64>,
 }
 
-impl DistanceField {
-    pub(super) fn encode(&mut self, image: &mut RasterImage, multi_channel: bool) {
-        let padding = SPREAD as usize;
+impl GlyphDistanceField {
+    /// Fits a coverage mask and includes the distance padding in its pen-relative bounds.
+    /// Returns `None` for invalid masks or extents too small for the padding.
+    pub fn encode(
+        &mut self,
+        image: &mut RasterImage,
+        bounds: Rect,
+        extent: u32,
+        multi_channel: bool,
+    ) -> Option<Rect> {
+        let usable = extent.checked_sub(2 * GLYPH_DISTANCE_SPREAD)?;
+        let width = image.placement.width as usize;
+        let height = image.placement.height as usize;
+        if usable == 0
+            || width == 0
+            || height == 0
+            || image.content != RasterContent::Mask
+            || width.checked_mul(height) != Some(image.data.len())
+        {
+            return None;
+        }
+        fit_image(image, usable);
+        let pad_x = GLYPH_DISTANCE_SPREAD as f32 * bounds.width / image.placement.width as f32;
+        let pad_y = GLYPH_DISTANCE_SPREAD as f32 * bounds.height / image.placement.height as f32;
+        self.encode_pixels(image, multi_channel);
+        Some(Rect::new(
+            bounds.x - pad_x,
+            bounds.y - pad_y,
+            bounds.width + 2.0 * pad_x,
+            bounds.height + 2.0 * pad_y,
+        ))
+    }
+
+    fn encode_pixels(&mut self, image: &mut RasterImage, multi_channel: bool) {
+        let padding = GLYPH_DISTANCE_SPREAD as usize;
         let old_width = image.placement.width as usize;
         let old_height = image.placement.height as usize;
         let width = old_width + 2 * padding;
@@ -78,7 +114,7 @@ impl DistanceField {
             .zip(&self.outside)
         {
             let signed = outside.sqrt() - inside.sqrt();
-            pixel.fill((128.0 + signed * (127.0 / f64::from(SPREAD))).round() as u8);
+            pixel.fill((128.0 + signed * (127.0 / f64::from(GLYPH_DISTANCE_SPREAD))).round() as u8);
         }
         if multi_channel {
             image.content = RasterContent::Color;
@@ -132,7 +168,7 @@ mod tests {
     #[test]
     fn rgba_fallback_copies_the_single_channel_field_byte_for_byte() {
         let coverage = || RasterImage {
-            placement: fret_render::raster::RasterPlacement {
+            placement: crate::raster::RasterPlacement {
                 width: 3,
                 height: 2,
                 ..Default::default()
@@ -142,9 +178,9 @@ mod tests {
         };
         let mut sdf = coverage();
         let mut rgba = coverage();
-        let mut field = DistanceField::default();
-        field.encode(&mut sdf, false);
-        field.encode(&mut rgba, true);
+        let mut field = GlyphDistanceField::default();
+        field.encode_pixels(&mut sdf, false);
+        field.encode_pixels(&mut rgba, true);
         assert_eq!(sdf.placement, rgba.placement);
         assert_eq!(rgba.content, RasterContent::Color);
         assert_eq!(rgba.data.as_chunks::<4>().0.len(), sdf.data.len());

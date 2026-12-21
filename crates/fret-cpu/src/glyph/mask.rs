@@ -19,6 +19,7 @@ static SRGB8_TO_LINEAR: LazyLock<[f32; 256]> =
 enum Samples {
     Alpha(Arc<[u8]>),
     Color(Arc<[[u8; 4]]>),
+    Distance(Arc<[u8]>),
 }
 
 /// A shared raster mask placed in the active transform's local coordinates.
@@ -63,9 +64,19 @@ impl PlacedMask {
         }
     }
 
+    pub(super) fn from_distance(image: &RasterImage, bounds: Rect) -> Self {
+        Self {
+            bounds,
+            hint_independent: true,
+            extent: [image.placement.width as i32, image.placement.height as i32],
+            samples: Samples::Distance(Arc::from(image.data.as_slice())),
+            meta: GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, 0, false),
+        }
+    }
+
     pub(super) fn place_glyph(mut self, placement: GlyphPlacement) -> Option<Self> {
         let kind = match self.samples {
-            Samples::Alpha(_) => GlyphMaskKind::MonochromeText,
+            Samples::Alpha(_) | Samples::Distance(_) => GlyphMaskKind::MonochromeText,
             Samples::Color(_) => GlyphMaskKind::ColorBitmap,
         };
         self.meta = placement.mask_meta(kind, self.bounds, self.extent.map(|n| n as u32));
@@ -93,9 +104,56 @@ impl PlacedMask {
 
     pub(super) fn sample_bytes(&self) -> usize {
         match &self.samples {
-            Samples::Alpha(data) => data.len(),
+            Samples::Alpha(data) | Samples::Distance(data) => data.len(),
             Samples::Color(data) => data.len() * 4,
         }
+    }
+
+    pub(crate) fn has_native_color(&self, tint_color_glyphs: bool) -> bool {
+        !tint_color_glyphs && self.meta.kind() == GlyphMaskKind::ColorBitmap
+    }
+
+    pub(crate) fn sample_distance(
+        &self,
+        point: [f32; 2],
+        [dx, dy]: [[f32; 2]; 2],
+        [x, y]: [usize; 2],
+        color: Color,
+        coverage: GlyphCoverage,
+    ) -> Option<Pixel> {
+        let Samples::Distance(data) = &self.samples else {
+            return None;
+        };
+        let Rect {
+            x: left,
+            y: top,
+            width,
+            height,
+        } = self.bounds;
+        let [w, h] = self.extent;
+        let sample = |[px, py]: [f32; 2]| {
+            let u = ((px - left) / width * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let v = ((py - top) / height * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+            let (x0, y0) = (u as i32, v as i32);
+            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let tx = u - x0 as f32;
+            let ty = v - y0 as f32;
+            let read = |x, y| f32::from(data[(y * w + x) as usize]) / 255.0;
+            let row = |y| read(x0, y) + (read(x1, y) - read(x0, y)) * tx;
+            row(y0) + (row(y1) - row(y0)) * ty
+        };
+        let field = sample(point);
+        // Derivatives use pairs of fragments from the same viewport-aligned quad.
+        let peer = |step: [f32; 2], i: usize| {
+            sample(std::array::from_fn(|axis| {
+                point[axis] + step[axis] * if i & 1 == 0 { 1.0 } else { -1.0 }
+            }))
+        };
+        let aa = ((peer(dx, x) - field).abs() + (peer(dy, y) - field).abs()).max(1.0 / 255.0);
+        let mask = ((field - 128.0 / 255.0) / aa + 0.5).clamp(0.0, 1.0);
+        Some(premultiply(
+            color.modulate_alpha(coverage.apply(mask, self.meta.strength())),
+        ))
     }
 
     /// Returns a premultiplied linear pixel at a point in the mask's local coordinates.
@@ -155,6 +213,7 @@ impl PlacedMask {
                 });
                 return scale(lerp(lerp(tl, tr, tx), lerp(bl, br, tx), ty), color.a);
             }
+            Samples::Distance(_) => unreachable!("distance masks use the pixel footprint"),
         };
         let [tl, tr, bl, br] = alpha.map(|a| f32::from(a) / 255.0);
         let top = tl + (tr - tl) * tx;

@@ -361,11 +361,11 @@ fn cpu_matches_hardware_srgb_on_decorated_cards_and_text() {
         Color::from_srgb8(218, 226, 233, 255),
         BorderWidths::all(2.0),
         1.0,
-        QuadPaint {
-            border_color: Color::from_srgb8(145, 174, 196, 255),
-            corners: Corners::all(9.0),
-            decoration: Some(shadow),
-        },
+        QuadPaint::default().with(|paint| {
+            paint.border_color = Color::from_srgb8(145, 174, 196, 255);
+            paint.corners = Corners::all(9.0);
+            paint.decoration = Some(shadow);
+        }),
     );
     list.push_clip_polygon(
         ClipPolygon::new(&[[16.0, 61.0], [109.0, 61.0], [109.0, 91.0], [28.0, 91.0]]).unwrap(),
@@ -375,11 +375,11 @@ fn cpu_matches_hardware_srgb_on_decorated_cards_and_text() {
         Color::from_srgb8(92, 152, 200, 255),
         BorderWidths::all(1.0),
         0.85,
-        QuadPaint {
-            border_color: Color::from_srgb8(66, 103, 150, 255),
-            corners: Corners::all(5.0),
-            decoration: None,
-        },
+        QuadPaint::default().with(|paint| {
+            paint.border_color = Color::from_srgb8(66, 103, 150, 255);
+            paint.corners = Corners::all(5.0);
+            paint.decoration = None;
+        }),
     );
     list.push(DrawCmd::PopClip);
     let font = ttf_noto_sans::REGULAR;

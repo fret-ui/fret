@@ -45,10 +45,21 @@ pub(super) struct Typography {
     pub(super) overrides: Flags,
     pub(super) stroke: Option<TextStroke>,
     pub(super) shadow: Option<TextShadow>,
+    pub(super) gradient: Option<vm::GradientValue>,
     names: [Option<Option<SmolStr>>; 2],
 }
 
 impl Typography {
+    pub(super) fn publish_paints(&self, tree: &mut fret_core::UiTree, id: fret_core::NodeId) {
+        tree.set_node_text_paints(id, self.stroke, self.shadow);
+        tree.set_node_text_gradient(
+            id,
+            self.gradient.as_ref().map(|value| {
+                super::paint::gradient_paint(value, fret_render::GradientColorSpace::Oklab)
+            }),
+        );
+    }
+
     pub(super) fn pooled(
         &mut self,
         bundle: &FretBundle,

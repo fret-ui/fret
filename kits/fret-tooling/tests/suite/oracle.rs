@@ -971,11 +971,11 @@ fn text_scale_overlay_focus_distinguishes_missing_complete_and_partial_rings() {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::default(),
             1.0,
-            QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(2.0),
-                decoration: Some(decoration),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(2.0);
+                paint.decoration = Some(decoration);
+            }),
         );
         if clip.is_some() {
             focused.push(DrawCmd::PopClip);

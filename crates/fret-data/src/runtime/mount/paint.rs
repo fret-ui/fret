@@ -8,7 +8,7 @@ use fret_core::{
 };
 use fret_loader::schema::{FontNumericKeyword, FontStyleKeyword, rich_span_fields};
 use fret_render::{
-    BoxShadow, Gradient, GradientColorSpace, Icon, IconPath, IconStyle, Rect, StrokeLineCap,
+    BoxShadow, GradientColorSpace, GradientView, Icon, IconPath, IconStyle, Rect, StrokeLineCap,
     StrokeLineJoin,
 };
 
@@ -673,26 +673,29 @@ pub(super) fn background(style: &mut NodeStyle, value: vm::ValueRef<'_>) {
             decoration.gradient = None;
         }
     } else if let Some(gradient) = value.as_gradient() {
-        style.decoration.get_or_insert_default().gradient = Some(gradient_paint(gradient));
+        style.decoration.get_or_insert_default().gradient =
+            Some(gradient_paint(&gradient, GradientColorSpace::Linear).into());
     }
 }
 
-fn gradient_paint(gradient: vm::GradientValue) -> Gradient {
-    let stops = gradient.stops().iter().copied().collect();
-    let color_space = GradientColorSpace::Linear;
+pub(super) fn gradient_paint(
+    gradient: &vm::GradientValue,
+    color_space: GradientColorSpace,
+) -> GradientView<'_> {
+    let stops = gradient.stops();
     match gradient.kind {
-        vm::GradientKind::Linear => Gradient::Linear {
+        vm::GradientKind::Linear => GradientView::Linear {
             angle: gradient.angle,
             stops,
             color_space,
         },
-        vm::GradientKind::Radial => Gradient::Radial {
+        vm::GradientKind::Radial => GradientView::Radial {
             center: gradient.center,
             radius: [0.5; 2],
             stops,
             color_space,
         },
-        vm::GradientKind::Conic => Gradient::Conic {
+        vm::GradientKind::Conic => GradientView::Conic {
             center: gradient.center,
             start_angle: gradient.angle,
             stops,

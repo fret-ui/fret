@@ -1,6 +1,6 @@
 use fret_render::{
-    Affine2d, ClipContour, DrawCmd, DrawList, GlyphModulation, GlyphRunSource, Homography2d,
-    PixelSnap, PositionedGlyph, Rect, SnapMode,
+    Affine2d, ClipContour, DrawCmd, DrawList, GlyphModulation, GlyphRunSource, GradientView,
+    Homography2d, PixelSnap, PositionedGlyph, Rect, SnapMode,
 };
 
 use super::{ExtractionHooks, PaintCache, extract};
@@ -114,6 +114,7 @@ pub fn inspect_text_runs(
                 color,
                 offset,
                 stroke_width,
+                gradient,
                 ..
             } if span.contains(&index) && color.a > 0.0 && effective_clip.width > 0.0 => {
                 let start = start as usize;
@@ -124,6 +125,7 @@ pub fn inspect_text_runs(
                         modulations: draw.glyph_modulations(source),
                         offset,
                         stroke_width,
+                        gradient: gradient.and_then(|id| draw.glyph_gradient(id)),
                         world,
                         effective_clip,
                         clips: &clips,
@@ -147,6 +149,8 @@ pub struct TextGlyphRun<'a> {
     pub offset: [f32; 2],
     /// Stroke thickness in logical pixels, or zero for fill-only glyphs.
     pub stroke_width: f32,
+    /// Optional fill gradient and its logical text bounds.
+    pub gradient: Option<(GradientView<'a>, Rect)>,
     world: TransformSpace,
     effective_clip: Rect,
     clips: &'a [ActiveClip<'a>],

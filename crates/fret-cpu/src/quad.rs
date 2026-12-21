@@ -36,6 +36,7 @@ struct QuadStyle {
     dash_period_min: Option<f32>,
     ring: Option<Ring>,
     gradient: Option<PreparedGradient>,
+    border_gradient: Option<PreparedGradient>,
     shadows: [ResolvedShadow; MAX_BOX_SHADOWS],
     shadow_count: usize,
 }
@@ -146,6 +147,9 @@ impl Quad {
                 .and_then(|data| data.gradient)
                 .and_then(|gradient| PreparedGradient::new(gradient, size)),
         };
+        let border_gradient = decoration
+            .and_then(|data| data.border_gradient)
+            .and_then(|gradient| PreparedGradient::new(gradient, size));
         let ring = decoration
             .and_then(|data| Ring::new(data, snap))
             .filter(|_| ring_visible(bounds));
@@ -153,7 +157,7 @@ impl Quad {
             &data.shadows[..data.shadows.len().min(MAX_BOX_SHADOWS)]
         });
         let dashed = decoration.is_some_and(|data| data.border_style == BorderStyle::Dashed);
-        let padding_fill = !dashed
+        let padding_fill = (!dashed || border_gradient.is_some())
             && decoration.is_some_and(|data| data.background_clip == BackgroundClip::PaddingBox);
         if axis_aligned
             && !has_border
@@ -179,6 +183,7 @@ impl Quad {
         let padding = if has_border {
             let contour =
                 ClipBox::padding_box(bounds, paint.corners, BorderWidths(widths), [true; 2])
+                    .with_corner_smoothing(paint.corner_smoothing)
                     .resolve(None);
             if contour.is_empty() {
                 PaddingBox::Empty
@@ -202,6 +207,7 @@ impl Quad {
             outer: RoundBox {
                 half: size.map(|side| 0.5 * side),
                 radii: Radii::Circular(radii),
+                exponent: fret_render::corner_exponent(paint.corner_smoothing),
             },
             padding,
             padding_fill,
@@ -215,6 +221,7 @@ impl Quad {
             dash_period_min,
             ring,
             gradient,
+            border_gradient,
             shadows: std::array::from_fn(|index| {
                 shadows
                     .get(index)
@@ -358,13 +365,16 @@ impl QuadStyle {
         if band == 0.0 {
             return inner_fill;
         }
-        let border = self.border.sample(point, self.outer.half);
-        if self.padding_fill {
-            return std::array::from_fn(|i| inner_fill[i] + border[i] * band);
-        }
+        let border = self.border_gradient.as_ref().map_or_else(
+            || self.border.sample(point, self.outer.half),
+            |gradient| gradient.sample(point, self.outer.half.map(|half| 2.0 * half)),
+        );
         let border_coverage = self.dash_period_min.map_or(band, |period_min| {
             band * dash_coverage(point, self.outer, period_min, edge.aa)
         });
+        if self.padding_fill {
+            return std::array::from_fn(|i| inner_fill[i] + border[i] * border_coverage);
+        }
         let border_fill = src_over(border, fill);
         std::array::from_fn(|i| {
             inner_fill[i] + border_fill[i] * border_coverage + fill[i] * (band - border_coverage)
@@ -455,6 +465,7 @@ pub(crate) fn clip_coverage(
 struct RoundBox {
     half: [f32; 2],
     radii: Radii,
+    exponent: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -484,13 +495,16 @@ impl RoundBox {
         Self {
             half: size.map(|side| 0.5 * side),
             radii,
+            exponent: fret_render::corner_exponent(contour.corner_smoothing),
         }
     }
 
     fn edge(self, point: [f32; 2], footprint: Footprint) -> Edge {
         match self.radii {
-            Radii::Circular(radii) => round_edge(point, self.half, radii, footprint),
-            Radii::Elliptical(radii) => ellipse_edge(point, self.half, radii, footprint),
+            Radii::Circular(radii) => round_edge(point, self.half, radii, self.exponent, footprint),
+            Radii::Elliptical(radii) => {
+                ellipse_edge(point, self.half, radii, self.exponent, footprint)
+            }
         }
     }
 }
@@ -516,11 +530,41 @@ fn corner([x, y]: [f32; 2]) -> usize {
     }
 }
 
-fn round_edge([x, y]: [f32; 2], [hw, hh]: [f32; 2], radii: [f32; 4], footprint: Footprint) -> Edge {
+// The scaled L^n radius divided by its gradient magnitude gives a unit-slope SDF
+// on the boundary. Keep this normalization in sync with fret_superellipse_edge.
+fn superellipse_edge(q: [f32; 2], r: [f32; 2], exponent: f32) -> (f32, [f32; 2]) {
+    let shortest = r[0].min(r[1]);
+    let weights = r.map(|radius| shortest / radius);
+    let scaled = std::array::from_fn::<_, 2, _>(|i| q[i] * weights[i]);
+    let span = scaled[0].max(scaled[1]);
+    if span <= 0.0 {
+        return (-shortest, [1.0, 0.0]);
+    }
+    let unit = scaled.map(|value| value / span);
+    let [x, y] = unit.map(|value| value.powf(exponent));
+    let norm = (x + y).powf(1.0 / exponent);
+    let gradient = std::array::from_fn(|i| (unit[i] / norm).powf(exponent - 1.0) * weights[i]);
+    let magnitude = length(gradient).max(1e-20);
+    (
+        (span * norm - shortest) / magnitude,
+        gradient.map(|value| value / magnitude),
+    )
+}
+
+fn round_edge(
+    [x, y]: [f32; 2],
+    [hw, hh]: [f32; 2],
+    radii: [f32; 4],
+    exponent: f32,
+    footprint: Footprint,
+) -> Edge {
     let radius = radii[corner([x, y])].min(hw.min(hh));
     let qx = x.abs() - hw + radius;
     let qy = y.abs() - hh + radius;
-    let (distance, normal) = if qx > 0.0 && qy > 0.0 {
+    let (distance, normal) = if exponent > 2.0 && radius > 0.0 && qx > 0.0 && qy > 0.0 {
+        let (distance, [nx, ny]) = superellipse_edge([qx, qy], [radius; 2], exponent);
+        (distance, [signed(nx, x), signed(ny, y)])
+    } else if qx > 0.0 && qy > 0.0 {
         let hypotenuse = length([qx, qy]);
         (
             hypotenuse - radius,
@@ -541,13 +585,14 @@ fn ellipse_edge(
     point: [f32; 2],
     half: [f32; 2],
     [rx, ry]: [[f32; 4]; 2],
+    exponent: f32,
     footprint: Footprint,
 ) -> Edge {
     let [w, h] = half.map(|side| 2.0 * side);
     let [x, y] = [point[0] + half[0], point[1] + half[1]];
     let dx = [x, w - x, w - x, x];
     let dy = [y, y, h - y, h - y];
-    let mut edge = round_edge(point, half, [0.0; 4], footprint);
+    let mut edge = round_edge(point, half, [0.0; 4], 2.0, footprint);
     let min_radius = (1e-6 * w.max(h)).max(1e-18);
     for i in 0..4 {
         let [x, y] = [rx[i], ry[i]];
@@ -556,7 +601,10 @@ fn ellipse_edge(
             continue;
         }
         let shortest = x.min(y);
-        let (distance, nx, ny) = if shortest <= min_radius {
+        let (distance, nx, ny) = if exponent > 2.0 {
+            let (distance, [nx, ny]) = superellipse_edge([qx, qy], [x, y], exponent);
+            (distance, nx, ny)
+        } else if shortest <= min_radius {
             // Scale by the short radius before normalizing a thin ellipse's normal.
             let [wx, wy] = [shortest / x, shortest / y];
             let [sx, sy] = [qx * wx, qy * wy];
@@ -620,21 +668,30 @@ fn dash_coverage([x, y]: [f32; 2], shape: RoundBox, min_period: f32, aa: f32) ->
     let [hw, hh] = shape.half;
     let [w, h] = [2.0 * hw, 2.0 * hh];
     let lengths = [w - (tl + tr), h - (tr + br), w - (br + bl), h - (bl + tl)];
-    let right_start = lengths[0] + FRAC_PI_2 * tr;
-    let bottom_start = right_start + lengths[1] + FRAC_PI_2 * br;
-    let left_start = bottom_start + lengths[2] + FRAC_PI_2 * bl;
+    let arc = if shape.exponent > 2.0 {
+        let diagonal = 0.5_f32.powf(1.0 / shape.exponent);
+        FRAC_PI_2 + 2.0 * (length([1.0 - diagonal, diagonal]) - 0.765_366_85)
+    } else {
+        FRAC_PI_2
+    };
+    let right_start = lengths[0] + arc * tr;
+    let bottom_start = right_start + lengths[1] + arc * br;
+    let left_start = bottom_start + lengths[2] + arc * bl;
     let starts = [0.0, right_start, bottom_start, left_start];
     let ends = std::array::from_fn::<_, 4, _>(|i| starts[i] + lengths[i]);
-    let perimeter = ends[3] + FRAC_PI_2 * tl;
+    let perimeter = ends[3] + arc * tl;
     let c = corner([x, y]);
     let edge = [x.abs() - hw, y.abs() - hh];
     let [qx, qy] = edge.map(|distance| distance + radii[c]);
     let along = if qx > 0.0 && qy > 0.0 {
-        let angle = qy.atan2(qx);
+        let mut angle = qy.atan2(qx);
+        if shape.exponent > 2.0 {
+            angle *= arc / FRAC_PI_2;
+        }
         let angle = if c.is_multiple_of(2) {
             angle
         } else {
-            FRAC_PI_2 - angle
+            arc - angle
         };
         ends[(c + 3) % 4] + angle * radii[c]
     } else {
@@ -712,7 +769,7 @@ fn shadow_mask(
             Radii::Circular(radii) => radii,
             Radii::Elliptical([x, y]) => std::array::from_fn(|i| x[i].min(y[i])),
         };
-        return blurred_box(point, size, radii, shadow.blur);
+        return blurred_box(point, size, radii, shadow.blur, shape.exponent);
     }
     let radii = match radii {
         Radii::Elliptical(radii) if outset != [0.0; 2] => {
@@ -720,13 +777,23 @@ fn shadow_mask(
         }
         _ => radii,
     };
-    RoundBox { half, radii }
-        .edge(point, footprint)
-        .coverage(0.0)
+    RoundBox {
+        half,
+        radii,
+        exponent: shape.exponent,
+    }
+    .edge(point, footprint)
+    .coverage(0.0)
 }
 
 // The same Gaussian approximation and error function used by the SDF quad shader.
-fn blurred_box([x, y]: [f32; 2], [w, h]: [f32; 2], radii: [f32; 4], sigma: f32) -> f32 {
+fn blurred_box(
+    [x, y]: [f32; 2],
+    [w, h]: [f32; 2],
+    radii: [f32; 4],
+    sigma: f32,
+    corner_exponent: f32,
+) -> f32 {
     let s = (sigma * SQRT_2).max(MIN_AA);
     let min_edge = w.min(h);
     let radius = radii[corner([x, y])].min(0.5 * min_edge);
@@ -747,7 +814,11 @@ fn blurred_box([x, y]: [f32; 2], [w, h]: [f32; 2], radii: [f32; 4], sigma: f32) 
             outer *= (1.0 + ratio.powf(exponent)).powf(1.0 / exponent);
         }
     }
-    let distance = outer + qx.max(qy).min(0.0) - r1;
+    let distance = if corner_exponent > 2.0 && radius > 0.0 && minor > 0.0 {
+        superellipse_edge([qx, qy], [r1; 2], exponent + (corner_exponent - 2.0)).0
+    } else {
+        outer + qx.max(qy).min(0.0) - r1
+    };
     unit(0.5 * erf7(peak) * (erf7((min_edge + distance) / s) - erf7(distance / s)))
 }
 
@@ -805,7 +876,7 @@ struct GradientStop {
 }
 
 #[derive(Debug)]
-struct PreparedGradient {
+pub(crate) struct PreparedGradient {
     position: GradientPosition,
     space: IndexedGradientInterpolation,
     stops: [GradientStop; MAX_GRADIENT_STOPS],
@@ -813,7 +884,7 @@ struct PreparedGradient {
 }
 
 impl PreparedGradient {
-    fn new(gradient: GradientView<'_>, size: [f32; 2]) -> Option<Self> {
+    pub(crate) fn new(gradient: GradientView<'_>, size: [f32; 2]) -> Option<Self> {
         let count = gradient.stops().len().min(MAX_GRADIENT_STOPS);
         if count == 0 {
             return None;
@@ -888,7 +959,7 @@ impl PreparedGradient {
         })
     }
 
-    fn sample(&self, [x, y]: [f32; 2], [w, h]: [f32; 2]) -> Pixel {
+    pub(crate) fn sample(&self, [x, y]: [f32; 2], [w, h]: [f32; 2]) -> Pixel {
         let amount = match self.position {
             GradientPosition::Linear { direction, span } => 0.5 + dot([x, y], direction) / span,
             GradientPosition::Radial {

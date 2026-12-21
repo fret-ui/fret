@@ -281,6 +281,7 @@ pub(super) fn restrict_x(rect: Rect, x: Option<&Range<f32>>) -> Option<Rect> {
 
 pub(super) struct GlyphPaint<'a> {
     pub(super) origin: [f32; 2],
+    pub(super) gradient_bounds: Rect,
     pub(super) glide_scale: Option<f32>,
     pub(super) style: ResolvedTextStyle<'a>,
     pub(super) opacity: f32,
@@ -391,7 +392,16 @@ impl GlyphPaint<'_> {
             );
         }
         if ink.a > 0.0 {
-            out.push_glyph_pass(source, ink, [0.0; 2], 0.0);
+            if let Some(gradient) = self.style.gradient
+                && self.gradient_bounds.width > 0.0
+                && self.gradient_bounds.height > 0.0
+            {
+                let gradient =
+                    out.push_glyph_gradient(gradient, self.gradient_bounds.translated(origin));
+                out.push_glyph_gradient_pass(source, ink, gradient);
+            } else {
+                out.push_glyph_pass(source, ink, [0.0; 2], 0.0);
+            }
         }
         if delta != [0.0; 2] {
             out.push(fret_render::DrawCmd::PopTransform);

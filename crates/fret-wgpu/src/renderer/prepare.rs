@@ -1831,6 +1831,7 @@ impl Geometry {
                             snap,
                             projected: moving || transform != 0,
                             indexed_gradient: gradient.is_some(),
+                            corner_smoothing: paint.corner_smoothing,
                         },
                     );
                     let swept = |bounds: Bounds, margin: [f32; 2]| {

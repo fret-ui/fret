@@ -2,6 +2,7 @@
 
 mod bitmap;
 mod colr;
+mod distance;
 mod glyph;
 mod hinting;
 mod icon;
@@ -11,7 +12,8 @@ mod outline;
 mod scaler;
 mod svg;
 
-pub use glyph::{GlyphPlacement, GlyphRaster, GlyphVariant, MAX_MASK_EXTENT};
+pub use distance::{GLYPH_DISTANCE_SPREAD, GlyphDistanceField};
+pub use glyph::{GlyphDistance, GlyphPlacement, GlyphRaster, GlyphVariant, MAX_MASK_EXTENT};
 pub use icon::{IconRasterSize, IconRasterizer};
 pub use image::{RasterContent, RasterImage, RasterPlacement, fit_image};
 pub use scaler::{GlyphBitmap, GlyphRasterizer, ScaledGlyph};

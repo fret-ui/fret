@@ -41,6 +41,65 @@ fn fret_aux_record(handle: u32) -> u32 {
     return fret_globals.primitive_aux_start + handle - 1u;
 }
 
+fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
+    let root = vec3<f32>(
+        dot(lab, vec3<f32>(1.0, 0.3963377774, 0.2158037573)),
+        dot(lab, vec3<f32>(1.0, -0.1055613458, -0.0638541728)),
+        dot(lab, vec3<f32>(1.0, -0.0894841775, -1.2914855480)),
+    );
+    let lms = root * root * root;
+    return vec3<f32>(
+        dot(lms, vec3<f32>(4.0767416621, -3.3077115913, 0.2309699292)),
+        dot(lms, vec3<f32>(-1.2684380046, 2.6097574011, -0.3413193965)),
+        dot(lms, vec3<f32>(-0.0041960863, -0.7034186147, 1.7076147010)),
+    );
+}
+
+fn gradient_position(params: vec4<f32>, kind: u32, p: vec2<f32>, size: vec2<f32>) -> f32 {
+    if kind == 1u {
+        let span = max(dot(abs(params.xy), size), 0.00001);
+        return 0.5 + dot(p, params.xy) / span;
+    }
+    let delta = p / size + 0.5 - params.xy;
+    if kind == 2u {
+        return length(delta / params.zw);
+    }
+    let local = delta * size;
+    if all(local == vec2<f32>(0.0)) { return 0.0; }
+    return fract(atan2(local.y, local.x) * 0.15915494309189535 - params.z);
+}
+
+fn gradient_offset(base: u32, index: u32) -> f32 {
+    return fret_float_word(base + index / 4u)[index % 4u];
+}
+
+fn gradient_fill(base: u32, kind: u32, count: u32, space: u32,
+                 p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let colors = base + 1u;
+    let offsets = colors + count;
+    let amount = gradient_position(fret_float_word(base), kind, p, size);
+    var color = fret_float_word(colors);
+    var left = gradient_offset(offsets, 0u);
+    if amount >= left {
+        for (var index = 1u; index < count; index += 1u) {
+            let right = gradient_offset(offsets, index);
+            let next = fret_float_word(colors + index);
+            if amount < right {
+                color = mix(color, next, (amount - left) / (right - left));
+                break;
+            }
+            color = next;
+            left = right;
+        }
+    }
+    if space == 0u || color.a <= 0.0 { return color; }
+    let straight = color.rgb / color.a;
+    if space == 1u {
+        return vec4<f32>(fret_srgb_to_linear(straight) * color.a, color.a);
+    }
+    return vec4<f32>(max(oklab_to_linear(straight), vec3<f32>(0.0)) * color.a, color.a);
+}
+
 fn fret_sampled_linear(texel: vec4<f32>, flags: u32) -> vec4<f32> {
     let associated = (flags & 1u) != 0u;
     var rgb = texel.rgb;

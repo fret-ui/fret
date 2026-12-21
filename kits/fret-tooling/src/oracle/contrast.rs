@@ -496,6 +496,7 @@ mod tests {
             offset: [0.0, 0.0],
             stroke_width: 0.0,
             tint_color_glyphs: false,
+            gradient: None,
         });
         let capture = |draw: &DrawList| {
             TextContrastPaint::from_commands(

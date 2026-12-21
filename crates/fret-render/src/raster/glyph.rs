@@ -7,6 +7,41 @@ pub const MAX_MASK_EXTENT: u32 = 1022;
 const MAX_GLYPH_Q4: u16 = (MAX_MASK_EXTENT as u16 / 2 - 1) * 16;
 const MAX_HINTED_Q4: u16 = 18 * 16;
 
+/// Projection policy for choosing coverage or a reusable distance raster.
+#[derive(Clone, Copy, Debug)]
+pub enum GlyphDistance {
+    /// Upright text uses coverage at ordinary sizes.
+    Upright,
+    /// Rotated and non-uniformly scaled text uses a distance atlas.
+    Transformed,
+    /// Projected panel text uses a distance atlas sized to its raster scale.
+    World,
+}
+
+impl GlyphDistance {
+    /// Returns the nominal raster for a distance tile when one is needed.
+    pub fn raster(self, raster: GlyphRaster, size_px_q4: u16) -> Option<GlyphRaster> {
+        const PPEM: f32 = 48.0;
+        let ppem = match self {
+            Self::World => PPEM * raster.scale.clamp(1.0, 4.0),
+            Self::Transformed => PPEM,
+            Self::Upright if size_px_q4 > (MAX_MASK_EXTENT as u16) * 16 => PPEM,
+            Self::Upright
+                if (!raster.snap || raster.zoom != 1.0)
+                    && f32::from(size_px_q4) * raster.zoom > PPEM * 16.0 =>
+            {
+                PPEM
+            }
+            Self::Upright => return None,
+        };
+        (size_px_q4 != 0).then(|| GlyphRaster {
+            zoom: ppem * 16.0 / f32::from(size_px_q4),
+            snap: false,
+            ..raster
+        })
+    }
+}
+
 /// Raster density and pen snapping in the active transform.
 #[derive(Debug, Clone, Copy)]
 pub struct GlyphRaster {

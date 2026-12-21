@@ -354,7 +354,7 @@ impl<'a> Replay<'a> {
                     let paint = source.texture_paint(id).copied().unwrap_or_default();
                     let fit = source.texture_fit(id).unwrap_or_default();
                     if let Some((image, index)) = source.texture_bg_image(id).zip(slots.1) {
-                        out.push_bg_image(bounds, index, paint.corners, image.opacity, image.rtl);
+                        out.push_bg_image_paint(bounds, index, paint, image.opacity, image.rtl);
                     } else {
                         out.push_fitted_sprite(bounds, texture, uv, tint, paint, fit);
                     }
@@ -418,8 +418,12 @@ impl<'a> Replay<'a> {
                     offset,
                     stroke_width,
                     tint_color_glyphs,
+                    gradient,
                 } => {
                     let translate = |start| self.glyph_destination + (start - self.glyph_base);
+                    let gradient = gradient
+                        .and_then(|id| source.glyph_gradient(id))
+                        .map(|(gradient, bounds)| out.push_glyph_gradient(gradient, bounds));
                     let source = match run {
                         GlyphRunSource::Text { start, count } => GlyphRunSource::Text {
                             start: translate(start),
@@ -432,10 +436,10 @@ impl<'a> Replay<'a> {
                             }
                         }
                         GlyphRunSource::Icon { index, bounds } => {
-                            if let Some(icon) = source.icons().get(index as usize) {
-                                out.push_icon(icon, bounds, color);
-                            }
-                            continue;
+                            let Some(icon) = source.icons().get(index as usize) else {
+                                return false;
+                            };
+                            out.append_icon(icon, bounds)
                         }
                     };
                     out.push(DrawCmd::GlyphRun {
@@ -444,6 +448,7 @@ impl<'a> Replay<'a> {
                         offset,
                         stroke_width,
                         tint_color_glyphs,
+                        gradient,
                     });
                 }
                 DrawCmd::SdfQuad { paint: None, .. }

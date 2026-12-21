@@ -1447,6 +1447,12 @@ impl UiTree {
             border,
             axes,
         )
+        .with_corner_smoothing(
+            self.styles
+                .corner_smoothing(id)
+                .copied()
+                .unwrap_or_default(),
+        )
     }
 
     pub(crate) fn space_snap(&self, id: NodeId, world: TransformSpace) -> Option<PixelSnap> {

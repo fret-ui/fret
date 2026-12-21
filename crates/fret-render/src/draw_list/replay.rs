@@ -77,6 +77,7 @@ impl DrawList {
             decorations,
             box_shadows,
             gradient_stops,
+            glyph_gradients,
             layer_effects,
             quad_paint,
             texture_paint,
@@ -155,22 +156,32 @@ impl DrawList {
                     }
                     *id = TexturePaintId(push_side_record(&mut self.texture_paint, record));
                 }
-                DrawCmd::GlyphRun { source: glyphs, .. } => match glyphs {
-                    GlyphRunSource::Text { start, count }
-                    | GlyphRunSource::PrivateText { start, count } => {
-                        let end = start.checked_add(*count).ok_or(InvalidReference)?;
-                        if end as usize > source.glyphs.len() {
-                            return Err(InvalidReference);
-                        }
-                        *start = start.checked_add(glyph_base).ok_or(Capacity)?;
+                DrawCmd::GlyphRun {
+                    source: glyphs,
+                    gradient,
+                    ..
+                } => {
+                    if let Some(id) = gradient {
+                        let (fill, bounds) = source.glyph_gradient(*id).ok_or(InvalidReference)?;
+                        *id = self.push_glyph_gradient(fill, bounds);
                     }
-                    GlyphRunSource::Icon { index, .. } => {
-                        if *index as usize >= source.icons.len() {
-                            return Err(InvalidReference);
+                    match glyphs {
+                        GlyphRunSource::Text { start, count }
+                        | GlyphRunSource::PrivateText { start, count } => {
+                            let end = start.checked_add(*count).ok_or(InvalidReference)?;
+                            if end as usize > source.glyphs.len() {
+                                return Err(InvalidReference);
+                            }
+                            *start = start.checked_add(glyph_base).ok_or(Capacity)?;
                         }
-                        *index = index.checked_add(icon_base).ok_or(Capacity)?;
+                        GlyphRunSource::Icon { index, .. } => {
+                            if *index as usize >= source.icons.len() {
+                                return Err(InvalidReference);
+                            }
+                            *index = index.checked_add(icon_base).ok_or(Capacity)?;
+                        }
                     }
-                },
+                }
                 DrawCmd::CustomMaterial { payload, .. } => {
                     let bytes = source.material_payload(*payload).ok_or(InvalidReference)?;
                     *payload = self.store_material_payload(bytes).map_err(|_| Capacity)?;

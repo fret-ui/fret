@@ -150,10 +150,7 @@ fn rectangular_icon_and_focus_ring_snap_at_fractional_dpi() {
         Color::TRANSPARENT,
         Default::default(),
         1.0,
-        fret_render::QuadPaint {
-            decoration: Some(decoration),
-            ..Default::default()
-        },
+        fret_render::QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
     );
     let stats = renderer
         .prepare(&mut state, &queue, &list, TARGET, surface)

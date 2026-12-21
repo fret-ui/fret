@@ -1783,6 +1783,7 @@ fn project_paint_box(
 struct PaintStyle<'a> {
     visual: &'a VisualStyle,
     corners: Corners,
+    corner_smoothing: f32,
     border: BorderWidths,
     border_colors: Option<BorderColors>,
     decoration: Option<&'a QuadDecoration>,
@@ -1797,6 +1798,7 @@ impl<'a> PaintStyle<'a> {
         Self {
             visual: &styles.visual[id],
             corners: styles.resolved_corners(id, direction),
+            corner_smoothing: styles.corner_smoothing(id).copied().unwrap_or_default(),
             border: styles.painted_border(id, direction),
             border_colors: styles.resolved_border_colors(id, direction),
             decoration: styles.decoration(id),
@@ -1820,8 +1822,11 @@ impl<'a> PaintStyle<'a> {
     }
 
     fn paints_border(&self) -> bool {
-        self.border_colors
-            .map_or(self.visual.border_color.a > 0.0, BorderColors::any_visible)
+        self.decoration
+            .is_some_and(|decoration| decoration.border_gradient.is_some())
+            || self
+                .border_colors
+                .map_or(self.visual.border_color.a > 0.0, BorderColors::any_visible)
     }
 
     fn quad_outsets(&self) -> (f32, Option<f32>) {
@@ -1950,11 +1955,12 @@ fn paint_node_background(
             let decoration = view.map(|view| out.push_decoration_view(view));
             push_fill(
                 out,
-                QuadPaint {
-                    border_color: style.visual.border_color,
-                    corners,
-                    decoration,
-                },
+                QuadPaint::default().with(|paint| {
+                    paint.border_color = style.visual.border_color;
+                    paint.corners = corners;
+                    paint.corner_smoothing = style.corner_smoothing;
+                    paint.decoration = decoration;
+                }),
             );
         }
         return;
@@ -1977,26 +1983,29 @@ fn paint_node_background(
         || view.is_some_and(|view| view.gradient.is_some())
     {
         let decoration = view.map(|view| {
-            out.push_decoration_view(fret_render::QuadDecorationView {
-                ring_width: 0.0,
-                shadows: &outer,
-                border_colors: None,
-                ..view
-            })
+            out.push_decoration_view(view.with(|decoration| {
+                decoration.ring_width = 0.0;
+                decoration.shadows = &outer;
+                decoration.border_colors = None;
+                decoration.border_gradient = None;
+            }))
         });
         push_fill(
             out,
-            QuadPaint {
-                corners,
-                decoration,
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| {
+                paint.corners = corners;
+                paint.corner_smoothing = style.corner_smoothing;
+                paint.decoration = decoration;
+            }),
         );
     }
-    out.push_bg_image(
+    out.push_bg_image_paint(
         bounds,
         image,
-        corners,
+        TexturePaint::default().with(|paint| {
+            paint.corners = corners;
+            paint.corner_smoothing = style.corner_smoothing;
+        }),
         opacity,
         tree.layout.direction(id).is_rtl(),
     );
@@ -2005,22 +2014,22 @@ fn paint_node_background(
         || view.is_some_and(|view| view.ring_width > 0.0 && view.ring_color.a > 0.0)
     {
         let decoration = view.map(|view| {
-            out.push_decoration_view(fret_render::QuadDecorationView {
-                gradient: None,
-                shadows: &inset,
-                ..view
-            })
+            out.push_decoration_view(view.with(|decoration| {
+                decoration.gradient = None;
+                decoration.shadows = &inset;
+            }))
         });
         out.push_quad(
             bounds,
             Color::TRANSPARENT,
             border,
             opacity,
-            QuadPaint {
-                border_color: style.visual.border_color,
-                corners,
-                decoration,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = style.visual.border_color;
+                paint.corners = corners;
+                paint.corner_smoothing = style.corner_smoothing;
+                paint.decoration = decoration;
+            }),
         );
     }
 }
@@ -2067,10 +2076,10 @@ fn paint_node(
                 fill,
                 BorderWidths::default(),
                 opacity,
-                QuadPaint {
-                    corners: style.corners,
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| {
+                    paint.corners = style.corners;
+                    paint.corner_smoothing = style.corner_smoothing;
+                }),
             );
         }
     };
@@ -2164,13 +2173,14 @@ fn paint_node(
             };
             let mirrored = mirror_rtl(tree, id);
             let fit = tree.sprite_fit(id);
-            let mut paint = TexturePaint {
-                corners: style.corners,
-                nine_slice,
-                nine_slice_style: tree.nine_slice_style(id),
-                radial_fill: tree.sprite_radial_fill(id),
-                sampling: tree.texture_sampling(id),
-            };
+            let mut paint = TexturePaint::default().with(|paint| {
+                paint.corners = style.corners;
+                paint.corner_smoothing = style.corner_smoothing;
+                paint.nine_slice = nine_slice;
+                paint.nine_slice_style = tree.nine_slice_style(id);
+                paint.radial_fill = tree.sprite_radial_fill(id);
+                paint.sampling = tree.texture_sampling(id);
+            });
             if let Some(region) = tree.resolved_atlas_region(id) {
                 if let Some(atlas) = AtlasSpritePaint::new(region, bounds, fit, mirrored, paint) {
                     atlas.push(out, texture, tint());
@@ -2196,11 +2206,11 @@ fn paint_node(
                         texture,
                         uv,
                         tint(),
-                        TexturePaint {
-                            corners: style.corners,
-                            sampling: tree.texture_sampling(id),
-                            ..TexturePaint::default()
-                        },
+                        TexturePaint::default().with(|paint| {
+                            paint.corners = style.corners;
+                            paint.corner_smoothing = style.corner_smoothing;
+                            paint.sampling = tree.texture_sampling(id);
+                        }),
                     );
                 }
             } else {

@@ -255,7 +255,8 @@ pub fn assert_pixels(
     assert_eq!(errors, 0, "{name}");
 }
 
-fn positive_half_to_f32(bits: u16) -> f32 {
+/// Decodes a nonnegative finite half-float read back from an RGBA16Float attachment.
+pub fn positive_half_to_f32(bits: u16) -> f32 {
     assert!(
         bits < 0x7c00,
         "expected a nonnegative finite half, got {bits:#06x}"

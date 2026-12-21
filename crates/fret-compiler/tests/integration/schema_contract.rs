@@ -463,6 +463,108 @@ fn gradient_keywords_emit_in_signature_order() {
 }
 
 #[test]
+fn smooth_corners_and_gradient_paints_use_bounded_nullable_types() {
+    let stops = "[(#369, 0%), (#fed, 100%)]";
+    for gradient in [
+        format!("linear_gradient(20deg, {stops})"),
+        format!("radial_gradient({stops}, (25%, 50%))"),
+        format!("conic_gradient({stops}, 45deg, (50%, 75%))"),
+    ] {
+        app(&format!(
+            "export component App() {{ frame(corner_smoothing: 60%, border_gradient: {gradient}) {{ text(\"Wave\", text_gradient: {gradient}) }} }}"
+        ));
+    }
+    for value in ["0.0", "1.0", "0%", "100%"] {
+        property("corner_smoothing", value);
+    }
+    for (name, value, code) in [
+        ("corner_smoothing", "1.001", "E205"),
+        ("corner_smoothing", "101%", "E214"),
+        ("corner_smoothing", "-0.1", "E205"),
+        ("corner_smoothing", "2dp", "E205"),
+        ("corner_smoothing", "null", "E205"),
+        ("text_gradient", "#fff", "E205"),
+        ("border_gradient", "3", "E205"),
+        (
+            "border_gradient",
+            "linear_gradient(0deg, [(#fff, 0%), (#000, 101%)])",
+            "E214",
+        ),
+    ] {
+        reject(
+            &format!("export component App() {{ frame({name}: {value}) }}"),
+            code,
+            "",
+        );
+    }
+    for name in ["text_gradient", "border_gradient"] {
+        property(name, "null");
+        for stop_count in [1, 9] {
+            let stops = vec!["(#fff, 0%)"; stop_count].join(", ");
+            reject(
+                &format!(
+                    "export component App() {{ frame({name}: linear_gradient(0deg, [{stops}])) }}"
+                ),
+                "E205",
+                "2 to 8 stops",
+            );
+        }
+    }
+}
+
+#[test]
+fn mod_gradient_paints_require_their_declared_capabilities_and_stop_limit() {
+    let mut fs = files(
+        "export component App() { row { text(\"Wave\") as export part heading: Skin<Typography>; frame as export part panel: Skin<Paint> } }",
+    );
+    fs.insert_text("mod/fret.toml", "[package]\nname='patch'\nversion='1.0.0'\nrole='mod'\nentry='src/mod.fret'\n[mod]\ntarget='ui'\ntarget_version='>=1.0, <2.0'\n");
+    for (part, name, value, error) in [
+        ("panel", "corner_smoothing", "0.6", None),
+        ("heading", "corner_smoothing", "0.6", Some("E412")),
+        ("panel", "corner_smoothing", "2.0", Some("E205")),
+        ("panel", "border_gradient", "null", None),
+        ("heading", "text_gradient", "null", None),
+        ("heading", "border_gradient", "null", Some("E412")),
+        ("panel", "text_gradient", "null", Some("E412")),
+    ] {
+        fs.insert_text(
+            "mod/src/mod.fret",
+            format!("@fret(1)\n@mod override App {{ part {part} {{ {name}: {value}; }} }}"),
+        );
+        let output = compile_package(&fs, "mod", None, &Default::default());
+        assert_eq!(
+            output.fretb.is_some(),
+            error.is_none(),
+            "{name}: {:#?}",
+            output.diagnostics
+        );
+        if let Some(code) = error {
+            assert!(
+                output.diagnostics.iter().any(|issue| issue.code == code),
+                "{:#?}",
+                output.diagnostics
+            );
+        }
+    }
+    for (part, property) in [("panel", "border_gradient"), ("heading", "text_gradient")] {
+        for count in [8, 9] {
+            let stops = (0..count)
+                .map(|i| format!("(#369, {}%)", 10 * i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            fs.insert_text("mod/src/mod.fret", format!("@fret(1)\n@mod override App {{ part {part} {{ {property}: conic_gradient([{stops}]); }} }}"));
+            let output = compile_package(&fs, "mod", None, &Default::default());
+            assert_eq!(
+                output.fretb.is_some(),
+                count == 8,
+                "{property}: {:#?}",
+                output.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
 fn closed_style_and_directive_domains_reject_strings_numbers_and_unknown_cases() {
     for property in [
         r#"display: "none""#,

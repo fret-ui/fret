@@ -540,10 +540,7 @@ impl PaintOverlay for AssetBrowser {
             MARQUEE_INK.modulate_alpha(0.18),
             BorderWidths::all(1.0),
             context.opacity,
-            QuadPaint {
-                border_color: MARQUEE_INK,
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| paint.border_color = MARQUEE_INK),
         );
     }
 }

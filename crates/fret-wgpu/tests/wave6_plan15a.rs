@@ -294,11 +294,10 @@ fn scaled_dashed_borders_use_the_same_local_pixel_period_as_cpu() {
             Color::TRANSPARENT,
             fret_render::BorderWidths::all(0.5),
             1.0,
-            QuadPaint {
-                border_color: Color::WHITE,
-                decoration: Some(decoration),
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::WHITE;
+                paint.decoration = Some(decoration);
+            }),
         );
         list.push(DrawCmd::PopTransform);
         let cpu = cpu_rgba(&list, size, DPR);
@@ -1222,6 +1221,7 @@ fn batched_per_glyph_modulation_renders_distinct_colors_in_one_draw_cmd() {
         offset: [0.0, 0.0],
         stroke_width: 0.0,
         tint_color_glyphs: false,
+        gradient: None,
     });
     assert_eq!(list.commands().len(), 1);
     let stats = gpu
@@ -1297,6 +1297,7 @@ fn transparent_text_never_resolves_its_font_when_other_text_is_modulated() {
         offset: [0.0; 2],
         stroke_width: 0.0,
         tint_color_glyphs: false,
+        gradient: None,
     });
     let modulated = gpu.renderer.prepare_with_resolver(
         &mut state,

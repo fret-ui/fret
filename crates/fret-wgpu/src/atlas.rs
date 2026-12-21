@@ -1,6 +1,5 @@
 //! Glyph rasterization and storage for monochrome masks, vector icons, and color glyphs.
 
-mod edt;
 mod icon;
 mod page;
 
@@ -14,13 +13,13 @@ use std::{
 };
 
 use etagere::{Size, size2};
-pub(crate) use fret_render::raster::GlyphRaster;
+pub(crate) use fret_render::raster::{GlyphDistance, GlyphRaster};
 use fret_render::{
     FontScope, FontSource, IconId, PositionedGlyph, Rect,
     glyph::{GlyphMaskKind, GlyphMaskMeta},
     raster::{
-        GlyphPlacement, GlyphRasterizer, GlyphVariant, IconRasterizer, MAX_MASK_EXTENT,
-        RasterContent, RasterImage, fit_image,
+        GLYPH_DISTANCE_SPREAD, GlyphDistanceField, GlyphPlacement, GlyphRasterizer, GlyphVariant,
+        IconRasterizer, MAX_MASK_EXTENT, RasterContent, RasterImage, fit_image,
     },
 };
 pub(crate) use icon::{AtlasRasterSource, IconRasterCursor};
@@ -36,31 +35,6 @@ const RETAINED_CLIPPED_INK: usize = 4096;
 const DEFAULT_NEW_GLYPHS: u32 = 384;
 const _: () = assert!(MAX_EMPTY_GLYPHS >= (DEFAULT_NEW_GLYPHS as usize) * 2);
 pub(crate) const DEFAULT_MAX_EVICTIONS: u32 = 4;
-const SDF_PPEM: f32 = 48.0;
-
-#[derive(Clone, Copy)]
-pub(crate) enum GlyphDistance {
-    Upright,
-    Transformed,
-    World,
-}
-
-impl GlyphDistance {
-    fn nominal_ppem(self, raster: GlyphRaster, size_px_q4: u16) -> Option<f32> {
-        match self {
-            Self::World => Some(SDF_PPEM * raster.scale.clamp(1.0, 4.0)),
-            Self::Transformed => Some(SDF_PPEM),
-            Self::Upright if size_px_q4 > (MAX_MASK_EXTENT as u16) * 16 => Some(SDF_PPEM),
-            Self::Upright
-                if (!raster.snap || raster.zoom != 1.0)
-                    && f32::from(size_px_q4) * raster.zoom > SDF_PPEM * 16.0 =>
-            {
-                Some(SDF_PPEM)
-            }
-            Self::Upright => None,
-        }
-    }
-}
 
 /// Limits on resident glyph atlas textures, including pages leased by recorded passes.
 /// Reducing the budget preserves leased pages until their passes release them.
@@ -340,7 +314,7 @@ pub(crate) struct GlyphAtlas {
     pub(crate) max_page_extent: u32,
     pub(crate) append_pages: Option<[Option<usize>; PageKind::FAMILIES]>,
     rasterizer: GlyphRasterizer,
-    distance_field: edt::DistanceField,
+    distance_field: GlyphDistanceField,
     scratch: RasterImage,
     layout: wgpu::BindGroupLayout,
     sdf_layout: wgpu::BindGroupLayout,
@@ -392,7 +366,7 @@ impl GlyphAtlas {
             max_page_extent: PAGE_SIZE,
             append_pages: None,
             rasterizer: GlyphRasterizer::default(),
-            distance_field: edt::DistanceField::default(),
+            distance_field: GlyphDistanceField::default(),
             scratch: RasterImage::new(),
             layout: layout.clone(),
             sdf_layout: sdf_layout.clone(),
@@ -745,25 +719,21 @@ impl GlyphAtlas {
         if size_px_q4 == 0 || ink.is_empty_at_position() {
             return Ok(None);
         }
-        let ppem = distance.nominal_ppem(raster, size_px_q4);
-        let nominal = ppem.map_or(raster, |ppem| GlyphRaster {
-            zoom: ppem * 16.0 / f32::from(size_px_q4),
-            snap: false,
-            ..raster
-        });
+        let distance = distance.raster(raster, size_px_q4);
+        let nominal = distance.unwrap_or(raster);
         let Some(mut placement) = nominal.placement_with_snap(glyph, stroke_width, snap) else {
             return Ok(None);
         };
         let mut variant = Variant {
             font_scope,
             raster: placement.variant,
-            distance: ppem.is_some(),
-            mtsdf: ppem.is_some() && ink.distance_field_mode == DistanceFieldMode::Mtsdf,
+            distance: distance.is_some(),
+            mtsdf: distance.is_some() && ink.distance_field_mode == DistanceFieldMode::Mtsdf,
         };
         if let Some(tile) = self.cached_tile(variant) {
             return Ok(self.visible_tile(tile, placement, pins, visible));
         }
-        let projected = ppem
+        let projected = distance
             .and_then(|_| raster.placement_with_snap(glyph, stroke_width, snap))
             .map(|projected| {
                 (
@@ -934,8 +904,8 @@ impl GlyphAtlas {
             self.rasterizations -= 1;
             return Ok(None);
         }
-        let vector = if vector_extent > 2 * edt::SPREAD {
-            scaler.rasterize_mtsdf(edt::SPREAD, vector_extent, &mut self.scratch)
+        let vector = if vector_extent > 2 * GLYPH_DISTANCE_SPREAD {
+            scaler.rasterize_mtsdf(GLYPH_DISTANCE_SPREAD, vector_extent, &mut self.scratch)
         } else {
             None
         };
@@ -977,7 +947,9 @@ impl GlyphAtlas {
         } else {
             PageKind::Coverage
         };
-        if kind.is_distance() && self.page_extent(device, kind) <= 2 * (PADDING + edt::SPREAD) {
+        if kind.is_distance()
+            && self.page_extent(device, kind) <= 2 * (PADDING + GLYPH_DISTANCE_SPREAD)
+        {
             kind = PageKind::Coverage;
         }
         let extent = self.page_extent(device, kind);
@@ -989,16 +961,13 @@ impl GlyphAtlas {
         if vector.is_some() {
             debug_assert_eq!(kind, PageKind::DistanceMtsdf);
         } else if kind.is_distance() {
-            fit_image(&mut self.scratch, usable - 2 * edt::SPREAD);
-            let pad_x = edt::SPREAD as f32 * bounds.width / self.scratch.placement.width as f32;
-            let pad_y = edt::SPREAD as f32 * bounds.height / self.scratch.placement.height as f32;
-            bounds = Rect::new(
-                bounds.x - pad_x,
-                bounds.y - pad_y,
-                bounds.width + 2.0 * pad_x,
-                bounds.height + 2.0 * pad_y,
-            );
-            self.distance_field.encode(&mut self.scratch, variant.mtsdf);
+            let Some(padded) =
+                self.distance_field
+                    .encode(&mut self.scratch, bounds, usable, variant.mtsdf)
+            else {
+                return Ok(None);
+            };
+            bounds = padded;
         } else {
             fit_image(&mut self.scratch, usable);
         }

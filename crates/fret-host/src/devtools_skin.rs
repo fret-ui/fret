@@ -242,10 +242,7 @@ impl PaintOverlay for DiagnosticOverlay<'_> {
                         Color::TRANSPARENT,
                         BorderWidths::all(1.0),
                         context.opacity,
-                        QuadPaint {
-                            border_color: color,
-                            ..QuadPaint::default()
-                        },
+                        QuadPaint::default().with(|paint| paint.border_color = color),
                     );
                 }
             }

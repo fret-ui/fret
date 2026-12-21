@@ -7,15 +7,58 @@ use std::fmt;
 #[cfg(test)]
 use fret_render::FontSource;
 use fret_render::{
-    Affine2d, FontResolver, FontScope, Icon, IconId, PixelSnap, PositionedGlyph, Rect, SnapMode,
+    Affine2d, Color, FontResolver, FontScope, GradientView, Icon, IconId, PixelSnap,
+    PositionedGlyph, Rect, SnapMode,
     raster::{
-        GlyphRaster, GlyphRasterizer, GlyphVariant, IconRasterSize, IconRasterizer,
-        MAX_MASK_EXTENT, RasterImage, fit_image,
+        GlyphDistance, GlyphDistanceField, GlyphPlacement, GlyphRaster, GlyphRasterizer,
+        GlyphVariant, IconRasterSize, IconRasterizer, MAX_MASK_EXTENT, RasterImage, fit_image,
     },
 };
 use rustc_hash::FxHashMap;
 
 pub(crate) use mask::PlacedMask;
+
+use crate::quad::PreparedGradient;
+
+pub(crate) struct GlyphGradient {
+    bounds: Rect,
+    gradient: PreparedGradient,
+}
+
+impl GlyphGradient {
+    pub(crate) fn new(gradient: GradientView<'_>, bounds: Rect) -> Option<Self> {
+        if bounds.width <= 0.0
+            || bounds.height <= 0.0
+            || ![bounds.x, bounds.y, bounds.width, bounds.height]
+                .into_iter()
+                .all(f32::is_finite)
+        {
+            return None;
+        }
+        Some(Self {
+            bounds,
+            gradient: PreparedGradient::new(gradient, [bounds.width, bounds.height])?,
+        })
+    }
+
+    pub(crate) fn color(&self, [x, y]: [f32; 2], opacity: f32) -> Color {
+        let Rect {
+            x: left,
+            y: top,
+            width,
+            height,
+        } = self.bounds;
+        let [r, g, b, a] = self.gradient.sample(
+            [x - left - width * 0.5, y - top - height * 0.5],
+            [width, height],
+        );
+        if a > 0.0 {
+            Color::from_linear(r / a, g / a, b / a, opacity * a)
+        } else {
+            Color::TRANSPARENT
+        }
+    }
+}
 
 const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 const ENTRY_OVERHEAD: usize = size_of::<(MaskKey, Entry)>() + 2 * size_of::<usize>();
@@ -36,7 +79,7 @@ pub(crate) enum GlyphError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum MaskKey {
-    Text(FontScope, GlyphVariant),
+    Text(FontScope, GlyphVariant, bool),
     Icon(IconId, [u32; 2]),
 }
 
@@ -64,6 +107,7 @@ pub struct CpuGlyphCache {
     max_bytes: usize,
     mask_bytes: usize,
     rasterizer: GlyphRasterizer,
+    distance_field: GlyphDistanceField,
     icon_rasterizer: IconRasterizer,
     scratch: RasterImage,
     // Projected panels preserve fractional pen positions in their coverage raster.
@@ -99,6 +143,7 @@ impl CpuGlyphCache {
             max_bytes,
             mask_bytes: 0,
             rasterizer: GlyphRasterizer::default(),
+            distance_field: GlyphDistanceField::default(),
             icon_rasterizer: IconRasterizer::default(),
             scratch: RasterImage::new(),
             world_space: false,
@@ -131,6 +176,7 @@ impl CpuGlyphCache {
         self.newest = None;
         self.mask_bytes = 0;
         self.rasterizer = GlyphRasterizer::default();
+        self.distance_field = GlyphDistanceField::default();
     }
 
     #[cfg(test)]
@@ -142,14 +188,21 @@ impl CpuGlyphCache {
         transform: (Affine2d, f32, SnapMode, [f32; 2]),
         fonts: &dyn FontResolver,
     ) -> Result<Option<PlacedMask>, GlyphError> {
-        self.glyph_for_replay(scope, glyph, paint, transform, fonts, None)
+        self.glyph_for_replay(
+            scope,
+            glyph,
+            (paint.0, paint.1, false),
+            transform,
+            fonts,
+            None,
+        )
     }
 
     pub(crate) fn glyph_for_replay(
         &mut self,
         scope: FontScope,
         glyph: PositionedGlyph,
-        (offset, stroke_width): ([f32; 2], f32),
+        (offset, stroke_width, has_gradient): ([f32; 2], f32, bool),
         (transform, scale, snap, origin): (Affine2d, f32, SnapMode, [f32; 2]),
         fonts: &dyn FontResolver,
         replay: Option<GlyphReplay<'_>>,
@@ -159,40 +212,74 @@ impl CpuGlyphCache {
             y: glyph.y + offset[1],
             ..glyph
         };
-        let Some(placement) = GlyphRaster::screen(scale, transform).and_then(|mut raster| {
-            raster.snap &= !self.world_space;
-            raster.offset = std::array::from_fn(|axis| raster.offset[axis] + origin[axis]);
-            raster.placement_with_snap(glyph, stroke_width, snap)
-        }) else {
+        let Some(mut raster) = GlyphRaster::screen(scale, transform) else {
             return Ok(None);
         };
-        let key = MaskKey::Text(scope, placement.variant);
-        let unhinted = MaskKey::Text(scope, placement.variant.unhinted());
-        let mask_needed = |mask: Option<&PlacedMask>| {
+        raster.snap &= !self.world_space;
+        raster.offset = std::array::from_fn(|axis| raster.offset[axis] + origin[axis]);
+        let [a, b, c, d, ..] = transform.to_cols_array();
+        let distance = if a > 0.0 && a == d && b == 0.0 && c == 0.0 {
+            GlyphDistance::Upright
+        } else {
+            GlyphDistance::Transformed
+        };
+        let nominal = (has_gradient && !self.world_space)
+            .then(|| distance.raster(raster, glyph.key.size_px_q4))
+            .flatten();
+        let Some(mut placement) =
+            nominal
+                .unwrap_or(raster)
+                .placement_with_snap(glyph, stroke_width, snap)
+        else {
+            return Ok(None);
+        };
+        let needed = |placement: GlyphPlacement, mask: Option<&PlacedMask>| {
             replay.as_ref().is_none_or(|replay| {
                 mask.is_some_and(|m| (replay.needed)(placement.bounds(m.bounds)))
             })
         };
-        let mask = if let Some(mask) = self.cached(key, mask_needed) {
-            mask
-        } else if self.entries.get(&unhinted).is_some_and(|entry| {
-            entry
-                .mask
-                .as_ref()
-                .is_some_and(|mask| mask.hint_independent)
-        }) {
-            self.cached(unhinted, mask_needed).flatten()
-        } else {
-            let known_ink = self.clipped_ink.get(&key);
-            if let Some((replay, &ink)) = replay.as_ref().zip(known_ink)
-                && !(replay.needed)(placement.bounds(ink))
-            {
-                return Ok(None);
+        let mut distance = nominal.is_some();
+        if let Some(mask) = self.cached_glyph(scope, placement, distance, needed) {
+            return Ok(mask);
+        }
+        let projected = nominal.and_then(|_| raster.placement_with_snap(glyph, stroke_width, snap));
+        if let Some(projected) = projected {
+            let key = MaskKey::Text(scope, projected.variant.unhinted(), false);
+            if self.entries.get(&key).is_some_and(|entry| {
+                entry
+                    .mask
+                    .as_ref()
+                    .is_some_and(|mask| mask.has_native_color(false))
+            }) {
+                return Ok(self.cached_glyph(scope, projected, false, needed).flatten());
             }
-            let font_id = placement.variant.glyph.font_id;
-            let source = fonts
-                .resolve_font(font_id)
-                .ok_or(GlyphError::MissingFont(font_id))?;
+        }
+        let key = MaskKey::Text(scope, placement.variant, distance);
+        if let Some((replay, &ink)) = replay.as_ref().zip(self.clipped_ink.get(&key))
+            && !(replay.needed)(placement.bounds(ink))
+        {
+            return Ok(None);
+        }
+        let font_id = placement.variant.glyph.font_id;
+        let source = fonts
+            .resolve_font(font_id)
+            .ok_or(GlyphError::MissingFont(font_id))?;
+        if let Some(projected) = projected
+            && projected.variant.stroke_q4 == 0
+            && GlyphRasterizer::has_color_source(source, projected.variant.glyph)
+        {
+            distance = false;
+            placement = projected;
+        }
+        let key = MaskKey::Text(scope, placement.variant, distance);
+        let unhinted = MaskKey::Text(scope, placement.variant.unhinted(), distance);
+        let known_ink = self.clipped_ink.get(&key);
+        if let Some((replay, &ink)) = replay.as_ref().zip(known_ink)
+            && !(replay.needed)(placement.bounds(ink))
+        {
+            return Ok(None);
+        }
+        let mask = {
             let mut scaler = self
                 .rasterizer
                 .scale(scope, source, placement.variant, MAX_MASK_EXTENT)
@@ -229,11 +316,21 @@ impl CpuGlyphCache {
             {
                 self.rasterizations += 1;
             }
-            let mask = scaler.render_into(&mut self.scratch).map(|bitmap| {
-                fit_image(&mut self.scratch, MAX_MASK_EXTENT);
-                let mut mask = PlacedMask::from_image(&self.scratch, bitmap.bounds);
-                mask.hint_independent = bitmap.hint_independent;
-                mask
+            let mask = scaler.render_into(&mut self.scratch).and_then(|bitmap| {
+                if distance && bitmap.outline {
+                    let bounds = self.distance_field.encode(
+                        &mut self.scratch,
+                        bitmap.bounds,
+                        MAX_MASK_EXTENT,
+                        false,
+                    )?;
+                    Some(PlacedMask::from_distance(&self.scratch, bounds))
+                } else {
+                    fit_image(&mut self.scratch, MAX_MASK_EXTENT);
+                    let mut mask = PlacedMask::from_image(&self.scratch, bitmap.bounds);
+                    mask.hint_independent = bitmap.hint_independent;
+                    Some(mask)
+                }
             });
             if mask.as_ref().is_some_and(|mask| mask.hint_independent) {
                 if let Some(resident) = self
@@ -243,7 +340,7 @@ impl CpuGlyphCache {
                 {
                     resident.hint_independent = true;
                     return Ok(self
-                        .cached(unhinted, mask_needed)
+                        .cached(unhinted, |mask| needed(placement, mask))
                         .flatten()
                         .and_then(|mask| mask.place_glyph(placement)));
                 }
@@ -254,6 +351,27 @@ impl CpuGlyphCache {
             mask
         };
         Ok(mask.and_then(|mask| mask.place_glyph(placement)))
+    }
+
+    fn cached_glyph(
+        &mut self,
+        scope: FontScope,
+        placement: GlyphPlacement,
+        distance: bool,
+        needed: impl Fn(GlyphPlacement, Option<&PlacedMask>) -> bool,
+    ) -> Option<Option<PlacedMask>> {
+        let key = MaskKey::Text(scope, placement.variant, distance);
+        let unhinted = MaskKey::Text(scope, placement.variant.unhinted(), distance);
+        let needed = |mask: Option<&PlacedMask>| needed(placement, mask);
+        let mask = self.cached(key, needed).or_else(|| {
+            self.entries
+                .get(&unhinted)
+                .and_then(|entry| entry.mask.as_ref())
+                .is_some_and(|mask| mask.hint_independent)
+                .then(|| self.cached(unhinted, needed))
+                .flatten()
+        })?;
+        Some(mask.and_then(|mask| mask.place_glyph(placement)))
     }
 
     pub(crate) fn icon(

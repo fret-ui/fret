@@ -199,6 +199,33 @@ pub type Gradient = GradientData<SmallVec<[GradientStop; 4]>>;
 /// A gradient borrowing the frame's contiguous stop storage.
 pub type GradientView<'a> = GradientData<&'a [GradientStop]>;
 
+impl Gradient {
+    /// Borrows the geometry and stops of this gradient for frame extraction.
+    pub fn as_view(&self) -> GradientView<'_> {
+        self.map_stops(SmallVec::as_slice)
+    }
+
+    /// Replaces the geometry and stops while retaining the allocated stop capacity.
+    pub fn replace_from(&mut self, source: GradientView<'_>) {
+        let mut storage = std::mem::take(match self {
+            Self::Linear { stops, .. } | Self::Radial { stops, .. } | Self::Conic { stops, .. } => {
+                stops
+            }
+        });
+        storage.clear();
+        *self = source.map_stops(|stops| {
+            storage.extend_from_slice(stops);
+            storage
+        });
+    }
+}
+
+impl From<GradientView<'_>> for Gradient {
+    fn from(view: GradientView<'_>) -> Self {
+        view.map_stops(|stops| stops.iter().copied().collect())
+    }
+}
+
 /// Gradient geometry parameterized by its owned or borrowed stop storage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GradientData<Stops> {
@@ -310,6 +337,8 @@ pub struct QuadDecoration {
     pub shadows: SmallVec<[BoxShadow; 2]>,
     /// Replaces the solid fill when present.
     pub gradient: Option<Gradient>,
+    /// Replaces solid border colors when present.
+    pub border_gradient: Option<Gradient>,
     /// Pattern filling the border area.
     pub border_style: BorderStyle,
     /// Optional colors for the physical sides of the border.
@@ -320,6 +349,7 @@ pub struct QuadDecoration {
 
 /// Additional quad paint borrowing flat frame-local storage.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub struct QuadDecorationView<'a> {
     /// Outer ring width in logical pixels.
     pub ring_width: f32,
@@ -331,6 +361,8 @@ pub struct QuadDecorationView<'a> {
     pub shadows: &'a [BoxShadow],
     /// Optional gradient replacing the solid fill.
     pub gradient: Option<GradientView<'a>>,
+    /// Optional gradient replacing the solid border colors.
+    pub border_gradient: Option<GradientView<'a>>,
     /// Pattern filling the border area.
     pub border_style: BorderStyle,
     /// Optional colors for the physical sides of the border.
@@ -340,6 +372,13 @@ pub struct QuadDecorationView<'a> {
 }
 
 impl QuadDecorationView<'_> {
+    /// Configures the borrowed decoration before adding it to a draw list.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Returns the width and signed offset after snapping both edges at uniform density.
     /// A visible ring always covers at least one device pixel when snapped.
     #[must_use]
@@ -382,6 +421,7 @@ impl QuadDecoration {
             ring_color,
             shadows,
             gradient,
+            border_gradient,
             border_style,
             border_colors,
             background_clip,
@@ -391,9 +431,8 @@ impl QuadDecoration {
             ring_offset: *ring_offset,
             ring_color: *ring_color,
             shadows,
-            gradient: gradient
-                .as_ref()
-                .map(|gradient| gradient.map_stops(SmallVec::as_slice)),
+            gradient: gradient.as_ref().map(Gradient::as_view),
+            border_gradient: border_gradient.as_ref().map(Gradient::as_view),
             border_style: *border_style,
             border_colors: *border_colors,
             background_clip: *background_clip,
