@@ -24,6 +24,7 @@ export(package) skin StudioButtonSkin {
     pad_end: $StudioTokens.space.lg
     gap: $StudioTokens.space.sm
     radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     bg: $StudioTokens.surface.control
     color: $StudioTokens.text.primary

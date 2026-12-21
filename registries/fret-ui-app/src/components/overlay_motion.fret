@@ -15,7 +15,12 @@ export(package) fn modal_scrim(high: Bool, reduced: Bool) -> ModalScrim = {
 }
 
 export(package) skin InstantPressMotionSkin {
-    when .pressed && !.disabled { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
+    when .pressed && !.disabled {
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        @transition(prop: .border_color, duration: motion_instant, curve: .linear)
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+        @transition(prop: .transform, duration: motion_instant, curve: .linear)
+    }
 }
 
 export(package) skin InteractiveSurfaceMotionSkin {
@@ -30,6 +35,7 @@ export(package) skin OverlaySurfaceSkin {
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
     radius: $AppTokens.radius.md
+    corner_smoothing: $AppTokens.radius.smoothing
     pad: $AppTokens.space.md
 }
 

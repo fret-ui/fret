@@ -17,6 +17,7 @@ pub(super) fn path(name: &str) -> PathBuf {
 
 fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, bool)]) {
     let mut pack = RegistryFixture::read(kind);
+    let mut errors = Vec::new();
     for &(case, theme, rtl) in cases {
         let source = revision(&mut pack, theme, size, false);
         let tester = mount_gallery(source, size, rtl);
@@ -34,20 +35,21 @@ fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, boo
                 .save_png(&PathBuf::from(dir).join(format!("{kind}-{case}.png")))
                 .unwrap();
         }
-        capture
-            .assert_golden(
-                &path(&format!("../fret-test/tests/goldens/{kind}-{case}.png")),
-                GoldenTolerance {
-                    // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
-                    // ROP rounding, plus up to 96 AA toe pixels (0.009% of 1.05M px) on dark-on-light
-                    // high-contrast glyphs (including solid-pill active Workspace/Overview controls)
-                    // where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6 (0 pixels > 6).
-                    max_channel_delta: 3,
-                    max_differing_pixels: 96,
-                },
-            )
-            .unwrap();
+        if let Err(error) = capture.assert_golden(
+            &path(&format!("../fret-test/tests/goldens/{kind}-{case}.png")),
+            GoldenTolerance {
+                // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
+                // ROP rounding, plus up to 96 AA toe pixels (0.009% of 1.05M px) on dark-on-light
+                // high-contrast glyphs (including solid-pill active Workspace/Overview controls)
+                // where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6 (0 pixels > 6).
+                max_channel_delta: 3,
+                max_differing_pixels: 96,
+            },
+        ) {
+            errors.push(format!("{kind}/{case}: {error}"));
+        }
     }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 pub(super) fn app_goldens_use_srgb_without_missing_glyphs() {
@@ -166,6 +168,7 @@ pub(super) fn studio_goldens_use_srgb() {
 
 pub(super) fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
     let (mut tester, scheme, _) = dual_registry();
+    let mut errors = Vec::new();
     for (color_scheme, dark) in [("dark", true), ("light", false)] {
         let _ = tester.store.set(scheme, dark.into());
         tester.pump_until_settled().unwrap();
@@ -177,21 +180,26 @@ pub(super) fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
                 .all(|glyph| glyph.key.glyph_id != 0)
         );
         let capture = capture_gpu(&tester, DUAL_SIZE).unwrap();
-        capture
-            .assert_golden(
-                &path(&format!(
-                    "../fret-test/tests/goldens/dual-{color_scheme}.png"
-                )),
-                GoldenTolerance {
-                    // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
-                    // ROP rounding, plus up to 64 AA toe pixels (0.006% of 1.05M px) on dark-on-light
-                    // high-contrast glyphs where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6.
-                    max_channel_delta: 3,
-                    max_differing_pixels: 64,
-                },
-            )
-            .unwrap();
+        crate::craft_harness::save_fixture_capture(
+            &capture.image,
+            &format!("dual-{color_scheme}.png"),
+        );
+        if let Err(error) = capture.assert_golden(
+            &path(&format!(
+                "../fret-test/tests/goldens/dual-{color_scheme}.png"
+            )),
+            GoldenTolerance {
+                // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
+                // ROP rounding, plus up to 64 AA toe pixels (0.006% of 1.05M px) on dark-on-light
+                // high-contrast glyphs where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6.
+                max_channel_delta: 3,
+                max_differing_pixels: 64,
+            },
+        ) {
+            errors.push(format!("dual/{color_scheme}: {error}"));
+        }
     }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 mod flagship_registries {
@@ -225,6 +233,7 @@ mod flagship_registries {
         let glyphs = tester.draw_list().glyphs();
         assert!(!glyphs.is_empty() && glyphs.iter().all(|glyph| glyph.key.glyph_id != 0));
         let capture = capture_gpu(&tester, size).unwrap();
+        crate::craft_harness::save_fixture_capture(&capture.image, &format!("{name}.png"));
         assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
         for x in [0, size[0] - 1] {
             assert_eq!(capture.image.pixel(x, size[1] / 2).unwrap()[3], 255, "{id}");

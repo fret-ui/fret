@@ -1,6 +1,8 @@
 @fret(1)
 import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
+import { format_shortcut as format_app_shortcut } from "@fret_ui/app/core"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_area.fret"
@@ -13,10 +15,7 @@ import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_
 
 /// Format a logical chord for the target workspace. Pass the result as shortcut.
 export fn format_shortcut(key: String, macos: Bool, primary: Bool, alt: Bool, shift: Bool) -> String {
-    let command = primary ? (macos ? "⌘" : "Ctrl+") : ""
-    let option = alt ? (macos ? "⌥" : "Alt+") : ""
-    let upper = shift ? (macos ? "⇧" : "Shift+") : ""
-    key == "" ? "" : macos ? f"{option}{upper}{command}{key}" : f"{command}{option}{upper}{key}"
+    format_app_shortcut(key, macos, primary, false, alt, shift, false)
 }
 
 export enum MenuEntryKind { Command, Checkbox, Radio, Heading }

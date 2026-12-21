@@ -94,6 +94,7 @@ export theme studio_app_dark for AppTokens {
         scroll_track_hover = $AppTokens.surface.overlay
     }
     radius {
+        smoothing = $StudioTokens.radius.smoothing
         xs = $StudioTokens.radius.xs
         sm = $StudioTokens.radius.sm
         md = $StudioTokens.radius.md

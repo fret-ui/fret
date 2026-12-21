@@ -142,6 +142,7 @@ component EdgePanel(
     side: OverlayEdge,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event dismiss()
     let horizontal = side == .Top || side == .Bottom
     let side_swipe = !horizontal && swipe
     let handle_start = side == .End || side == .Right
@@ -165,6 +166,7 @@ component EdgePanel(
             .End => .end,
         },
     ) as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
         when physical && side_swipe && .rtl { reverse: true }
         if swipe && (horizontal || handle_start) {
             EdgeHandle(vertical: side_swipe) as export part handle = handle
@@ -211,6 +213,7 @@ export component Sheet(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet {
     event open_change()
+    event dismiss()
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "sheet",
@@ -249,6 +252,7 @@ export component Sheet(
             export part handle = handle
             export part body = body
             export part close = close
+            on dismiss => emit self::dismiss()
             fill {
                 slot
             }
@@ -268,6 +272,7 @@ export component Drawer(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
     event open_change()
+    event dismiss()
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "drawer",
@@ -306,6 +311,7 @@ export component Drawer(
             export part handle = handle
             export part body = body
             export part close = close
+            on dismiss => emit self::dismiss()
             fill {
                 slot
             }

@@ -133,6 +133,7 @@ export tokens AppTokens as app {
         xl: Length = 24dp
     }
     radius {
+        smoothing: Ratio = $app.radius.md == 0dp ? 0.0 : 0.6
         badge_marker: Length = 3dp
         slider_thumb: Length = 9dp
         xs: Length = 4dp

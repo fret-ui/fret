@@ -191,8 +191,8 @@ export theme square for AppTokens { radius { md = 0dp } }
     )
     .unwrap();
     let imports = archive.bundle().schema_metadata().unwrap();
-    let expected =
-        ["md", "full", "pill"].map(|key| blake3_64(format!("AppTokens.radius.{key}").as_bytes()));
+    let expected = ["md", "full", "pill", "smoothing"]
+        .map(|key| blake3_64(format!("AppTokens.radius.{key}").as_bytes()));
     assert_eq!(imports.len(), 24 * expected.len());
     for hash in expected {
         assert!(

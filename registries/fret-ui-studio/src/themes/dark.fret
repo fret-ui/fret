@@ -170,6 +170,7 @@ export tokens StudioTokens as studio {
         xl: Length = 12dp
     }
     radius {
+        smoothing: Ratio = $studio.radius.md == 0dp ? 0.0 : 0.6
         xs: Length = 2px
         sm: Length = 3dp
         md: Length = 4dp
