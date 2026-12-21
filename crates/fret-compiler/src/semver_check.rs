@@ -588,6 +588,10 @@ pub fn diff_app_abi(
         .as_ref()
         .zip(new.entry_parameters.as_ref());
     let facades = old.entry_facades.as_ref().zip(new.entry_facades.as_ref());
+    let app_entry = old
+        .app_entry_facade
+        .as_ref()
+        .zip(new.app_entry_facade.as_ref());
     let mut checker = ParameterDiff {
         types: old
             .entry_parameter_types
@@ -643,10 +647,6 @@ pub fn diff_app_abi(
                 )
             })
         });
-        let app_entry = old
-            .app_entry_facade
-            .as_ref()
-            .zip(new.app_entry_facade.as_ref());
         let app_entry = app_entry.into_iter().flat_map(|(old_entry, new_entry)| {
             old_entry.iter().filter_map(move |(entry, params)| {
                 if previous
@@ -693,6 +693,7 @@ pub fn diff_app_abi(
         (parameters.is_none(), "entry parameter metadata"),
         (checker.missing_types, "entry parameter type metadata"),
         (facades.is_none(), "entry facade metadata"),
+        (app_entry.is_none(), "app entry alias metadata"),
     ]
     .into_iter()
     .filter_map(|(missing, name)| missing.then_some(name))

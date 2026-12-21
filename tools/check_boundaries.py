@@ -1055,12 +1055,14 @@ def dependency_requirements(
     def record(alias, spec, location, *, member=False):
         if isinstance(spec, str):
             spec = {"version": spec}
-        if "path" in spec or "version" not in spec:
-            return
         name = spec.get("package", alias)
+        if spec.get("workspace") is True or "path" in spec:
+            return
         if member and name in external:
             errors.append(f"{location}: {name} must inherit from {manifest} with workspace = true")
-        requirements.setdefault(name, {}).setdefault(spec["version"], location)
+        version = spec.get("version")
+        if isinstance(version, str):
+            requirements.setdefault(name, {}).setdefault(version, location)
 
     for alias, spec in shared.items():
         record(alias, spec, f"{manifest} [workspace.dependencies]")
@@ -1073,6 +1075,10 @@ def dependency_requirements(
 def check_dependency_versions(workspaces: list[dict[str, dict[str, str]]], errors: list[str]) -> None:
     for name in sorted(set().union(*workspaces)):
         declarations = [deps[name] for deps in workspaces if name in deps]
+        for versions in declarations:
+            if len(versions) > 1:
+                details = ", ".join(f"{path} = {version!r}" for version, path in versions.items())
+                errors.append(f"{name}: inconsistent intra-workspace version requirements: {details}")
         if len(declarations) < 2 or len(set().union(*declarations)) == 1:
             continue
         details = ", ".join(f"{path} = {version!r}" for deps in declarations for version, path in deps.items())

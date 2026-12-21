@@ -1,6 +1,7 @@
 use super::Worker;
 use std::{
     fs, io,
+    net::Shutdown,
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::UnixListener,
@@ -52,8 +53,14 @@ impl Listener {
         let (stream, _) = self.socket.accept()?;
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_millis(150)))?;
-        stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-        Ok(worker.client(&stream))
+        let active = stream.try_clone()?;
+        Ok(worker.client(
+            &stream,
+            |remaining| stream.set_write_timeout(Some(remaining)),
+            move || {
+                let _ = active.shutdown(Shutdown::Both);
+            },
+        ))
     }
 }
 
