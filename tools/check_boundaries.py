@@ -294,9 +294,8 @@ BLOCK_COMMENT = re.compile(r"/\*|\*/")
 RUNTIME_API = re.compile(r"\b(?:Instant|SystemTime|fs)\b")
 
 
-def rust_tokens(source: str) -> Iterator[tuple[str, int]]:
-    position = 0
-    while (match := RUST_TOKEN.search(source, position)) is not None:
+def source_tokens(source: str, pattern: re.Pattern[str], position: int = 0) -> Iterator[tuple[str, int]]:
+    while (match := pattern.search(source, position)) is not None:
         position = match.end()
         if match.lastgroup == "line":
             continue
@@ -316,8 +315,16 @@ def rust_tokens(source: str) -> Iterator[tuple[str, int]]:
             if start < 0:
                 return
             position = start + len(end)
-        token = source[match.start():position]
-        yield (token if match.lastgroup == "raw" else token.removeprefix("r#")), match.start()
+        if match.lastgroup == "format":
+            position = fret_format_end(source, position)
+        yield source[match.start():position], match.start()
+
+
+def rust_tokens(source: str) -> Iterator[tuple[str, int]]:
+    for token, offset in source_tokens(source, RUST_TOKEN):
+        if token.startswith("r#") and token[2:].isidentifier():
+            token = token[2:]
+        yield token, offset
 
 
 def rust_groups(tokens: list[str]) -> dict[int, int]:
@@ -719,7 +726,10 @@ def check_public_dependency_types(sources: dict[Path, str], errors: list[str]) -
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: keep {dependency} out of public API declarations")
 
 
-def ambient_runtime_api(tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+RustSourceRule = Callable[[Path, list[str], dict[int, int], int], str | None]
+
+
+def ambient_runtime_api(_path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
     token = tokens[index]
     suffix = tokens[index + 1:index + 3]
     if token in {"Instant", "SystemTime"} and suffix == ["::", "now"]:
@@ -737,7 +747,7 @@ def ambient_runtime_api(tokens: list[str], groups: dict[int, int], index: int) -
 
 def scan_production_rust_file(
     path: Path, source: str, files: Container[Path],
-    rule: Callable[[list[str], dict[int, int], int], str | None],
+    rule: RustSourceRule,
 ) -> tuple[list[tuple[int, str]], list[tuple[Path, bool]]]:
     violations: list[tuple[int, str]] = []
     # Record every external module edge, including test-only edges, so a file
@@ -767,8 +777,14 @@ def scan_production_rust_file(
     def skip_item(index: int, end: int) -> int:
         # A test-only import or initializer can contain a braced group before its semicolon.
         semicolon_item = tokens[index] in {"use", "static", "let"} or (
-            tokens[index] == "const" and tokens[index + 1:index + 2] not in (["fn"], ["unsafe"])
+            tokens[index] == "const" and tokens[index + 1:index + 2] not in (["fn"], ["unsafe"], ["extern"])
         )
+        if not semicolon_item and tokens[index] in {
+            "impl", "fn", "struct", "enum", "trait", "union", "type", "extern", "const", "unsafe", "async",
+        }:
+            # Generics in an item header can contain commas and const-expression braces.
+            delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
+            return min(groups.get(delimiter, delimiter) + 1, end)
         while index < end and tokens[index] not in {";", ","}:
             if index in groups:
                 if tokens[index] == "{" and not semicolon_item:
@@ -789,6 +805,8 @@ def scan_production_rust_file(
                 head += 1
                 if tokens[head:head + 1] == ["("]:
                     head = groups[head] + 1
+            if not test_only and not item_test and (diagnostic := rule(path, tokens, groups, index)):
+                violations.append((lexed[index][1], diagnostic))
             if head + 2 < end and tokens[head] == "mod":
                 name, terminator = tokens[head + 1:head + 3]
                 body = head + 2
@@ -811,8 +829,6 @@ def scan_production_rust_file(
             if item_test:
                 index = skip_item(head, end)
                 continue
-            if not test_only and (diagnostic := rule(tokens, groups, index)):
-                violations.append((lexed[index][1], diagnostic))
             index += 1
 
     module_dir = path.parent if path.name in {"lib.rs", "main.rs", "mod.rs"} else path.with_suffix("")
@@ -830,7 +846,7 @@ def check_runtime_sources(sources: Mapping[Path, str], errors: list[str]) -> Non
 
 
 def production_rust_violations(
-    sources: Mapping[Path, str], rule: Callable[[list[str], dict[int, int], int], str | None],
+    sources: Mapping[Path, str], rule: RustSourceRule,
     test_file: Callable[[Path], bool] = lambda _path: False,
     *, markers: tuple[str, ...] = (),
 ) -> Iterator[tuple[Path, int, str]]:
@@ -867,7 +883,7 @@ RAW_PRESENTATION_METHODS = {
 }
 
 
-def raw_presentation_call(tokens: list[str], _groups: dict[int, int], index: int) -> str | None:
+def raw_presentation_call(_path: Path, tokens: list[str], _groups: dict[int, int], index: int) -> str | None:
     if tokens[index:index + 4] == ["Layer", "::", "new", "("]:
         return "Layer::new"
     token = tokens[index]
@@ -990,6 +1006,289 @@ def check_official_library_externs(
                     f"{rel}:{lineno}: reusable library module declares global `extern` host binding "
                     "(cross-package E207 collision hazard); pass data through component props instead"
                 )
+
+
+FRET_TOKEN = re.compile(
+    r'(?P<line>//[^\n]*)|(?P<block>/\*)|(?P<raw>r(?P<hashes>\#*)")|(?P<format>f")'
+    r'|"(?:\\[\s\S]|[^"\\])*"|\w+|::|=>|<=>\??|\.\.\.|\?\.|\?\?|&&|\|\||[=!<>]=|\S'
+)
+FRET_FORMAT_CHUNK = re.compile(r'\\[\s\S]|\{\{|\}\}|[^"\\{}]+|["{}]')
+
+
+def fret_format_end(source: str, position: int) -> int:
+    while (match := FRET_FORMAT_CHUNK.match(source, position)) is not None:
+        position = match.end()
+        if match[0] == '"':
+            return position
+        if match[0] == "{":
+            depth = 1
+            for token, offset in source_tokens(source, FRET_TOKEN, position):
+                depth += (token == "{") - (token == "}")
+                if depth == 0:
+                    position = offset + 1
+                    break
+            else:
+                break
+    return len(source)
+
+
+def ungrouped_indices(groups: dict[int, int], start: int, end: int) -> Iterator[int]:
+    while start < end:
+        yield start
+        start = groups.get(start, start) + 1
+
+
+def fret_arguments(tokens: list[str], groups: dict[int, int], opening: int) -> Iterator[tuple[int, int]]:
+    end = groups[opening]
+    start = opening + 1
+    for index in ungrouped_indices(groups, start, end):
+        if tokens[index] == ",":
+            yield start, index
+            start = index + 1
+    if start < end:
+        yield start, end
+
+
+FRET_EXPRESSION_CONTINUATIONS = {
+    "=", ":", "?", "??", "=>", "<=>", "<=>?", ".", "?.", "&&", "||", "!", "==", "!=",
+    "<", "<=", ">=", "+", "-", "*", "/", "%", "if", "match", "in", "key", "emit",
+}
+FRET_NON_NODE_BLOCKS = {
+    "let", "state", "out", "computed", "event", "provide", "consume", "on", "when",
+    "override", "command_context", "choreography",
+}
+FRET_CONTROL_FLOW = {"if", "else", "for", "match"}
+FRET_SHELL_TAGS = {"button", "row", "col", "frame"}
+FRET_MODAL_CONTROLLERS = {"Dialog", "AlertDialog", "Drawer", "Sheet", "CommandPalette"}
+FRET_MODAL_TAGS = {"dialog", "alert_dialog", "drawer", "sheet", "command_palette"}
+FRET_SCRIM_TAGS = FRET_SHELL_TAGS | {"stack", "grid", "grid_lanes", "flow"} | FRET_MODAL_TAGS
+
+# Existing collection, timeline, and action surfaces, keyed by registry,
+# component, tag, and part/handle/key/label. Each entry covers a single node
+# across the registry so moving a component between modules preserves the check.
+EXISTING_REGISTRY_SHELLS = {
+    ("fret-ui-app", "Combobox", "button", "retry"),
+    ("fret-ui-app", "CommandRow", "row", "option"),
+    ("fret-ui-app", "DataTable", "button", "column"),
+    ("fret-ui-app", "DialogActions", "button", "close"),
+    ("fret-ui-app", "DialogPanel", "button", "close"),
+    ("fret-ui-app", "FileDropzone", "button", "target"),
+    ("fret-ui-app", "SafeAction", "row", "safe_action"),
+    ("fret-ui-app", "SearchInput", "button", "clear"),
+    ("fret-ui-app", "TableRow", "row", "row"),
+    ("fret-ui-studio", "AssetPickerRow", "row", "item"),
+    ("fret-ui-studio", "AssetTile", "col", "option"),
+    ("fret-ui-studio", "CommandOptionRow", "row", "option"),
+    ("fret-ui-studio", "DopeSheet", "frame", '"fret-ui-studio-select-label"'),
+    ("fret-ui-studio", "GradientRamp", "button", '"fret-ui-studio-select-stop"'),
+    ("fret-ui-studio", "LogSelection", "button", "entry.message"),
+    ("fret-ui-studio", "OutlinerPoolActionButton", "button", "accessory"),
+    ("fret-ui-studio", "PickerButton", "button", "action"),
+    ("fret-ui-studio", "ProfilerFlameGraph", "button", "span"),
+    ("fret-ui-studio", "StudioDataTableRowView", "row", "row"),
+    ("fret-ui-studio", "SwatchButton", "button", "swatch"),
+    ("fret-ui-studio", "TimelineEditor", "row", "range_bar"),
+    ("fret-ui-studio", "TimelineEditor", "frame", '"timeline_range_end"'),
+    ("fret-ui-studio", "TimelineEditor", "frame", '"timeline_range_start"'),
+    ("fret-ui-studio", "TimelineRuler", "frame", "loop_end"),
+    ("fret-ui-studio", "TimelineRuler", "frame", "loop_start"),
+    ("fret-ui-studio", "TimelineRuler", "frame", '"timeline_loop"'),
+    ("fret-ui-studio", "TimelineRuler", "frame", '"timeline_marker"'),
+}
+
+
+def fret_node_header(
+    tokens: list[str], groups: dict[int, int], start: int,
+) -> tuple[int, int | None, str, str]:
+    index = start + 1
+    handle = part = ""
+    if tokens[index:index + 1] == ["&"]:
+        handle = tokens[index + 1]
+        index += 2
+    args = index if tokens[index:index + 1] == ["("] and index in groups else None
+    if args is not None:
+        index = groups[args] + 1
+    while index < len(tokens):
+        if tokens[index] == "@" and index + 2 in groups and tokens[index + 2] == "(":
+            index = groups[index + 2] + 1
+        elif tokens[index] == "as":
+            index += 2 if tokens[index + 1:index + 2] == ["export"] else 1
+            if tokens[index:index + 1] != ["part"]:
+                break
+            part = tokens[index + 1]
+            index += 2
+            if tokens[index:index + 1] == ["="]:
+                index += 2
+            if tokens[index:index + 3] == [":", "Skin", "<"]:
+                index = rust_decl_end(tokens, groups, index + 3, {">"}) + 1
+        else:
+            break
+    return index, args, handle, part
+
+
+def fret_scrim_call_end(tokens: list[str], groups: dict[int, int], index: int) -> int | None:
+    while index + 1 < len(tokens) and tokens[index].isidentifier() and tokens[index + 1] == "::":
+        index += 2
+    if tokens[index:index + 2] == ["modal_scrim", "("] and index + 1 in groups:
+        return groups[index + 1] + 1
+    return None
+
+
+def studio_scrim_issues(
+    tokens: list[str], groups: dict[int, int], node: int, props: dict[str, tuple[int, int]],
+    handle: str, part: str, controller: str, scrims: set[str],
+) -> Iterator[tuple[int, str]]:
+    modal_port = controller in FRET_MODAL_CONTROLLERS or tokens[node] in FRET_MODAL_TAGS
+    for prop, (start, end) in props.items():
+        if prop not in {"scrim_color", "scrim_blur"} and not (
+            prop == "backdrop_blur" and (modal_port or "scrim_color" in props)
+        ):
+            continue
+        value = tokens[start:end]
+        field = "color" if prop == "scrim_color" else "blur"
+        call_end = fret_scrim_call_end(tokens, groups, start)
+        if ((len(value) == 3 and value[0] in scrims and value[1:] == [".", field])
+                or (call_end is not None and tokens[call_end:end] == [".", field])):
+            continue
+        if (modal_port and prop == "scrim_color" and len(value) == 6
+                and value[0] == "$" and value[1] in {"AppTokens", "StudioTokens"}
+                and value[2:] == [".", "scrim", ".", "modal"]):
+            continue  # The headless controller paints its own scrim with a theme color.
+        yield start - 2, f"raw {prop}. Reuse modal_scrim or an official modal component"
+
+    names = {"scrim", "modal_scrim"}
+    key = tokens[slice(*props["key"])] if "key" in props else []
+    bg = tokens[slice(*props["bg"])] if "bg" in props else []
+    named_scrim = handle in names or part in names or key in (['"scrim"'], ['"modal_scrim"'])
+    if (named_scrim and {"bg", "backdrop_blur"} & props.keys()) or bg[-4:] == [".", "scrim", ".", "modal"]:
+        yield node, "raw modal scrim node. Reuse an official modal component"
+
+
+def fret_has_click(tokens: list[str], groups: dict[int, int], body: int) -> bool:
+    if tokens[body:body + 1] != ["{"] or body not in groups:
+        return False
+    for index in ungrouped_indices(groups, body + 1, groups[body]):
+        if tokens[index:index + 2] == ["on", "click"]:
+            arrow = groups.get(index + 2, index + 1) + 1
+            if tokens[arrow:arrow + 1] == ["=>"]:
+                return True
+    return False
+
+
+def fret_shell_anchor(tokens: list[str], props: dict[str, tuple[int, int]], handle: str, part: str) -> str:
+    if part or handle:
+        return part or handle
+    if "key" in props:
+        return "".join(tokens[slice(*props["key"])])
+    if "a11y_label" in props:
+        value = tokens[slice(*props["a11y_label"])]
+        return value[2] if value[:2] == ["t", "("] and len(value) > 2 else "".join(value)
+    return ""
+
+
+def fret_component_issues(
+    tokens: list[str], groups: dict[int, int], breaks: set[int], body: int,
+    registry: str, name: str, controller: str, allowances: set[tuple[str, str, str, str]],
+) -> Iterator[tuple[int, str]]:
+    studio = registry == "fret-ui-studio"
+    primitive = bool(controller) or name in {"Button", "IconButton"} or name.endswith("Trigger")
+    if primitive and not studio:
+        return
+    node_tags = FRET_SCRIM_TAGS if studio else FRET_SHELL_TAGS
+
+    def walk(start: int, end: int, scrims: set[str], root_controller: str) -> Iterator[tuple[int, str]]:
+        # Step over expression groups and descend into node/branch bodies. The
+        # statement head identifies pure expressions and handler blocks to skip.
+        statement = start
+        for index in ungrouped_indices(groups, start, end):
+            token = tokens[index]
+            previous = tokens[index - 1]
+            continued_expr = previous in FRET_EXPRESSION_CONTINUATIONS or (
+                previous == ">" and tokens[statement] in FRET_NON_NODE_BLOCKS | FRET_CONTROL_FLOW
+            )
+            if (index == start or previous in {";", "}"} or (
+                index in breaks and not continued_expr and token not in {"{", "as", "@"}
+            )):
+                statement = index
+                if studio and token == "let" and tokens[index + 1].isidentifier():
+                    binding = tokens[index + 1]
+                    scrims.discard(binding)
+                    value = rust_decl_end(tokens, groups, index + 2, {"=", ";", "}"}) + 1
+                    call_end = fret_scrim_call_end(tokens, groups, value)
+                    if call_end is not None and (call_end in breaks or tokens[call_end:call_end + 1] in ([";"], ["}"])):
+                        scrims.add(binding)
+                if token in node_tags and tokens[index + 1] != "::":
+                    child, args, handle, part = fret_node_header(tokens, groups, index)
+                    props = {} if args is None else {
+                        tokens[left]: (left + 2, right)
+                        for left, right in fret_arguments(tokens, groups, args)
+                        if tokens[left + 1:left + 2] == [":"]
+                    }
+                    if not primitive and token in FRET_SHELL_TAGS and (
+                        token == "button" or fret_has_click(tokens, groups, child)
+                    ):
+                        anchor = fret_shell_anchor(tokens, props, handle, part)
+                        site = (registry, name, token, anchor)
+                        if site in allowances:
+                            allowances.remove(site)
+                        else:
+                            yield index, f"{name} uses raw {token}. Reuse Button, IconButton, or a headless controller"
+                    if studio:
+                        yield from studio_scrim_issues(tokens, groups, index, props, handle, part, root_controller, scrims)
+            if token == "{" and index in groups and tokens[statement] not in FRET_NON_NODE_BLOCKS:
+                branch = tokens[statement] in FRET_CONTROL_FLOW or previous == "=>"
+                yield from walk(index + 1, groups[index], scrims.copy(), root_controller if branch else "")
+
+    yield from walk(body + 1, groups[body], set(), controller)
+
+
+def check_official_registry_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
+    allowances = EXISTING_REGISTRY_SHELLS.copy()
+    for path, source in sorted(sources.items()):
+        if path.suffix != ".fret" or not path.is_relative_to(ROOT / "registries"):
+            continue
+        rel = path.relative_to(ROOT)
+        registry = rel.parts[1]
+        if registry not in {"fret-ui-app", "fret-ui-studio"} or rel.parts[2:3] != ("src",):
+            continue
+        lexed = list(source_tokens(source, FRET_TOKEN))
+        tokens = [token for token, _ in lexed]
+        groups = rust_groups(tokens)
+        breaks = {i for i in range(1, len(lexed))
+                  if "\n" in source[lexed[i - 1][1] + len(tokens[i - 1]):lexed[i][1]]}
+        newlines = [match.start() for match in re.finditer("\n", source)]
+
+        def report(index: int, issue: str) -> None:
+            line = bisect_right(newlines, lexed[index][1]) + 1
+            errors.append(f"{rel.as_posix()}:{line}: {issue}")
+
+        for index in ungrouped_indices(groups, 0, len(tokens)):
+            kind = tokens[index]
+            if registry == "fret-ui-studio" and tokens[index:index + 2] in (
+                ["fn", "modal_scrim"], ["struct", "ModalScrim"],
+            ):
+                report(index, "duplicate modal_scrim policy. Reuse the shared helper or an official modal component")
+            if (kind not in {"component", "skin"} or index + 1 >= len(tokens)
+                    or not re.fullmatch(r"[A-Z][A-Za-z0-9]*", tokens[index + 1])):
+                continue
+            name = tokens[index + 1]
+            params = rust_decl_end(tokens, groups, index + 2, {"(", "{", "@"})
+            after_params = params
+            if tokens[params:params + 1] == ["("] and params in groups:
+                for left, right in fret_arguments(tokens, groups, params):
+                    if tokens[left] == "inout":
+                        left += 2 if tokens[left + 1:left + 2] == ["!"] else 1
+                    if (tokens[left:left + 3] == ["high_contrast", ":", "Bool"]
+                            and (left + 3 == right or tokens[left + 3] in {"=", "@"})):
+                        report(left, f"{name} duplicates high_contrast: Bool. Read the environment or theme contrast token")
+                after_params = groups[params] + 1
+            if kind == "component":
+                body = rust_decl_end(tokens, groups, after_params, {"{"})
+                wraps = tokens[after_params:after_params + 4]
+                controller = wraps[3] if len(wraps) == 4 and wraps[:3] == ["wraps", "headless", "::"] else ""
+                if body in groups:
+                    for site, issue in fret_component_issues(tokens, groups, breaks, body, registry, name, controller, allowances):
+                        report(site, issue)
 
 
 def check_official_library_facades(errors: list[str]) -> None:
@@ -3904,6 +4203,68 @@ def check_host_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
                 errors.append(f"fret-host/{relative.as_posix()}:{line}: {token}: {violation}")
 
 
+LOCK_TYPES = {"lock": "Mutex", "read": "RwLock", "write": "RwLock"}
+POPOUT_TITLEBAR_QUERY = [token for token, _ in rust_tokens(
+    "fn current(&self) -> Option<PopoutTitlebar> { self.0.read().ok()?.as_ref().map(|v| v.bar.clone()) }"
+)]
+
+
+def is_existing_popout_read(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> bool:
+    # Plan 54's source baseline has one read-only snapshot query that drops a
+    # poisoned value. Keep the allowance at that exact method until it handles poison.
+    if path != ROOT / "crates/fret-host/src/shell/window/popout.rs":
+        return False
+    start = index - POPOUT_TITLEBAR_QUERY.index("read")
+    return start >= 0 and tokens[start:start + len(POPOUT_TITLEBAR_QUERY)] == POPOUT_TITLEBAR_QUERY and any(
+        body < start < end and tokens[body - 2:body + 1] == ["impl", "LivePopoutTitlebar", "{"]
+        for body, end in groups.items()
+    )
+
+
+def in_drop_impl(tokens: list[str], groups: dict[int, int], index: int) -> bool:
+    for start in range(index):
+        if tokens[start] != "impl":
+            continue
+        trait_end = rust_decl_end(tokens, groups, start + 1, {"for", "where", "{", ";", "="})
+        if tokens[trait_end - 1:trait_end + 1] != ["Drop", "for"]:
+            continue
+        if tokens[trait_end - 2] == "::" and tokens[trait_end - 5:trait_end - 1] not in (
+            ["std", "::", "ops", "::"], ["core", "::", "ops", "::"],
+        ):
+            continue
+        body = rust_decl_end(tokens, groups, trait_end + 1, {"{", ";"})
+        if body < index < groups.get(body, body):
+            return True
+    return False
+
+
+def host_concurrency_issue(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+    method = tokens[index]
+    if method not in LOCK_TYPES and method != "join":
+        return None
+    args = index + 1
+    if index < 2 or tokens[args:args + 1] != ["("] or args not in groups:
+        return None
+    end = groups[args]
+    method_call = tokens[index - 1] == "." and end == args + 1
+    qualifier = tokens[index - 2] if tokens[index - 1] == "::" else None
+    if method == "join":
+        if (method_call or qualifier in {"JoinHandle", "ScopedJoinHandle"}) and in_drop_impl(tokens, groups, index):
+            return "blocking join() in Drop; use the bounded worker shutdown helper"
+    elif ((method_call or qualifier == LOCK_TYPES[method])
+          and tokens[end + 1:end + 5] == [".", "ok", "(", ")"]
+          and not is_existing_popout_read(path, tokens, groups, index)):
+        return f".{method}().ok() discards lock poison; handle PoisonError explicitly or propagate it"
+    return None
+
+
+def check_host_concurrency_hygiene(sources: Mapping[Path, str], errors: list[str]) -> None:
+    host = ROOT / "crates/fret-host/src"
+    for path, line, issue in production_rust_violations(sources, host_concurrency_issue, markers=("join", "ok")):
+        if path.is_relative_to(host):
+            errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {issue}")
+
+
 def check_cpu_resolution(
     cargo: CargoQueries, label: str, manifest: str, root: str, lock_flags: list[str], errors: list[str],
 ) -> None:
@@ -4039,7 +4400,7 @@ BASE_SEAT_APIS = {
 }
 
 
-def base_seat_api(tokens: list[str], _groups: dict[int, int], index: int) -> str | None:
+def base_seat_api(_path: Path, tokens: list[str], _groups: dict[int, int], index: int) -> str | None:
     if index > 0 and tokens[index - 1] in {".", "::"} and tokens[index] in BASE_SEAT_APIS:
         return tokens[index]
     return None
@@ -4054,8 +4415,8 @@ def check_base_seat_hygiene(sources: Mapping[Path, str], errors: list[str]) -> N
 
 
 
-def implicit_primary_call(tokens: list[str], groups: dict[int, int], index: int) -> str | None:
-    api = base_seat_api(tokens, groups, index)
+def implicit_primary_call(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+    api = base_seat_api(path, tokens, groups, index)
     if api in {"can_interact_in", "input_modifiers"}:
         if tokens[index - 1] == "::":
             return api
@@ -4365,7 +4726,7 @@ def _local_default_descriptor_binding(
     return is_default
 
 
-def gpu_debug_label_rule(tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+def gpu_debug_label_rule(_path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
     name = tokens[index]
     if name in GPU_DESCRIPTORS and tokens[index + 1:index + 5] == ["::", "default", "(", ")"]:
         path = index
@@ -4982,6 +5343,68 @@ def check_no_legacy_artifacts(sources: dict[Path, str], errors: list[str]) -> No
                     errors.append(f"{report_path}:{lineno}: forbidden legacy marker {marker!r} ({reason})")
 
 
+def in_extern_block(tokens: list[str], groups: dict[int, int], index: int) -> bool:
+    return any(body < index < end and tokens[body] == "{" and (
+        tokens[body - 1:body] == ["extern"]
+        or tokens[body - 2:body - 1] == ["extern"] and tokens[body - 1].startswith(('"', 'r"', "r#"))
+    ) for body, end in groups.items())
+
+
+def legacy_rust_symbol(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
+    kind = tokens[index]
+    name = tokens[index + 1] if index + 1 < len(tokens) else ""
+    if kind == "pub":
+        head = groups.get(index + 1, index + 1) + 1 if name == "(" else index + 1
+        while tokens[head:head + 1] in (["unsafe"], ["auto"]):
+            head += 1
+        if head >= len(tokens):
+            return None
+        kind = tokens[head]
+        if kind == "use":
+            end = rust_decl_end(tokens, groups, head + 1, {";"})
+            names = [tokens[i] for i in range(head + 1, end) if tokens[i].startswith("legacy_")
+                     and tokens[i + 1:i + 2] in ([","], ["}"], [";"])]
+            return f"public re-export {', '.join(names)}" if names else None
+        if kind.startswith("legacy_") and tokens[head + 1:head + 2] == [":"]:
+            return f"public field {kind}"
+        item = head + 2 if kind == "static" and tokens[head + 1:head + 2] == ["mut"] else head + 1
+        name = tokens[item] if item < len(tokens) else ""
+        if name.startswith("legacy_") and kind in {"const", "enum", "macro", "static", "struct", "trait", "type", "union"}:
+            if kind in {"static", "type"} and in_extern_block(tokens, groups, index):
+                return None
+            return f"public {kind} {name}"
+    elif kind == "fn" and name.startswith("legacy_"):
+        # OpenType's legacy 'kern' table is distinct from GPOS kerning.
+        if (name == "legacy_kern_is_zero"
+                and path == ROOT / "crates/fret-core/src/text/cache/numeric/font_proof.rs"
+                and tokens[index - 1:index] not in (["pub"], [")"])):
+            return None
+        if in_extern_block(tokens, groups, index):
+            return None  # A foreign ABI declaration uses the provider's symbol name.
+        return f"fn {name}"
+    elif kind in {"struct", "enum"} and name.startswith("Legacy"):
+        return f"{kind} {name}"
+    elif kind == "const" and name.startswith("LEGACY_"):
+        return f"const {name}"
+
+    if kind == "mod" and name.startswith("legacy"):
+        return f"mod {name}"
+    return None
+
+
+def check_legacy_rust_symbols(sources: Mapping[Path, str], errors: list[str]) -> None:
+    production_sources = _SourceTree()
+    for path, source in sources.items():
+        if path.suffix == ".rs" and path.is_relative_to(ROOT):
+            parts = path.relative_to(ROOT).parts
+            if len(parts) >= 4 and parts[0] in {"crates", "kits"} and parts[2] == "src":
+                production_sources[path] = source
+    for path, line, symbol in production_rust_violations(
+        production_sources, legacy_rust_symbol, markers=("legacy", "Legacy", "LEGACY_"),
+    ):
+        errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: pre-release legacy Rust symbol {symbol}")
+
+
 def check_no_legacy_dsl(sources: dict[Path, str], errors: list[str]) -> None:
     """Keep shipped Fret modules, manifests, and embedded sources on the v1 syntax."""
     roots = tuple(ROOT / directory for directory in V1_DSL_ROOTS)
@@ -5102,7 +5525,9 @@ def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> N
 
 def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
     errors.extend(check_gpu_debug_labels(ROOT, files))
-    check_host_sources(files.rust_sources(ROOT / "crates/fret-host/src"), errors)
+    host_sources = files.rust_sources(ROOT / "crates/fret-host/src")
+    check_host_sources(host_sources, errors)
+    check_host_concurrency_hygiene(host_sources, errors)
     base_sources = files.rust_sources(ROOT / "crates/fret-base/src")
     check_base_seat_hygiene(base_sources, errors)
     controls = base_sources.copy()
@@ -5166,10 +5591,12 @@ def main() -> int:
     check_official_library_facades(errors)
     check_official_library_externs(errors)
     legacy_sources = collect_legacy_sources(files)
+    check_official_registry_sources(legacy_sources, errors)
     check_hardened_seams(legacy_sources, errors)
     check_public_structs(legacy_sources, errors)
     check_public_dependency_types(legacy_sources, errors)
     check_no_legacy_artifacts(legacy_sources, errors)
+    check_legacy_rust_symbols(legacy_sources, errors)
     check_no_legacy_dsl(legacy_sources, errors)
     check_compiled_abi_sources(legacy_sources, errors)
 

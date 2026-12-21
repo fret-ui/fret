@@ -11,6 +11,7 @@ from functools import cache, partial
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -141,6 +142,389 @@ mod shared;
         errors = []
         check_boundaries.check_implicit_primary(sources, errors)
         self.assertEqual([message.split(":")[0] for message in errors], ["kits/example/src/fixtures/shared.rs"])
+
+
+class RegistrySSOTBoundaryTests(unittest.TestCase):
+    def diagnostics(self, registry, source):
+        relative = f"registries/fret-ui-{registry}/src/components/sample.fret"
+        errors = []
+        check_boundaries.check_official_registry_sources({
+            check_boundaries.ROOT / relative: dedent(source).lstrip("\n"),
+        }, errors)
+        return [error.removeprefix(relative + ":") for error in errors]
+
+    def test_raw_shells_are_found_in_composites_in_both_registries(self):
+        for registry in ("app", "studio"):
+            with self.subTest(registry=registry):
+                errors = self.diagnostics(registry, '''\
+                    @fret(1)
+                    export(package) component Toolbar<T>(item: T) {
+                        event activate()
+                        button /* spacing */ (key: "first")
+                        if true {
+                            row &target(w: .fit)
+                                as export part target: Skin<Paint>
+                                @visual_from(&target, .hover) {
+                                on /* spacing */ click => emit self::activate()
+                            }
+                        }
+                        col { on click => emit self::activate() }
+                        for i in [1] key i {
+                            frame() { on click => { emit self::activate() } }
+                        }
+                        row { Button(label: "Open") { on click => emit self::activate() } }
+                        button &last
+                    }
+                    ''')
+                self.assertEqual([error.split(". ")[0] for error in errors], [
+                    "4: Toolbar uses raw button", "6: Toolbar uses raw row", "12: Toolbar uses raw col",
+                    "14: Toolbar uses raw frame", "17: Toolbar uses raw button",
+                ])
+
+    def test_primitive_allowance_does_not_extend_to_the_next_component(self):
+        errors = self.diagnostics("studio", '''\
+            @fret(1)
+            export component Button() { button() }
+            export component IconButton() { button() }
+            component MenuTrigger() { frame { on click => emit open() } }
+            component ControllerWrapper()
+                wraps headless::Button { row { on click => emit open() } }
+            component ToolbarButton() { button() }
+            component OtherWrapper() wraps extension::Button { button() }
+            ''')
+        self.assertEqual([error.split(". ")[0] for error in errors], [
+            "7: ToolbarButton uses raw button", "8: OtherWrapper uses raw button",
+        ])
+
+    def test_shells_ignore_comments_literals_pure_calls_and_nested_handlers(self):
+        errors = self.diagnostics("app", r'''
+            @fret(1)
+            fn button() -> Int = 42
+            component Sample() {
+                /* button() /* row { on click => emit pick() } */ */
+                // frame { on click => emit pick() }
+                let plain: String? = "button(\"label\")"
+                let raw = r##"\"} component Fake() { button() }"##
+                let format = f"{f"{plain ?? "} button() //"}"} {{on click =>}}"
+                let count =
+                    button()
+                let small = 1 >
+                    button()
+                out quantity: Int { button() }
+                frame { Button(label: "label") { on click => emit pick() } }
+                row { on press => emit down() }
+                col { text("on click =>") }
+            }
+            ''')
+        self.assertEqual(errors, [])
+
+    def test_only_required_bool_component_and_skin_parameters_duplicate_contrast(self):
+        for registry in ("app", "studio"):
+            with self.subTest(registry=registry):
+                errors = self.diagnostics(registry, '''\
+                    @fret(1)
+                    fn preference(high_contrast: Bool) -> Bool = high_contrast
+                    struct Preferences { high_contrast: Bool }
+                    skin Palette(high_contrast /* spacing */ : Bool = false) { }
+                    export component Wrapper<A>(
+                        options: Preferences = { high_contrast: false },
+                        inout! high_contrast: Bool,
+                    ) wraps headless::Button { button() }
+                    component Optional(high_contrast: Bool? = null) { }
+                    component Variant(high_contrast: ContrastChoice) { }
+                    component Ambient() { let high_contrast = $env.prefers_high_contrast }
+                    ''')
+                self.assertEqual([error.split(". ")[0] for error in errors], [
+                    "4: Palette duplicates high_contrast: Bool", "7: Wrapper duplicates high_contrast: Bool",
+                ])
+
+    def test_only_studio_cannot_redefine_the_modal_scrim_policy(self):
+        source = '''\
+            @fret(1)
+            export(package) struct ModalScrim { color: Color; blur: Length }
+            fn modal_scrim() -> ModalScrim = { color: #0008, blur: 6dp }
+            component Overlay() wraps headless::Dialog {
+                col(scrim_color: #0008,
+                    scrim_blur: $env.prefers_reduced_transparency ? 0px : 6dp) {
+                    stack &modal_scrim(size: 100%, bg: #0008)
+                    frame(size: 100%, bg: $StudioTokens.scrim.modal)
+                }
+            }
+            component RawPalette() { command_palette(backdrop_blur: 20dp) }
+            '''
+        errors = self.diagnostics("studio", source)
+        self.assertEqual([error.split(". ")[0] for error in errors], [
+            "2: duplicate modal_scrim policy", "3: duplicate modal_scrim policy",
+            "5: raw scrim_color", "6: raw scrim_blur", "7: raw modal scrim node", "8: raw modal scrim node",
+            "11: raw backdrop_blur",
+        ])
+        self.assertEqual(self.diagnostics("app", source), [])
+
+    def test_studio_can_use_shared_scrim_results_and_controller_theme_colors(self):
+        errors = self.diagnostics("studio", '''\
+            @fret(1)
+            import { modal_scrim } from "./overlay_motion.fret"
+            export component Palette() wraps headless::CommandPalette {
+                col(scrim_color: $StudioTokens.scrim.modal) {
+                    frame(backdrop_blur: 6dp) {}
+                    ModalDialog() {}
+                }
+            }
+            component Overlay() wraps headless::Dialog {
+                let shade: ModalScrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+                col(scrim_color: shade.color, scrim_blur: modal_scrim(false, false).blur) {
+                    if true {
+                        frame(scrim_blur: shade.blur) {}
+                    }
+                    if false {
+                        let shade = { color: #0008, blur: 4dp }
+                        col(scrim_color: shade.color) {}
+                    }
+                }
+            }
+            ''')
+        self.assertEqual([error.split(". ")[0] for error in errors], ["17: raw scrim_color"])
+
+    def test_existing_shell_allowance_covers_one_node_with_the_recorded_part(self):
+        errors = self.diagnostics("app", '''\
+            @fret(1)
+            component DataTable() {
+                button() as export part column: Skin<Paint> {}
+                button() as export part column: Skin<Paint> {}
+                button() as export part extra: Skin<Paint> {}
+            }
+            ''')
+        self.assertEqual([error.split(". ")[0] for error in errors], [
+            "4: DataTable uses raw button", "5: DataTable uses raw button",
+        ])
+
+    def test_paths_outside_canonical_app_and_studio_sources_are_ignored(self):
+        root = check_boundaries.ROOT
+        errors = []
+        check_boundaries.check_official_registry_sources({
+            root / path: "@fret(1)\ncomponent Toolbar() { button() }"
+            for path in (
+                "registries/sample.fret", "registries/fret-ui-app/tests/example.fret",
+                "registries/fret-ui-game/src/example.fret", "kits/fret-ui-assets/assets/fret-ui-app/src/example.fret",
+            )
+        }, errors)
+        self.assertEqual(errors, [])
+
+
+class LegacyRustSymbolBoundaryTests(unittest.TestCase):
+    def test_private_declarations_and_public_symbol_names_in_both_workspaces(self):
+        root = check_boundaries.ROOT
+        errors = []
+        check_boundaries.check_legacy_rust_symbols({
+            root / "crates/sample/src/lib.rs": '''\
+fn /* comment */ r#legacy_decode() {}
+pub async fn legacy_fetch() {}
+struct LegacyPayload;
+pub enum LegacyState { Ready }
+mod legacywire {}
+pub(crate) mod legacy_support;
+const LEGACY_LIMIT: usize = 4;
+''',
+            root / "kits/sample/src/shape.rs": '''\
+pub(in crate) type legacy_buffer = Vec<u8>;
+pub static mut legacy_state: bool = false;
+pub struct Buffer { pub(crate) legacy_len: usize, legacy_storage: Vec<u8> }
+pub use external::{item as legacy_alias, legacy_unchanged, legacy_call as current};
+''',
+        }, errors)
+        self.assertEqual([error.split(": pre-release legacy Rust symbol ") for error in errors], [
+            ["crates/sample/src/lib.rs:1", "fn legacy_decode"],
+            ["crates/sample/src/lib.rs:2", "fn legacy_fetch"],
+            ["crates/sample/src/lib.rs:3", "struct LegacyPayload"],
+            ["crates/sample/src/lib.rs:4", "enum LegacyState"],
+            ["crates/sample/src/lib.rs:5", "mod legacywire"],
+            ["crates/sample/src/lib.rs:6", "mod legacy_support"],
+            ["crates/sample/src/lib.rs:7", "const LEGACY_LIMIT"],
+            ["kits/sample/src/shape.rs:1", "public type legacy_buffer"],
+            ["kits/sample/src/shape.rs:2", "public static legacy_state"],
+            ["kits/sample/src/shape.rs:3", "public field legacy_len"],
+            ["kits/sample/src/shape.rs:4", "public re-export legacy_alias, legacy_unchanged"],
+        ])
+
+    def test_literals_comments_external_names_and_non_production_roots_pass(self):
+        root = check_boundaries.ROOT
+        errors = []
+        check_boundaries.check_legacy_rust_symbols({
+            root / "crates/sample/src/lib.rs": r'''
+// struct LegacyRemoved;
+/* mod legacy_comment; /* fn legacy_nested() {} */ */
+const LABEL: &str = r#"pub type legacy_gone = LegacyOther;"#;
+extern crate legacy_api;
+use legacy_api::{LegacyThing, legacy_read};
+unsafe extern "C" { pub fn legacy_foreign(); pub static legacy_foreign_flag: bool; }
+pub use legacy_api::legacy_decode as decode;
+pub fn transform(data: legacy_api::LegacyData) {
+    let legacy_flag = legacy_api::legacy_read(data);
+}
+''',
+            root / "crates/sample/tests/main.rs": "fn legacy_corpus() {}",
+            root / "kits/sample/examples/demo.rs": "mod legacy_example {}",
+            root / "kits/sample/tests/support/src/lib.rs": "struct LegacyProbe;",
+            root / "ffi/sample/src/lib.rs": "struct LegacyWire;",
+        }, errors)
+        self.assertEqual(errors, [])
+
+    def test_test_only_modules_and_files_are_excluded_but_shared_modules_are_checked(self):
+        src = check_boundaries.ROOT / "kits/sample/src"
+        errors = []
+        check_boundaries.check_legacy_rust_symbols({
+            src / "lib.rs": '''\
+#[cfg(test)] mod legacy_inline { pub enum LegacyTest { Sample } }
+#[cfg(all(test, unix))] mod legacy_fixture;
+#[cfg(test)] #[path = "shared.rs"] mod legacy_test_import;
+#[path = "shared.rs"] mod live;
+#[cfg(any(test, feature = "live"))] fn legacy_enabled() {}
+#[test] fn legacy_test() {}
+fn live() { #[cfg(test)] { fn legacy_probe() {} } }
+#[cfg(test)] impl<T, U> Type<T, U> { fn legacy_helper() {} }
+''',
+            src / "legacy_fixture.rs": "pub struct LegacyFixture; mod nested;",
+            src / "legacy_fixture/nested.rs": "const LEGACY_TEST: bool = false;",
+            src / "test_data.rs": "#![cfg(test)]\nfn legacy_data() {}",
+            src / "shared.rs": "fn legacy_shared() {}",
+        }, errors)
+        self.assertEqual([error.split(": pre-release")[0] for error in errors], [
+            "kits/sample/src/lib.rs:5", "kits/sample/src/shared.rs:1",
+        ])
+
+    def test_opentype_exception_is_private_and_specific_to_the_helper(self):
+        src = check_boundaries.ROOT / "crates/fret-core/src/text/cache/numeric"
+        kerning = "fn legacy_kern_is_zero(table: Table<'_>, ids: &[u16]) -> Option<()> { None }"
+        errors = []
+        check_boundaries.check_legacy_rust_symbols({
+            src / "font_proof.rs": f"{kerning}\nfn legacy_other() {{}}",
+            src / "other.rs": kerning,
+        }, errors)
+        self.assertEqual([error.split(": pre-release")[0] for error in errors], [
+            "crates/fret-core/src/text/cache/numeric/font_proof.rs:2",
+            "crates/fret-core/src/text/cache/numeric/other.rs:1",
+        ])
+        errors = []
+        check_boundaries.check_legacy_rust_symbols({src / "font_proof.rs": f"pub(crate) {kerning}"}, errors)
+        self.assertEqual(len(errors), 1, errors)
+
+
+class HostConcurrencyBoundaryTests(unittest.TestCase):
+    src = check_boundaries.ROOT / "crates/fret-host/src"
+
+    def diagnostics(self, source):
+        errors = []
+        check_boundaries.check_host_concurrency_hygiene({self.src / "worker.rs": source}, errors)
+        return [error.removeprefix("crates/fret-host/src/worker.rs:") for error in errors]
+
+    def test_direct_and_qualified_joins_inside_drop_are_rejected(self):
+        errors = self.diagnostics('''\
+impl<T> ::core::ops::Drop for Worker<T> where T: Clone {
+    fn drop(&mut self) {
+        if let Some(worker) = self.handle.take() {
+            if worker.is_finished() { worker. /* poll first */ join(); }
+        }
+        std::thread::JoinHandle::join(other);
+    }
+}
+impl Drop for Runner {
+    fn drop(&mut self) {
+        task
+            .join(/* no args */);
+    }
+}
+''')
+        self.assertEqual([error.split(": ")[0] for error in errors], ["4", "6", "12"])
+        self.assertTrue(all("blocking join() in Drop" in error for error in errors))
+
+    def test_join_outside_drop_safe_shutdown_and_unrelated_calls_pass(self):
+        errors = self.diagnostics(r'''
+fn reap(worker: JoinHandle<()>) { let _ = worker.join(); }
+impl Drop for Worker {
+    fn drop(&mut self) {
+        join_worker(self.worker.take().unwrap());
+        let path = self.path.join("child");
+        let label = ["a", "b"].join(" ");
+        let example = r#"self.worker.join()"#;
+        // self.worker.join();
+    }
+}
+impl Worker { fn drop(&mut self) { other.join(); } }
+impl service::Drop for Worker { fn drop(&mut self) { other.join(); } }
+''')
+        self.assertEqual(errors, [])
+
+    def test_silent_poison_conversion_is_rejected_for_mutex_and_rwlock(self):
+        errors = self.diagnostics('''\
+fn update() {
+    let first = state . lock(/* comment */) . ok()?;
+    let next = state
+        . r#read()
+        .ok()?;
+    if let Some(mut snapshot) = state.write().ok() { snapshot.clear(); }
+    let before = std::sync::RwLock::read(&state).ok()?;
+    let after = Mutex::lock(&state).ok();
+}
+''')
+        self.assertEqual([error.split(" discards")[0] for error in errors], [
+            "2: .lock().ok()", "4: .read().ok()", "6: .write().ok()", "7: .read().ok()", "8: .lock().ok()",
+        ])
+        self.assertTrue(all("handle PoisonError explicitly or propagate it" in error for error in errors))
+
+    def test_explicit_poison_handling_and_unrelated_result_conversions_pass(self):
+        errors = self.diagnostics(r'''
+fn update() {
+    let guard = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = state.read()?;
+    let after = match state.write() { Ok(value) => value, Err(error) => return Err(error) };
+    let count = reader.read(&mut buffer).ok();
+    let written = writer.write(&buffer).ok();
+    let sample = "state.lock().ok()";
+    let raw = r#"state.read().ok()"#;
+    /* state.write().ok() /* state.lock().ok() */ */
+}
+''')
+        self.assertEqual(errors, [])
+
+    def test_host_checks_skip_test_only_code_and_other_crates(self):
+        errors = []
+        check_boundaries.check_host_concurrency_hygiene({
+            self.src / "lib.rs": '''\
+#[cfg(test)] mod tests;
+#[cfg(test)] mod inline { impl Drop for Runner { fn drop(&mut self) { task.join(); } } }
+#[cfg(test)] impl Drop for Fake { fn drop(&mut self) { task.join(); } }
+#[test] fn test_poison() { lock.lock().ok(); }
+fn update() { #[cfg(test)] { state.read().ok(); } }
+#[cfg(any(test, windows))] fn also_production() { state.write().ok(); }
+#[cfg(test)] impl<T, U> Drop for Fixture<T, U> { fn drop(&mut self) { task.join(); } }
+''',
+            self.src / "tests.rs": "fn test_poison() { lock.lock().ok(); }",
+            self.src / "test_data.rs": "#![cfg(test)]\nfn test_poison() { lock.lock().ok(); }",
+            check_boundaries.ROOT / "crates/other/src/lib.rs": "fn update() { state.read().ok(); }",
+        }, errors)
+        self.assertEqual([error.split(" discards")[0] for error in errors], [
+            "crates/fret-host/src/lib.rs:6: .write().ok()",
+        ])
+
+    def test_popout_allowance_covers_only_the_existing_read_only_query(self):
+        popout = '''\
+impl LivePopoutTitlebar {
+    pub(in crate::session) fn current(&self) -> Option<PopoutTitlebar> {
+        self.0.read().ok()?.as_ref().map(|v| v.bar.clone())
+    }
+    fn another_read(&self) { self.0.read().ok(); }
+}
+'''
+        errors = []
+        check_boundaries.check_host_concurrency_hygiene({
+            self.src / "shell/window/popout.rs": popout,
+            self.src / "other.rs": popout,
+        }, errors)
+        self.assertEqual([error.split(" discards")[0] for error in errors], [
+            "crates/fret-host/src/other.rs:3: .read().ok()",
+            "crates/fret-host/src/other.rs:5: .read().ok()",
+            "crates/fret-host/src/shell/window/popout.rs:5: .read().ok()",
+        ])
 
 
 class GpuDebugLabelTests(unittest.TestCase):
@@ -1030,7 +1414,7 @@ class BoundaryReportTests(unittest.TestCase):
 
     def report(
         self, dependencies=None, resolved=None, manifests=None, package_paths=None, trees=None,
-        *, offline="false", cargo_errors=None, rust_sources=None, library_sources=None,
+        *, offline="false", cargo_errors=None, rust_sources=None, library_sources=None, legacy_sources=None,
     ):
         dependencies = dependencies or {}
         resolved = resolved or {}
@@ -1141,7 +1525,8 @@ class BoundaryReportTests(unittest.TestCase):
             )),
             patch.object(check_boundaries, "collect_shader_paths", return_value=self.shader_paths),
             patch.object(check_boundaries, "walk_source_roots", return_value=()),
-            patch.object(check_boundaries, "collect_legacy_sources", return_value=seam_sources),
+            patch.object(check_boundaries, "collect_legacy_sources",
+                         return_value=seam_sources | (legacy_sources or {}) | (library_sources or {})),
             redirect_stdout(stdout), redirect_stderr(stderr),
         ):
             status = check_boundaries.main()
@@ -1153,6 +1538,9 @@ class BoundaryReportTests(unittest.TestCase):
         check_boundaries.check_rust_sources(files, errors)
         check_boundaries.check_official_library_externs(errors)
         check_boundaries.check_taffy_workspace(errors, files)
+        sources = check_boundaries.collect_legacy_sources(files)
+        check_boundaries.check_official_registry_sources(sources, errors)
+        check_boundaries.check_legacy_rust_symbols(sources, errors)
         self.assertEqual(errors, [])
 
         root = check_boundaries.ROOT
@@ -1161,16 +1549,20 @@ class BoundaryReportTests(unittest.TestCase):
         library = root / "registries/fret-ui-app/src/sample.fret"
         samples = {
             runtime.parent: {runtime: "fn tick() { Instant::now(); }"},
-            host.parent.parent: {host: "use winit::window::Window;"},
+            host.parent.parent: {host: "use winit::window::Window;\nfn update() { state.lock().ok(); }"},
         }
         status, _, stderr, _ = self.report(
             rust_sources=lambda directory: samples.get(directory, {}),
-            library_sources={library: 'extern readonly demo: String = "app.demo"'},
+            library_sources={library: 'extern readonly demo: String = "app.demo"\ncomponent Panel() { button() }'},
+            legacy_sources={root / "kits/example/src/lib.rs": "fn legacy_read() {}"},
         )
         self.assertEqual(status, 1)
         self.assertIn("crates/fret-core/src/lib.rs:1: Instant::now is forbidden", stderr)
         self.assertIn("fret-host/src/surface/native.rs:1: winit: native window types", stderr)
+        self.assertIn("crates/fret-host/src/surface/native.rs:2: .lock().ok() discards lock poison", stderr)
         self.assertIn("registries/fret-ui-app/src/sample.fret:1: reusable library module declares", stderr)
+        self.assertIn("registries/fret-ui-app/src/sample.fret:2: Panel uses raw button", stderr)
+        self.assertIn("kits/example/src/lib.rs:1: pre-release legacy Rust symbol fn legacy_read", stderr)
 
     def test_curated_official_library_facades_pass(self):
         errors = []
