@@ -972,6 +972,48 @@ def facade_package():
     }
 
 
+class DependencyRequirementTests(unittest.TestCase):
+    def test_versionless_git_dependencies_must_inherit_by_package_name(self):
+        source = {"git": "https://example.com/serde.git", "rev": "abc123"}
+        for alias, spec in [("serde", source), ("my_serde", {**source, "package": "serde"})]:
+            with self.subTest(alias=alias):
+                errors = []
+                requirements = check_boundaries.dependency_requirements(
+                    "Cargo.toml", {"dependencies": {"serde": "1"}},
+                    {Path("member/Cargo.toml"): {"dependencies": {alias: spec}}}, errors,
+                )
+                self.assertEqual(errors, [
+                    "member/Cargo.toml [dependencies]: serde must inherit from Cargo.toml with workspace = true",
+                ])
+                self.assertEqual(requirements, {"serde": {"1": "Cargo.toml [workspace.dependencies]"}})
+
+    def test_inherited_and_path_dependencies_do_not_redeclare_external_versions(self):
+        errors = []
+        requirements = check_boundaries.dependency_requirements(
+            "Cargo.toml", {"dependencies": {"serde": {"git": "https://example.com/serde.git"}}},
+            {Path("member/Cargo.toml"): {"dependencies": {
+                "serde": {"workspace": True},
+                "local": {"package": "serde", "path": "../local", "version": "2"},
+            }}}, errors,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(requirements, {})
+
+    def test_two_members_disagree_on_an_unshared_dependency(self):
+        errors = []
+        requirements = check_boundaries.dependency_requirements("Cargo.toml", {}, {
+            Path("first/Cargo.toml"): {"dependencies": {"codec": "1"}},
+            Path("second/Cargo.toml"): {"dev-dependencies": {
+                "other": {"package": "codec", "version": "2"},
+            }},
+        }, errors)
+        check_boundaries.check_dependency_versions([requirements], errors)
+        self.assertEqual(errors, [
+            "codec: inconsistent intra-workspace version requirements: "
+            "first/Cargo.toml [dependencies] = '1', second/Cargo.toml [dev-dependencies] = '2'",
+        ])
+
+
 class BoundaryReportTests(unittest.TestCase):
     workspaces = {
         "Cargo.toml": check_boundaries.ALLOWED_INTERNAL_DEPS,

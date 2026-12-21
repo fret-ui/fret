@@ -2,9 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "external-driver", test))]
 pub(crate) fn lock_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -22,21 +22,11 @@ pub(crate) fn join_worker(worker: std::thread::JoinHandle<()>) {
         if Instant::now() >= deadline {
             return;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::park_timeout(Duration::from_millis(1));
     }
     reap(deadline, move || {
         let _ = worker.join();
     });
-}
-
-#[cfg(feature = "external-driver")]
-pub(crate) fn reap_child(mut child: std::process::Child) {
-    let _ = child.kill();
-    if !matches!(child.try_wait(), Ok(Some(_))) {
-        reap(Instant::now() + SHUTDOWN_TIMEOUT, move || {
-            let _ = child.wait();
-        });
-    }
 }
 
 // Even is_finished() can precede blocking thread-local destructors. Keep

@@ -727,8 +727,10 @@ pub enum UnmappedPackagePolicy {
 /// Fetching an evicted URI starts a newer revision so pinned source snapshots remain distinct.
 /// Each file is limited to 64 MiB. Linux uses `/proc/self/fd` to verify the opened file path.
 ///
-/// Drop the provider outside any mutex acquired by its wake callback. Dropping waits for the
-/// loader and any callback running on another thread. See [`Self::with_wakeup`].
+/// Dropping signals cancellation and waits up to 500 ms per worker to join the loader
+/// and wake threads. A worker that exceeds its budget is detached. A callback dropping
+/// its own provider skips the self-join. Already admitted callbacks may outlive the
+/// provider, so keep their resources alive until they return. See [`Self::with_wakeup`].
 #[derive(Debug)]
 pub struct FsAssetProvider {
     watcher: Option<Box<dyn AssetWatcher>>,
@@ -844,8 +846,9 @@ impl FsAssetProvider {
     }
 
     /// Invokes `wake` on a background thread when a poll is needed. The callback may re-enter
-    /// the provider. Drop stops new callbacks and waits briefly for a running callback.
-    /// A stalled callback may outlive the provider.
+    /// the provider. Drop signals cancellation and waits up to 500 ms for the wake
+    /// thread unless called on that thread. An admitted callback may start or finish
+    /// after drop returns. Have it own its resources or check their availability.
     /// If `wake` acquires a mutex that owns the provider, take the provider out of that mutex
     /// and release the guard before dropping it. See [`Self::stop_wake`].
     /// Poll changes to rearm notifications for subsequent work.
@@ -905,9 +908,11 @@ impl FsAssetProvider {
         self
     }
 
-    /// Permanently stops admitting wake callbacks without waiting for the wake thread.
-    /// A callback already admitted can still run. Move the provider out of any mutex the
-    /// callback acquires and release the guard before dropping it to join the workers.
+    /// Signals the wake thread to stop and permanently closes callback admission.
+    /// This returns immediately. Drop waits up to 500 ms for the wake thread unless
+    /// dropping from the callback itself. An admitted callback may run past both
+    /// calls and needs access to its resources until it returns. Release any mutex
+    /// the callback acquires before dropping the provider.
     pub fn stop_wake(&self) {
         self.wake.stop();
     }

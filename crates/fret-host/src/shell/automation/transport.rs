@@ -7,9 +7,9 @@ use DriverErrorCode as Error;
 use std::{
     fmt,
     io::{self, BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    net::{Shutdown, TcpListener},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -19,10 +19,27 @@ use std::{
 use winit::event_loop::ActiveEventLoop;
 
 mod stdio;
+#[cfg(test)]
+mod tests;
 #[cfg(unix)]
 mod unix;
 
 const POLL: Duration = Duration::from_millis(25);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct ActiveClient {
+    shutdown: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl ActiveClient {
+    fn disconnect(&self) {
+        let shutdown = crate::worker::lock_recover(&self.shutdown).take();
+        if let Some(shutdown) = shutdown {
+            shutdown();
+        }
+    }
+}
 
 struct Pending {
     request: DriverRequest,
@@ -45,6 +62,7 @@ fn a_saturated_queue_rejects_without_waiting() {
         sender,
         proxy: None,
         stop: Arc::new(AtomicBool::new(false)),
+        active: Arc::default(),
         report: ExternalDriverReport::new(ExternalDriverEndpoint::Stdin),
         limits: ExternalDriverLimits::default(),
     };
@@ -58,6 +76,7 @@ struct Worker {
     sender: mpsc::SyncSender<Pending>,
     proxy: Option<HostEventProxy>,
     stop: Arc<AtomicBool>,
+    active: Arc<ActiveClient>,
     report: ExternalDriverReport,
     limits: ExternalDriverLimits,
 }
@@ -123,7 +142,25 @@ impl Worker {
         }
     }
 
-    fn client(&self, stream: impl Read + Write) -> bool {
+    fn client(
+        &self,
+        stream: impl Read + Write,
+        write_timeout: impl Fn(Duration) -> io::Result<()>,
+        disconnect: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        // Register before checking stop so a concurrent drop either interrupts
+        // this connection or prevents the first blocking read.
+        *crate::worker::lock_recover(&self.active.shutdown) = Some(Box::new(disconnect));
+        let shutdown = self.serve_client(stream, write_timeout);
+        self.active.disconnect();
+        shutdown
+    }
+
+    fn serve_client(
+        &self,
+        stream: impl Read + Write,
+        write_timeout: impl Fn(Duration) -> io::Result<()>,
+    ) -> bool {
         let mut reader = BufReader::new(SocketIo {
             stream,
             stopped: &self.stop,
@@ -152,14 +189,19 @@ impl Worker {
                 reader.get_mut().handshake = None;
             }
             let shutdown = shutdown(&response);
-            if write_response(
-                &mut reader.get_mut().stream,
-                response,
-                self.limits.message_bytes,
-            )
-            .is_err()
-                || shutdown
-            {
+            let Ok(bytes) = response_bytes(response, self.limits.message_bytes) else {
+                return shutdown;
+            };
+            let result = write_frame(
+                &bytes,
+                &self.stop,
+                Instant::now() + WRITE_TIMEOUT,
+                |bytes, remaining| {
+                    write_timeout(remaining)?;
+                    reader.get_mut().stream.write(bytes)
+                },
+            );
+            if result.is_err() || shutdown {
                 return shutdown;
             }
         }
@@ -172,6 +214,7 @@ pub struct ExternalDriverRuntime {
     executor: ExternalDriverExecutor,
     pending: mpsc::Receiver<Pending>,
     stop: Arc<AtomicBool>,
+    active: Arc<ActiveClient>,
     worker: Option<JoinHandle<()>>,
     stdio: Option<stdio::Relay>,
 }
@@ -201,6 +244,20 @@ impl ExternalDriverRuntime {
         config: ExternalDriverConfig,
         proxy: Option<HostEventProxy>,
     ) -> Result<Self, ExternalDriverError> {
+        Self::spawn_with_stdio(
+            config,
+            proxy,
+            std::process::Stdio::inherit(),
+            std::process::Stdio::inherit(),
+        )
+    }
+
+    fn spawn_with_stdio(
+        config: ExternalDriverConfig,
+        proxy: Option<HostEventProxy>,
+        stdin: std::process::Stdio,
+        stdout: std::process::Stdio,
+    ) -> Result<Self, ExternalDriverError> {
         let ExternalDriverConfig { endpoint, limits } = config;
         if limits.queued_requests == 0 {
             return Err(ExternalDriverError::InvalidLimits);
@@ -209,14 +266,15 @@ impl ExternalDriverRuntime {
         let task: Box<dyn FnOnce(Worker) + Send>;
         let endpoint = match endpoint {
             ExternalDriverEndpoint::Stdin => {
-                let (relay, input) = stdio::Relay::start()?;
+                let (relay, input, output) = stdio::Relay::start(stdin, stdout)?;
                 stdio = Some(relay);
                 task = Box::new(move |worker| {
                     let _ = serve(
                         BufReader::new(input),
-                        io::stdout(),
+                        output,
                         &worker.report,
                         worker.limits.message_bytes,
+                        Some(&worker.stop),
                         |request| worker.submit(request),
                     );
                     worker.stop.store(true, Ordering::Release);
@@ -241,8 +299,14 @@ impl ExternalDriverRuntime {
                         }
                         stream.set_nonblocking(false)?;
                         stream.set_read_timeout(Some(Duration::from_millis(150)))?;
-                        stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-                        Ok(worker.client(&stream))
+                        let active = stream.try_clone()?;
+                        Ok(worker.client(
+                            &stream,
+                            |remaining| stream.set_write_timeout(Some(remaining)),
+                            move || {
+                                let _ = active.shutdown(Shutdown::Both);
+                            },
+                        ))
                     })
                 });
                 ExternalDriverEndpoint::Tcp(bound)
@@ -257,10 +321,12 @@ impl ExternalDriverRuntime {
         let report = ExternalDriverReport::new(endpoint);
         let (sender, pending) = mpsc::sync_channel(limits.queued_requests);
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(ActiveClient::default());
         let worker = Worker {
             sender,
             proxy,
             stop: stop.clone(),
+            active: active.clone(),
             report: report.clone(),
             limits,
         };
@@ -271,6 +337,7 @@ impl ExternalDriverRuntime {
             report,
             pending,
             stop,
+            active,
             worker: Some(worker),
             stdio,
             executor: ExternalDriverExecutor::with_limits(limits),
@@ -327,7 +394,19 @@ impl ExternalDriverRuntime {
 
 impl Drop for ExternalDriverRuntime {
     fn drop(&mut self) {
+        // A live shutdown request drops the runtime as soon as its reply is
+        // queued. Give the final frame and any buffered stdio bytes one budget.
+        let deadline = Instant::now() + crate::worker::SHUTDOWN_TIMEOUT;
+        if self.executor.closed {
+            let _ = self.pending.recv_timeout(crate::worker::SHUTDOWN_TIMEOUT);
+        }
+        if self.stopped()
+            && let Some(relay) = &mut self.stdio
+        {
+            relay.drain(deadline);
+        }
         self.stop.store(true, Ordering::Release);
+        self.active.disconnect();
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             drop(self.stdio.take());
@@ -358,6 +437,7 @@ impl ExternalDriverExecutor {
             output,
             &ExternalDriverReport::new(ExternalDriverEndpoint::Stdin),
             self.limits.message_bytes,
+            None,
             |request| self.execute_headless_with_app(session, app, request),
         );
         self.release_clock(session);
@@ -370,12 +450,21 @@ fn serve(
     mut output: impl Write,
     report: &ExternalDriverReport,
     limit: usize,
+    stop: Option<&AtomicBool>,
     mut dispatch: impl FnMut(DriverRequest) -> DriverResponse,
 ) -> io::Result<()> {
     let mut framing = Framing::new(limit);
     while let Some(response) = framing.next(&mut input, report, &mut dispatch)? {
         let done = shutdown(&response);
-        write_response(&mut output, response, limit)?;
+        let bytes = response_bytes(response, limit)?;
+        if let Some(stop) = stop {
+            write_frame(&bytes, stop, Instant::now() + WRITE_TIMEOUT, |bytes, _| {
+                output.write(bytes)
+            })?;
+        } else {
+            output.write_all(&bytes)?;
+        }
+        output.flush()?;
         if done {
             break;
         }
@@ -390,11 +479,7 @@ fn shutdown(response: &DriverResponse) -> bool {
         .is_some_and(|result| result["shutdown"] == true)
 }
 
-fn write_response(
-    mut writer: impl Write,
-    response: DriverResponse,
-    limit: usize,
-) -> io::Result<()> {
+fn response_bytes(response: DriverResponse, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(&response)?;
     if bytes.len() > limit {
         bytes = serde_json::to_vec(&DriverResponse::failure(
@@ -406,8 +491,31 @@ fn write_response(
         }
     }
     bytes.push(b'\n');
-    writer.write_all(&bytes)?;
-    writer.flush()
+    Ok(bytes)
+}
+
+fn write_frame(
+    mut bytes: &[u8],
+    stop: &AtomicBool,
+    deadline: Instant,
+    mut write: impl FnMut(&[u8], Duration) -> io::Result<usize>,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        if stop.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match write(bytes, remaining) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 struct Framing {

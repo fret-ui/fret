@@ -524,18 +524,45 @@ fn an_existing_zero_parameter_entry_cannot_add_a_required_input() {
 }
 
 #[test]
+fn missing_app_entry_aliases_are_reported_even_with_complete_explicit_exports() {
+    let complete = compile_app(SOURCE);
+    let mut missing = compile_app(SOURCE);
+    assert!(missing.snapshot.app_entry_facade.take().is_some());
+    assert!(missing.snapshot.entry_facades.as_ref().unwrap()["."].contains_key("Dashboard"));
+    for (old, new) in [
+        (&complete, &missing),
+        (&missing, &complete),
+        (&missing, &missing),
+    ] {
+        assert_diagnostic(
+            old,
+            new,
+            "app_entry_snapshot_incomplete",
+            Severity::Warning,
+            "app entry alias metadata",
+        );
+    }
+}
+
+#[test]
 fn explicit_root_removal_is_checked_even_without_app_entry_aliases() {
     let mut before = compile_app(SOURCE);
     before.snapshot.app_entry_facade = None;
     let mut after = compile_app(SOURCE);
     after.snapshot.entry_facades.as_mut().unwrap().remove(".");
-    assert_diagnostic(
-        &before,
-        &after,
-        "app_breaking_entry_removed",
-        Severity::Error,
-        "public export `.` entry `Dashboard` was removed",
+    let diagnostics = diff(&before, &after);
+    let [removed, incomplete] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert_eq!(removed.code, "app_breaking_entry_removed");
+    assert_eq!(removed.severity, Severity::Error);
+    assert!(
+        removed
+            .message
+            .contains("public export `.` entry `Dashboard` was removed")
     );
+    assert_eq!(incomplete.code, "app_entry_snapshot_incomplete");
+    assert_eq!(incomplete.severity, Severity::Warning);
 }
 
 #[test]
@@ -825,7 +852,7 @@ fn legacy_entry_parameters_are_distinct_from_an_empty_json_list() {
         r#"{{
         "host_schema_hash": {hash}, "presentation_hash": {hash},
         "export_parts": [], "exported_tokens": {{}}, "public_entries": ["Main"],
-        "entry_facades": {{}}
+        "entry_facades": {{}}, "app_entry_facade": {{}}
     }}"#
     );
     let read = |fields: &str| {
