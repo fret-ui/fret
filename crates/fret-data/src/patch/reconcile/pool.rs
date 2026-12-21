@@ -6,7 +6,7 @@ use crate::patch::{
 use crate::runtime::{
     BundleMountOptions,
     mount::{
-        BundleReconcile, PreparedReload, ReconcileAdmission,
+        BundleReconcile, PreparedReload, ReconcileAdmission, ReconcileMode,
         row_pool::{PreparedRowMount, RetainedRowLayout, RowSeed, theme_hashes},
     },
 };
@@ -374,7 +374,11 @@ impl MountedBlueprint {
                 capture_properties: true,
                 ..Default::default()
             };
-            let replacement = !std::ptr::eq(program, &*self.program);
+            let mode = if std::ptr::eq(program, &*self.program) {
+                ReconcileMode::Update
+            } else {
+                ReconcileMode::Reload
+            };
             let options = match &retained {
                 Some((_, _, contract)) => contract.options(options),
                 None => options,
@@ -388,7 +392,7 @@ impl MountedBlueprint {
                             (tree, store),
                             options,
                             BundleReconcile {
-                                replacement,
+                                mode,
                                 admission,
                                 ..Default::default()
                             },

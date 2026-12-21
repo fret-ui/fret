@@ -470,7 +470,7 @@ impl MountedBundle {
                 }
                 let probe = BranchProbe::new(self, &inputs)?;
                 declarations.push(Declaration {
-                    site: (frame.identity, name.into()),
+                    site: (frame.identity.reload, name.into()),
                     instance,
                     observer,
                     expression: [lo, hi],

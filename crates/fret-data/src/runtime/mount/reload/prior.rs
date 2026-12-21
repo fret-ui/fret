@@ -4,7 +4,7 @@ use super::super::{
     DataStore, MountedBundle, NodeId, UiTree, UiValue, VirtualAdapters, WriteTarget, rom,
 };
 use super::{
-    BundleReconcile, PreparedReload, RetainedOutput,
+    BundleReconcile, PreparedReload, ReconcileMode, RetainedOutput,
     plan::{compatible_backing, compatible_slot},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -21,6 +21,7 @@ thread_local! {
 pub(in crate::runtime::mount) struct PriorIndices {
     pub(super) instances: FxHashMap<u64, Option<usize>>,
     pub(super) nodes: FxHashMap<u64, Option<usize>>,
+    mode: ReconcileMode,
 }
 
 impl PreparedReload {
@@ -51,6 +52,7 @@ pub(in crate::runtime::mount) fn prior_diagnostic_path(
 #[derive(Clone, Copy)]
 pub(in crate::runtime::mount) struct PriorOwnershipSnapshot<'a> {
     mount: &'a MountedBundle,
+    pub(super) mode: ReconcileMode,
 }
 
 pub(in crate::runtime::mount) fn loop_identity(
@@ -84,7 +86,10 @@ pub(in crate::runtime::mount) fn loop_identity(
 
 impl<'a> PriorOwnershipSnapshot<'a> {
     pub(in crate::runtime::mount) fn new(mount: &'a MountedBundle) -> Self {
-        Self { mount }
+        Self {
+            mount,
+            mode: ReconcileMode::Update,
+        }
     }
 
     pub(super) fn mount(self) -> &'a MountedBundle {
@@ -174,19 +179,20 @@ impl<'a> PriorOwnershipSnapshot<'a> {
 
     fn indices(self, scopes: Option<&[usize]>, adapters: &VirtualAdapters) -> PriorIndices {
         let mount = self.mount;
+        let instance_key = |index: usize| mount.instances[index].identity.key(self.mode);
+        let node_key = |index: usize| mount.nodes[index].identity.key(self.mode);
         let mut indices = if let Some(scopes) = scopes {
-            let mut indices = PriorIndices::default();
+            let mut indices = PriorIndices {
+                mode: self.mode,
+                ..Default::default()
+            };
             for &index in scopes {
                 let expansion = &mount.scopes[index].expansion;
                 for index in expansion.frames.clone() {
-                    insert_unique(
-                        &mut indices.instances,
-                        mount.instances[index].identity,
-                        index,
-                    );
+                    insert_unique(&mut indices.instances, instance_key(index), index);
                 }
                 for index in expansion.nodes.clone() {
-                    insert_unique(&mut indices.nodes, mount.nodes[index].identity, index);
+                    insert_unique(&mut indices.nodes, node_key(index), index);
                 }
             }
             indices
@@ -194,16 +200,17 @@ impl<'a> PriorOwnershipSnapshot<'a> {
             #[cfg(test)]
             INDEX_BUILDS.with(|count| count.set(count.get() + 1));
             PriorIndices {
-                instances: unique_indices(mount.instances.iter().map(|instance| instance.identity)),
-                nodes: unique_indices(mount.nodes.iter().map(|node| node.identity)),
+                instances: unique_indices((0..mount.instances.len()).map(instance_key)),
+                nodes: unique_indices((0..mount.nodes.len()).map(node_key)),
+                mode: self.mode,
             }
         };
         for row in mount.revoked_virtual_rows(adapters) {
             for index in row.frames.clone() {
-                indices.instances.remove(&mount.instances[index].identity);
+                indices.instances.remove(&instance_key(index));
             }
             for index in row.nodes.clone() {
-                indices.nodes.remove(&mount.nodes[index].identity);
+                indices.nodes.remove(&node_key(index));
             }
         }
         indices
@@ -216,7 +223,10 @@ impl<'a> PriorState<'a> {
         indices: &Arc<PriorIndices>,
     ) -> Self {
         Self {
-            ownership: PriorOwnershipSnapshot::new(mount),
+            ownership: PriorOwnershipSnapshot {
+                mount,
+                mode: indices.mode,
+            },
             indices: Arc::clone(indices),
             retained_output: None,
             controller_outputs: None,
@@ -228,7 +238,10 @@ impl<'a> PriorState<'a> {
         reconcile: BundleReconcile<'a>,
         adapters: &VirtualAdapters,
     ) -> Self {
-        let ownership = PriorOwnershipSnapshot::new(mount);
+        let ownership = PriorOwnershipSnapshot {
+            mount,
+            mode: reconcile.mode,
+        };
         Self {
             ownership,
             indices: Arc::new(
@@ -294,7 +307,10 @@ impl<'a> PriorState<'a> {
         slot: u16,
     ) -> Option<(usize, u16)> {
         let instance = &next.instances[index];
-        let index = (*self.indices.instances.get(&instance.identity)?)?;
+        let index = (*self
+            .indices
+            .instances
+            .get(&instance.identity.key(self.indices.mode))?)?;
         let previous = &self.mount().instances[index];
         Some((
             index,
@@ -326,7 +342,10 @@ impl<'a> PriorState<'a> {
         slot: u16,
     ) -> Option<(usize, u16)> {
         let instance = &next.instances[index];
-        let prior = (*self.indices.instances.get(&instance.identity)?)?;
+        let prior = (*self
+            .indices
+            .instances
+            .get(&instance.identity.key(self.indices.mode))?)?;
         let previous = &self.mount().instances[prior];
         let old_slot =
             compatible_backing(self.mount(), previous.owner, next, instance.owner, slot)?;
@@ -420,11 +439,29 @@ impl<'a> PriorState<'a> {
         self.ownership.mount()
     }
 
+    pub(in crate::runtime::mount) fn native_site(
+        &self,
+        next: &super::super::Retained,
+    ) -> Option<u64> {
+        let previous = match self.indices.mode {
+            ReconcileMode::Update | ReconcileMode::Reload => next,
+            ReconcileMode::Streaming => self.matched_node(next)?,
+        };
+        Some(previous.identity.reload)
+    }
+
     pub(in crate::runtime::mount) fn node(&self, next: &super::super::Retained) -> Option<NodeId> {
-        let index = (*self.indices.nodes.get(&next.identity)?)?;
+        let previous = self.matched_node(next)?;
+        previous.visible.then_some(previous.node)
+    }
+
+    fn matched_node(&self, next: &super::super::Retained) -> Option<&super::super::Retained> {
+        let index = (*self
+            .indices
+            .nodes
+            .get(&next.identity.key(self.indices.mode))?)?;
         let previous = &self.mount().nodes[index];
-        (previous.tag == next.tag && previous.secret == next.secret && previous.visible)
-            .then_some(previous.node)
+        (previous.tag == next.tag && previous.secret == next.secret).then_some(previous)
     }
 }
 

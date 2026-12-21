@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, ops::Range};
 
 use fret_loader::{
     BundleRole, DagOwnerKind, LoadError, OP_CONST_SCALAR, ROM_BINDING_LEN, ROM_MOTION_CHOREOGRAPHY,
-    ROM_MOTION_EXIT, ROM_MOTION_INFINITE, ROM_MOTION_KEEP, ROM_MOTION_TRACK_LEN,
+    ROM_MOTION_ENTER, ROM_MOTION_EXIT, ROM_MOTION_INFINITE, ROM_MOTION_KEEP, ROM_MOTION_TRACK_LEN,
     ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT, ROM_NODE_TEXT, RomMotionTiming, RomOwnerHeader,
     RomRecordTag, RomTree, SafeBytes, SectionKind, TAINT_PUBLIC, blake3_64,
 };
@@ -115,10 +115,17 @@ pub(super) struct Record {
     pub(super) handle: u32,
     pub(super) flags: u16,
     pub(super) site_ordinal: u32,
+    pub(super) streaming_site: u64,
     pub(super) loop_ordinal: u32,
     pub(super) duplicate_loop: bool,
     refs: Range<usize>,
     payload: Range<usize>,
+}
+
+struct SiteScope {
+    end: usize,
+    path: u64,
+    next_child: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,6 +167,12 @@ impl Owner {
         let mut outputs = BTreeMap::new();
         let mut site_ordinal = 0;
         let mut row_sites = SmallVec::<[(usize, u32); 4]>::new();
+        let mut streaming_scopes = SmallVec::<[SiteScope; 8]>::new();
+        let mut root_scope = SiteScope {
+            end: tree.record_count(),
+            path: 0,
+            next_child: 0,
+        };
         for index in 0..tree.record_count() {
             while let Some(&(end, outer_ordinal)) = row_sites.last()
                 && index >= end
@@ -194,6 +207,47 @@ impl Owner {
                     .map(u32::from_le_bytes),
             );
             let payload_start = start + record.refs.len();
+            // Count static sites within their lexical container. Growing one
+            // subtree cannot shift the identities of later sibling subtrees.
+            let streaming_site = if matches!(
+                record.tag,
+                NODE | SLOT | FILL | IF | ELSE | MATCH | ARM | FOR
+            ) {
+                while streaming_scopes
+                    .last()
+                    .is_some_and(|scope| index >= scope.end)
+                {
+                    streaming_scopes.pop();
+                }
+                let parent = streaming_scopes.last_mut().unwrap_or(&mut root_scope);
+                let mut path = fret_loader::Blake3Hasher::new();
+                path.update(&parent.path.to_le_bytes());
+                path.update(&record.tag.to_le_bytes());
+                if let Some(handle) = bundle.string(record.handle) {
+                    path.update(&[1]);
+                    path.update(handle.as_bytes());
+                } else {
+                    path.update(&[0]);
+                    path.update(&parent.next_child.to_le_bytes());
+                }
+                parent.next_child += 1;
+                if let Some(symbol) = bundle.string(record.symbol) {
+                    path.update(&[0]);
+                    path.update(symbol.as_bytes());
+                }
+                let [a, b, c, d, e, f, g, h, ..] = path.finalize();
+                let path = u64::from_le_bytes([a, b, c, d, e, f, g, h]);
+                if record.end > index + 1 {
+                    streaming_scopes.push(SiteScope {
+                        end: record.end,
+                        path,
+                        next_child: 0,
+                    });
+                }
+                path
+            } else {
+                0
+            };
             records.push(Record {
                 tag: record.tag,
                 end: record.end,
@@ -201,6 +255,7 @@ impl Owner {
                 handle: record.handle,
                 flags: record.flags,
                 site_ordinal,
+                streaming_site,
                 loop_ordinal: 0,
                 duplicate_loop: false,
                 refs: start..payload_start,
@@ -611,6 +666,10 @@ impl MotionTrack {
 
     pub(super) fn exiting(&self) -> bool {
         self.flags & ROM_MOTION_EXIT != 0
+    }
+
+    pub(super) fn entering(&self) -> bool {
+        self.flags & ROM_MOTION_ENTER != 0
     }
 }
 

@@ -105,6 +105,7 @@ struct Cached {
     endpoints: Arc<[ImplicitEndpoints]>,
     name: Option<SmolStr>,
     restart: Option<Option<UiValue>>,
+    entering: bool,
     exiting: bool,
     delay_fault: Option<DelayFault>,
 }
@@ -247,6 +248,7 @@ impl Projection {
             endpoints,
             name: track.name.clone(),
             restart,
+            entering: track.entering(),
             exiting: track.exiting(),
             delay_fault,
         });
@@ -311,6 +313,7 @@ impl Projection {
                     cached.name.clone().ok_or(rom::INVALID)?,
                     Arc::clone(animation),
                     cached.restart.take(),
+                    cached.entering,
                 );
             }
         }

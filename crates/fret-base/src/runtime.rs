@@ -701,8 +701,55 @@ impl BaseRuntime {
         entry: &str,
         options: BundleMountOptions<'_>,
     ) -> Result<fret_data::patch::PatchImpactReport, BundleError> {
+        self.reload_bundle_with(
+            tree,
+            store,
+            mount,
+            options.tags,
+            |tree, store, mount, publication| {
+                store.reload_bundle_with(tree, mount, bundle, entry, options, publication)
+            },
+        )
+    }
+
+    /// Publishes a verified snapshot of an in-progress stream and settles its controllers.
+    /// Pass the host bindings and tags for the snapshot, as at mount time. Matched
+    /// controls keep compatible ports, captures, focus, and composition across chunks.
+    pub fn reload_bundle_streaming(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+        bundle: &FretBundle,
+        entry: &str,
+        options: BundleMountOptions<'_>,
+    ) -> Result<fret_data::patch::PatchImpactReport, BundleError> {
+        self.reload_bundle_with(
+            tree,
+            store,
+            mount,
+            options.tags,
+            |tree, store, mount, publication| {
+                store.reload_bundle_streaming_with(tree, mount, bundle, entry, options, publication)
+            },
+        )
+    }
+
+    fn reload_bundle_with(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+        tags: &[TagSpec],
+        publish: impl FnOnce(
+            &mut UiTree,
+            &mut DataStore,
+            &mut MountedBundle,
+            &mut value_outputs::BasePublication<'_>,
+        ) -> Result<fret_data::patch::PatchImpactReport, BundleError>,
+    ) -> Result<fret_data::patch::PatchImpactReport, BundleError> {
         self.check_bundle_owner(tree, store, mount)?;
-        if conflicting_control_tag(options.tags).is_some() {
+        if conflicting_control_tag(tags).is_some() {
             return Err(BundleError::Mount {
                 code: "E205",
                 message: "conflicting built-in control descriptor",
@@ -710,7 +757,7 @@ impl BaseRuntime {
         }
         let report = {
             let mut publication = value_outputs::BasePublication::for_bundle_reload(self, mount);
-            store.reload_bundle_with(tree, mount, bundle, entry, options, &mut publication)?
+            publish(tree, store, mount, &mut publication)?
         };
         if mount.root() != NodeId::default() {
             self.settle_ime_announcements_for_mount(tree, mount.root_instance());

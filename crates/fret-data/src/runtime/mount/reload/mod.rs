@@ -72,6 +72,28 @@ pub(crate) enum ReconcileAdmission {
     RowWindow,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ReconcileMode {
+    #[default]
+    Update,
+    Reload,
+    Streaming,
+}
+
+impl ReconcileMode {
+    pub(crate) fn replaces_image(self) -> bool {
+        self != Self::Update
+    }
+}
+
+pub(crate) struct BundleReplacement<'a> {
+    pub(crate) bundle: &'a FretBundle,
+    pub(crate) entry: &'a str,
+    pub(crate) options: BundleMountOptions<'a>,
+    pub(crate) mode: ReconcileMode,
+    pub(crate) report_impact: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ReloadInputSeats<'a> {
     pub(crate) presentation: (fret_core::SeatId, u64),
@@ -89,7 +111,7 @@ impl ReloadInputSeats<'_> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BundleReconcile<'a> {
-    pub(crate) replacement: bool,
+    pub(crate) mode: ReconcileMode,
     pub(crate) reset: bool,
     pub(crate) force: bool,
     pub(crate) inherited_themes: Option<&'a [u64]>,
@@ -325,7 +347,7 @@ impl<'a> BundleCandidate<'a> {
 
     pub(crate) fn identity(self, staged: NodeId) -> Option<u64> {
         let mount = self.mount();
-        Some(mount.nodes[mount.node_index(staged)?].identity)
+        Some(mount.nodes[mount.node_index(staged)?].identity.reload)
     }
 
     pub(crate) fn anchor(self, staged: NodeId) -> Arc<std::sync::OnceLock<NodeId>> {
@@ -737,6 +759,46 @@ impl MountedBundle {
         self.reload_image(bundle, entry, tree, store, options, true)
     }
 
+    /// Publishes a verified, progressively compiled snapshot of the same entry.
+    /// Compatible lexical sites keep their nodes, local state, and live sessions.
+    /// Retained nodes keep their entrance playback; new nodes can play entrances.
+    /// Use the controller-aware reload when a runtime is attached to this mount.
+    pub fn reload_streaming(
+        &mut self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+    ) -> Result<(), BundleError> {
+        store
+            .reload_binary(
+                tree,
+                self,
+                BundleReplacement {
+                    bundle,
+                    entry,
+                    options,
+                    mode: ReconcileMode::Streaming,
+                    report_impact: false,
+                },
+                &mut (),
+            )
+            .map(|_| ())
+    }
+
+    /// Publishes a progressive snapshot and reports retained nodes and sessions.
+    pub fn reload_streaming_with_impact(
+        &mut self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+    ) -> Result<crate::patch::PatchImpactReport, BundleError> {
+        store.reload_bundle_streaming_with(tree, self, bundle, entry, options, &mut ())
+    }
+
     fn reload_image(
         &mut self,
         bundle: &FretBundle,
@@ -806,14 +868,19 @@ impl MountedBundle {
     ) -> Result<PreparedBundleUpdate, BundleError> {
         self.check_owner(tree, store)?;
         self.check_reload_header(bundle, options)?;
+        let mode = match reconcile.mode {
+            ReconcileMode::Update | ReconcileMode::Reload => ReconcileMode::Reload,
+            ReconcileMode::Streaming => ReconcileMode::Streaming,
+        };
         if !reconcile.force
             && !store
                 .staged_paths_since(0)
                 .any(|path| self.reads_path(path))
             && !self.needs_portal_admission(tree, store, options.environment, reconcile)
-            && let Some(prepared) =
+            && let Some(mut prepared) =
                 self.prepare_presentation_reload(bundle, entry, tree, store, options)
         {
+            prepared.preserve_entrances = mode == ReconcileMode::Streaming;
             return Ok(PreparedBundleUpdate::Presentation(prepared));
         }
         self.prepare_reconciliation(
@@ -821,10 +888,7 @@ impl MountedBundle {
             entry,
             (tree, store),
             options,
-            BundleReconcile {
-                replacement: true,
-                ..reconcile
-            },
+            BundleReconcile { mode, ..reconcile },
         )
         .map(PreparedBundleUpdate::Structure)
     }
@@ -1024,7 +1088,13 @@ impl MountedBundle {
                 if self.virtual_revisions.get(adapter).copied().flatten()
                     != adapters.get(adapter).map(super::adapter_revision)
                 {
-                    self.capture_edit_pins(tree, adapter, &adapters, &mut edit_pins)?;
+                    self.capture_edit_pins(
+                        tree,
+                        adapter,
+                        &adapters,
+                        reconcile.mode,
+                        &mut edit_pins,
+                    )?;
                 } else {
                     for window in windows.iter().filter(|window| !window.edit_pins.is_empty()) {
                         let pins: SmallVec<_> = window
@@ -1034,7 +1104,7 @@ impl MountedBundle {
                             .cloned()
                             .collect();
                         if !pins.is_empty() {
-                            edit_pins.insert(window.identity, pins);
+                            edit_pins.insert(window.identity.key(reconcile.mode), pins);
                         }
                     }
                 }
@@ -1073,9 +1143,10 @@ impl MountedBundle {
                     .virtual_windows
                     .get(adapter)
                     .and_then(|windows| {
-                        windows
-                            .iter()
-                            .find(|prior| prior.identity == window.identity)
+                        windows.iter().find(|prior| {
+                            prior.identity.key(reconcile.mode)
+                                == window.identity.key(reconcile.mode)
+                        })
                     })
                     .zip(self.virtual_adapters.get(adapter))
                     && let Some(parent) = prior.parent

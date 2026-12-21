@@ -577,6 +577,7 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
         ("anchor", "bottom_end"),
         ("blend_mode", "multiply"),
         ("isolation", "isolate"),
+        ("mask", "clip"),
         ("text_align", "justify"),
         ("font_style", "italic"),
         ("font_numeric", "tabular"),
@@ -899,10 +900,14 @@ export component Main() {{
         );
         let card = scene.node("card");
         let heading = scene.node("heading");
+        let mut text_layout = text_cache();
         for cleared in [false, true, false] {
             let _ = scene.store.set(clear, cleared.into());
             scene.flush();
-            scene.layout(160.0, 140.0);
+            scene.tree.layout(
+                LayoutPass::new(ViewportMetrics::new([160.0, 140.0]))
+                    .with_text(&mut text_layout, 1.0),
+            );
             assert_eq!(scene.node("card"), card);
             assert_eq!(scene.node("heading"), heading);
             let style = scene.style("card");
@@ -932,7 +937,15 @@ export component Main() {{
                 .tree
                 .hit_test(scene.mount.root(), [bounds.x + 4.0, bounds.y + 4.0]);
             assert_eq!(hit == Some(card), !cleared);
-            let list = scene.draw();
+            let mut list = DrawList::new();
+            extract_draw_list(
+                &scene.tree,
+                scene.mount.root(),
+                &mut text_layout,
+                &mut PaintCache::new(),
+                1.0,
+                &mut list,
+            );
             let quad = list
                 .commands()
                 .iter()
@@ -1663,11 +1676,12 @@ fn mod_property_value(prop: BuiltinProp) -> String {
         Outline | TextOutline => "{ width: 1px, color: #369 }",
         PixelSnap | Visible | MirrorRtl => "true",
         Radius | RadiusTopStart | RadiusTopEnd | RadiusBottomStart | RadiusBottomEnd
-        | StrokeWidth | BackdropBlur | LetterSpacing | X | Y => "2px",
+        | StrokeWidth | BackdropBlur | FilterBlur | LetterSpacing | X | Y => "2px",
         Opacity | CornerSmoothing | BackdropSaturation | VisibleRatio | Scale | ScaleX | ScaleY
         | OriginX | OriginY => "0.75",
         TextGradient | BorderGradient => "linear_gradient(90deg, [(#369, 0%), (#fff, 100%)])",
         BoxShadow => "{ color: #000, offset_y: 2px, blur: 1px }",
+        DropShadow => "{ color: #369, x: 2px, blur: 3px }",
         ClipPath => "[(0px, 0px), (20px, 0px), (0px, 20px)]",
         ColorMatrix | Filter | TextEffect => "null",
         FontFamily => r#""Inter""#,

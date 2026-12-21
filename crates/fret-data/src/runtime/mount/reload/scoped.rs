@@ -127,8 +127,11 @@ impl ScopedPlan {
             selection.frames,
         );
 
-        let new_identities =
-            unique_indices(next.instances.iter().map(|instance| instance.identity));
+        let new_identities = unique_indices(
+            next.instances
+                .iter()
+                .map(|instance| instance.identity.reload),
+        );
         let mut prior_frames = vec![None; frame_count];
         for (old, &index) in frames.old.iter().enumerate() {
             if let Some(index) = index {
@@ -141,8 +144,8 @@ impl ScopedPlan {
             .enumerate()
             .skip(selection.frames.len())
         {
-            if new_identities.get(&frame.identity) == Some(&Some(index))
-                && let Some(&Some(old)) = indices.instances.get(&frame.identity)
+            if new_identities.get(&frame.identity.reload) == Some(&Some(index))
+                && let Some(&Some(old)) = indices.instances.get(&frame.identity.reload)
                 && current.instances[old].owner == frame.owner
             {
                 prior_frames[frames.next[index]] = Some(old);

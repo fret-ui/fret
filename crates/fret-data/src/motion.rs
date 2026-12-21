@@ -34,6 +34,7 @@ struct AnimationTrack {
     name: Option<SmolStr>,
     animation: Arc<Animation>,
     restart: Option<RestartObservation>,
+    entering: bool,
     delay_ms: f64,
     delay_limit_ms: f64,
 }
@@ -86,6 +87,7 @@ impl Effects {
         name: SmolStr,
         animation: Arc<Animation>,
         restart: Option<Option<UiValue>>,
+        entering: bool,
     ) {
         self.animations
             .retain(|track| track.name.as_ref() != Some(&name));
@@ -95,6 +97,7 @@ impl Effects {
             delay_limit_ms: f64::MAX,
             animation,
             restart: restart.map(|last_observed| RestartObservation { last_observed }),
+            entering,
         });
     }
 
@@ -121,11 +124,13 @@ impl Effects {
         id: NodeId,
         old: &Self,
         (source, seat): (fret_core::ChangeSource, fret_core::SeatId),
+        preserve_entrances: bool,
     ) {
         for previous in &old.animations {
             if !self.track(previous.name.as_ref()).is_some_and(|next| {
                 next.restart.is_some() == previous.restart.is_some()
-                    && next.animation == previous.animation
+                    && (next.animation == previous.animation
+                        || preserve_entrances && previous.entering && next.entering)
             }) {
                 tree.set_animation_track_for_seat(id, previous.name.as_deref(), None, source, seat);
             }
@@ -139,6 +144,7 @@ impl Effects {
         old: Option<&Self>,
         deferred: bool,
         origin: (fret_core::ChangeSource, fret_core::SeatId),
+        preserve_entrances: bool,
     ) {
         let (source, seat) = if origin
             == (
@@ -150,6 +156,9 @@ impl Effects {
             origin
         };
         for track in &self.animations {
+            if preserve_entrances && track.entering {
+                continue;
+            }
             let previous = old.and_then(|old| old.track(track.name.as_ref()));
             let restart = track.restart.is_some();
             let play = if restart {

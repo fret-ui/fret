@@ -71,7 +71,10 @@ pub(crate) use controls::StructureChanges;
 pub use material::BundleMaterialBinding;
 use pools::Pools;
 pub(crate) use ports::ControllerOutputs;
-pub(crate) use reload::{BundleReconcile, ReconcileAdmission, ReloadImpact, ReloadInputSeats};
+pub(crate) use reload::{
+    BundleReconcile, BundleReplacement, ReconcileAdmission, ReconcileMode, ReloadImpact,
+    ReloadInputSeats,
+};
 pub(crate) use reload::{PreparedReload, ThemeTopology};
 
 pub(crate) fn theme_scope_quota() -> BundleError {
@@ -943,7 +946,7 @@ struct Property {
 #[derive(Debug)]
 struct Retained {
     node: NodeId,
-    identity: u64,
+    identity: build::SiteIdentity,
     record: u32,
     tag: SmolStr,
     wrapped_symbol: Option<u32>,
@@ -1036,7 +1039,7 @@ struct ParameterBinding {
 #[derive(Default)]
 struct Instance {
     owner: u16,
-    identity: u64,
+    identity: build::SiteIdentity,
     state_scope: usize,
     lexical_parent: Option<usize>,
     caller: Option<(usize, usize)>,
@@ -1396,7 +1399,8 @@ impl FretBundle {
                 .map(|&(ty, names)| (ty, names.iter().map(|name| SmolStr::new(*name)).collect()))
                 .collect(),
         );
-        if initial.is_some() || prior.is_some_and(|(_, reconcile)| reconcile.replacement) {
+        if initial.is_some() || prior.is_some_and(|(_, reconcile)| reconcile.mode.replaces_image())
+        {
             self.check_entry_parameters(&rom, owner, entry, options, &record_fields)?;
         }
         let base = PoolRelocationBase::default();
@@ -1580,7 +1584,7 @@ impl FretBundle {
         let previous = prior.map(|(mount, _)| mount);
         let dormant_children = prior.map_or_else(FxHashSet::default, |(mount, options)| {
             options.dormant_children.cloned().unwrap_or_else(|| {
-                if options.replacement || options.reset {
+                if options.mode.replaces_image() || options.reset {
                     FxHashSet::default()
                 } else {
                     mount.dormant_children.clone()
@@ -2282,7 +2286,7 @@ impl MountedBundle {
         if scope == 0 {
             return Some(root);
         }
-        let identity = self.instances.get(scope)?.identity;
+        let identity = self.instances.get(scope)?.identity.reload;
         let mut key = [0; 16];
         key[..8].copy_from_slice(&root.0.to_le_bytes());
         key[8..].copy_from_slice(&identity.to_le_bytes());

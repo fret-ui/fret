@@ -139,6 +139,7 @@ impl MountedBundle {
         tree: &UiTree,
         id: &str,
         adapters: &VirtualAdapters,
+        mode: super::reload::ReconcileMode,
         result: &mut EditPins,
     ) -> Result<(), BundleError> {
         if let Some(windows) = self.virtual_windows.get(id) {
@@ -207,13 +208,16 @@ impl MountedBundle {
                         column,
                         key: row.lease.key().clone(),
                     };
-                    result.entry(window.identity).or_default().push(EditPin {
-                        lease: row.lease.clone(),
-                        address,
-                        editor,
-                        seat,
-                        value,
-                    });
+                    result
+                        .entry(window.identity.key(mode))
+                        .or_default()
+                        .push(EditPin {
+                            lease: row.lease.clone(),
+                            address,
+                            editor,
+                            seat,
+                            value,
+                        });
                 }
             }
         }
@@ -1028,7 +1032,7 @@ impl MountedBundle {
                 {
                     return Some(RowReveal {
                         adapter: adapter.clone(),
-                        window: window.identity,
+                        window: window.identity.reload,
                         revision: super::adapter_revision(snapshot),
                         axis: axis as u8,
                         offset,
@@ -1049,7 +1053,9 @@ impl MountedBundle {
             .virtual_windows
             .get(&reveal.adapter)?
             .iter()
-            .find(|window| window.parent == Some(parent) && window.identity == reveal.window)?;
+            .find(|window| {
+                window.parent == Some(parent) && window.identity.reload == reveal.window
+            })?;
         let snapshot = self.virtual_adapters.get(&reveal.adapter)?;
         Some((window, snapshot))
     }

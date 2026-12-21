@@ -7,7 +7,7 @@ use super::commit::{ExitingNode, ProjectionOwnership, RowExit, resets_portal};
 #[cfg(test)]
 use super::prior::SLOT_COMPARISONS;
 use super::{
-    BundleReconcile, PreparedBundleUpdate,
+    BundleReconcile, PreparedBundleUpdate, ReconcileMode,
     prior::{PriorIndices, PriorOwnershipSnapshot, PriorState, unique_indices},
     scoped,
 };
@@ -43,7 +43,7 @@ pub(super) struct ReloadPlan {
     pub(super) reopening: BTreeMap<usize, ExitingNode>,
     pub(super) reopened_roots: BTreeSet<NodeId>,
     pub(super) same_schemas: bool,
-    pub(super) replacement: bool,
+    pub(super) mode: ReconcileMode,
     pub(super) reset: bool,
     pub(super) reset_sessions: BTreeSet<NodeId>,
     pub(super) rebind_parts: BTreeSet<NodeId>,
@@ -128,8 +128,9 @@ impl ReloadImpact {
                 } else {
                     retained
                 };
-                let retires_positional_drags =
-                    update.is_none() || structure.is_some_and(|prepared| prepared.plan.replacement);
+                let retires_positional_drags = update.is_none()
+                    || structure
+                        .is_some_and(|prepared| prepared.plan.mode == ReconcileMode::Reload);
                 let capture = if decision == ReloadDecision::Preserve
                     && retires_positional_drags
                     && node.positional
@@ -231,7 +232,7 @@ impl MountedBundle {
         let Some(index) = self.live_node_index(node) else {
             return false;
         };
-        let identity = self.nodes[index].identity;
+        let identity = self.nodes[index].identity.reload;
         if mounted {
             self.dormant_children.remove(&identity)
         } else {
@@ -288,13 +289,23 @@ impl MountedBundle {
         tree: &UiTree,
         store: &DataStore,
         BundleReconcile {
-            replacement,
+            mode,
             reset,
             window_only,
             scopes: selected_scopes,
-            ..
+            force: _,
+            inherited_themes: _,
+            dormant_children: _,
+            retained_output: _,
+            controller_outputs: _,
+            input_seats: _,
+            admission: _,
+            restricted_interaction: _,
+            edit_pins: _,
+            prior_tree: _,
         }: BundleReconcile<'_>,
     ) -> Result<Box<ReloadPlan>, BundleError> {
+        let replacement = mode.replaces_image();
         let mut reset_sessions = BTreeSet::new();
         let mut unregistering_layers = BTreeSet::new();
         let mut rebind_parts = BTreeSet::new();
@@ -315,7 +326,8 @@ impl MountedBundle {
         let prior_state = PriorState::borrow(self, &indices);
         let old_indices = &prior_state.indices.nodes;
         let mut next_by_old = FxHashMap::default();
-        let new_indices = unique_indices(candidate.nodes.iter().map(|node| node.identity));
+        let new_indices =
+            unique_indices(candidate.nodes.iter().map(|node| node.identity.key(mode)));
         let same_schemas = theme_schemas(self) == theme_schemas(candidate);
         let mut previous = Vec::with_capacity(candidate.nodes.len());
         let mut key_changed = Vec::with_capacity(candidate.nodes.len());
@@ -328,7 +340,9 @@ impl MountedBundle {
         let mut entering_exits = SmallVec::new();
         for exit in &self.row_exits {
             let running = exit.is_running(tree, store, (self.tree, self.root));
-            let returns = new_indices.get(&exit.identity).is_some_and(Option::is_some);
+            let returns = new_indices
+                .get(&exit.identity.key(mode))
+                .is_some_and(Option::is_some);
             if !replacement && !reset && running && returns {
                 reopened_roots.insert(exit.root);
                 reversing_exits.extend(
@@ -340,7 +354,7 @@ impl MountedBundle {
                         .filter(|&node| !self.foreign_portal_opening(node, tree)),
                 );
                 for &node in &exit.nodes {
-                    if let Some(&Some(index)) = new_indices.get(&node.identity) {
+                    if let Some(&Some(index)) = new_indices.get(&node.identity.key(mode)) {
                         reopening.insert(index, node);
                         retained.insert(node.node);
                         if node.owned_scope.is_some() {
@@ -358,13 +372,17 @@ impl MountedBundle {
         for (next, node) in candidate.nodes.iter().enumerate() {
             let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
             let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
+            let key = node.identity.key(mode);
             let identity_match = old_indices
-                .get(&node.identity)
+                .get(&key)
                 .copied()
                 .flatten()
-                .filter(|_| new_indices.get(&node.identity).is_some_and(Option::is_some));
-            let self_key_changed = identity_match
-                .is_some_and(|index| tree.key(self.nodes[index].node) != staging.key(node.node));
+                .filter(|_| new_indices.get(&key).is_some_and(Option::is_some));
+            let self_key_changed = identity_match.is_some_and(|index| {
+                let old_key = tree.key(self.nodes[index].node);
+                (mode != ReconcileMode::Streaming || old_key.is_some())
+                    && old_key != staging.key(node.node)
+            });
             let node_key_changed = parent_key_changed || self_key_changed;
             let prior = identity_match.filter(|&index| {
                 let old = &self.nodes[index];
@@ -650,7 +668,7 @@ impl MountedBundle {
             reopening,
             reopened_roots,
             same_schemas,
-            replacement,
+            mode,
             reset,
             reset_sessions,
             rebind_parts,
@@ -725,7 +743,7 @@ impl PriorOwnershipSnapshot<'_> {
         let right = next.instances.get(new_instance);
         let same_instance = left
             .zip(right)
-            .filter(|(left, right)| left.identity == right.identity);
+            .filter(|(left, right)| left.identity.key(self.mode) == right.identity.key(self.mode));
         match old {
             WriteTarget::State { .. } => {
                 let old_local = left.filter(|left| {

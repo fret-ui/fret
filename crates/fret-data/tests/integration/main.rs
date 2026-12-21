@@ -24,6 +24,7 @@ mod row_pool;
 mod scoped_reconciliation;
 mod secret_and_assets_e2e;
 mod secret_and_events_e2e;
+mod streaming_reload;
 #[cfg(feature = "source")]
 mod surfaces;
 mod wave5c_plan22b;

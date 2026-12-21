@@ -1,8 +1,10 @@
 //! Publish survivor reconciliation and retire detached branches.
 
-use super::super::{BundleError, DataStore, MountedBundle, NodeId, UiTree, rom, tree_error};
+use super::super::{
+    BundleError, DataStore, MountedBundle, NodeId, UiTree, build::SiteIdentity, rom, tree_error,
+};
 use super::{
-    MountCommitPipeline, PreparedReload, ReloadPlan,
+    MountCommitPipeline, PreparedReload, ReconcileMode, ReloadPlan,
     pipeline::{ControlUpdate, Publication},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -11,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug)]
 pub(in crate::runtime::mount) struct RowExit {
     pub(super) root: NodeId,
-    pub(super) identity: u64,
+    pub(super) identity: SiteIdentity,
     pub(super) nodes: Vec<ExitingNode>,
     pub(super) participants: Vec<NodeId>,
     pub(super) motion: BTreeMap<NodeId, Box<super::super::motion::Projection>>,
@@ -19,7 +21,7 @@ pub(in crate::runtime::mount) struct RowExit {
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::runtime::mount) struct ExitingNode {
-    pub(super) identity: u64,
+    pub(super) identity: SiteIdentity,
     pub(super) node: NodeId,
     pub(super) owned_scope: Option<fret_core::runtime::ThemeScopeId>,
     pub(super) projection: ProjectionOwnership,
@@ -246,7 +248,8 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
-        if plan.replacement {
+        let replacement = plan.mode.replaces_image();
+        if replacement {
             self.clear_ambiguous_loop_focus(&candidate, &plan, tree);
         }
         candidate.root = self.root;
@@ -296,7 +299,7 @@ impl MountedBundle {
             tree.reset_interactive_state(id);
             tree.retire_occupant(id).ok_or(rom::INVALID)?;
         }
-        if plan.replacement {
+        if plan.mode == ReconcileMode::Reload {
             self.retire_positional_drags(tree);
             let owner = std::sync::Arc::downgrade(&self.lifetime);
             for (&node, config) in &self.tables.drag {
@@ -433,9 +436,7 @@ impl MountedBundle {
         candidate.mod_removals = None;
         // Staging validated the candidate but its playheads belong to a different tree.
         // Rebuild cached tracks with the newly bound action grants and token scopes.
-        candidate.motion_generation = self
-            .motion_generation
-            .wrapping_add(u64::from(plan.replacement));
+        candidate.motion_generation = self.motion_generation.wrapping_add(u64::from(replacement));
         candidate.structure_generation = self.structure_generation.wrapping_add(1);
         MountCommitPipeline::restore_projections(
             self,
@@ -460,7 +461,7 @@ impl MountedBundle {
             .collect();
         candidate.changed_properties.clear();
         candidate.presence_changes.clear();
-        let prune_portals = plan.replacement || !structure.is_empty();
+        let prune_portals = replacement || !structure.is_empty();
         MountCommitPipeline::controls(
             &mut candidate,
             tree,
@@ -485,7 +486,7 @@ impl MountedBundle {
                 .and_then(|parent| self.nodes[parent].input_role.as_deref());
             // A replacement can change subscriptions or action routes while its
             // evaluated properties stay equal.
-            if plan.replacement && next.host_container && next.host_slot.is_none()
+            if replacement && next.host_container && next.host_slot.is_none()
                 || next.input_role != old.input_role
                 || next_parent_role != old_parent_role
             {
@@ -568,7 +569,7 @@ impl MountedBundle {
                         .insert(node.node, observation);
                 }
                 if plan.rebind_parts.contains(&node.node)
-                    || plan.replacement
+                    || plan.mode.replaces_image()
                         && match (
                             crate::schema::registered_tag(&self.tags, &old.tag),
                             crate::schema::registered_tag(&candidate.tags, &node.tag),
@@ -648,7 +649,7 @@ impl MountedBundle {
         for (seat, id) in reset_focus {
             tree.recover_reset_focus(seat, id, |target| {
                 reset_sessions.contains(&target)
-                    || plan.replacement && remaining_positional.contains(&target)
+                    || plan.mode.replaces_image() && remaining_positional.contains(&target)
             });
         }
         if plan.reset {
