@@ -4,10 +4,11 @@
 
 pub mod cldr;
 
+mod inline;
 mod number;
 mod pattern;
 
-use std::{cell::Cell, collections::HashMap, fmt, iter, slice};
+use std::{cell::Cell, collections::HashMap, fmt, iter, slice, sync::Arc};
 
 use fluent_bundle::{
     FluentArgs, FluentError, FluentResource, FluentValue, concurrent::FluentBundle,
@@ -27,6 +28,7 @@ use unic_langid::{CharacterDirection, LanguageIdentifier, LanguageIdentifierErro
 
 pub use number::{FluentInteger, FluentUnsignedInteger};
 
+use inline::{Parts, resolver as inline_resolver};
 use number::resolver::{add_number_helpers, rewrite_numbers};
 use number::{MAX_FRACTION_DIGITS, Number, NumberRules, number_function};
 use pattern::{Argument, Pattern, RenderOptions, invalid_fraction_option};
@@ -70,6 +72,12 @@ fn format_placeable(value: &FluentValue<'_>, memoizer: &IntlLangMemoizer) -> Opt
 
 type MissingKeyHandler = dyn Fn(&str, Option<&str>) + Send + Sync;
 type PatternUpdates = Vec<(Box<str>, Option<CompiledMessage>)>;
+
+struct PreparedResource {
+    plain: FluentResource,
+    inline: Option<FluentResource>,
+    updates: PatternUpdates,
+}
 
 #[derive(Default)]
 struct Message<'a> {
@@ -147,7 +155,7 @@ pub struct FluentCatalog {
     locale: String,
     direction: Direction,
     bundle: FluentBundle<FluentResource>,
-    full_resolver: bool,
+    inline_bundle: Option<FluentBundle<FluentResource>>,
     use_isolating: bool,
     number_enabled: bool,
     formatter: Option<Formatter>,
@@ -208,17 +216,29 @@ impl FluentCatalog {
             cardinal: rules_for(PluralRuleType::CARDINAL)?,
             ordinal: rules_for(PluralRuleType::ORDINAL)?,
         };
-        let mut bundle = FluentBundle::new_concurrent(vec![language]);
-        bundle.add_function("NUMBER", number_function)?;
-        if full_resolver {
-            add_number_helpers(&mut bundle, rules.clone())?;
-        }
-        bundle.set_formatter(Some(format_placeable));
+        let new_bundle = || -> Result<_, CatalogError> {
+            let mut bundle = FluentBundle::new_concurrent(vec![language.clone()]);
+            bundle.add_function("NUMBER", number_function)?;
+            if full_resolver {
+                add_number_helpers(&mut bundle, rules.clone())?;
+            }
+            bundle.set_formatter(Some(format_placeable));
+            Ok(bundle)
+        };
+        let inline_bundle = if full_resolver {
+            // The inline resolver skips slot fallback patterns before Fluent evaluates them.
+            let mut bundle = new_bundle()?;
+            bundle.set_transform(Some(inline_resolver::track_literal));
+            bundle.set_formatter(Some(inline_resolver::format_placeable));
+            Some(bundle)
+        } else {
+            None
+        };
         let mut catalog = Self {
             locale,
             direction,
-            bundle,
-            full_resolver,
+            bundle: new_bundle()?,
+            inline_bundle,
             use_isolating: true,
             number_enabled: true,
             formatter: None,
@@ -227,15 +247,20 @@ impl FluentCatalog {
             patterns: HashMap::new(),
         };
         for source in sources {
-            let (resource, updates) = catalog.prepare_resource(source.into())?;
-            catalog
-                .bundle
-                .add_resource(resource)
-                .map_err(|errors| CatalogError::Resource {
-                    locale: catalog.locale.clone(),
-                    index: catalog.resource_count,
-                    errors,
-                })?;
+            let PreparedResource {
+                plain,
+                inline,
+                updates,
+            } = catalog.prepare_resource(source.into())?;
+            let registration = |errors| CatalogError::Resource {
+                locale: catalog.locale.clone(),
+                index: catalog.resource_count,
+                errors,
+            };
+            catalog.bundle.add_resource(plain).map_err(registration)?;
+            if let Some((bundle, resource)) = catalog.inline_bundle.as_mut().zip(inline) {
+                bundle.add_resource(resource).map_err(registration)?;
+            }
             catalog.update_patterns(updates);
         }
         Ok(catalog)
@@ -247,16 +272,20 @@ impl FluentCatalog {
         &mut self,
         source: impl Into<String>,
     ) -> Result<(), CatalogError> {
-        let (resource, updates) = self.prepare_resource(source.into())?;
-        self.bundle.add_resource_overriding(resource);
+        let PreparedResource {
+            plain,
+            inline,
+            updates,
+        } = self.prepare_resource(source.into())?;
+        self.bundle.add_resource_overriding(plain);
+        if let Some((bundle, resource)) = self.inline_bundle.as_mut().zip(inline) {
+            bundle.add_resource_overriding(resource);
+        }
         self.update_patterns(updates);
         Ok(())
     }
 
-    fn prepare_resource(
-        &self,
-        source: String,
-    ) -> Result<(FluentResource, PatternUpdates), CatalogError> {
+    fn prepare_resource(&self, source: String) -> Result<PreparedResource, CatalogError> {
         let index = self.resource_count;
         let parse = |source| {
             FluentResource::try_new(source).map_err(|(_, errors)| CatalogError::Parse {
@@ -288,7 +317,7 @@ impl FluentCatalog {
             }
             let compiled = if let ast::Entry::Message(message) = entry {
                 let compiled = CompiledMessage::compile(message);
-                if !self.full_resolver && !compiled.covers(message) {
+                if self.inline_bundle.is_none() && !compiled.covers(message) {
                     return Err(CatalogError::UnsupportedPattern {
                         key: key.into(),
                         index,
@@ -300,14 +329,23 @@ impl FluentCatalog {
             };
             updates.push((key.into(), compiled));
         }
-        let resource = if self.full_resolver
+        let plain = if self.inline_bundle.is_some()
             && let Some(source) = rewrite_numbers(&resource)
         {
             parse(source)?
         } else {
             resource
         };
-        Ok((resource, updates))
+        let inline = self
+            .inline_bundle
+            .as_ref()
+            .map(|_| parse(inline_resolver::source_for_inline(plain.source())))
+            .transpose()?;
+        Ok(PreparedResource {
+            plain,
+            inline,
+            updates,
+        })
     }
 
     fn update_patterns(&mut self, updates: PatternUpdates) {
@@ -326,6 +364,9 @@ impl FluentCatalog {
     pub fn set_use_isolating(&mut self, value: bool) {
         self.use_isolating = value;
         self.bundle.set_use_isolating(value);
+        if let Some(bundle) = &mut self.inline_bundle {
+            bundle.set_use_isolating(value);
+        }
     }
 
     /// Sets a Fluent placeable formatter. A custom formatter may allocate.
@@ -338,11 +379,24 @@ impl FluentCatalog {
     where
         F: for<'a> Fn(&[FluentValue<'a>], &FluentArgs) -> FluentValue<'a> + Send + Sync + 'static,
     {
-        if !self.full_resolver {
+        let Some(bundle) = &mut self.inline_bundle else {
             return Err(CatalogError::ResolverDisabled);
-        }
-        self.bundle.add_function(name, function)?;
+        };
+        let function = Arc::new(function);
+        let plain = Arc::clone(&function);
+        self.bundle
+            .add_function(name, move |args, named| plain(args, named))?;
+        bundle.add_function(name, move |args, named| function(args, named))?;
         Ok(())
+    }
+
+    fn render_options(&self) -> RenderOptions<'_> {
+        RenderOptions {
+            rules: &self.rules,
+            use_isolating: self.use_isolating,
+            number_enabled: self.number_enabled,
+            formatter_bundle: self.formatter.map(|_| &self.bundle),
+        }
     }
 
     fn write<'catalog, 'value, Args>(
@@ -362,28 +416,79 @@ impl FluentCatalog {
             return pattern.write(
                 &|name: &str| args().find_map(|(key, argument)| (key == name).then_some(argument)),
                 out,
-                &RenderOptions {
-                    rules: &self.rules,
-                    use_isolating: self.use_isolating,
-                    number_enabled: self.number_enabled,
-                    formatter_bundle: self.formatter.map(|_| &self.bundle),
-                },
+                &self.render_options(),
             );
         }
 
-        if !self.full_resolver {
+        if self.inline_bundle.is_none() {
             return Err(FormatError::MissingPattern);
         }
-        let bundle = &self.bundle;
+        let args = args().map(|(name, argument)| (name, argument.into_fluent()));
+        self.write_resolved(&self.bundle, key, attr, args, out)
+    }
+
+    fn write_inline<'catalog, 'value, Args>(
+        &'catalog self,
+        key: &str,
+        attr: Option<&str>,
+        args: &impl Fn() -> Args,
+        parts: &mut Parts<'_>,
+    ) -> Result<(), FormatError<'catalog>>
+    where
+        Args: Iterator<Item = (&'value str, Argument<'value>)>,
+    {
+        if let Some(pattern) = self.patterns.get(key).and_then(|msg| msg.pattern(attr)) {
+            let _formatter = self
+                .formatter
+                .map(|formatter| FormatterScope::enter(Some(formatter)));
+            return pattern.write_inline(
+                &|name| args().find_map(|(key, argument)| (key == name).then_some(argument)),
+                parts,
+                &self.render_options(),
+            );
+        }
+        let bundle = self
+            .inline_bundle
+            .as_ref()
+            .ok_or(FormatError::MissingPattern)?;
+        // Give each slot its own backing bytes, with no alias to request arguments.
+        let slots: inline_resolver::SlotValues = parts
+            .names
+            .iter()
+            .filter(|name| !name.is_empty())
+            .map(|name| Box::from(name.as_str()))
+            .collect();
+        let args = args()
+            .map(|(name, argument)| (name, argument.into_fluent()))
+            .chain(
+                slots
+                    .iter()
+                    .map(|slot| (slot.as_ref(), FluentValue::from(slot.as_ref()))),
+            );
+        self.write_resolved(
+            bundle,
+            key,
+            attr,
+            args,
+            &mut inline_resolver::Writer::new(parts, &slots),
+        )
+    }
+
+    fn write_resolved<'catalog, 'value>(
+        &'catalog self,
+        bundle: &'catalog FluentBundle<FluentResource>,
+        key: &str,
+        attr: Option<&str>,
+        args: impl Iterator<Item = (&'value str, FluentValue<'value>)>,
+        out: &mut impl fmt::Write,
+    ) -> Result<(), FormatError<'catalog>> {
         let message = bundle.get_message(key).ok_or(FormatError::MissingPattern)?;
         let pattern = match attr {
             Some(name) => message.get_attribute(name).map(|attr| attr.value()),
             None => message.value(),
         }
         .ok_or(FormatError::MissingPattern)?;
-        let args = args()
-            .map(|(name, argument)| (name, argument.into_fluent()))
-            .collect::<FluentArgs<'_>>();
+        let args = args.collect::<FluentArgs<'_>>();
         let mut errors = Vec::new();
         let _formatter = FormatterScope::enter(self.formatter);
         bundle.write_pattern(out, pattern, Some(&args), &mut errors)?;
@@ -592,6 +697,46 @@ impl FluentLocalizer {
         }
         Err(failure)
     }
+
+    fn format_inline_message<'value, Args>(
+        &self,
+        message: Message<'value>,
+        named: impl Fn() -> Args,
+        names: &[SmolStr],
+        out: &mut Vec<LocalizedPart>,
+    ) -> bool
+    where
+        Args: Iterator<Item = (&'value str, &'value UiValue)>,
+    {
+        INLINE_TEXT.with(|cache| {
+            let mut text = cache.take();
+            let start = out.len();
+            let chain = message
+                .domain
+                .and_then(|domain| self.domains.get(domain))
+                .unwrap_or(&self.default);
+            let args = || Argument::request_args(message.context, message.plural, named());
+            let mut parts = Parts {
+                names,
+                out,
+                text: &mut text,
+            };
+            for catalog in chain.iter() {
+                parts.text.clear();
+                if catalog
+                    .write_inline(message.key, message.attr, &args, &mut parts)
+                    .is_ok()
+                {
+                    parts.flush();
+                    cache.set(text);
+                    return true;
+                }
+                parts.out.truncate(start);
+            }
+            cache.set(text);
+            false
+        })
+    }
 }
 
 impl Localizer for FluentLocalizer {
@@ -617,53 +762,18 @@ impl Localizer for FluentLocalizer {
         names: &[SmolStr],
         out: &mut Vec<LocalizedPart>,
     ) -> bool {
-        INLINE_TEXT.with(|cache| {
-            let mut text = cache.take();
-            let start = out.len();
-            let chain = req
-                .domain
-                .and_then(|domain| self.domains.get(domain))
-                .unwrap_or(&self.default);
-            let mut found = false;
-            for catalog in chain.iter() {
-                let _formatter = catalog
-                    .formatter
-                    .map(|formatter| FormatterScope::enter(Some(formatter)));
-                text.clear();
-                let Some(pattern) = catalog
-                    .patterns
-                    .get(req.key)
-                    .and_then(|message| message.pattern(req.attr))
-                else {
-                    continue;
-                };
-                let result = pattern.write_inline(
-                    &|name| {
-                        Argument::request_args(req.context, req.plural, req.args())
-                            .find_map(|(key, value)| (key == name).then_some(value))
-                    },
-                    names,
-                    out,
-                    &mut text,
-                    &RenderOptions {
-                        rules: &catalog.rules,
-                        formatter_bundle: catalog.formatter.map(|_| &catalog.bundle),
-                        use_isolating: catalog.use_isolating,
-                        number_enabled: catalog.number_enabled,
-                    },
-                );
-                if result.is_ok() {
-                    if !text.is_empty() {
-                        out.push(LocalizedPart::Text(SmolStr::new(&text)));
-                    }
-                    found = true;
-                    break;
-                }
-                out.truncate(start);
-            }
-            cache.set(text);
-            found
-        })
+        self.format_inline_message(
+            Message {
+                key: req.key,
+                attr: req.attr,
+                domain: req.domain,
+                context: req.context,
+                plural: req.plural,
+            },
+            || req.args(),
+            names,
+            out,
+        )
     }
 }
 

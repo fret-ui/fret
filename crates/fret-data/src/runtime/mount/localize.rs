@@ -1,6 +1,6 @@
 //! Projects the verified catalog into the same scratch writer as formatted strings.
 
-use std::{cell::Cell, fmt::Write, sync::Arc};
+use std::{cell::Cell, collections::VecDeque, fmt::Write, sync::Arc};
 
 use fret_core::text::{RichInlineBinding, RichToken};
 use fret_loader::{SafeBytes, SectionKind};
@@ -14,7 +14,7 @@ use crate::{
 use super::{
     DataStore, FretBundle,
     rom::{ReadRecord, Reader},
-    vm::{LocaleRequest, Localized, TextScratch, ValueRef},
+    vm::{LocaleRequest, Localized, Text, TextScratch, ValueRef},
 };
 
 impl crate::i18n::InputPrompt {
@@ -158,6 +158,7 @@ impl<'a> Group<'a> {
 
 #[derive(Default)]
 struct LocalizerScratch {
+    catalog_text: CatalogText,
     names: Vec<SmolStr>,
     values: Vec<UiValue>,
     inline: Vec<SmolStr>,
@@ -169,6 +170,42 @@ thread_local! {
     static LOCALIZATION_SCRATCH: Cell<LocalizerScratch> = Cell::new(LocalizerScratch::default());
 }
 
+// Keep a bounded working set of immutable names and literals. Matching owned text
+// by content allows reuse across bundles whose ROM offsets are unrelated.
+#[derive(Default)]
+struct CatalogText {
+    recent: VecDeque<Arc<str>>,
+    bytes: usize,
+}
+
+impl CatalogText {
+    fn share(&mut self, text: &str) -> Arc<str> {
+        const MAX_ENTRIES: usize = 64;
+        const MAX_BYTES: usize = 64 * 1024;
+
+        if text.len() > MAX_BYTES {
+            return Arc::from(text);
+        }
+        if let Some(index) = self.recent.iter().position(|value| value.as_ref() == text)
+            && let Some(shared) = self.recent.remove(index)
+        {
+            self.recent.push_front(Arc::clone(&shared));
+            return shared;
+        }
+
+        while self.recent.len() == MAX_ENTRIES || self.bytes + text.len() > MAX_BYTES {
+            let Some(evicted) = self.recent.pop_back() else {
+                break;
+            };
+            self.bytes -= evicted.len();
+        }
+        let shared: Arc<str> = Arc::from(text);
+        self.bytes += text.len();
+        self.recent.push_front(Arc::clone(&shared));
+        shared
+    }
+}
+
 impl LocalizerScratch {
     fn format(
         &mut self,
@@ -178,15 +215,35 @@ impl LocalizerScratch {
         request: LocaleRequest<'_>,
         writer: &mut TextScratch<'_, '_>,
     ) -> Option<Option<Localized>> {
-        read_names(bundle, group.arg_names, &mut self.names)?;
-        read_names(bundle, group.inline_names, &mut self.inline)?;
+        read_names(
+            bundle,
+            group.arg_names,
+            &mut self.names,
+            &mut self.catalog_text,
+        )?;
+        read_names(
+            bundle,
+            group.inline_names,
+            &mut self.inline,
+            &mut self.catalog_text,
+        )?;
         self.values.resize_with(self.names.len(), UiValue::default);
         for (index, value) in self.values.iter_mut().enumerate() {
             let field = request.args?.field(index)?;
             if let Some(text) = field.as_text() {
-                let text = writer.resolve(text)?;
-                if !matches!(value, UiValue::Str(previous) if previous.as_ref() == text) {
-                    *value = UiValue::Str(Arc::from(text));
+                if let Text::Shared(shared) | Text::InlineShared { text: shared, .. } = text {
+                    *value = UiValue::Str(Arc::clone(shared));
+                    continue;
+                }
+                let resolved = writer.resolve(text)?;
+                if !matches!(value, UiValue::Str(previous) if previous.as_ref() == resolved) {
+                    *value = UiValue::Str(match text {
+                        Text::Ref(reference)
+                        | Text::InlineRef {
+                            text: reference, ..
+                        } if !reference.is_scratch() => self.catalog_text.share(resolved),
+                        _ => Arc::from(resolved),
+                    });
                 }
             } else {
                 *value = if let Some(value) = field.as_i64() {
@@ -242,13 +299,22 @@ impl LocalizerScratch {
     }
 }
 
-fn read_names(bundle: &FretBundle, ids: SafeBytes<'_>, names: &mut Vec<SmolStr>) -> Option<()> {
+fn read_names(
+    bundle: &FretBundle,
+    ids: SafeBytes<'_>,
+    names: &mut Vec<SmolStr>,
+    catalog_text: &mut CatalogText,
+) -> Option<()> {
     let len = ids.0.len() / 4;
     names.resize_with(len, SmolStr::default);
     for (index, name) in names.iter_mut().enumerate() {
         let text = bundle.string(ids.word(index * 4).ok()?)?;
         if name != text {
-            *name = SmolStr::new(text);
+            *name = if text.len() <= SmolStr::INLINE_CAP {
+                SmolStr::new(text)
+            } else {
+                SmolStr::from(catalog_text.share(text))
+            };
         }
     }
     Some(())

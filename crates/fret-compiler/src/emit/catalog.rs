@@ -43,16 +43,7 @@ pub(super) fn resolve_domains(program: &crate::linker::LinkedProgram, groups: &m
     for group in groups {
         group.domain = program
             .packages
-            .iter()
-            .filter(|package| {
-                package.root.is_empty()
-                    || group
-                        .canonical
-                        .catalog_path
-                        .strip_prefix(&package.root)
-                        .is_some_and(|relative| relative.starts_with('/'))
-            })
-            .max_by_key(|package| package.root.len())
+            .get(group.package)
             .map(|package| package.manifest.name.clone());
     }
 }
@@ -252,7 +243,7 @@ mod tests {
     }
 
     fn group(key: &str, value: &str) -> MessageGroup {
-        MessageGroup::new(key.to_owned(), "en".to_owned(), message(key, value))
+        MessageGroup::new(0, key.to_owned(), "en".to_owned(), message(key, value))
     }
 
     fn string_at<'a>(strings: &'a Strings, bytes: &SafeBytes<'_>, offset: usize) -> &'a str {

@@ -368,6 +368,102 @@ fn warmed_repeated_host_formatting_reuses_long_argument_names_values_and_output(
 }
 
 #[test]
+fn warmed_localized_bindings_reuse_distinct_literal_arguments_without_allocating() {
+    struct Recipients;
+
+    impl Localizer for Recipients {
+        fn revision(&self) -> u64 {
+            0
+        }
+
+        fn locale(&self) -> &str {
+            "en"
+        }
+
+        fn direction(&self) -> Direction {
+            Direction::Ltr
+        }
+
+        fn format(&self, req: &L10nRequest<'_>, out: &mut String) -> bool {
+            use std::fmt::Write;
+
+            let (arg_name, recipient) = match req.key {
+                "first" => (
+                    "first_recipient_localization_name",
+                    "Alice from the product team",
+                ),
+                "second" => (
+                    "second_recipient_localization_name",
+                    "Bob from the engineering team",
+                ),
+                key => panic!("unexpected message key {key}"),
+            };
+            assert_eq!(req.args().len(), 2);
+            let (_, value) = req.args().find(|(name, _)| *name == arg_name).unwrap();
+            assert_eq!(value.as_str(), Some(recipient));
+            let (_, UiValue::I64(count)) = req.args().find(|(name, _)| *name == "count").unwrap()
+            else {
+                panic!("expected an Int count");
+            };
+            write!(out, "{} {count:03}", req.key).unwrap();
+            true
+        }
+    }
+
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        "[package]\nname = 'recipients'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[i18n]\ncanonical = 'en.ftl'\n",
+    );
+    fs.insert_text(
+        "en.ftl",
+        "first = { $first_recipient_localization_name }: { $count }\nsecond = { $second_recipient_localization_name }: { $count }\n",
+    );
+    fs.insert_text(
+        "main.fret",
+        r#"@fret(1)
+extern readonly count: Int = "count"
+export component Main() {
+    col {
+        text &first(t("first", args: { count: count, first_recipient_localization_name: "Alice from the product team" }))
+        text &second(t("second", args: { count: count, second_recipient_localization_name: "Bob from the engineering team" }))
+    }
+}
+"#,
+    );
+    let bundle = FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let count = store.path("count");
+    assert!(store.set(count, UiValue::I64(0)));
+    store.set_localizer(Some(Box::new(Recipients)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[count]),
+        )
+        .unwrap();
+    let first = mount.named_node("first").unwrap();
+    let second = mount.named_node("second").unwrap();
+    for next in 1..8 {
+        assert!(store.set(count, UiValue::I64(next)));
+        mount.flush(&mut tree, &mut store).unwrap();
+    }
+    for next in 8..136 {
+        assert!(store.set(count, UiValue::I64(next)));
+        let frame = measure(|| mount.flush(&mut tree, &mut store).unwrap());
+        assert_eq!(frame.count_total, 0, "frame {next}: {frame:?}");
+        for (node, prefix) in [(first, "first "), (second, "second ")] {
+            let text = tree.text_content(node).unwrap();
+            let count = text.as_str().strip_prefix(prefix).unwrap();
+            assert_eq!(count.parse::<i64>(), Ok(next));
+        }
+    }
+}
+
+#[test]
 fn custom_catalog_live_overrides_real_app_studio_and_game_registry_copy() {
     use fret_compiler::PackageFs;
     use std::{collections::BTreeSet, fs, path::Path};

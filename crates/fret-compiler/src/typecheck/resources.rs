@@ -332,6 +332,7 @@ impl Checker<'_> {
                 .insert((package, key.clone()), id);
             ids.insert(key.clone(), id);
             self.checked.resources.messages.push(MessageGroup::new(
+                package,
                 key,
                 locale.to_owned(),
                 message,

@@ -177,3 +177,96 @@ fn reports_malformed_translation_at_its_ftl_byte_offset() {
         output.diagnostics
     );
 }
+
+#[test]
+fn localization_domain_follows_the_owner_inside_nested_package_roots() {
+    domain_for_nested_catalog("vendor/lib/locales/app/en.ftl", "labels", ".");
+}
+
+#[test]
+fn localization_domains_stay_distinct_when_packages_share_a_catalog_file() {
+    domain_for_nested_catalog("vendor/lib/locales/en.ftl", "labels", ".");
+}
+
+#[test]
+fn localization_domain_for_an_imported_subpath_is_the_manifest_name() {
+    domain_for_nested_catalog("locales/en.ftl", "labels/cards", "./cards");
+}
+
+fn domain_for_nested_catalog(app_catalog: &str, import: &str, export: &str) {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        format!(
+            "{}\n[dependencies]\nlabels = {{ path = 'vendor/lib' }}\n",
+            APP.replace("locales/en.ftl", app_catalog)
+                .replace("locales = [\"fr\"]", "")
+        ),
+    );
+    fs.insert_text(
+        "app/src/main.fret",
+        format!(
+            r#"@fret(1)
+import {{ Label }} from "{import}"
+export component App() {{ col {{ text(t("notice")); Label() }} }}
+"#
+        ),
+    );
+    fs.insert_text(
+        "app/vendor/lib/fret.toml",
+        format!(
+            r#"
+[package]
+name = "labels"
+version = "1.0.0"
+role = "library"
+
+[exports]
+"{export}" = "label.fret"
+
+[i18n]
+canonical = "locales/en.ftl"
+"#
+        ),
+    );
+    fs.insert_text(
+        "app/vendor/lib/label.fret",
+        "@fret(1)\nexport component Label() { text(t(\"notice\")) }\n",
+    );
+    fs.insert_text("app/vendor/lib/locales/en.ftl", "notice = From library\n");
+    fs.insert_text(format!("app/{app_catalog}"), "notice = From app\n");
+
+    let output = compile_package(&fs, "app", None, &CompileOptions::default());
+    let bytes = output
+        .fretb
+        .unwrap_or_else(|| panic!("{:#?}", output.diagnostics));
+    let (_, sections) = verify_fretb_envelope(
+        &bytes,
+        None,
+        &MountProfile::default(),
+        blake3_128_domain,
+        |_, _| false,
+    )
+    .unwrap();
+    let section = |kind| {
+        sections
+            .iter()
+            .flatten()
+            .find(|section| section.kind == kind)
+            .unwrap()
+            .slice(&bytes)
+            .unwrap()
+    };
+    let pool = SafeBytes(section(SectionKind::StringAndSymPool));
+    let catalog = SafeBytes(section(SectionKind::I18nCatalog));
+    assert_eq!(catalog.u32_le(0), Some(2));
+    let domains = [16, 20].map(|offset| {
+        let record = 24 + catalog.u32_le(offset).unwrap() as usize;
+        assert_eq!(string(&pool, catalog.u32_le(record).unwrap()), "notice");
+        string(&pool, catalog.u32_le(record + 12).unwrap())
+    });
+    assert_eq!(
+        BTreeSet::from(domains),
+        BTreeSet::from(["localized_app".to_owned(), "labels".to_owned()])
+    );
+}

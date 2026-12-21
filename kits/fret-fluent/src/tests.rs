@@ -4,7 +4,11 @@ use fluent_bundle::{
     FluentArgs, FluentResource, FluentValue, concurrent::FluentBundle, memoizer::MemoizerKind,
 };
 use fret_core::Direction;
-use fret_data::{UiValue, i18n::Localizer};
+use fret_data::{
+    UiValue,
+    i18n::{LocalizedPart, Localizer},
+};
+use smol_str::SmolStr;
 
 use super::{
     CatalogError, FluentCatalog, FluentInteger, FluentLocalizer, FluentUnsignedInteger,
@@ -67,6 +71,254 @@ fn render(localizer: &FluentLocalizer, message: Message<'_>, args: &[(&str, UiVa
     let mut out = String::new();
     write(localizer, message, args, &mut out).unwrap();
     out
+}
+
+fn write_inline(
+    localizer: &FluentLocalizer,
+    message: Message<'_>,
+    args: &[(&str, UiValue)],
+    names: &[SmolStr],
+    out: &mut Vec<LocalizedPart>,
+) -> bool {
+    localizer.format_inline_message(
+        message,
+        || args.iter().map(|(key, value)| (*key, value)),
+        names,
+        out,
+    )
+}
+
+#[test]
+fn inline_identifier_tags_skip_paired_fallback_across_placeables_without_allocating() {
+    let source = r#"hint = Press <key-cap_2 data-l10n-name = 'accept' /> { $count } <kbd data-l10n-name="cancel">Fallback { $absent } <kbd data-l10n-name="nested">{ $also_absent }</kbd> text</kbd >!"#;
+    let mut catalog = catalog("en", source);
+    catalog.set_use_isolating(false);
+    let localizer = FluentLocalizer::new(catalog);
+    let args = [("count", UiValue::I64(7))];
+    let names = ["accept".into(), "cancel".into()];
+    let expected = [
+        LocalizedPart::Text("Press ".into()),
+        LocalizedPart::Inline("accept".into()),
+        LocalizedPart::Text(" 7 ".into()),
+        LocalizedPart::Inline("cancel".into()),
+        LocalizedPart::Text("!".into()),
+    ];
+    let mut out = Vec::with_capacity(expected.len());
+    assert!(write_inline(
+        &localizer,
+        message("hint"),
+        &args,
+        &names,
+        &mut out
+    ));
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            out.clear();
+            assert!(write_inline(
+                &localizer,
+                message("hint"),
+                &args,
+                &names,
+                &mut out
+            ));
+            assert_eq!(out, expected);
+        }
+    });
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.bytes_total, 0);
+}
+
+#[test]
+fn inline_unsupported_markup_falls_back_atomically() {
+    let names = ["accept".into()];
+    let keep = LocalizedPart::Text("Existing output".into());
+    for markup in [
+        r#"<kbd data-l10n-name="accept" class="key"/>"#,
+        r#"<kbd data-l10n-name="accept">Unclosed"#,
+        r#"<kbd data-l10n-name="accept">Misnested { $missing }</span>"#,
+        r#"<kbd data-l10n-name="unknown"/>"#,
+        "<em>Unsupported</em>",
+    ] {
+        let primary = format!(r#"hint = Lost <kbd data-l10n-name="accept"/> {markup}"#);
+        let mut localizer = FluentLocalizer::new(catalog("en", &primary));
+        let mut out = vec![keep.clone()];
+        assert!(
+            !write_inline(&localizer, message("hint"), &[], &names, &mut out),
+            "{markup}"
+        );
+        assert_eq!(out.as_slice(), std::slice::from_ref(&keep), "{markup}");
+
+        localizer.set_fallbacks([catalog(
+            "en",
+            r#"hint = x<y <kbd data-l10n-name="accept"/>"#,
+        )]);
+        assert!(
+            write_inline(&localizer, message("hint"), &[], &names, &mut out),
+            "{markup}"
+        );
+        assert_eq!(
+            out,
+            [
+                keep.clone(),
+                LocalizedPart::Text("x<y ".into()),
+                LocalizedPart::Inline("accept".into())
+            ]
+        );
+    }
+}
+
+#[test]
+fn full_inline_resolves_references_and_skips_fallback_placeables() {
+    let source = r#"
+-brand = Brand <kbd data-l10n-name="cancel">{ NOT_REGISTERED() }</kbd>
+button = Press { $accept } or { $retry } { $label }
+hint = Use the buttons
+    .short = { -brand } / { button }
+"#;
+    let mut full = FluentCatalog::with_full_resolver("en", [source]).unwrap();
+    full.set_use_isolating(false);
+    full.set_formatter(Some(|value, _| match value {
+        FluentValue::String(text) => Some(format!("[{text}]")),
+        _ => None,
+    }));
+    let mut localizer = FluentLocalizer::new(catalog("en", "hint = Default"));
+    localizer.set_domain("inventory", full, []);
+    let mut out = Vec::new();
+    assert!(write_inline(
+        &localizer,
+        Message {
+            attr: Some("short"),
+            domain: Some("inventory"),
+            ..message("hint")
+        },
+        &[("label", UiValue::from("accept"))],
+        &["accept".into(), "cancel".into(), "retry".into()],
+        &mut out,
+    ));
+    assert_eq!(
+        out,
+        [
+            LocalizedPart::Text("Brand ".into()),
+            LocalizedPart::Inline("cancel".into()),
+            LocalizedPart::Text(" / Press ".into()),
+            LocalizedPart::Inline("accept".into()),
+            LocalizedPart::Text(" or ".into()),
+            LocalizedPart::Inline("retry".into()),
+            LocalizedPart::Text(" [accept]".into()),
+        ]
+    );
+}
+
+#[test]
+fn full_inline_host_functions_and_dynamic_strings_keep_exact_text() {
+    let mut full = FluentCatalog::with_full_resolver("en", ["hint = Original"]).unwrap();
+    full.set_use_isolating(false);
+    let markup = r#"<kbd data-l10n-name="accept"/>"#;
+    full.add_function("HOST", move |args, _| {
+        args.first().cloned().unwrap_or_else(|| markup.into())
+    })
+    .unwrap();
+    let mut localizer = FluentLocalizer::new(full);
+    localizer.add_resource_overriding(
+        r#"hint = { HOST() } / { $value } / { "<kbd data-l10n-name='accept'/>" } / { HOST($accept) } / <kbd data-l10n-name="accept"/>!"#,
+    ).unwrap();
+    let args = [("value", UiValue::from(markup))];
+    let mut out = Vec::new();
+    assert!(write_inline(
+        &localizer,
+        message("hint"),
+        &args,
+        &["accept".into()],
+        &mut out
+    ));
+    assert_eq!(
+        out,
+        [
+            LocalizedPart::Text(
+                format!("{markup} / {markup} / <kbd data-l10n-name='accept'/> / accept / ").into()
+            ),
+            LocalizedPart::Inline("accept".into()),
+            LocalizedPart::Text("!".into()),
+        ]
+    );
+    let plain_args = [
+        ("value", UiValue::from(markup)),
+        ("accept", UiValue::from("accept")),
+    ];
+    assert_eq!(
+        render(&localizer, message("hint"), &plain_args),
+        format!("{markup} / {markup} / <kbd data-l10n-name='accept'/> / accept / {markup}!")
+    );
+}
+
+#[test]
+fn full_inline_resolution_errors_leave_output_and_try_next_catalog() {
+    let source = r#"
+-word = Hello
+hint = { -word } <kbd data-l10n-name="accept"/> { missing }
+invalid = { -word } <kbd data-l10n-name="accept" ignored="true"/>
+choice = { $context ->
+    [shortcut] { -word } <kbd data-l10n-name="accept"/>
+   *[other] { invalid }
+}
+"#;
+    let mut full = FluentCatalog::with_full_resolver("en", [source]).unwrap();
+    full.set_use_isolating(false);
+    let mut localizer = FluentLocalizer::new(full);
+    let names = ["accept".into()];
+    let keep = LocalizedPart::Text("Existing output".into());
+    for key in ["hint", "invalid"] {
+        let mut out = vec![keep.clone()];
+        assert!(!write_inline(
+            &localizer,
+            message(key),
+            &[],
+            &names,
+            &mut out
+        ));
+        assert_eq!(out.as_slice(), std::slice::from_ref(&keep));
+    }
+
+    let mut out = vec![keep.clone()];
+    assert!(write_inline(
+        &localizer,
+        Message {
+            context: Some("shortcut"),
+            ..message("choice")
+        },
+        &[],
+        &names,
+        &mut out
+    ));
+    assert_eq!(
+        out,
+        [
+            keep.clone(),
+            LocalizedPart::Text("Hello ".into()),
+            LocalizedPart::Inline("accept".into())
+        ]
+    );
+
+    localizer.set_fallbacks([catalog(
+        "en",
+        r#"hint = <kbd data-l10n-name="accept"/> Fallback"#,
+    )]);
+    out.truncate(1);
+    assert!(write_inline(
+        &localizer,
+        message("hint"),
+        &[],
+        &names,
+        &mut out
+    ));
+    assert_eq!(
+        out,
+        [
+            keep,
+            LocalizedPart::Inline("accept".into()),
+            LocalizedPart::Text(" Fallback".into())
+        ]
+    );
 }
 
 #[test]

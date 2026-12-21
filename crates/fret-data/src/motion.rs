@@ -156,9 +156,6 @@ impl Effects {
             origin
         };
         for track in &self.animations {
-            if preserve_entrances && track.entering {
-                continue;
-            }
             let previous = old.and_then(|old| old.track(track.name.as_ref()));
             let restart = track.restart.is_some();
             let play = if restart {
@@ -166,6 +163,8 @@ impl Effects {
                     previous.and_then(AnimationTrack::observed_restart),
                     track.observed_restart(),
                 )
+            } else if preserve_entrances && track.entering {
+                false
             } else {
                 previous.is_none_or(|previous| {
                     previous.restart.is_some()

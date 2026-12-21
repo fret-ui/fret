@@ -16,6 +16,7 @@ use fret_loader::{
     NominalTypeKind, TAINT_PUBLIC, TY_ASSET_CUE_ID, TY_BOOL_ID, TY_DURATION_ID, TY_INT_ID,
     TY_NUMBER_ID, TY_U64_ID, resolve_choreography,
 };
+use rustc_hash::FxHashMap;
 use slotmap::Key;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -41,7 +42,14 @@ use super::{
 };
 
 type Site = (u64, SmolStr);
-pub(super) type PreparedChoreography = BTreeMap<Site, Prepared>;
+
+#[derive(Default)]
+pub(super) struct PreparedChoreography {
+    updates: BTreeMap<Site, Prepared>,
+    // Use complete old-to-new correspondence when streaming. The same reload
+    // ordinal can now refer to a different instance after a sibling grows.
+    streaming_sites: Option<BTreeMap<Site, Site>>,
+}
 
 pub(super) struct Declaration {
     site: Site,
@@ -155,17 +163,39 @@ impl MountedBundle {
         previous: &Self,
         (tree, staging): (&mut UiTree, &mut UiTree),
         store: &DataStore,
-        replacement: bool,
+        (replacement, streaming_instances): (bool, Option<&FxHashMap<u64, Option<usize>>>),
         (retained, exits): (impl Fn(usize) -> Option<NodeId>, impl Fn(NodeId) -> bool),
     ) -> Result<PreparedChoreography, BundleError> {
         let playback = store
             .bundle_choreography
             .0
             .get(&(previous.tree, previous.root));
-        let mut prepared = BTreeMap::new();
+        let mut prepared = PreparedChoreography {
+            streaming_sites: streaming_instances.map(|_| BTreeMap::new()),
+            ..Default::default()
+        };
         let initial = Runtime::default();
         for declaration in &self.choreography {
-            let prior = playback.and_then(|playback| playback.players.get(&declaration.site));
+            let prior = if let Some((instances, sites)) =
+                streaming_instances.zip(prepared.streaming_sites.as_mut())
+            {
+                let identity = self.instances[declaration.instance].identity.streaming;
+                instances
+                    .get(&identity)
+                    .copied()
+                    .flatten()
+                    .and_then(|index| {
+                        let site = (
+                            previous.instances[index].identity.reload,
+                            declaration.site.1.clone(),
+                        );
+                        let player = playback?.players.get(&site)?;
+                        sites.insert(site, declaration.site.clone());
+                        Some(player)
+                    })
+            } else {
+                playback.and_then(|playback| playback.players.get(&declaration.site))
+            };
             if !replacement && prior.is_none() {
                 continue;
             }
@@ -218,7 +248,7 @@ impl MountedBundle {
             }
             let next = targets.prepare(runtime, &declaration.program, &observed)?;
             if replacement {
-                prepared.insert(declaration.site.clone(), next);
+                prepared.updates.insert(declaration.site.clone(), next);
             }
         }
         Ok(prepared)
@@ -767,11 +797,16 @@ impl Playback {
                 nodes: &self.nodes,
                 exits: &mut self.exits,
             };
+            let streaming_sites = prepared
+                .as_mut()
+                .and_then(|plan| plan.streaming_sites.take());
             self.players.retain(|site, player| {
-                let reuse = mount
-                    .choreography
-                    .iter()
-                    .find(|decl| &decl.site == site)
+                let next_site = match &streaming_sites {
+                    Some(sites) => sites.get(site),
+                    None => Some(site),
+                };
+                let reuse = next_site
+                    .and_then(|site| mount.choreography.iter().find(|decl| &decl.site == site))
                     .is_some_and(|decl| {
                         player.survives_reload(decl, |generation| {
                             targets.contains(&generation) || output.exits.contains(&generation)
@@ -784,10 +819,16 @@ impl Playback {
                 }
                 reuse
             });
+            if let Some(mut sites) = streaming_sites {
+                self.players = std::mem::take(&mut self.players)
+                    .into_iter()
+                    .filter_map(|(site, player)| Some((sites.remove(&site)?, player)))
+                    .collect();
+            }
         }
         for declaration in &mount.choreography {
             let next = if let Some(prepared) = &mut prepared {
-                let Some(mut next) = prepared.remove(&declaration.site) else {
+                let Some(mut next) = prepared.updates.remove(&declaration.site) else {
                     continue;
                 };
                 next.rebind(|index| generation(mount.nodes[index].node));
@@ -1115,5 +1156,75 @@ impl Output<'_> {
             _ => (),
         }
         true
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+mod tests {
+    use super::*;
+    use crate::runtime::{BundleMountOptions, FretBundle};
+
+    #[test]
+    fn streaming_reload_keeps_the_playback_and_configured_clocks() -> Result<(), BundleError> {
+        let source = r#"@fret(1)
+extern readonly running: Bool
+keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+component Panel() {
+    choreography flow(running) {
+        from false -> true { &item { play fade duration: 200ms curve: .linear } }
+    }
+    frame &item(w: 20px, h: 20px)
+}
+export component Main() {
+    col {
+        col { text("Prose") }
+        Panel()
+    }
+}
+"#;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let paths = [store.path("running")];
+        assert!(store.set(paths[0], false.into()));
+        let options = BundleMountOptions::default().with_extern_paths(&paths);
+        let mut mount = FretBundle::compile_single_module(source)?
+            .mount("Main", &mut tree, &mut store, options)?;
+        let owner = (mount.tree, mount.root);
+        let root = mount.root_instance();
+        let declaration = &mount.choreography[0];
+        let site = declaration.site.clone();
+        let instance = mount
+            .scoped_instance_id(root, mount.instances[declaration.instance].state_scope)
+            .ok_or(rom::INVALID)?;
+        assert!(mount.set_choreography_clock_domain(
+            &tree,
+            &mut store,
+            root,
+            instance,
+            "flow",
+            ClockDomain::Sim
+        ));
+        assert!(store.set(paths[0], true.into()));
+        mount.flush(&mut tree, &mut store)?;
+        assert!(mount.set_choreography_clock_domain(
+            &tree,
+            &mut store,
+            root,
+            instance,
+            "flow",
+            ClockDomain::Real
+        ));
+        let revised = source.replace(r#"text("Prose")"#, r#"text("Prose"); text("More")"#);
+        let next = FretBundle::compile_single_module(&revised)?;
+        mount.reload_streaming(&next, "Main", &mut tree, &mut store, options)?;
+
+        let next_site = &mount.choreography[0].site;
+        assert_ne!(&site, next_site);
+        let playback = &store.bundle_choreography.0[&owner];
+        assert_eq!(playback.players.len(), 1);
+        let player = &playback.players[next_site];
+        assert!(player.runtime.busy());
+        assert_eq!(player.playback_clock, ClockDomain::Sim);
+        assert_eq!(player.clock, ClockDomain::Real);
+        Ok(())
     }
 }
