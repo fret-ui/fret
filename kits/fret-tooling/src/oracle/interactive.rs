@@ -2335,11 +2335,11 @@ mod tests {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::default(),
             1.0,
-            QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(4.0),
-                decoration: Some(ring),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(4.0);
+                paint.decoration = Some(ring);
+            }),
         );
         let pass = inspect_drawlist_focus(
             &tree,
@@ -2364,11 +2364,11 @@ mod tests {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::all(2.0),
             1.0,
-            QuadPaint {
-                border_color: Color::WHITE,
-                corners: Corners::all(0.0),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::WHITE;
+                paint.corners = Corners::all(0.0);
+                paint.decoration = None;
+            }),
         );
         clipped.push(DrawCmd::PopClip);
         let clipped_fail = inspect_drawlist_focus(
@@ -2614,11 +2614,11 @@ mod tests {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::default(),
             1.0,
-            QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(0.0),
-                decoration: Some(ring),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(0.0);
+                paint.decoration = Some(ring);
+            }),
         );
         clipped_ring.push(DrawCmd::PopClip);
         let res = inspect_drawlist_focus(
@@ -2641,11 +2641,11 @@ mod tests {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::all(2.0),
             1.0,
-            QuadPaint {
-                border_color: Color::WHITE,
-                corners: Corners::all(0.0),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::WHITE;
+                paint.corners = Corners::all(0.0);
+                paint.decoration = None;
+            }),
         );
         let sib_res = inspect_drawlist_focus(
             &tree,
@@ -2671,11 +2671,11 @@ mod tests {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::default(),
             1.0,
-            QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(0.0),
-                decoration: Some(ring),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(0.0);
+                paint.decoration = Some(ring);
+            }),
         );
         occluded.push_quad(
             Rect::new(-8.0, -8.0, 120.0, 60.0),
@@ -2708,11 +2708,11 @@ mod tests {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::default(),
             1.0,
-            QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(0.0),
-                decoration: Some(ring),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(0.0);
+                paint.decoration = Some(ring);
+            }),
         );
         translucent.push_quad(
             Rect::new(-8.0, -8.0, 120.0, 60.0),
@@ -2748,11 +2748,11 @@ mod tests {
             Color::from_srgb8(24, 24, 28, 255),
             BorderWidths::default(),
             1.0,
-            QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(0.0),
-                decoration: Some(ring),
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(0.0);
+                paint.decoration = Some(ring);
+            }),
         );
         poly_list.push(DrawCmd::PopClip);
         let poly_res = inspect_drawlist_focus(

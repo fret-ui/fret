@@ -10,7 +10,8 @@ which mount and tooling paths have adopted those APIs.
 
 1. **One paint ABI.** `DrawList` records ordered `DrawCmd` values of at most 64 B.
    `GpuClip` is 112 B, `QuadInstance` is at most 64 B, and `GlyphInstance` is at
-   most 48 B. Frame-local side tables store transforms, materials, and decoration.
+   most 48 B. Frame-local side tables store transforms, materials, decoration,
+   and glyph gradients with their logical text bounds.
    `DrawList::clear` preserves capacity. `DrawList::decoration` borrows contiguous
    shadow and gradient-stop storage. Repeated extraction of unchanged decorated
    geometry allocates zero bytes after warmup. `BorderWidths` describes logical
@@ -20,9 +21,18 @@ which mount and tooling paths have adopted those APIs.
    into `GpuGradientPayload` (176 B) and `GpuBgImagePayload` (48 B). `fret-wgpu`
    binds the records as a read-only SSBO and gates uploads on payload changes.
    `fret-cpu` reads equivalent indexed records from the same list. The context key
-   separates simultaneous themes. A gradient of two to eight stops fits in the
-   quad's draw without an offscreen pass. Color interpolation and compositing use
+   separates simultaneous themes. Quad fills, border gradients, and glyph fills
+   share evaluation of two to eight gradient stops in their primitive draw.
+   A glyph gradient uses the bounds of the full logical text block across
+   lines and shares its atlas with solid text. Text shadows and outlines retain
+   their own colors. Color interpolation and compositing use
    finite premultiplied linear RGBA. [Paint storage ABI](fret-pkg-abi-spec.md#34-cpu-rom-templates-0x07-vs-per-frame-multi-theme-gpu-paintpayloadbuffer-ssbo)
+
+   Quad, texture, and clip contours accept finite `corner_smoothing` in `0..=1`.
+   Zero selects the original circular arc. Positive values use a superellipse
+   with continuous curvature at the straight edges. The CPU and GPU normalize
+   the signed distance by its gradient magnitude for analytic antialiasing.
+   Padding clips and hit testing use the same corner contour.
 3. **Surface coordinates.** `fret_render::SurfaceMapping` maps logical pixels
    (`(0, 0)` at top left) to the physical content rectangle. `UiScalePolicy`
    resolves the mapping and `ViewportMetrics::from(mapping)` takes its layout

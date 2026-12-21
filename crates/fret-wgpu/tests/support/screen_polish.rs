@@ -42,11 +42,11 @@ fn fractional_dpi_keeps_shared_panel_edges_and_hairlines_on_the_same_pixels() {
             GREEN,
             fret_render::BorderWidths::all(1.0),
             1.0,
-            fret_render::QuadPaint {
-                border_color: Color::WHITE,
-                corners: Corners::default(),
-                decoration: None,
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::WHITE;
+                paint.corners = Corners::default();
+                paint.decoration = None;
+            }),
         );
         commands.push(quad(
             Rect::new(59.6 / scale_factor, 18.0 / scale_factor, 0.5, 8.0),
@@ -79,11 +79,11 @@ fn fractional_dpi_keeps_shared_panel_edges_and_hairlines_on_the_same_pixels() {
             Color::BLACK,
             fret_render::BorderWidths::default(),
             1.0,
-            fret_render::QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::default(),
-                decoration: Some(gradient),
-            },
+            fret_render::QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::default();
+                paint.decoration = Some(gradient);
+            }),
         );
         let stats = renderer
             .prepare(&mut state, &queue, &commands, TARGET, surface)
@@ -155,11 +155,10 @@ fn root_offscreen_borders_and_hard_inset_rings_match_cpu_at_fractional_dpi() {
                 GREEN,
                 BorderWidths::all(1.0),
                 1.0,
-                QuadPaint {
-                    border_color: RED,
-                    decoration: Some(decoration),
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| {
+                    paint.border_color = RED;
+                    paint.decoration = Some(decoration);
+                }),
             );
         }
         gpu.prepare(&mut state, &queue, &list, target, surface)
@@ -248,10 +247,7 @@ fn fractional_dpi_snaps_clip_texture_icon_and_backdrop_bounds_together() {
             texture,
             UvRect::FULL,
             GREEN,
-            fret_render::TexturePaint {
-                corners,
-                ..Default::default()
-            },
+            fret_render::TexturePaint::default().with(|paint| paint.corners = corners),
         );
         list.push_external_texture(
             rect(72.0, 8.0, 24.0, 24.0),

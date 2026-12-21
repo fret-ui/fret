@@ -257,6 +257,7 @@ impl WgpuUiRenderer {
                             snap,
                             projected,
                             indexed_gradient: gradient.is_some(),
+                            corner_smoothing: paint.corner_smoothing,
                         },
                     );
                     let mut key = BatchKey::quad(quad_pipeline(style.effects, gradient), transform);
@@ -329,8 +330,7 @@ impl WgpuUiRenderer {
                         }
                         let clip = geometry.texture_clip(
                             clip,
-                            bounds,
-                            corners,
+                            fret_render::ClipBox::new(bounds, corners),
                             transform,
                             screen_scale,
                             limits.max_clip_paths,
@@ -392,8 +392,8 @@ impl WgpuUiRenderer {
                         u32::from(paint.sampling == fret_render::TextureSampling::Nearest) << 11;
                     let clip = geometry.texture_clip(
                         clip,
-                        bounds,
-                        paint.corners,
+                        fret_render::ClipBox::new(bounds, paint.corners)
+                            .with_corner_smoothing(paint.corner_smoothing),
                         transform,
                         screen_scale,
                         limits.max_clip_paths,
@@ -436,9 +436,16 @@ impl WgpuUiRenderer {
                     offset,
                     stroke_width,
                     tint_color_glyphs,
+                    gradient,
                 } => {
                     let raw_source = source;
                     let source = resolve_glyph_run(list, source)?;
+                    let gradient = gradient
+                        .map(|id| {
+                            list.glyph_gradient(id)
+                                .ok_or(RenderError::InvalidDrawPayload)
+                        })
+                        .transpose()?;
                     let run_start = glyph_position;
                     if let GlyphSource::Text(glyphs, _) = source {
                         glyph_position += glyphs.len();
@@ -462,6 +469,15 @@ impl WgpuUiRenderer {
                     pass.consulted_atlas = true;
                     let private = matches!(source, GlyphSource::Text(_, true));
                     let base_color = color.to_array();
+                    let gradient = gradient.filter(|(gradient, bounds)| {
+                        !gradient.stops().is_empty()
+                            && bounds.width > 0.0
+                            && bounds.height > 0.0
+                            && [bounds.x, bounds.y, bounds.width, bounds.height]
+                                .into_iter()
+                                .all(f32::is_finite)
+                    });
+                    let mut gradient_handles = [None; 2];
                     let clipped_bounds = |geometry: &Geometry, bounds| {
                         geometry.clipped_bounds(Bounds::from_rect(bounds), clip, transform)
                     };
@@ -488,15 +504,31 @@ impl WgpuUiRenderer {
                                 clip,
                                 clipped,
                                 None,
-                                |_, clip| GlyphInstance {
-                                    bounds: tile.bounds,
-                                    color: glyph_color,
-                                    meta: [
-                                        clip,
-                                        tile.texels[0],
-                                        tile.texels[1],
-                                        mask.bits() | (tile.array_layer << 16),
-                                    ],
+                                |geometry, glyph_clip| {
+                                    let mut flags = mask.bits() | (tile.array_layer << 16);
+                                    let mut handle = glyph_clip;
+                                    if let Some((gradient, bounds)) = gradient
+                                        && mask.kind() != GlyphMaskKind::ColorBitmap
+                                    {
+                                        // A run has at most one clip chain and an unclipped fast path.
+                                        let index = usize::from(glyph_clip != 0);
+                                        handle =
+                                            *gradient_handles[index].get_or_insert_with(|| {
+                                                geometry.instances.write_extra(|words| {
+                                                    let header = words.len();
+                                                    words.push([glyph_clip, 0, 0, 0]);
+                                                    words.push(bytemuck::cast(bounds));
+                                                    words[header][1] =
+                                                        quad_style::write_gradient(words, gradient);
+                                                })
+                                            });
+                                        flags |= GlyphInstance::GRADIENT_FLAG;
+                                    }
+                                    GlyphInstance {
+                                        bounds: tile.bounds,
+                                        color: glyph_color,
+                                        meta: [handle, tile.texels[0], tile.texels[1], flags],
+                                    }
                                 },
                             );
                             stats.glyph_instances += 1;
@@ -1190,18 +1222,12 @@ mod tests {
             (0.0, QuadPaint::default()),
             (
                 16.0,
-                QuadPaint {
-                    corners: Corners::all(4.0),
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| paint.corners = Corners::all(4.0)),
             ),
             (20.0, QuadPaint::default()),
             (
                 40.0,
-                QuadPaint {
-                    border_color: Color::WHITE,
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| paint.border_color = Color::WHITE),
             ),
         ] {
             list.push_quad(

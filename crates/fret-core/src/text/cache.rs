@@ -390,6 +390,15 @@ impl CachedTextLayout {
         text_block(&self.layout, line_count(&self.layout, limit), self.cap_trim)
     }
 
+    fn gradient_bounds(&self, style: ResolvedTextStyle<'_>, editing: bool) -> Rect {
+        if style.gradient.is_none() {
+            return Rect::default();
+        }
+        let block = self.block(editing);
+        let [left, right] = self.text_x;
+        Rect::new(left, block.top_trim, right - left, block.height)
+    }
+
     fn origin(
         &self,
         align: TextVerticalAlign,
@@ -3262,6 +3271,7 @@ impl TextLayoutCache {
             let origin = origin_for(entry, [0.0; 2], false, align);
             GlyphPaint {
                 origin,
+                gradient_bounds: entry.gradient_bounds(style, false),
                 glide_scale,
                 style,
                 opacity,
@@ -3352,6 +3362,7 @@ impl TextLayoutCache {
             entry,
             GlyphPaint {
                 origin,
+                gradient_bounds: entry.gradient_bounds(style, preserve),
                 glide_scale,
                 style,
                 opacity,
@@ -3398,6 +3409,7 @@ impl TextLayoutCache {
                 hint,
                 GlyphPaint {
                     origin,
+                    gradient_bounds: hint.gradient_bounds(style, false),
                     glide_scale,
                     style,
                     opacity: hint_opacity,

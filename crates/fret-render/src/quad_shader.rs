@@ -87,17 +87,44 @@ fn fret_corner_radius(p: vec2<f32>, radii: vec4<f32>) -> f32 {
                   select(radii.w, radii.z, p.x >= 0.0), p.y >= 0.0);
 }
 
+// A corner exponent in [2, 6] occupies 24 bits relative to the bit pattern of 2.0.
+// The low eight bits remain flags. Square hard clips use bit eight with no exponent.
+fn fret_corner_exponent(flags: u32) -> f32 {
+    return bitcast<f32>(0x40000000u + (flags >> 8u));
+}
+
+// Signed distance and outward normal. Normalize the implicit L^n radius by its
+// gradient so the pixel footprint is measured in the same units at every angle.
+fn fret_superellipse_edge(q: vec2<f32>, r: vec2<f32>, exponent: f32) -> vec3<f32> {
+    let shortest = min(r.x, r.y);
+    let weights = shortest / r;
+    let scaled = q * weights;
+    let span = max(scaled.x, scaled.y);
+    if span <= 0.0 { return vec3<f32>(-shortest, 1.0, 0.0); }
+    let unit = scaled / span;
+    let power = pow(unit, vec2<f32>(exponent));
+    let norm = pow(power.x + power.y, 1.0 / exponent);
+    let gradient = pow(unit / norm, vec2<f32>(exponent - 1.0)) * weights;
+    let magnitude = max(length(gradient), 1e-20);
+    return vec3<f32>((span * norm - shortest) / magnitude, gradient / magnitude);
+}
+
 // Signed distance and the local normal's footprint in one framebuffer pixel.
 fn fret_round_contour(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>,
-                      pixel_to_local: mat2x2<f32>) -> vec2<f32> {
+                      exponent: f32, pixel_to_local: mat2x2<f32>) -> vec2<f32> {
     let radius = clamp(fret_corner_radius(p, radii), 0.0, min(half_size.x, half_size.y));
     let q = abs(p) - half_size + radius;
+    let signs = select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    if exponent > 2.0 && radius > 0.0 && all(q > vec2<f32>(0.0)) {
+        let edge = fret_superellipse_edge(q, vec2<f32>(radius), exponent);
+        return vec2<f32>(edge.x, max(length((edge.yz * signs) * pixel_to_local), 0.00001));
+    }
     let outside = max(q, vec2<f32>(0.0));
     let outer_distance = length(outside);
     let distance = outer_distance + min(max(q.x, q.y), 0.0) - radius;
     var normal = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
     if outer_distance > 0.0 { normal = outside / outer_distance; }
-    normal *= select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    normal *= signs;
     return vec2<f32>(distance, max(length(normal * pixel_to_local), 0.00001));
 }
 
@@ -132,12 +159,12 @@ fn fret_decode_inset(encoded: u32) -> f32 {
 }
 
 fn fret_padding_contour(point: vec2<f32>, size: vec2<f32>, radii: FretRadii,
-                        pixel_to_local: mat2x2<f32>) -> vec2<f32> {
+                        exponent: f32, pixel_to_local: mat2x2<f32>) -> vec2<f32> {
     let far = size - point;
     let dx = vec4<f32>(point.x, far.x, far.x, point.x);
     let dy = vec4<f32>(point.y, point.y, far.y, far.y);
     let half_size = size * 0.5;
-    var contour = fret_round_contour(point - half_size, half_size, vec4<f32>(0.0), pixel_to_local);
+    var contour = fret_round_contour(point - half_size, half_size, vec4<f32>(0.0), 2.0, pixel_to_local);
     let min_radius = max(1e-6 * max(size.x, size.y), 1e-18);
     for (var i = 0u; i < 4u; i += 1u) {
         let r = vec2<f32>(radii.x[i], radii.y[i]);
@@ -146,7 +173,11 @@ fn fret_padding_contour(point: vec2<f32>, size: vec2<f32>, radii: FretRadii,
             var distance: f32;
             var normal: vec2<f32>;
             let shortest = min(r.x, r.y);
-            if shortest <= min_radius {
+            if exponent > 2.0 {
+                let edge = fret_superellipse_edge(q, r, exponent);
+                distance = edge.x;
+                normal = edge.yz;
+            } else if shortest <= min_radius {
                 // Scale the normal by the short radius before normalizing it. A thin
                 // ellipse can still cover several device pixels after a transform.
                 let weights = shortest / r;
@@ -259,10 +290,7 @@ fn fret_clip_coverage(input: FretVertex, handle: u32) -> f32 {
             let ly = fret_clip_local(clip, dy);
             let polygon = (clip.refs.y & FRET_POLYGON_CLIP) != 0u;
             var shape_coverage: f32;
-            if (clip.refs.y & FRET_HARD_BOX_CLIP) != 0u {
-                let point = local.xy / local.z - clip.bounds.xy;
-                shape_coverage = select(0.0, 1.0, all(point >= vec2<f32>(0.0)) && all(point < clip.bounds.zw));
-            } else if polygon || any(clip.radii > vec4<f32>(0.0)) {
+            if polygon || any(clip.radii > vec4<f32>(0.0)) {
                 let point = local.xy / local.z;
                 let footprint = mat2x2<f32>((lx.xy - point * lx.z) / local.z,
                                              (ly.xy - point * ly.z) / local.z);
@@ -272,13 +300,18 @@ fn fret_clip_coverage(input: FretVertex, handle: u32) -> f32 {
                     let insets = vec4<f32>(fret_decode_inset(clip.refs.z), fret_decode_inset(clip.refs.z >> 16u),
                                            fret_decode_inset(clip.refs.w), fret_decode_inset(clip.refs.w >> 16u));
                     let radii = fret_padding_radii(clip.bounds.zw, clip.radii, insets);
-                    let contour = fret_padding_contour(point - clip.bounds.xy, clip.bounds.zw, radii, footprint);
+                    let contour = fret_padding_contour(point - clip.bounds.xy, clip.bounds.zw, radii,
+                                                       fret_corner_exponent(clip.refs.y), footprint);
                     shape_coverage = clamp(0.5 - contour.x / fret_clip_aa(clip, contour.y), 0.0, 1.0);
                 } else {
                     let half_size = 0.5 * clip.bounds.zw;
-                    let contour = fret_round_contour(point - clip.bounds.xy - half_size, half_size, clip.radii, footprint);
+                    let contour = fret_round_contour(point - clip.bounds.xy - half_size, half_size, clip.radii,
+                                                     fret_corner_exponent(clip.refs.y), footprint);
                     shape_coverage = clamp(0.5 - contour.x / fret_clip_aa(clip, contour.y), 0.0, 1.0);
                 }
+            } else if (clip.refs.y & FRET_HARD_BOX_CLIP) != 0u {
+                let point = local.xy / local.z - clip.bounds.xy;
+                shape_coverage = select(0.0, 1.0, all(point >= vec2<f32>(0.0)) && all(point < clip.bounds.zw));
             } else if (clip.refs.y & FRET_AFFINE_BOX_CLIP) != 0u {
                 shape_coverage = fret_affine_box_clip_coverage(clip, local, lx, ly);
             } else {

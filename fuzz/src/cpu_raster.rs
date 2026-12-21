@@ -169,6 +169,7 @@ pub fn cpu_raster(input: &[u8]) -> Option<CpuRasterReport> {
                     offset: [extreme_f32(b, a), extreme_f32(c, b)],
                     stroke_width: extreme_f32(a, c),
                     tint_color_glyphs: c & 2 != 0,
+                    gradient: None,
                 });
             }
             4 => {

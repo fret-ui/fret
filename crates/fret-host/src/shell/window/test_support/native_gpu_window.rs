@@ -149,11 +149,11 @@ fn native_unorm_pass_matches_the_srgb_swapchain_pixel() {
         Color::from_srgb8(golden[0], golden[1], golden[2], golden[3]),
         Default::default(),
         1.0,
-        fret_render::QuadPaint {
-            border_color: Color::TRANSPARENT,
-            corners: Default::default(),
-            decoration: None,
-        },
+        fret_render::QuadPaint::default().with(|paint| {
+            paint.border_color = Color::TRANSPARENT;
+            paint.corners = Default::default();
+            paint.decoration = None;
+        }),
     );
 
     let [unorm, srgb] = [vec![Rgba8Unorm], vec![Rgba8Unorm, Rgba8UnormSrgb]].map(|formats| {

@@ -70,10 +70,7 @@ fn implicit_texture_clips_share_admission_with_explicit_clips() {
                 id,
                 UvRect::FULL,
                 UiColor::WHITE,
-                TexturePaint {
-                    corners,
-                    ..Default::default()
-                },
+                TexturePaint::default().with(|paint| paint.corners = corners),
             );
         }
         assert!(matches!(

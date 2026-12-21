@@ -192,6 +192,7 @@ fn glyph_scale_animation_reuses_masks_and_keeps_resting_dpr_size() {
                 subpixel_x: 0,
                 hint_mode: false,
             },
+            false,
         );
         assert!(cache.entries.contains_key(&resting_key), "DPR {dpr}");
 
@@ -359,7 +360,7 @@ fn clipped_ink_respects_the_resident_byte_budget() {
                 .glyph_for_replay(
                     SCOPE,
                     glyph,
-                    ([0.0; 2], 0.0),
+                    ([0.0; 2], 0.0, false),
                     (Affine2d::IDENTITY, 1.0, SnapMode::Preserve, [0.0; 2]),
                     &fonts,
                     Some(GlyphReplay {

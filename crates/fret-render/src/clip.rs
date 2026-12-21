@@ -308,6 +308,15 @@ impl ClipShape {
     ) -> Self {
         Self::Box(ClipBox::padding_box(bounds, corners, border, axes))
     }
+
+    /// Applies continuous corner curvature to a box clip. Polygon clips are unchanged.
+    #[must_use]
+    pub fn with_corner_smoothing(self, smoothing: f32) -> Self {
+        match self {
+            Self::Box(clip) => Self::Box(clip.with_corner_smoothing(smoothing)),
+            Self::Polygon(_) => self,
+        }
+    }
 }
 
 /// A rectangular or rounded clip with optional padding insets and open axes.
@@ -317,6 +326,8 @@ pub struct ClipBox {
     pub bounds: Rect,
     /// Corner radii of the outer box in logical pixels.
     pub corners: Corners,
+    /// Continuous corner curvature, where zero preserves circular arcs exactly.
+    pub corner_smoothing: f32,
     border: BorderWidths,
     axes: [bool; 2],
     host_boundary: bool,
@@ -348,9 +359,22 @@ impl ClipBox {
             bounds,
             corners,
             border,
+            corner_smoothing: 0.0,
             axes,
             host_boundary: false,
         }
+    }
+
+    /// Applies finite continuous corner curvature in `0.0..=1.0`.
+    #[must_use]
+    pub fn with_corner_smoothing(mut self, smoothing: f32) -> Self {
+        self.corner_smoothing = corner_smoothing(smoothing);
+        self
+    }
+
+    /// Tests a point against the unsnapped contour.
+    pub fn contains(self, point: [f32; 2]) -> bool {
+        self.resolve(None).contains(point)
     }
 
     /// Replaces the outer bounds and resolves the painted border widths at this density.
@@ -371,6 +395,7 @@ impl ClipBox {
             mut bounds,
             corners,
             mut border,
+            corner_smoothing: smoothing,
             axes,
             host_boundary,
         } = self;
@@ -433,6 +458,7 @@ impl ClipBox {
         ClipContour {
             bounds,
             radii,
+            corner_smoothing: corner_smoothing(smoothing),
             insets,
             axes,
             hard: host_boundary,
@@ -445,6 +471,7 @@ impl ClipBox {
     pub(crate) fn fingerprint(self, hash: &mut impl Hasher) {
         hash.write(bytemuck::bytes_of(&self.bounds));
         hash.write(bytemuck::bytes_of(&self.corners));
+        self.corner_smoothing.to_bits().hash(hash);
         hash.write(bytemuck::bytes_of(&self.border));
         self.axes.hash(hash);
         self.host_boundary.hash(hash);
@@ -538,6 +565,7 @@ impl ClipPolygon {
         ClipContour {
             bounds: self.bounds,
             radii: [0.0; 4],
+            corner_smoothing: 0.0,
             insets: [0; 2],
             axes: [true; 2],
             hard: false,
@@ -560,6 +588,8 @@ pub struct ClipContour<'a> {
     pub bounds: Rect,
     /// Corner bases in top-left, top-right, bottom-right, bottom-left order.
     pub radii: [f32; 4],
+    /// Continuous corner curvature shared by rasterization and hit testing.
+    pub corner_smoothing: f32,
     /// Two pairs of half-precision deductions, left/right and top/bottom.
     pub insets: [u32; 2],
     /// Whether clipping is enabled along the X and Y axes, respectively.
@@ -724,7 +754,9 @@ impl<'a> ClipContour<'a> {
         let dy = [bottom, bottom, top, top];
         (0..4).all(|i| {
             let (x, y) = (rx[i] * scale, ry[i] * scale);
-            dx[i] >= x || dy[i] >= y || (1.0 - dx[i] / x).powi(2) + (1.0 - dy[i] / y).powi(2) < 1.0
+            dx[i] >= x
+                || dy[i] >= y
+                || corner_norm(1.0 - dx[i] / x, 1.0 - dy[i] / y, self.corner_smoothing) < 1.0
         })
     }
 
@@ -755,8 +787,37 @@ impl<'a> ClipContour<'a> {
                 return true;
             }
             let (x, y) = (1.0 - dx[i] / rx, 1.0 - dy[i] / ry);
-            x * x + y * y <= 1.0
+            corner_norm(x, y, self.corner_smoothing) <= 1.0
         })
+    }
+}
+
+/// Sanitizes authored or host-supplied continuous corner curvature.
+pub fn corner_smoothing(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn corner_norm(x: f32, y: f32, smoothing: f32) -> f32 {
+    if smoothing == 0.0 {
+        x * x + y * y
+    } else {
+        let exponent = corner_exponent(smoothing);
+        x.powf(exponent) + y.powf(exponent)
+    }
+}
+
+/// The superellipse exponent. Exponents above two join straight sides with zero curvature.
+#[doc(hidden)]
+pub fn corner_exponent(smoothing: f32) -> f32 {
+    let smoothing = corner_smoothing(smoothing);
+    if smoothing > 0.0 {
+        (2.0 + 4.0 * smoothing).max(f32::from_bits(2.0_f32.to_bits() + 1))
+    } else {
+        2.0
     }
 }
 
@@ -853,6 +914,41 @@ mod tests {
                 Rect::new(1.0, -2.0, 8.0, 8.0)
             );
         }
+    }
+
+    #[test]
+    fn smooth_hit_contours_widen_monotonically_and_keep_padding_insets() {
+        let bounds = Rect::new(0.0, 0.0, 80.0, 60.0);
+        let corners = Corners::all(20.0);
+        let circle = ClipBox::new(bounds, corners);
+        let continuous = circle.with_corner_smoothing(0.6);
+        let squircle = circle.with_corner_smoothing(1.0);
+        for (point, hits) in [
+            ([6.0, 6.0], [true, true, true]),
+            ([4.0, 4.0], [false, true, true]),
+            ([2.5, 2.5], [false, false, true]),
+            ([0.0, 0.0], [false, false, false]),
+            ([20.0, 0.0], [true, true, true]),
+        ] {
+            assert_eq!(
+                [circle, continuous, squircle].map(|clip| clip.contains(point)),
+                hits
+            );
+        }
+        let padding = ClipBox::padding_box(
+            bounds,
+            corners,
+            BorderWidths([4.0, 3.0, 8.0, 3.0]),
+            [true; 2],
+        );
+        let shoulder = [7.2, 10.4];
+        assert!(!padding.contains(shoulder));
+        assert!(padding.with_corner_smoothing(0.6).contains(shoulder));
+        assert!(!padding.with_corner_smoothing(1.0).contains([6.0, 7.99]));
+        assert_eq!(circle.with_corner_smoothing(-1.0), circle);
+        assert_eq!(circle.with_corner_smoothing(f32::NAN), circle);
+        assert_eq!(circle.with_corner_smoothing(f32::INFINITY), circle);
+        assert_eq!(circle.with_corner_smoothing(20.0), squircle);
     }
 
     #[test]

@@ -711,6 +711,7 @@ pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
         | "x"
         | "y" => TY_LENGTH_ID,
         "color" | "border_color" | "tint" | "fill" => TY_COLOR_ID,
+        "text_gradient" | "border_gradient" => nullable(TY_GRADIENT_ID),
         "fallback_color" => nullable(TY_COLOR_ID),
         "min_lines" | "font_weight" | "max_lines" | "iterations_count" | "grid_col"
         | "grid_row" | "col_span" | "row_span" | "max_length" => TY_INT_ID,
@@ -721,7 +722,7 @@ pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
         "opacity" | "scale" | "scale_x" | "scale_y" | "inset_scale" | "origin_x" | "origin_y" => {
             TY_NUMBER_ID
         }
-        "ratio" => TY_RATIO_ID,
+        "ratio" | "corner_smoothing" => TY_RATIO_ID,
         "line_height" => TY_RATIO_SCALE_ID,
         "rotate" | "radial_start_angle" => TY_ANGLE_ID,
         "font_family" => TY_STRING_ID,

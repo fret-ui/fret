@@ -415,10 +415,7 @@ mod tests {
         let bounds = Rect::new(0.0, 0.0, 4.0, 4.0);
         for sampling in [TextureSampling::Linear, TextureSampling::Nearest] {
             let mut list = DrawList::new();
-            let paint = TexturePaint {
-                sampling,
-                ..TexturePaint::default()
-            };
+            let paint = TexturePaint::default().with(|paint| paint.sampling = sampling);
             list.push_fitted_sprite(
                 bounds,
                 id,

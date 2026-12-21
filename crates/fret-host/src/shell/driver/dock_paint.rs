@@ -11,7 +11,7 @@ use fret_dockspace::dockspace_chrome::{
 use fret_dockspace::{DockPainter, PanePlacement, SolvedOpenPopup, TabLabelMeasurer};
 use fret_render::{
     Affine2d, BorderWidths, BoxShadow, ClipShape, Color, Corners, DrawCmd, DrawList,
-    QuadDecoration, QuadDecorationView, QuadPaint, Rect, SnapMode, SurfaceMapping,
+    QuadDecorationView, QuadPaint, Rect, SnapMode, SurfaceMapping,
 };
 
 use super::super::{DockTabIndicatorPlacement, HostError};
@@ -189,11 +189,11 @@ impl<F> Painter<'_, F> {
             card.bounds,
             self.palette.chrome,
             card.border,
-            QuadPaint {
-                border_color: card.color,
-                corners: card.corners,
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = card.color;
+                paint.corners = card.corners;
+                paint.decoration = None;
+            }),
             self.palette.group_shadow.map(|color| BoxShadow {
                 offset: [0., 2.],
                 blur: 6.,
@@ -232,10 +232,12 @@ impl<F> Painter<'_, F> {
             );
         }
         if let Some(shadow) = shadow {
-            paint.decoration = Some(self.list.push_decoration_view(QuadDecorationView {
-                shadows: std::slice::from_ref(&shadow),
-                ..QuadDecoration::default().as_view()
-            }));
+            paint.decoration = Some(
+                self.list.push_decoration_view(
+                    QuadDecorationView::default()
+                        .with(|decoration| decoration.shadows = std::slice::from_ref(&shadow)),
+                ),
+            );
         }
         self.list.push_quad(bounds, color, border, 1.0, paint);
     }
@@ -255,11 +257,11 @@ impl<F> Painter<'_, F> {
             rect(bounds),
             color,
             BorderWidths::all(1.0),
-            QuadPaint {
-                border_color: border,
-                corners: Corners::all(4.0),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = border;
+                paint.corners = Corners::all(4.0);
+                paint.decoration = None;
+            }),
             None,
         );
     }
@@ -269,11 +271,11 @@ impl<F> Painter<'_, F> {
             rect(bounds),
             self.theme().preview,
             BorderWidths::all(1.5),
-            QuadPaint {
-                border_color: self.theme().preview_border,
-                corners: Corners::all(4.0),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = self.theme().preview_border;
+                paint.corners = Corners::all(4.0);
+                paint.decoration = None;
+            }),
             None,
         );
     }
@@ -386,11 +388,11 @@ impl<F> Painter<'_, F> {
             face,
             fill,
             BorderWidths::all(if active { 1.75 } else { 1.0 }),
-            QuadPaint {
-                border_color,
-                corners: Corners::all(6.0),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = border_color;
+                paint.corners = Corners::all(6.0);
+                paint.decoration = None;
+            }),
             Some(BoxShadow {
                 offset: [0.0, 1.0],
                 blur: 4.0,
@@ -405,22 +407,22 @@ impl<F> Painter<'_, F> {
             cue_rect,
             Color::TRANSPARENT,
             BorderWidths::all(1.0),
-            QuadPaint {
-                border_color: cue_color,
-                corners: Corners::all(2.0),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = cue_color;
+                paint.corners = Corners::all(2.0);
+                paint.decoration = None;
+            }),
             None,
         );
         self.quad(
             emphasis_rect,
             cue_color,
             BorderWidths::default(),
-            QuadPaint {
-                border_color: Color::TRANSPARENT,
-                corners: Corners::all(1.0),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = Color::TRANSPARENT;
+                paint.corners = Corners::all(1.0);
+                paint.decoration = None;
+            }),
             None,
         );
     }
@@ -542,10 +544,7 @@ impl<F> Painter<'_, F> {
                 dot,
                 self.palette.dirty_indicator_for(fill),
                 BorderWidths::default(),
-                QuadPaint {
-                    corners: Corners::all(dot.width * 0.5),
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| paint.corners = Corners::all(dot.width * 0.5)),
                 None,
             );
             #[cfg(feature = "backend-cpu")]
@@ -630,11 +629,11 @@ impl<F> Painter<'_, F> {
             bounds,
             self.palette.tooltip_fill.unwrap_or(self.palette.selected),
             BorderWidths::all(1.),
-            QuadPaint {
-                border_color: self.palette.guide_border,
-                corners: Corners::all(5.),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = self.palette.guide_border;
+                paint.corners = Corners::all(5.);
+                paint.decoration = None;
+            }),
             Some(BoxShadow {
                 offset: [0., 2.],
                 blur: 5.,
@@ -764,10 +763,7 @@ where
                 card.bounds,
                 Color::from_linear(backdrop.r, backdrop.g, backdrop.b, 1.),
                 Default::default(),
-                QuadPaint {
-                    corners: card.corners,
-                    ..Default::default()
-                },
+                QuadPaint::default().with(|paint| paint.corners = card.corners),
                 None,
             );
         } else if !dock.open || !self.cards() && self.palette.canvas_backdrop.is_none() {
@@ -1582,7 +1578,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
     let mut focus = DrawList::new();
     let control = Rect::new(4.0, 1.0, 19.0, 16.0);
     focus.push(DrawCmd::PushClip(ClipShape::rect(control)));
-    let mut ring = QuadDecoration::default();
+    let mut ring = fret_render::QuadDecoration::default();
     ring.ring_color = Color::WHITE;
     ring.ring_width = 3.0;
     ring.ring_offset = 1.0;
@@ -1592,10 +1588,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
         Color::BLACK,
         Default::default(),
         1.0,
-        QuadPaint {
-            decoration: Some(decoration),
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
     );
     focus.push(DrawCmd::PopClip);
     compose_pane(&mut list, &focus, pane, |id| id).unwrap();
@@ -1649,10 +1642,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
                     Color::BLACK,
                     Default::default(),
                     1.,
-                    QuadPaint {
-                        decoration: Some(decoration),
-                        ..Default::default()
-                    },
+                    QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
                 );
                 compose_pane(list, &contents, placement, |id| id)
             },

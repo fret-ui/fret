@@ -301,7 +301,7 @@ impl MountedBundle {
             typography.publish_names(tree);
             tree.set_node_typography_reset(id, typography_reset);
             tree.project_node_typography(id, typography.metrics, typography.overrides);
-            tree.set_node_text_paints(id, typography.stroke, typography.shadow);
+            typography.publish_paints(tree, id);
             match text {
                 Some(StagedEditorText::Public(text)) => {
                     let reference = fret_core::runtime::StrRef::from_rom(0, text.len() as u32)
@@ -2601,7 +2601,7 @@ impl<'a> Projection<'a> {
         tree.set_split_lead(node, split_lead).map_err(tree_error)?;
         tree.project_node_typography(node, self.typography.metrics, self.typography.overrides);
         tree.set_node_typography_reset(node, self.typography_reset);
-        tree.set_node_text_paints(node, self.typography.stroke, self.typography.shadow);
+        self.typography.publish_paints(tree, node);
         if let Some(config) = self.editor {
             tree.set_text_input(node, Some(config));
         }

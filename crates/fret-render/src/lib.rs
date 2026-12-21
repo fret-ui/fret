@@ -35,12 +35,13 @@ mod visual;
 pub use batching::{BatchBreakCounts, BatchBreakReason};
 pub use clip::{
     ClipBox, ClipContour, ClipPolygon, ClipShape, MAX_CLIP_POLYGON_VERTICES, PixelSnap,
+    corner_exponent, corner_smoothing,
 };
 pub use color_matrix::ColorMatrix;
 pub use damage::{DamageHistory, DamageRegion};
 pub use draw_list::{
     BgImagePaint, ClipPolygonId, DrawCmd, DrawList, DrawListCacheKey, DrawListReplayError,
-    FontScope, GlyphModulation, GlyphRunSource, LayerEffectId, MaterialPayload,
+    FontScope, GlyphGradientId, GlyphModulation, GlyphRunSource, LayerEffectId, MaterialPayload,
     MaterialPayloadError, QuadDecorationId, QuadPaint, QuadPaintId, ResolvedDrawCmd, SnapMode,
     TexturePaint, TexturePaintId, TransformId, next_font_namespace,
 };

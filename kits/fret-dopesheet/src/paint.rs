@@ -395,11 +395,11 @@ fn panel(out: &mut DrawList, r: Rect, fill: Color, edge: Color, width: f32, radi
             fill,
             BorderWidths::all(width),
             1.0,
-            QuadPaint {
-                border_color: edge,
-                corners: Corners::all(radius),
-                decoration: None,
-            },
+            QuadPaint::default().with(|paint| {
+                paint.border_color = edge;
+                paint.corners = Corners::all(radius);
+                paint.decoration = None;
+            }),
         );
     }
 }

@@ -3056,11 +3056,6 @@ EXISTING_LITERAL_SEAMS = {
         "BgImagePaint": "index : BgImagePayloadIndex, opacity : f32, rtl : bool",
         "DrawListCacheKey": "id : u64, revision : u64, font_scope : FontScope",
         "FontScope": "namespace : u64, revision : u64",
-        "QuadPaint": "border_color : Color, corners : Corners, decoration : Option < QuadDecorationId >",
-        "TexturePaint": (
-            "corners : Corners, nine_slice : Option < NineSliceInsets >, nine_slice_style : NineSliceStyle, "
-            "radial_fill : Option < SpriteRadialFill >, sampling : TextureSampling"
-        ),
     },
     "crates/fret-render/src/font.rs": {
         "FontSource": (
@@ -3110,11 +3105,6 @@ EXISTING_LITERAL_SEAMS = {
     },
     "crates/fret-render/src/visual.rs": {
         "BoxShadow": "offset : [ f32 ; 2 ], blur : f32, spread : f32, color : Color, inset : bool",
-        "QuadDecorationView": (
-            "ring_width : f32, ring_offset : f32, ring_color : Color, shadows : & ' a [ BoxShadow ], gradient "
-            ": Option < GradientView < ' a > >, border_style : BorderStyle, border_colors : Option < "
-            "BorderColors >, background_clip : BackgroundClip"
-        ),
         "ResolvedShadow": "offset : [ f32 ; 2 ], blur : f32, spread : [ f32 ; 2 ], color : Color, inset : bool",
     },
     "crates/fret-syntax/src/cst.rs": {
@@ -3893,13 +3883,14 @@ NON_DEFAULTABLE = {
 }
 
 DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limits",
-                 "Capabilities", "Policy", "Snapshot", "Descriptor")
+                 "Capabilities", "Policy", "Snapshot", "Descriptor", "QuadPaint",
+                 "TexturePaint", "DecorationView")
 
 
 def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 661),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 658),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

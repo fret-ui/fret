@@ -2869,25 +2869,28 @@ impl UiTree {
         let bounds = Rect::new(0.0, 0.0, bounds.width, bounds.height);
         let fit = self.sprite_fit(id);
         let mirrored = crate::paint::mirror_rtl(self, id);
-        let paint = TexturePaint {
-            nine_slice: nine_slice
+        let paint = TexturePaint::default().with(|paint| {
+            paint.nine_slice = nine_slice
                 .map(|(insets, inset_scale)| NineSliceInsets {
                     inset_scale,
                     ..insets
                 })
-                .or(*retained),
-            nine_slice_style: self.nine_slice_style(id),
-            radial_fill: self.sprite_radial_fill(id),
-            ..Default::default()
-        };
+                .or(*retained);
+            paint.nine_slice_style = self.nine_slice_style(id);
+            paint.radial_fill = self.sprite_radial_fill(id);
+        });
         if let Some(mut region) = self.resolved_atlas_region(id) {
             if nine_slice.is_some() {
                 region.nine_slice = None;
             }
-            let paint = TexturePaint {
-                corners: self.styles.resolved_corners(id, self.layout.direction(id)),
-                ..paint
-            };
+            let paint = paint.with(|options| {
+                options.corners = self.styles.resolved_corners(id, self.layout.direction(id));
+                options.corner_smoothing = self
+                    .styles
+                    .corner_smoothing(id)
+                    .copied()
+                    .unwrap_or_default();
+            });
             return crate::paint::AtlasSpritePaint::new(region, bounds, fit, mirrored, paint)?
                 .point_to_uv(self, id, point, texture_size);
         }

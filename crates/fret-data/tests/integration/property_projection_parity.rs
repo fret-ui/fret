@@ -865,6 +865,111 @@ export component Main() {
 }
 
 #[test]
+fn gradient_paints_and_smooth_corners_project_and_reset_on_retained_nodes() {
+    use fret_render::{GradientColorSpace, GradientView};
+
+    let stops = "[(#c54, 0%), (#fd8, 50%), (#586, 100%)]";
+    for (index, fill) in [
+        format!("linear_gradient(20deg, {stops})"),
+        format!("radial_gradient({stops}, (25%, 50%))"),
+        format!("conic_gradient({stops}, 70deg, (40%, 60%))"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bundle = app(&format!(
+            r##"@fret(1)
+extern readonly clear: Bool = "clear"
+export component Main() {{
+    col {{
+        frame &card(w: 80px, h: 64px, radius: 20px, corner_smoothing: clear ? 0% : 60%,
+                    bg: #345, border_width: 3px, border_gradient: clear ? null : {fill})
+        text &heading("Wave", font_size: 18px, text_gradient: clear ? null : {fill})
+    }}
+}}
+"##
+        ));
+        let mut store = DataStore::new();
+        let clear = store.path("clear");
+        assert!(store.set(clear, false.into()));
+        let mut scene = Scene::new(
+            &bundle,
+            store,
+            BundleMountOptions::default().with_extern_paths(&[clear]),
+        );
+        let card = scene.node("card");
+        let heading = scene.node("heading");
+        for cleared in [false, true, false] {
+            let _ = scene.store.set(clear, cleared.into());
+            scene.flush();
+            scene.layout(160.0, 140.0);
+            assert_eq!(scene.node("card"), card);
+            assert_eq!(scene.node("heading"), heading);
+            let style = scene.style("card");
+            assert_eq!(style.corner_smoothing, if cleared { 0.0 } else { 0.6 });
+            let border = style
+                .decoration
+                .as_ref()
+                .and_then(|style| style.border_gradient.as_ref());
+            let text = scene
+                .tree
+                .text_style(heading)
+                .and_then(|style| style.gradient.as_deref());
+            assert_eq!(border, text);
+            assert_eq!(border.is_none(), cleared);
+            if let Some(fill) = border {
+                assert_eq!(fill.color_space(), GradientColorSpace::Oklab);
+                assert_eq!(fill.stops().len(), 3);
+                assert!(matches!(
+                    (index, fill.as_view()),
+                    (0, GradientView::Linear { .. })
+                        | (1, GradientView::Radial { .. })
+                        | (2, GradientView::Conic { .. })
+                ));
+            }
+            let bounds = scene.tree.bounds(card).unwrap();
+            let hit = scene
+                .tree
+                .hit_test(scene.mount.root(), [bounds.x + 4.0, bounds.y + 4.0]);
+            assert_eq!(hit == Some(card), !cleared);
+            let list = scene.draw();
+            let quad = list
+                .commands()
+                .iter()
+                .find_map(|command| {
+                    matches!(command, DrawCmd::SdfQuad { bounds: rect, .. } if *rect == bounds)
+                        .then(|| list.resolve_cmd(command).unwrap())
+                })
+                .unwrap();
+            assert_eq!(quad.quad.corner_smoothing, style.corner_smoothing);
+            assert_eq!(
+                quad.decoration.and_then(|style| style.border_gradient),
+                border.map(|fill| fill.as_view())
+            );
+            let glyph = list
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    DrawCmd::GlyphRun { gradient, .. } => Some(*gradient),
+                    _ => None,
+                })
+                .expect("heading glyph run");
+            assert_eq!(
+                glyph
+                    .and_then(|id| list.glyph_gradient(id))
+                    .map(|(fill, _)| fill),
+                text.map(|fill| fill.as_view())
+            );
+            assert!(
+                list.commands()
+                    .iter()
+                    .all(|command| !matches!(command, DrawCmd::PushLayer { .. }))
+            );
+        }
+    }
+}
+
+#[test]
 fn explicit_boolean_node_properties_override_skin_defaults() {
     let scene = Scene::from_source(
         r#"@fret(1)
@@ -1559,8 +1664,9 @@ fn mod_property_value(prop: BuiltinProp) -> String {
         PixelSnap | Visible | MirrorRtl => "true",
         Radius | RadiusTopStart | RadiusTopEnd | RadiusBottomStart | RadiusBottomEnd
         | StrokeWidth | BackdropBlur | LetterSpacing | X | Y => "2px",
-        Opacity | BackdropSaturation | VisibleRatio | Scale | ScaleX | ScaleY | OriginX
-        | OriginY => "0.75",
+        Opacity | CornerSmoothing | BackdropSaturation | VisibleRatio | Scale | ScaleX | ScaleY
+        | OriginX | OriginY => "0.75",
+        TextGradient | BorderGradient => "linear_gradient(90deg, [(#369, 0%), (#fff, 100%)])",
         BoxShadow => "{ color: #000, offset_y: 2px, blur: 1px }",
         ClipPath => "[(0px, 0px), (20px, 0px), (0px, 20px)]",
         ColorMatrix | Filter | TextEffect => "null",

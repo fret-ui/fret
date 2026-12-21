@@ -4,6 +4,7 @@ const PROJECTED_AA_FLAG: u32 = 8u;
 const DASHED_FLAG: u32 = 1u;
 const PADDING_BOX_CLIP_FLAG: u32 = 2u;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1u << 14u;
+const BORDER_GRADIENT_FLAG: u32 = 1u << 15u;
 
 struct GradientPayload {
     header: u32,
@@ -117,41 +118,48 @@ fn ring_coverage(coverage: f32) -> f32 {
 }
 
 fn inner_contour_coverage(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii,
-                          elliptical: bool, pixel_to_local: mat2x2<f32>) -> f32 {
+                          elliptical: bool, exponent: f32, pixel_to_local: mat2x2<f32>) -> f32 {
     if elliptical {
-        let contour = fret_padding_contour(p + half_size, half_size * 2.0, radii, pixel_to_local);
+        let contour = fret_padding_contour(p + half_size, half_size * 2.0, radii, exponent, pixel_to_local);
         return sdf_coverage(contour.x, contour.y);
     }
-    let contour = fret_round_contour(p, half_size, radii.x, pixel_to_local);
+    let contour = fret_round_contour(p, half_size, radii.x, exponent, pixel_to_local);
     return sdf_coverage(contour.x, contour.y);
 }
 
 fn dash_coverage(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>, widths: vec4<f32>,
-                 pixel: f32, aa: f32) -> f32 {
-    // Measure clockwise along the straight edges and quarter-circle arcs.
+                 pixel: f32, aa: f32, exponent: f32) -> f32 {
+    // Measure clockwise along straight edges and approximate the corner arc length.
     let quarter = 1.570796327;
+    var arc = quarter;
+    if exponent > 2.0 {
+        let diagonal = pow(0.5, 1.0 / exponent);
+        // The two chords through the diagonal approximate the smoothed arc.
+        arc += 2.0 * (length(vec2<f32>(1.0 - diagonal, diagonal)) - 0.765366865);
+    }
     let top_end = size.x - (radii.x + radii.y);
     let right_length = size.y - (radii.y + radii.z);
     let bottom_length = size.x - (radii.z + radii.w);
     let left_length = size.y - (radii.w + radii.x);
-    let right_start = top_end + quarter * radii.y;
+    let right_start = top_end + arc * radii.y;
     let right_end = right_start + right_length;
-    let bottom_start = right_end + quarter * radii.z;
+    let bottom_start = right_end + arc * radii.z;
     let bottom_end = bottom_start + bottom_length;
-    let left_start = bottom_end + quarter * radii.w;
+    let left_start = bottom_end + arc * radii.w;
     let left_end = left_start + left_length;
-    let perimeter = left_end + quarter * radii.x;
+    let perimeter = left_end + arc * radii.x;
     let edge = abs(p) - size * 0.5;
     let q = edge + fret_corner_radius(p, radii);
     let pos = p + size * 0.5;
     var along: f32;
     if all(q > vec2<f32>(0.0)) {
-        let angle = atan2(q.y, q.x);
+        var angle = atan2(q.y, q.x);
+        if exponent > 2.0 { angle *= arc / quarter; }
         if p.y < 0.0 {
             along = select(left_end + angle * radii.x,
-                           top_end + (quarter - angle) * radii.y, p.x >= 0.0);
+                           top_end + (arc - angle) * radii.y, p.x >= 0.0);
         } else {
-            along = select(bottom_end + (quarter - angle) * radii.w,
+            along = select(bottom_end + (arc - angle) * radii.w,
                            right_end + angle * radii.z, p.x >= 0.0);
         }
     } else if edge.y >= edge.x {
@@ -178,7 +186,8 @@ fn erf7(input: f32) -> f32 {
 
 // Raph Levien's Gaussian-blurred rounded rectangle approximation.
 // https://raphlinus.github.io/graphics/2020/04/21/blurred-rounded-rects.html
-fn blurred_rounded_rect(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>, sigma: f32) -> f32 {
+fn blurred_rounded_rect(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>, sigma: f32,
+                        corner_exponent: f32) -> f32 {
     let s = max(sigma * sqrt(2.0), 0.00001);
     let min_edge = min(size.x, size.y);
     let radius = clamp(fret_corner_radius(p, radii), 0.0, 0.5 * min_edge);
@@ -201,26 +210,29 @@ fn blurred_rounded_rect(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>, sigma: 
             outer = major * pow(1.0 + pow(ratio, exponent), 1.0 / exponent);
         }
     }
-    let distance = outer + min(max(q.x, q.y), 0.0) - r1;
+    var distance = outer + min(max(q.x, q.y), 0.0) - r1;
+    if corner_exponent > 2.0 && radius > 0.0 && minor > 0.0 {
+        distance = fret_superellipse_edge(positive, vec2<f32>(r1), exponent + (corner_exponent - 2.0)).x;
+    }
     return clamp(0.5 * erf7(peak) * (erf7((min_edge + distance) / s) - erf7(distance / s)), 0.0, 1.0);
 }
 
 fn outer_shadow_mask(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>,
-                     shadow: vec4<f32>, pixel_to_local: mat2x2<f32>) -> f32 {
+                     shadow: vec4<f32>, exponent: f32, pixel_to_local: mat2x2<f32>) -> f32 {
     let spread = shadow.w;
     let caster_size = size + 2.0 * spread;
     if any(caster_size <= vec2<f32>(0.0)) { return 0.0; }
     let caster_radii = max(radii + spread, vec4<f32>(0.0));
     let caster_point = p - shadow.xy;
     if shadow.z == 0.0 {
-        let contour = fret_round_contour(caster_point, 0.5 * caster_size, caster_radii, pixel_to_local);
+        let contour = fret_round_contour(caster_point, 0.5 * caster_size, caster_radii, exponent, pixel_to_local);
         return sdf_coverage(contour.x, contour.y);
     }
-    return blurred_rounded_rect(caster_point, caster_size, caster_radii, shadow.z);
+    return blurred_rounded_rect(caster_point, caster_size, caster_radii, shadow.z, exponent);
 }
 
 fn inset_hole_mask(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii, elliptical: bool,
-                   offset: vec2<f32>, spread: vec2<f32>, blur: f32,
+                   offset: vec2<f32>, spread: vec2<f32>, blur: f32, exponent: f32,
                    pixel_to_local: mat2x2<f32>) -> f32 {
     let hole_size = half_size - spread;
     if any(hole_size <= vec2<f32>(0.0)) { return 0.0; }
@@ -228,7 +240,7 @@ fn inset_hole_mask(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii, ellipti
     let radius_x = max(radii.x - spread.x, vec4<f32>(0.0));
     let radius_y = max(radii.y - spread.y, vec4<f32>(0.0));
     if blur > 0.0 {
-        return blurred_rounded_rect(shifted, 2.0 * hole_size, min(radius_x, radius_y), blur);
+        return blurred_rounded_rect(shifted, 2.0 * hole_size, min(radius_x, radius_y), blur, exponent);
     }
     if elliptical && any(spread != vec2<f32>(0.0)) {
         let span = vec2<f32>(max(radius_x.x + radius_x.y, radius_x.w + radius_x.z),
@@ -236,73 +248,14 @@ fn inset_hole_mask(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii, ellipti
         let fit = 2.0 * hole_size / max(span, vec2<f32>(1e-20));
         let scale = min(1.0, min(fit.x, fit.y));
         return inner_contour_coverage(shifted, hole_size, FretRadii(radius_x * scale, radius_y * scale),
-                                      true, pixel_to_local);
+                                      true, exponent, pixel_to_local);
     }
     return inner_contour_coverage(shifted, hole_size, FretRadii(radius_x, radius_y),
-                                  elliptical, pixel_to_local);
+                                  elliptical, exponent, pixel_to_local);
 }
 
 fn src_over(source: vec4<f32>, destination: vec4<f32>) -> vec4<f32> {
     return source + destination * (1.0 - source.a);
-}
-
-fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
-    let root = vec3<f32>(
-        dot(lab, vec3<f32>(1.0, 0.3963377774, 0.2158037573)),
-        dot(lab, vec3<f32>(1.0, -0.1055613458, -0.0638541728)),
-        dot(lab, vec3<f32>(1.0, -0.0894841775, -1.2914855480)),
-    );
-    let lms = root * root * root;
-    return vec3<f32>(
-        dot(lms, vec3<f32>(4.0767416621, -3.3077115913, 0.2309699292)),
-        dot(lms, vec3<f32>(-1.2684380046, 2.6097574011, -0.3413193965)),
-        dot(lms, vec3<f32>(-0.0041960863, -0.7034186147, 1.7076147010)),
-    );
-}
-
-fn gradient_position(params: vec4<f32>, kind: u32, p: vec2<f32>, size: vec2<f32>) -> f32 {
-    if kind == 1u {
-        let span = max(dot(abs(params.xy), size), 0.00001);
-        return 0.5 + dot(p, params.xy) / span;
-    }
-    let delta = p / size + 0.5 - params.xy;
-    if kind == 2u {
-        return length(delta / params.zw);
-    }
-    let local = delta * size;
-    if all(local == vec2<f32>(0.0)) { return 0.0; }
-    return fract(atan2(local.y, local.x) * 0.15915494309189535 - params.z);
-}
-
-fn gradient_offset(base: u32, index: u32) -> f32 {
-    return fret_float_word(base + index / 4u)[index % 4u];
-}
-
-fn gradient_fill(base: u32, kind: u32, count: u32, space: u32,
-                 p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
-    let colors = base + 1u;
-    let offsets = colors + count;
-    let amount = gradient_position(fret_float_word(base), kind, p, size);
-    var color = fret_float_word(colors);
-    var left = gradient_offset(offsets, 0u);
-    if amount >= left {
-        for (var index = 1u; index < count; index += 1u) {
-            let right = gradient_offset(offsets, index);
-            let next = fret_float_word(colors + index);
-            if amount < right {
-                color = mix(color, next, (amount - left) / (right - left));
-                break;
-            }
-            color = next;
-            left = right;
-        }
-    }
-    if space == 0u || color.a <= 0.0 { return color; }
-    let straight = color.rgb / color.a;
-    if space == 1u {
-        return vec4<f32>(fret_srgb_to_linear(straight) * color.a, color.a);
-    }
-    return vec4<f32>(max(oklab_to_linear(straight), vec3<f32>(0.0)) * color.a, color.a);
 }
 
 fn premultiplied_oklab(color: vec4<f32>) -> vec4<f32> {
@@ -480,7 +433,8 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         radii = min(fret_float_word(base + 1u), vec4<f32>(min(half_size.x, half_size.y)));
         widths = fret_float_word(base + 2u);
     }
-    let contour = fret_round_contour(p, half_size, radii, pixel_to_local);
+    let exponent = fret_corner_exponent(flags);
+    let contour = fret_round_contour(p, half_size, radii, exponent, pixel_to_local);
     let distance = contour.x;
     let aa = contour.y;
     var coverage = sdf_coverage(distance, aa);
@@ -508,7 +462,7 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
                 inner_radii = fret_padding_radii(inner_size * 2.0, radii, widths);
             }
             inner_coverage = min(inner_contour_coverage(inner_p, inner_size, inner_radii,
-                                                        elliptical, pixel_to_local), coverage);
+                                                        elliptical, exponent, pixel_to_local), coverage);
         }
     }
     if has_ring {
@@ -527,7 +481,8 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         let header = fret_instances[base + 1u];
         let packed = header.z;
         let dashed = (packed & DASHED_FLAG) != 0u;
-        padding_box = !dashed && (packed & PADDING_BOX_CLIP_FLAG) != 0u;
+        let gradient_border = (packed & BORDER_GRADIENT_FLAG) != 0u;
+        padding_box = (!dashed || gradient_border) && (packed & PADDING_BOX_CLIP_FLAG) != 0u;
         let kind = (packed >> 6u) & 3u;
         let stop_count = (packed >> 8u) & 15u;
         if kind != 0u {
@@ -535,7 +490,7 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         }
         if dashed && coverage > inner_coverage {
             let pixel = max(length(pixel_to_local[0]), length(pixel_to_local[1]));
-            dash = dash_coverage(p, size, radii, widths, pixel, aa);
+            dash = dash_coverage(p, size, radii, widths, pixel, aa, exponent);
         }
         if has_ring && quad.ring_clip > 0.0 {
             let offset = bitcast<f32>(header.y);
@@ -555,9 +510,15 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         let inset_mask = (packed >> 16u) & 255u;
         let anisotropic_mask = packed >> 24u;
         let shadow_base = base + 2u + header.w;
-        if (packed & PER_SIDE_BORDER_COLOR_FLAG) != 0u && box_weight > inner_weight {
-            let color_base = shadow_base + shadow_count * 2u;
-            border = fret_float_word(color_base + border_side(p, half_size, widths));
+        if box_weight > inner_weight {
+            let border_base = shadow_base + shadow_count * 2u;
+            if gradient_border {
+                let gradient_header = fret_instances[border_base].x;
+                border = gradient_fill(border_base + 1u, (gradient_header >> 6u) & 3u,
+                                       (gradient_header >> 8u) & 15u, (gradient_header >> 12u) & 3u, p, size);
+            } else if (packed & PER_SIDE_BORDER_COLOR_FLAG) != 0u {
+                border = fret_float_word(border_base + border_side(p, half_size, widths));
+            }
         }
         for (var index = 0u; index < shadow_count; index += 1u) {
             let address = shadow_base + index * 2u;
@@ -565,14 +526,14 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
             if shadow_color.a <= 0.0 { continue; }
             let shadow = fret_float_word(address + 1u);
             if (inset_mask & (1u << index)) == 0u {
-                let weight = outer_shadow_mask(p, size, radii, shadow, pixel_to_local);
+                let weight = outer_shadow_mask(p, size, radii, shadow, exponent, pixel_to_local);
                 outer = src_over(shadow_color * weight, outer);
             } else if inner_coverage > 0.0 {
                 let anisotropic = (anisotropic_mask & (1u << index)) != 0u;
                 let blur = select(shadow.z, 0.0, anisotropic);
                 let spread = vec2<f32>(shadow.w, select(shadow.w, shadow.z, anisotropic));
                 let hole = inset_hole_mask(inner_p, inner_size, inner_radii, elliptical || anisotropic,
-                                           shadow.xy, spread, blur, pixel_to_local);
+                                           shadow.xy, spread, blur, exponent, pixel_to_local);
                 var weight = 1.0 - hole;
                 if blur == 0.0 {
                     weight = max(inner_coverage - hole, 0.0) / inner_coverage;

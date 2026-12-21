@@ -178,6 +178,7 @@ impl DrawCursor {
                     stroke_width,
                     color,
                     tint_color_glyphs,
+                    ..
                 } if color.a > 0.0 && offset == run.offset && stroke_width == run.stroke_width => {
                     let (start, count) = match source {
                         GlyphRunSource::Text { start, count }

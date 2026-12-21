@@ -1,6 +1,6 @@
 use std::hash::Hasher;
 
-use fret_render::{ClipShape, DamageRegion, DrawCmd, DrawList, GlyphRunSource, Rect, UiSurface};
+use fret_render::{ClipShape, DamageRegion, DrawCmd, DrawList, Rect, UiSurface};
 
 use super::{ExtractionHooks, PaintCache, PaintDamage, ScrollPaint, extract_impl};
 use crate::{NodeId, UiTree, text::TextLayoutCache};
@@ -271,15 +271,18 @@ fn same_slots(cached: &DrawList, left: &DrawCmd, fresh: &DrawList, right: &DrawC
             DrawCmd::CustomMaterial { payload: left, .. },
             DrawCmd::CustomMaterial { payload: right, .. },
         ) => left == right,
-        (DrawCmd::GlyphRun { source: left, .. }, DrawCmd::GlyphRun { source: right, .. }) => {
-            match (left, right) {
-                (
-                    GlyphRunSource::Icon { index: left, .. },
-                    GlyphRunSource::Icon { index: right, .. },
-                ) => left == right,
-                _ => left == right,
-            }
-        }
+        (
+            DrawCmd::GlyphRun {
+                source: left,
+                gradient: left_gradient,
+                ..
+            },
+            DrawCmd::GlyphRun {
+                source: right,
+                gradient: right_gradient,
+                ..
+            },
+        ) => left == right && left_gradient == right_gradient,
         _ => true,
     }
 }

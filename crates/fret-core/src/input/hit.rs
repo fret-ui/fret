@@ -502,7 +502,15 @@ impl UiTree {
         }
         let size = [bounds.width, bounds.height];
         let corners = self.styles.resolved_corners(id, self.layout.direction(id));
-        let body = inside && rounded_hit(corners, size, local);
+        let contour = fret_render::ClipBox::new(bounds, corners)
+            .with_corner_smoothing(
+                self.styles
+                    .corner_smoothing(id)
+                    .copied()
+                    .unwrap_or_default(),
+            )
+            .resolve(None);
+        let body = inside && contour.contains(local);
         let hit = if let Some(&edges) = self.styles.hit_slops.get(id) {
             let slop = self.resolve_hit_slop(id, edges, bounds);
             let [x, y] = [
@@ -510,7 +518,7 @@ impl UiTree {
                 slop_coordinate(local[1], size[1], slop.top, slop.bottom),
             ];
             bounds.contains(x, y)
-                && rounded_hit(corners, size, [x, y])
+                && contour.contains([x, y])
                 && (inside
                     || self
                         .bounds(id)
@@ -566,22 +574,4 @@ fn slop_coordinate(point: f32, extent: f32, before: f32, after: f32) -> f32 {
     } else {
         (point - after).max(center)
     }
-}
-
-fn rounded_hit(corners: fret_render::Corners, [width, height]: [f32; 2], [x, y]: [f32; 2]) -> bool {
-    let (half_width, half_height) = (width * 0.5, height * 0.5);
-    let (x, y) = (x - half_width, y - half_height);
-    let radius = match (x >= 0.0, y >= 0.0) {
-        (false, false) => corners.top_left,
-        (true, false) => corners.top_right,
-        (true, true) => corners.bottom_right,
-        (false, true) => corners.bottom_left,
-    }
-    .clamp(0.0, half_width.min(half_height));
-    if radius <= 0.0 || !radius.is_finite() {
-        return true;
-    }
-    let dx = (x.abs() - half_width + radius).max(0.0) / radius;
-    let dy = (y.abs() - half_height + radius).max(0.0) / radius;
-    dx * dx + dy * dy <= 1.0
 }

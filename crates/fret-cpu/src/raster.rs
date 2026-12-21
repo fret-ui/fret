@@ -440,7 +440,9 @@ impl Frame<'_> {
                 let bg_image = resolved.background;
                 let paint_params = resolved.texture;
                 let bounds = snapped(bounds);
-                let contour = ClipBox::new(bounds, paint_params.corners).resolve(None);
+                let contour = ClipBox::new(bounds, paint_params.corners)
+                    .with_corner_smoothing(paint_params.corner_smoothing)
+                    .resolve(None);
                 let antialias = draw.space.antialias_texture_edges(paint_params.corners);
                 let sprite = Sprite {
                     texture,
@@ -485,9 +487,16 @@ impl Frame<'_> {
                 });
             }
             DrawCmd::GlyphRun {
-                tint_color_glyphs, ..
+                tint_color_glyphs,
+                gradient,
+                ..
             } => {
                 let (gamma, transfer) = self.glyph_presentation;
+                let gradient = gradient
+                    .and_then(|id| self.list.glyph_gradient(id))
+                    .and_then(|(gradient, bounds)| {
+                        crate::glyph::GlyphGradient::new(gradient, bounds)
+                    });
                 let mut ink = None;
                 for (mask, color) in &self.scene.masks[draw.masks.clone()] {
                     let color = *color;
@@ -499,12 +508,23 @@ impl Frame<'_> {
                             coverage
                         }
                     };
+                    let gradient = gradient
+                        .as_ref()
+                        .filter(|_| !mask.has_native_color(tint_color_glyphs));
                     let pixels = draw.space.bounds(mask.bounds, pixels, self.scale, 0.0);
                     paint_pixels(canvas, pixels, |x, y| {
                         let point = local(x, y);
                         if contains(mask.bounds, point) {
+                            let (color, coverage) =
+                                gradient.map_or((color, coverage), |gradient| {
+                                    let color = gradient.color(point, color.a);
+                                    (color, GlyphCoverage::new(color, gamma, transfer))
+                                });
                             scale(
-                                mask.sample(point, color, tint_color_glyphs, coverage),
+                                mask.sample_distance(point, derivative, [x, y], color, coverage)
+                                    .unwrap_or_else(|| {
+                                        mask.sample(point, color, tint_color_glyphs, coverage)
+                                    }),
                                 clip(x, y),
                             )
                         } else {

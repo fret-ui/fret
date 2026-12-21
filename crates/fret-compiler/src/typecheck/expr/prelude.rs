@@ -312,7 +312,15 @@ impl Checker<'_> {
                 "from" if !named && !matches!(ast, ast::Expr::Literal(_)) => None,
                 _ => Some(TY_ANGLE_ID),
             };
-            values.push(self.expr(site, env, ast, ty)?);
+            let value = self.expr(site, env, ast, ty)?;
+            if parameter == "stops"
+                && let ExprKind::Composite { slots } = &value.kind
+                && !(2..=8).contains(&slots.len())
+            {
+                self.error(site, syntax, "E205", "a gradient requires 2 to 8 stops");
+                return None;
+            }
+            values.push(value);
         }
         Some(values)
     }

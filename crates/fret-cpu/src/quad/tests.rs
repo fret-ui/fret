@@ -97,15 +97,14 @@ fn asymmetric_corner_radii_clamp_and_antialias_independently() {
         Color::WHITE,
         BorderWidths::default(),
         1.0,
-        QuadPaint {
-            corners: Corners {
+        QuadPaint::default().with(|paint| {
+            paint.corners = Corners {
                 top_left: 4.0,
                 top_right: 0.0,
                 bottom_right: 100.0,
                 bottom_left: 2.0,
-            },
-            ..Default::default()
-        },
+            }
+        }),
     );
     let quad = last_quad(&list);
     assert_eq!(quad.paint([0.5, 0.5], 1.0), CLEAR);
@@ -118,10 +117,7 @@ fn asymmetric_corner_radii_clamp_and_antialias_independently() {
 fn background_boxes_split_antialiased_fill_and_border() {
     let bounds = Rect::new(0.0, 0.0, 12.0, 12.0);
     let widths = BorderWidths([2.0, 1.0, 3.0, 4.0]);
-    let paint = QuadPaint {
-        border_color: RED.modulate_alpha(0.5),
-        ..Default::default()
-    };
+    let paint = QuadPaint::default().with(|paint| paint.border_color = RED.modulate_alpha(0.5));
     let mut list = DrawList::new();
     for (background_clip, border, edge) in [
         (
@@ -172,10 +168,7 @@ fn snapped_hairline_border_and_padding_share_the_same_edges() {
         bounds,
         GREEN,
         widths,
-        QuadPaint {
-            border_color: RED,
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| paint.border_color = RED),
         QuadDecoration::default()
             .with(|decoration| decoration.background_clip = BackgroundClip::PaddingBox),
         1.0,
@@ -202,10 +195,7 @@ fn squeezed_padding_ellipses_match_their_clips() {
         bounds,
         Color::WHITE,
         widths,
-        QuadPaint {
-            corners,
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| paint.corners = corners),
         QuadDecoration::default()
             .with(|decoration| decoration.background_clip = BackgroundClip::PaddingBox),
         1.0,
@@ -231,10 +221,7 @@ fn dashed_borders_keep_the_fill_visible_through_gaps() {
         Rect::new(0.0, 0.0, 36.0, 28.0),
         GREEN,
         BorderWidths::all(2.0),
-        QuadPaint {
-            border_color: RED.modulate_alpha(0.5),
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| paint.border_color = RED.modulate_alpha(0.5)),
         QuadDecoration::default().with(|decoration| {
             decoration.background_clip = BackgroundClip::PaddingBox;
             decoration.border_style = BorderStyle::Dashed;
@@ -437,10 +424,7 @@ fn coincident_sharp_inset_hole_leaves_partial_padding_pixels_untinted() {
         Rect::new(0.0, 0.0, 20.0, 16.0),
         Color::WHITE,
         BorderWidths([3.0, 2.0, 1.0, 2.0]),
-        QuadPaint {
-            corners: Corners::all(6.0),
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| paint.corners = Corners::all(6.0)),
         QuadDecoration::default().with(|decoration| {
             decoration.background_clip = BackgroundClip::PaddingBox;
             decoration.shadows = [BoxShadow {
@@ -515,11 +499,10 @@ fn gaussian_shadows_fall_off_and_inset_blur_respects_the_padding_box() {
         bounds,
         GREEN,
         BorderWidths::all(4.0),
-        QuadPaint {
-            border_color: RED,
-            corners: Corners::all(6.0),
-            ..Default::default()
-        },
+        QuadPaint::default().with(|paint| {
+            paint.border_color = RED;
+            paint.corners = Corners::all(6.0);
+        }),
         QuadDecoration::default().with(|decoration| {
             decoration.background_clip = BackgroundClip::PaddingBox;
             decoration.shadows = [

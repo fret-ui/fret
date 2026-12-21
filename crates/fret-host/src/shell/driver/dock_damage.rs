@@ -374,10 +374,7 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                         Color::TRANSPARENT,
                         border,
                         1.0,
-                        QuadPaint {
-                            decoration: Some(decoration),
-                            ..Default::default()
-                        },
+                        QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
                     );
                 }
             }

@@ -470,11 +470,11 @@ fn gpu_ui_particles_vertex_pulled_shader_clipped_mixed_alpha_and_additive() {
         Color::from_srgb8(24, 30, 44, 255),
         BorderWidths::all(1.5),
         1.0,
-        QuadPaint {
-            border_color: Color::from_srgb8(76, 92, 122, 255),
-            corners: Corners::all(20.0),
-            decoration: None,
-        },
+        QuadPaint::default().with(|paint| {
+            paint.border_color = Color::from_srgb8(76, 92, 122, 255);
+            paint.corners = Corners::all(20.0);
+            paint.decoration = None;
+        }),
     );
     // Rounded clip scope: all 9 mixed alpha+additive particles emitted in ONE CustomMaterial call!
     list.push(DrawCmd::PushClip(ClipShape::new(panel, Corners::all(20.0))));

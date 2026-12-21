@@ -28,6 +28,8 @@ mod layer_effects;
 mod layers;
 #[path = "support/materials_particles.rs"]
 mod materials_particles;
+#[path = "support/p55_wave2.rs"]
+mod p55_wave2;
 #[path = "support/paint_slots.rs"]
 mod paint_slots;
 #[path = "support/presentation.rs"]

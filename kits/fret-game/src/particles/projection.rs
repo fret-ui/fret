@@ -143,11 +143,11 @@ impl UiParticlePool {
                     ),
                     _ => (color, BorderWidths::default(), Color::TRANSPARENT),
                 };
-                let paint = QuadPaint {
-                    border_color,
-                    corners: Corners::all(radius),
-                    decoration: None,
-                };
+                let paint = QuadPaint::default().with(|paint| {
+                    paint.border_color = border_color;
+                    paint.corners = Corners::all(radius);
+                    paint.decoration = None;
+                });
                 list.push_quad(bounds, fill, border, opacity, paint);
             }
             if transform.is_some() {

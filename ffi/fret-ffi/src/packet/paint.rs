@@ -42,6 +42,11 @@ impl PacketBuilder {
             .0;
         let paint = resolved.quad;
         let decoration = resolved.decoration;
+        if (paint.corner_smoothing > 0.0 && paint.corners != Corners::default())
+            || decoration.is_some_and(|paint| paint.border_gradient.is_some())
+        {
+            return Err(FRET_ERR_UNSUPPORTED);
+        }
         let mut instance = self.local_instance(bounds, FRET_INSTANCE_QUAD)?;
         instance.color = rgba(fill)?;
         instance.radii = radii(paint.corners, bounds);
@@ -210,6 +215,9 @@ impl PacketBuilder {
     ) -> FretResult<()> {
         let bounds = self.snap().map_or(bounds, |snap| snap.rect(bounds));
         let paint = resolved.texture;
+        if paint.corner_smoothing > 0.0 && paint.corners != Corners::default() {
+            return Err(FRET_ERR_UNSUPPORTED);
+        }
         let fit = resolved.fit;
         let scissor = self.visible(bounds, 0)?;
         if scissor.empty() || unit_opacity(tint.a) == 0.0 {

@@ -262,6 +262,7 @@ impl PacketBuilder {
                 offset,
                 stroke_width,
                 tint_color_glyphs,
+                gradient: None,
             } => self.glyph_run(
                 list,
                 fonts,
@@ -495,6 +496,9 @@ impl PacketBuilder {
         transform: Affine2d,
         parent: u32,
     ) -> FretResult<u32> {
+        if contour.corner_smoothing > 0.0 && contour.radii != [0.0; 4] {
+            return Err(FRET_ERR_UNSUPPORTED);
+        }
         let [a, b, c, d, x, y] = transform
             .inverse(0.0)
             .ok_or(FRET_ERR_INVALID_ARGUMENT)?

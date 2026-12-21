@@ -19,6 +19,11 @@ const GLYPH_SLACK: usize = 4;
 const GLYPH_STRIDE: usize = size_of::<GlyphInstance>() / size_of::<Word>();
 pub(super) const SCROLL_OVERSCAN: f32 = 256.0;
 
+/// Packs the exact exponent in the high 24 bits of a style or rounded clip flag word.
+pub(super) fn corner_exponent_bits(smoothing: f32) -> u32 {
+    (fret_render::corner_exponent(smoothing).to_bits() - 2.0_f32.to_bits()) << 8
+}
+
 /// These records match the word layouts read by the built-in shaders.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -53,8 +58,12 @@ pub(crate) struct QuadContour {
 pub(crate) struct GlyphInstance {
     pub bounds: Rect,
     pub color: [f32; 4],
-    // Clip, two packed texel coordinates, and GlyphMaskMeta.
+    // Clip or gradient handle, two packed texel coordinates, and GlyphMaskMeta.
     pub meta: Word,
+}
+
+impl GlyphInstance {
+    pub(super) const GRADIENT_FLAG: u32 = 1 << 4;
 }
 
 #[repr(C)]

@@ -738,10 +738,7 @@ fn quad(out: &mut DrawList, rect: Rect, fill: Color, border: Color) {
             fill,
             BorderWidths::all(if border.a > 0.0 { 1.0 } else { 0.0 }),
             1.0,
-            QuadPaint {
-                border_color: border,
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| paint.border_color = border),
         );
     }
 }

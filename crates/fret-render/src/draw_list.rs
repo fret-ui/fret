@@ -80,6 +80,16 @@ pub enum GlyphRunSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuadDecorationId(NonZeroU32);
 
+/// Frame-local reference to a gradient fill shared by a run's glyphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphGradientId(NonZeroU32);
+
+#[derive(Debug, Clone, Copy)]
+struct GlyphGradientRecord {
+    gradient: GradientData<SideRange>,
+    bounds: Rect,
+}
+
 /// Frame-local reference to a layer filter in the same [`DrawList`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerEffectId(NonZeroU32);
@@ -111,6 +121,7 @@ struct QuadDecorationRecord {
     ring_color: Color,
     shadows: SideRange,
     gradient: Option<GradientData<SideRange>>,
+    border_gradient: Option<GradientData<SideRange>>,
     border_style: BorderStyle,
     border_colors: Option<BorderColors>,
     background_clip: BackgroundClip,
@@ -118,13 +129,25 @@ struct QuadDecorationRecord {
 
 /// Additional paint for quads that use borders, rounded corners, shadows, or decorations.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct QuadPaint {
     /// Straight linear border color before command opacity.
     pub border_color: Color,
     /// Outer corner radii in logical pixels.
     pub corners: Corners,
+    /// Continuous corner curvature, clamped to a finite value in `0.0..=1.0`.
+    pub corner_smoothing: f32,
     /// Optional decoration in the same draw list.
     pub decoration: Option<QuadDecorationId>,
+}
+
+impl QuadPaint {
+    /// Configures the paint before adding it to a draw list.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 /// Frame-local reference to additional quad paint in the same [`DrawList`].
@@ -139,9 +162,12 @@ struct QuadPaintRecord {
 
 /// Optional texture clipping, filtering, and sprite source insets.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct TexturePaint {
     /// Corner radii of the destination rectangle in logical pixels.
     pub corners: Corners,
+    /// Continuous corner curvature matching quad and clip contours.
+    pub corner_smoothing: f32,
     /// Source texel insets. Divide by `inset_scale` for destination logical borders.
     pub nine_slice: Option<NineSliceInsets>,
     /// Slice repetition and center drawing options.
@@ -150,6 +176,15 @@ pub struct TexturePaint {
     pub radial_fill: Option<SpriteRadialFill>,
     /// Per-draw texture filtering.
     pub sampling: TextureSampling,
+}
+
+impl TexturePaint {
+    /// Configures the paint before adding it to a draw list.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 /// Frame-local reference to texture paint and fitting mode in the same [`DrawList`].
@@ -274,6 +309,8 @@ pub enum DrawCmd {
         stroke_width: f32,
         /// When true, color bitmap glyphs render as silhouettes tinted by `color` (e.g. shadows).
         tint_color_glyphs: bool,
+        /// Optional frame-local gradient sampled across the logical text bounds.
+        gradient: Option<GlyphGradientId>,
     },
     /// Zero-copy external `wgpu::TextureView` slot (live 3D viewport or offscreen vector layer).
     ExternalTexture {
@@ -358,6 +395,7 @@ pub struct DrawList {
     decorations: Vec<QuadDecorationRecord>,
     box_shadows: Vec<BoxShadow>,
     gradient_stops: Vec<GradientStop>,
+    glyph_gradients: Vec<GlyphGradientRecord>,
     layer_effects: Vec<LayerEffect>,
     quad_paint: Vec<QuadPaintRecord>,
     texture_paint: Vec<TexturePaintRecord>,
@@ -369,7 +407,7 @@ pub struct DrawList {
     revision_base: u64,
     font_scope: FontScope,
     pixel_origin: [f32; 2],
-    capacity_window: crate::capacity::CapacityWindow<13>,
+    capacity_window: crate::capacity::CapacityWindow<14>,
     reserved_commands: usize,
     reserved_glyphs: usize,
 }
@@ -427,6 +465,7 @@ impl Clone for DrawList {
             decorations: self.decorations.clone(),
             box_shadows: self.box_shadows.clone(),
             gradient_stops: self.gradient_stops.clone(),
+            glyph_gradients: self.glyph_gradients.clone(),
             layer_effects: self.layer_effects.clone(),
             quad_paint: self.quad_paint.clone(),
             texture_paint: self.texture_paint.clone(),
@@ -461,6 +500,7 @@ impl DrawList {
             decorations: Vec::new(),
             box_shadows: Vec::new(),
             gradient_stops: Vec::new(),
+            glyph_gradients: Vec::new(),
             layer_effects: Vec::new(),
             quad_paint: Vec::new(),
             texture_paint: Vec::new(),
@@ -531,6 +571,10 @@ impl DrawList {
                 .gradient
                 .as_ref()
                 .map(|gradient| gradient.map_stops(|range| range.get(&self.gradient_stops))),
+            border_gradient: record
+                .border_gradient
+                .as_ref()
+                .map(|gradient| gradient.map_stops(|range| range.get(&self.gradient_stops))),
             border_style: record.border_style,
             border_colors: record.border_colors,
             background_clip: record.background_clip,
@@ -552,6 +596,9 @@ impl DrawList {
             gradient: view.gradient.map(|gradient| {
                 gradient.map_stops(|stops| SideRange::append(&mut self.gradient_stops, stops))
             }),
+            border_gradient: view.border_gradient.map(|gradient| {
+                gradient.map_stops(|stops| SideRange::append(&mut self.gradient_stops, stops))
+            }),
             border_style: view.border_style,
             border_colors: view.border_colors,
             background_clip: view.background_clip,
@@ -559,6 +606,33 @@ impl DrawList {
         let id = push_side_record(&mut self.decorations, record);
         self.bump_revision();
         QuadDecorationId(id)
+    }
+
+    /// Stores a borrowed text gradient and its logical run bounds without owning its stops.
+    pub fn push_glyph_gradient(
+        &mut self,
+        gradient: GradientView<'_>,
+        bounds: Rect,
+    ) -> GlyphGradientId {
+        let gradient =
+            gradient.map_stops(|stops| SideRange::append(&mut self.gradient_stops, stops));
+        let id = push_side_record(
+            &mut self.glyph_gradients,
+            GlyphGradientRecord { gradient, bounds },
+        );
+        self.bump_revision();
+        GlyphGradientId(id)
+    }
+
+    /// Borrows a text gradient and its logical run bounds from this frame.
+    pub fn glyph_gradient(&self, id: GlyphGradientId) -> Option<(GradientView<'_>, Rect)> {
+        let record = self.glyph_gradients.get(id.0.get() as usize - 1)?;
+        Some((
+            record
+                .gradient
+                .map_stops(|range| range.get(&self.gradient_stops)),
+            record.bounds,
+        ))
     }
 
     /// Returns the effect referenced by an isolated layer.
@@ -678,8 +752,9 @@ impl DrawList {
         fill: Color,
         border_width: BorderWidths,
         opacity: f32,
-        paint: QuadPaint,
+        mut paint: QuadPaint,
     ) {
+        paint.corner_smoothing = crate::corner_smoothing(paint.corner_smoothing);
         let paint = (paint != QuadPaint::default()).then(|| {
             QuadPaintId(push_side_record(
                 &mut self.quad_paint,
@@ -705,8 +780,9 @@ impl DrawList {
         gradient: GradientPayloadIndex,
         border_width: BorderWidths,
         opacity: f32,
-        paint: QuadPaint,
+        mut paint: QuadPaint,
     ) {
+        paint.corner_smoothing = crate::corner_smoothing(paint.corner_smoothing);
         if let Some(themed) = &mut self.themed_paint {
             themed.active = true;
         }
@@ -736,6 +812,27 @@ impl DrawList {
         opacity: f32,
         rtl: bool,
     ) -> bool {
+        self.push_bg_image_paint(
+            bounds,
+            index,
+            TexturePaint {
+                corners,
+                ..TexturePaint::default()
+            },
+            opacity,
+            rtl,
+        )
+    }
+
+    /// Records an indexed background image with the supplied texture paint.
+    pub fn push_bg_image_paint(
+        &mut self,
+        bounds: Rect,
+        index: BgImagePayloadIndex,
+        mut paint: TexturePaint,
+        opacity: f32,
+        rtl: bool,
+    ) -> bool {
         let Some(themed) = &mut self.themed_paint else {
             return false;
         };
@@ -744,13 +841,11 @@ impl DrawList {
         };
         let texture = TextureId(row.asset_id);
         themed.active = true;
+        paint.corner_smoothing = crate::corner_smoothing(paint.corner_smoothing);
         let paint = TexturePaintId(push_side_record(
             &mut self.texture_paint,
             TexturePaintRecord {
-                paint: TexturePaint {
-                    corners,
-                    ..TexturePaint::default()
-                },
+                paint,
                 fit: TextureFit::Fill,
                 bg_image: Some(BgImagePaint {
                     index,
@@ -843,9 +938,10 @@ impl DrawList {
 
     fn store_texture_paint(
         &mut self,
-        paint: TexturePaint,
+        mut paint: TexturePaint,
         fit: TextureFit,
     ) -> Option<TexturePaintId> {
+        paint.corner_smoothing = crate::corner_smoothing(paint.corner_smoothing);
         let record = TexturePaintRecord {
             paint,
             fit,
@@ -1026,6 +1122,7 @@ impl DrawList {
         self.decorations.clear();
         self.box_shadows.clear();
         self.gradient_stops.clear();
+        self.glyph_gradients.clear();
         self.layer_effects.clear();
         self.quad_paint.clear();
         self.texture_paint.clear();
@@ -1065,6 +1162,7 @@ impl DrawList {
             decorations => 0,
             box_shadows => 0,
             gradient_stops => 0,
+            glyph_gradients => 0,
             layer_effects => 0,
             quad_paint => 0,
             texture_paint => 0,
@@ -1125,6 +1223,7 @@ impl DrawList {
                 if let Some(paint) = paint.and_then(|id| self.quad_paint(id)) {
                     hash.write(bytemuck::bytes_of(&paint.border_color));
                     hash.write(bytemuck::bytes_of(&paint.corners));
+                    paint.corner_smoothing.to_bits().hash(hash);
                     paint.decoration.is_some().hash(hash);
                     if let Some(decoration) = paint.decoration.and_then(|id| self.decoration(id)) {
                         hash_decoration(hash, decoration);
@@ -1163,6 +1262,7 @@ impl DrawList {
                     .hash(hash);
                 if let Some(paint) = paint.and_then(|id| self.texture_paint(id)) {
                     hash.write(bytemuck::bytes_of(&paint.corners));
+                    paint.corner_smoothing.to_bits().hash(hash);
                     paint.sampling.hash(hash);
                     paint.nine_slice.is_some().hash(hash);
                     if let Some(insets) = paint.nine_slice {
@@ -1183,6 +1283,7 @@ impl DrawList {
                 offset,
                 stroke_width,
                 tint_color_glyphs,
+                gradient,
             } => {
                 std::mem::discriminant(source).hash(hash);
                 match source {
@@ -1228,6 +1329,11 @@ impl DrawList {
                 hash.write(bytemuck::bytes_of(offset));
                 stroke_width.to_bits().hash(hash);
                 tint_color_glyphs.hash(hash);
+                gradient.is_some().hash(hash);
+                if let Some((gradient, bounds)) = gradient.and_then(|id| self.glyph_gradient(id)) {
+                    hash.write(bytemuck::bytes_of(&bounds));
+                    hash_gradient(hash, gradient);
+                }
             }
             DrawCmd::CustomMaterial {
                 bounds,
@@ -1403,6 +1509,7 @@ impl DrawList {
             offset,
             stroke_width,
             tint_color_glyphs: false,
+            gradient: None,
         });
     }
 
@@ -1420,15 +1527,40 @@ impl DrawList {
             offset,
             stroke_width: 0.0,
             tint_color_glyphs: true,
+            gradient: None,
+        });
+    }
+
+    /// Draws a fill pass using a gradient positioned over the run's logical text bounds.
+    pub fn push_glyph_gradient_pass(
+        &mut self,
+        source: GlyphRunSource,
+        color: Color,
+        gradient: GlyphGradientId,
+    ) {
+        self.push(DrawCmd::GlyphRun {
+            source,
+            color,
+            offset: [0.0; 2],
+            stroke_width: 0.0,
+            tint_color_glyphs: false,
+            gradient: Some(gradient),
         });
     }
 
     /// Appends a tinted icon fitted to the supplied logical rectangle.
     /// The list holds a shared reference to the retained paths until it is cleared.
     pub fn push_icon(&mut self, icon: &Icon, bounds: Rect, color: Color) {
+        let source = self.append_icon(icon, bounds);
+        self.push_glyph_pass(source, color, [0.0; 2], 0.0);
+    }
+
+    /// Stores a vector icon for a glyph pass, reusing the retained path data.
+    pub fn append_icon(&mut self, icon: &Icon, bounds: Rect) -> GlyphRunSource {
         let index = self.icons.len() as u32;
         self.icons.push(icon.clone());
-        self.push_glyph_pass(GlyphRunSource::Icon { index, bounds }, color, [0.0; 2], 0.0);
+        self.bump_revision();
+        GlyphRunSource::Icon { index, bounds }
     }
 
     /// Returns whether all clip, transform, and layer scopes are balanced.
@@ -1479,30 +1611,38 @@ fn hash_decoration(hash: &mut impl Hasher, decoration: QuadDecorationView<'_>) {
         hash.write(bytemuck::bytes_of(&shadow.color));
         shadow.inset.hash(hash);
     }
+    decoration.border_gradient.is_some().hash(hash);
+    if let Some(gradient) = decoration.border_gradient {
+        hash_gradient(hash, gradient);
+    }
     decoration.gradient.is_some().hash(hash);
-    if let Some(gradient) = &decoration.gradient {
-        std::mem::discriminant(gradient).hash(hash);
-        match gradient {
-            GradientView::Linear { angle, .. } => angle.to_bits().hash(hash),
-            GradientView::Radial { center, radius, .. } => {
-                hash.write(bytemuck::cast_slice(center));
-                hash.write(bytemuck::cast_slice(radius));
-            }
-            GradientView::Conic {
-                center,
-                start_angle,
-                ..
-            } => {
-                hash.write(bytemuck::cast_slice(center));
-                start_angle.to_bits().hash(hash);
-            }
+    if let Some(gradient) = decoration.gradient {
+        hash_gradient(hash, gradient);
+    }
+}
+
+fn hash_gradient(hash: &mut impl Hasher, gradient: GradientView<'_>) {
+    std::mem::discriminant(&gradient).hash(hash);
+    match &gradient {
+        GradientView::Linear { angle, .. } => angle.to_bits().hash(hash),
+        GradientView::Radial { center, radius, .. } => {
+            hash.write(bytemuck::cast_slice(center));
+            hash.write(bytemuck::cast_slice(radius));
         }
-        gradient.color_space().hash(hash);
-        gradient.stops().len().hash(hash);
-        for stop in gradient.stops() {
-            hash.write(bytemuck::bytes_of(&stop.color));
-            stop.offset.to_bits().hash(hash);
+        GradientView::Conic {
+            center,
+            start_angle,
+            ..
+        } => {
+            hash.write(bytemuck::cast_slice(center));
+            start_angle.to_bits().hash(hash);
         }
+    }
+    gradient.color_space().hash(hash);
+    gradient.stops().len().hash(hash);
+    for stop in gradient.stops() {
+        hash.write(bytemuck::bytes_of(&stop.color));
+        stop.offset.to_bits().hash(hash);
     }
 }
 
@@ -2022,6 +2162,7 @@ mod tests {
                 border_color: Color::BLACK,
                 corners: Corners::all(4.0),
                 decoration: None,
+                corner_smoothing: 0.0,
             },
         );
         list.push_glyph_run(
@@ -2060,6 +2201,7 @@ mod tests {
                     border_color: Color::TRANSPARENT,
                     corners: Corners::default(),
                     decoration: Some(decoration),
+                    corner_smoothing: 0.0,
                 },
             )
         };
@@ -2146,7 +2288,7 @@ mod tests {
                 Color::BLACK
             ]
         );
-        assert_eq!(size_of::<QuadPaint>(), 36);
+        assert_eq!(size_of::<QuadPaint>(), 40);
     }
 
     #[test]
@@ -2225,6 +2367,123 @@ mod tests {
         assert!(destination.append_remapped(&source, None, |id| id).is_err());
         assert_eq!(destination.layer_effects.len(), before);
         assert!(destination.is_balanced());
+        assert!(size_of::<DrawCmd>() <= 64);
+    }
+
+    #[test]
+    fn glyph_and_border_gradients_replay_shared_stops_and_affect_fingerprints() {
+        let bounds = Rect::new(1.0, 2.0, 24.0, 16.0);
+        let gradient = Gradient::Linear {
+            angle: 0.0,
+            stops: [
+                GradientStop {
+                    offset: 0.0,
+                    color: Color::WHITE,
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: Color::BLACK,
+                },
+            ]
+            .into_iter()
+            .collect(),
+            color_space: GradientColorSpace::Oklab,
+        };
+        let build = |bounds, border_gradient: &Gradient| {
+            let mut list = DrawList::new();
+            let gradient = list.push_glyph_gradient(gradient.as_view(), bounds);
+            let run = list.append_glyphs_at(
+                &[PositionedGlyph {
+                    key: GlyphKey {
+                        font_id: 1,
+                        glyph_id: 2,
+                        size_px_q4: 256,
+                    },
+                    x: 3.0,
+                    y: 15.0,
+                }],
+                [0.0; 2],
+            );
+            list.push_glyph_gradient_pass(run, Color::WHITE, gradient);
+            let decoration = list.push_decoration_view(QuadDecorationView {
+                border_gradient: Some(border_gradient.as_view()),
+                ..Default::default()
+            });
+            list.push_quad(
+                bounds,
+                Color::BLACK,
+                BorderWidths::all(2.0),
+                1.0,
+                QuadPaint {
+                    corners: Corners::all(4.0),
+                    corner_smoothing: 0.6,
+                    decoration: Some(decoration),
+                    ..Default::default()
+                },
+            );
+            (list, gradient, decoration)
+        };
+        let (mut source, id, _) = build(bounds, &gradient);
+        let mut destination = DrawList::new();
+        destination.set_font_scope(source.font_scope());
+        for _ in 0..3 {
+            destination.clear();
+            assert_eq!(destination.glyph_gradient(id), None);
+            assert_eq!(
+                destination.push_glyph_gradient(gradient.as_view(), Rect::default()),
+                id
+            );
+            destination
+                .append_remapped(&source, None, |slot| slot)
+                .unwrap();
+            let [
+                DrawCmd::GlyphRun {
+                    gradient: Some(replayed),
+                    ..
+                },
+                cmd,
+            ] = destination.commands()
+            else {
+                panic!("expected glyph and quad draws");
+            };
+            assert_ne!(*replayed, id);
+            assert_eq!(
+                destination.glyph_gradient(*replayed),
+                Some((gradient.as_view(), bounds))
+            );
+            let quad = destination.resolve_cmd(cmd).unwrap();
+            let decoration = destination
+                .decoration(quad.quad.decoration.unwrap())
+                .unwrap();
+            assert!(std::ptr::eq(
+                decoration.border_gradient.unwrap().stops(),
+                &destination.gradient_stops[4..6]
+            ));
+            assert_eq!(destination.fingerprint(), source.fingerprint());
+        }
+        let mut moved = source.clone();
+        moved.glyph_gradients[0].bounds.x += 1.0;
+        assert_ne!(moved.fingerprint(), source.fingerprint());
+        let changed = Gradient::Radial {
+            center: [0.5; 2],
+            radius: [0.5; 2],
+            stops: gradient.stops().iter().copied().collect(),
+            color_space: GradientColorSpace::Oklab,
+        };
+        assert_ne!(
+            build(bounds, &changed).0.fingerprint(),
+            source.fingerprint()
+        );
+        source.push(DrawCmd::PopClip);
+        let fingerprint = destination.fingerprint();
+        assert!(
+            destination
+                .append_remapped(&source, None, |slot| slot)
+                .is_err()
+        );
+        assert_eq!(destination.fingerprint(), fingerprint);
+        assert_eq!(destination.glyph_gradients.len(), 2);
+        assert_eq!(destination.gradient_stops.len(), 6);
         assert!(size_of::<DrawCmd>() <= 64);
     }
 

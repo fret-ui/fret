@@ -49,7 +49,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use fret_render::{Color, DrawCmd, DrawList, Rect};
+use fret_render::{Color, DrawCmd, DrawList, Gradient, GradientView, Rect};
 use parley::{BoundingBox, Layout};
 use smol_str::SmolStr;
 
@@ -295,6 +295,9 @@ text_styles! {
     shadow: Option<TextShadow> = None,
     /// Optional stroke painted around glyph outlines.
     stroke: Option<TextStroke> = None,
+    /// Optional glyph fill sampled across the logical text block.
+    gradient: Option<std::sync::Arc<Gradient>> = None
+        => Option<GradientView<'a>> => style.gradient.as_deref().map(Gradient::as_view) => None,
     /// Default decoration lines and ink for this text.
     decoration: TextDecoration = TextDecoration::default(),
     /// Clipping or ellipsis behavior for overflowing display text.
@@ -416,6 +419,7 @@ impl ResolvedTextStyle<'_> {
     }
 
     fn for_measurement(mut self) -> Self {
+        self.gradient = None;
         self.decoration.color = None;
         self.caret_color = None;
         self.selection_color = None;

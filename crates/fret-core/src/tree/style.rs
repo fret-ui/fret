@@ -847,6 +847,9 @@ style_columns! {
             },
         /// Logical corner radii, in top-start, top-end, bottom-end, bottom-start order.
         logical_corners in logical_corners: [Option<f32>; 4] [PAINT_HIT] = [None; 4],
+        /// Amount of continuous curvature at rounded corners, between zero and one.
+        corner_smoothing in corner_smoothings: f32 [PAINT_HIT] = 0.0 => "corner-smoothing" =>
+            fret_render::corner_smoothing(v.pixel_scalar()?),
         /// Cascade precedence mask (per top/bottom row) where physical corner radii beat logical ones.
         corner_physical_wins in corner_physical_wins: [u8; 2] [PAINT_HIT] = [0; 2],
         /// Offsets used for positioned layout or sticky geometry.
@@ -974,6 +977,7 @@ impl NodeStyle {
         };
         self.reveal_width = self.reveal_width.map(reveal);
         self.reveal_height = self.reveal_height.map(reveal);
+        self.corner_smoothing = fret_render::corner_smoothing(self.corner_smoothing);
         self
     }
 }
@@ -1121,7 +1125,7 @@ pub(super) struct StyleKeys {
     pub(super) foreground: Color,
     pub(super) hit: (
         PointerFilter,
-        Corners,
+        (Corners, f32),
         BorderWidths,
         EdgeInsets,
         Option<CursorIcon>,
@@ -1192,7 +1196,10 @@ impl StyleColumns {
             foreground: self.visual[id].text_color,
             hit: (
                 flags.pointer_filter,
-                self.resolved_corners(id, direction),
+                (
+                    self.resolved_corners(id, direction),
+                    self.corner_smoothing(id).copied().unwrap_or_default(),
+                ),
                 self.painted_border(id, direction),
                 self.hit_slop(id).copied().unwrap_or(EdgeInsets::ZERO),
                 self.authored_cursor(id),

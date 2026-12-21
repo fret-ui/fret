@@ -319,6 +319,7 @@ fn decorations_share_the_trimmed_origin_and_effect_passes_reuse_glyphs() {
                 offset,
                 stroke_width,
                 tint_color_glyphs,
+                gradient: None,
             }
         );
     }

@@ -73,10 +73,7 @@ fn focus_ring_escapes_the_clip_only_if_its_quad_is_visible() {
             GREEN,
             BorderWidths::default(),
             1.0,
-            QuadPaint {
-                decoration: Some(decoration),
-                ..Default::default()
-            },
+            QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
         );
     };
 
@@ -192,15 +189,14 @@ fn nine_slice_stretch_tile_tile_fit_and_omit_center_sample_the_atlas() {
             TextureId(1),
             UvRect::FULL,
             Color::WHITE,
-            TexturePaint {
-                nine_slice: Some(NineSliceInsets::all(1.0)),
-                nine_slice_style: NineSliceStyle {
+            TexturePaint::default().with(|paint| {
+                paint.nine_slice = Some(NineSliceInsets::all(1.0));
+                paint.nine_slice_style = NineSliceStyle {
                     horizontal_stretch: mode,
                     vertical_stretch: mode,
                     omit_center: i == 3,
-                },
-                ..Default::default()
-            },
+                };
+            }),
         );
     }
     let mut pixels = blank(size);
@@ -259,14 +255,13 @@ fn texture_fit_and_radial_fill_restrict_the_sampled_area() {
         TextureId(1),
         UvRect::FULL,
         Color::WHITE,
-        TexturePaint {
-            radial_fill: Some(SpriteRadialFill {
+        TexturePaint::default().with(|paint| {
+            paint.radial_fill = Some(SpriteRadialFill {
                 amount: 0.25,
                 start_angle: 0.0,
                 clockwise: true,
-            }),
-            ..Default::default()
-        },
+            })
+        }),
     );
     let size = [12, 12];
     let mut pixels = blank(size);
@@ -297,10 +292,7 @@ fn per_side_border_uses_width_weighted_miters() {
         Color::TRANSPARENT,
         BorderWidths([2.0, 4.0, 6.0, 3.0]),
         1.0,
-        QuadPaint {
-            decoration: Some(decoration),
-            ..QuadPaint::default()
-        },
+        QuadPaint::default().with(|paint| paint.decoration = Some(decoration)),
     );
     let size = [24, 20];
     let mut pixels = blank(size);
@@ -343,10 +335,7 @@ fn scale_down_centers_natural_texels_and_shrinks_oversized_sprites() {
             id,
             UvRect::FULL,
             Color::WHITE,
-            TexturePaint {
-                sampling: TextureSampling::Nearest,
-                ..TexturePaint::default()
-            },
+            TexturePaint::default().with(|paint| paint.sampling = TextureSampling::Nearest),
             TextureFit::ScaleDown,
         );
     }
@@ -403,10 +392,7 @@ fn nearest_filter_overrides_linear_per_draw_and_preserves_repeat_addressing() {
                 id,
                 uv,
                 Color::WHITE,
-                TexturePaint {
-                    sampling,
-                    ..TexturePaint::default()
-                },
+                TexturePaint::default().with(|paint| paint.sampling = sampling),
             );
         }
     }
@@ -467,11 +453,10 @@ fn indexed_gradients_match_legacy_geometry_and_eight_stop_interpolation() {
             color_space,
         },
     ];
-    let paint = QuadPaint {
-        border_color: Color::WHITE,
-        corners: Corners::all(2.0),
-        ..Default::default()
-    };
+    let paint = QuadPaint::default().with(|paint| {
+        paint.border_color = Color::WHITE;
+        paint.corners = Corners::all(2.0);
+    });
     let border = BorderWidths::all(1.0);
     let opacity = 0.75;
     let mut renderer = CpuUiRenderer::new();
@@ -487,10 +472,7 @@ fn indexed_gradients_match_legacy_geometry_and_eight_stop_interpolation() {
             Color::TRANSPARENT,
             border,
             opacity,
-            QuadPaint {
-                decoration: Some(decoration),
-                ..paint
-            },
+            paint.with(|options| options.decoration = Some(decoration)),
         );
         let mut indexed = DrawList::new();
         let gradient = indexed
@@ -1136,20 +1118,14 @@ fn missing_paint_rows_are_rejected_even_outside_the_target() {
     let bounds = Rect::new(20.0, 20.0, 2.0, 2.0);
     let mut foreign = DrawList::new();
     let decoration = foreign.push_decoration(&QuadDecoration::default());
-    let paint = QuadPaint {
-        decoration: Some(decoration),
-        ..Default::default()
-    };
+    let paint = QuadPaint::default().with(|paint| paint.decoration = Some(decoration));
     foreign.push_quad(bounds, BLUE, BorderWidths::default(), 1.0, paint);
     foreign.push_sprite(
         bounds,
         TextureId(1),
         UvRect::FULL,
         Color::WHITE,
-        TexturePaint {
-            corners: Corners::all(1.0),
-            ..Default::default()
-        },
+        TexturePaint::default().with(|paint| paint.corners = Corners::all(1.0)),
     );
 
     let mut renderer = CpuUiRenderer::new();

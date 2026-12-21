@@ -33,7 +33,10 @@ impl AtlasSpritePaint {
         }
         let clip = (cropped
             || paint.corners != Default::default() && (visible != bounds || region.rotated))
-            .then(|| ClipBox::new(bounds, std::mem::take(&mut paint.corners)));
+            .then(|| {
+                ClipBox::new(bounds, std::mem::take(&mut paint.corners))
+                    .with_corner_smoothing(std::mem::take(&mut paint.corner_smoothing))
+            });
 
         let mut uv = region.uv;
         let mut insets = atlas_insets(region, paint.nine_slice);
@@ -121,7 +124,7 @@ impl AtlasSpritePaint {
         let bounds = snap(draw_world).map_or(self.bounds, |snap| snap.rect(self.bounds));
         if self.paint.corners != Default::default()
             && !ClipBox::new(bounds, self.paint.corners)
-                .resolve(None)
+                .with_corner_smoothing(self.paint.corner_smoothing)
                 .contains(point)
         {
             return None;
