@@ -231,7 +231,12 @@ impl Owner {
                     path.update(&parent.next_child.to_le_bytes());
                 }
                 parent.next_child += 1;
-                if let Some(symbol) = bundle.string(record.symbol) {
+                // The FOR symbol describes duplicate-loop correspondence for
+                // normal reload. Streaming uses the container position here
+                // and the source/key header when building the loop identity.
+                if record.tag != FOR
+                    && let Some(symbol) = bundle.string(record.symbol)
+                {
                     path.update(&[0]);
                     path.update(symbol.as_bytes());
                 }

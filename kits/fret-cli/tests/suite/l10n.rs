@@ -1,12 +1,34 @@
-use std::process::{Command, Output};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
 
 fn run(args: &[&str]) -> Output {
+    run_at(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/l10n")),
+        args,
+    )
+}
+
+fn run_at(directory: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fret"))
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/l10n"))
+        .current_dir(directory)
         .arg("l10n")
         .args(args)
         .output()
         .unwrap()
+}
+
+fn successful(directory: &Path, args: &[&str]) -> String {
+    let output = run_at(directory, args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]
@@ -106,4 +128,198 @@ fn each_catalog_must_cover_the_source_and_malformed_fluent_fails() {
     let diagnostics = String::from_utf8(malformed.stderr).unwrap();
     assert!(diagnostics.contains("invalid/malformed.ftl:1"));
     assert!(diagnostics.contains("invalid Fluent"));
+}
+
+#[test]
+fn directory_extraction_keeps_the_input_package_when_omitting_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = root.join("packages/lib");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::create_dir_all(library.join("src")).unwrap();
+    fs::write(
+        root.join("fret.toml"),
+        "[package]\nname = '@sample/app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[dependencies]\n'@sample/lib' = { path = 'packages/lib' }\n[i18n]\ncanonical = 'en.ftl'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.fret"),
+        r#"@fret(1)
+import { Library } from "@sample/lib"
+export component App() {
+    col {
+        text(t("app-title"))
+        Library()
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("en.ftl"), "app-title = Application\n").unwrap();
+    fs::write(
+        library.join("fret.toml"),
+        "[package]\nname = '@sample/lib'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/lib.fret'\n[i18n]\ncanonical = 'en.ftl'\n",
+    )
+    .unwrap();
+    fs::write(
+        library.join("src/lib.fret"),
+        "@fret(1)\nexport component Library() { text(t(\"lib-title\")) }\n",
+    )
+    .unwrap();
+    fs::write(library.join("en.ftl"), "lib-title = Library\n").unwrap();
+
+    let with_package = |args: &[&str]| {
+        successful(
+            root,
+            &[args, &["--package", "@sample/lib=packages/lib"]].concat(),
+        )
+    };
+    let all = with_package(&["extract", "."]);
+    let all: Vec<serde_json::Value> = serde_json::from_str(&all).unwrap();
+    assert_eq!(all.len(), 2);
+
+    let json = with_package(&["extract", ".", "--no-deps", "--format", "json"]);
+    let messages: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["domain"], "@sample/app");
+    assert_eq!(messages[0]["key"], "app-title");
+
+    let ftl = with_package(&["extract", ".", "--no-deps", "--format", "ftl"]);
+    assert!(ftl.contains("app-title = Application"), "{ftl}");
+    assert!(!ftl.contains("lib-title"), "{ftl}");
+    fs::write(root.join("extracted.ftl"), ftl).unwrap();
+    with_package(&[".", "extracted.ftl"]);
+}
+
+#[test]
+fn extraction_preserves_indented_hash_lines_in_canonical_patterns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("fret.toml"),
+        "[package]\nname = 'sample'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[i18n]\ncanonical = 'en.ftl'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.fret"),
+        "@fret(1)\nexport component App() { text(t(\"notice\")) }\n",
+    )
+    .unwrap();
+    let pattern = "notice =\n    #1 choice\n    Continue\n";
+    fs::write(root.join("en.ftl"), format!("# Note\n{pattern}# End\n")).unwrap();
+
+    let json = successful(root, &["extract", "src/main.fret", "--format", "json"]);
+    let messages: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["default"], "#1 choice\n    Continue");
+
+    let ftl = successful(root, &["extract", "src/main.fret", "--format", "ftl"]);
+    assert!(ftl.contains(pattern), "{ftl}");
+    fs::write(root.join("extracted.ftl"), ftl).unwrap();
+    successful(root, &["src/main.fret", "extracted.ftl"]);
+}
+
+#[test]
+fn extraction_and_validation_resolve_constant_keys_and_lexical_record_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/keys.fret"),
+        r#"@fret(1)
+export const label_key: String = "aliased"
+export struct GreetingArgs {
+    name: String
+    title: String = "Dr."
+}
+export type NameArgs = GreetingArgs
+export struct CountArgs {
+    count: Int
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.fret"),
+        r#"@fret(1)
+import { label_key as imported_key, NameArgs } from "./keys.fret"
+import "./keys.fret" as keys
+const message_key: String = (imported_key)
+export component App() {
+    let a: NameArgs = { name: "Ada" }
+    let greeting = a
+    col {
+        text(t(message_key))
+        text(t(("grouped")))
+        text(t("hello", args: (greeting)))
+        col {
+            let a: keys::CountArgs = { count: 7 }
+            text(t("items", args: a))
+        }
+        text(t("hello", args: a))
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let json = successful(root, &["extract", "src/main.fret", "--format", "json"]);
+    let messages: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    let signatures: Vec<_> = messages
+        .iter()
+        .map(|message| (message["key"].as_str().unwrap(), message["args"].clone()))
+        .collect();
+    assert_eq!(
+        signatures,
+        [
+            ("aliased", serde_json::json!([])),
+            ("grouped", serde_json::json!([])),
+            ("hello", serde_json::json!(["name", "title"])),
+            ("items", serde_json::json!(["count"])),
+        ]
+    );
+    assert_eq!(messages[2]["locations"].as_array().unwrap().len(), 2);
+
+    let ftl = successful(root, &["extract", "src/main.fret", "--format", "ftl"]);
+    assert!(ftl.contains("hello = hello { $name } { $title }"), "{ftl}");
+    assert!(ftl.contains("items = items { $count }"), "{ftl}");
+    fs::write(root.join("en.ftl"), ftl).unwrap();
+    successful(root, &["src/main.fret", "en.ftl"]);
+
+    fs::write(
+        root.join("fret.toml"),
+        "[package]\nname = 'sample'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[i18n]\ncanonical = 'en.ftl'\n",
+    )
+    .unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_fret"))
+        .current_dir(root)
+        .args(["check", "src/main.fret"])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&checked.stderr),
+        String::from_utf8_lossy(&checked.stdout)
+    );
+}
+
+#[test]
+fn reports_the_call_location_for_a_parameter_shadowing_a_constant_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("main.fret"),
+        "@fret(1)\nconst key: String = \"title\"\nexport component App(key: String) {\n    text(t(key))\n}\n",
+    )
+    .unwrap();
+
+    let output = run_at(root, &["extract", "main.fret"]);
+    assert!(!output.status.success());
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        diagnostics.contains("main.fret:4:10: expected a constant string localization key"),
+        "{diagnostics}"
+    );
 }

@@ -17,7 +17,6 @@ pub(crate) const MAX_MESSAGE_GROUPS: usize = u16::MAX as usize;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ParsedMessage {
-    pub(crate) catalog_path: String,
     pub(crate) pattern: Pattern,
     pub(crate) variables: BTreeSet<String>,
     pub(crate) inline: BTreeSet<String>,
@@ -35,6 +34,7 @@ impl ParsedMessage {
 #[derive(Debug)]
 pub(crate) struct MessageGroup {
     pub(crate) key: String,
+    pub(crate) package: usize,
     pub(crate) domain: Option<String>,
     pub(crate) canonical_locale: String,
     pub(crate) canonical: ParsedMessage,
@@ -43,9 +43,15 @@ pub(crate) struct MessageGroup {
 }
 
 impl MessageGroup {
-    pub(crate) fn new(key: String, canonical_locale: String, canonical: ParsedMessage) -> Self {
+    pub(crate) fn new(
+        package: usize,
+        key: String,
+        canonical_locale: String,
+        canonical: ParsedMessage,
+    ) -> Self {
         Self {
             key,
+            package,
             domain: None,
             canonical_locale,
             canonical,
@@ -266,7 +272,6 @@ impl CatalogParser<'_> {
                 });
             }
             Ok(ParsedMessage {
-                catalog_path: self.path.to_owned(),
                 pattern,
                 variables: parser.variables,
                 inline: parser.inline,
@@ -912,6 +917,7 @@ mod tests {
     #[test]
     fn binds_frozen_inline_placeables_and_checks_translated_selectors() {
         let mut group = MessageGroup::new(
+            0,
             "hud.hold".into(),
             "en-US".into(),
             message("hud.hold = Hold { $key } to charge { $ability }."),
@@ -924,6 +930,7 @@ mod tests {
         assert!(!group.bind_arguments(&names(&["ability", "key"]), &names(&[])));
 
         let mut group = MessageGroup::new(
+            0,
             "amount".into(),
             "en".into(),
             message("amount = { $quantity }"),

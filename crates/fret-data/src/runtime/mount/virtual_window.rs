@@ -385,8 +385,15 @@ struct Constraints {
     direction: Direction,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RevealWindowId {
+    site: u64,
+    structure_generation: u64,
+}
+
 #[derive(Default)]
 pub(super) struct WindowGeometry {
+    reveal_id: Option<RevealWindowId>,
     revision: Option<VirtualRevision>,
     constraints: Option<Constraints>,
     admitted_estimate: Option<[Option<f32>; 2]>,
@@ -736,9 +743,13 @@ impl WindowGeometry {
         view: ReadingView<f32, WindowScroll>,
     ) -> Result<(), BundleError> {
         let geometry = &prior.geometry;
-        if old.generation() != next.snapshot.generation()
-            || geometry.sample.is_none() && geometry.anchor.is_none()
-        {
+        if old.generation() != next.snapshot.generation() {
+            return Ok(());
+        }
+        // Restoration follows the reconciliation mode's window correspondence.
+        // An outstanding reveal keeps that window even when its ROM site moves.
+        self.reveal_id = geometry.reveal_id;
+        if geometry.sample.is_none() && geometry.anchor.is_none() {
             return Ok(());
         }
         self.constraints.clone_from(&geometry.constraints);
@@ -989,7 +1000,7 @@ fn geometry_error() -> BundleError {
 #[derive(Clone)]
 pub(super) struct RowReveal {
     pub(super) adapter: smol_str::SmolStr,
-    pub(super) window: u64,
+    pub(super) window: RevealWindowId,
     pub(super) revision: VirtualRevision,
     pub(super) axis: u8,
     pub(super) offset: [f64; 2],
@@ -1005,18 +1016,18 @@ impl RowReveal {
 
 impl MountedBundle {
     pub(super) fn virtual_row_reveal(
-        &self,
+        &mut self,
         tree: &UiTree,
         viewport: NodeId,
         key: &ValueKey,
     ) -> Option<RowReveal> {
         let parent = self.node_index(viewport)?;
-        for (adapter, windows) in &self.virtual_windows {
+        for (adapter, windows) in &mut self.virtual_windows {
             let Some(snapshot) = self.virtual_adapters.get(adapter) else {
                 continue;
             };
             for window in windows
-                .iter()
+                .iter_mut()
                 .filter(|window| window.parent == Some(parent))
             {
                 let Some(axis) = window
@@ -1030,9 +1041,13 @@ impl MountedBundle {
                 if let Some(offset) =
                     window.reveal_offset(&self.nodes, tree, viewport, snapshot, key)
                 {
+                    let id = window.geometry.reveal_id.get_or_insert(RevealWindowId {
+                        site: window.identity.reload,
+                        structure_generation: self.structure_generation,
+                    });
                     return Some(RowReveal {
                         adapter: adapter.clone(),
-                        window: window.identity.reload,
+                        window: *id,
                         revision: super::adapter_revision(snapshot),
                         axis: axis as u8,
                         offset,
@@ -1054,7 +1069,7 @@ impl MountedBundle {
             .get(&reveal.adapter)?
             .iter()
             .find(|window| {
-                window.parent == Some(parent) && window.identity.reload == reveal.window
+                window.parent == Some(parent) && window.geometry.reveal_id == Some(reveal.window)
             })?;
         let snapshot = self.virtual_adapters.get(&reveal.adapter)?;
         Some((window, snapshot))

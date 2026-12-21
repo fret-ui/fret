@@ -4,12 +4,11 @@ use fluent_bundle::{
 };
 use fluent_syntax::{ast, unicode::unescape_unicode_to_string};
 use fret_data::UiValue;
-use fret_data::i18n::LocalizedPart;
 use intl_pluralrules::PluralCategory;
-use smol_str::SmolStr;
 
 use crate::{
     FormatError,
+    inline::{Markup, Parts},
     number::{
         MAX_FRACTION_DIGITS, Number, NumberRules, NumericLiteral, bound_fraction_options,
         plural_keyword,
@@ -173,41 +172,39 @@ impl Pattern {
     pub(crate) fn write_inline<'pattern, 'value>(
         &'pattern self,
         lookup: &impl Fn(&str) -> Option<Argument<'value>>,
-        names: &[SmolStr],
-        out: &mut Vec<LocalizedPart>,
-        text: &mut String,
+        parts: &mut Parts<'_>,
         options: &RenderOptions<'_>,
     ) -> Result<(), FormatError<'pattern>> {
+        let mut markup = Markup::default();
         for element in &self.0 {
             match element {
-                Element::Text(value) => inline_text(value, names, out, text)?,
+                Element::Text(value) => markup.write(value, |part| parts.chunk(part))?,
                 Element::Placeable {
                     expression,
                     isolate,
-                } => {
+                } if markup.visible() => {
                     if let Expression::Inline(Inline::Variable(name)) = expression
-                        && let Some(name) = names
-                            .iter()
-                            .find(|candidate| candidate.as_str() == name.as_ref())
+                        && parts.slot(name)
                     {
-                        inline_part(name, out, text);
                         continue;
                     }
                     let isolate = *isolate && options.use_isolating;
                     if isolate {
-                        text.push('\u{2068}');
+                        parts.text.push('\u{2068}');
                     }
                     if let Some(selected) = expression.selected(lookup, options)? {
-                        selected.write_inline(lookup, names, out, text, options)?;
+                        selected.write_inline(lookup, parts, options)?;
                     } else {
-                        expression.write(lookup, text, options)?;
+                        expression.write(lookup, parts.text, options)?;
                     }
                     if isolate {
-                        text.push('\u{2069}');
+                        parts.text.push('\u{2069}');
                     }
                 }
+                Element::Placeable { .. } => {}
             }
         }
+        markup.finish()?;
         Ok(())
     }
 
@@ -362,57 +359,6 @@ impl Expression {
         }
         Ok(())
     }
-}
-
-fn inline_part(name: &SmolStr, out: &mut Vec<LocalizedPart>, text: &mut String) {
-    if !text.is_empty() {
-        out.push(LocalizedPart::Text(SmolStr::new(&*text)));
-        text.clear();
-    }
-    out.push(LocalizedPart::Inline(name.clone()));
-}
-
-fn inline_text<'pattern>(
-    mut value: &'pattern str,
-    names: &[SmolStr],
-    out: &mut Vec<LocalizedPart>,
-    text: &mut String,
-) -> Result<(), FormatError<'pattern>> {
-    while let Some(start) = value.find("<span") {
-        text.push_str(&value[..start]);
-        let tag = &value[start + 5..];
-        let end = tag.find('>').ok_or(FormatError::MissingPattern)?;
-        let body = tag[..end].trim();
-        let self_closing = body.ends_with('/');
-        let attribute = body
-            .trim_end_matches('/')
-            .trim()
-            .strip_prefix("data-l10n-name")
-            .and_then(|rest| rest.trim_start().strip_prefix('='))
-            .map(str::trim)
-            .ok_or(FormatError::MissingPattern)?;
-        let quote = attribute
-            .chars()
-            .next()
-            .filter(|quote| matches!(quote, '\'' | '"'))
-            .ok_or(FormatError::MissingPattern)?;
-        let name = attribute
-            .strip_prefix(quote)
-            .and_then(|name| name.strip_suffix(quote))
-            .ok_or(FormatError::MissingPattern)?;
-        let name = names
-            .iter()
-            .find(|candidate| candidate.as_str() == name)
-            .ok_or(FormatError::MissingPattern)?;
-        value = &tag[end + 1..];
-        if !self_closing {
-            let end = value.find("</span>").ok_or(FormatError::MissingPattern)?;
-            value = &value[end + 7..];
-        }
-        inline_part(name, out, text);
-    }
-    text.push_str(value);
-    Ok(())
 }
 
 impl Inline {

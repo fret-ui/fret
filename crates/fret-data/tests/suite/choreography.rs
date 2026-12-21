@@ -689,6 +689,15 @@ fn failed_reload_preserves_the_running_epoch_and_its_pending_cue() {
 
 #[test]
 fn unrelated_reload_preserves_the_running_handoff_and_its_pending_markers() {
+    assert_running_handoff_survives_reload(false);
+}
+
+#[test]
+fn streaming_reload_preserves_the_running_handoff_in_an_anonymous_component() {
+    assert_running_handoff_survives_reload(true);
+}
+
+fn assert_running_handoff_survives_reload(streaming: bool) {
     let source = SOURCE
         .replace(
             "keyframes outgoing { from { opacity: 1 } to { opacity: 0 } }",
@@ -698,9 +707,32 @@ fn unrelated_reload_preserves_the_running_handoff_and_its_pending_markers() {
             "keyframes incoming { from { opacity: 0 } to { opacity: 1 } }",
             r#"keyframes incoming { from { opacity: 0 } to { opacity: 1; emit finished() } }"#,
         );
+    let source = if streaming {
+        source
+            .replace("export component Main()", "component Panel()")
+            .replace("button &old(w:", r#"button &old(key: "old", w:"#)
+            .replace("button &new(w:", r#"button &new(key: "new", w:"#)
+            + r#"
+export component Main() {
+    col {
+        col { text("Earlier prose") }
+        Panel()
+    }
+}
+"#
+    } else {
+        source
+    };
+    let node = |ui: &Harness, name| {
+        if streaming {
+            ui.tree.find_by_key(ui.mount.root(), name).unwrap()
+        } else {
+            ui.node(name)
+        }
+    };
     let mut ui = Harness::new(&source);
     ui.frame(1, 0.0);
-    let old = ui.node("old");
+    let old = node(&ui, "old");
     let old_bounds = ui
         .tree
         .bounds(old)
@@ -715,21 +747,37 @@ fn unrelated_reload_preserves_the_running_handoff_and_its_pending_markers() {
         if source == old && ui.store.action_interner().resolve(action) == Some("started") && (source_kind, seat) == origin)
     );
     ui.frame(2, 0.125);
-    let new = ui.node("new");
+    let new = node(&ui, "new");
     let exit_sample = ui.opacity(old);
     assert!((0.35..0.4).contains(&exit_sample));
     assert!(ui.tree.drain_cues().next().is_none());
 
-    let revised = source.replace(
-        "from .First -> .Second {",
-        r#"from .Third -> .First {
+    if streaming {
+        let revised = source.replace(
+            r#"text("Earlier prose")"#,
+            r#"text("Earlier prose"); text("Appended prose")"#,
+        );
+        ui.mount
+            .reload_streaming(
+                &package(&revised),
+                "Main",
+                &mut ui.tree,
+                &mut ui.store,
+                options(&[ui.mode, ui.admitted]),
+            )
+            .unwrap();
+    } else {
+        let revised = source.replace(
+            "from .First -> .Second {",
+            r#"from .Third -> .First {
             &steady { transition .opacity duration: 80ms curve: .linear }
             cue("motion/unrelated") at 0ms
         }
         from .First -> .Second {"#,
-    );
-    ui.reload(&revised);
-    assert_eq!(ui.node("new"), new);
+        );
+        ui.reload(&revised);
+    }
+    assert_eq!(node(&ui, "new"), new);
     assert_eq!(ui.tree.bounds(old), Some(old_bounds));
     assert!(ui.tree.is_exiting_snapshot(old));
     assert_eq!(ui.opacity(old), exit_sample);

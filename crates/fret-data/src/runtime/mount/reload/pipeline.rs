@@ -766,7 +766,10 @@ impl MountedBundle {
             self,
             (tree, staging),
             store,
-            plan.mode.replaces_image(),
+            (
+                plan.mode.replaces_image(),
+                (plan.mode == super::ReconcileMode::Streaming).then_some(&plan.indices.instances),
+            ),
             (retained, |node| {
                 plan.closing
                     .iter()

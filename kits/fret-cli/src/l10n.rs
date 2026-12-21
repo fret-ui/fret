@@ -1,3 +1,4 @@
+mod calls;
 mod catalog;
 mod extract;
 
@@ -7,28 +8,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use fret_cli::dtcg::source::{load_modules_with_manifest, location};
-use fret_tooling::syntax::{
-    ast::{self, AstNode},
-    decode_string_literal,
-};
+use fret_cli::dtcg::source::load_modules_with_manifest;
 
-use self::catalog::{Catalog, PatternKey};
+use self::{
+    calls::{Call, Calls, source_entries},
+    catalog::Catalog,
+};
 use super::{CliResult, files::Sources, source_option};
 
 pub(super) const USAGE: &str = "Usage: fret l10n <source.fret|dir> <catalog.ftl|dir>... \
 [--root <dir>] [--package @org/pkg=<dir>]... [--builtin]\n       \
 fret l10n extract <source.fret|dir> [--format json|ftl] [--out <path>] [--no-deps] \
 [--root <dir>] [--package @org/pkg=<dir>]... [--builtin]";
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Call {
-    location: String,
-    key: PatternKey,
-    parameters: BTreeSet<String>,
-    args: BTreeSet<String>,
-    inline: BTreeSet<String>,
-}
 
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let first = args.next();
@@ -91,102 +82,22 @@ fn load_calls_with_dependencies(
     include_deps: bool,
 ) -> CliResult<BTreeSet<Call>> {
     let (mut files, path) = sources.resolve(input)?;
-    let (uris, _) = files.project_uris(&path)?;
-    let root_package = uris
-        .first()
-        .and_then(|uri| uri.package_id())
-        .map(str::to_owned);
+    let (uris, root) = source_entries(&mut files, &path)?;
     let mut provider = files.provider()?;
-    let mut calls = BTreeSet::new();
     let modules = load_modules_with_manifest(&mut *provider, uris, |id, source| {
         files.package_manifest(id, source)
     })?;
-    for (uri, module) in modules {
-        if !include_deps && uri.package_id() != root_package.as_deref() {
+    let reader = Calls::new(&modules);
+    let mut calls = BTreeSet::new();
+    for uri in modules.keys() {
+        if !include_deps && uri.package_id() != root.package_id() {
             continue;
         }
-        for call in module
-            .syntax
-            .syntax()
-            .descendants()
-            .filter_map(ast::CallExpr::cast)
-        {
-            let Some(name) = call.name() else { continue };
-            let mut segments = name.segments();
-            let Some(name) = segments.next() else {
-                continue;
-            };
-            if name.text() == "t" && segments.next().is_none() {
-                let location = location(
-                    uri.as_str(),
-                    module.syntax.syntax().text(),
-                    name.range().start,
-                );
-                calls.insert(read_call(&call, location)?);
-            }
+        for call in reader.in_module(uri) {
+            calls.insert(call?);
         }
     }
     Ok(calls)
-}
-
-fn read_call(call: &ast::CallExpr, location: String) -> CliResult<Call> {
-    let mut args = call.arguments();
-    let key = args
-        .next()
-        .and_then(|arg| match arg.value()? {
-            ast::Expr::Literal(literal) => decode_string_literal(literal.value()?.text()),
-            _ => None,
-        })
-        .filter(|key| !key.is_empty())
-        .ok_or_else(|| format!("{location}: expected a literal localization key"))?;
-    let (name, attribute) = key
-        .split_once('.')
-        .map_or((key.as_str(), None), |(name, attr)| (name, Some(attr)));
-    let mut parameters = BTreeSet::new();
-    let mut argument_names = BTreeSet::new();
-    let mut inline_names = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    for arg in args {
-        let name = arg.key().and_then(|key| key.identifier());
-        let name = name.as_ref().map(|token| token.text());
-        if !matches!(name, Some("args" | "inline"))
-            || !seen.insert(name.unwrap_or_default().to_owned())
-        {
-            return Err(
-                format!("{location}: expected one `args` and one `inline` record at most").into(),
-            );
-        }
-        let Some(ast::Expr::Record(record)) = arg.value() else {
-            return Err(format!("{location}: expected a localization argument record").into());
-        };
-        let target = if name == Some("inline") {
-            &mut inline_names
-        } else {
-            &mut argument_names
-        };
-        for item in record.items() {
-            let ast::RecordEntry::Field(field) = item else {
-                return Err(format!("{location}: expected explicit localization fields").into());
-            };
-            if let Some(name) = field.key().and_then(|key| key.identifier()) {
-                target.insert(name.text().to_owned());
-            }
-            if let Some(name) = field.key().and_then(|key| key.identifier())
-                && !parameters.insert(name.text().to_owned())
-            {
-                return Err(
-                    format!("{location}: duplicate localization field `{}`", name.text()).into(),
-                );
-            }
-        }
-    }
-    Ok(Call {
-        location,
-        key: PatternKey::new(name, attribute),
-        parameters,
-        args: argument_names,
-        inline: inline_names,
-    })
 }
 
 fn check_catalog(path: &Path, calls: &BTreeSet<Call>, errors: &mut Vec<String>) -> CliResult<()> {
