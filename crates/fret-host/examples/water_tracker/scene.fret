@@ -1,0 +1,185 @@
+@fret(1)
+extern readonly amount: String = "water.amount"
+
+extern readonly goal_progress: String = "water.goal_progress"
+
+extern readonly full: Bool = "water.full"
+
+extern readonly empty: Bool = "water.empty"
+
+action add_water() = "water.add"
+
+action undo_water() = "water.undo"
+
+tokens TrackerPalette as ui {
+    page: Color = #f2f5ef
+    air: Color = #d8e9e4
+    ink: Color = #122f32
+    submerged: Color = #fff9e9
+    secondary: Color = #456260
+    pill: Color = #183f3b
+    pill_hover: Color = #24554d
+    pill_pressed: Color = #102e2b
+    quiet: Color = #dce8de
+    quiet_hover: Color = #cddfd3
+    quiet_pressed: Color = #bbd4c6
+    control_radius: Length = 29px
+    card_radius: Length = 43px
+    action_size: Length = 17px
+    undo_size: Length = 13px
+    amount_size: Length = 76px
+    unit_size: Length = 29px
+    caption_size: Length = 12px
+    heading_size: Length = 31px
+    progress_size: Length = 14px
+}
+
+skin TrackerButton(primary: Bool) {
+    radius: $ui.control_radius
+    bg: primary ? $ui.pill : $ui.quiet
+    color: primary ? $ui.submerged : $ui.ink
+    font_weight: 700
+    when .hover && !.disabled { bg: primary ? $ui.pill_hover : $ui.quiet_hover }
+    when .pressed && !.disabled { bg: primary ? $ui.pill_pressed : $ui.quiet_pressed }
+    when .focus_visible { outline: { width: 2px, offset: 3px, color: $ui.pill } }
+    when .disabled { opacity: 0.54 }
+}
+
+component TrackerControl(label: String, primary: Bool, disabled: Bool) wraps headless::Button {
+    event activate()
+    stack(
+        w: primary ? 1fr : 58px,
+        h: 58px,
+        align_x: .center,
+        align_y: .center,
+        skin: TrackerButton(primary: primary),
+        disabled: disabled,
+        a11y_label: label,
+    ) {
+        on press => emit self::activate()
+        text(
+            label,
+            font_size: primary ? $ui.action_size : $ui.undo_size,
+            selectable: false,
+            a11y: .decorative,
+        )
+    }
+}
+
+component Odometer(ink: Color) {
+    row(
+        w: 296px,
+        h: 108px,
+        align_y: .center,
+        gap: 9px,
+        color: ink,
+        font_weight: 700,
+        a11y: .decorative,
+        hit: .none,
+    ) {
+        text(amount, font_size: $ui.amount_size, letter_spacing: -4px, selectable: false)
+        text("L", font_size: $ui.unit_size, translate_y: 13px, selectable: false)
+    }
+}
+
+component ScaleTick(label: String, ink: Color) {
+    row(w: .fill, h: 20px, gap: 7px, align_x: .end, align_y: .center) {
+        text(label, color: ink, font_size: $ui.caption_size, font_weight: 650, selectable: false)
+        frame(w: 14px, h: 2px, bg: ink)
+    }
+}
+
+component Scale(ink: Color) {
+    stack(w: 68px, h: 320px, translate_x: 326px, translate_y: 82px, hit: .none, a11y: .decorative) {
+        col(w: 66px, h: .fill, gap: 55px) {
+            ScaleTick(label: "2.0", ink: ink)
+            ScaleTick(label: "1.5", ink: ink)
+            ScaleTick(label: "1.0", ink: ink)
+            ScaleTick(label: "0.5", ink: ink)
+            ScaleTick(label: "0", ink: ink)
+        }
+        frame(w: 1px, h: 301px, translate_x: 66px, translate_y: 10px, bg: ink)
+    }
+}
+
+export component WaterTracker() {
+    stack(w: 100vw, h: 100vh, bg: $ui.page, color: $ui.ink, align_x: .center, align_y: .center) {
+        col(w: 416px, gap: 18px) {
+            text(
+                "Water tracker",
+                font_size: $ui.heading_size,
+                font_weight: 700,
+                letter_spacing: -0.7px,
+                selectable: false,
+            )
+            stack(w: 416px, h: 416px) {
+                stack(
+                    w: .fill,
+                    h: .fill,
+                    radius: $ui.card_radius,
+                    corner_smoothing: 0.6,
+                    overflow: .clip,
+                    bg: $ui.air,
+                ) {
+                    viewport &water(
+                        w: .fill,
+                        h: .fill,
+                        sampling: .nearest,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+                stack(w: .fill, h: .fill, isolation: .isolate, hit: .none) {
+                    frame(w: 296px, h: 108px, translate_x: 34px, translate_y: 146px) {
+                        Odometer &dry_odometer(ink: $ui.ink)
+                    }
+                    Scale(ink: $ui.ink)
+                    viewport &dry_mask(
+                        w: .fill,
+                        h: .fill,
+                        sampling: .nearest,
+                        mask: .invert,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+                stack(w: .fill, h: .fill, isolation: .isolate, hit: .none) {
+                    frame(w: 296px, h: 108px, translate_x: 34px, translate_y: 146px) {
+                        Odometer &wet_odometer(ink: $ui.submerged)
+                    }
+                    Scale(ink: $ui.submerged)
+                    viewport &wet_mask(
+                        w: .fill,
+                        h: .fill,
+                        sampling: .nearest,
+                        mask: .clip,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+                text(
+                    goal_progress,
+                    translate_x: 32px,
+                    translate_y: 25px,
+                    font_size: $ui.progress_size,
+                    font_weight: 650,
+                    selectable: false,
+                )
+            }
+            row(w: .fill, gap: 12px) {
+                TrackerControl &undo(label: "Undo", primary: false, disabled: empty) {
+                    on activate => emit undo_water()
+                }
+                TrackerControl &add(label: "+ 250 ml", primary: true, disabled: full) {
+                    on activate => emit add_water()
+                }
+            }
+            text(
+                "Inspired by Aadi Chowdhury",
+                font_size: $ui.caption_size,
+                color: $ui.secondary,
+                selectable: false,
+            )
+        }
+    }
+}

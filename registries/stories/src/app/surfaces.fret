@@ -62,3 +62,311 @@ export component Story() {
         }
     }
 }
+
+tokens RenderingStudy as study {
+    panel: Color = #1c2637
+    canvas: Color = #101827
+    ink: Color = #eef4ff
+    secondary: Color = #b7c7df
+    water: Color = #286675
+    dry: Color = #d2ece4
+    solid: Color = #ffffff
+    clear: Color = #ffffff00
+    corners: Color = #a9cfff
+    water_ink: Color = #123947
+    contrast_ground: Color = #ce8f64
+    contrast_shape: Color = #85c7f0
+    blur_shape: Color = #99ccff
+    shadow_shape: Color = #ffd4a8
+    shadow: Color = #ffb269bf
+    spectrum_ground: Color = #131c2c
+    cyan: Color = #9decf1
+    lilac: Color = #b4a4ff
+    peach: Color = #ffc087
+    panel_radius: Length = 20px
+    circle_radius: Length = 29px
+    sample_radius: Length = 12px
+    contrast_radius: Length = 31px
+    diamond_radius: Length = 8px
+    spectrum_radius: Length = 16px
+    caption_size: Length = 13px
+    sample_size: Length = 14px
+    body_size: Length = 17px
+    heading_size: Length = 32px
+    spectrum_size: Length = 38px
+    readout_size: Length = 44px
+}
+
+skin StudyPanel {
+    w: .fill
+    h: 150px
+    pad: 16px
+    gap: 9px
+    bg: $study.panel
+    radius: $study.panel_radius
+    corner_smoothing: 0.6
+}
+
+component WaterSilhouette(ink: Color) {
+    row(w: .fill, h: .fill, align_y: .end, hit: .none, a11y: .decorative) {
+        frame(w: 1fr, h: 38px, bg: ink)
+        frame(w: 1fr, h: 45px, bg: ink)
+        frame(w: 1fr, h: 52px, bg: ink)
+        frame(w: 1fr, h: 43px, bg: ink)
+        frame(w: 1fr, h: 35px, bg: ink)
+    }
+}
+
+component WaterInk(ink: Color) {
+    row(
+        w: .fill,
+        h: .fill,
+        pad_x: 28px,
+        align_y: .center,
+        distribute: .space_between,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        text(
+            "1.50 L",
+            color: ink,
+            font_size: $study.readout_size,
+            font_weight: 700,
+            selectable: false,
+        )
+        col(gap: 9px, align_x: .end) {
+            frame(w: 24px, h: 2px, bg: ink)
+            frame(w: 14px, h: 2px, bg: ink)
+            frame(w: 24px, h: 2px, bg: ink)
+            frame(w: 14px, h: 2px, bg: ink)
+            frame(w: 24px, h: 2px, bg: ink)
+        }
+    }
+}
+
+component CornerSample(smoothing: Ratio, label: String) {
+    col(w: 1fr, align_x: .center, gap: 6px) {
+        frame(
+            size: 58px,
+            radius: $study.circle_radius,
+            corner_smoothing: smoothing,
+            bg: $study.corners,
+        )
+        text(label, font_size: $study.caption_size, color: $study.secondary, selectable: false)
+    }
+}
+
+component ContrastSample(exclusion: Bool, label: String) {
+    stack(
+        w: 1fr,
+        h: 88px,
+        align_x: .center,
+        align_y: .center,
+        test_id: exclusion ? "exclusion-study" : "difference-study",
+    ) {
+        stack(
+            w: .fill,
+            h: .fill,
+            isolation: .isolate,
+            radius: $study.sample_radius,
+            overflow: .clip,
+            align_x: .center,
+            align_y: .center,
+        ) {
+            frame(w: .fill, h: .fill, bg: $study.contrast_ground)
+            frame(
+                w: 74px,
+                h: 62px,
+                radius: $study.contrast_radius,
+                bg: $study.contrast_shape,
+                blend_mode: exclusion ? .exclusion : .difference,
+            )
+        }
+        text(
+            label,
+            color: $study.canvas,
+            font_size: $study.sample_size,
+            font_weight: 700,
+            selectable: false,
+        )
+    }
+}
+
+component ScrollSample() {
+    stack(@scroll_scope, w: .fill, h: 88px, isolation: .isolate) {
+        scroll_view(axis: .y, w: .fill, h: 88px, test_id: "fade-scroll") {
+            col(w: .fill, h: .fit, bg: $study.water) {
+                for label in ["Surface", "Shallows", "Kelp forest", "Open water", "Seafloor"] key label {
+                    row(w: .fill, h: 29px, pad_x: 16px, align_y: .center) {
+                        text(label, font_size: $study.sample_size, selectable: false)
+                    }
+                }
+            }
+        }
+        frame(
+            w: .fill,
+            h: .fill,
+            mask: .clip,
+            hit: .none,
+            a11y: .decorative,
+            bg: linear_gradient(
+                90deg,
+                [
+                    (mix_color($study.solid, $study.clear, scroll.progress_y), 0%),
+                    ($study.solid, 22%),
+                    ($study.solid, 78%),
+                    (mix_color($study.clear, $study.solid, scroll.progress_y), 100%),
+                ],
+            ),
+        )
+    }
+}
+
+/// Rendering primitives in six samples. The waterline study is inspired by Aadi Chowdhury.
+/// https://x.com/AadiChowdhury7/status/2134355586468684206
+export component RenderingPrimitives() {
+    col(
+        w: 100vw,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 24px,
+        gap: 16px,
+        bg: $study.canvas,
+        color: $study.ink,
+        font_size: $study.body_size,
+    ) {
+        text(
+            "Rendering primitives",
+            font_size: $study.heading_size,
+            font_weight: 700,
+            selectable: false,
+        )
+        grid(w: .fill, cols: [1fr, 1fr], gap: 12px) {
+            col(skin: StudyPanel) {
+                text("Waterline mask", font_weight: 600, selectable: false)
+                stack(
+                    w: .fill,
+                    h: 90px,
+                    bg: $study.dry,
+                    radius: $study.sample_radius,
+                    overflow: .clip,
+                    test_id: "waterline-study",
+                ) {
+                    WaterSilhouette(ink: $study.water)
+                    stack(w: .fill, h: .fill, isolation: .isolate, hit: .none) {
+                        WaterInk(ink: $study.water_ink)
+                        frame(w: .fill, h: .fill, mask: .invert, hit: .none) {
+                            WaterSilhouette(ink: $study.solid)
+                        }
+                    }
+                    stack(w: .fill, h: .fill, isolation: .isolate, hit: .none) {
+                        WaterInk(ink: $study.ink)
+                        frame(w: .fill, h: .fill, mask: .clip, hit: .none) {
+                            WaterSilhouette(ink: $study.solid)
+                        }
+                    }
+                }
+            }
+            col(skin: StudyPanel) {
+                text("Contrast blending", font_weight: 600, selectable: false)
+                row(w: .fill, gap: 10px) {
+                    ContrastSample(exclusion: false, label: "Difference")
+                    ContrastSample(exclusion: true, label: "Exclusion")
+                }
+            }
+            col(skin: StudyPanel) {
+                text("Foreground effects", font_weight: 600, selectable: false)
+                row(w: .fill, gap: 12px) {
+                    col(w: 1fr, align_x: .center, gap: 3px) {
+                        stack(
+                            w: .fill,
+                            h: 64px,
+                            align_x: .center,
+                            align_y: .center,
+                            filter_blur: 4px,
+                        ) {
+                            frame(
+                                size: 40px,
+                                radius: $study.diamond_radius,
+                                rotate: 45deg,
+                                bg: $study.blur_shape,
+                            )
+                        }
+                        text(
+                            "Blur",
+                            color: $study.secondary,
+                            font_size: $study.caption_size,
+                            selectable: false,
+                        )
+                    }
+                    col(w: 1fr, align_x: .center, gap: 3px) {
+                        stack(
+                            w: .fill,
+                            h: 64px,
+                            align_x: .center,
+                            align_y: .center,
+                            drop_shadow: { x: 5px, y: 5px, blur: 5px, color: $study.shadow },
+                        ) {
+                            frame(
+                                size: 40px,
+                                radius: $study.diamond_radius,
+                                rotate: 45deg,
+                                bg: $study.shadow_shape,
+                            )
+                        }
+                        text(
+                            "Contour shadow",
+                            color: $study.secondary,
+                            font_size: $study.caption_size,
+                            selectable: false,
+                        )
+                    }
+                }
+            }
+            col(skin: StudyPanel) {
+                text("Corner smoothing", font_weight: 600, selectable: false)
+                row(w: .fill, h: 88px, align_y: .center) {
+                    CornerSample(smoothing: 0.0, label: "0.0")
+                    CornerSample(smoothing: 0.6, label: "0.6")
+                    CornerSample(smoothing: 1.0, label: "1.0")
+                }
+            }
+            col(skin: StudyPanel) {
+                text("Gradient ink & border", font_weight: 600, selectable: false)
+                stack(
+                    w: .fill,
+                    h: 88px,
+                    bg: $study.spectrum_ground,
+                    radius: $study.spectrum_radius,
+                    align_x: .center,
+                    align_y: .center,
+                    border: { width: 2px, color: $study.cyan },
+                    border_gradient: linear_gradient(
+                        22deg,
+                        [($study.cyan, 0%), ($study.lilac, 54%), ($study.peach, 100%)],
+                    ),
+                ) {
+                    text(
+                        "Spectrum",
+                        font_size: $study.spectrum_size,
+                        font_weight: 700,
+                        selectable: false,
+                        text_gradient: linear_gradient(
+                            12deg,
+                            [($study.cyan, 0%), ($study.lilac, 54%), ($study.peach, 100%)],
+                        ),
+                    )
+                }
+            }
+            col(skin: StudyPanel) {
+                text("Scroll-edge fade", font_weight: 600, selectable: false)
+                ScrollSample()
+            }
+        }
+        text(
+            "Waterline study inspired by Aadi Chowdhury",
+            color: $study.secondary,
+            font_size: $study.caption_size,
+            selectable: false,
+        )
+    }
+}

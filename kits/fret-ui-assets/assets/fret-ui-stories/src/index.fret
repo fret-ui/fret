@@ -1,4 +1,6 @@
 @fret(1)
+import { RenderingPrimitives } from "./app/surfaces.fret"
+
 export { Story as AppCollections } from "./app/collections.fret"
 
 export { Story as AppControls } from "./app/controls.fret"
@@ -55,3 +57,7 @@ export { Story as StudioVectorScrub } from "./studio/vector_scrub.fret"
 export { Story as StudioGallery } from "./studio/gallery.fret"
 
 export { Story as StudioWorkspace } from "./studio/workspace.fret"
+
+export component AppRenderingPrimitives() {
+    RenderingPrimitives()
+}
