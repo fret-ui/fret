@@ -915,7 +915,7 @@ export component Main() {{
             let border = style
                 .decoration
                 .as_ref()
-                .and_then(|style| style.border_gradient.as_ref());
+                .and_then(|style| style.border_gradient.as_deref());
             let text = scene
                 .tree
                 .text_style(heading)

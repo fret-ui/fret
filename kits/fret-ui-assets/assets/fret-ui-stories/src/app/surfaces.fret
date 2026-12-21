@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "App surfaces and feedback", "symbols": ["Breadcrumb", "Avatar", "Tag", "StatusIcon", "Kbd", "Carousel", "FileDropzone", "Progress", "SparkBar", "CapacityMeter", "Skeleton", "ScrollArea", "Empty"], "viewport": [720, 760]}
+// fret-story {"schema": 1, "title": "App surfaces and feedback", "symbols": ["Breadcrumb", "Avatar", "Tag", "StatusIcon", "Kbd", "Carousel", "FileDropzone", "Progress", "SparkBar", "CapacityMeter", "MetricTile", "ComparisonRow", "Skeleton", "ScrollArea", "Empty"], "viewport": [720, 760]}
 @fret(1)
 @story("app.surfaces")
 
@@ -51,6 +51,8 @@ export component Story() {
             app::SparkBar(value: 65.0, label: "Render pipeline", tone: .Accent)
             app::SparkBar(value: 85.0, label: "GPU allocator", tone: .Warning)
         }
+        app::MetricTile(label: "Monthly payment", value: "USD 2038", detail: "30-year fixed")
+        app::ComparisonRow(label: "Austin", primary: "$425,000", secondary: "USD 2038")
         app::Skeleton()
         app::ScrollArea(h: 176dp) {
             app::Empty(

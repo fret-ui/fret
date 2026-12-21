@@ -338,7 +338,7 @@ pub struct QuadDecoration {
     /// Replaces the solid fill when present.
     pub gradient: Option<Gradient>,
     /// Replaces solid border colors when present.
-    pub border_gradient: Option<Gradient>,
+    pub border_gradient: Option<Box<Gradient>>,
     /// Pattern filling the border area.
     pub border_style: BorderStyle,
     /// Optional colors for the physical sides of the border.
@@ -432,7 +432,7 @@ impl QuadDecoration {
             ring_color: *ring_color,
             shadows,
             gradient: gradient.as_ref().map(Gradient::as_view),
-            border_gradient: border_gradient.as_ref().map(Gradient::as_view),
+            border_gradient: border_gradient.as_deref().map(Gradient::as_view),
             border_style: *border_style,
             border_colors: *border_colors,
             background_clip: *background_clip,
