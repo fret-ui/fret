@@ -1478,14 +1478,16 @@ import {{ studio_dark, studio_light, studio_high_contrast }} from "@fret_ui/stud
 {row_export}
 
 export component Showcase() {{
-    col(w: 100vw, h: 100vh) @theme(apply: [
+    stack(w: 100vw, h: 100vh) @theme(apply: [
         current_theme == "light" ? app_light : current_theme == "high-contrast" ? app_high_contrast : app_dark,
         current_theme == "light" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
     ]) {{
-        ShowcaseBar(view: "story")
-        col(key: "story_stage", w: .fill, h: 1fr, bg: $AppTokens.surface.base) {{ {content} }}
-        GalleryCommandPalette()
-        ToastViewport()
+        col(w: 100%, h: 100%) {{
+            ShowcaseBar(view: "story")
+            col(key: "story_stage", w: .fill, h: 1fr, bg: $AppTokens.surface.base) {{ {content} }}
+            GalleryCommandPalette()
+        }}
+        ToastViewport(pad: $AppTokens.space.lg)
     }}
 }}
 "#,

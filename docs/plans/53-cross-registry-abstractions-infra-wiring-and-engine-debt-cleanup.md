@@ -1,7 +1,7 @@
 # Plan 53: Cross-Registry Abstractions, Infrastructure Wiring & Engine Debt Cleanup
 
 - **Priority**: P0
-- **Status**: Planned (Queued directly after Plans 51 and 52)
+- **Status**: Completed (Merged to `main`; `P53-W1`..`P53-W3`, independent Codex adversarial audit, and `P53-Fix-UI`/`P53-Fix-Engine` closure complete)
 - **Execution Mode**: Tier A (`P53-W1` || `P53-W3`) -> Tier B (`P53-W2` + Audit Closure), strictly capped at `<= 2` concurrent Cargo builds
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md), [Language Spec](../fret-language-spec.md)
 
