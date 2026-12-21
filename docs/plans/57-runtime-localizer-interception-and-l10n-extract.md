@@ -1,7 +1,7 @@
 # Plan 57: Pluggable Runtime `Localizer` Interception, Package `domain` & `fret l10n extract`
 
 - **Priority**: P1
-- **Status**: Planned (Queued directly after Plan 56)
+- **Status**: Completed (Merged to `main`; `P57-W1`..`P57-W2`, independent Codex adversarial audit, and audit closure complete)
 - **Execution Mode**: Tier A (`P57-W1` || `P57-W2`) -> Audit Closure & Full CI-Parity Gates, strictly capped at `<= 2` concurrent Cargo builds
 - **Authoritative Specs**: [Core Contracts](../contracts.md), [Language Spec](../fret-language-spec.md), [Package & Binary ABI Specification](../fret-pkg-abi-spec.md)
 

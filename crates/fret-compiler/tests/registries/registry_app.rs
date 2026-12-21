@@ -75,6 +75,7 @@ const MODULES: &[&str] = &[
     "components/skeleton.fret",
     "components/slider.fret",
     "components/stepper.fret",
+    "components/summary.fret",
     "components/switch.fret",
     "components/tabs.fret",
     "components/tag.fret",
@@ -152,7 +153,11 @@ export component RegistryApp(contrast: Bool = false) {
                 }
                 ActionBar() { Button(label: "Save") }
                 Frame(title: "Appearance") { FramePanel() { text("Settings", selectable: false) } }
-                CardFrame(title: "Card frame") { Badge(label: "Ready", tone: .Success) }
+                CardFrame(title: "Card frame") {
+                    Badge(label: "Ready", tone: .Success)
+                    MetricTile(label: "Monthly payment", value: "USD 2038", detail: "30-year fixed")
+                    ComparisonRow(label: "Austin", primary: "$425,000", secondary: "USD 2038")
+                }
                 Card(title: "Feedback") {
                     Alert(title: "Saved", description: "Changes are available", tone: .Info)
                     StatusIcon(tone: .Warning)
@@ -325,7 +330,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 68);
+    assert_eq!(MODULES.len(), 69);
     assert_eq!(
         modules,
         MODULES

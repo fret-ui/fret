@@ -1,7 +1,7 @@
 # Plan 56: Streaming Partial `.fret` Compilation & Native Generative UI Reconcile
 
 - **Priority**: P1
-- **Status**: Planned (Queued directly after Plan 55)
+- **Status**: Completed (Merged to `main`; `P56-W1`..`P56-W3`, fuzz corpus, independent Codex adversarial audit, and audit closure complete)
 - **Execution Mode**: Tier A (`P56-W1` || `P56-W2`) -> Tier B (`P56-W3` + Fuzz & Audit Closure), strictly capped at `<= 2` concurrent Cargo builds
 - **Authoritative Specs**: [Language Spec](../fret-language-spec.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md), [Component Craft Standards](../component-craft-standards.md)
 - **Reference Inspiration**: OpenAI Engineering, *How we built Intelligent UI in ChatGPT* (`https://openai.com/index/how-we-built-intelligent-ui/`)

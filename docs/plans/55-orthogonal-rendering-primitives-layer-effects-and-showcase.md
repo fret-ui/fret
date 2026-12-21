@@ -1,7 +1,7 @@
 # Plan 55: Orthogonal Rendering Primitives, Unified `LayerEffect`, Scroll Progress & Expressive Showcase
 
 - **Priority**: P1
-- **Status**: Planned (Queued directly after Plan 54)
+- **Status**: Completed (Merged to `main`; `P55-W1`..`P55-W4`, independent Codex adversarial audit, and 14 P2 closure fixes complete)
 - **Execution Mode**: Tier A (`P55-W1` || `P55-W2`) -> Tier B (`P55-W3` || `P55-W4` + Audit Closure), strictly capped at `<= 2` concurrent Cargo builds
 - **Authoritative Specs**: [Core Contracts](../contracts.md), [Architecture](../architecture.md), [UI Semantics Matrix](../ui-semantics-matrix.md), [Language Spec](../fret-language-spec.md), [Component Craft Standards](../component-craft-standards.md)
 
