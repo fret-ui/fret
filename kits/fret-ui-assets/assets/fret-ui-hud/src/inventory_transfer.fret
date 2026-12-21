@@ -30,7 +30,7 @@ skin TransferSlotSkin(occupied: Bool = false, preview: Bool = false, conflict: B
     }
     when .drop_target && !.disabled {
         when .invalid || conflict {
-            @transition(prop: .border_color, duration: 0ms, curve: .linear)
+            @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
             border_color: $GameTokens.signal.danger
             border_style: .dashed
         }

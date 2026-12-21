@@ -27,7 +27,7 @@ export component HoldAction(
     state confirmed_label: String = ""
     state confirmations: Int = 0
     let prompt = ready ? confirm_again_label : label
-    let effective_hold_ms = hold_duration != null ? (hold_duration ?? 0ms) / 1ms : hold_ms * 1.0
+    let effective_hold_ms = hold_duration != null ? (hold_duration ?? $GameTokens.motion.instant) / 1ms : hold_ms * 1.0
 
     col &hold(
         w: clamp(120dp * $GameViewportTokens.scale, .fit, .unbounded),

@@ -75,15 +75,15 @@ export struct TableColumnOption {
 }
 
 export struct ColumnLabels {
-    configure: String? = null
-    title: String? = null
-    settings: String? = null
-    hide: String? = null
-    show: String? = null
-    move_label: String? = null
-    earlier: String? = null
-    later: String? = null
-    width: String? = null
+    configure: String = ""
+    title: String = ""
+    settings: String = ""
+    hide: String = ""
+    show: String = ""
+    move_label: String = ""
+    earlier: String = ""
+    later: String = ""
+    width: String = ""
 }
 
 component ColumnPicker(
@@ -100,7 +100,7 @@ component ColumnPicker(
         row &trigger(
             skin: StudioButtonSkin,
             align_y: .center,
-            a11y_label: labels.configure ?? t("fret-ui-studio-configure-columns"),
+            a11y_label: labels.configure == "" ? t("fret-ui-studio-configure-columns") : labels.configure,
         ) as part trigger {
             icon(
                 $Icons.settings,
@@ -110,7 +110,7 @@ component ColumnPicker(
             ) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            text(labels.title ?? t("fret-ui-studio-columns"), selectable: false)
+            text(labels.title == "" ? t("fret-ui-studio-columns") : labels.title, selectable: false)
         }
         scroll_view(
             key: "column-picker",
@@ -119,7 +119,7 @@ component ColumnPicker(
             axis: .y,
             overscroll: .contain,
             skin: StudioPopupSkin,
-            a11y_label: labels.settings ?? t("fret-ui-studio-column-settings"),
+            a11y_label: labels.settings == "" ? t("fret-ui-studio-column-settings") : labels.settings,
         )
             as part content
             @animation(
@@ -142,15 +142,15 @@ component ColumnPicker(
                 flow(w: 1fr, h: .fit, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                     IconButton(
                         label: option.visible ? (
-                            labels.hide == null ? t(
+                            labels.hide == "" ? t(
                                 "fret-ui-studio-hide-label",
                                 args: { label: option.label },
-                            ) : f"{labels.hide ?? ""} {option.label}"
+                            ) : f"{labels.hide} {option.label}"
                         ) : (
-                            labels.show == null ? t(
+                            labels.show == "" ? t(
                                 "fret-ui-studio-show-label",
                                 args: { label: option.label },
-                            ) : f"{labels.show ?? ""} {option.label}"
+                            ) : f"{labels.show} {option.label}"
                         ),
                         icon: option.visible ? $Icons.eye : $Icons.eye_off,
                     ) {
@@ -160,12 +160,12 @@ component ColumnPicker(
                     row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
                         IconButton(
                             label: (
-                                labels.move_label == null && labels.earlier == null ? t(
+                                labels.move_label == "" && labels.earlier == "" ? t(
                                     "fret-ui-studio-column-earlier",
                                     args: { label: option.label },
-                                ) : f"{labels.move_label ?? t("fret-ui-studio-move")} {option.label} {labels.earlier ?? t(
+                                ) : f"{labels.move_label == "" ? t("fret-ui-studio-move") : labels.move_label} {option.label} {labels.earlier == "" ? t(
                                     "fret-ui-studio-earlier",
-                                )}"
+                                ) : labels.earlier}"
                             ),
                             icon: $Icons.arrow_up,
                             disabled: index == 0,
@@ -174,12 +174,12 @@ component ColumnPicker(
                         }
                         IconButton(
                             label: (
-                                labels.move_label == null && labels.later == null ? t(
+                                labels.move_label == "" && labels.later == "" ? t(
                                     "fret-ui-studio-column-later",
                                     args: { label: option.label },
-                                ) : f"{labels.move_label ?? t("fret-ui-studio-move")} {option.label} {labels.later ?? t(
+                                ) : f"{labels.move_label == "" ? t("fret-ui-studio-move") : labels.move_label} {option.label} {labels.later == "" ? t(
                                     "fret-ui-studio-later",
-                                )}"
+                                ) : labels.later}"
                             ),
                             icon: $Icons.arrow_down,
                             disabled: index + 1 == len(options),
@@ -189,10 +189,10 @@ component ColumnPicker(
                         ScrubNumber(
                             w: max(76dp, 5rem),
                             accessible_name: (
-                                labels.width == null ? t(
+                                labels.width == "" ? t(
                                     "fret-ui-studio-column-width",
                                     args: { label: option.label },
-                                ) : f"{option.label} {labels.width ?? ""}"
+                                ) : f"{option.label} {labels.width}"
                             ),
                             value: option.width,
                             min: option.min_width,
@@ -237,7 +237,7 @@ component StudioDataTableRowView(
     event select(RowKey)
     row(
         w: 1fr,
-        h: clamp(row_height, .fit, 72dp),
+        h: clamp(row_height, .fit, .unbounded),
         align_y: .center,
         key: item.id,
         a11y_label: len(item.cells) > 0 ? item.cells[0].label : label,
@@ -295,6 +295,11 @@ export component DataTable(
     event column_width(id: RowKey, width: Number)
     event sort(column: RowKey)
     event select(row: RowKey)
+
+    let virtual_height = max(
+        max(row_height, $StudioDensityTokens.density.row),
+        $StudioTokens.font.size_md * 1.4 + $StudioTokens.border.divider_width,
+    )
 
     col(
         w: 1fr,
@@ -486,22 +491,56 @@ export component DataTable(
                     }
                 }
             }
-        } else if adapter != null || rows != null {
+        } else if let window = adapter {
+            StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
+                fill empty {
+                    col(w: 100%, h: .fit) {
+                        slot empty {
+                            TableStatus(label: empty_label)
+                        }
+                    }
+                }
+                fill viewport {
+                    scroll_view(w: 1fr, h: 100%, axis: .y, overscroll: .contain, a11y_label: label)
+                        as export part viewport: Skin<Layout, Paint> {
+                        for height in [virtual_height] key 0 {
+                            for item in @virtual(
+                                window,
+                                extent: height,
+                                capacity: 128,
+                                overscan: 4,
+                            ) {
+                                StudioDataTableRowView(
+                                    item: item,
+                                    row_height: height,
+                                    label: label,
+                                    selected: selected,
+                                ) as export part row = row {
+                                    on select(id) => emit self::select(id)
+                                    fill cell(row: row, relay: true) {
+                                        slot cell(row: row) {
+                                            StudioTableCells(item: row) {
+                                                export part cell = cell
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let inline_rows = rows {
             StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
                 fill viewport {
                     scroll_view(w: 1fr, h: 100%, axis: .y, overscroll: .contain, a11y_label: label)
                         as export part viewport: Skin<Layout, Paint> {
-                        if let window = adapter {
-                            for height in [row_height] key 0 {
-                                for item in @virtual(
-                                    window,
-                                    extent: height,
-                                    capacity: 128,
-                                    overscan: 4,
-                                ) {
+                        col(w: 1fr, h: .fit) {
+                            slot rows {
+                                for item in inline_rows key item.id {
                                     StudioDataTableRowView(
                                         item: item,
-                                        row_height: height,
+                                        row_height: row_height,
                                         label: label,
                                         selected: selected,
                                     ) as export part row = row {
@@ -510,28 +549,6 @@ export component DataTable(
                                             slot cell(row: row) {
                                                 StudioTableCells(item: row) {
                                                     export part cell = cell
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if let inline_rows = rows {
-                            col(w: 1fr, h: .fit) {
-                                slot rows {
-                                    for item in inline_rows key item.id {
-                                        StudioDataTableRowView(
-                                            item: item,
-                                            row_height: row_height,
-                                            label: label,
-                                            selected: selected,
-                                        ) as export part row = row {
-                                            on select(id) => emit self::select(id)
-                                            fill cell(row: row, relay: true) {
-                                                slot cell(row: row) {
-                                                    StudioTableCells(item: row) {
-                                                        export part cell = cell
-                                                    }
                                                 }
                                             }
                                         }

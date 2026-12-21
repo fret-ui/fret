@@ -885,3 +885,169 @@ fn mounted_controls_republish_accessible_names_on_locale_changes() {
     ui.pump(Duration::ZERO).unwrap();
     assert_names(&ui, &targets[1..2], &["Iterations erhöhen"]);
 }
+
+#[test]
+fn localized_form_submission_prioritizes_explicit_messages() {
+    for (locale, submit, required, incomplete) in [
+        (
+            "fr",
+            "Envoyer",
+            "Ce champ est obligatoire.",
+            "Saisissez le code PIN complet.",
+        ),
+        (
+            "de",
+            "Absenden",
+            "Dieses Feld ist erforderlich.",
+            "Geben Sie die vollständige PIN ein.",
+        ),
+    ] {
+        let mut ui = localized_scene(
+            r#"@fret(1)
+import "@fret_ui/app/core" as app
+export component Scene() {
+    app::Form(show_submit: true) {
+        app::Input(label: "Name", required: true)
+        app::PinInput(label: "PIN", value: "12", required: true)
+        app::PinInput(label: "Code", value: "34", required: true, required_message: "Host PIN")
+        app::Input(label: "Email", required: true, required_message: "Host email")
+    }
+}
+"#,
+        );
+        switch_locale(&mut ui, locale);
+        ui.click(
+            &Finder::Label(submit).and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        assert_texts(&ui, &[required, incomplete, "Host PIN", "Host email"]);
+    }
+}
+
+#[test]
+fn timeline_selection_follows_count_and_live_locale() {
+    for (count, french) in [
+        (0, "Aucune sélection"),
+        (1, "1 élément sélectionné"),
+        (5, "5 éléments sélectionnés"),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ TimelineEditor }} from "@fret_ui/studio"
+export component Scene() {{
+    TimelineEditor(w: 860dp, h: 400dp, selection_count: {count}.0)
+}}
+"#
+        );
+        let mut ui = localized_scene(&source);
+        for (locale, label) in [
+            ("fr", french.to_owned()),
+            ("de", format!("{count} ausgewählt")),
+            ("en", format!("{count} selected")),
+        ] {
+            switch_locale(&mut ui, locale);
+            assert_texts(&ui, &[&label]);
+        }
+    }
+}
+
+#[test]
+fn palette_feedback_tracks_pending_and_stale_batches() {
+    for (package, options) in [
+        ("app/core", "items: [], presentation: .Embedded"),
+        ("studio", "commands: []"),
+    ] {
+        for (loading, revision, expected, hidden) in [
+            (true, 0, "Waiting", "Obsolete"),
+            (false, 1, "Waiting", "Obsolete"),
+            (false, 0, "Obsolete", "Waiting"),
+        ] {
+            let source = format!(
+                r#"@fret(1)
+import "@fret_ui/{package}" as ui
+export component Scene() {{
+    state opened: Bool = true
+    ui::CommandPalette(open <=> opened, {options}, loading: {loading}, results_revision: {revision},
+        loading_label: "Waiting", error: "Obsolete")
+}}
+"#
+            );
+            let mut ui = localized_scene(&source);
+            ui.pump_until_settled().unwrap();
+            assert_texts(&ui, &[expected]);
+            assert!(ui.tree.node_ids().all(|node| !ui.tree.is_painted(node)
+                || !matches!(ui.tree.text_content(node), Some(fret_core::text::TextContent::Plain(text)) if text == hidden)));
+        }
+    }
+}
+
+#[test]
+fn collection_announcements_follow_the_locale_and_host_formatter() {
+    let source = r#"@fret(1)
+import "@fret_ui/studio" as studio
+extern readonly count: Int
+extern readonly failure: String
+export component Scene() {
+    state opened: Bool = true
+    studio::CommandPalette(open <=> opened, error: failure, commands: count == 0 ? [] : count == 1 ?
+        [{id: 1u64, label: "One"}] : [{id: 1u64, label: "One"}, {id: 2u64, label: "Two"}])
+}
+"#;
+    let mut store = DataStore::new();
+    let count = store.path("count");
+    let failure = store.path("failure");
+    assert!(store.set(count, 0.into()));
+    assert!(store.set(failure, "".into()));
+    let mut ui = crate::package_fixtures::mount(
+        source,
+        "Scene",
+        (760.0, 520.0),
+        fret_base::CONTROL_TAGS,
+        store,
+    );
+    let mut announcements = ui.tree.subscribe_a11y_announcements(ui.root());
+    for (locale, one, two, failed) in [
+        (
+            "fr",
+            "1 résultat disponible",
+            "2 résultats disponibles",
+            "Échec du chargement des résultats",
+        ),
+        (
+            "de",
+            "1 Ergebnis verfügbar",
+            "2 Ergebnisse verfügbar",
+            "Ergebnisse konnten nicht geladen werden",
+        ),
+        (
+            "en",
+            "1 result available",
+            "2 results available",
+            "Failed to load results",
+        ),
+    ] {
+        switch_locale(&mut ui, locale);
+        let _ = announcements.pull(&ui.tree);
+        for (path, value, expected) in [
+            (count, 1.into(), one),
+            (count, 2.into(), two),
+            (failure, "Error".into(), failed),
+        ] {
+            assert!(ui.store.set(path, value));
+            ui.pump_until_settled().unwrap();
+            let messages = announcements.pull(&ui.tree);
+            assert_eq!(messages.len(), 1, "{expected}");
+            assert_eq!(messages[0].text, expected);
+        }
+        assert!(ui.store.set(failure, "".into()));
+        ui.pump_until_settled().unwrap();
+    }
+    ui.base
+        .set_announcement_formatter(|_| "Custom feedback".to_owned());
+    let _ = announcements.pull(&ui.tree);
+    assert!(ui.store.set(failure, "Error".into()));
+    ui.pump_until_settled().unwrap();
+    assert_eq!(announcements.pull(&ui.tree)[0].text, "Custom feedback");
+}

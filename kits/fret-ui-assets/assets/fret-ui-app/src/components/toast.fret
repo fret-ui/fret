@@ -80,6 +80,7 @@ export component ToastViewport(
     action_label: String = t("fret-ui-app-open"),
     expand_label: String = t("fret-ui-app-toast-toggle"),
     inout expanded: Bool = false,
+    placement: ToastPlacement = .BottomEnd,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToastViewport {
     grid(
@@ -89,7 +90,14 @@ export component ToastViewport(
         rows: [.fit, .fit, .fit, .fit],
         gap: $AppTokens.space.xs,
         ...root,
-        anchor: .bottom_end,
+        anchor: match placement {
+            .TopStart => .top_start,
+            .TopCenter => .top_center,
+            .TopEnd => .top_end,
+            .BottomStart => .bottom_start,
+            .BottomCenter => .bottom_center,
+            .BottomEnd => .bottom_end,
+        },
         hit: .passthrough,
         expanded <=>? expanded,
         queue_capacity: 8,

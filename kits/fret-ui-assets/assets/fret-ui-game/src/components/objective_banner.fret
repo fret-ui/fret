@@ -49,7 +49,7 @@ export component ObjectiveBanner(
                 @animation(
                     frames: hud_fade_out,
                     track: "departure",
-                    duration: 120ms,
+                    duration: $GameTokens.motion.normal,
                     curve: .ease_in,
                     phase: .exit,
                 )

@@ -194,7 +194,16 @@ component InlinePickerResults(
             axis: .y,
             overscroll: .contain,
             focusable: false,
-        ) as part content {
+        ) as export part content: Skin<Layout, Paint> {
+            if adapter != null {
+                text(
+                    t("fret-ui-studio-no-matching-assets"),
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                    role: .status,
+                    a11y_live: .polite,
+                ) as part empty
+            }
             for candidate in windows key 0 {
                 if let window = candidate {
                     for item in @virtual(
@@ -216,7 +225,7 @@ component InlinePickerResults(
                 }
             }
             if adapter == null {
-                col(w: 1fr, h: .fit) as export part results: Skin<Layout, Paint> {
+                col(w: 1fr, h: .fit) {
                     slot
                 }
             }
@@ -363,7 +372,7 @@ export component AssetPickerPopover(
                     expanded: expanded,
                     selected: expanded ? null : last_pick,
                     disabled: disabled,
-                ) as export part results = results: Skin<Layout, Paint> {
+                ) as export part results = content: Skin<Layout, Paint> {
                     on pick(key) => {
                         if !disabled {
                             // Acknowledge the listbox request on close. Each open starts unselected.

@@ -339,7 +339,12 @@ impl Collection {
             tree.set_logical_focus_cursors(owner, default, cursors);
         }
         if !self.popup() {
-            activation(tree, control.root, FocusMode::All, self.keys());
+            let focus = if self.parts.empty.is_some() && self.len() == 0 {
+                FocusMode::None
+            } else {
+                FocusMode::All
+            };
+            activation(tree, control.root, focus, self.keys());
             root.semantics.active_descendant = active;
             root.semantics.multiselectable = self.multiple;
             root.semantics.actions = activatable(control.writable() && active.is_some());

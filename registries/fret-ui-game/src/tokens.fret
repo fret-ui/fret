@@ -1,5 +1,10 @@
 @fret(1)
 export tokens GameTokens as hud {
+    motion {
+        instant: Duration = 0ms
+        fast: Duration = 80ms
+        normal: Duration = 120ms
+    }
     panel: Color = #0B1420F5
     band: Color = #172735
     local_row: Color = #193748

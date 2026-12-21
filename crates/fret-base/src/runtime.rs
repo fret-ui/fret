@@ -1740,7 +1740,7 @@ impl BaseRuntime {
                     if let Err(index) = self.ranges.binary_search(&id) {
                         self.ranges.insert(index, id);
                     }
-                    self.sync_range_parts(tree, id);
+                    self.sync_range_parts(tree, id, mount);
                 }
                 Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(self, tree, id),
                 _ => {}

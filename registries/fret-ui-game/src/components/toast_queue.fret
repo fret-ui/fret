@@ -53,7 +53,12 @@ export component ToastQueue(
                 radius: $GameTokens.radius,
                 role: .listitem,
             )
-                @animation(frames: hud_fade_in, track: "arrival", duration: 120ms, phase: .enter)
+                @animation(
+                    frames: hud_fade_in,
+                    track: "arrival",
+                    duration: $GameTokens.motion.normal,
+                    phase: .enter,
+                )
                 @animation(
                     frames: hud_fade_out,
                     track: "departure",

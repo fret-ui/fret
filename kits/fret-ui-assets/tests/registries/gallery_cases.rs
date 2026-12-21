@@ -443,3 +443,64 @@ fn studio_dark_gallery_palette_matches_viewport_and_can_switch_live() {
         assert_eq!(tester.tree.node_foreground(label), paint("$text.primary"));
     }
 }
+
+#[test]
+fn app_gallery_floating_toast_does_not_shift_viewport_layout() {
+    let mut pack = RegistryFixture::read("app");
+    let mut tester = mount_gallery(revision(&mut pack, "light", APP_SIZE, false), APP_SIZE, false);
+    let scroll_port = tester
+        .mounted()
+        .unwrap()
+        .live_nodes()
+        .find(|&node| tester.mounted().unwrap().part(node) == Some("viewport"))
+        .expect("gallery scroll viewport");
+    let before = tester.tree.bounds(scroll_port).unwrap();
+    let toast_node = tester
+        .tree
+        .find_by_key(tester.root(), "toast_viewport")
+        .expect("toast_viewport node");
+    let deck = tester.base.control(toast_node).expect("toast controller");
+    let id = tester
+        .base
+        .push_toast(
+            &mut tester.tree,
+            deck,
+            fret_base::Toast::new("Settings applied.", None),
+        )
+        .unwrap();
+    tester.pump_until_settled().unwrap();
+    let after = tester.tree.bounds(scroll_port).unwrap();
+    assert_eq!(
+        before, after,
+        "floating ToastViewport must not resize or shift the gallery scroll viewport"
+    );
+    assert_eq!(
+        tester.tree.surface_layers(tester.root()).count(),
+        0,
+        "stacked ToastViewport should not hold permanent portal layers"
+    );
+    let card_node = tester
+        .base
+        .toast_presentations(deck)
+        .find(|card| card.id == id)
+        .and_then(|card| card.node)
+        .expect("visible toast card");
+    let card_bounds = tester.tree.visual_bounds(card_node).expect("toast bounds");
+    assert!(
+        card_bounds.width > 120.0 && card_bounds.height > 24.0,
+        "toast card should render with non-empty bounds: {card_bounds:?}"
+    );
+    assert!(
+        card_bounds.x + card_bounds.width <= APP_SIZE[0] as f32 + 1.0
+            && card_bounds.y + card_bounds.height <= APP_SIZE[1] as f32 + 1.0
+            && card_bounds.x > (APP_SIZE[0] as f32) * 0.5
+            && card_bounds.y > (APP_SIZE[1] as f32) * 0.5,
+        "floating toast should anchor in the bottom-end corner of the viewport: {card_bounds:?}"
+    );
+    if let Some(path) = std::env::var_os("FRET_GALLERY_TOAST_PROOF_PNG") {
+        let capture = fret_test::golden::CpuGoldenRenderer::default()
+            .capture(&tester)
+            .unwrap();
+        capture.image.save_png(std::path::Path::new(&path)).unwrap();
+    }
+}

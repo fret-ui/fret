@@ -135,3 +135,5 @@ fret-ui-app-unavailable = Indisponible
 fret-ui-app-undo = Annuler
 fret-ui-app-view = Vue
 fret-ui-app-year = Année
+fret-ui-app-field-required = Ce champ est obligatoire.
+fret-ui-app-pin-incomplete = Saisissez le code PIN complet.

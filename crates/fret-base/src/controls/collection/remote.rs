@@ -37,18 +37,44 @@ impl std::fmt::Debug for AnnouncementFormatter {
 }
 
 impl AnnouncementFormatter {
-    fn format(&self, message: CollectionAnnouncement) -> String {
+    fn format(&self, locale: Option<&str>, message: CollectionAnnouncement) -> String {
         if let Some(format) = &self.0 {
             return format(message);
         }
+        let language = locale
+            .unwrap_or_default()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or_default();
+        let (singular, plural, failure) = if language.eq_ignore_ascii_case("fr") {
+            (
+                "résultat disponible",
+                "résultats disponibles",
+                "Échec du chargement des résultats",
+            )
+        } else if language.eq_ignore_ascii_case("de") {
+            (
+                "Ergebnis verfügbar",
+                "Ergebnisse verfügbar",
+                "Ergebnisse konnten nicht geladen werden",
+            )
+        } else {
+            (
+                "result available",
+                "results available",
+                "Failed to load results",
+            )
+        };
         match message {
-            CollectionAnnouncement::ResultsAvailable { count: 1 } => {
-                "1 result available".to_owned()
-            }
             CollectionAnnouncement::ResultsAvailable { count } => {
-                format!("{count} results available")
+                let phrase = if count == 1 || (count == 0 && language.eq_ignore_ascii_case("fr")) {
+                    singular
+                } else {
+                    plural
+                };
+                format!("{count} {phrase}")
             }
-            CollectionAnnouncement::LoadFailed => "Failed to load results".to_owned(),
+            CollectionAnnouncement::LoadFailed => failure.to_owned(),
         }
     }
 }
@@ -224,7 +250,11 @@ impl Collection {
         if failed && self.remote.failure.is_none() {
             // The error description may be visible before an IME-safe announcement.
             self.remote.failure_pending = self.open.presented;
-            self.remote.failure = Some(formatter.format(CollectionAnnouncement::LoadFailed).into());
+            self.remote.failure = Some(
+                formatter
+                    .format(tree.root_locale(), CollectionAnnouncement::LoadFailed)
+                    .into(),
+            );
         } else if !failed {
             self.remote.failure_pending = false;
             self.remote.failure = None;
@@ -271,7 +301,10 @@ impl Collection {
             if !self.open.presented || initial && !self.querying && self.query_revision == 0 {
                 return;
             }
-            formatter.format(CollectionAnnouncement::ResultsAvailable { count })
+            formatter.format(
+                tree.root_locale(),
+                CollectionAnnouncement::ResultsAvailable { count },
+            )
         };
         tree.announce(
             tree.interaction_root(root),

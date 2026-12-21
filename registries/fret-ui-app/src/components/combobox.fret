@@ -227,7 +227,7 @@ component ComboboxControl(
             on dismiss => emit self::dismiss()
             text_input(
                 w: 100%,
-                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+                skin: FieldSkin,
                 radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs),
                 a11y_label: search_label,
                 placeholder: search_label,

@@ -205,7 +205,7 @@ export component PinInput(
         description: description,
         error: error,
         required: required,
-        required_message: required_message,
+        required_message: required_message == "" ? t("fret-ui-app-pin-incomplete") : required_message,
         disabled: disabled,
         ...root,
     ) as export part root = root: Skin<Paint> {
@@ -337,7 +337,7 @@ export component SecretPinInput(
         description: description,
         error: error,
         required: required,
-        required_message: required_message,
+        required_message: required_message == "" ? t("fret-ui-app-pin-incomplete") : required_message,
         disabled: disabled,
         ...root,
     ) as export part root = root: Skin<Paint> {

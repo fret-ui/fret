@@ -75,60 +75,67 @@ export component Breadcrumb(
 ) {
     event select(RowKey)
 
-    flow(
+    col(
         w: 100%,
         h: .fit,
         pad_y: max(
             0dp,
             ($StudioDensityTokens.density.section - $StudioDensityTokens.density.row) / 2,
         ),
-        dir: .row,
-        wrap: true,
-        gap: $StudioTokens.space.xs,
-        align_y: .center,
-        role: .group,
+        role: .navigation,
         a11y_label: label,
         ...root,
     ) as export part breadcrumb: Skin<Paint, Layout, A11y> {
-        for item, index in items key item.id {
-            if index > 0 {
-                slot separator {
-                    icon(
-                        $Icons.chevron_right,
-                        size: $StudioTokens.control.icon_size_small,
-                        color: $StudioTokens.text.muted,
-                        stroke_width: 3dp,
-                        mirror_rtl: true,
-                        a11y: .decorative,
-                    ) as part separator
-                }
-            }
-            if index + 1 == len(items) {
-                row(
-                    w: .fit,
-                    h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
-                    align_y: .center,
-                ) {
-                    if let name = index < len(icon_names) ? icon_names[index] : null {
-                        NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
+        flow(
+            w: 100%,
+            dir: .row,
+            wrap: true,
+            gap: $StudioTokens.space.xs,
+            align_y: .center,
+            role: .list,
+        ) {
+            for item, index in items key item.id {
+                row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs, role: .listitem) {
+                    if index > 0 {
+                        slot separator {
+                            icon(
+                                $Icons.chevron_right,
+                                size: $StudioTokens.control.icon_size_small,
+                                color: $StudioTokens.text.muted,
+                                stroke_width: 3dp,
+                                mirror_rtl: true,
+                                a11y: .decorative,
+                            ) as part separator
+                        }
                     }
-                    text(
-                        item.label,
-                        w: .fit,
-                        truncate: true,
-                        color: $StudioTokens.text.primary,
-                        selectable: true,
-                        aria_current: .page,
-                    ) as export part current: Skin<Paint, Typography>
-                }
-            } else {
-                BreadcrumbSegment(
-                    label: item.label,
-                    icon_name: index < len(icon_names) ? icon_names[index] : null,
-                    links: links,
-                    disabled: index < len(disabled_segments) && disabled_segments[index],
-                ) as part segment = trigger {
-                    on activate => emit self::select(item.id)
+                    if index + 1 == len(items) {
+                        row(
+                            w: .fit,
+                            h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
+                            align_y: .center,
+                        ) {
+                            if let name = index < len(icon_names) ? icon_names[index] : null {
+                                NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
+                            }
+                            text(
+                                item.label,
+                                w: .fit,
+                                truncate: true,
+                                color: $StudioTokens.text.primary,
+                                selectable: true,
+                                aria_current: .page,
+                            ) as export part current: Skin<Paint, Typography>
+                        }
+                    } else {
+                        BreadcrumbSegment(
+                            label: item.label,
+                            icon_name: index < len(icon_names) ? icon_names[index] : null,
+                            links: links,
+                            disabled: index < len(disabled_segments) && disabled_segments[index],
+                        ) as part segment = trigger {
+                            on activate => emit self::select(item.id)
+                        }
+                    }
                 }
             }
         }

@@ -121,7 +121,8 @@ const SELECTION_PROPERTIES: &[PropSpec] = &[
     PropSpec::new("multiple", PropType::Bool),
 ];
 const CLOSE_ON_SELECT: PropSpec = PropSpec::new("close-on-select", PropType::Bool);
-const LIST_PARTS: [ControlPartSpec; 4] = [
+const LIST_PARTS: [ControlPartSpec; 5] = [
+    EMPTY_PART,
     ControlPartSpec::new(CONTENT.0, Count::ZeroOrOne),
     OPTION_PART,
     GROUP_PART,
@@ -189,7 +190,9 @@ const EDITOR_PROPERTIES: [PropSpec; 8] = [
     ERROR_PROP,
     LOCAL_FILTER_PROP,
 ];
-const PALETTE_PARTS: [ControlPartSpec; 10] = [
+const PALETTE_PARTS: [ControlPartSpec; 12] = [
+    ControlPartSpec::new(LOADING.0, Count::ZeroOrOne),
+    ControlPartSpec::new(FAILURE.0, Count::ZeroOrOne),
     TRIGGER_PART,
     POPUP_PART,
     EDITOR_PART,

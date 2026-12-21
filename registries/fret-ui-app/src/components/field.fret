@@ -33,8 +33,7 @@ export(package) skin SingleLineEditorInk {
     h: clamp(1.25rem, .fit, .unbounded)
 }
 
-export skin FieldSkin(invalid: Bool = false, high_contrast: Bool = false) {
-    let contrast = high_contrast || $AppTokens.contrast.high
+export skin FieldSkin(invalid: Bool = false) {
     ...EditorInk
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
     pad_x: $AppTokens.space.sm
@@ -53,7 +52,7 @@ export skin FieldSkin(invalid: Bool = false, high_contrast: Bool = false) {
             width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
-        when contrast || .high_contrast {
+        when $AppTokens.contrast.high || .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
         }
         when invalid || .invalid {
@@ -62,14 +61,14 @@ export skin FieldSkin(invalid: Bool = false, high_contrast: Bool = false) {
                 width: $AppTokens.focus.halo_width,
                 color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
             }
-            when contrast || .high_contrast {
+            when $AppTokens.contrast.high || .high_contrast {
                 outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
             }
         }
     }
     when .disabled {
         bg: mix_color($AppTokens.surface.input, $AppTokens.surface.elevated, 0.25)
-        when contrast || .high_contrast { border_style: .dashed }
+        when $AppTokens.contrast.high || .high_contrast { border_style: .dashed }
     }
 }
 
@@ -99,7 +98,7 @@ export component Field(
         a11y_label: label,
         disabled: disabled,
         required: required,
-        required_message: required_message,
+        required_message: required_message == "" ? t("fret-ui-app-field-required") : required_message,
         error: error,
         labelled_by: label != "" ? &field_label : null,
         described_by: description != "" && !hide_hint ? &field_hint : (

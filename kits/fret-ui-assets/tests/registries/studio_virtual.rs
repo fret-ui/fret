@@ -1,7 +1,8 @@
 use std::{ops::Range, time::Duration};
 
 use fret_core::{
-    NodeId, UiAction,
+    KeyCode, NodeId, UiAction,
+    input::NavDirection,
     layout::{Direction, Length},
 };
 use fret_data::{
@@ -14,8 +15,8 @@ use fret_data::{
 use fret_test::{Finder, FretTester};
 
 use crate::craft_harness::{
-    APP_FONTS, SceneBuilder, capture_fixture, compile_scene, keyed, pin_fonts, record,
-    required_text, set_fixture_locale, surface_environment,
+    APP_FONTS, SceneBuilder, capture_fixture, compile_scene, key_down, keyed, pin_fonts, record,
+    required_bounds, required_text, set_fixture_locale, surface_environment,
 };
 
 const COUNT: usize = 1_000;
@@ -61,6 +62,31 @@ fn snapshot(
                     ("detail", format!("Detail {index}").into()),
                     ("repeats", 2.into()),
                 ]),
+                "VirtualLogEntry" => record([
+                    (
+                        "entry",
+                        record([
+                            ("id", key.into()),
+                            ("message", label),
+                            ("level", 0u64.into()),
+                            ("level_label", UiValue::Null),
+                            ("time", "12:00".into()),
+                            ("detail", format!("Detail {index}").into()),
+                            ("repeats", 2.into()),
+                        ]),
+                    ),
+                    (
+                        "metadata",
+                        record([
+                            ("category", format!("Channel {index}").into()),
+                            ("icon_name", "file".into()),
+                            (
+                                "stack_trace",
+                                format!("Trace {index} revision {revision}").into(),
+                            ),
+                        ]),
+                    ),
+                ]),
                 "CommandItem" => record([
                     ("id", key.into()),
                     ("label", label),
@@ -96,6 +122,15 @@ fn snapshot(
 }
 
 fn mount(item: &str, body: &str, extent: f32) -> FretTester {
+    mount_snapshot(item, body, snapshot(item, extent, 1, 0..24), 1.0)
+}
+
+fn mount_snapshot(
+    item: &str,
+    body: &str,
+    initial: VirtualAdapterSnapshot,
+    scale: f32,
+) -> FretTester {
     let source = format!(
         r#"@fret(1)
 import "@fret_ui/studio"
@@ -113,11 +148,11 @@ export component Scene() {{
     let mut store = DataStore::new();
     set_fixture_locale(&mut store, Direction::Ltr);
     let mut adapters = VirtualAdapters::default();
-    adapters
-        .insert(SOURCE, snapshot(item, extent, 1, 0..24))
-        .unwrap();
+    adapters.insert(SOURCE, initial).unwrap();
     let size = [900.0, 640.0];
-    let environment = surface_environment(size).with(|env| env.reduced_motion = Some(true));
+    let environment = surface_environment(size)
+        .with_font_scale(scale)
+        .with(|env| env.reduced_motion = Some(true));
     let mut ui = FretTester::mount_compiled(
         module,
         "Scene",
@@ -151,7 +186,7 @@ fn realized(ui: &FretTester, expected: u64, capacity: usize) -> NodeId {
         })
         .collect();
     assert!((1..=capacity).contains(&rows.len()), "{rows:?}");
-    let offscreen = if expected == FIRST { LAST } else { FIRST };
+    let offscreen = if expected != LAST { LAST } else { FIRST };
     assert!(!rows.iter().any(|(id, _)| *id == offscreen));
     rows.into_iter().find(|(id, _)| *id == expected).unwrap().1
 }
@@ -303,4 +338,230 @@ export component Scene() {
     let view = ui.base.tree_view(control).unwrap();
     assert!((1..=160).contains(&view.resident_slots()));
     assert!(view.row_node_by_key(&LAST.into()).is_some());
+}
+
+const PALETTE: &str = "CommandPalette(open <=> show, virtualized: true, adapter: window)";
+const PICKER: &str = "AssetPickerPopover(open: true, adapter: window)";
+
+fn publish(ui: &mut FretTester, next: VirtualAdapterSnapshot) {
+    ui.with_mount(|_, _, _, mount| mount.set_virtual_adapter(SOURCE, next).unwrap())
+        .unwrap();
+    ui.pump_until_settled().unwrap();
+}
+
+#[test]
+fn keyboard_reveals_the_full_ordered_collection() {
+    for (item, body, extent, owner_key) in [
+        (
+            "CommandItem",
+            PALETTE,
+            24.0,
+            "studio_command_palette_search",
+        ),
+        ("AssetPickerItem", PICKER, 28.4, "asset_picker_results"),
+    ] {
+        let mut ui = mount(item, body, extent);
+        let owner = keyed(&ui, owner_key);
+        let id = ui
+            .base
+            .control(owner)
+            .or_else(|| ui.base.part_owner(owner).map(|part| part.control))
+            .unwrap();
+        let items = (0..COUNT)
+            .map(|index| {
+                fret_base::CollectionItem::new_typed(FIRST + index as u64, format!("Row {index}"))
+            })
+            .collect();
+        assert!(
+            ui.base.set_collection_items_by_key(&mut ui.tree, id, items),
+            "{item}"
+        );
+        ui.pump_until_settled().unwrap();
+        assert_eq!(ui.tree.focused(), Some(owner), "{item}");
+        let viewport = ui.tree.parent(realized(&ui, FIRST, 64)).unwrap();
+        let mut revision = 1;
+        let active = |ui: &FretTester| {
+            let node = ui
+                .tree
+                .semantic_node(owner)
+                .unwrap()
+                .active_descendant
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{item}: missing highlight, {:?}",
+                        ui.base.collection(id).unwrap().highlighted_row_key()
+                    )
+                });
+            let semantics = ui.tree.semantic_node(node).unwrap();
+            assert_eq!(semantics.size_of_set, Some(COUNT));
+            let index = semantics.position_in_set.unwrap() - 1;
+            assert_eq!(
+                ui.mounted().unwrap().virtual_item_key(&ui.tree, node),
+                Some(&VirtualItemKey::Row(ValueKey::U64(FIRST + index as u64)))
+            );
+            index
+        };
+        assert_eq!(active(&ui), 0);
+        for key in [
+            KeyCode::Arrow(NavDirection::Down),
+            KeyCode::PageDown,
+            KeyCode::End,
+        ] {
+            let before = active(&ui);
+            key_down(&mut ui, key.clone());
+            ui.pump(Duration::ZERO).unwrap();
+            let collection = ui.base.collection(id).unwrap();
+            if let Some(target) = collection.pending_focus_index(&ui.tree) {
+                assert_eq!(
+                    collection.pending_reveal_row_key(&ui.tree),
+                    Some(&(FIRST + target as u64).into())
+                );
+                let page = (ui.tree.bounds(viewport).unwrap().height / extent).ceil() as usize;
+                let start = target.min(COUNT - page);
+                revision += 1;
+                let _ = ui
+                    .tree
+                    .set_scroll_offset(viewport, [0.0, start as f32 * extent]);
+                publish(
+                    &mut ui,
+                    snapshot(item, extent, revision, start..start + page),
+                );
+                assert_eq!(
+                    ui.base
+                        .collection(id)
+                        .unwrap()
+                        .pending_focus_index(&ui.tree),
+                    None
+                );
+            }
+            let after = active(&ui);
+            match key {
+                KeyCode::End => assert_eq!(after, COUNT - 1, "{item}"),
+                KeyCode::PageDown => assert!(after > before + 1, "{item}"),
+                _ => assert_eq!(after, before + 1, "{item}"),
+            }
+        }
+        assert!(revision > 1);
+        required_text(&ui, "Row 999");
+    }
+}
+
+#[test]
+fn palette_thumb_drags_the_native_virtual_viewport() {
+    let mut ui = mount("CommandItem", PALETTE, 24.0);
+    let viewport = ui.tree.parent(realized(&ui, FIRST, 64)).unwrap();
+    let thumb = keyed(&ui, "studio_scroll_area_thumb");
+    let height = required_bounds(&ui, viewport).height;
+    ui.drag(&Finder::Id(thumb), [0.0, height], true).unwrap();
+    ui.pump_until_settled().unwrap();
+    let limit = ui.tree.scroll_limit(viewport)[1];
+    assert!(limit > 23_000.0);
+    assert!((ui.tree.scroll_offset(viewport)[1] - limit).abs() < 1.0);
+    publish(&mut ui, snapshot("CommandItem", 24.0, 2, COUNT - 8..COUNT));
+    required_text(&ui, "Row 999");
+}
+
+#[test]
+fn empty_adapters_publish_status_without_an_explicit_empty_flag() {
+    for (item, body, label) in [
+        ("AssetPickerItem", PICKER, "No matching assets"),
+        (
+            "StudioDataTableRow",
+            "DataTable(adapter: window)",
+            "No entries",
+        ),
+        ("LogEntry", "LogConsole(adapter: window)", "No entries"),
+    ] {
+        let empty =
+            VirtualAdapterSnapshot::new(1, 1, vec![], 0..0, VirtualRowSize::Fixed(32.0)).unwrap();
+        let ui = mount_snapshot(item, body, empty, 1.0);
+        required_text(&ui, label);
+        if item == "AssetPickerItem" {
+            assert_ne!(ui.tree.focused(), Some(keyed(&ui, "asset_picker_results")));
+        }
+    }
+}
+
+#[test]
+fn virtual_picker_preserves_results_overrides() {
+    let ui = mount(
+        "AssetPickerItem",
+        &format!("{PICKER} {{ override part results {{ opacity: 0.75 }} }}"),
+        28.4,
+    );
+    let root = keyed(&ui, "asset_picker_results");
+    let mount = ui.mounted().unwrap();
+    let results = ui
+        .tree
+        .children(root)
+        .iter()
+        .copied()
+        .find(|&node| mount.part(node) == Some("content"))
+        .expect("picker results viewport");
+    assert_eq!(ui.tree.style(results).unwrap().opacity, 0.75);
+}
+
+#[test]
+fn virtual_table_reserves_scaled_line_height_even_for_fixed_rows() {
+    let ui = mount_snapshot(
+        "StudioDataTableRow",
+        "DataTable(adapter: window, row_height: 24dp)",
+        snapshot("StudioDataTableRow", 24.0, 1, 0..5),
+        2.0,
+    );
+    let row = required_bounds(&ui, realized(&ui, FIRST, 128));
+    let first = required_bounds(&ui, required_text(&ui, "Row 0"));
+    let next = required_bounds(&ui, required_text(&ui, "Row 1"));
+    assert!(row.height >= 34.0, "{row:?}");
+    assert!(first.y >= row.y - 0.5 && first.y + first.height <= row.y + row.height + 0.5);
+    assert!(next.y >= first.y + first.height);
+    assert!((next.y - first.y - row.height).abs() <= 1.0);
+}
+
+#[test]
+fn filtered_log_details_follow_confirmed_selection_and_revisions() {
+    let body = format!(
+        r#"LogConsole(virtual_rows: window, compact: true, selected: {FIRST}u64,
+        details_open: true, metadata: [{{ category: "Excluded", stack_trace: "Wrong trace" }}])"#
+    );
+    let mut ui = mount("VirtualLogEntry", &body, 24.0);
+    required_text(&ui, "Channel 0");
+    required_text(&ui, "Trace 0 revision 1");
+    let second = realized(&ui, FIRST + 1, 128);
+    ui.click(&Finder::Id(second), true).unwrap();
+    ui.pump_until_settled().unwrap();
+    required_text(&ui, "Detail 0");
+    required_text(&ui, "Trace 0 revision 1");
+    publish(&mut ui, snapshot("VirtualLogEntry", 24.0, 2, 0..24));
+    required_text(&ui, "Trace 0 revision 2");
+}
+
+#[test]
+fn devtools_store_paths_accept_inline_growth_past_one_page() {
+    let source = r#"@fret(1)
+import "@fret_ui/studio"
+extern readonly paths: List<DevToolsStorePath>
+export component Scene() {
+    col(w: 900dp, h: 640dp) { DevTools(view: 3u64, store_paths: paths) }
+}
+"#;
+    let rows = snapshot("DevToolsStorePath", 24.0, 1, 0..24);
+    let paths = |count| {
+        UiValue::List(
+            (0..count)
+                .map(|index| rows.row_at(index).unwrap().clone())
+                .collect(),
+        )
+    };
+    for count in [128, 129] {
+        let mut store = DataStore::new();
+        let path = store.path("paths");
+        assert!(store.set(path, paths(count)));
+        let mut ui = SceneBuilder::new(source, [900, 640]).store(store).mount();
+        if count == 128 {
+            assert!(ui.store.set(path, paths(129)));
+            ui.pump_until_settled().unwrap();
+        }
+        assert!(crate::craft_harness::find_plain_text(&ui.tree, "Row 128").is_some());
+    }
 }

@@ -30,7 +30,7 @@ export component MenuBar(
 
     flow(
         w: 1fr,
-        h: clamp($StudioDensityTokens.density.chrome, .fit, 112dp),
+        h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded),
         wrap: true,
         align_y: .center,
         pad_x: $StudioTokens.space.sm,

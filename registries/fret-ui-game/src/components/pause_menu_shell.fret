@@ -50,7 +50,12 @@ export component PauseMenuShell(
             )
                 @portal(to: &pause_host)
                 @animation(frames: hud_fade_in, track: "arrival", duration: 140ms, phase: .enter)
-                @animation(frames: hud_fade_out, track: "departure", duration: 120ms, phase: .exit)
+                @animation(
+                    frames: hud_fade_out,
+                    track: "departure",
+                    duration: $GameTokens.motion.normal,
+                    phase: .exit,
+                )
                 as export part scrim: Skin<Paint, Motion> {
                 on dismiss => emit self::dismiss()
                 scroll_view &panel(
