@@ -8,10 +8,10 @@ use fluent_syntax::{ast, parser};
 
 use crate::{CliResult, files::asset_files};
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct PatternKey {
-    name: String,
-    attribute: Option<String>,
+    pub(super) name: String,
+    pub(super) attribute: Option<String>,
 }
 
 impl PatternKey {
@@ -258,6 +258,23 @@ impl Dependencies {
 
     fn pattern(&mut self, pattern: &ast::Pattern<&str>, unconditional: bool) {
         for element in &pattern.elements {
+            if let ast::PatternElement::TextElement { value } = element {
+                let mut remaining = *value;
+                while let Some((_, rest)) = remaining.split_once("data-l10n-name=") {
+                    let Some(quote) = rest
+                        .chars()
+                        .next()
+                        .filter(|quote| matches!(quote, '\'' | '"'))
+                    else {
+                        break;
+                    };
+                    let Some((name, rest)) = rest[1..].split_once(quote) else {
+                        break;
+                    };
+                    self.parameters.insert(name.to_owned());
+                    remaining = rest;
+                }
+            }
             if let ast::PatternElement::Placeable { expression } = element {
                 self.expression(expression, unconditional);
             }

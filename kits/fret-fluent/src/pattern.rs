@@ -4,7 +4,9 @@ use fluent_bundle::{
 };
 use fluent_syntax::{ast, unicode::unescape_unicode_to_string};
 use fret_data::UiValue;
+use fret_data::i18n::LocalizedPart;
 use intl_pluralrules::PluralCategory;
+use smol_str::SmolStr;
 
 use crate::{
     FormatError,
@@ -168,6 +170,47 @@ enum VariantKey {
 }
 
 impl Pattern {
+    pub(crate) fn write_inline<'pattern, 'value>(
+        &'pattern self,
+        lookup: &impl Fn(&str) -> Option<Argument<'value>>,
+        names: &[SmolStr],
+        out: &mut Vec<LocalizedPart>,
+        text: &mut String,
+        options: &RenderOptions<'_>,
+    ) -> Result<(), FormatError<'pattern>> {
+        for element in &self.0 {
+            match element {
+                Element::Text(value) => inline_text(value, names, out, text)?,
+                Element::Placeable {
+                    expression,
+                    isolate,
+                } => {
+                    if let Expression::Inline(Inline::Variable(name)) = expression
+                        && let Some(name) = names
+                            .iter()
+                            .find(|candidate| candidate.as_str() == name.as_ref())
+                    {
+                        inline_part(name, out, text);
+                        continue;
+                    }
+                    let isolate = *isolate && options.use_isolating;
+                    if isolate {
+                        text.push('\u{2068}');
+                    }
+                    if let Some(selected) = expression.selected(lookup, options)? {
+                        selected.write_inline(lookup, names, out, text, options)?;
+                    } else {
+                        expression.write(lookup, text, options)?;
+                    }
+                    if isolate {
+                        text.push('\u{2069}');
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn compile(pattern: &ast::Pattern<&str>) -> Option<Self> {
         // Keep the resolver's 100-placeable limit across any selected branch.
         let mut budget = 100;
@@ -227,6 +270,36 @@ impl Pattern {
 }
 
 impl Expression {
+    fn selected<'pattern, 'value>(
+        &'pattern self,
+        lookup: &impl Fn(&str) -> Option<Argument<'value>>,
+        options: &RenderOptions<'_>,
+    ) -> Result<Option<&'pattern Pattern>, FormatError<'pattern>> {
+        let Self::Select {
+            selector,
+            variants,
+            default,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let matched = match selector.resolve(lookup, options.number_enabled)? {
+            Resolved::Text(text) => variants.iter().find(|variant| {
+                matches!(&variant.key, VariantKey::Identifier(name, _) if name.as_ref() == text)
+            }),
+            Resolved::Number(number, number_options) => {
+                let mut category = None;
+                variants.iter().find(|variant| match &variant.key {
+                    VariantKey::Number(key) => key.matches(number, number_options),
+                    VariantKey::Identifier(_, Some(key)) => category.get_or_insert_with(|| number.select(options.rules.for_type(number_options.r#type), number_options)).as_ref() == Some(key),
+                    VariantKey::Identifier(_, None) => false,
+                })
+            }
+            Resolved::InvalidNumber => None,
+        };
+        Ok(Some(&matched.unwrap_or(&variants[*default]).value))
+    }
+
     fn compile(mut expression: &ast::Expression<&str>, budget: &mut usize) -> Option<Self> {
         use ast::{Expression, InlineExpression};
 
@@ -281,37 +354,65 @@ impl Expression {
                         .write(out, options.formatter_bundle)?;
                 }
             }
-            Self::Select {
-                selector,
-                variants,
-                default,
-            } => {
-                let matched = match selector.resolve(lookup, options.number_enabled)? {
-                    Resolved::Text(text) => variants.iter().find(|variant| {
-                        matches!(&variant.key, VariantKey::Identifier(name, _) if name.as_ref() == text)
-                    }),
-                    Resolved::Number(number, number_options) => {
-                        let mut category = None;
-                        variants.iter().find(|variant| match &variant.key {
-                            VariantKey::Number(key) => {
-                                key.matches(number, number_options)
-                            }
-                            VariantKey::Identifier(_, Some(key)) => category
-                                .get_or_insert_with(|| number.select(options.rules.for_type(number_options.r#type), number_options))
-                                .as_ref() == Some(key),
-                            VariantKey::Identifier(_, None) => false,
-                        })
-                    }
-                    Resolved::InvalidNumber => None,
-                };
-                matched
-                    .unwrap_or(&variants[*default])
-                    .value
-                    .write(lookup, out, options)?;
+            Self::Select { .. } => {
+                if let Some(selected) = self.selected(lookup, options)? {
+                    selected.write(lookup, out, options)?;
+                }
             }
         }
         Ok(())
     }
+}
+
+fn inline_part(name: &SmolStr, out: &mut Vec<LocalizedPart>, text: &mut String) {
+    if !text.is_empty() {
+        out.push(LocalizedPart::Text(SmolStr::new(&*text)));
+        text.clear();
+    }
+    out.push(LocalizedPart::Inline(name.clone()));
+}
+
+fn inline_text<'pattern>(
+    mut value: &'pattern str,
+    names: &[SmolStr],
+    out: &mut Vec<LocalizedPart>,
+    text: &mut String,
+) -> Result<(), FormatError<'pattern>> {
+    while let Some(start) = value.find("<span") {
+        text.push_str(&value[..start]);
+        let tag = &value[start + 5..];
+        let end = tag.find('>').ok_or(FormatError::MissingPattern)?;
+        let body = tag[..end].trim();
+        let self_closing = body.ends_with('/');
+        let attribute = body
+            .trim_end_matches('/')
+            .trim()
+            .strip_prefix("data-l10n-name")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+            .map(str::trim)
+            .ok_or(FormatError::MissingPattern)?;
+        let quote = attribute
+            .chars()
+            .next()
+            .filter(|quote| matches!(quote, '\'' | '"'))
+            .ok_or(FormatError::MissingPattern)?;
+        let name = attribute
+            .strip_prefix(quote)
+            .and_then(|name| name.strip_suffix(quote))
+            .ok_or(FormatError::MissingPattern)?;
+        let name = names
+            .iter()
+            .find(|candidate| candidate.as_str() == name)
+            .ok_or(FormatError::MissingPattern)?;
+        value = &tag[end + 1..];
+        if !self_closing {
+            let end = value.find("</span>").ok_or(FormatError::MissingPattern)?;
+            value = &value[end + 7..];
+        }
+        inline_part(name, out, text);
+    }
+    text.push_str(value);
+    Ok(())
 }
 
 impl Inline {

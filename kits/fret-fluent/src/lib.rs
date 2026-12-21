@@ -17,10 +17,11 @@ use fluent_syntax::{ast, parser::ParserError};
 use fret_core::Direction;
 use fret_data::{
     UiValue,
-    i18n::{L10nRequest, Localizer},
+    i18n::{L10nRequest, LocalizedPart, Localizer},
 };
 use intl_memoizer::concurrent::IntlLangMemoizer;
 use intl_pluralrules::{PluralRuleType, PluralRules};
+use smol_str::SmolStr;
 use thiserror::Error;
 use unic_langid::{CharacterDirection, LanguageIdentifier, LanguageIdentifierError};
 
@@ -37,6 +38,7 @@ pub type Formatter = fn(&FluentValue<'_>, &IntlLangMemoizer) -> Option<String>;
 // catalog's callback and restores it when a nested render returns.
 thread_local! {
     static ACTIVE_FORMATTER: Cell<Option<Formatter>> = const { Cell::new(None) };
+    static INLINE_TEXT: Cell<String> = const { Cell::new(String::new()) };
 }
 
 struct FormatterScope(Option<Formatter>);
@@ -569,7 +571,7 @@ impl FluentLocalizer {
         let mut failure = FormatError::MissingPattern;
         let args = || Argument::request_args(message.context, message.plural, named());
         let chain = match message.domain {
-            Some(domain) => self.domains.get(domain),
+            Some(domain) => Some(self.domains.get(domain).unwrap_or(&self.default)),
             None => Some(&self.default),
         };
         for catalog in chain.into_iter().flat_map(CatalogChain::iter) {
@@ -607,6 +609,61 @@ impl Localizer for FluentLocalizer {
 
     fn format(&self, req: &L10nRequest<'_>, out: &mut String) -> bool {
         self.try_format(req, out).is_ok()
+    }
+
+    fn format_inline(
+        &self,
+        req: &L10nRequest<'_>,
+        names: &[SmolStr],
+        out: &mut Vec<LocalizedPart>,
+    ) -> bool {
+        INLINE_TEXT.with(|cache| {
+            let mut text = cache.take();
+            let start = out.len();
+            let chain = req
+                .domain
+                .and_then(|domain| self.domains.get(domain))
+                .unwrap_or(&self.default);
+            let mut found = false;
+            for catalog in chain.iter() {
+                let _formatter = catalog
+                    .formatter
+                    .map(|formatter| FormatterScope::enter(Some(formatter)));
+                text.clear();
+                let Some(pattern) = catalog
+                    .patterns
+                    .get(req.key)
+                    .and_then(|message| message.pattern(req.attr))
+                else {
+                    continue;
+                };
+                let result = pattern.write_inline(
+                    &|name| {
+                        Argument::request_args(req.context, req.plural, req.args())
+                            .find_map(|(key, value)| (key == name).then_some(value))
+                    },
+                    names,
+                    out,
+                    &mut text,
+                    &RenderOptions {
+                        rules: &catalog.rules,
+                        formatter_bundle: catalog.formatter.map(|_| &catalog.bundle),
+                        use_isolating: catalog.use_isolating,
+                        number_enabled: catalog.number_enabled,
+                    },
+                );
+                if result.is_ok() {
+                    if !text.is_empty() {
+                        out.push(LocalizedPart::Text(SmolStr::new(&text)));
+                    }
+                    found = true;
+                    break;
+                }
+                out.truncate(start);
+            }
+            cache.set(text);
+            found
+        })
     }
 }
 

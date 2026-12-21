@@ -1,4 +1,5 @@
 mod catalog;
+mod extract;
 
 use std::{
     collections::BTreeSet,
@@ -16,6 +17,8 @@ use self::catalog::{Catalog, PatternKey};
 use super::{CliResult, files::Sources, source_option};
 
 pub(super) const USAGE: &str = "Usage: fret l10n <source.fret|dir> <catalog.ftl|dir>... \
+[--root <dir>] [--package @org/pkg=<dir>]... [--builtin]\n       \
+fret l10n extract <source.fret|dir> [--format json|ftl] [--out <path>] [--no-deps] \
 [--root <dir>] [--package @org/pkg=<dir>]... [--builtin]";
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -23,9 +26,16 @@ struct Call {
     location: String,
     key: PatternKey,
     parameters: BTreeSet<String>,
+    args: BTreeSet<String>,
+    inline: BTreeSet<String>,
 }
 
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
+    let first = args.next();
+    if first.as_deref().and_then(|arg| arg.to_str()) == Some("extract") {
+        return extract::run(args);
+    }
+    let mut args = first.into_iter().chain(args);
     let mut input = None;
     let mut sources = Sources::default();
     let mut catalogs = Vec::new();
@@ -53,7 +63,15 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let calls = load_calls(&input, &sources)?;
     let mut errors = Vec::new();
     for path in catalogs {
-        if let Err(error) = check_catalog(&path, &calls, &mut errors) {
+        let result = if path.is_file()
+            && std::fs::read_to_string(&path)?.starts_with(extract::DEPENDENCY_TEMPLATE_HEADER)
+        {
+            let calls = load_calls_with_dependencies(&input, &sources, true)?;
+            check_catalog(&path, &calls, &mut errors)
+        } else {
+            check_catalog(&path, &calls, &mut errors)
+        };
+        if let Err(error) = result {
             errors.push(error.to_string());
         }
     }
@@ -64,6 +82,14 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
 }
 
 fn load_calls(input: &Path, sources: &Sources) -> CliResult<BTreeSet<Call>> {
+    load_calls_with_dependencies(input, sources, false)
+}
+
+fn load_calls_with_dependencies(
+    input: &Path,
+    sources: &Sources,
+    include_deps: bool,
+) -> CliResult<BTreeSet<Call>> {
     let (mut files, path) = sources.resolve(input)?;
     let (uris, _) = files.project_uris(&path)?;
     let root_package = uris
@@ -76,7 +102,7 @@ fn load_calls(input: &Path, sources: &Sources) -> CliResult<BTreeSet<Call>> {
         files.package_manifest(id, source)
     })?;
     for (uri, module) in modules {
-        if uri.package_id() != root_package.as_deref() {
+        if !include_deps && uri.package_id() != root_package.as_deref() {
             continue;
         }
         for call in module
@@ -117,6 +143,8 @@ fn read_call(call: &ast::CallExpr, location: String) -> CliResult<Call> {
         .split_once('.')
         .map_or((key.as_str(), None), |(name, attr)| (name, Some(attr)));
     let mut parameters = BTreeSet::new();
+    let mut argument_names = BTreeSet::new();
+    let mut inline_names = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for arg in args {
         let name = arg.key().and_then(|key| key.identifier());
@@ -131,10 +159,18 @@ fn read_call(call: &ast::CallExpr, location: String) -> CliResult<Call> {
         let Some(ast::Expr::Record(record)) = arg.value() else {
             return Err(format!("{location}: expected a localization argument record").into());
         };
+        let target = if name == Some("inline") {
+            &mut inline_names
+        } else {
+            &mut argument_names
+        };
         for item in record.items() {
             let ast::RecordEntry::Field(field) = item else {
                 return Err(format!("{location}: expected explicit localization fields").into());
             };
+            if let Some(name) = field.key().and_then(|key| key.identifier()) {
+                target.insert(name.text().to_owned());
+            }
             if let Some(name) = field.key().and_then(|key| key.identifier())
                 && !parameters.insert(name.text().to_owned())
             {
@@ -148,6 +184,8 @@ fn read_call(call: &ast::CallExpr, location: String) -> CliResult<Call> {
         location,
         key: PatternKey::new(name, attribute),
         parameters,
+        args: argument_names,
+        inline: inline_names,
     })
 }
 

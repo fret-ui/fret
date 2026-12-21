@@ -2,8 +2,9 @@
 //!
 //! The payload begins with a 16-byte header containing the `u32` group count and twelve zero
 //! bytes. The following `u32` directory contains offsets relative to the end of the directory.
-//! A group's directory ordinal is its `OP_LOAD_I18N` operand. Each group has a `u32` key string
-//! ID, `u16` locale/argument/inline counts and a reserved zero `u16`. Its ordered argument names
+//! A group's directory ordinal is its `OP_LOAD_I18N` operand. Each 16-byte group header has a
+//! `u32` key string ID, `u16` locale/argument/inline counts, a reserved zero `u16`, and a `u32`
+//! package-domain string ID (`u32::MAX` for no domain). Its ordered argument names
 //! and then inline names are `u32` string IDs. This order is also the field order of each operand
 //! record supplied by the caller.
 //!
@@ -37,6 +38,24 @@ const INLINE: u8 = 0x03;
 const SELECT: u8 = 0x04;
 const SELECT_NAME: u8 = 0;
 const SELECT_NUMBER: u8 = 1;
+
+pub(super) fn resolve_domains(program: &crate::linker::LinkedProgram, groups: &mut [MessageGroup]) {
+    for group in groups {
+        group.domain = program
+            .packages
+            .iter()
+            .filter(|package| {
+                package.root.is_empty()
+                    || group
+                        .canonical
+                        .catalog_path
+                        .strip_prefix(&package.root)
+                        .is_some_and(|relative| relative.starts_with('/'))
+            })
+            .max_by_key(|package| package.root.len())
+            .map(|package| package.manifest.name.clone());
+    }
+}
 
 /// Encodes declared groups in the order used by localization DAG operands.
 pub(super) fn encode(groups: &[MessageGroup], strings: &mut Strings) -> Result<Section, LoadError> {
@@ -91,6 +110,15 @@ fn encode_group(
         bytes.extend_from_slice(&short_count(len)?.to_le_bytes());
     }
     bytes.extend_from_slice(&[0; 2]);
+    bytes.extend_from_slice(
+        &group
+            .domain
+            .as_deref()
+            .map(|domain| strings.id(domain))
+            .transpose()?
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
     let mut slots = BTreeMap::new();
     for (names, slot) in [
         (&args, Slot::Argument as fn(u16) -> Slot),
@@ -267,10 +295,11 @@ mod tests {
         assert_eq!(bytes.u16_le(second + 4), Some(1));
         assert_eq!(bytes.u16_le(first + 6), Some(1));
         assert_eq!(bytes.u16_le(first + 8), Some(1));
-        assert_eq!(string_at(&strings, &bytes, first + 12), "ability");
-        assert_eq!(string_at(&strings, &bytes, first + 16), "key");
+        assert_eq!(bytes.u32_le(first + 12), Some(u32::MAX));
+        assert_eq!(string_at(&strings, &bytes, first + 16), "ability");
+        assert_eq!(string_at(&strings, &bytes, first + 20), "key");
 
-        let canonical = first + 20;
+        let canonical = first + 24;
         assert_eq!(string_at(&strings, &bytes, canonical), "en");
         let (program, translation) = locale_at(&bytes, canonical);
         assert_eq!(program.u16_le(0), Some(5));
@@ -286,7 +315,7 @@ mod tests {
         assert_eq!(string_at(&strings, &bytes, translation), "fr");
         let (_, next_group) = locale_at(&bytes, translation);
         assert_eq!(next_group, second);
-        let (program, end) = locale_at(&bytes, second + 12);
+        let (program, end) = locale_at(&bytes, second + 16);
         assert_eq!(end, section.bytes.len());
         assert_eq!(program.u16_le(0), Some(1));
         assert_eq!(string_at(&strings, &program, 3), "Library text");
@@ -306,7 +335,7 @@ mod tests {
         );
         let mut strings = Strings::default();
         let section = encode(&[group], &mut strings).unwrap();
-        let (program, end) = locale_at(&SafeBytes(&section.bytes), 36);
+        let (program, end) = locale_at(&SafeBytes(&section.bytes), 40);
         assert_eq!(end, section.bytes.len());
         assert_eq!(program.u16_le(0), Some(1));
         assert_eq!(program.u8_at(2), Some(SELECT));

@@ -146,7 +146,18 @@ detail = { $context } / { $count }
         ),
         "toolbar / 2"
     );
-    for (key, domain) in [("items", "unknown"), ("default-only", "inventory")] {
+    assert_eq!(
+        render(
+            &localizer,
+            Message {
+                domain: Some("unknown"),
+                ..message("items")
+            },
+            &[]
+        ),
+        "Default domain"
+    );
+    for (key, domain) in [("default-only", "inventory"), ("missing", "unknown")] {
         out.clear();
         assert!(matches!(
             write(
