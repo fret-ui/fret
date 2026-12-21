@@ -119,16 +119,49 @@ fn transition_and_animation_literals_exclude_zero_and_tokens() {
             @animation(frames: reveal, track: "hover", duration: 100ms)
             when .pressed { @transition(prop: .bg, duration: 0ms) }
         }
-        export component Card() {
+        export component Card(custom_dur: Duration = $Motion.fast) {
             col() @theme(apply: slow) {
                 row() @transition(prop: .bg, duration: $Motion.fast)
+                row() @transition(prop: .bg, duration: $Motion.fast * 2)
+                row() @transition(prop: .bg, duration: custom_dur)
+                row() @transition(prop: .bg, duration: 40ms + 40ms)
+                row() @transition(prop: .bg, duration: 40ms - 40ms)
                 row() @animation(frames: reveal, track: "token", duration: $Motion.fast)
                 row() @animation(frames: reveal, track: "instant", duration: 0ms)
                 row() @animation(frames: reveal, track: "raw", duration: 0.2s)
+                row() @animation(frames: reveal, track: "arith", duration: 2 * 30ms)
             }
         }
     "#,
-        3,
+        5,
+    );
+
+    // Mod static durations follow E613 and remain exempt from no_raw_duration.
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname = 'host_app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+    );
+    fs.insert_text(
+        "app/src/main.fret",
+        "@fret(1)\nexport component Main() { row() as export part surface: Skin<Paint, Motion> }\n",
+    );
+    fs.insert_text(
+        "mod/fret.toml",
+        "[package]\nname = 'mod_motion'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/mod.fret'\n[mod]\ntarget = 'host_app'\ntarget_version = '>=1.0.0, <2.0.0'\n[dependencies]\nhost_app = { path = '../app' }\n[lints]\nno_raw_duration = 'deny'\n",
+    );
+    fs.insert_text(
+        "mod/src/mod.fret",
+        "@fret(1)\nmod override Main {\n    part surface {\n        @transition(prop: .bg, duration: 80ms)\n    }\n}\n",
+    );
+    let mod_out = compile_package(&fs, "mod", None, &CompileOptions::default());
+    assert!(
+        mod_out
+            .diagnostics
+            .iter()
+            .all(|d| d.code != "no_raw_duration"),
+        "{:#?}",
+        mod_out.diagnostics
     );
 }
 
@@ -138,6 +171,22 @@ fn raw_shells_exclude_controller_primitives() {
         "no_raw_interactive_shell",
         r#"
         component Button() wraps headless::Button { row() }
+        component TriggerBtn() wraps headless::Button {
+            event activate()
+            row { on click => emit self::activate() }
+        }
+        component ArbitraryTrigger() {
+            event activate()
+            row { on click => emit self::activate() }
+        }
+        component SliderWithBypass() wraps headless::Slider {
+            event activate()
+            row {
+                frame() as part thumb { on click => emit self::activate() }
+                button()
+                row { on click => emit self::activate() }
+            }
+        }
         export component Card() {
             event activate()
             col {
@@ -146,11 +195,14 @@ fn raw_shells_exclude_controller_primitives() {
                 button() as export part close: Skin<Paint>
                 row as part option { on click => emit self::activate() }
                 Button()
+                TriggerBtn()
+                ArbitraryTrigger()
+                SliderWithBypass()
                 frame()
             }
         }
     "#,
-        2,
+        5,
     );
 }
 
@@ -206,14 +258,53 @@ fn app_allows_raw_button_without_button_component_but_flags_when_button_is_in_sc
 }
 
 #[test]
-fn component_business_color_param_is_not_flagged_by_no_raw_color() {
-    let output = compile(
+fn component_color_params_check_paint_flow_and_allow_data_or_picker_values() {
+    let paint_flow = compile(
         r##"
-        component ColorSwatch(color: Color) {
-            frame(bg: color)
+        component PaintCard(shade: Color) {
+            row(bg: shade)
+        }
+        component PaintWrapper(tint: Color) {
+            PaintCard(shade: tint)
         }
         export component Palette() {
-            ColorSwatch(color: #6dc9e0)
+            col {
+                PaintCard(shade: #abc)
+                PaintWrapper(tint: #123456)
+            }
+        }
+        "##,
+        "no_raw_color = 'deny'",
+        "app",
+        false,
+    );
+    let hits: Vec<_> = paint_flow
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "no_raw_color")
+        .collect();
+    assert_eq!(hits.len(), 2, "{:#?}", paint_flow.diagnostics);
+
+    let data_and_picker = compile(
+        r##"
+        struct SwatchData { color: Color }
+        component DataEmitter(color: Color, swatch: SwatchData) {
+            event pick(c: Color)
+            button { on click => emit self::pick(color) }
+        }
+        component ColorPickerBox(color: Color) {
+            event commit(color: Color)
+            frame(bg: color, a11y: .decorative)
+        }
+        component SwatchInspector(model: SwatchData) {
+            frame(bg: model.color, a11y: .decorative)
+        }
+        export component Palette() {
+            col {
+                DataEmitter(color: #6dc9e0, swatch: { color: #336699 })
+                ColorPickerBox(color: #6dc9e0)
+                SwatchInspector(model: { color: #336699 })
+            }
         }
         "##,
         "no_raw_color = 'deny'",
@@ -221,9 +312,12 @@ fn component_business_color_param_is_not_flagged_by_no_raw_color() {
         false,
     );
     assert!(
-        output.diagnostics.iter().all(|d| d.code != "no_raw_color"),
+        data_and_picker
+            .diagnostics
+            .iter()
+            .all(|d| d.code != "no_raw_color"),
         "{:#?}",
-        output.diagnostics
+        data_and_picker.diagnostics
     );
 }
 
@@ -234,20 +328,36 @@ fn public_copy_excludes_technical_values_and_private_components() {
         r#"
         component Private() { text("Local only") }
         export(package) component PackagePrivate() { text("Package only") }
+        component ActionButton(
+            label: String = "",
+            placeholder: String = "",
+            tooltip: String = "",
+            aria_description: String = "",
+        ) {
+            row { text(label) }
+        }
         export component Card(title: String = "Save changes", key_name: String = "app.save") {
-            col(a11y_label: "Settings") {
+            col(a11y_label: "Settings", a11y_description: "Configure preferences") {
                 text("Cancel")
                 text(title)
                 text("123")
                 text("×")
                 text("")
                 text("assets/file.png")
+                ActionButton(
+                    label: "Save changes",
+                    placeholder: "Search...",
+                    tooltip: "Open menu",
+                    aria_description: "Open actions",
+                )
+                ActionButton(label: "HSV", placeholder: "OKLab", tooltip: "sRGB")
+                ActionButton(label: "EV", placeholder: "mm", tooltip: "app.save")
                 Private()
                 PackagePrivate()
             }
         }
     "#,
-        3,
+        8,
     );
 }
 
@@ -285,6 +395,10 @@ fn check_icon_button_dimensions_on_primitives_and_components() {
         component IconButton(...root: Props<Layout>) { button(...root) }
         enum SizeKind { Icon, Regular }
         component Button(size: SizeKind, ...root: Props<Layout>) { button(...root) }
+        skin AuditWidthOnly { w: 32dp }
+        skin AuditHeightOnly { h: 32dp }
+        skin AuditBoth { w: 32dp; h: 32dp }
+        skin AuditSquare { size: 32dp }
         export component Card() {
             col {
                 button(h: 32dp, a11y_label: "Close") { frame() }
@@ -294,10 +408,16 @@ fn check_icon_button_dimensions_on_primitives_and_components() {
                 IconButton()
                 Button(size: .Icon, h: 24dp)
                 Button(size: .Regular, h: 24dp)
+                Button(size: .Icon, skin: AuditWidthOnly)
+                IconButton(skin: AuditHeightOnly)
+                Button(size: .Icon, skin: AuditBoth)
+                IconButton(skin: AuditSquare)
+                Button(size: .Icon, skin: AuditWidthOnly, h: 32dp)
+                Button(size: .Regular, skin: AuditWidthOnly)
             }
         }
     "#,
-        3,
+        5,
     );
 }
 

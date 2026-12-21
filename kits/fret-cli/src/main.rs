@@ -47,7 +47,7 @@ const BINDGEN_USAGE: &str = "<source.fret> [-o|--output|--out <bindings.rs>] [--
 [--edition 2015|2018|2021|2024] [--path-type <path=RustType>] [--path-name <path=identifier>] [--action-name <action=identifier>]";
 const CHECK_USAGE: &str = "Usage: fret check <source.fret|dir> [-A|--allow <rule|group>] [-W|--warn <rule|group>] \
 [-D|--deny <rule|group>] [-F|--forbid <rule|group>] [--root <dir>] \
-[--package @org/pkg=<dir>]... [--builtin] [--catalog <path>] [--entry <component>] [--format human|compact|json] [--fix] [--deny-warnings] [--schema-json [out.json]] \
+[--package @org/pkg=<dir>]... [--builtin] [--catalog <path>] [--entry <component>] [--format human|compact|json|sarif] [--fix] [--deny-warnings] [--schema-json [out.json]] \
 [--sandbox [--max-nodes <N>] [--max-backdrop-blurs <M>]]
        fret check --list-lints | --explain <rule> [--format human|json]
        fret lint (alias for fret check)";
@@ -231,9 +231,7 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
                 lint::Discovery::Explain(utf8(next(&mut args, &arg)?)?),
                 "lint discovery mode",
             )?,
-            Some("--deny-warnings") if check => check_options
-                .lints
-                .push(("warnings".into(), fret_tooling::project::LintLevel::Deny)),
+            Some("--deny-warnings") if check => check_options.deny_warnings = true,
             Some(flag) if check && lint::parse_flag(flag).is_some() => {
                 let (level, attached) = lint::parse_flag(flag).ok_or("invalid lint level")?;
                 let rule = match attached {

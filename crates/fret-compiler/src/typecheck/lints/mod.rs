@@ -32,7 +32,7 @@ use crate::{CompilerDiagnostic, PackageManifest, catalog::PackageCatalogs, linke
 
 use super::super::nodes::{Controller, RootController, controller_stale_config_alias};
 use super::{
-    CAP_LAYOUT, CAP_TYPOGRAPHY, Source, actual, actual_value, branches, directives, dot,
+    CAP_LAYOUT, CAP_PAINT, CAP_TYPOGRAPHY, Source, actual, actual_value, branches, directives, dot,
     has_directive, key, literal, measure, milliseconds, name, named_argument, property_caps,
     slots::{Fill, fills, flow_roots},
     ungroup,
@@ -1370,7 +1370,7 @@ pub(super) fn check_source_lints(
             diagnostics,
         };
         for item in linked.ast.items() {
-            let mut conventions = (false, false);
+            let mut conventions = anti_bypass::ComponentConventions::default();
             let square = lints.enabled("non_square_icon_button");
             if let Some(skin) = ast::Skin::cast(item.syntax().clone()) {
                 lints.skin_contrast(&skin);
@@ -1515,9 +1515,8 @@ pub(super) fn check_source_lints(
                 match node.kind() {
                     K::Node => {
                         if let Some(node) = ast::Node::cast(node) {
-                            let (copy, shell) = conventions;
-                            if copy || shell || square {
-                                lints.button_and_copy(&node, copy, shell, square);
+                            if conventions.copy || conventions.shell || square {
+                                lints.button_and_copy(&node, &conventions, square);
                             }
                             for directive in directives(&node)
                                 .filter(|d| d.builtin() == Some(BuiltinDirective::Theme))

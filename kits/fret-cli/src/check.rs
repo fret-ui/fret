@@ -41,6 +41,7 @@ pub(super) enum Format {
     Human,
     Compact,
     Json,
+    Sarif,
 }
 
 impl Format {
@@ -49,6 +50,7 @@ impl Format {
             "human" => Ok(Self::Human),
             "compact" => Ok(Self::Compact),
             "json" => Ok(Self::Json),
+            "sarif" => Ok(Self::Sarif),
             _ => Err(format!("unknown format {value:?}").into()),
         }
     }
@@ -58,6 +60,7 @@ impl Format {
 pub(super) struct Options {
     pub format: Format,
     pub lints: Vec<(String, LintLevel)>,
+    pub deny_warnings: bool,
     pub schema_output: Option<Option<PathBuf>>,
     pub fix: bool,
     pub sandbox: bool,
@@ -66,37 +69,10 @@ pub(super) struct Options {
 }
 
 impl Options {
-    // Denying all warnings has historically affected the exit code while keeping
-    // warning severity in reports. A later rule or group can opt back into warnings.
+    // Legacy `--deny-warnings` fails the exit status on remaining warnings while keeping
+    // warning severity in reports. Ordered `-D warnings` is resolved by the compiler directly.
     fn successful(&self, report: &Report) -> bool {
-        !report.diagnostics.iter().any(|item| {
-            if item.severity == Severity::Error {
-                return true;
-            }
-            let matched = self.lints.iter().rev().find(|(name, _)| {
-                name == "warnings"
-                    || item
-                        .lint_info()
-                        .is_some_and(|(rule, group, _)| name == rule || name == group)
-            });
-            matched.is_some_and(|(_, level)| matches!(level, LintLevel::Deny | LintLevel::Forbid))
-        })
-    }
-
-    fn compiler_flags(&self) -> Vec<(String, LintLevel)> {
-        let mut flags = self.lints.clone();
-        let mut warnings = flags.iter().filter(|(name, _)| name == "warnings");
-        // Forbid must also be checked against subsequent overrides by the compiler.
-        if !warnings
-            .clone()
-            .any(|(_, level)| *level == LintLevel::Forbid)
-            && warnings
-                .next_back()
-                .is_some_and(|(_, level)| *level == LintLevel::Deny)
-        {
-            flags.retain(|(name, _)| name != "warnings");
-        }
-        flags
+        report.successful(self.deny_warnings)
     }
 
     fn policy(&self) -> Option<SandboxPolicy> {
@@ -151,7 +127,7 @@ pub(super) fn run(
     let (uris, project) = files.project_uris(&path)?;
     let catalog = files.catalog();
     let mut provider = files.provider()?;
-    let report = with_check_lints(&options.compiler_flags(), || {
+    let report = with_check_lints(&options.lints, || {
         if options.fix {
             fix(
                 &files,
@@ -211,6 +187,14 @@ pub(super) fn write_diagnostics(
         }
         Format::Json => {
             let output = Diagnostic::render_json(diagnostics)?;
+            if !payload_stdout {
+                println!("{output}");
+            } else if !diagnostics.is_empty() {
+                eprintln!("{output}");
+            }
+        }
+        Format::Sarif => {
+            let output = Diagnostic::render_sarif(diagnostics, env!("CARGO_PKG_VERSION"))?;
             if !payload_stdout {
                 println!("{output}");
             } else if !diagnostics.is_empty() {
@@ -318,11 +302,17 @@ fn inspect_compilation(
         provider
     };
     let mut report = if let Some(package) = package {
-        inspect_package(package, catalog, provider, uris, entry, schema, policy)
+        inspect_package(package, catalog, provider, uris, entry, schema, policy)?
     } else {
-        inspect_sources_with_policy(provider, uris, project, catalog, entry, schema, policy)
-    }?;
-    fret_tooling::project::apply_check_lints(&mut report.diagnostics, package.is_none());
+        let (result, cli_diagnostics) = fret_tooling::project::with_standalone_check_lints(|| {
+            inspect_sources_with_policy(provider, uris, project, catalog, entry, schema, policy)
+        });
+        let mut report = result?;
+        report.diagnostics.extend(cli_diagnostics);
+        sort_diagnostics(&mut report.diagnostics);
+        report
+    };
+    fret_tooling::project::apply_check_lints(&mut report.diagnostics, false);
     if let Some(error) = budget_error() {
         report.diagnostics.push(error);
         report.schema = None;

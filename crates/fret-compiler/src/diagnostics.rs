@@ -741,7 +741,7 @@ pub use overrides::suggest_lint;
 
 #[path = "lints_docs.rs"]
 mod docs;
-pub use docs::LintExplanation;
+pub use docs::{LINT_DOCS_BASE_URL, LintExplanation};
 
 impl LintLevel {
     /// Canonical manifest spelling.

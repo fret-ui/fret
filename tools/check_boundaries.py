@@ -1059,6 +1059,10 @@ FRET_NON_NODE_BLOCKS = {
 }
 FRET_CONTROL_FLOW = {"if", "else", "for", "match"}
 FRET_SHELL_TAGS = {"button", "row", "col", "frame"}
+FRET_ACTIVATION_CONTROLLERS = {
+    "Button", "HoldButton", "Toggle", "Switch", "Checkbox", "Rating",
+    "MenuItem", "MenuItemCheckbox", "MenuItemRadio", "InputCapture",
+}
 FRET_MODAL_CONTROLLERS = {"Dialog", "AlertDialog", "Drawer", "Sheet", "CommandPalette"}
 FRET_MODAL_TAGS = {"dialog", "alert_dialog", "drawer", "sheet", "command_palette"}
 FRET_SCRIM_TAGS = FRET_SHELL_TAGS | {"stack", "grid", "grid_lanes", "flow"} | FRET_MODAL_TAGS
@@ -1079,21 +1083,11 @@ EXISTING_REGISTRY_SHELLS = {
     ("fret-ui-studio", "AssetPickerRow", "row", "item"),
     ("fret-ui-studio", "AssetTile", "col", "option"),
     ("fret-ui-studio", "CommandOptionRow", "row", "option"),
-    ("fret-ui-studio", "DopeSheet", "frame", '"fret-ui-studio-select-label"'),
-    ("fret-ui-studio", "GradientRamp", "button", '"fret-ui-studio-select-stop"'),
-    ("fret-ui-studio", "LogSelection", "button", "entry.message"),
     ("fret-ui-studio", "OutlinerPoolActionButton", "button", "accessory"),
     ("fret-ui-studio", "PickerButton", "button", "action"),
     ("fret-ui-studio", "ProfilerFlameGraph", "button", "span"),
     ("fret-ui-studio", "StudioDataTableRowView", "row", "row"),
     ("fret-ui-studio", "SwatchButton", "button", "swatch"),
-    ("fret-ui-studio", "TimelineEditor", "row", "range_bar"),
-    ("fret-ui-studio", "TimelineEditor", "frame", '"timeline_range_end"'),
-    ("fret-ui-studio", "TimelineEditor", "frame", '"timeline_range_start"'),
-    ("fret-ui-studio", "TimelineRuler", "frame", "loop_end"),
-    ("fret-ui-studio", "TimelineRuler", "frame", "loop_start"),
-    ("fret-ui-studio", "TimelineRuler", "frame", '"timeline_loop"'),
-    ("fret-ui-studio", "TimelineRuler", "frame", '"timeline_marker"'),
 }
 
 
@@ -1191,12 +1185,14 @@ def fret_component_issues(
     registry: str, name: str, controller: str, allowances: set[tuple[str, str, str, str]],
 ) -> Iterator[tuple[int, str]]:
     studio = registry == "fret-ui-studio"
-    primitive = bool(controller) or name in {"Button", "IconButton"} or name.endswith("Trigger")
+    primitive = name in {"Button", "IconButton"}
     if primitive and not studio:
         return
     node_tags = FRET_SCRIM_TAGS if studio else FRET_SHELL_TAGS
 
-    def walk(start: int, end: int, scrims: set[str], root_controller: str) -> Iterator[tuple[int, str]]:
+    def walk(
+        start: int, end: int, scrims: set[str], root_controller: str, depth: int,
+    ) -> Iterator[tuple[int, str]]:
         # Step over expression groups and descend into node/branch bodies. The
         # statement head identifies pure expressions and handler blocks to skip.
         statement = start
@@ -1227,23 +1223,39 @@ def fret_component_issues(
                     if not primitive and token in FRET_SHELL_TAGS and (
                         token == "button" or fret_has_click(tokens, groups, child)
                     ):
-                        anchor = fret_shell_anchor(tokens, props, handle, part)
-                        site = (registry, name, token, anchor)
-                        if site in allowances:
-                            allowances.remove(site)
-                        else:
-                            yield index, f"{name} uses raw {token}. Reuse Button, IconButton, or a headless controller"
+                        wrapped_root = depth == 0 and controller in FRET_ACTIVATION_CONTROLLERS
+                        projected_part = bool(controller) and bool(part) and part != "root"
+                        if not wrapped_root and not projected_part:
+                            anchor = fret_shell_anchor(tokens, props, handle, part)
+                            site = (registry, name, token, anchor)
+                            if site in allowances:
+                                allowances.remove(site)
+                            else:
+                                yield index, f"{name} uses raw {token}. Reuse Button, IconButton, or a headless controller"
                     if studio:
                         yield from studio_scrim_issues(tokens, groups, index, props, handle, part, root_controller, scrims)
             if token == "{" and index in groups and tokens[statement] not in FRET_NON_NODE_BLOCKS:
                 branch = tokens[statement] in FRET_CONTROL_FLOW or previous == "=>"
-                yield from walk(index + 1, groups[index], scrims.copy(), root_controller if branch else "")
+                branch_root = tokens[statement] in {"if", "else", "match"} or previous == "=>"
+                yield from walk(
+                    index + 1,
+                    groups[index],
+                    scrims.copy(),
+                    root_controller if branch else "",
+                    depth if branch_root else depth + 1,
+                )
 
-    yield from walk(body + 1, groups[body], set(), controller)
+    yield from walk(body + 1, groups[body], set(), controller, 0)
 
 
-def check_official_registry_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
+def check_official_registry_sources(
+    sources: Mapping[Path, str],
+    errors: list[str],
+    *,
+    require_all_allowances: bool | None = None,
+) -> None:
     allowances = EXISTING_REGISTRY_SHELLS.copy()
+    scanned_registries: set[str] = set()
     for path, source in sorted(sources.items()):
         if path.suffix != ".fret" or not path.is_relative_to(ROOT / "registries"):
             continue
@@ -1251,6 +1263,7 @@ def check_official_registry_sources(sources: Mapping[Path, str], errors: list[st
         registry = rel.parts[1]
         if registry not in {"fret-ui-app", "fret-ui-studio"} or rel.parts[2:3] != ("src",):
             continue
+        scanned_registries.add(registry)
         lexed = list(source_tokens(source, FRET_TOKEN))
         tokens = [token for token, _ in lexed]
         groups = rust_groups(tokens)
@@ -1289,6 +1302,18 @@ def check_official_registry_sources(sources: Mapping[Path, str], errors: list[st
                 if body in groups:
                     for site, issue in fret_component_issues(tokens, groups, breaks, body, registry, name, controller, allowances):
                         report(site, issue)
+
+    full_scan = (
+        require_all_allowances
+        if require_all_allowances is not None
+        else {"fret-ui-app", "fret-ui-studio"} <= scanned_registries
+    )
+    if full_scan:
+        for entry in sorted(allowances):
+            errors.append(
+                f"tools/check_boundaries.py: stale EXISTING_REGISTRY_SHELLS entry {entry!r} "
+                "was not matched by any registry source"
+            )
 
 
 def check_official_library_facades(errors: list[str]) -> None:
@@ -4204,6 +4229,139 @@ def check_host_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
 
 
 LOCK_TYPES = {"lock": "Mutex", "read": "RwLock", "write": "RwLock"}
+RUST_CALL_PRECEDING_KEYWORDS = {
+    "as", "await", "break", "else", "if", "in", "let", "loop", "match", "move", "ref", "return", "while",
+}
+
+
+def _collect_use_bindings(
+    tokens: list[str], groups: dict[int, int], start: int, end: int, prefix: tuple[str, ...] = (),
+) -> Iterator[tuple[str, tuple[str, ...]]]:
+    if start < end and tokens[start] == "::":
+        start += 1
+    if start >= end:
+        return
+    if tokens[start] == "{" and start in groups:
+        index = start + 1
+        close = min(groups[start], end)
+        while index < close:
+            stop = rust_decl_end(tokens, groups, index, {",", "}"})
+            yield from _collect_use_bindings(tokens, groups, index, min(stop, close), prefix)
+            index = stop + 1
+        return
+    if start + 1 < end and tokens[start + 1] == "::":
+        yield from _collect_use_bindings(tokens, groups, start + 2, end, prefix + (tokens[start],))
+        return
+    head = tokens[start]
+    if head == "*":
+        return
+    target = prefix if head == "self" else prefix + (head,)
+    if not target:
+        return
+    alias = tokens[start + 2] if start + 2 < end and tokens[start + 1] == "as" else target[-1]
+    if alias != "_":
+        yield alias, target
+
+
+def _drop_aliases_at(
+    tokens: list[str], groups: dict[int, int], site: int,
+) -> tuple[set[str], set[str], set[str], set[str]]:
+    enclosing: list[tuple[int, int, bool]] = [(0, len(tokens), False)]
+    for open_idx, close_idx in sorted(groups.items()):
+        if tokens[open_idx] == "{" and open_idx < site < close_idx:
+            is_mod = open_idx >= 2 and tokens[open_idx - 2] == "mod"
+            enclosing.append((open_idx + 1, close_idx, is_mod))
+
+    drop_aliases = {"Drop"}
+    ops_aliases: set[str] = set()
+    std_aliases = {"std", "core"}
+    parent_drop_aliases: set[str] = set()
+    parent_ops_aliases: set[str] = set()
+
+    for scope_start, scope_end, is_mod in enclosing:
+        if is_mod:
+            parent_drop_aliases = drop_aliases.copy()
+            parent_ops_aliases = ops_aliases.copy()
+            drop_aliases = {"Drop"}
+            ops_aliases = set()
+            std_aliases = {"std", "core"}
+
+        bindings: list[tuple[str, tuple[str, ...]]] = []
+        for idx in ungrouped_indices(groups, scope_start, scope_end):
+            if tokens[idx] == "use" and tokens[idx + 1:idx + 2] != ["<"] and tokens[idx - 1:idx] != ["+"]:
+                use_end = rust_decl_end(tokens, groups, idx + 1, {";"})
+                bindings.extend(_collect_use_bindings(tokens, groups, idx + 1, use_end))
+
+        if not bindings:
+            continue
+
+        base_drop = drop_aliases.copy()
+        base_ops = ops_aliases.copy()
+        bound_names = {alias for alias, _ in bindings}
+        next_drop = drop_aliases - bound_names
+        next_ops = ops_aliases - bound_names
+
+        for _ in range(len(bindings) + 1):
+            changed = False
+            for alias, target in bindings:
+                is_drop = (
+                    (len(target) == 1 and target[0] in (next_drop | (base_drop if target[0] == "Drop" else set())))
+                    or (len(target) == 2 and target[0] in next_ops and target[1] == "Drop")
+                    or (len(target) == 2 and target[0] == "super" and target[1] in parent_drop_aliases)
+                    or (len(target) == 3 and target[0] in std_aliases and target[1] == "ops" and target[2] == "Drop")
+                    or (len(target) == 4 and target[0] in std_aliases and target[1] == "prelude" and target[3] == "Drop")
+                )
+                is_ops = (
+                    (len(target) == 1 and target[0] in next_ops)
+                    or (len(target) == 2 and target[0] == "super" and target[1] in parent_ops_aliases)
+                    or (len(target) == 2 and target[0] in std_aliases and target[1] == "ops")
+                )
+                if is_drop and alias not in next_drop:
+                    next_drop.add(alias)
+                    changed = True
+                if is_ops and alias not in next_ops:
+                    next_ops.add(alias)
+                    changed = True
+            if not changed:
+                break
+
+        drop_aliases = next_drop
+        ops_aliases = next_ops
+
+    return drop_aliases, ops_aliases, std_aliases, parent_drop_aliases
+
+
+def _is_std_drop_trait(
+    tokens: list[str], groups: dict[int, int], impl_start: int, trait_end: int,
+) -> bool:
+    trait_start = impl_start + 1
+    if trait_start < trait_end and tokens[trait_start] == "<":
+        trait_start = rust_decl_end(tokens, groups, trait_start + 1, {">"}) + 1
+    trait_tokens = tokens[trait_start:trait_end]
+    if not trait_tokens:
+        return False
+    leading_colon = trait_tokens[0] == "::"
+    if leading_colon:
+        trait_tokens = trait_tokens[1:]
+    if not trait_tokens or len(trait_tokens) % 2 == 0:
+        return False
+    if any(token != "::" for token in trait_tokens[1::2]):
+        return False
+    segments = tuple(trait_tokens[0::2])
+    if len(segments) == 3 and segments[0] in {"std", "core"} and segments[1] == "ops" and segments[2] == "Drop":
+        return True
+    if len(segments) == 4 and segments[0] in {"std", "core"} and segments[1] == "prelude" and segments[3] == "Drop":
+        return True
+    if leading_colon:
+        return False
+    drop_aliases, ops_aliases, std_aliases, parent_drop_aliases = _drop_aliases_at(tokens, groups, impl_start)
+    return (
+        (len(segments) == 1 and segments[0] in drop_aliases)
+        or (len(segments) == 2 and segments[0] in ops_aliases and segments[1] == "Drop")
+        or (len(segments) == 2 and segments[0] == "super" and segments[1] in parent_drop_aliases)
+        or (len(segments) == 3 and segments[0] in std_aliases and segments[1] == "ops" and segments[2] == "Drop")
+        or (len(segments) == 4 and segments[0] in std_aliases and segments[1] == "prelude" and segments[3] == "Drop")
+    )
 
 
 def in_drop_impl(tokens: list[str], groups: dict[int, int], index: int) -> bool:
@@ -4211,16 +4369,33 @@ def in_drop_impl(tokens: list[str], groups: dict[int, int], index: int) -> bool:
         if tokens[start] != "impl":
             continue
         trait_end = rust_decl_end(tokens, groups, start + 1, {"for", "where", "{", ";", "="})
-        if tokens[trait_end - 1:trait_end + 1] != ["Drop", "for"]:
-            continue
-        if tokens[trait_end - 2] == "::" and tokens[trait_end - 5:trait_end - 1] not in (
-            ["std", "::", "ops", "::"], ["core", "::", "ops", "::"],
-        ):
+        if trait_end >= len(tokens) or tokens[trait_end] != "for":
             continue
         body = rust_decl_end(tokens, groups, trait_end + 1, {"{", ";"})
-        if body < index < groups.get(body, body):
+        if not (body < index < groups.get(body, body)):
+            continue
+        if _is_std_drop_trait(tokens, groups, start, trait_end):
             return True
     return False
+
+
+def _after_grouping_parens(tokens: list[str], groups: dict[int, int], expr_end: int) -> int:
+    end = expr_end
+    if end + 1 >= len(tokens) or tokens[end + 1] != ")":
+        return end
+    paren_starts = {close: open_idx for open_idx, close in groups.items() if tokens[open_idx] == "("}
+    while end + 1 < len(tokens) and tokens[end + 1] == ")":
+        close = end + 1
+        open_idx = paren_starts.get(close)
+        if open_idx is None:
+            break
+        prev = tokens[open_idx - 1] if open_idx > 0 else ""
+        if prev in {")", "]", ">", "!"} or (prev.isidentifier() and prev not in RUST_CALL_PRECEDING_KEYWORDS):
+            break
+        if any(tokens[i] in {",", ";"} for i in ungrouped_indices(groups, open_idx + 1, close)):
+            break
+        end = close
+    return end
 
 
 def host_concurrency_issue(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
@@ -4236,9 +4411,10 @@ def host_concurrency_issue(path: Path, tokens: list[str], groups: dict[int, int]
     if method == "join":
         if (method_call or qualifier in {"JoinHandle", "ScopedJoinHandle"}) and in_drop_impl(tokens, groups, index):
             return "blocking join() in Drop; use the bounded worker shutdown helper"
-    elif ((method_call or qualifier == LOCK_TYPES[method])
-          and tokens[end + 1:end + 5] == [".", "ok", "(", ")"]):
-        return f".{method}().ok() discards lock poison; handle PoisonError explicitly or propagate it"
+    elif method_call or qualifier == LOCK_TYPES[method]:
+        after_expr = _after_grouping_parens(tokens, groups, end)
+        if tokens[after_expr + 1:after_expr + 5] == [".", "ok", "(", ")"]:
+            return f".{method}().ok() discards lock poison; handle PoisonError explicitly or propagate it"
     return None
 
 
@@ -5334,6 +5510,44 @@ def in_extern_block(tokens: list[str], groups: dict[int, int], index: int) -> bo
     ) for body, end in groups.items())
 
 
+def _is_macro_export_attr(attr: list[str]) -> bool:
+    if not attr:
+        return False
+    if attr[0] == "macro_export":
+        return len(attr) == 1 or (len(attr) >= 3 and attr[1] == "(" and attr[-1] == ")")
+    if len(attr) >= 4 and attr[:2] == ["cfg_attr", "("] and attr[-1] == ")":
+        depth = 0
+        parts: list[list[str]] = []
+        start = 2
+        for idx in range(2, len(attr) - 1):
+            tok = attr[idx]
+            if tok == "," and depth == 0:
+                parts.append(attr[start:idx])
+                start = idx + 1
+            elif tok in {"(", "[", "{"}:
+                depth += 1
+            elif tok in {")", "]", "}"}:
+                depth -= 1
+        if start < len(attr) - 1:
+            parts.append(attr[start:-1])
+        if len(parts) >= 2 and production_cfg(parts[0]) is not False:
+            return any(_is_macro_export_attr(part) for part in parts[1:])
+    return False
+
+
+def _has_macro_export_attr(tokens: list[str], groups: dict[int, int], index: int) -> bool:
+    bracket_starts = {end: start for start, end in groups.items() if tokens[start] == "["}
+    attr_end = index - 1
+    while attr_end >= 0 and tokens[attr_end] == "]":
+        start = bracket_starts.get(attr_end)
+        if start is None or start == 0 or tokens[start - 1] != "#":
+            break
+        if _is_macro_export_attr(tokens[start + 1:attr_end]):
+            return True
+        attr_end = start - 2
+    return False
+
+
 def legacy_rust_symbol(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
     kind = tokens[index]
     name = tokens[index + 1] if index + 1 < len(tokens) else ""
@@ -5357,6 +5571,10 @@ def legacy_rust_symbol(path: Path, tokens: list[str], groups: dict[int, int], in
             if kind in {"static", "type"} and in_extern_block(tokens, groups, index):
                 return None
             return f"public {kind} {name}"
+    elif (kind == "macro_rules" and name == "!" and index + 2 < len(tokens)
+          and tokens[index + 2].startswith("legacy_")
+          and _has_macro_export_attr(tokens, groups, index)):
+        return f"exported macro {tokens[index + 2]}"
     elif kind == "fn" and name.startswith("legacy_"):
         # OpenType's legacy 'kern' table is distinct from GPOS kerning.
         if (name == "legacy_kern_is_zero"

@@ -154,7 +154,7 @@ export component RegistryStudio() {
                                     Vec2Row(label: "Offset")
                                     Vec3Row(label: "Position", min: -100.0, max: 100.0, soft_min: -10.0, soft_max: 10.0, keyframe_state: .Keyed, can_keyframe: true)
                                     Vec4Row(label: "Rotation quaternion")
-                                    ColorField(label: "Tint", swatch: #6792D4)
+                                    ColorField(label: "Tint", swatch: $StudioTokens.accent.primary)
                                     AssetReferenceField(label: "Mesh", reference: "Telescope")
                                 }
                             }

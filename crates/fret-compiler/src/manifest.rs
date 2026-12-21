@@ -18,25 +18,58 @@ pub const LOCKFILE_FILENAME: &str = "fret.lock";
 
 // Both the package linker and standalone document loader parse manifests synchronously.
 // Keep the command scope local to this thread and restore it on nested checks and unwinding.
+#[derive(Clone, Default)]
+struct CheckLintState {
+    flags: Vec<(String, LintLevel)>,
+    standalone_policy: Option<ResolvedLintConfig>,
+}
+
 thread_local! {
-    static CHECK_LINTS: std::cell::RefCell<Vec<(String, LintLevel)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CHECK_LINTS: std::cell::RefCell<CheckLintState> = const {
+        std::cell::RefCell::new(CheckLintState {
+            flags: Vec::new(),
+            standalone_policy: None,
+        })
+    };
+}
+
+struct RestoreCheckLints(CheckLintState);
+
+impl Drop for RestoreCheckLints {
+    fn drop(&mut self) {
+        CHECK_LINTS.set(std::mem::take(&mut self.0));
+    }
 }
 
 /// Run a synchronous source check with ordered lint overrides for the selected package.
 pub fn with_check_lints<T>(flags: &[(String, LintLevel)], check: impl FnOnce() -> T) -> T {
-    struct Restore(Vec<(String, LintLevel)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            CHECK_LINTS.set(std::mem::take(&mut self.0));
-        }
-    }
-    let _restore = Restore(CHECK_LINTS.replace(flags.to_vec()));
+    let previous = CHECK_LINTS.replace(CheckLintState {
+        flags: flags.to_vec(),
+        standalone_policy: None,
+    });
+    let _restore = RestoreCheckLints(previous);
+    check()
+}
+
+/// Run a synchronous standalone check reusing a pre-validated CLI lint policy on synthetic
+/// manifests without re-emitting command-level diagnostics per file.
+pub fn with_standalone_lint_policy<T>(policy: ResolvedLintConfig, check: impl FnOnce() -> T) -> T {
+    let previous = CHECK_LINTS.with_borrow_mut(|state| {
+        let prev = state.clone();
+        state.standalone_policy = Some(policy);
+        prev
+    });
+    let _restore = RestoreCheckLints(previous);
     check()
 }
 
 /// Read flags for diagnostics produced outside the package compiler.
 pub fn check_lints<T>(read: impl FnOnce(&[(String, LintLevel)]) -> T) -> T {
-    CHECK_LINTS.with_borrow(|flags| read(flags))
+    CHECK_LINTS.with_borrow(|state| read(&state.flags))
+}
+
+fn check_lint_state<T>(read: impl FnOnce(&CheckLintState) -> T) -> T {
+    CHECK_LINTS.with_borrow(read)
 }
 
 /// Hostless virtual filesystem seam for manifest discovery, source loading, and asset probing.
@@ -873,9 +906,15 @@ pub fn parse_manifest(
     });
 
     let active_ws = workspace.or(parsed_ws.as_ref());
-    let lints = check_lints(|flags| {
+    let lints = check_lint_state(|state| {
+        if package_root == fs.lint_root()
+            && raw.lints.is_none()
+            && let Some(policy) = &state.standalone_policy
+        {
+            return policy.clone();
+        }
         let flags = if package_root == fs.lint_root() {
-            flags
+            state.flags.as_slice()
         } else {
             &[]
         };

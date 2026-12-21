@@ -27,15 +27,27 @@ fn level(flag: &str) -> Option<LintLevel> {
 }
 
 pub(super) fn discover(query: Discovery, format: Format) -> CliResult<bool> {
+    if matches!(format, Format::Sarif) {
+        return Err("--list-lints and --explain support human or json format".into());
+    }
     let json = matches!(format, Format::Json);
     match query {
         Discovery::List => {
             let mut rules = BUILTIN_LINT_RULES.to_vec();
             rules.sort_by_key(|rule| (rule.group.as_str(), rule.name));
             if json {
-                let items: Vec<_> = rules.iter().map(|r| json!({
-                    "name": r.name, "group": r.group, "default_level": r.default_level, "summary": r.summary
-                })).collect();
+                let items: Vec<_> = rules
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "name": r.name,
+                            "group": r.group,
+                            "default_level": r.default_level,
+                            "summary": r.summary,
+                            "rule_url": r.doc_url(),
+                        })
+                    })
+                    .collect();
                 println!("{}", serde_json::to_string_pretty(&items)?);
             } else {
                 println!("{:<12} {:<44} {:<8} Summary", "Group", "Lint", "Default");
@@ -66,17 +78,24 @@ pub(super) fn discover(query: Discovery, format: Format) -> CliResult<bool> {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
-                        "name": rule.name, "group": rule.group, "default_level": rule.default_level,
-                        "summary": rule.summary, "rationale": doc.rationale, "bad": doc.bad,
-                        "good": doc.good, "fix": doc.fix
+                        "name": rule.name,
+                        "group": rule.group,
+                        "default_level": rule.default_level,
+                        "summary": rule.summary,
+                        "rule_url": rule.doc_url(),
+                        "rationale": doc.rationale,
+                        "bad": doc.bad,
+                        "good": doc.good,
+                        "fix": doc.fix
                     }))?
                 );
             } else {
                 println!(
-                    "{}\nGroup: {}\nDefault: {}\n\n{}\n\nBad\n{}\n\nGood\n{}\n\nFix: {}",
+                    "{}\nGroup: {}\nDefault: {}\nDocs: {}\n\n{}\n\nBad\n{}\n\nGood\n{}\n\nFix: {}",
                     rule.name,
                     rule.group.as_str(),
                     rule.default_level.as_str(),
+                    rule.doc_url(),
                     doc.rationale,
                     doc.bad,
                     doc.good,

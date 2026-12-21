@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 
 use super::{
-    AstNode, Expr, K, Lints, Source, SyntaxNode, actual_value, ast, component_call, key, literal,
-    measure, name, property_caps, ungroup,
+    AstNode, CAP_PAINT, CAP_TYPOGRAPHY, Expr, K, Lints, Source, SyntaxNode, actual_value, ast,
+    component_call, key, literal, measure, name, property_caps, ungroup,
 };
 
 const COLOR: &str = "no_raw_color";
 const FONT: &str = "no_raw_font_size";
 const RADIUS: &str = "no_raw_radius";
+const MAX_FLOW_DEPTH: usize = 8;
 
 fn channels(source: Source<'_>, expr: &Expr) -> Option<ast::CallExpr> {
     let Expr::Call(call) = ungroup(expr.clone())? else {
@@ -79,31 +80,100 @@ fn has_raw_length(source: Source<'_>, value: &Expr, allow_zero: bool) -> bool {
         })
 }
 
-fn is_component_business_param(source: Source<'_>, actual: &ast::Actual, prop_name: &str) -> bool {
-    let Some(call_node) = actual
+fn resolve_component_param<'a>(
+    source: Source<'a>,
+    actual: &ast::Actual,
+    prop_name: &str,
+) -> Option<(Source<'a>, ast::Component)> {
+    let call_node = actual
         .syntax()
         .parent()
         .and_then(|actuals| actuals.parent())
         .cloned()
-        .and_then(ast::Node::cast)
-    else {
-        return false;
-    };
-    let Some((_, callee)) = component_call(source, &call_node) else {
-        return false;
-    };
-    callee.parameters().is_some_and(|params| {
+        .and_then(ast::Node::cast)?;
+    let (callee_source, callee) = component_call(source, &call_node)?;
+    let declared = callee.parameters().is_some_and(|params| {
         params
             .parameters()
             .any(|param| param.name().map(name).as_deref() == Some(prop_name))
+    });
+    declared.then_some((callee_source, callee))
+}
+
+fn is_color_type_expr(ty: &ast::TypeExpr) -> bool {
+    ty.name()
+        .map(name)
+        .is_some_and(|ident| ident.rsplit("::").next() == Some("Color"))
+}
+
+fn is_paint_type_expr(ty: &ast::TypeExpr) -> bool {
+    ty.name().map(name).is_some_and(|ident| {
+        matches!(
+            ident.rsplit("::").next(),
+            Some("Color" | "Border" | "BoxShadow" | "TextShadow" | "Outline" | "Gradient")
+        )
     })
+}
+
+fn is_paint_typed_param(callee: &ast::Component, prop_name: &str) -> bool {
+    let Some(params) = callee.parameters() else {
+        return false;
+    };
+    params
+        .parameters()
+        .find(|param| param.name().map(name).as_deref() == Some(prop_name))
+        .and_then(|param| param.type_expr())
+        .is_some_and(|ty| is_paint_type_expr(&ty))
+}
+
+// A component that wraps a color picker or emits Color-valued editing events carries
+// a data-bearing color value (such as `WorkbenchColorPicker(color: #6dc9e0)`) rather
+// than a styling paint override.
+fn is_color_value_picker_param(callee: &ast::Component, prop_name: &str) -> bool {
+    if !matches!(
+        prop_name,
+        "color" | "value" | "swatch" | "default_color" | "initial_color"
+    ) {
+        return false;
+    }
+    if callee
+        .wraps()
+        .and_then(|w| w.controller())
+        .map(name)
+        .is_some_and(|ctrl| ctrl.rsplit("::").next() == Some("ColorPicker"))
+    {
+        return true;
+    }
+    callee
+        .items()
+        .filter_map(|item| ast::Event::cast(item.syntax().clone()))
+        .filter_map(|event| event.payload())
+        .any(|payload| {
+            payload
+                .positional()
+                .is_some_and(|ty| is_color_type_expr(&ty))
+                || payload
+                    .fields()
+                    .filter_map(|field| field.type_expr())
+                    .any(|ty| is_color_type_expr(&ty))
+        })
 }
 
 #[derive(Default)]
 struct ParamStyleFlow {
     any_style: bool,
+    paint: bool,
     font_size: bool,
     radius: bool,
+}
+
+impl ParamStyleFlow {
+    fn merge(&mut self, other: Self) {
+        self.any_style |= other.any_style;
+        self.paint |= other.paint;
+        self.font_size |= other.font_size;
+        self.radius |= other.radius;
+    }
 }
 
 fn expr_references_any(expr: &Expr, tracked: &BTreeSet<String>) -> bool {
@@ -115,6 +185,15 @@ fn expr_references_any(expr: &Expr, tracked: &BTreeSet<String>) -> bool {
 }
 
 fn param_style_flow(source: Source<'_>, body: &SyntaxNode, param_name: &str) -> ParamStyleFlow {
+    param_style_flow_inner(source, body, param_name, 0)
+}
+
+fn param_style_flow_inner(
+    source: Source<'_>,
+    body: &SyntaxNode,
+    param_name: &str,
+    depth: usize,
+) -> ParamStyleFlow {
     let mut tracked = BTreeSet::from([param_name.to_owned()]);
     for node in body.descendants() {
         if let Some(local) = ast::Let::cast(node.clone())
@@ -139,8 +218,12 @@ fn param_style_flow(source: Source<'_>, body: &SyntaxNode, param_name: &str) -> 
             && let (Some(prop_name), Some(value)) = (key(prop.key()), prop.value())
             && expr_references_any(&value, &tracked)
         {
-            if property_caps(&prop_name, Some(&value)) != 0 {
+            let caps = property_caps(&prop_name, Some(&value));
+            if caps != 0 {
                 flow.any_style = true;
+            }
+            if caps & (CAP_PAINT | CAP_TYPOGRAPHY) != 0 {
+                flow.paint = true;
             }
             if prop_name == "font_size" {
                 flow.font_size = true;
@@ -150,10 +233,29 @@ fn param_style_flow(source: Source<'_>, body: &SyntaxNode, param_name: &str) -> 
         } else if let Some(actual) = ast::Actual::cast(node.clone())
             && let (Some(prop_name), Some(value)) = (key(actual.key()), actual_value(&actual))
             && expr_references_any(&value, &tracked)
-            && !is_component_business_param(source, &actual, &prop_name)
         {
-            if property_caps(&prop_name, Some(&value)) != 0 || prop_name == "skin" {
+            if let Some((callee_source, callee)) =
+                resolve_component_param(source, &actual, &prop_name)
+            {
+                if depth < MAX_FLOW_DEPTH
+                    && !is_color_value_picker_param(&callee, &prop_name)
+                    && let Some(callee_body) = callee.body()
+                {
+                    flow.merge(param_style_flow_inner(
+                        callee_source,
+                        callee_body.syntax(),
+                        &prop_name,
+                        depth + 1,
+                    ));
+                }
+                continue;
+            }
+            let caps = property_caps(&prop_name, Some(&value));
+            if caps != 0 || prop_name == "skin" {
                 flow.any_style = true;
+            }
+            if caps & (CAP_PAINT | CAP_TYPOGRAPHY) != 0 || prop_name == "skin" {
+                flow.paint = true;
             }
             if prop_name == "font_size" {
                 flow.font_size = true;
@@ -167,6 +269,7 @@ fn param_style_flow(source: Source<'_>, body: &SyntaxNode, param_name: &str) -> 
                 .any(|value| expr_references_any(&value, &tracked))
         {
             flow.any_style = true;
+            flow.paint = true;
         }
     }
     flow
@@ -213,29 +316,50 @@ impl Lints<'_, '_> {
             return;
         }
 
-        let (property, value, is_business_param) =
+        let (property, value, business_param) =
             if let Some(prop) = ast::Property::cast(site.clone()) {
-                (key(prop.key()), prop.value(), false)
+                (key(prop.key()), prop.value(), None)
             } else if let Some(arg) = ast::Actual::cast(site.clone()) {
                 let property = key(arg.key());
                 let business = property
                     .as_deref()
-                    .is_some_and(|prop| is_component_business_param(self.source, &arg, prop));
+                    .and_then(|prop| resolve_component_param(self.source, &arg, prop))
+                    .map(|(callee_source, callee)| {
+                        let prop = property.as_deref().unwrap_or_default();
+                        let paint_typed = is_paint_typed_param(&callee, prop);
+                        let picker = is_color_value_picker_param(&callee, prop);
+                        let flow = if paint_typed && !picker {
+                            callee
+                                .body()
+                                .map(|body| param_style_flow(callee_source, body.syntax(), prop))
+                                .unwrap_or_default()
+                        } else {
+                            ParamStyleFlow::default()
+                        };
+                        (flow, paint_typed, picker)
+                    });
                 (property, actual_value(&arg), business)
             } else {
                 return;
             };
         let Some(value) = value else { return };
-        if is_business_param {
-            return;
-        }
+        let color_flows_to_paint = match &business_param {
+            None => true,
+            Some((flow, paint_typed, is_picker)) => *paint_typed && flow.paint && !is_picker,
+        };
         let expressions = || value.syntax().descendants().filter_map(Expr::cast);
-        if self.enabled(COLOR) && expressions().any(|expr| raw_color(self.source, &expr)) {
+        if self.enabled(COLOR)
+            && color_flows_to_paint
+            && expressions().any(|expr| raw_color(self.source, &expr))
+        {
             self.emit(
                 COLOR,
                 site,
                 "use a color token for component and skin paint",
             );
+        }
+        if business_param.is_some() {
+            return;
         }
         let Some(property) = property else { return };
         let (rule, help) = match property.as_str() {
@@ -259,7 +383,7 @@ impl Lints<'_, '_> {
     ) {
         let flow = param_style_flow(self.source, body, param_name);
         if self.enabled(COLOR)
-            && flow.any_style
+            && flow.paint
             && default_value
                 .syntax()
                 .descendants()

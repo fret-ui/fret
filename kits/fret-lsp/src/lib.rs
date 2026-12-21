@@ -555,7 +555,12 @@ impl LanguageServer for Backend {
             let (project, uri, source) = workspace.document(&params.text_document.uri)?;
             let index = project.index.semantic(&uri)?;
             let visible = positions::span(source, params.range)?;
-            Some(inlay::hints(index, source, visible))
+            Some(inlay::hints_in_workspace(
+                Some(&project.index),
+                index,
+                source,
+                visible,
+            ))
         })
         .await
     }

@@ -315,3 +315,67 @@ async fn incomplete_hex_fix_only_replaces_the_color_candidate() {
         json!({"range":range,"newText":"#123455"})
     );
 }
+
+#[tokio::test]
+async fn hardware_inlays_resolve_imported_tokens_and_theme_overrides() {
+    let (_dir, root) = temp_workspace();
+    let palette = uri(&root.join("palette.fret"));
+    let main = uri(&root.join("main.fret"));
+    let palette_src = r#"@fret(1)
+export tokens Palette {
+    clear: Color = #0000
+    clear_alias: Color = $Palette.clear
+    opaque: Color = #112233
+    spacing: Length = 8dp
+}
+export theme solid for Palette {
+    clear = #445566
+}
+"#;
+    let main_src = r#"@fret(1)
+import { Palette, solid } from "./palette.fret"
+export component Main() {
+    col {
+        row(bg: $Unknown.surface)
+        row(bg: $Palette.spacing)
+        row(bg: $Palette.clear)
+        row(bg: $Palette.clear_alias)
+        row(bg: $Palette.opaque)
+        col() @theme(apply: solid) {
+            row(bg: $Palette.clear)
+            row(bg: $Palette.clear_alias)
+        }
+        col() @theme(apply: MissingTheme) {
+            row(bg: $Palette.opaque)
+        }
+    }
+}
+"#;
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&palette, 1, palette_src).await;
+    lsp.open(&main, 1, main_src).await;
+    let hints = lsp
+        .request(
+            "textDocument/inlayHint",
+            json!({
+                "textDocument": { "uri": main },
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": position(main_src, main_src.len())
+                }
+            }),
+        )
+        .await;
+    let fs_simple_lines: Vec<u64> = hints
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|hint| {
+            hint["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("fs_simple"))
+        })
+        .map(|hint| hint["position"]["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(fs_simple_lines, vec![8, 10, 11], "{hints}");
+}
