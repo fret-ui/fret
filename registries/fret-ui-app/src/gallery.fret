@@ -765,7 +765,7 @@ export component Gallery(
                 SegmentedControl(
                     items: gallery_sections,
                     selected <=> section,
-                    label: "Gallery section",
+                    label: t("fret-ui-app-gallery-section"),
                 )
                 if show_palette {
                     GalleryCommandPalette()

@@ -11,7 +11,13 @@ import { DataTable, StudioDataTableColumn, StudioDataTableRow } from "./data_tab
 
 import { DockTab, DockTabBar } from "./dock_tab_bar.fret"
 
-import { IconButton, StudioAction, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+import {
+    IconButton,
+    StudioAction,
+    StudioButtonSkin,
+    StudioButtonSurface,
+    StudioSelectionSkin,
+} from "./icon_button.fret"
 
 import { LogConsole, LogEntry } from "./log_console.fret"
 
@@ -159,7 +165,7 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
             a11y_label: label,
         ) as export part item: Skin<Paint> {
             if branch {
-                row &branch_toggle(
+                StudioButtonSurface &branch_toggle(
                     w: $StudioDensityTokens.density.row,
                     h: $StudioDensityTokens.density.row,
                     align_x: .center,
@@ -167,25 +173,26 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                     skin: DevToolsElementChevronSkin,
                     focusable: true,
                     hit: .opaque,
-                    a11y_role: .button,
                     a11y_label: expanded ? t(
                         "fret-ui-studio-collapse-label",
                         args: { label: label },
                     ) : t("fret-ui-studio-expand-label", args: { label: label }),
                     aria_expanded: expanded,
                 ) {
-                    on click => emit devtools_toggle_branch()
-                    icon(
-                        expanded ? $Icons.chevron_down : $Icons.chevron_right,
-                        size: 16dp,
-                        mirror_rtl: !expanded,
-                        a11y: .decorative,
-                    )
+                    on activate => emit devtools_toggle_branch()
+                    fill {
+                        icon(
+                            expanded ? $Icons.chevron_down : $Icons.chevron_right,
+                            size: 16dp,
+                            mirror_rtl: !expanded,
+                            a11y: .decorative,
+                        )
+                    }
                 }
             } else {
                 spacer($StudioDensityTokens.density.row)
             }
-            row(
+            StudioButtonSurface(
                 w: 1fr,
                 h: 1fr,
                 align_y: .center,
@@ -195,16 +202,18 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                 hit: .opaque,
                 a11y_label: label,
             ) {
-                on click => emit devtools_select_element()
-                text(
-                    label,
-                    w: 1fr,
-                    font_family: $StudioTokens.font.mono,
-                    truncate: true,
-                    color: selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-                    selectable: false,
-                ) @visual_from(&item, .disabled) {
-                    when .disabled { color: $StudioTokens.text.disabled }
+                on activate => emit devtools_select_element()
+                fill {
+                    text(
+                        label,
+                        w: 1fr,
+                        font_family: $StudioTokens.font.mono,
+                        truncate: true,
+                        color: selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+                        selectable: false,
+                    ) @visual_from(&item, .disabled) {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }

@@ -119,7 +119,7 @@ export component Demo(is_light: Bool = false) {
                 tint: $hud.accent,
                 level: shield_fill,
             )
-            Meter &reactor(label: "REACTOR", reading: "84 / 100", tint: #f4c887, level: 84%)
+            Meter &reactor(label: "REACTOR", reading: "84 / 100", tint: $hud.focus, level: 84%)
             // Meter order ends.
         }
         // At zero capacity this sample records a fault while the readout uses its fallback.

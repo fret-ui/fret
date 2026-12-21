@@ -138,3 +138,4 @@ fret-ui-app-year = Année
 fret-ui-app-field-required = Ce champ est obligatoire.
 fret-ui-app-pin-incomplete = Saisissez le code PIN complet.
 fret-ui-app-gallery-label = Galerie de composants
+fret-ui-app-gallery-section = Section de la galerie

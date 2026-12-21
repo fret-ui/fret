@@ -206,7 +206,7 @@ export component GalleryTint() {
     }
 
     ColorPickerPopover(
-        label: "Tint",
+        label: t("fret-ui-studio-gallery-tint"),
         open <=> tint_open,
         hex <=> tint_hex,
         picker_view <=> tint_view,
@@ -360,7 +360,7 @@ export component Gallery(
             min_second: 228.0,
             max_first: stacked ? 500.0 : null,
             h: 1fr,
-            label: "Resize inspector",
+            label: t("fret-ui-studio-gallery-resize-inspector"),
         ) {
             fill first {
                 SplitPanel(
@@ -368,7 +368,7 @@ export component Gallery(
                     orientation: stacked ? .Vertical : .Horizontal,
                     min_first: stacked ? 128.0 : density == .Touch ? 304.0 : 164.0,
                     min_second: 240.0,
-                    label: "Resize outliner",
+                    label: t("fret-ui-studio-gallery-resize-outliner"),
                 ) {
                     fill first {
                         WorkbenchOutliner(
@@ -385,7 +385,7 @@ export component Gallery(
                                 fill panels(active_key) {
                                     if active_key == 2u64 {
                                         NodeGraph(
-                                            title: "Material graph",
+                                            title: t("fret-ui-studio-gallery-material-graph"),
                                             projection: { selection_count: 1u64 },
                                             show_minimap_toggle: true,
                                         )
@@ -440,9 +440,9 @@ export component Gallery(
                     bg: $StudioTokens.surface.panel,
                 ) {
                     col(w: 1fr, h: .fit, gap: $StudioTokens.space.sm, pad: $StudioTokens.space.sm) {
-                        InspectorSection(label: "Telescope") {
+                        InspectorSection(label: t("fret-ui-studio-gallery-telescope")) {
                             fill {
-                                PropertyGroup(label: "Transform") {
+                                PropertyGroup(label: t("fret-ui-studio-gallery-transform")) {
                                     fill {
                                         Vec3Row(
                                             value <=> position,
@@ -454,17 +454,21 @@ export component Gallery(
                                             on reset => set position = { x: 0.0, y: 0.0, z: 0.0 }
                                             on keyframe => set keyed = !keyed
                                         }
-                                        PropertyRow(label: "Focal length") {
+                                        PropertyRow(
+                                            label: t("fret-ui-studio-gallery-focal-length"),
+                                        ) {
                                             fill control {
                                                 ScrubNumber(
                                                     value <=> focal_length,
                                                     label: "mm",
-                                                    accessible_name: "Focal length",
+                                                    accessible_name: t(
+                                                        "fret-ui-studio-gallery-focal-length",
+                                                    ),
                                                     step: 1.0,
                                                 )
                                             }
                                         }
-                                        PropertyRow(label: "Tint") {
+                                        PropertyRow(label: t("fret-ui-studio-gallery-tint")) {
                                             fill control {
                                                 GalleryTint()
                                             }
@@ -502,6 +506,11 @@ export component Gallery(
             filters: false,
             view_height: 34dp,
         )
-        StatusBar(label: "Observatory", frame: 48.0, fps: 24.0, metric: "3 assets")
+        StatusBar(
+            label: t("fret-ui-studio-gallery-observatory"),
+            frame: 48.0,
+            fps: 24.0,
+            metric: "3 assets",
+        )
     }
 }

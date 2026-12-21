@@ -5,10 +5,12 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
-export(package) component StudioButtonSurface(...root: Props<Layout, Paint, Typography, A11y, Hit>) wraps headless::Button {
+export(package) component StudioButtonSurface(
+    ...root: Props<Layout, Paint, Typography, Motion, A11y, Hit>,
+) wraps headless::Button {
     event activate()
 
-    row(...root) as export part trigger: Skin<Paint, Typography> {
+    row(...root) as export part trigger: Skin<Paint, Typography, Motion> {
         on click => emit self::activate()
         slot
     }

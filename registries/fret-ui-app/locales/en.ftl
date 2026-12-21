@@ -143,3 +143,4 @@ fret-ui-app-year = Year
 fret-ui-app-field-required = This field is required.
 fret-ui-app-pin-incomplete = Enter the complete PIN.
 fret-ui-app-gallery-label = Component gallery
+fret-ui-app-gallery-section = Gallery section

@@ -27,9 +27,7 @@ export(package) component TimelineHitTarget(
     }
 }
 
-export(package) component TimelinePointerTarget(
-    ...root: Props<Layout, Paint, A11y, Hit>,
-) {
+export(package) component TimelinePointerTarget(...root: Props<Layout, Paint, A11y, Hit>) {
     event activate()
 
     stack(...root, focus_mode: .none) as export part trigger: Skin<Paint> {

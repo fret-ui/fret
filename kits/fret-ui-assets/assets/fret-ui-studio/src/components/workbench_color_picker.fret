@@ -136,8 +136,11 @@ export component WorkbenchColorPicker(
                     as part srgb_tab = action {
                     on activate => emit self::readout_change(.Srgb)
                 }
-                PickerButton(label: "Hex", disabled: locked, selected: view.readout == "hex")
-                    as part hex_tab = action {
+                PickerButton(
+                    label: t("fret-ui-studio-hex"),
+                    disabled: locked,
+                    selected: view.readout == "hex",
+                ) as part hex_tab = action {
                     on activate => emit self::readout_change(.Hex)
                 }
                 slot actions(chosen: view.linear, locked: locked)
