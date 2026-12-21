@@ -230,7 +230,7 @@ fn reads_scroll(value: &Expr) -> bool {
         matches!(
             expr.kind,
             ExprKind::Load {
-                opcode: OP_LOAD_SCROLL_PROGRESS,
+                opcode: OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL,
                 ..
             }
         )
@@ -242,7 +242,8 @@ fn scroll_style_property(name: &str) -> bool {
         .is_some_and(fret_loader::schema::BuiltinProp::allows_scroll_progress)
 }
 
-const SCROLL_PHASE: &str = "scroll.progress_x and scroll.progress_y can only drive paint, composite, transform, or material properties";
+const SCROLL_PHASE: &str =
+    "scroll queries can only drive paint, composite, transform, or material properties";
 
 #[derive(Debug)]
 pub(crate) struct Owner {

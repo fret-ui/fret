@@ -14,6 +14,7 @@ mod compiler_fidelity;
 mod composition;
 mod container_queries;
 mod declarative_compositing;
+mod declarative_flip;
 mod declarative_semantics;
 mod declarative_typography;
 mod deep_blueprint;
@@ -56,6 +57,7 @@ mod rest_binding;
 mod sandbox;
 mod schema_effectiveness;
 mod scoped_focus;
+mod scroll_bounce;
 mod scroll_queries;
 mod send_sync;
 #[cfg(feature = "source")]

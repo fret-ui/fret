@@ -6,7 +6,9 @@ use std::time::Duration;
 use fret_core::{
     ChangeReason, CollectionTopology, EditPhase, FocusMode, ItemEligibility, NodeId, NodeStyle,
     OccupantId, PointerId, PseudoState, SelectionCore, SelectionDelta, UiTree,
-    behaviors::{FocusScope, KeepLifecycle, LogicalFocusRow, SelectionMode, SpringState},
+    behaviors::{
+        Curve, FocusScope, KeepLifecycle, LogicalFocusRow, PaintFlip, SelectionMode, TransitionSpec,
+    },
     input::ControlKeys,
     layout::{AxisSizing, Display, Length},
     semantics::{Orientation, SemanticsFlags, SemanticsRole as Role},
@@ -17,7 +19,7 @@ use fret_data::{
     patch::MountedBlueprint,
     schema::{PropSpec, PropType},
 };
-use fret_render::{Affine2d, Rect};
+use fret_render::Rect;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -1034,13 +1036,11 @@ pub(crate) fn sync_panel_focus(tree: &mut UiTree, panel: NodeId) {
 
 #[derive(Debug, Default)]
 pub(crate) struct Indicator {
-    edges: Option<[SpringState; 2]>,
+    flight: PaintFlip,
     anchor: Option<IndicatorAnchor>,
-    elapsed: Duration,
     duration: Duration,
     transformed: bool,
     axis: usize,
-    forward: bool,
     revealed: bool,
     marker: Option<OccupantId>,
 }
@@ -1054,7 +1054,7 @@ struct IndicatorAnchor {
 
 impl Indicator {
     pub fn valid(&self, tree: &UiTree, node: NodeId) -> bool {
-        self.edges.is_some()
+        self.anchor.is_some()
             && self
                 .marker
                 .is_some_and(|marker| marker.node == node && marker.is_live_in(tree))
@@ -1066,7 +1066,7 @@ impl Indicator {
         {
             tree.set_paint_transform(marker.node, None);
         }
-        self.edges = None;
+        self.flight = PaintFlip::default();
         self.anchor = None;
         self.revealed = false;
     }
@@ -1091,6 +1091,11 @@ impl Indicator {
             || self
                 .anchor
                 .is_none_or(|anchor| anchor.header != header_id || anchor.layout != layout);
+        let continuing =
+            self.anchor.is_some() && self.axis == axis && (self.revealed || !same_header);
+        if !continuing {
+            self.flight = PaintFlip::default();
+        }
         if anchor_changed {
             self.anchor = Some(IndicatorAnchor {
                 header: header_id,
@@ -1098,35 +1103,15 @@ impl Indicator {
                 projected: target,
             });
         }
-        let moving = self.moving();
-        let painted = tree.is_painted(node);
-        if let Some(edges) = &mut self.edges
-            && self.axis == axis
-            && (self.revealed || !same_header)
-        {
-            if edges
-                .iter()
-                .zip(target)
-                .any(|(edge, to)| (edge.target - to).abs() > 0.0001)
-            {
-                if anchor_changed {
-                    self.forward =
-                        target[0].midpoint(target[1]) >= edges[0].pos.midpoint(edges[1].pos);
-                    self.elapsed = Duration::ZERO;
-                }
-                for (edge, to) in edges.iter_mut().zip(target) {
-                    if anchor_changed || moving {
-                        edge.target = to;
-                    } else {
-                        *edge = SpringState::new(to, to);
-                    }
-                }
-            }
-        } else {
-            self.edges = Some(target.map(|to| SpringState::new(to, to)));
-        }
-        self.revealed = painted;
+        self.revealed = tree.is_painted(node);
         self.axis = axis;
+        self.flight.update(
+            indicator_box(axis, target),
+            anchor_changed.then_some(TransitionSpec {
+                duration: self.duration.as_secs_f32(),
+                curve: Curve::CubicBezier(0.42, 0.0, 0.58, 1.0),
+            }),
+        );
         if self.duration.is_zero() || tree.reduced_motion() {
             self.settle();
         }
@@ -1183,8 +1168,6 @@ impl Indicator {
         let parent = tree.layout_box_model(tree.parent(node)?)?;
         let [start, end] = self.anchor?.projected;
         let mut rect = tree.bounds(node)?;
-        // The marker uses caller-managed geometry. Its anchor changes with the selection
-        // and layout, while the springs below change only the paint transform.
         if self.axis == 0 {
             rect.x = parent.padding.x + start;
             rect.width = end - start;
@@ -1196,44 +1179,29 @@ impl Indicator {
     }
 
     pub fn advance(&mut self, elapsed: Duration) {
-        self.elapsed = self.elapsed.saturating_add(elapsed);
-        if self.elapsed >= self.duration {
-            self.settle();
-        } else if let Some(edges) = &mut self.edges {
-            let duration = self.duration.as_secs_f32();
-            let mut response = [duration * 0.7, duration * 0.55];
-            if !self.forward {
-                response.reverse();
-            }
-            for (edge, response) in edges.iter_mut().zip(response) {
-                edge.advance(elapsed.as_secs_f32(), response, 1.0);
-            }
-        }
+        self.flight.advance(elapsed);
     }
 
     pub fn settle(&mut self) {
-        if let Some(edges) = &mut self.edges {
-            *edges = edges.map(|edge| SpringState::new(edge.target, edge.target));
-        }
+        self.flight.settle();
     }
 
     pub fn moving(&self) -> bool {
-        self.edges.is_some_and(|edges| {
-            edges
-                .iter()
-                .any(|edge| edge.pos != edge.target || edge.vel != 0.0)
-        })
+        self.flight.running()
     }
 
-    pub fn apply_paint(&self, tree: &mut UiTree, node: NodeId) {
-        let transform = self.edges.zip(self.anchor).map(|([start, end], anchor)| {
-            let mut translate = [0.0; 2];
-            let mut scale = [1.0; 2];
-            let [left, right] = anchor.projected;
-            translate[self.axis] = start.pos - left;
-            scale[self.axis] = (end.pos - start.pos).max(0.0) / (right - left);
-            Affine2d::from_cols([scale[0], 0.0], [0.0, scale[1]], translate)
-        });
-        tree.set_paint_transform(node, transform);
+    pub fn apply_paint(&mut self, tree: &mut UiTree, node: NodeId) {
+        if let Some(anchor) = self.anchor {
+            self.flight
+                .publish(tree, node, indicator_box(self.axis, anchor.projected));
+        }
+    }
+}
+
+fn indicator_box(axis: usize, [start, end]: [f32; 2]) -> Rect {
+    if axis == 0 {
+        Rect::new(start, 0.0, end - start, 1.0)
+    } else {
+        Rect::new(0.0, start, 1.0, end - start)
     }
 }

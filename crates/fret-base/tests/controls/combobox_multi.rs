@@ -427,6 +427,55 @@ export component Main() { TagInput(items: items, value <=> selected) }
 }
 
 #[test]
+fn tag_input_backspace_skips_locked_and_filtered_chips() {
+    let mut fixture = Fixture::new(
+        r#"@fret(1)
+export component Main() {
+    combobox(key: "combo", multiple: true, default_value: ["free", "locked", "filtered"],
+        selected_items: [{ id: "locked", label: "Locked", removable: false }]) {
+        row {
+            frame(key: "free", item_key: "free", w: 40px, h: 24px) as export part chip
+            frame(key: "locked", item_key: "locked", w: 40px, h: 24px) as export part chip
+            text_input(key: "search", w: 160px, h: 24px) as export part input
+        }
+        col as export part content
+    }
+}
+"#,
+    );
+    let search = fixture.node("search");
+    let locked = fixture.node("locked");
+    assert!(fixture.tree.set_focus_in(fixture.mount.root(), search));
+
+    fixture.key(KeyCode::Arrow(fret_core::NavDirection::Left));
+    assert_eq!(
+        fixture
+            .tree
+            .semantic_node(search)
+            .unwrap()
+            .active_descendant,
+        Some(locked)
+    );
+    fixture.key(KeyCode::Delete);
+    fixture.selected(&["free".into(), "locked".into(), "filtered".into()]);
+    fixture.key(KeyCode::Arrow(fret_core::NavDirection::Right));
+    assert_eq!(
+        fixture
+            .tree
+            .semantic_node(search)
+            .unwrap()
+            .active_descendant,
+        None
+    );
+
+    fixture.key(KeyCode::Backspace);
+    fixture.selected(&["locked".into(), "filtered".into()]);
+    assert_eq!(fixture.tree.focused(), Some(search));
+    fixture.key(KeyCode::Backspace);
+    fixture.selected(&["locked".into(), "filtered".into()]);
+}
+
+#[test]
 fn closed_inline_combobox_backspaces_the_last_typed_key_without_opening() {
     let source = collection_source(INLINE, "value <=> selected", "")
         .replacen("@fret(1)", "@fret(1)\nextern selected: List<u64>", 1)

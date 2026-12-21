@@ -185,6 +185,12 @@ pub const ROM_MOTION_FILL_SHIFT: u16 = 4;
 pub const ROM_MOTION_DIRECTION_SHIFT: u16 = 6;
 pub const ROM_MOTION_TRANSITION: u16 = 1 << 8;
 pub const ROM_MOTION_CHOREOGRAPHY: u16 = 1 << 9;
+/// Layout FLIP track, with an optional shared element key.
+pub const ROM_MOTION_FLIP: u16 = 1 << 10;
+/// Paint the FLIP by scaling the destination box. Requires `ROM_MOTION_FLIP`.
+pub const ROM_MOTION_FLIP_SCALE: u16 = 1 << 11;
+/// Maximum duration of an authored layout FLIP in milliseconds.
+pub const ROM_FLIP_MAX_DURATION_MS: f32 = 60_000.0;
 pub const ROM_MOTION_FLAGS: u16 = ROM_MOTION_EXIT
     | ROM_MOTION_INFINITE
     | ROM_MOTION_KEEP
@@ -192,7 +198,9 @@ pub const ROM_MOTION_FLAGS: u16 = ROM_MOTION_EXIT
     | (3 << ROM_MOTION_FILL_SHIFT)
     | (3 << ROM_MOTION_DIRECTION_SHIFT)
     | ROM_MOTION_TRANSITION
-    | ROM_MOTION_CHOREOGRAPHY;
+    | ROM_MOTION_CHOREOGRAPHY
+    | ROM_MOTION_FLIP
+    | ROM_MOTION_FLIP_SCALE;
 
 const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
 const MAX_TREE_DEPTH: usize = 128;
@@ -471,6 +479,24 @@ impl RomMotionTiming {
         {
             return Err(INVALID);
         }
+        let flip_flags = ROM_MOTION_FLIP | ROM_MOTION_FLIP_SCALE;
+        if flags & ROM_MOTION_FLIP != 0 {
+            if flags & !flip_flags != 0
+                || !(0.0..=ROM_FLIP_MAX_DURATION_MS).contains(&duration_ms)
+                || delay_ms != 0.0
+                || iterations != 1.0
+                || raw.u16_le(24) != Some(u16::MAX)
+                || raw.u32_le(28) == Some(u32::MAX)
+                || raw.u32_le(32) == Some(u32::MAX)
+                || [36, 40, 48]
+                    .into_iter()
+                    .any(|offset| raw.u32_le(offset) != Some(u32::MAX))
+            {
+                return Err(INVALID);
+            }
+        } else if flags & ROM_MOTION_FLIP_SCALE != 0 {
+            return Err(INVALID);
+        }
         Ok(Self {
             duration_ms,
             delay_ms,
@@ -480,13 +506,16 @@ impl RomMotionTiming {
     }
 }
 
-fn verify_tracks(bytes: &mut &[u8], count: usize) -> Result<(), LoadError> {
+fn verify_tracks(bytes: &mut &[u8], count: usize, role: BundleRole) -> Result<(), LoadError> {
     for record in take(bytes, count, ROM_MOTION_TRACK_LEN)?
         .0
         .as_chunks::<ROM_MOTION_TRACK_LEN>()
         .0
     {
-        RomMotionTiming::decode(record)?;
+        if RomMotionTiming::decode(record)?.flags & ROM_MOTION_FLIP != 0 && role != BundleRole::App
+        {
+            return Err(LoadError::ModPolicyOrBoundsViolation);
+        }
     }
     Ok(())
 }
@@ -508,7 +537,7 @@ pub(crate) fn verify_skin_and_keyframes(
         let owner = RomOwnerHeader::read(&mut bytes, kind)?;
         verify_tree(&mut bytes, owner.binding_count, |_| true)?;
     }
-    verify_tracks(&mut bytes, header.u32_le(4).ok_or(INVALID)? as usize)?;
+    verify_tracks(&mut bytes, header.u32_le(4).ok_or(INVALID)? as usize, role)?;
     take(&mut bytes, header.u32_le(8).ok_or(INVALID)? as usize, 12)?;
     for _ in 0..header.u32_le(12).ok_or(INVALID)? {
         let lut = take(&mut bytes, 1, 16)?;
@@ -530,7 +559,11 @@ pub(crate) fn verify_mod_overrides(mut bytes: &[u8], part_count: u32) -> Result<
     for _ in 0..part_count {
         let part = take(&mut bytes, 1, 32)?;
         take(&mut bytes, part.u32_le(20).ok_or(INVALID)? as usize, 8)?;
-        verify_tracks(&mut bytes, part.u32_le(28).ok_or(INVALID)? as usize)?;
+        verify_tracks(
+            &mut bytes,
+            part.u32_le(28).ok_or(INVALID)? as usize,
+            BundleRole::Mod,
+        )?;
         verify_tree(
             &mut bytes,
             part.u32_le(24).ok_or(INVALID)? as usize,

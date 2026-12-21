@@ -218,10 +218,8 @@ pub(super) fn static_styles(
     for (id, owner) in owners {
         rom.write_owner(&mut bytes, strings, id, owner)?;
     }
+    super::admission::add_tracks(admission, count(track_count)?)?;
     for (id, tracks) in tracks {
-        admission.concurrent_anim_tracks = admission
-            .concurrent_anim_tracks
-            .saturating_add(u16::try_from(tracks.len()).map_err(|_| CAPACITY)?);
         for track in tracks {
             write_track(&mut bytes, id, track);
         }
@@ -1363,10 +1361,14 @@ fn motion(
             let (key, transition) = match directive.builtin() {
                 Some(BuiltinDirective::Animation) => ("animation", false),
                 Some(BuiltinDirective::Transition) => ("transition", true),
+                Some(BuiltinDirective::Flip) => ("flip", false),
                 _ => continue,
             };
             if transition {
                 track.flags |= ROM_MOTION_TRANSITION;
+            }
+            if key == "flip" {
+                track.flags |= ROM_MOTION_FLIP;
             }
             if let Some(timing) = motion_timing(program, module, &directive) {
                 track.duration = timing.duration_ms;
@@ -1387,6 +1389,17 @@ fn motion(
                     let reference =
                         binding_dag(bindings, field.syntax(), &format!("@{key}:{}", k.text()));
                     match k.text() {
+                        "key" if key == "flip" => {
+                            let key = dag_expr(checked, reference).and_then(text).ok_or(INVALID)?;
+                            track.key = blake3_64(key.as_bytes()).max(1);
+                        }
+                        "mode" if key == "flip" => {
+                            if dag_expr(checked, reference).and_then(scalar)
+                                == Some(blake3_64(b"scale"))
+                            {
+                                track.flags |= ROM_MOTION_FLIP_SCALE;
+                            }
+                        }
                         "frames" => {
                             let AstExpr::Name(frame) = ungroup(value) else {
                                 return Err(INVALID);

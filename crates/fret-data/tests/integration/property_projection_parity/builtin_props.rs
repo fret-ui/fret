@@ -76,6 +76,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | Interactive
         | StretchShrink => "true",
         SplitScope => "{ ratio: ratio(0.5), min_split: 8px, max_split: 32px }",
+        ScrollBounce => "{ enabled: true, resistance: ratio(0.4), max_overscroll: 48px, response: 12.0, damping: 1.0 }",
         Inset | NineSlice => "{ top: 2px, end: 3px, bottom: 4px, start: 5px }",
         Border | BorderStart | BorderEnd | BorderTop | BorderBottom | Outline | TextOutline => {
             "{ width: 2px, color: #369 }"

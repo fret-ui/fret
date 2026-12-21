@@ -167,7 +167,7 @@ impl FlipProjection {
         }
     }
 
-    fn affine(self, layout: Rect, redraw: bool) -> Affine2d {
+    pub(crate) fn affine(self, layout: Rect, redraw: bool) -> Affine2d {
         let [x, y] = [layout.x, layout.y];
         let [sx, sy] = if redraw && self.mode == FlipMode::Redraw {
             [1.0; 2]

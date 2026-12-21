@@ -192,20 +192,21 @@ impl BaseRuntime {
         store: &mut DataStore,
         id: ControlId,
         origin: EditOrigin,
-        key: &UiValue,
+        key: &RowKey,
     ) -> Option<EditKey> {
         let collection = self.collection(id)?;
         if !collection.multi_combobox()
             || collection.composing(tree)
-            || !collection.removable(tree, &RowKey::from_value(key)?)
+            || !collection.removable(tree, key)
         {
             return None;
         }
         let keys = self.state(id)?.accepted_value().as_list()?;
-        if !keys.contains(key) {
+        let key = key.to_value();
+        if !keys.contains(&key) {
             return None;
         }
-        let value = without_key(keys, key);
+        let value = without_key(keys, &key);
         let input = collection.parts.input;
         let edit = self.submit_collection_value(tree, store, id, origin, value, None)?;
         if let Some(input) = input

@@ -1,7 +1,8 @@
 //! Type hints and runtime value layouts for built-in properties.
 
 use fret_loader::schema::{
-    BorderStyleKeyword, border_edge_record, insets_record, split_scope_record, text_shadow_record,
+    BorderStyleKeyword, border_edge_record, insets_record, scroll_bounce_record,
+    split_scope_record, text_shadow_record,
 };
 
 use super::*;
@@ -134,6 +135,17 @@ impl Checker<'_> {
                 })?;
                 self.finish_record(site, &node, None, None, fields)?
             }
+            ("scroll_bounce", ast::Expr::Record(record)) => {
+                let ty = self.checked.types.anonymous(
+                    NominalTypeKind::Struct,
+                    scroll_bounce_record::FIELDS
+                        .iter()
+                        .map(|&(name, ty)| (name.to_owned(), ty))
+                        .collect(),
+                );
+                let ty = self.type_result(ty, site, &node)?;
+                self.record(site, env, &record, Some(ty), restrict)?
+            }
             (_, ast::Expr::Record(record)) => {
                 let value = self.record(site, env, &record, hint, restrict)?;
                 match hint {
@@ -184,7 +196,9 @@ impl Checker<'_> {
         if restrict && !self.public(site, &node, &value, n, true) {
             return None;
         }
-        let value = if n == "drop_shadow" && value.ty != TY_NULL_LITERAL {
+        let value = if n == "scroll_bounce" && value.ty != TY_NULL_LITERAL {
+            self.scroll_bounce(site, &node, value)?
+        } else if n == "drop_shadow" && value.ty != TY_NULL_LITERAL {
             if base(value.ty) != base(hint?) {
                 self.error(
                     site,
@@ -288,6 +302,97 @@ impl Checker<'_> {
             }
         }
         Some(value)
+    }
+
+    fn scroll_bounce(&mut self, site: Site, node: &SyntaxNode, value: Expr) -> Option<Expr> {
+        use scroll_bounce_record::*;
+        let members = self.checked.types.get(value.ty).filter(|record| {
+            record.kind == NominalTypeKind::Struct && record.members.len() == FIELDS.len()
+        });
+        let fields = FIELDS.map(|(name, ty)| {
+            let (index, actual) = self.checked.types.field(value.ty, name)?;
+            (actual == ty).then_some((name, ty, index))
+        });
+        if members.is_none() || fields.iter().any(Option::is_none) {
+            self.error(site, node, "E205", "scroll_bounce expects null or a record with enabled: Bool, resistance: Ratio, max_overscroll: Length, response: Number, and damping: Number");
+            return None;
+        }
+        let mut slots = Vec::with_capacity(FIELDS.len());
+        let present = if optional(value.ty) {
+            unary(base(value.ty), OP_UNWRAP_OPT, 0, value.clone())
+        } else {
+            value.clone()
+        };
+        for (name, ty, index) in fields.into_iter().flatten() {
+            let field = Expr {
+                ty,
+                kind: ExprKind::Field {
+                    receiver: Box::new(present.clone()),
+                    index,
+                    optional: false,
+                },
+            };
+            slots.push(field.clone());
+            if ty == TY_BOOL_ID {
+                continue;
+            }
+            if name == "max_overscroll" {
+                self.non_percent_length(site, node, &field)?;
+            }
+            let range = match name {
+                "damping" => DAMPING,
+                "resistance" => RESISTANCE,
+                "response" => RESPONSE,
+                _ => MAX_OVERSCROLL,
+            };
+            let analysis = self.static_values();
+            let invalid = analysis.origins(&field).flatten().any(|origin| {
+                analysis.scalar_origin(origin).is_some_and(|bits| {
+                    if ty == TY_LENGTH_ID {
+                        let (unit, bits) = length_parts(bits);
+                        let magnitude = f64::from(f32::from_bits(bits));
+                        !magnitude.is_finite()
+                            || magnitude < 0.0
+                            || matches!(unit, LEN_TAG_PX | LEN_TAG_DP)
+                                && !range.contains(&magnitude)
+                    } else {
+                        !range.contains(&f64::from_bits(bits))
+                    }
+                })
+            });
+            if invalid {
+                self.error(
+                    site,
+                    node,
+                    "E205",
+                    format!(
+                        "scroll_bounce.{name} must be finite and in {}..={}",
+                        range.start(),
+                        range.end()
+                    ),
+                );
+                return None;
+            }
+        }
+        let ty = self.checked.types.anonymous(
+            NominalTypeKind::Struct,
+            FIELDS
+                .into_iter()
+                .map(|(name, ty)| (name.to_owned(), ty))
+                .collect(),
+        );
+        let ty = self.type_result(ty, site, node)?;
+        let config = self.slotted(site, node, ty, slots)?;
+        Some(if optional(value.ty) {
+            branch(
+                nullable(ty),
+                unary(TY_BOOL_ID, OP_IS_NULL, 0, value),
+                constant(TY_NULL_LITERAL, 0),
+                config,
+            )
+        } else {
+            config
+        })
     }
 
     fn property_keyword(

@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
 use fret_core::{
-    NodeStyle, Transform2d, UiTree,
+    FlipMode, NodeId, NodeStyle, SharedElementKey, Transform2d, UiTree,
     behaviors::{
         Animation, AnimationDirection, AnimationFill, AnimationIterations, AnimationMarker, Curve,
         KeyframeTrack, MarkerEvent, MotionProperty, TransitionSpec,
@@ -14,6 +14,7 @@ use fret_loader::{
     schema::{AnimProp, CAP_MOTION},
 };
 use fret_render::BoxShadow;
+use slotmap::Key;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -85,10 +86,18 @@ const fn lanes(prop: AnimProp) -> &'static [MotionProperty] {
 #[derive(Debug, Default)]
 pub(super) struct Projection {
     pub(super) effects: Effects,
+    flip: Option<LayoutFlip>,
     cache: SmallVec<[Cached; 4]>,
     mod_claims: SmallVec<[(bool, u64); 4]>,
     pub(super) delay_faults: SmallVec<[DelayFault; 2]>,
     declarations: SmallVec<[declarations::Declaration; 2]>,
+}
+
+#[derive(Debug)]
+struct LayoutFlip {
+    spec: TransitionSpec,
+    mode: FlipMode,
+    key: Option<SharedElementKey>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -162,6 +171,30 @@ impl Projection {
         let Some((timing, delay_fault)) = timing(bundle, track, input, tree, prior) else {
             return Ok(());
         };
+        if track.flip() {
+            if !timing.snap && timing.duration > 0.0 {
+                let key = if track.key == 0 {
+                    None
+                } else {
+                    let namespace = input.component_namespace().ok_or(rom::INVALID)?;
+                    let mut hash = fret_loader::Blake3Hasher::new();
+                    hash.update(&input.mount.root.data().as_ffi().to_le_bytes());
+                    hash.update(&namespace.to_le_bytes());
+                    hash.update(&track.key.to_le_bytes());
+                    let prefix = hash.finalize()[..8].try_into().map_err(|_| rom::INVALID)?;
+                    Some(SharedElementKey::new(u64::from_le_bytes(prefix)))
+                };
+                self.flip = Some(LayoutFlip {
+                    spec: TransitionSpec {
+                        duration: timing.duration,
+                        curve: timing.curve,
+                    },
+                    mode: track.flip_mode(),
+                    key,
+                });
+            }
+            return Ok(());
+        }
         if let Some(fault) = delay_fault
             && prior.and_then(|cached| cached.delay_fault) != delay_fault
         {
@@ -327,7 +360,24 @@ impl Projection {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.effects == Effects::default() && self.cache.is_empty()
+        self.flip.is_none() && self.effects == Effects::default() && self.cache.is_empty()
+    }
+
+    pub(super) fn hide(&mut self) {
+        let flip = self.flip.take();
+        *self = Self {
+            flip,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn publish_flip(&self, tree: &mut UiTree, node: NodeId, previous: Option<&Self>) {
+        if let Some(LayoutFlip { spec, mode, key }) = self.flip {
+            tree.set_shared_element_key(node, key);
+            tree.set_layout_transition_with_mode(node, Some(spec), mode);
+        } else if previous.is_some_and(|previous| previous.flip.is_some()) {
+            tree.clear_layout_transition(node);
+        }
     }
 }
 
@@ -403,7 +453,12 @@ fn timing(
     } else {
         number(track.iterations_dag, track.iterations, tree).ok()?
     };
-    if duration_ms < 0.0 || !(0.0..=16.0).contains(&count) || duration_ms == 0.0 && count > 1.0 {
+    if !duration_ms.is_finite()
+        || duration_ms < 0.0
+        || track.flip() && duration_ms > f64::from(fret_loader::ROM_FLIP_MAX_DURATION_MS)
+        || !(0.0..=16.0).contains(&count)
+        || duration_ms == 0.0 && count > 1.0
+    {
         return None;
     }
     let infinite = track.flags & rom::MOTION_INFINITE != 0;

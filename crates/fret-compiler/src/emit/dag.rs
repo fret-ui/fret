@@ -583,6 +583,7 @@ impl<'a> Builder<'a> {
             | OP_LOAD_CONTEXT
             | OP_LOAD_CONTAINER
             | OP_LOAD_SCROLL_PROGRESS
+            | OP_LOAD_SCROLL_CAN_SCROLL
             | OP_LOAD_I18N
                 if b == 0 =>
             {
@@ -1218,6 +1219,7 @@ impl Verification<'_> {
             | OP_LOAD_CONTEXT
             | OP_LOAD_CONTAINER
             | OP_LOAD_SCROLL_PROGRESS
+            | OP_LOAD_SCROLL_CAN_SCROLL
             | OP_LOAD_TOKEN
             | OP_LOAD_I18N
             | OP_IS_PROVIDED => {

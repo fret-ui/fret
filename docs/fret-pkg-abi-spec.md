@@ -261,6 +261,11 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
   - Shared pure static/algebraic **`0x01..=0x13`**: permitted for `AppComponent`/`AppSkin`/`ModOverride`/`ModSkin` (`ROLE_MOD` bans `$view(0)`, allows `$env(1)` slots `0..=1` only when `allow_mod_hdr_headroom == true`; `ModOverride`/`ModSkin`/`AppSkin` require `expected_result_taint == TAINT_PUBLIC`);
   - `OP_LOAD_PARAM (0x14)`: permitted for `AppComponent`/`AppSkin`/`ModSkin`;
   - Host/secret/rich-text extensions **`0x15..=0x20`**: `AppComponent` only (including `OP_WRAP_SECRET (0x1F)` and `OP_FORMAT (0x20)`).
+  - Scroll query extensions **`OP_LOAD_SCROLL_PROGRESS (0x21)`** and
+    **`OP_LOAD_SCROLL_CAN_SCROLL (0x22)`**: `AppComponent` only. The former
+    returns `Ratio` and the latter returns `Bool`. Both are paint-phase sources
+    and the verifier rejects them in layout, text-measurement, and control-flow
+    sinks. They do not add a section or change the v1 DAG header.
 
 #### 3. Unified `SecretWrap` Monadic Projection, Atomic `Enum` Construction, Dual-Layer Null Check, Chained Rich Text, and `OP_FORMAT`
 
@@ -272,6 +277,64 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
 - **`0 B` chained `OP_BUILD_RICH_TEXT (0x1E)` and `OP_FORMAT (0x20)`**:
   - `OP_BUILD_RICH_TEXT` accepts either a single `List<(Secret?)RichSpan>` register (`a_is_reg && !b_is_reg && !c_is_reg`, blocked on `Secret<List<?>?>` via `is_any_nullable`) or `0 B` chained `(opt_prev_rich, span_a, opt_span_b)` (`b_is_reg == true`, mixing public and secret spans with zero heap `Vec`), promoting any secret input to `SecretWrap(RichText)`;
   - `OP_FORMAT(opt_prev_str, val_reg, fmt_spec)` matches `E210` byte-for-byte: accepts only non-null `String | Int | u64 | Number | Ratio | Bool` and their `SecretWrap` (writing UTF-8 into `UiTree.frame_scratch_bytes` for `0 B` steady-state heap allocation), precision `arg_c = 0x0100 | (0..=18)` valid exclusively on `Number | Ratio` (and their `SecretWrap`), promoting any secret input to `SecretWrap(String)`.
+
+#### 4. Paint-only scroll sources, sparse bounce records, and declarative FLIP
+
+`OP_LOAD_SCROLL_PROGRESS (0x21)` and `OP_LOAD_SCROLL_CAN_SCROLL (0x22)` are
+application-component DAG leaves. Their source type is selected by the opcode,
+with `Ratio` for progress and `Bool` for can-scroll. All register-operand flags
+are clear, `arg_a` selects axis `0 = x` or `1 = y`, and `arg_b = arg_c = 0`.
+The verifier admits them
+only to paint, composite, transform, and material sinks. A can-scroll value is
+true only when the selected axis has a strictly positive measured maximum scroll
+range. Host lookup and nearest-`@scroll_scope` isolation are runtime mount
+rules, so the binary carries no host handle and no compatibility fork.
+
+The nullable `scroll_bounce` property is encoded through the ordinary Template
+ROM property binding and FlatExprDag composite machinery. A non-null value is a
+five-slot typed record whose canonical field order is `[damping, enabled,
+max_overscroll, resistance, response]` with types `[Number, Bool, Length, Ratio,
+Number]`. The compiler rejects statically invalid parameters; the runtime
+validates dynamic records and resolves non-percentage length units to logical
+pixels. Every number must be finite, with `resistance ∈ 0..=1`,
+`max_overscroll ∈ 0..=4096` logical pixels, `response ∈ 0.0001..=1000`, and
+`damping ∈ 0.0001..=16`. An invalid dynamic record, omission, or a nullable
+null projects the exact Core default and removes the sparse override. No new
+section, record family, or ABI version is introduced.
+
+`@flip(...)` reuses the existing `ROM_MOTION_TRACK_LEN = 52` motion record in
+`SkinAndKeyframe (0x09)`. It introduces no new section and no ABI fork. The
+following little-endian layout is frozen for both normal motion verification and
+FLIP verification.
+
+| Offset | Size | Field | FLIP encoding |
+| ---: | ---: | --- | --- |
+| `0` | 4 | `duration_ms: f32` | Finite `0.0..=60000.0` milliseconds |
+| `4` | 4 | `delay_ms: f32` | Must be `0.0` |
+| `8` | 4 | `iterations: f32` | Must be `1.0` |
+| `12` | 2 | `flags: u16` | `bit10 = ROM_MOTION_FLIP`, `bit11 = ROM_MOTION_FLIP_SCALE`. Bit 11 requires bit 10. All other motion bits are zero. |
+| `14` | 2 | owner | Owning ROM component ID |
+| `16` | 8 | key | `max(1, blake3_64(UTF-8 key))` for the optional public constant key; zero means omitted |
+| `24` | 2 | frames | Exactly `0xFFFF` |
+| `26` | 2 | reserved | Exactly zero |
+| `28` | 4 | record | Directive-attachment record index |
+| `32` | 4 | duration DAG | Required `@flip:duration` binding |
+| `36` | 4 | delay DAG | `u32::MAX` |
+| `40` | 4 | iterations DAG | `u32::MAX` |
+| `44` | 4 | curve DAG | Optional `@flip:curve` binding, otherwise `u32::MAX` |
+| `48` | 4 | restart DAG | `u32::MAX` |
+
+The directive attachment is verified against the owning component's public
+constant bindings. The optional key is later namespaced with the stable
+component-instance identity at mount time. The keyed node's item-loop identity
+is excluded from that namespace, but loop-created component instances retain
+their distinct instance identities. The optional mode binding hashes `redraw` or `scale` and
+sets bit 11 only for `scale`. The track is admitted only for an App bundle.
+`@flip` is node-attachment-only and its compiler admission rejects duplicate
+attachments, secret taint, skin or Mod injection, enter/exit/keep/infinite
+lifecycle flags, and choreography conflicts. The existing motion track quota
+therefore accounts for FLIP without changing static admission or binary section
+counts.
 
 ### 3.7 `0x01 StaticAdmission` Exact `48 B` Binary Layout
 
@@ -1311,7 +1374,7 @@ pub const OP_LIST_LEN: u8            = 0x11;
 pub const OP_IS_VARIANT: u8          = 0x12;
 pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-// Parameter and live-state extension opcodes: 0x14..=0x21
+// Parameter and live-state extension opcodes: 0x14..=0x22
 pub const OP_LOAD_PARAM: u8          = 0x14; // Allowed in AppComponent / AppSkin / ModSkin
 pub const OP_LOAD_EXTERN: u8         = 0x15;
 pub const OP_LOAD_STATE: u8          = 0x16;
@@ -1326,6 +1389,7 @@ pub const OP_BUILD_RICH_TEXT: u8     = 0x1E; // Supports single-arg List var and
 pub const OP_WRAP_SECRET: u8         = 0x1F; // One-way lift U -> SecretWrap(U) and Secret<U>? -> Secret<U?>
 pub const OP_FORMAT: u8              = 0x20; // Format string f"..." (E210 6-scalar allowlist & :.0..=18 precision)
 pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21; // AppComponent, immediate axis 0 = X or 1 = Y, zero B and C, public Ratio
+pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
 
 #[derive(Clone, Copy, Default)]
 struct BranchFrame {
@@ -1444,7 +1508,7 @@ pub fn verify_single_flat_expr_dag(
         let arg_c  = reader.u16_le(base + 6).ok_or(LoadError::InvalidExprDagTopology)?;
 
         let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
-        let is_app_op  = (OP_LOAD_PARAM..=OP_LOAD_SCROLL_PROGRESS).contains(&opcode);
+        let is_app_op  = (OP_LOAD_PARAM..=OP_LOAD_SCROLL_CAN_SCROLL).contains(&opcode);
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -1610,14 +1674,19 @@ pub fn verify_single_flat_expr_dag(
                 }
                 source_ty_of(opcode, arg_a, 0).ok_or(LoadError::InvalidExprDagTopology)?
             }
-            OP_LOAD_SCROLL_PROGRESS => {
+            OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL => {
+                let source_type = if opcode == OP_LOAD_SCROLL_PROGRESS {
+                    TY_RATIO_ID
+                } else {
+                    TY_BOOL_ID
+                };
                 if role != BundleRole::App || a_is_reg || b_is_reg || c_is_reg
                     || arg_a > 1 || arg_b != 0 || arg_c != 0
-                    || source_ty_of(opcode, arg_a, 0) != Some(TY_RATIO_ID)
+                    || source_ty_of(opcode, arg_a, 0) != Some(source_type)
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                TY_RATIO_ID
+                source_type
             }
             OP_SELECT => {
                 let (Some(ta), Some(tb)) = (ty_a, ty_b) else {

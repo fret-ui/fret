@@ -213,7 +213,7 @@ impl BaseRuntime {
             .part_owner(target)
             .is_some_and(|part| part.part == CHIP_REMOVE)
         {
-            let key = collection.chip_keys.get(&target)?.to_value();
+            let key = collection.chip_keys.get(&target)?.clone();
             return self.remove_combobox_key(tree, store, id, origin, &key);
         }
         let click = |tree: &mut UiTree| {
@@ -771,6 +771,8 @@ impl BaseRuntime {
                     .last()
                     .or_else(|| Some(current.clone()))
             }
+        } else if remove {
+            mounted.rfind(|key| collection.removable(input.tree, key))
         } else {
             mounted.next_back()
         };
@@ -789,7 +791,7 @@ impl BaseRuntime {
                         seat,
                         source: input.source(),
                     },
-                    &chip.to_value(),
+                    &chip,
                 )
                 .is_some();
         }

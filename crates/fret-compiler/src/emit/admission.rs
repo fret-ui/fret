@@ -85,7 +85,10 @@ pub(super) fn derive_min<'a>(
     Ok(minimum)
 }
 
-fn add_tracks(summary: &mut StaticAdmissionSummary, tracks: u32) -> Result<(), LoadError> {
+pub(super) fn add_tracks(
+    summary: &mut StaticAdmissionSummary,
+    tracks: u32,
+) -> Result<(), LoadError> {
     summary.concurrent_anim_tracks = summary
         .concurrent_anim_tracks
         .checked_add(u16::try_from(tracks).map_err(|_| CAPACITY)?)

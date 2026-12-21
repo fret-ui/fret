@@ -150,7 +150,9 @@ fn rom_flags_preserve_v1_bit_positions() {
         ROM_MOTION_DIRECTION_SHIFT = 6,
         ROM_MOTION_TRANSITION = 0x0100,
         ROM_MOTION_CHOREOGRAPHY = 0x0200,
-        ROM_MOTION_FLAGS = 0x03ff,
+        ROM_MOTION_FLIP = 0x0400,
+        ROM_MOTION_FLIP_SCALE = 0x0800,
+        ROM_MOTION_FLAGS = 0x0fff,
     }
 }
 

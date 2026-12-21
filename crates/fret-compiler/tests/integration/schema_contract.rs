@@ -4,8 +4,8 @@ use fret_compiler::{
     contract::{BUILTIN_PROPERTY_KEYWORDS, COMMON_PROPERTIES},
 };
 use fret_loader::{
-    BundleRole, LEN_TAG_DP, LEN_TAG_PX, NULLABLE_TYPE_BIT, SafeBytes, SectionKind, TY_COLOR_ID,
-    TY_INT_ID, TY_LENGTH_ID, TY_NULL_LITERAL, TY_RATIO_ID, TY_STRING_ID, TY_U64_ID,
+    BundleRole, LEN_TAG_DP, LEN_TAG_PX, NULLABLE_TYPE_BIT, SafeBytes, SectionKind, TY_BOOL_ID,
+    TY_COLOR_ID, TY_INT_ID, TY_LENGTH_ID, TY_NULL_LITERAL, TY_RATIO_ID, TY_STRING_ID, TY_U64_ID,
     schema::{
         self, border_edge_record, insets_record, rich_span_fields, split_scope_record,
         text_shadow_record,
@@ -65,12 +65,17 @@ fn constants(output: &CompileOutput) -> Vec<(u16, u64)> {
 }
 
 #[test]
-fn scroll_progress_schema_and_paint_phase_use_the_same_axes() {
-    for (axis, name) in [(0, "progress_x"), (1, "progress_y")] {
+fn scroll_query_schema_and_paint_phase_use_the_same_axes() {
+    for (axis, name, ty, type_name) in [
+        (0, "progress_x", TY_RATIO_ID, "Ratio"),
+        (1, "progress_y", TY_RATIO_ID, "Ratio"),
+        (0, "can_scroll_x", TY_BOOL_ID, "Bool"),
+        (1, "can_scroll_y", TY_BOOL_ID, "Bool"),
+    ] {
         let field = schema::AuthoringSchema::query_field(schema::QueryRoot::Scroll, name).unwrap();
         assert_eq!(
             (field.slot, field.type_id, field.type_name()),
-            (axis, TY_RATIO_ID, "Ratio")
+            (axis, ty, type_name)
         );
     }
     assert!(
@@ -87,7 +92,7 @@ fn scroll_progress_schema_and_paint_phase_use_the_same_axes() {
                           translate_y: -24dp * scroll.progress_y)
                 }
                 frame(blend_mode: .dst_in, opacity: 1.0 - scroll.progress_y) {
-                    when scroll.progress_y > 0.0 { bg: #fff; scale: 1.0 + scroll.progress_x }
+                    when scroll.can_scroll_y && scroll.progress_y > 0.0 { bg: #fff; scale: 1.0 + scroll.progress_x }
                 }
                 stack &host @portal_host(space: .local, clip: .panel, modal: .local) { frame }
                 frame(opacity: scroll.progress_y) @portal(to: &host)
@@ -108,6 +113,10 @@ fn scroll_progress_cannot_affect_layout_structure_or_measurement() {
         "if scroll.progress_y > 0.5 { frame }",
         "match scroll.progress_y > 0.5 { true => { frame }; false => { frame } }",
         "for item in (scroll.progress_y > 0.5 ? [1, 2] : [1]) key item { frame }",
+        "frame(w: scroll.can_scroll_x ? 10dp : 20dp)",
+        "frame(visible: scroll.can_scroll_y)",
+        "if scroll.can_scroll_y { frame }",
+        "frame { when scroll.can_scroll_y { overflow_y: .hidden } }",
     ] {
         reject(
             &format!("export component Main() {{ col {{ {body} }} }}"),
@@ -119,6 +128,152 @@ fn scroll_progress_cannot_affect_layout_structure_or_measurement() {
         "export component Main() { frame(opacity: scroll.foo) }",
         "E202",
         "unknown scroll field",
+    );
+}
+
+#[test]
+fn scroll_bounce_records_are_typed_and_bounded() {
+    let config = "{ enabled: true, resistance: ratio(0.4), max_overscroll: 48px, response: 12.0, damping: 1.0 }";
+    for value in [config, "null"] {
+        app(&format!(
+            "export component Main() {{ scroll_view(scroll_bounce: {value}) }}"
+        ));
+    }
+    for (from, to) in [
+        ("true", "1"),
+        ("ratio(0.4)", "false"),
+        ("ratio(0.4)", "ratio(1.1)"),
+        ("48px", "-1px"),
+        ("48px", "4097px"),
+        ("48px", "10%"),
+        ("12.0", "0.0"),
+        ("12.0", "1001.0"),
+        ("1.0", "-1.0"),
+        ("1.0", "16.1"),
+    ] {
+        let value = config.replace(from, to);
+        let source = format!("export component Main() {{ scroll_view(scroll_bounce: {value}) }}");
+        let result = compile_package(&files(&source), "ui", None, &Default::default());
+        assert!(result.fretb.is_none(), "accepted {source}");
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|issue| issue.severity == Severity::Error),
+            "{:#?}",
+            result.diagnostics
+        );
+    }
+    reject(
+        "export component Main() { scroll_view(scroll_bounce: { enabled: true }) }",
+        "E205",
+        "missing field",
+    );
+}
+
+#[test]
+fn flip_accepts_only_node_attachments_with_public_constant_keys() {
+    app(r#"
+        const selection_key: String = "selection"
+        extern readonly duration: Duration = "duration"
+        export component Main() {
+            col {
+                frame @flip(duration: 160ms)
+                frame @flip(key: selection_key, duration: duration, curve: .linear, mode: .scale)
+                frame @flip(key: "selection", duration: 0ms, curve: .ease_out, mode: .redraw)
+            }
+        }
+    "#);
+    for (attachment, message) in [
+        ("@flip(duration: -1ms)", "finite Duration"),
+        ("@flip(duration: 60001ms)", "finite Duration"),
+        (
+            r#"@flip(key: "", duration: 160ms)"#,
+            "non-empty public constant",
+        ),
+        (
+            "@flip(duration: 160ms) @flip(duration: 200ms)",
+            "only one @flip",
+        ),
+    ] {
+        reject(
+            &format!("export component Main() {{ frame {attachment} }}"),
+            "E205",
+            message,
+        );
+    }
+    for source in [
+        "export component Main() { frame @flip() }",
+        "export component Main() { frame @flip(duration: 160ms, mode: .unknown) }",
+        "export component Main() { frame @flip(duration: 160ms, duration: 200ms) }",
+        "export component Main() { @flip(duration: 160ms) frame }",
+        r#"extern readonly key: String = "key"
+           export component Main() { frame @flip(key: key, duration: 160ms) }"#,
+        r#"extern readonly key: Secret<String> = "key"
+           export component Main() { frame @flip(key: key, duration: 160ms) }"#,
+        "skin Forbidden { @flip(duration: 160ms) } export component Main() { frame }",
+    ] {
+        let result = compile_package(&files(source), "ui", None, &Default::default());
+        assert!(result.fretb.is_none(), "accepted {source}");
+    }
+}
+
+#[test]
+fn flip_rejects_conflicting_animation_lifecycles() {
+    for option in [
+        "phase: .enter",
+        "phase: .exit",
+        "iterations: .infinite",
+        "reduced_motion: .keep",
+    ] {
+        reject(
+            &format!(
+                r#"
+            keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}
+            export component Main() {{
+                frame @flip(duration: 160ms)
+                    @animation(track: "fade", frames: fade, duration: 160ms, {option})
+            }}
+        "#
+            ),
+            "E212",
+            "@flip conflicts",
+        );
+    }
+    for body in [
+        r#"component Marker() { frame @flip(duration: 160ms) }
+            export component Main() { Marker @flip(duration: 160ms) }"#,
+        r#"component Marker() { frame @animation(track: "fade", frames: fade, duration: 160ms, phase: .enter) }
+            export component Main() { Marker @flip(duration: 160ms) }"#,
+        r#"component Marker() { frame @flip(duration: 160ms) }
+            export component Main() { Marker @animation(track: "fade", frames: fade, duration: 160ms, phase: .exit) }"#,
+    ] {
+        let result = compile_package(
+            &files(&format!(
+                "keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}\n{body}"
+            )),
+            "ui",
+            None,
+            &Default::default(),
+        );
+        assert!(result.fretb.is_none(), "accepted {body}");
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|issue| issue.code == "E212" || issue.message.contains("only one @flip")),
+            "{:#?}",
+            result.diagnostics
+        );
+    }
+    reject(
+        r#"extern readonly active: Bool = "active"
+            export component Main() {
+                frame &marker(w: 20px, h: 4px) @flip(duration: 160ms)
+                choreography flow(active) { from true -> false { &marker { transition .x duration: 160ms } } }
+            }"#,
+        "E212",
+        "@flip conflicts with choreography",
     );
 }
 

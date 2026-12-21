@@ -6,8 +6,8 @@ use fret_core::{
     layout::{DisplayMode, LayoutDirection, Length},
 };
 use fret_loader::{
-    OP_LOAD_CONTAINER, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_TOKEN, TAINT_PUBLIC,
-    schema::BuiltinProp,
+    OP_LOAD_CONTAINER, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS,
+    OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp,
 };
 
 use crate::{UiValue, motion::Effects, patch::configuration::DragConfig};
@@ -42,8 +42,10 @@ fn response_guard(bundle: &FretBundle, id: u32) -> bool {
             .iter()
             .any(|op| op[0] == OP_LOAD_PSEUDO_STATE)
             || dag.sources().any(|source| {
-                matches!(source.opcode, OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS)
-                    || source.opcode == OP_LOAD_TOKEN && source.a < 2
+                matches!(
+                    source.opcode,
+                    OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL
+                ) || source.opcode == OP_LOAD_TOKEN && source.a < 2
             })
     })
 }
@@ -228,6 +230,7 @@ impl MountedBundle {
             media: (!projection.media.is_empty()).then(|| Box::new(projection.media)),
             cursor_asset: projection.cursor_asset,
             split: projection.split,
+            scroll_bounce: projection.scroll_bounce,
             typography_reset: projection.typography_reset,
         })
     }
@@ -258,15 +261,18 @@ impl MountedBundle {
             media,
             cursor_asset,
             split,
+            scroll_bounce,
             typography_reset,
         } in nodes
         {
             let node = &mut self.nodes[index];
             let id = node.node;
+            self.tables.publish_scroll_bounce(tree, id, scroll_bounce);
             let split_lead = style.w == Some(fret_core::layout::AxisSizing::SplitLead);
             let motion_active = motion.is_some() || node.motion.is_some();
             let motion = motion_active.then(|| motion.map(|boxed| *boxed).unwrap_or_default());
             if let Some(motion) = &motion {
+                motion.publish_flip(tree, id, node.motion.as_deref());
                 let empty = Effects::default();
                 let old = node
                     .motion
@@ -985,7 +991,9 @@ impl MountedBundle {
             drag,
             properties,
             host_slot_style,
+            scroll_bounce,
         } = result?;
+        self.tables.publish_scroll_bounce(tree, node, scroll_bounce);
         self.publish_mod_node_usage(node, usage);
         self.publish_icon_sample(index, tree, icon);
         self.publish_texture_sample(index, tree, store, textures);
@@ -1223,8 +1231,8 @@ impl MountedBundle {
     ) -> Result<bool, BundleError> {
         let node = &self.nodes[index];
         let mut scope = Inputs::app(self, store, None, Some(index), Some(tree.tree()));
-        if let Some((progress, values)) = self.scroll_queries.inputs(index, tree.tree()) {
-            scope.scroll = progress;
+        if let Some((sample, values)) = self.scroll_queries.inputs(index, tree.tree()) {
+            scope.scroll = sample;
             if let Some(reuse) = scroll_values {
                 scope.scroll_values = Some((values, values.begin(reuse)));
                 scope.reuse_scroll_values = reuse;
@@ -1368,7 +1376,7 @@ impl MountedBundle {
             present && !projection.hidden && projection.style.display_mode != DisplayMode::None;
         if !visible {
             projection.style.display_mode = DisplayMode::None;
-            projection.motion = motion::Projection::default();
+            projection.motion.hide();
             projection.material = None;
         }
         if let Some(placement) = self.tables.virtual_placements.get(&node.node) {
@@ -1452,7 +1460,7 @@ impl MountedBundle {
             if let Some(record) = prop.directive
                 && matches!(
                     prop.binding.key,
-                    PropKey::Transition | PropKey::Animation | PropKey::Material
+                    PropKey::Transition | PropKey::Animation | PropKey::Flip | PropKey::Material
                 )
             {
                 let owner = self
@@ -1748,6 +1756,7 @@ pub(in crate::runtime::mount) struct PreparedNode {
     media: Option<Box<MediaProjection>>,
     cursor_asset: Option<[u8; 16]>,
     split: Option<fret_core::runtime::SplitScopeConfig>,
+    scroll_bounce: Option<fret_core::behaviors::ScrollBounceConfig>,
     typography_reset: bool,
 }
 
@@ -1770,6 +1779,7 @@ struct Published {
     drag: DragConfig,
     properties: Vec<PropertySample>,
     host_slot_style: Option<Box<NodeStyle>>,
+    scroll_bounce: Option<fret_core::behaviors::ScrollBounceConfig>,
 }
 
 impl<'a> Projection<'a> {
@@ -1876,6 +1886,7 @@ impl<'a> Projection<'a> {
                 .environment
                 .is_some_and(|env| env.reduced_transparency),
             split: None,
+            scroll_bounce: None,
             editor: node.defaults.editor,
             max_lines: None,
             truncate: false,
@@ -2577,6 +2588,8 @@ impl<'a> Projection<'a> {
         }
         let gradient = self.complete_motion(retained)?;
         let node = retained.node;
+        self.motion
+            .publish_flip(tree, node, retained.motion.as_deref());
         let empty = Effects::default();
         let old = retained
             .motion
@@ -2711,6 +2724,7 @@ impl<'a> Projection<'a> {
                 Vec::new()
             },
             host_slot_style,
+            scroll_bounce: self.scroll_bounce,
         })
     }
 }

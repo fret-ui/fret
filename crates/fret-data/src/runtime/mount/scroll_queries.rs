@@ -1,4 +1,4 @@
-//! Paint-phase subscriptions to scroll progress on the retained tree.
+//! Paint-phase subscriptions to retained scroll projections.
 
 use std::sync::{
     Mutex,
@@ -24,10 +24,32 @@ pub(super) struct ScrollQueries {
 
 struct Reader {
     node: NodeId,
-    axes: u8,
+    fields: u8,
     host: Option<NodeId>,
-    sample: [f32; 2],
+    sample: ScrollSample,
     values: Values,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ScrollSample {
+    pub(super) progress: [f32; 2],
+    pub(super) can_scroll: [bool; 2],
+}
+
+impl ScrollSample {
+    fn read(tree: &UiTree, host: Option<NodeId>) -> Self {
+        host.map_or_else(Self::default, |host| Self {
+            progress: tree.scroll_progress(host),
+            can_scroll: tree.can_scroll(host),
+        })
+    }
+
+    fn changes(self, next: Self) -> u8 {
+        u8::from(self.progress[0] != next.progress[0])
+            | (u8::from(self.progress[1] != next.progress[1]) << 1)
+            | (u8::from(self.can_scroll[0] != next.can_scroll[0]) << 2)
+            | (u8::from(self.can_scroll[1] != next.can_scroll[1]) << 3)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,7 +69,7 @@ pub(super) struct Values {
 
 struct Sample {
     generation: u64,
-    progress: [f32; 2],
+    scroll: ScrollSample,
     value: UiValue,
 }
 
@@ -66,15 +88,15 @@ impl Values {
         &self,
         site: Site,
         generation: u64,
-        axes: u8,
-        progress: [f32; 2],
+        fields: u8,
+        scroll: ScrollSample,
     ) -> Option<UiValue> {
         let values = self
             .samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sample = values.get(&site)?;
-        (sample.generation == generation && axis_changes(sample.progress, progress) & axes == 0)
+        (sample.generation == generation && sample.scroll.changes(scroll) & fields == 0)
             .then(|| sample.value.clone())
     }
 
@@ -82,7 +104,7 @@ impl Values {
         &self,
         site: Site,
         generation: u64,
-        progress: [f32; 2],
+        scroll: ScrollSample,
         value: vm::ValueRef<'_>,
         tree: &vm::Scratch<'_>,
     ) {
@@ -92,12 +114,12 @@ impl Values {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sample = values.entry(site).or_insert(Sample {
             generation,
-            progress,
+            scroll,
             value: UiValue::Null,
         });
         if value.store_in(tree, &mut sample.value).is_ok() {
             sample.generation = generation;
-            sample.progress = progress;
+            sample.scroll = scroll;
         } else {
             values.remove(&site);
         }
@@ -111,18 +133,14 @@ impl Values {
     }
 }
 
-fn axis_changes(previous: [f32; 2], next: [f32; 2]) -> u8 {
-    u8::from(previous[0] != next[0]) | (u8::from(previous[1] != next[1]) << 1)
-}
-
 impl ScrollQueries {
     pub(super) fn link(mount: &MountedBundle, tree: &UiTree) -> Self {
         let mut queries = Self::default();
-        if !mount.bundle.reads_scroll_progress() {
+        if !mount.bundle.reads_scroll_queries() {
             return queries;
         }
         for (index, node) in mount.nodes.iter().enumerate() {
-            let axes = |dag| axes(&mount.bundle, dag);
+            let fields = |dag| fields(&mount.bundle, dag);
             let mut reads = 0;
             for prop in &node.props {
                 match mount.bundle.string(prop.binding.name) {
@@ -134,9 +152,9 @@ impl ScrollQueries {
                     }
                     _ => {}
                 }
-                reads |= axes(prop.binding.dag);
+                reads |= fields(prop.binding.dag);
                 for guard in &prop.guards {
-                    reads |= axes(guard.dag);
+                    reads |= fields(guard.dag);
                 }
             }
             for caller in mount.caller_styles.get(&index).into_iter().flatten() {
@@ -145,10 +163,10 @@ impl ScrollQueries {
                     if record.tag == super::rom::WHEN
                         && let Some(&guard) = owner.payload(record).first()
                     {
-                        reads |= axes(guard);
+                        reads |= fields(guard);
                     }
                     for binding in owner.refs(record) {
-                        reads |= axes(binding.dag);
+                        reads |= fields(binding.dag);
                     }
                 }
             }
@@ -157,9 +175,9 @@ impl ScrollQueries {
                     index,
                     Reader {
                         node: node.node,
-                        axes: reads,
+                        fields: reads,
                         host: None,
-                        sample: [0.0; 2],
+                        sample: ScrollSample::default(),
                         values: Values::default(),
                     },
                 );
@@ -172,20 +190,15 @@ impl ScrollQueries {
         queries.revision = tree.scroll_revision();
         queries.topology = Some(tree.scroll_topology_revision());
         for reader in queries.readers.values_mut() {
-            reader.sample = reader
-                .host
-                .map_or([0.0; 2], |host| tree.scroll_progress(host));
+            reader.sample = ScrollSample::read(tree, reader.host);
         }
         queries.pending.extend(queries.readers.keys().copied());
         queries
     }
 
-    pub(super) fn inputs(&self, index: usize, tree: &UiTree) -> Option<([f32; 2], &Values)> {
+    pub(super) fn inputs(&self, index: usize, tree: &UiTree) -> Option<(ScrollSample, &Values)> {
         let reader = self.readers.get(&index)?;
-        let progress = reader
-            .host
-            .map_or([0.0; 2], |host| tree.scroll_progress(host));
-        Some((progress, &reader.values))
+        Some((ScrollSample::read(tree, reader.host), &reader.values))
     }
 
     pub(super) fn invalidate_style_values(&self) {
@@ -210,22 +223,19 @@ impl ScrollQueries {
             self.rebind(tree);
             self.topology = Some(topology);
             for (&index, reader) in &mut self.readers {
-                let progress = reader
-                    .host
-                    .map_or([0.0; 2], |host| tree.scroll_progress(host));
-                if reader.sample(progress) {
+                if reader.sample(ScrollSample::read(tree, reader.host)) {
                     self.pending.push(index);
                 }
             }
         } else if let Some(changes) = tree.scroll_changes_since(self.revision) {
             for host in changes {
                 if let Some(indices) = self.hosts.get(&host) {
-                    let progress = tree.scroll_progress(host);
+                    let sample = ScrollSample::read(tree, Some(host));
                     for &index in indices {
                         if self
                             .readers
                             .get_mut(&index)
-                            .is_some_and(|reader| reader.sample(progress))
+                            .is_some_and(|reader| reader.sample(sample))
                         {
                             self.pending.push(index);
                         }
@@ -234,10 +244,7 @@ impl ScrollQueries {
             }
         } else {
             for (&index, reader) in &mut self.readers {
-                let progress = reader
-                    .host
-                    .map_or([0.0; 2], |host| tree.scroll_progress(host));
-                if reader.sample(progress) {
+                if reader.sample(ScrollSample::read(tree, reader.host)) {
                     self.pending.push(index);
                 }
             }
@@ -265,8 +272,9 @@ impl ScrollQueries {
                     direct = Some(node);
                     break;
                 }
-                if scope.is_none() && self.scopes.contains_key(&node) {
+                if self.scopes.contains_key(&node) {
                     scope = Some(node);
+                    break;
                 }
                 if barrier(node) {
                     break;
@@ -274,9 +282,14 @@ impl ScrollQueries {
             }
             reader.host = direct.or_else(|| {
                 let scope = scope?;
-                let host = self.scopes.get_mut(&scope)?;
-                let resolved = *host
-                    .get_or_insert_with(|| first_host(tree, scope, barrier).unwrap_or_default());
+                let resolved = self.scopes[&scope].unwrap_or_else(|| {
+                    let host = first_host(tree, scope, |child| {
+                        barrier(child) || self.scopes.contains_key(&child)
+                    })
+                    .unwrap_or_default();
+                    self.scopes.insert(scope, Some(host));
+                    host
+                });
                 (resolved != NodeId::default()).then_some(resolved)
             });
             if let Some(host) = reader.host {
@@ -288,19 +301,19 @@ impl ScrollQueries {
 }
 
 impl Reader {
-    fn sample(&mut self, progress: [f32; 2]) -> bool {
-        let changed = axis_changes(self.sample, progress) & self.axes != 0;
-        self.sample = progress;
+    fn sample(&mut self, sample: ScrollSample) -> bool {
+        let changed = self.sample.changes(sample) & self.fields != 0;
+        self.sample = sample;
         changed
     }
 }
 
 fn scroll_host(tree: &UiTree, node: NodeId) -> bool {
-    tree.node_scrolls(node) && tree.effective_layout_display(node) != Some(Display::None)
+    tree.node_scrolls(node) && tree.is_painted(node)
 }
 
 fn first_host(tree: &UiTree, scope: NodeId, barrier: impl Fn(NodeId) -> bool) -> Option<NodeId> {
-    if tree.effective_layout_display(scope) == Some(Display::None) {
+    if !tree.is_painted(scope) {
         return None;
     }
     let mut stack: SmallVec<[_; 16]> = smallvec![tree.children(scope).iter()];
@@ -315,7 +328,7 @@ fn first_host(tree: &UiTree, scope: NodeId, barrier: impl Fn(NodeId) -> bool) ->
         {
             continue;
         }
-        if tree.node_scrolls(child) {
+        if scroll_host(tree, child) {
             return Some(child);
         }
         if !tree.children(child).is_empty() {
@@ -325,6 +338,6 @@ fn first_host(tree: &UiTree, scope: NodeId, barrier: impl Fn(NodeId) -> bool) ->
     None
 }
 
-pub(super) fn axes(bundle: &FretBundle, dag: u32) -> u8 {
-    bundle.dag(dag).map_or(0, |dag| dag.scroll_axes())
+pub(super) fn fields(bundle: &FretBundle, dag: u32) -> u8 {
+    bundle.dag(dag).map_or(0, |dag| dag.scroll_fields())
 }

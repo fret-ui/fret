@@ -404,13 +404,55 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
   the published range as a read-only `0..=1` ratio. The layout origin is `0`
   and the far edge is `1`, including on reversed axes. A missing host or an axis
   with no range yields `0`.
-- A binding reads the nearest live scrollable node on its ancestor path,
-  including itself. Otherwise the nearest `@scroll_scope` provides its first live
-  scrollable descendant in preorder. A portal bounds both searches. Paint,
-  composite, transform, and material bindings update after layout and before
-  extraction without triggering another layout solve. An isolated scroll view
-  can use a sibling `mask: .clip` gradient driven by `scroll.progress_y` to fade
-  the edges with more content. [Scroll progress source form](fret-language-spec.md#23-strict-extrinsic-vs-intrinsic-dichotomy-dual-axis-aspect_ratio-lock-portal-overlay-plane-and-container-preorder-invalidation)
+- `scroll.can_scroll_x` and `scroll.can_scroll_y` are read-only `Bool` paint
+  queries. An axis is `true` strictly when its measured maximum scroll range is
+  greater than `0.0`, and is `false` for a non-overflowing axis, a missing host,
+  or a hidden host. They are paint-only and share the zero-relayout,
+  zero-steady-state-allocation update path of `scroll.progress_x/y`. Layout,
+  text measurement, and control-flow sinks reject both queries.
+- A binding first reads the nearest live visible scrollable node on its ancestor
+  path, including itself. If that search reaches the nearest enclosing `@scroll_scope`,
+  the scope becomes a strict boundary. The resolver then searches only that
+  scope's owned subtree in preorder for the first live visible scroll host. It
+  skips the scope's nested `@scroll_scope` subtrees, portal boundaries,
+  `Display::None`, exiting snapshots, and control-hidden hosts. It never falls
+  through the scope to an outer scroller. A portal bounds both ancestor and
+  scope searches. Paint, composite, transform, and material bindings update
+  after layout and before extraction without triggering another layout solve.
+  An isolated scroll view can use a sibling `mask: .clip` gradient driven by
+  `scroll.progress_y` and `scroll.can_scroll_y` to fade the edges only when
+  content overflows. [Scroll source form](fret-language-spec.md#23-strict-extrinsic-vs-intrinsic-dichotomy-dual-axis-aspect_ratio-lock-portal-overlay-plane-and-container-preorder-invalidation)
+- `scroll_view` accepts the nullable typed record `scroll_bounce`. A non-null
+  record requires `enabled: Bool`, `resistance: Ratio` in `0..=1`,
+  `max_overscroll: Length` in `0..=4096` logical pixels (never parent-relative
+  `%`), `response: Number` in
+  `0.0001..=1000`, and `damping: Number` in `0.0001..=16`. Surface units are
+  resolved to logical pixels before projection. Numeric fields must be finite;
+  invalid dynamic records fall back to the Core default. Despite its historic
+  name, Core's `ScrollBounceConfig::max_overscroll_ratio` stores logical pixels,
+  not a viewport ratio. The engine default is exactly
+  `enabled: true`, `resistance: 0.28`, `max_overscroll: 36px`,
+  `response: 19.0`, and `damping: 1.0`. Omission, `null`, or removal during a
+  reload or streaming reload restores that default and clears the sparse override.
+- Node-attached `@flip(key: "selection", duration: 160ms, curve: .ease_out, mode: .redraw)`
+  registers a layout FLIP track in the existing 52 B motion record, with bits 10
+  (FLIP) and 11 (scale, requiring FLIP). Duration is required, finite, and bounded
+  to `0ms..=60000ms`; curve and mode default to `.ease_out` and `.redraw`. Mode
+  accepts `.redraw` or `.scale`. Installation precedes geometry and visibility
+  updates. The first frame without a previous positive border box or matching
+  departure is settled. The optional `key` must be a non-empty public constant
+  `String`. It creates a shared-element handoff using a stable component-instance
+  namespace plus the constant key. The keyed
+  node's item-loop identity is excluded, while sibling component instances,
+  including instances created by a loop, remain isolated. A captured departure
+  is eligible for the next two animation ticks. The Core host
+  clock advances the track, reduced motion snaps it to the destination, and a
+  settled track returns the wake demand to `WakeDemand::Parked`. Playback performs
+  no per-frame heap allocations after warm-up. Both reload paths preserve unchanged
+  active flights when the directive remains; removal retires the track, key, and departure
+  snapshot. `Tabs` keeps measurement and
+  coordinate conversion in its controller and uses the same Core FLIP playback
+  for its indicator without stacking a second spring paint transform.
 - One snapped text origin drives glyphs, caret, selection, hits, baseline, and
   IME positioning. `ime_query` supplies current geometry. The Wayland surrounding
   text bridge uses a bounded UTF-8 excerpt and checks editor identity, session,

@@ -53,6 +53,8 @@ pub enum BuiltinProp {
     OverflowY,
     /// Scroll overscroll chaining policy (`overscroll`).
     Overscroll,
+    /// Nullable scroll overshoot and rebound settings (`scroll_bounce`).
+    ScrollBounce,
     /// Text and logical layout direction (`direction`).
     Direction,
     /// Flex line wrapping (`wrap`).
@@ -625,6 +627,7 @@ impl_builtin_props! {
         (OverflowX, "overflow_x"),
         (OverflowY, "overflow_y"),
         (Overscroll, "overscroll"),
+        (ScrollBounce, "scroll_bounce"),
         (Direction, "direction"),
         (Wrap, "wrap"),
         (ZIndex, "z_index"),
@@ -879,7 +882,7 @@ impl_builtin_props! {
 }
 
 impl BuiltinProp {
-    /// Whether this property can depend on scroll progress without changing layout.
+    /// Whether this property can depend on scroll queries without changing layout.
     pub const fn allows_scroll_progress(self) -> bool {
         let caps = self.mod_caps();
         // Visibility in v1 can suppress the layout box. Text ink is paint-only.
@@ -920,11 +923,11 @@ impl BuiltinProp {
             | AriaRoledescription => CAP_A11Y,
             Hit | HitSlop | TouchAction | ForwardFocus | ClearText => CAP_HIT,
             W | H | Size | Len | Min | Max | AspectRatio | Display | Overflow | OverflowX
-            | OverflowY | Overscroll | Direction | Dir | Dense | FitTolerance | Wrap | MinLines
-            | ZIndex | AlignX | AlignY | Distribute | CrossStretch | Align | SelfAlign
-            | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | OffsetX | OffsetY | Cols
-            | Rows | GridCol | GridRow | ColSpan | RowSpan | SplitScope | Pad | Padding | PadX
-            | PadY | PadStart | PadEnd | PadTop | PadBottom | Margin | MarginX | MarginY
+            | OverflowY | Overscroll | ScrollBounce | Direction | Dir | Dense | FitTolerance
+            | Wrap | MinLines | ZIndex | AlignX | AlignY | Distribute | CrossStretch | Align
+            | SelfAlign | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | OffsetX | OffsetY
+            | Cols | Rows | GridCol | GridRow | ColSpan | RowSpan | SplitScope | Pad | Padding
+            | PadX | PadY | PadStart | PadEnd | PadTop | PadBottom | Margin | MarginX | MarginY
             | MarginStart | MarginEnd | MarginTop | MarginBottom | Inset | InsetStart
             | InsetEnd | InsetTop | InsetBottom | Gap | GapX | GapY | RowGap | ColumnGap
             | BorderWidth | BorderXWidth | BorderYWidth | BorderStartWidth | BorderEndWidth
@@ -1016,6 +1019,7 @@ impl BuiltinProp {
                 | OverflowX
                 | OverflowY
                 | Overscroll
+                | ScrollBounce
                 | Direction
                 | Wrap
                 | MinLines
@@ -2653,7 +2657,7 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
         name: "scroll_scope",
         target: Target::Container,
         arguments: &[],
-        description: "Expose the first scrollable descendant in tree order to paint, compositing, transforms, and material uniforms. `@portal` stops lookup.",
+        description: "Bound paint-phase scroll queries to the nearest scope. Prefer the nearest visible ancestor host in the scope, then the first visible descendant host in tree order, skipping nested scopes and portals.",
     },
     DirectiveSchema {
         name: "portal_host",
@@ -2758,6 +2762,17 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
         description: "Run static keyframes on a named track. Exit tracks may not animate layout.",
     },
     DirectiveSchema {
+        name: "flip",
+        target: Target::Node,
+        arguments: &[
+            Arg::named("duration", "Duration").required(),
+            Arg::named("key", "String"),
+            Arg::named("curve", "Curve"),
+            Arg::named("mode", "FlipMode").keywords(&["redraw", "scale"]),
+        ],
+        description: "Animate layout changes on a node or hand off geometry between matching keys within a component instance. Honors reduced motion.",
+    },
+    DirectiveSchema {
         name: "focus",
         target: Target::Node,
         arguments: &[
@@ -2840,7 +2855,7 @@ pub enum QueryRoot {
     Env,
     /// `container` reads a scoped layout container's dimensions.
     Container,
-    /// `scroll` reads a scroll host's normalized progress.
+    /// `scroll` reads a scroll host's normalized progress and overflow.
     Scroll,
 }
 
@@ -3054,6 +3069,20 @@ const QUERY_FIELDS: &[QueryField] = &[
         TY_RATIO_ID,
         "Vertical scroll progress from 0 to 1, or 0 when there is no scroll range.",
     ),
+    query_field(
+        Scroll,
+        "can_scroll_x",
+        0,
+        TY_BOOL_ID,
+        "Whether the horizontal axis has a nonzero scroll range.",
+    ),
+    query_field(
+        Scroll,
+        "can_scroll_y",
+        1,
+        TY_BOOL_ID,
+        "Whether the vertical axis has a nonzero scroll range.",
+    ),
 ];
 
 /// Canonical alphabetical field order for 4-field edge inset records (`{ bottom, end, start, top }`).
@@ -3090,6 +3119,30 @@ pub mod text_shadow_record {
     pub const Y_3: usize = 2;
     /// All recognized `text_shadow` field names.
     pub const FIELDS: &[&str] = &["blur", "color", "offset_x", "offset_y", "x", "y"];
+}
+
+/// Field types and authored bounds for `scroll_bounce` records.
+pub mod scroll_bounce_record {
+    use crate::{TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_RATIO_ID};
+    use std::ops::RangeInclusive;
+
+    /// All fields of the record are required when it is non-null.
+    pub const FIELDS: [(&str, u16); 5] = [
+        ("damping", TY_NUMBER_ID),
+        ("enabled", TY_BOOL_ID),
+        ("max_overscroll", TY_LENGTH_ID),
+        ("resistance", TY_RATIO_ID),
+        ("response", TY_NUMBER_ID),
+    ];
+
+    /// Allowed magnitude after resolving surface units into logical pixels.
+    pub const MAX_OVERSCROLL: RangeInclusive<f64> = 0.0..=4096.0;
+    /// Fraction of boundary residual delta retained as overscroll.
+    pub const RESISTANCE: RangeInclusive<f64> = 0.0..=1.0;
+    /// Undamped rebound angular frequency in radians per second.
+    pub const RESPONSE: RangeInclusive<f64> = 0.0001..=1000.0;
+    /// Rebound damping ratio.
+    pub const DAMPING: RangeInclusive<f64> = 0.0001..=16.0;
 }
 
 /// Canonical field layout for `split_scope` records (`{ leaf_min, max_split, min_field, min_split, ratio }`).

@@ -20,6 +20,8 @@ export component Main() {
         frame &header(w: 100px, h: 20px, opacity: scroll.progress_y,
             translate_x: 20dp * scroll.progress_x, translate_y: -24dp * scroll.progress_y,
             scale: 1.0 + scroll.progress_y, bg: mix_color(#000, #fff, scroll.progress_y))
+        frame &overflow(w: 100px, h: 20px, opacity: scroll.can_scroll_y ? 1.0 : 0.0,
+            translate_x: scroll.can_scroll_x ? 10dp : 0dp)
         frame &fade(w: 100px, h: 100vh, blend_mode: .dst_in, hit: .none,
             bg: linear_gradient(90deg, [
                 (mix_color(#fff, #ffffff00, scroll.progress_y), 0%),
@@ -180,13 +182,17 @@ fn scroll_ticks_update_chrome_and_mask_without_layout_allocations_or_idle_wakes(
             BundleMountOptions::default(),
         )
         .unwrap();
-    let [scroll, content, header, fade] =
-        ["scroll", "content", "header", "fade"].map(|name| mount.named_node(name).unwrap());
+    let [scroll, content, header, fade, overflow] =
+        ["scroll", "content", "header", "fade", "overflow"]
+            .map(|name| mount.named_node(name).unwrap());
     ui.frame(&mut mount, 100.0);
     assert_eq!(ui.tree.scroll_limit(scroll), [200.0, 200.0]);
     for progress in [0.0, 0.5, 1.0, 0.0] {
         let _ = ui.tree.set_scroll_offset(scroll, [100.0, progress * 200.0]);
         ui.frame(&mut mount, 100.0);
+        assert_eq!(ui.tree.can_scroll(scroll), [true, true]);
+        assert_eq!(ui.tree.style(overflow).unwrap().opacity, 1.0);
+        assert_eq!(ui.tree.transform(overflow).unwrap().translate, [10.0, 0.0]);
         assert_eq!(ui.tree.style(content).unwrap().opacity, progress);
         let style = ui.tree.style(header).unwrap();
         assert_eq!(style.opacity, progress);
@@ -245,7 +251,60 @@ fn scroll_ticks_update_chrome_and_mask_without_layout_allocations_or_idle_wakes(
     assert_eq!(ui.tree.style(header).unwrap().opacity, 0.5);
     ui.frame(&mut mount, 300.0);
     assert_eq!(ui.tree.scroll_progress(scroll), [0.5, 0.0]);
+    assert_eq!(ui.tree.can_scroll(scroll), [true, false]);
     assert_eq!(ui.tree.style(header).unwrap().opacity, 0.0);
+    assert_eq!(ui.tree.style(overflow).unwrap().opacity, 0.0);
+    ui.frame(&mut mount, 100.0);
+    assert_eq!(ui.tree.scroll_offset(scroll)[1], 0.0);
+    assert_eq!(ui.tree.style(overflow).unwrap().opacity, 1.0);
+}
+
+#[test]
+fn nearest_scope_excludes_outer_ancestors_and_nested_descendants() {
+    let mut ui = Surface::default();
+    let mut mount = app(r#"@fret(1)
+export component Main() {
+    scroll_view &outer(axis: .both, w: 100px, h: 100px) {
+        stack(w: 300px, h: 300px) {
+            stack(w: 100px, h: 100px) @scroll_scope {
+                stack(w: 100px, h: 100px) @scroll_scope {
+                    scroll_view &nested(axis: .x, w: 100px, h: 100px) { frame(w: 300px, h: 100px) }
+                    frame &nested_chrome(opacity: scroll.progress_x)
+                }
+                scroll_view &inner(axis: .y, w: 100px, h: 100px) {
+                    frame(w: 100px, h: 300px)
+                }
+                frame &chrome(opacity: scroll.can_scroll_y ? 0.25 + scroll.progress_y : 0.0)
+            }
+            stack @scroll_scope { frame &empty(opacity: scroll.can_scroll_x ? 1.0 : 0.0) }
+        }
+    }
+}
+"#)
+    .mount("Main", &mut ui.tree, &mut ui.store, Default::default())
+    .unwrap();
+    let [outer, nested, inner, nested_chrome, chrome, empty] = [
+        "outer",
+        "nested",
+        "inner",
+        "nested_chrome",
+        "chrome",
+        "empty",
+    ]
+    .map(|name| mount.named_node(name).unwrap());
+    ui.frame(&mut mount, 100.0);
+    assert!(ui.tree.set_scroll_offset(outer, [50.0, 50.0]));
+    assert!(ui.tree.set_scroll_offset(nested, [150.0, 0.0]));
+    assert!(ui.tree.set_scroll_offset(inner, [0.0, 100.0]));
+    ui.frame(&mut mount, 100.0);
+    assert_eq!(ui.tree.style(chrome).unwrap().opacity, 0.75);
+    assert_eq!(ui.tree.style(nested_chrome).unwrap().opacity, 0.75);
+    assert_eq!(ui.tree.style(empty).unwrap().opacity, 0.0);
+
+    ui.tree.set_control_hidden(inner, true);
+    ui.frame(&mut mount, 100.0);
+    assert_eq!(ui.tree.style(chrome).unwrap().opacity, 0.0);
+    assert_eq!(ui.tree.style(nested_chrome).unwrap().opacity, 0.75);
 }
 
 #[test]

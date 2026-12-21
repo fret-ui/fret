@@ -23,7 +23,7 @@ impl Checker<'_> {
                     field.syntax(),
                     "E202",
                     format!(
-                        "unknown scroll field `{}`; expected progress_x or progress_y",
+                        "unknown scroll field `{}`; expected progress_x, progress_y, can_scroll_x, or can_scroll_y",
                         member.text()
                     ),
                 );
@@ -33,7 +33,12 @@ impl Checker<'_> {
                 self.error(site, field.syntax(), "E205", SCROLL_PHASE);
                 return None;
             }
-            return Some(load(input.type_id, OP_LOAD_SCROLL_PROGRESS, input.slot, 0));
+            let opcode = if input.type_id == TY_BOOL_ID {
+                OP_LOAD_SCROLL_CAN_SCROLL
+            } else {
+                OP_LOAD_SCROLL_PROGRESS
+            };
+            return Some(load(input.type_id, opcode, input.slot, 0));
         }
         if matches!(&ast, ast::Expr::Name(n) if n.name().is_some_and(|n| name(&n) == "container")) {
             if !site.host_allowed() {

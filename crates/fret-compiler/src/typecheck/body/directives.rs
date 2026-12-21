@@ -43,6 +43,104 @@ fn valid_virtual_extent(value: &Expr) -> bool {
 }
 
 impl Checker<'_> {
+    pub(super) fn check_flip_conflicts(&mut self, site: Site, node: &ast::Node) {
+        use fret_syntax::BuiltinDirective::{Animation, Flip};
+        let mut roots = vec![node.clone()];
+        let mut module = site.module;
+        let mut visited = BTreeSet::new();
+        while let Some(tag) = roots.last().and_then(ast::Node::name) {
+            let Some(symbol) = self.program.resolve(module, &name(&tag)) else {
+                break;
+            };
+            let location = (symbol.module, symbol.node.range().start);
+            if !visited.insert(location) {
+                break;
+            }
+            let Some(root) = self.checked.structure.verified_roots.get(&location) else {
+                break;
+            };
+            module = symbol.module;
+            roots.push(root.clone());
+        }
+        let directives: Vec<_> = roots.iter().flat_map(structure::node_directives).collect();
+        let mut flips = directives
+            .iter()
+            .filter(|directive| directive.builtin() == Some(Flip));
+        let Some(_) = flips.next() else { return };
+        if flips.next().is_some() {
+            self.error(
+                site,
+                node.syntax(),
+                "E205",
+                "a node can have only one @flip attachment",
+            );
+        }
+        let conflict = roots.iter().any(|root| {
+            root.syntax()
+                .descendants()
+                .filter_map(ast::DirectiveAttachment::cast)
+                .any(|directive| {
+                    directive.builtin() == Some(Animation)
+                        && directive
+                            .syntax()
+                            .ancestors()
+                            .find(|item| item.kind() == K::Node)
+                            .is_some_and(|parent| parent.range() == root.syntax().range())
+                        && [
+                            ("phase", "enter"),
+                            ("phase", "exit"),
+                            ("reduced_motion", "keep"),
+                            ("iterations", "infinite"),
+                        ]
+                        .into_iter()
+                        .any(|(arg, keyword)| {
+                            structure::named_argument(&directive, arg)
+                                .as_ref()
+                                .and_then(structure::dot)
+                                .as_deref()
+                                == Some(keyword)
+                        })
+                })
+        });
+        if conflict {
+            self.error(
+                site,
+                node.syntax(),
+                "E212",
+                "@flip conflicts with enter, exit, keep, or infinite animation on this node",
+            );
+        }
+        let choreographed = roots.iter().any(|root| {
+            let Some(target) = root.reference().and_then(|reference| reference.name()) else {
+                return false;
+            };
+            let Some(owner) = root
+                .syntax()
+                .ancestors()
+                .find(|parent| parent.kind() == K::Component)
+            else {
+                return false;
+            };
+            owner
+                .descendants()
+                .filter_map(ast::MotionTarget::cast)
+                .any(|motion| {
+                    motion
+                        .reference()
+                        .and_then(|reference| reference.name())
+                        .is_some_and(|name| name.text() == target.text())
+                })
+        });
+        if choreographed {
+            self.error(
+                site,
+                node.syntax(),
+                "E212",
+                "@flip conflicts with choreography on this node",
+            );
+        }
+    }
+
     pub(super) fn directive(
         &mut self,
         site: Site,
@@ -62,6 +160,15 @@ impl Checker<'_> {
             return Some(());
         }
         let schema = AuthoringSchema::directive(&d);
+        if d == "flip" && (self.mod_site(site) || site.scope != Scope::Component) {
+            self.error(
+                site,
+                directive.syntax(),
+                "E505",
+                "@flip requires a first-party node attachment",
+            );
+            return None;
+        }
         if d == "shortcut" {
             return self.shortcut(site, env, directive, payload.arguments());
         }
@@ -155,7 +262,52 @@ impl Checker<'_> {
                         Some(value)
                     }
                 }
-                ("animation" | "transition", "curve")
+                ("flip", "key") => {
+                    let value = self.expr(site, env, ast, Some(TY_STRING_ID))?;
+                    if !self.public(site, a.syntax(), &value, "@flip key", true) {
+                        return None;
+                    }
+                    let key = self
+                        .static_values()
+                        .known(&value, |origin| expr::text(origin).map(str::to_owned));
+                    match key.filter(|key| !key.is_empty()) {
+                        Some(key) => Some(string_expr(key)),
+                        None => {
+                            self.error(
+                                site,
+                                a.syntax(),
+                                "E205",
+                                "@flip key requires a non-empty public constant String",
+                            );
+                            None
+                        }
+                    }
+                }
+                ("flip", "duration") => {
+                    let value = self.property(site, env, &k, ast, Some(TY_DURATION_ID), true)?;
+                    let static_values = self.static_values();
+                    let valid = |bits| {
+                        (0.0..=f64::from(ROM_FLIP_MAX_DURATION_MS)).contains(&f64::from_bits(bits))
+                    };
+                    let invalid = static_values.origins(&value).flatten().any(|origin| {
+                        static_values
+                            .scalar_origin(origin)
+                            .is_some_and(|bits| !valid(bits))
+                    });
+                    let bits = static_values.scalar(&value);
+                    if invalid {
+                        self.error(
+                            site,
+                            a.syntax(),
+                            "E205",
+                            "@flip duration requires a finite Duration in 0ms..=60000ms",
+                        );
+                        None
+                    } else {
+                        Some(bits.map_or(value, |bits| constant(TY_DURATION_ID, bits)))
+                    }
+                }
+                ("animation" | "transition" | "flip", "curve")
                     if matches!(&ast, ast::Expr::DotEnum(curve)
                         if curve.arguments().next().is_none()
                             && curve.member().is_some_and(|name| matches!(name.text(), "steps" | "spring" | "cubic_bezier"))) =>

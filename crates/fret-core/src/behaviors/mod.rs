@@ -33,8 +33,8 @@ pub use layers::{
 pub use motion::{
     Animation, AnimationDirection, AnimationFill, AnimationIterations, AnimationMarker, Curve,
     CurveTrack, DragSpring, DragSpring2D, DragSpringConfig, FlipState, KeyframeError,
-    KeyframeTrack, MarkerEvent, MaterialParam, MotionProperty, MotionSample, SpringState,
-    TransitionSpec, rubber_band,
+    KeyframeTrack, MarkerEvent, MaterialParam, MotionProperty, MotionSample, PaintFlip,
+    SpringState, TransitionSpec, rubber_band,
 };
 pub use navigation::{
     LeaveGuard, NavigationBudget, NavigationEntry, NavigationEntryId, NavigationEntryMut,
