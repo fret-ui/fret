@@ -28,7 +28,7 @@ export tokens GameTokens as hud {
     outline_width: Length = 1px
     radius: Length = 8dp
     marker_radius: Length = 3dp
-    round_radius: Length = 999dp
+    round_radius: Length = $hud.radius == 0dp ? 0dp : 999dp
     halo_blur: Length = 8dp
     focus_width: Length = 2px
     high_contrast: Bool = false

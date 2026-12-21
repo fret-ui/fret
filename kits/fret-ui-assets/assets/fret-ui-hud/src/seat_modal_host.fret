@@ -53,6 +53,7 @@ export component SeatModalHost(
                     frames: hud_fade_out,
                     track: "departure",
                     duration: $GameTokens.motion.modal_exit,
+                    curve: .ease_out,
                     phase: .exit,
                 )
                 as export part modal: Skin<Paint, Motion> {

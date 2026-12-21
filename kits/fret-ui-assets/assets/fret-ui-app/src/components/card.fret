@@ -20,12 +20,23 @@ component FrameHeading(
 ) {
     col(gap: $AppTokens.space.xs, w: 100%, ...root) {
         if title != "" {
-            text(title, font_size: $AppTokens.font.size_lg, font_weight: 600, selectable: false)
-                as export part title: Skin<Paint, Typography>
+            text(
+                title,
+                w: 100%,
+                font_size: $AppTokens.font.size_lg,
+                font_weight: 600,
+                overflow_wrap: .anywhere,
+                selectable: false,
+            ) as export part title: Skin<Paint, Typography>
         }
         if description != "" {
-            text(description, color: $AppTokens.text.secondary, selectable: true)
-                as export part description: Skin<Paint, Typography>
+            text(
+                description,
+                w: 100%,
+                color: $AppTokens.text.secondary,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            ) as export part description: Skin<Paint, Typography>
         }
     }
 }

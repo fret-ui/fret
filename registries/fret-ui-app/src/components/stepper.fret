@@ -62,6 +62,7 @@ export component Stepper(
                         text(
                             f"{index + 1}",
                             color: step.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                            font_numeric: .tabular,
                             selectable: false,
                         )
                     }

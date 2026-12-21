@@ -486,12 +486,14 @@ export component DopesheetEditor(
                     } else if let payload = item.payload_id {
                         text(
                             t("fret-ui-studio-payload", args: { label: f"{payload}" }),
+                            font_numeric: .tabular,
                             selectable: true,
                         )
                     } else {
                         text(
                             f"Quat {item.quaternion_x ?? 0.0:.2}  {item.quaternion_y ?? 0.0:.2}  {item.quaternion_z ?? 0.0:.2}  {item.quaternion_w ?? 1.0:.2}",
                             direction: .ltr,
+                            font_numeric: .tabular,
                             selectable: false,
                         )
                     }

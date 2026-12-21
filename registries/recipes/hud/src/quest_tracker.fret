@@ -140,7 +140,7 @@ export component QuestTracker(
                                     )
                                     if objective.completed {
                                         HudLabel(
-                                            label: "Complete",
+                                            label: t("fret-ui-hud-quest-complete"),
                                             color: $GameTokens.accent,
                                             font_weight: 700,
                                         )

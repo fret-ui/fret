@@ -248,7 +248,9 @@ export component Tabs(
                     outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
                 }
                 slot panel(tab: tab) {
-                    text(tab.content, selectable: true)
+                    if tab.content != "" {
+                        text(tab.content, selectable: true)
+                    }
                 }
             }
         }

@@ -46,6 +46,7 @@ component ToastCard(
             frames: toast_exit,
             duration: $AppTokens.motion.popup_exit,
             track: "toast.exit",
+            curve: .ease_out,
             phase: .exit,
         ) {
         when .open { opacity: 1.0 }
