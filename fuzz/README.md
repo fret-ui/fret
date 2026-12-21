@@ -15,6 +15,7 @@ bounded inputs (`MAX_INPUT_BYTES = 4096`, `MAX_FRETB_BYTES = 16384`):
 - `a11y_actions` — incremental `fret-a11y` tree updates, modal occlusion, relations, virtual viewports, deleted/synthetic targets, and AccessKit `ActionRequest` reachability.
 - `data_patch` — reactive `DataStore` typed writes, `List<Record>` schema checks, ingress drains, checked arithmetic faults, and atomic `BlueprintDraft::apply` rollback.
 - `lsp_incremental` — UTF-16 incremental `fret_syntax::reparse_incremental` equivalence against cold `fret_syntax::parse`, UTF-16 `LineIndex` roundtrips, and `fret-tooling` completion/hover/format safety.
+- `streaming_prefix` — UTF-8 byte-prefix recovery, canonical parseability, bounded scanning, and monotonic compiler snapshots.
 
 Run the deterministic smoke tests with stable Rust. They replay the checked-in
 seeds, structured mutation/PRNG sweeps, and all seven vertical kit fuzzers
@@ -30,7 +31,7 @@ Use `cargo-fuzz` and a nightly toolchain for libFuzzer. From the repository root
 replay each checked-in seed as an individual file:
 
 ```sh
-for fuzz_target in parse_blueprint parse_expr patch_ops asset_uri stateful_ui decode_fretb layout_bidi cpu_raster a11y_actions data_patch lsp_incremental; do
+for fuzz_target in parse_blueprint parse_expr patch_ops asset_uri stateful_ui decode_fretb layout_bidi cpu_raster a11y_actions data_patch lsp_incremental streaming_prefix; do
     cargo +nightly fuzz run --features fuzzing "$fuzz_target" fuzz/corpus/"$fuzz_target"/* -- -runs=1
 done
 ```

@@ -2,7 +2,7 @@ use fret_data::{SandboxLimit, ValidationKind};
 use fret_fuzz::{
     MAX_FRETB_BYTES, MAX_INPUT_BYTES, a11y_actions, asset_uri, blueprint, cpu_raster, data_patch,
     decode_fretb, expression, layout_bidi, lsp_incremental, patch_batch, sample_fretb,
-    sample_fretb_layer_mutations, sample_fretpak, stateful_ui,
+    sample_fretb_layer_mutations, sample_fretpak, stateful_ui, streaming_prefix,
 };
 use fret_loader::LoadError;
 
@@ -37,6 +37,93 @@ fn expression_corpus() {
 
     let truncated = include_bytes!("../corpus/parse_expr/truncated.txt");
     assert!(matches!(expression(truncated), Some(Err(_))));
+}
+
+#[test]
+fn streaming_prefix_corpus_and_prng_byte_sweep() {
+    let live = include_bytes!("../corpus/streaming_prefix/live_prose.fret");
+    let format = include_bytes!("../corpus/streaming_prefix/nested_format.fret");
+    let directive = include_bytes!("../corpus/streaming_prefix/partial_directive.fret");
+    let mut prefixes = 0;
+    let mut sweep = |input: &[u8]| {
+        for cut in 0..=input.len() {
+            assert!(streaming_prefix(&input[..cut]).is_some());
+            prefixes += 1;
+        }
+    };
+    for seed in [live.as_slice(), format.as_slice(), directive.as_slice()] {
+        sweep(seed);
+    }
+
+    let live = streaming_prefix(live).unwrap();
+    assert!(live.trailing_text_streaming);
+    assert!(live.source.contains("text(\"Live text \""));
+    let format = streaming_prefix(format).unwrap();
+    assert!(format.trailing_text_streaming && format.truncated_tail);
+    assert!(!format.source.contains("lookup"));
+    let directive = streaming_prefix(directive).unwrap();
+    assert!(directive.source.contains("text(\"retained\")"));
+
+    let mut state = 0x5631_5eed_cafe_babe_u64;
+    for _ in 0..24 {
+        let mut raw = b"@fret(1)\nexport component Main() { text(\"".to_vec();
+        let mut grammar = b"@fret(1)\nexport component Main() { col { text(\"kept\"); ".to_vec();
+        let fragments: &[&[u8]] = &[
+            b"text(",
+            b"row(gap: ",
+            b"1dp",
+            b"f\"{",
+            "世界🌍".as_bytes(),
+            b"\"",
+            b"]",
+            b"}",
+            b"/*",
+            b"\\u{",
+            b"// tail\r\n",
+            b"on click => ",
+        ];
+        for _ in 0..16 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            raw.push((state >> 56) as u8);
+            grammar.extend_from_slice(fragments[((state >> 48) as usize) % fragments.len()]);
+        }
+        sweep(&raw);
+        sweep(&grammar);
+    }
+    eprintln!("checked {prefixes} streaming byte prefixes");
+}
+
+#[test]
+fn streaming_prefix_truncations_respect_linear_scan_budgets() {
+    const HEAD: &str = "@fret(1)\nexport component Main() { col { text(\"kept\"); ";
+    assert!(streaming_prefix(&[b'x'; MAX_INPUT_BYTES + 1]).is_none());
+    for n in [16, 64, 256] {
+        let wide = format!("{HEAD}{}row(w: [1, (2 +", "frame; ".repeat(n));
+        let prepared = streaming_prefix(wide.as_bytes()).unwrap();
+        assert!(prepared.truncated_tail);
+        assert_eq!(
+            prepared
+                .open_spans
+                .iter()
+                .filter(|span| span.closed)
+                .count(),
+            n + 1
+        );
+        assert!(prepared.stats.scanned_bytes >= wide.len());
+        assert!(prepared.stats.metadata_elements >= n);
+        for truncated in [
+            format!("{HEAD}{}", "row {".repeat(n)),
+            format!("{HEAD}row(w: {}", "[".repeat(n)),
+            format!("{HEAD}{}", "/*".repeat(n)),
+            format!("{HEAD}text(f\"{}{{unknown(", "{{braces}}".repeat(n)),
+            format!("{HEAD}text(r###\"{}", "text{}[]".repeat(n)),
+        ] {
+            let prepared = streaming_prefix(truncated.as_bytes()).unwrap();
+            assert!(prepared.stats.scanned_bytes >= truncated.len());
+        }
+    }
 }
 
 #[test]

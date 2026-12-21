@@ -232,3 +232,11 @@ required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "streaming_prefix"
+path = "fuzz_targets/streaming_prefix.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false

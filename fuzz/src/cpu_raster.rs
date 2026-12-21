@@ -6,7 +6,8 @@ use fret_cpu::{
 };
 use fret_render::{
     BlendMode, BorderWidths, ClipPolygon, ClipShape, Color, ColorMatrix, Corners, DamageRegion,
-    DrawCmd, DrawList, GlyphRunSource, MaterialId, Rect, TextureId, UvRect, font_resolver,
+    DrawCmd, DrawList, GlyphRunSource, LayerEffect, MaterialId, Rect, TextureId, UvRect,
+    font_resolver,
 };
 
 use crate::MAX_INPUT_BYTES;
@@ -214,13 +215,17 @@ pub fn cpu_raster(input: &[u8]) -> Option<CpuRasterReport> {
                 list.push(DrawCmd::PopTransform);
             }
             10 => {
-                let color_matrix = (c & 1 != 0)
-                    .then(|| list.push_color_matrix(ColorMatrix::saturate(extreme_f32(a, 1))));
+                let effect = (c & 1 != 0).then(|| {
+                    list.push_layer_effect(
+                        LayerEffect::default()
+                            .with_color_matrix(ColorMatrix::saturate(extreme_f32(a, 1))),
+                    )
+                });
                 list.push(DrawCmd::PushLayer {
                     opacity: extreme_f32(a, b),
                     blend_mode: sample_blend(b),
                     bounds: sample_rect(a, b, c, op),
-                    color_matrix,
+                    effect,
                 });
             }
             11 => {

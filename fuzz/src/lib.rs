@@ -4,6 +4,7 @@ mod a11y_actions;
 mod cpu_raster;
 mod data_patch;
 mod lsp_incremental;
+mod streaming_prefix;
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -11,6 +12,7 @@ pub use a11y_actions::{A11yActionsReport, a11y_actions};
 pub use cpu_raster::{CpuRasterReport, cpu_raster};
 pub use data_patch::{DataPatchReport, data_patch};
 pub use lsp_incremental::{LspIncrementalReport, lsp_incremental};
+pub use streaming_prefix::streaming_prefix;
 
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
 use fret_core::{
