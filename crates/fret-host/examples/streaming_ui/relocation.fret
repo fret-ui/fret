@@ -1,0 +1,68 @@
+@fret(1)
+import { AppTokens, ComparisonRow, pine_light } from "@fret_ui/app"
+
+import { Calculator, austin } from "./calculator.fret"
+
+extern readonly seattle: Number = "planner.seattle_payment"
+
+extern readonly lisbon: Number = "planner.lisbon_payment"
+
+export component Relocation() {
+    col(w: 100%, gap: $AppTokens.space.md, text_style: $AppTokens.font.body)
+        @theme(apply: pine_light) {
+        text &intro(
+            "Start with what you can spend on housing. Adjust the budget to see how much room you have after the loan payment.",
+            w: 100%,
+            overflow_wrap: .anywhere,
+            color: $AppTokens.text.secondary,
+        )
+        Calculator()
+        text &analysis(
+            "Look at the comfort margin alongside the payment. A larger down payment lowers the monthly cost, but leaves you with less cash for the move.",
+            w: 100%,
+            overflow_wrap: .anywhere,
+            color: $AppTokens.text.secondary,
+        )
+        text("Compare the cities", font_size: $AppTokens.font.size_xl, font_weight: 650)
+        ComparisonRow &austin_row(
+            label: "Austin",
+            primary: "$425,000",
+            secondary: f"USD {austin:.0}",
+        )
+        ComparisonRow &seattle_row(
+            label: "Seattle",
+            primary: "$650,000",
+            secondary: f"USD {seattle:.0}",
+        )
+        ComparisonRow &lisbon_row(
+            label: "Lisbon",
+            primary: "$325,000",
+            secondary: f"USD {lisbon:.0}",
+        )
+        text &summary(
+            "These are illustrative home prices in USD with the same fixed-rate loan. Allow for taxes, insurance, and moving costs when comparing your options.",
+            w: 100%,
+            overflow_wrap: .anywhere,
+            color: $AppTokens.text.secondary,
+        )
+        col(
+            w: 100%,
+            gap: $AppTokens.space.xs,
+            pad_y: $AppTokens.space.sm,
+            color: $AppTokens.text.secondary,
+            font_size: $AppTokens.font.size_sm,
+        ) {
+            text &attribution(
+                "Inspired by OpenAI Engineering · How we built Intelligent UI in ChatGPT",
+                w: 100%,
+                overflow_wrap: .anywhere,
+            )
+            text &source_link(
+                "https://openai.com/index/how-we-built-intelligent-ui/",
+                w: 100%,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            )
+        }
+    }
+}

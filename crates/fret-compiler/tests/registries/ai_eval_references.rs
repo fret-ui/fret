@@ -1,9 +1,11 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use fret_compiler::{
-    CompileOptions, CompileOutput, MemoryPackageFs, Severity, compile_package, format_source,
+    CompileOptions, CompileOutput, MemoryPackageFs, Severity, StreamingCompiler, compile_package,
+    format_source,
 };
 use fret_loader::{BundleRole, blake3_128_domain, verify_fretb_envelope};
+use fret_syntax::{ParseLimits, SyntaxKind, lexer};
 
 use crate::registry_support::read_source;
 
@@ -82,7 +84,7 @@ fn references_conform_to_frozen_v1() {
     let mut rejections = BTreeMap::from(REJECTIONS);
     let mut ids = case_ids();
     ids.sort_unstable();
-    assert_eq!(ids.len(), 15, "expected all 15 indexed eval tasks");
+    assert_eq!(ids.len(), 16, "expected all 16 indexed eval tasks");
 
     let mut directories = fs::read_dir(TASKS)
         .expect("read eval tasks")
@@ -119,6 +121,51 @@ fn references_conform_to_frozen_v1() {
         "missing rejection tasks: {rejections:?}"
     );
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+#[test]
+fn streaming_calculator_publishes_progressive_prefixes_and_finishes_strictly() {
+    let source = read_source(Path::new(TASKS).join("app-streaming-calculator/reference.fret"))
+        .expect("read streaming calculator reference");
+    let mut compiler = StreamingCompiler::new();
+    let mut received = 0;
+    let mut safe_len = 0;
+    let mut publications = 0;
+    let mut streamed_text = false;
+    let lexed = lexer::lex(&source, ParseLimits::default());
+    assert!(lexed.diagnostics.is_empty());
+    for token in lexed.tokens {
+        let end = token.range.end as usize;
+        let chunk = &source[received..end];
+        for piece in chunk.split_inclusive(|ch| token.kind == SyntaxKind::String && ch == ' ') {
+            received += piece.len();
+            let outcome = compiler.push_chunk(piece);
+            let progress = outcome.progress;
+            assert_eq!(progress.buffered_len, received);
+            assert!(progress.compile_attempts <= 2);
+            assert!(source.is_char_boundary(progress.safe_len));
+            assert!(progress.safe_len >= safe_len && progress.safe_len <= received);
+            if let Some(output) = outcome.output {
+                assert!(output.fretb.is_some());
+                assert!(
+                    output
+                        .diagnostics
+                        .iter()
+                        .all(|d| d.severity != Severity::Error)
+                );
+                publications += usize::from(progress.safe_len > safe_len);
+                streamed_text |= progress.trailing_text_streaming;
+            } else {
+                assert_eq!(publications, 0, "a published prefix disappeared");
+            }
+            safe_len = progress.safe_len;
+        }
+    }
+    assert_eq!(compiler.source(), source);
+    assert!(publications >= 20 && streamed_text);
+    let strict = compiler.finish();
+    assert_eq!(compiler.last_good().unwrap().fretb, strict.fretb);
+    check_app_bundle(strict, &CompileOptions::default()).expect("strict streaming calculator");
 }
 
 #[test]

@@ -1,0 +1,68 @@
+@fret(1)
+import { AppTokens, Card, MetricTile, Slider, Switch } from "@fret_ui/app"
+
+extern readonly budget_preview: Number? = "planner.budget_preview"
+
+extern readonly rate_preview: Number? = "planner.rate_preview"
+
+extern readonly down_preview: Number? = "planner.down_preview"
+
+export(package) extern readonly austin: Number = "planner.austin_payment"
+
+export component Calculator() {
+    state budget: Number = 3200.0
+    state rate: Number = 6.0
+    state down: Number = 20.0
+    state yearly: Bool = false
+    let budget_value = budget_preview ?? budget
+    let periods = yearly ? 12.0 : 1.0
+
+    col(w: 100%, gap: $AppTokens.space.md) {
+        Card(title: "Mortgage assumptions", show_footer: false) {
+            Slider(
+                key: "budget_slider",
+                label: "Monthly housing budget",
+                min: 1600,
+                max: 4800,
+                step: 50,
+                value_text: f"USD {budget_value:.0}",
+                value <=> budget,
+            )
+            grid(w: 100%, cols: [1fr, 1fr], gap: $AppTokens.space.lg) {
+                Slider(
+                    key: "rate_slider",
+                    label: "Interest rate",
+                    min: 2,
+                    max: 10,
+                    step: 0.25,
+                    value_text: f"{rate_preview ?? rate:.2}%",
+                    value <=> rate,
+                )
+                Slider(
+                    key: "down_slider",
+                    label: "Down payment",
+                    min: 5,
+                    max: 40,
+                    step: 1,
+                    value_text: f"{down_preview ?? down:.0}%",
+                    value <=> down,
+                )
+            }
+            Switch(key: "annual", label: "Show annual totals", checked <=> yearly)
+        }
+        grid(w: 100%, cols: [1fr, 1fr], gap: $AppTokens.space.md) {
+            MetricTile(
+                key: "payment",
+                label: yearly ? "Estimated annual payment" : "Estimated monthly payment",
+                value: f"USD {austin:.0}",
+                detail: "Austin · principal and interest",
+            )
+            MetricTile(
+                key: "margin",
+                label: "Comfort margin",
+                value: f"USD {budget_value * periods - austin:.0}",
+                detail: "Austin · budget after payment",
+            )
+        }
+    }
+}

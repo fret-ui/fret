@@ -3,6 +3,8 @@ fret-ui-app-number-field-increase = { $label } erhöhen
 
 fret-ui-app-gallery-workspace = Projektarbeitsbereich
 fret-ui-app-gallery-craft = Bedienelemente und Einblendungen
+fret-ui-app-gallery-summaries = Übersichtskarten
+fret-ui-app-gallery-preview-cache = Vorschau-Cache
 fret-ui-app-gallery-collections = Exporte und Vorschau-Assets
 
 # Component defaults

@@ -1,0 +1,112 @@
+@fret(1)
+import { AppTokens, Button, pine_light } from "@fret_ui/app"
+
+extern readonly status: String = "replay.status"
+
+extern readonly playing: Bool = "replay.playing"
+
+extern readonly complete: Bool = "replay.complete"
+
+extern readonly fast: Bool = "replay.fast"
+
+action toggle_playback() = "replay.toggle"
+
+action restart() = "replay.restart"
+
+action toggle_rate() = "replay.rate"
+
+tokens PlannerTokens as planner {
+    width: Length = 760dp
+    hero: Color = #183b31
+    hero_ink: Color = #fffefa
+    hero_detail: Color = #c6dfd0
+    hero_title: Length = 2rem
+}
+
+export component Chrome() {
+    col(
+        w: 100vw,
+        h: 100vh,
+        align_x: .center,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) @theme(apply: pine_light) {
+        col(
+            w: 100%,
+            align_x: .center,
+            bg: $AppTokens.surface.raised,
+            border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+        ) {
+            row(
+                w: clamp(0dp, 100%, $planner.width),
+                wrap: true,
+                gap: $AppTokens.space.sm,
+                pad_x: $AppTokens.space.xl,
+                pad_y: $AppTokens.space.md,
+                align_y: .center,
+            ) {
+                row(w: clamp(6rem, 1fr, .unbounded), gap: $AppTokens.space.sm, align_y: .center) {
+                    frame(
+                        w: $AppTokens.space.sm,
+                        h: $AppTokens.space.sm,
+                        radius: $AppTokens.radius.pill,
+                        bg: playing ? $AppTokens.accent.primary : $AppTokens.border.strong,
+                        a11y: .decorative,
+                    )
+                    text &status_mark(status, color: $AppTokens.text.secondary, selectable: false)
+                }
+                Button &play(
+                    label: playing ? "Pause" : "Resume",
+                    size: .Sm,
+                    variant: .Outline,
+                    disabled: complete,
+                ) {
+                    on activate => emit toggle_playback()
+                }
+                Button &restart(label: "Restart", size: .Sm, variant: .Outline) {
+                    on activate => emit restart()
+                }
+                Button &speed(
+                    label: fast ? "60 tokens/s" : "30 tokens/s",
+                    size: .Sm,
+                    variant: .Outline,
+                ) {
+                    on activate => emit toggle_rate()
+                }
+            }
+        }
+        scroll_view(w: 100%, h: 1fr, axis: .y, align_x: .center) {
+            col(
+                w: clamp(0dp, 100%, $planner.width),
+                h: .fit,
+                gap: $AppTokens.space.lg,
+                pad: $AppTokens.space.xl,
+            ) {
+                col(
+                    w: 100%,
+                    pad: $AppTokens.space.xl,
+                    gap: $AppTokens.space.sm,
+                    radius: $AppTokens.radius.xl,
+                    bg: $planner.hero,
+                    color: $planner.hero_ink,
+                ) {
+                    text(
+                        "The cost of a move",
+                        font_size: $planner.hero_title,
+                        font_weight: 700,
+                        w: 100%,
+                        overflow_wrap: .anywhere,
+                    )
+                    text(
+                        "Compare three cities and estimate a 30-year mortgage.",
+                        color: $planner.hero_detail,
+                        w: 100%,
+                        overflow_wrap: .anywhere,
+                    )
+                }
+                host_slot(key: "relocation", w: 100%, h: .fit)
+            }
+        }
+    }
+}

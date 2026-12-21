@@ -1,0 +1,5 @@
+Create a self-contained @fret(1) App module that can be shown as it arrives in a stream. Export BudgetPreview. Put a short introduction, a working monthly-budget slider, and its live readout before the comparisons and closing explanation.
+
+Use local writable Number state initialized to 2400. Define a local Slider wrapping headless::Slider with an inout! value: Number parameter, a track part, and a thumb part. Label the thumb "Monthly budget" for accessibility. Give the slider the explicit node name budget, a range of 1500 to 4500, and a step of 50. Bind it to the local state. Name a text leaf margin and show the remaining budget after a fixed 1850 monthly housing cost as "Budget margin: $550" at the default budget, using whole dollars.
+
+After the live readout, include comparisons for Austin and Seattle with illustrative housing costs. Give the Austin text leaf the node name first_city. Finish with a short explanation named summary. Keep the same named controls and readout as subsequent text and comparisons arrive. Use no host externs, actions, or dependencies. Return one complete .fret module.

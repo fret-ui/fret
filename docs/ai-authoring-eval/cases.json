@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "tasks": [
     {
       "id": "app-delete-dialog",
@@ -38,6 +38,22 @@
           { "tag": "DigestSwitch", "properties": { "checked <=>": null } },
           { "tag": "row", "properties": { "role": ".button", "disabled": null } }
         ]
+      }
+    },
+    {
+      "id": "app-streaming-calculator",
+      "entry": "BudgetPreview",
+      "expected": {
+        "result": "checked",
+        "externs": [],
+        "actions": {},
+        "nodes": [
+          { "tag": "component", "name": "Slider", "properties": { "wraps": "headless::Slider", "inout! value": "Number" } },
+          { "tag": "Slider", "properties": { "value <=>": null } },
+          { "tag": "part", "name": "track" },
+          { "tag": "part", "name": "thumb" }
+        ],
+        "probe": { "kind": "streaming_budget" }
       }
     },
     {
