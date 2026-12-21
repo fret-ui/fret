@@ -70,8 +70,7 @@ skin RowButton(marked: Bool = false) {
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
 }
 
-component OutlinerAction(key: String, label: String, glyph: AssetRef<Icon>, marked: Bool)
-    wraps headless::Button {
+component OutlinerAction(key: String, label: String, glyph: AssetRef<Icon>, marked: Bool) wraps headless::Button {
     event click()
 
     row(key: key, skin: RowButton(marked: marked), a11y_label: label)

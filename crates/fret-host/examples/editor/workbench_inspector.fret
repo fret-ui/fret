@@ -217,18 +217,11 @@ skin InspectorCommand(coarse: Bool) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-component InspectorCommandButton(
-    label: String,
-    glyph: String,
-    disabled: Bool = false,
-) wraps headless::Button {
+component InspectorCommandButton(label: String, glyph: String, disabled: Bool = false) wraps headless::Button {
     event activate()
 
-    row(
-        skin: InspectorCommand(coarse: $env.pointer_coarse),
-        a11y_label: label,
-        disabled: disabled,
-    ) as export part trigger: Skin<Paint, Typography> {
+    row(skin: InspectorCommand(coarse: $env.pointer_coarse), a11y_label: label, disabled: disabled)
+        as export part trigger: Skin<Paint, Typography> {
         on click => emit self::activate()
         text(glyph, selectable: false)
     }
@@ -625,7 +618,9 @@ export component PropertyInspector() {
                                                             glyph: item.present == true ? "−" : "+",
                                                             disabled: locked,
                                                         ) {
-                                                            on activate => emit optional_value(item.id)
+                                                            on activate => emit optional_value(
+                                                                item.id,
+                                                            )
                                                         }
                                                     }
                                                     if item.kind == "float" {
