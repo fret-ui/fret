@@ -620,3 +620,90 @@ fn warmed_incremental_paint_reuses_damage_storage() {
     });
     assert_eq!(count.count_total, 0, "{count:?}");
 }
+
+#[test]
+fn layer_effect_outsets_follow_overflow_and_new_blend_modes() {
+    use fret_render::DropShadow;
+
+    let mut tree = UiTree::new();
+    let root = panel(&mut tree, None, SURFACE, Color::WHITE);
+    let group = panel(
+        &mut tree,
+        Some(root),
+        Rect::new(32.0, 32.0, 18.0, 18.0),
+        Color::TRANSPARENT,
+    );
+    let caster = panel(
+        &mut tree,
+        Some(group),
+        Rect::new(48.0, 40.0, 12.0, 12.0),
+        Color::BLACK,
+    );
+    let mut frame = Frame::default();
+    frame.extract(&tree, root);
+    for mode in [
+        BlendMode::DstOut,
+        BlendMode::SrcIn,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+    ] {
+        tree.node_mut(group)
+            .unwrap()
+            .edit_style(|style| {
+                style.blend_mode = mode;
+                style.filter_blur = 2.0;
+                style.drop_shadow = Some(DropShadow::new([6.0, 0.0], 2.0, Color::BLACK));
+            })
+            .unwrap();
+        assert!(
+            contains(frame.extract(&tree, root), [72.0, 45.0]),
+            "{mode:?}"
+        );
+        assert!(frame.list.commands().iter().any(|command| matches!(command,
+            DrawCmd::PushLayer { blend_mode, effect: Some(id), .. }
+                if *blend_mode == mode && frame.list.layer_effect(*id).unwrap().outer_outset() == 18.0
+        )));
+        assert!(frame.extract(&tree, root).is_empty());
+    }
+    tree.node_mut(caster)
+        .unwrap()
+        .edit_style(|style| style.background = Color::WHITE)
+        .unwrap();
+    assert!(contains(frame.extract(&tree, root), [72.0, 45.0]));
+}
+
+#[test]
+fn a_clipped_layer_can_cast_a_shadow_into_the_clip() {
+    let mut tree = UiTree::new();
+    let root = panel(&mut tree, None, SURFACE, Color::WHITE);
+    let viewport = panel(
+        &mut tree,
+        Some(root),
+        Rect::new(0.0, 0.0, 40.0, 64.0),
+        Color::TRANSPARENT,
+    );
+    tree.node_mut(viewport)
+        .unwrap()
+        .edit_style(|style| style.clip_children = true)
+        .unwrap();
+    let bounds = Rect::new(44.0, 25.0, 12.0, 12.0);
+    let caster = panel(&mut tree, Some(viewport), bounds, Color::BLACK);
+    let mut frame = Frame::default();
+    frame.extract(&tree, root);
+    tree.node_mut(caster)
+        .unwrap()
+        .edit_style(|style| {
+            style.drop_shadow = Some(fret_render::DropShadow::new(
+                [-12.0, 0.0],
+                0.0,
+                Color::BLACK,
+            ));
+        })
+        .unwrap();
+    let damage = frame.extract(&tree, root);
+    assert!(contains(damage, [34.0, 29.0]));
+    assert!(frame.list.commands().iter().any(|command| matches!(command,
+        DrawCmd::SdfQuad { bounds: emitted, fill: Color::BLACK, .. } if *emitted == bounds
+    )));
+    assert!(frame.extract(&tree, root).is_empty());
+}

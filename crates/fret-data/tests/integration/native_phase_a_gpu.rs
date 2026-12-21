@@ -150,3 +150,38 @@ fn a_failed_mod_reservation_preserves_prior_layers_and_can_be_retried() {
     assert_eq!(visuals(&tree, first), (0.9, 0.0));
     assert_eq!(visuals(&tree, second), (0.6, 5.0));
 }
+
+#[test]
+fn mod_mount_reserves_foreground_blur_and_contour_shadow() {
+    let bytes = compiled_mod(
+        "part first { filter_blur: 7dp; drop_shadow: { x: -8dp, blur: 5dp } }; part second { mask: .invert }",
+    );
+    let profile = MountProfile::default().with(|profile| {
+        profile.max_mod_offscreen_layers = 3;
+        profile.max_mod_blur_radius_dp = 7.0;
+    });
+    for tighter in [
+        profile.with(|profile| profile.max_mod_offscreen_layers = 2),
+        profile.with(|profile| profile.max_mod_blur_radius_dp = 6.0),
+    ] {
+        assert!(ModArchive::from_fretpak(&bytes, &tighter).is_err());
+    }
+    let archive = ModArchive::from_fretpak(&bytes, &profile).unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = mount_app(&mut tree, &mut store, profile);
+    mount.mount_mod(&archive, &mut tree, &mut store).unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    let effect = tree
+        .layer_effect(mount.named_node("first").unwrap())
+        .unwrap();
+    assert_eq!(effect.blur, 7.0);
+    let shadow = effect.drop_shadow.unwrap();
+    assert_eq!((shadow.offset, shadow.blur), ([-8.0, 0.0], 5.0));
+    assert_eq!(
+        tree.style(mount.named_node("second").unwrap())
+            .unwrap()
+            .mask,
+        Some(fret_render::BlendMode::DstOut)
+    );
+}

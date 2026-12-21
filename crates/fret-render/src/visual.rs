@@ -29,6 +29,39 @@ pub enum BlendMode {
     Subtract,
     /// Keeps the destination scaled by the source alpha.
     DstIn,
+    /// Keeps the destination scaled by one minus the source alpha.
+    DstOut,
+    /// Keeps the source scaled by the destination alpha.
+    SrcIn,
+    /// Composites the absolute difference of the overlapping straight colors.
+    Difference,
+    /// Composites the exclusion of the overlapping colors.
+    Exclusion,
+}
+
+impl BlendMode {
+    /// Whether a transparent source can remove destination pixels inside the clip.
+    pub const fn clears_without_source(self) -> bool {
+        matches!(self, Self::DstIn | Self::SrcIn)
+    }
+
+    /// Whether compositing requires a snapshot of the destination.
+    pub const fn reads_destination(self) -> bool {
+        matches!(self, Self::SrcIn | Self::Difference | Self::Exclusion)
+    }
+
+    /// Whether this mode applies the ancestor clip when the isolated source is composited.
+    pub const fn clips_layer_composite(self) -> bool {
+        matches!(
+            self,
+            Self::DstIn | Self::DstOut | Self::SrcIn | Self::Difference | Self::Exclusion
+        )
+    }
+
+    /// Whether this mode modifies only the destination and adds no source color.
+    pub const fn is_destination_mask(self) -> bool {
+        matches!(self, Self::DstIn | Self::DstOut)
+    }
 }
 
 /// Whether a node paints into an isolated group independent of its surroundings.

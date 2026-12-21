@@ -28,7 +28,7 @@ fn push_layer(list: &mut DrawList, bounds: Rect) {
         opacity: 1.0,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
 }
 

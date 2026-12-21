@@ -6,8 +6,8 @@ use std::{
 };
 
 use fret_render::{
-    Affine2d, BlendMode, ClipContour, ClipShape, DamageRegion, DrawCmd, DrawList, FontResolver,
-    FontScope, GlyphRunSource, PixelSnap, Rect, SnapMode,
+    Affine2d, ClipContour, ClipShape, DamageRegion, DrawCmd, DrawList, FontResolver, FontScope,
+    GlyphRunSource, PixelSnap, Rect, SnapMode,
 };
 use rustc_hash::FxHashMap;
 
@@ -462,7 +462,10 @@ struct Layer {
     active: bool,
     has_content: bool,
     has_backdrop: bool,
-    mask: bool,
+    clears_destination: bool,
+    destination_only: bool,
+    outset: f32,
+    clip_floor: usize,
     affects_transparent: bool,
 }
 
@@ -518,7 +521,11 @@ impl CommandScan {
         let mut layer_ordinal = 0;
         for command in commands {
             let transform = self.transforms.last().copied().unwrap_or(Transform::ROOT);
-            let clip = self.clips.last().copied().unwrap_or(Clip::ROOT);
+            let clip_floor = self.layers.last().map_or(0, |layer| layer.clip_floor);
+            let clip = self.clips[clip_floor..]
+                .last()
+                .copied()
+                .unwrap_or(Clip::ROOT);
             let layer = self.layers.last().map_or(0, |layer| layer.fingerprint);
             let context = (transform.fingerprint, clip.fingerprint, layer);
             let fingerprint = || {
@@ -546,7 +553,7 @@ impl CommandScan {
                 DrawCmd::PushLayer {
                     bounds,
                     blend_mode,
-                    color_matrix,
+                    effect,
                     opacity,
                 } => {
                     let key = RecordKey::Layer(key?, layer_ordinal);
@@ -554,25 +561,34 @@ impl CommandScan {
                     let mut hash = DefaultHasher::new();
                     fingerprint().hash(&mut hash);
                     key.hash(&mut hash);
-                    let affects_transparent = color_matrix
-                        .and_then(|id| frame.list.color_matrix(id))
+                    let layer_effect = effect.and_then(|id| frame.list.layer_effect(id));
+                    let affects_transparent = layer_effect
+                        .and_then(|effect| effect.color_matrix)
                         .is_some_and(|matrix| {
                             matrix.rows[3][4].is_finite() && matrix.rows[3][4] > 0.0
                         });
-                    let mask = blend_mode == BlendMode::DstIn;
-                    let active = (opacity > 0.0 || mask)
+                    let clears_destination = blend_mode.clears_without_source();
+                    let active = (opacity > 0.0 || clears_destination)
                         && self.layers.last().is_none_or(|parent| parent.active);
+                    let spatial = layer_effect.is_some_and(fret_render::LayerEffect::is_spatial);
+                    let outset = layer_effect.map_or(0.0, fret_render::LayerEffect::outer_outset);
+                    let deferred_clip = spatial || blend_mode.clips_layer_composite();
                     self.layers.push(Layer {
                         key,
                         fingerprint: hash.finish(),
-                        extent: clip
-                            .bounds
-                            .intersect(transform.project(bounds).expand(frame.pixel())),
+                        extent: transform.project(bounds).expand(frame.pixel()),
                         clip: clip.bounds,
                         active,
                         has_content: false,
                         has_backdrop: false,
-                        mask,
+                        clears_destination,
+                        destination_only: blend_mode.is_destination_mask(),
+                        outset,
+                        clip_floor: if deferred_clip {
+                            self.clips.len()
+                        } else {
+                            clip_floor
+                        },
                         affects_transparent,
                     });
                 }
@@ -582,16 +598,24 @@ impl CommandScan {
                         continue;
                     }
                     let parent = self.layers.last_mut();
-                    if layer.mask
-                        || layer.has_content && (layer.affects_transparent || layer.has_backdrop)
+                    let output = layer.extent.expand(layer.outset).intersect(layer.clip);
+                    if layer.outset > 0.0 && layer.has_content {
+                        self.blurs.push(Blur {
+                            output,
+                            sample: layer.extent,
+                        });
+                    }
+                    if layer.clears_destination
+                        || layer.affects_transparent
+                        || layer.has_content && (layer.has_backdrop || layer.outset > 0.0)
                     {
                         paint.flush(key, &mut self.records);
                         // A nested mask can clear pixels throughout its parent's allocation,
                         // including pixels outside the mask's sizing hint and child ink.
-                        let bounds = if layer.mask && parent.is_some() {
+                        let bounds = if layer.clears_destination && parent.is_some() {
                             layer.clip
                         } else {
-                            layer.extent
+                            output
                         };
                         self.records.push(PaintRecord {
                             key: layer.key,
@@ -601,9 +625,12 @@ impl CommandScan {
                     }
                     if let Some(parent) = parent {
                         parent.has_backdrop |= layer.has_backdrop;
-                        if layer.has_content && !layer.mask {
+                        if (layer.has_content || layer.affects_transparent)
+                            && !layer.clears_destination
+                            && !layer.destination_only
+                        {
                             parent.has_content = true;
-                            parent.extent = parent.extent.union(layer.extent);
+                            parent.extent = parent.extent.union(output);
                         }
                     }
                 }

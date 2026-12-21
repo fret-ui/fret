@@ -386,7 +386,7 @@ mod renderer_telemetry {
             bounds: panel,
             opacity: 0.75,
             blend_mode: BlendMode::SrcOver,
-            color_matrix: None,
+            effect: None,
         });
         list.push_quad(
             panel,

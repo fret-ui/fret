@@ -185,7 +185,7 @@ fn texture_content_revision_refreshes_isolation_without_uploading_instances() {
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     list.push(external(id.0, bounds, Color::WHITE));
     list.push(DrawCmd::PopLayer);

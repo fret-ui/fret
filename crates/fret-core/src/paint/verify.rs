@@ -263,15 +263,9 @@ fn same_slots(cached: &DrawList, left: &DrawCmd, fresh: &DrawList, right: &DrawC
             DrawCmd::PushClip(ClipShape::Polygon(left)),
             DrawCmd::PushClip(ClipShape::Polygon(right)),
         ) => left == right,
-        (
-            DrawCmd::PushLayer {
-                color_matrix: left, ..
-            },
-            DrawCmd::PushLayer {
-                color_matrix: right,
-                ..
-            },
-        ) => left == right,
+        (DrawCmd::PushLayer { effect: left, .. }, DrawCmd::PushLayer { effect: right, .. }) => {
+            left == right
+        }
         (DrawCmd::PushTransform(left), DrawCmd::PushTransform(right)) => left == right,
         (
             DrawCmd::CustomMaterial { payload: left, .. },

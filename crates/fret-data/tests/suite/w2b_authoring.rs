@@ -47,12 +47,18 @@ export component Main() {
         1.0,
         &mut list,
     );
-    assert!(list.commands().iter().any(|command| match command {
-        DrawCmd::PushLayer {
-            color_matrix: Some(matrix),
-            ..
-        } => list.color_matrix(*matrix) == Some(&expected),
-        _ => false,
+    assert!(list.commands().iter().any(|command| {
+        match command {
+            DrawCmd::PushLayer {
+                effect: Some(matrix),
+                ..
+            } => {
+                list.layer_effect(*matrix)
+                    .and_then(|effect| effect.color_matrix.as_ref())
+                    == Some(&expected)
+            }
+            _ => false,
+        }
     }));
     assert!(list.commands().iter().any(
         |command| matches!(command, DrawCmd::BackdropBlur { saturation, .. } if *saturation == 0.4)

@@ -92,7 +92,8 @@ impl UiTree {
             && self.text_content(id).is_none()
             && flags.opacity == 1.0
             && flags.isolation == Isolation::Auto
-            && flags.blend_mode == BlendMode::SrcOver
+            && self.layer_blend_mode(id) == BlendMode::SrcOver
+            && self.layer_effect(id).is_none()
             && !self.styles.preserves_pixel_edges(id)
             && self.portal_host(id).is_none()
             && !self.is_exiting_snapshot(id)

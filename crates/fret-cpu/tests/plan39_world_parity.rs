@@ -360,7 +360,7 @@ fn world_nested_layers_respect_intermediate_byte_budget() {
                 opacity: 0.9,
                 blend_mode: BlendMode::SrcOver,
                 bounds: declared,
-                color_matrix: None,
+                effect: None,
             });
         }
         list.push_quad(

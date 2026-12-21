@@ -93,9 +93,26 @@ impl GpuAdmissionBudget {
         let mut clips = Vec::new();
         for command in list.commands() {
             match command {
-                DrawCmd::PushLayer { .. } => {
+                DrawCmd::PushLayer {
+                    blend_mode, effect, ..
+                } => {
                     layers = add(layers, 1, span)?;
                     budget.layer(layers, span)?;
+                    if blend_mode.reads_destination() {
+                        budget.reserve(1, span)?;
+                    }
+                    if let Some(effect) = effect
+                        .and_then(|id| list.layer_effect(id))
+                        .filter(|effect| effect.is_spatial())
+                    {
+                        let shadow = effect.drop_shadow.filter(|shadow| shadow.color.a > 0.0);
+                        budget.reserve(u64::from(shadow.is_some()) + 1, span)?;
+                        for radius in [effect.blur, shadow.map_or(0.0, |shadow| shadow.blur)] {
+                            if radius > 0.0 {
+                                budget.reserve_blurs(radius, 1, span)?;
+                            }
+                        }
+                    }
                 }
                 DrawCmd::PopLayer => {
                     layers = layers

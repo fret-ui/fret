@@ -2,12 +2,10 @@
 
 use std::ops::Range;
 
-use fret_render::{
-    BlendMode, Color as UiColor, ColorMatrix, ColorMatrixId, ColorTransfer, DrawList, Rect, UvRect,
-};
+use fret_render::{BlendMode, Color as UiColor, ColorTransfer, LayerEffect, Rect, UvRect};
 use wgpu::{Color, LoadOp, TextureUsages as Usage};
 
-use super::backdrop::CaptureUploads;
+use super::backdrop::{CaptureUploads, FilterPins, LayerFilterKey, LayerFilters};
 use super::instances::{ImageInstance, unit_opacity};
 use super::record::{
     CaptureSlots, RenderSlotCall, full_scissor, full_viewport, validate_backdrop_extent,
@@ -183,10 +181,12 @@ pub(super) struct LayerDraw {
     composite_clip: Option<u32>,
     pub(super) opacity: f32,
     pub(super) backing: Option<wgpu::Extent3d>,
-    has_backdrop: bool,
+    pub(super) requires_capture: bool,
+    restore_clip: Option<(ClipState, ClipState)>,
+    clip_bounds: Bounds,
     needs_parent_scene: bool,
     pub(super) blend_mode: BlendMode,
-    color_matrix: Option<ColorMatrixId>,
+    pub(super) effect: LayerEffect,
     pub(super) pixels: Option<PixelRegion>,
     pub(super) batches: Range<usize>,
 }
@@ -196,8 +196,29 @@ impl LayerDraw {
         self.needs_parent_scene
     }
 
+    pub(super) fn composites_scene(&self) -> bool {
+        self.uses_parent_scene() && !self.effect.is_spatial()
+    }
+
+    pub(super) fn reads_parent_prefix(&self) -> bool {
+        self.uses_parent_scene() || self.blend_mode.reads_destination()
+    }
+
     pub(super) fn is_filtered(&self) -> bool {
-        self.color_matrix.is_some()
+        self.effect.color_matrix.is_some()
+    }
+
+    fn defers_clip(&self) -> bool {
+        self.blend_mode.clips_layer_composite() || self.effect.is_spatial()
+    }
+
+    fn transparent_source_affects_destination(&self) -> bool {
+        self.blend_mode.clears_without_source()
+            || self.opacity > 0.0
+                && self
+                    .effect
+                    .color_matrix
+                    .is_some_and(|matrix| matrix.rows[3][4] > 0.0)
     }
 }
 
@@ -258,7 +279,7 @@ impl LayerGeometry {
     pub(super) fn include_backdrop(&mut self, sample_bounds: Bounds) {
         if let Some(index) = self.current() {
             let layer = &mut self.draws[index];
-            layer.has_backdrop = true;
+            layer.requires_capture = true;
             layer.needs_parent_scene = layer.blend_mode == BlendMode::SrcOver;
             self.include(sample_bounds);
         }
@@ -283,17 +304,26 @@ impl Geometry {
         opacity: f32,
         blend_mode: BlendMode,
         bounds: Rect,
-        clip: ClipState,
+        (clip, surface_clip): (ClipState, ClipState),
         transform: usize,
-        color_matrix: Option<ColorMatrixId>,
+        effect: Option<LayerEffect>,
     ) {
         let depths = [self.clips.len(), self.transform_stack.len()];
         let opacity = unit_opacity(opacity);
-        if self.layers.is_hidden() || (opacity == 0.0 && blend_mode != BlendMode::DstIn) {
+        if self.layers.is_hidden()
+            || clip.rect.is_empty()
+            || (opacity == 0.0 && !blend_mode.clears_without_source())
+        {
             self.layers.hidden_depths.push(depths);
             return;
         }
-        let bounds = self.clipped_bounds(Bounds::from_rect(bounds), clip, transform);
+        let effect = effect.unwrap_or_default();
+        let source_clip = if effect.is_spatial() {
+            surface_clip
+        } else {
+            clip
+        };
+        let bounds = self.clipped_bounds(Bounds::from_rect(bounds), source_clip, transform);
         let index = self.layers.count();
         self.layers.pending_start.get_or_insert(index);
         self.layers.draws.push(LayerDraw {
@@ -304,19 +334,29 @@ impl Geometry {
             end_instance: 0,
             bounds,
             has_content: false,
-            composite_clip: ((blend_mode == BlendMode::DstIn || color_matrix.is_some())
-                && !clip.rect.is_empty())
-            .then_some(clip.chain),
+            composite_clip: Some(clip.chain),
+            clip_bounds: clip.rect,
+            restore_clip: None,
             opacity,
             backing: None,
-            has_backdrop: false,
+            requires_capture: false,
             needs_parent_scene: false,
             blend_mode,
-            color_matrix,
+            effect,
             pixels: None,
             batches: 0..0,
         });
         self.layers.scope = index as u32 + 1;
+    }
+
+    pub(super) fn defer_layer_clip(&mut self, clips: (ClipState, ClipState)) -> bool {
+        if let Some(index) = self.layers.current().filter(|_| !self.layers.is_hidden())
+            && self.layers.draws[index].defers_clip()
+        {
+            self.layers.draws[index].restore_clip = Some(clips);
+            return true;
+        }
+        false
     }
 
     pub(super) fn emit_pending_layer_composites(&mut self) {
@@ -327,7 +367,7 @@ impl Geometry {
         // Emit each enclosing barrier before the first drawable in its layer.
         for index in start..self.layers.count() {
             let layer = &self.layers.draws[index];
-            let clip = if layer.blend_mode == BlendMode::DstIn {
+            let clip = if layer.defers_clip() {
                 layer
                     .composite_clip
                     .map_or(0, |chain| self.materialize_clip(chain))
@@ -349,19 +389,19 @@ impl Geometry {
         }
     }
 
-    pub(super) fn pop_layer(&mut self) -> Result<(), RenderError> {
+    pub(super) fn pop_layer(&mut self) -> Result<Option<(ClipState, ClipState)>, RenderError> {
         if self.layers.depths() != Some([self.clips.len(), self.transform_stack.len()]) {
             return Err(RenderError::UnbalancedDrawList);
         }
         if self.layers.hidden_depths.pop().is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let index = self
             .layers
             .current()
             .ok_or(RenderError::UnbalancedDrawList)?;
-        let dst_in = self.layers.draws[index].blend_mode == BlendMode::DstIn;
-        if dst_in {
+        let restore_clip = self.layers.draws[index].restore_clip;
+        if self.layers.draws[index].transparent_source_affects_destination() {
             self.emit_pending_layer_composites();
         }
         self.layers.scope = self.layers.draws[index].parent;
@@ -371,29 +411,46 @@ impl Geometry {
             if index == start {
                 self.layers.pending_start = None;
             }
-            return Ok(());
+            return Ok(restore_clip);
         }
         let layer = &mut self.layers.draws[index];
         layer.end_instance = self.instances.len();
-        let has_backdrop = layer.has_backdrop;
-        let reads_parent = layer.uses_parent_scene();
-        let visible = (!dst_in && layer.has_content)
+        let visible = layer.has_content || layer.transparent_source_affects_destination();
+        let outset = layer.effect.outer_outset();
+        let has_spatial = layer.effect.is_spatial();
+        layer.bounds = layer.bounds.map(|bounds| {
+            if has_spatial {
+                Bounds {
+                    min: bounds.min.map(|edge| edge - outset),
+                    max: bounds.max.map(|edge| edge + outset),
+                }
+            } else {
+                bounds.intersection(layer.clip_bounds)
+            }
+        });
+        let contributes_color =
+            !layer.blend_mode.is_destination_mask() && !layer.blend_mode.clears_without_source();
+        let bounds = (visible && contributes_color)
             .then_some(layer.bounds)
-            .flatten();
+            .flatten()
+            .map(|bounds| bounds.intersection(layer.clip_bounds))
+            .filter(|bounds| !bounds.is_empty());
+        let requires_capture = layer.requires_capture || layer.reads_parent_prefix();
+        let uses_parent_scene = layer.uses_parent_scene();
         if let Some(parent) = self.layers.current() {
             let parent = &mut self.layers.draws[parent];
-            parent.has_backdrop |= has_backdrop;
-            parent.needs_parent_scene |= reads_parent && parent.blend_mode == BlendMode::SrcOver;
+            parent.requires_capture |= requires_capture;
+            parent.needs_parent_scene |=
+                uses_parent_scene && parent.blend_mode == BlendMode::SrcOver;
         }
-        if let Some(visible) = visible {
-            self.layers.include(visible);
+        if let Some(bounds) = bounds {
+            self.layers.include(bounds);
         }
-        Ok(())
+        Ok(restore_clip)
     }
 
     pub(super) fn finalize_layers(
         &mut self,
-        list: &DrawList,
         scale: f32,
         extent: [u32; 2],
         max_dimension: u32,
@@ -401,18 +458,30 @@ impl Geometry {
     ) -> Result<(), RenderError> {
         for index in 0..self.layers.count() {
             let layer = &self.layers.draws[index];
-            let is_mask = layer.blend_mode == BlendMode::DstIn;
-            if is_mask && layer.composite_clip.is_none() {
-                continue;
-            }
-            let pixels = match layer.parent.checked_sub(1) {
-                Some(parent) if is_mask => self.layers.draws[parent as usize].pixels,
-                Some(parent) if self.layers.draws[parent as usize].pixels.is_none() => None,
-                _ if layer.has_content || is_mask => layer
-                    .bounds
-                    .and_then(|bounds| PixelRegion::crop(bounds, scale, extent)),
-                _ => None,
-            };
+            let parent_pixels = layer
+                .parent
+                .checked_sub(1)
+                .map_or(Some(PixelRegion::attachment(extent)), |parent| {
+                    self.layers.draws[parent as usize].pixels
+                });
+            let pixels = parent_pixels.and_then(|parent| {
+                if layer.parent != 0 && layer.blend_mode.clears_without_source() {
+                    Some(parent)
+                } else if layer.has_content || layer.transparent_source_affects_destination() {
+                    let mut pixels = PixelRegion::crop(layer.bounds?, scale, extent)?;
+                    let [x, y, width, height] = parent.scissor([
+                        pixels.origin[0],
+                        pixels.origin[1],
+                        pixels.size[0],
+                        pixels.size[1],
+                    ])?;
+                    pixels.origin = [parent.origin[0] + x, parent.origin[1] + y];
+                    pixels.size = [width, height];
+                    Some(pixels)
+                } else {
+                    None
+                }
+            });
             let Some(pixels) = pixels else { continue };
             super::GpuAdmissionResource::AttachmentDimension
                 .check(u64::from(pixels.size[0].max(pixels.size[1])), max_dimension)?;
@@ -435,19 +504,16 @@ impl Geometry {
                     ..UvRect::FULL
                 },
             );
-            if let Some(id) = layer.color_matrix {
-                let matrix = list
-                    .color_matrix(id)
-                    .ok_or(RenderError::InvalidDrawPayload)?;
-                if *matrix == ColorMatrix::IDENTITY {
-                    layer.color_matrix = None;
+            if let Some(matrix) = layer.effect.color_matrix {
+                let instance = layer.instance;
+                let clip = if layer.defers_clip() {
+                    0
                 } else {
-                    let instance = layer.instance;
-                    let clip = layer
+                    layer
                         .composite_clip
-                        .map_or(0, |chain| self.materialize_clip(chain));
-                    self.instances.set_layer_filter(instance, matrix, clip);
-                }
+                        .map_or(0, |chain| self.materialize_clip(chain))
+                };
+                self.instances.set_layer_filter(instance, &matrix, clip);
             }
         }
         Ok(())
@@ -458,6 +524,9 @@ impl Geometry {
 pub(super) struct LayerTexture {
     pub(super) view: wgpu::TextureView,
     pub(super) binding: wgpu::BindGroup,
+    pub(super) destination: Option<wgpu::TextureView>,
+    pub(super) coverage_source: Option<wgpu::BindGroup>,
+    filters: Option<Box<LayerFilters>>,
     pub(super) coverage: Option<LayerCoverage>,
     pub(super) scene_mask_binding: Option<wgpu::BindGroup>,
     scene_mask_parent: Option<usize>,
@@ -476,6 +545,7 @@ pub(super) struct LayerState {
     pub(super) ready: bool,
     cacheable: bool,
     confirmed: Option<[u32; 2]>,
+    filter_pins: FilterPins,
 }
 
 impl LayerState {
@@ -486,11 +556,36 @@ impl LayerState {
         self.confirmed = None;
     }
 
-    pub(super) fn retire_replaced(&mut self, draws: &[LayerDraw]) {
+    fn resolve_filter_uploads(&mut self, submitted: bool) {
+        for layer in self.textures.iter_mut().flatten() {
+            if let Some(filters) = &mut layer.filters {
+                filters.resolve_uploads(submitted);
+            }
+        }
+    }
+
+    pub(super) fn retire_replaced(
+        &mut self,
+        draws: &[LayerDraw],
+        scale: f32,
+        target: PassTargetKey,
+    ) {
         for (slot, layer) in self.textures.iter_mut().zip(draws) {
             if slot.as_ref().is_some_and(|old| {
                 layer.backing != Some(old.view.texture().size())
                     || old.coverage.is_some() != layer.uses_parent_scene()
+                    || old.filters.as_ref().map(|filters| filters.key)
+                        != layer.effect.is_spatial().then(|| {
+                            LayerFilterKey::new(layer.effect, scale, layer.uses_parent_scene())
+                        })
+                    || old.destination.as_ref().map(|view| view.texture().format())
+                        != layer.blend_mode.reads_destination().then(|| {
+                            if layer.parent == 0 {
+                                target.color_format()
+                            } else {
+                                old.view.texture().format()
+                            }
+                        })
             }) {
                 *slot = None;
             }
@@ -516,7 +611,7 @@ pub struct LayerPrepass<'state> {
     state: &'state mut UiPassState,
     candidate: Option<[u32; 2]>,
     recorded: bool,
-    staged_backdrop: bool,
+    staged_filters: bool,
 }
 
 impl LayerPrepass<'_> {
@@ -539,10 +634,13 @@ impl LayerPrepass<'_> {
         {
             layers.confirmed = Some(extent);
         }
-        if self.staged_backdrop
-            && let Some(backdrop) = &mut self.state.backdrop
-        {
-            backdrop.resolve_uploads(true);
+        if self.staged_filters {
+            if let Some(layers) = &mut self.state.layers {
+                layers.resolve_filter_uploads(true);
+            }
+            if let Some(backdrop) = &mut self.state.backdrop {
+                backdrop.resolve_uploads(true);
+            }
         }
         self.recorded = false;
     }
@@ -557,9 +655,12 @@ impl Drop for LayerPrepass<'_> {
             if let Some(layers) = &mut self.state.layers {
                 layers.ready = false;
                 layers.confirmed = None;
+                if self.staged_filters {
+                    layers.resolve_filter_uploads(false);
+                }
             }
             if let Some(backdrop) = &mut self.state.backdrop {
-                if self.staged_backdrop {
+                if self.staged_filters {
                     backdrop.resolve_uploads(false);
                 }
                 backdrop.invalidate();
@@ -569,7 +670,9 @@ impl Drop for LayerPrepass<'_> {
 }
 
 fn scene_mask_parent(layer: &LayerDraw, draws: &[LayerDraw]) -> Option<usize> {
-    (layer.blend_mode == BlendMode::DstIn)
+    layer
+        .blend_mode
+        .is_destination_mask()
         .then(|| layer.parent.checked_sub(1).map(|parent| parent as usize))
         .flatten()
         .filter(|&parent| draws[parent].uses_parent_scene())
@@ -589,10 +692,21 @@ impl UiPassState {
                 .flatten()
                 .map(|layer| {
                     let color = texture_bytes(layer.view.texture());
-                    color.saturating_add(layer.coverage.as_ref().map_or(0, |coverage| {
-                        texture_bytes(coverage.view.texture())
-                            .saturating_add(texture_bytes(coverage.seed.texture()))
-                    }))
+                    let filters = layer
+                        .filters
+                        .as_ref()
+                        .map_or(0, |filters| filters.attachment_bytes());
+                    let destination = layer
+                        .destination
+                        .as_ref()
+                        .map_or(0, |view| texture_bytes(view.texture()));
+                    color
+                        .saturating_add(filters)
+                        .saturating_add(destination)
+                        .saturating_add(layer.coverage.as_ref().map_or(0, |coverage| {
+                            texture_bytes(coverage.view.texture())
+                                .saturating_add(texture_bytes(coverage.seed.texture()))
+                        }))
                 })
                 .fold(0, u64::saturating_add)
         });
@@ -643,7 +757,7 @@ impl WgpuUiRenderer {
             state,
             candidate,
             recorded: !reused,
-            staged_backdrop: false,
+            staged_filters: false,
         })
     }
 
@@ -810,6 +924,7 @@ impl WgpuUiRenderer {
             if let Some(layers) = &mut state.layers {
                 layers.ready = false;
                 layers.confirmed = None;
+                layers.resolve_filter_uploads(false);
             }
             if let Some(backdrop) = &mut state.backdrop {
                 backdrop.resolve_uploads(false);
@@ -820,7 +935,7 @@ impl WgpuUiRenderer {
             state,
             candidate: None,
             recorded: true,
-            staged_backdrop: true,
+            staged_filters: true,
         })
     }
 
@@ -881,45 +996,96 @@ impl WgpuUiRenderer {
         if let Some(layers) = &mut state.layers {
             layers.ready = false;
             layers.confirmed = None;
-            self.prepare_layer_textures(&state.geometry.layers.draws, layers, layer_target)?;
+            self.prepare_layer_textures(
+                &state.geometry.layers.draws,
+                layers,
+                layer_target,
+                (frame.signature.target, frame.signature.scale),
+            )?;
+            layers.filter_pins.reuse();
         }
+        let result = self.record_layer_prepasses(
+            state,
+            &mut encoder,
+            (attachment_size, scissor),
+            source,
+            &mut uploads,
+            slots,
+        );
+        if let Some(layers) = &mut state.layers {
+            layers.filter_pins.retire(&mut encoder);
+            layers.ready = result.is_ok();
+        }
+        result?;
+        let resident = state.offscreen_attachment_bytes();
+        state
+            .last_stats
+            .finish_attachment_stats(resident, resident_before);
+        Ok(())
+    }
+
+    fn record_layer_prepasses(
+        &self,
+        state: &mut UiPassState,
+        encoder: &mut wgpu::CommandEncoder,
+        region: ([u32; 2], [u32; 4]),
+        source: BackdropSource<'_>,
+        uploads: &mut CaptureUploads<'_>,
+        slots: Option<&mut CaptureSlots<'_>>,
+    ) -> Result<(), RenderError> {
         if state.layers.is_some() {
-            let mut layers = EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_WGPU_LAYERS);
-            let mut layer_passes = 0;
-            let mut layer_pixels = 0_u64;
-            self.for_each_layer_pass(state, |view, target, batches| {
+            let mut encoder = EncoderDebugGroup::new(encoder, debug_labels::GROUP_WGPU_LAYERS);
+            self.for_each_layer_pass(state, |state, id, target, batches| {
+                let view = &state.layers.as_ref().expect("layer state").textures[id]
+                    .as_ref()
+                    .expect("allocated isolated layer")
+                    .view;
                 self.record_capture_pass(
                     state,
-                    &mut layers,
+                    &mut encoder,
                     view,
                     (target, LoadOp::Clear(Color::TRANSPARENT)),
                     batches,
                     None,
                 )?;
-                layer_passes += 1;
-                layer_pixels = layer_pixels.saturating_add(target.pass_pixels());
-                Ok(())
+                state.last_stats.layer_pass_count += 1;
+                state.last_stats.add_pass_pixels(target.pass_pixels());
+                self.filter_layer(state, &mut encoder, uploads, id)
             })?;
-            state.last_stats.layer_pass_count = layer_passes;
-            state.last_stats.add_pass_pixels(layer_pixels);
         }
         if state.backdrop.is_some() {
-            self.prepare_root_backdrop(
-                state,
-                &mut encoder,
-                (attachment_size, scissor),
-                source,
-                &mut uploads,
-                slots,
+            self.prepare_root_backdrop(state, encoder, region, source, uploads, slots)?;
+        }
+        Ok(())
+    }
+
+    fn filter_layer(
+        &self,
+        state: &mut UiPassState,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut CaptureUploads<'_>,
+        id: usize,
+    ) -> Result<(), RenderError> {
+        let layers = state.layers.as_mut().expect("layer state");
+        let texture = layers.textures[id].as_mut().expect("active layer texture");
+        if let Some(filters) = &mut texture.filters {
+            let draw = &state.geometry.layers.draws[id];
+            let scale = state
+                .prepared
+                .as_ref()
+                .expect("prepared layers")
+                .signature
+                .scale;
+            let (passes, pixels) = filters.record(
+                self,
+                encoder,
+                uploads,
+                (draw.effect, draw.pixels.expect("active layer").size, scale),
+                &mut layers.filter_pins.current,
             )?;
+            state.last_stats.filter_pass_count += passes;
+            state.last_stats.add_pass_pixels(pixels);
         }
-        if let Some(layers) = &mut state.layers {
-            layers.ready = true;
-        }
-        let resident = state.offscreen_attachment_bytes();
-        state
-            .last_stats
-            .finish_attachment_stats(resident, resident_before);
         Ok(())
     }
 
@@ -928,6 +1094,7 @@ impl WgpuUiRenderer {
         draws: &[LayerDraw],
         layers: &mut LayerState,
         layer_target: Option<PassTargetKey>,
+        (main, scale): (PassTargetKey, f32),
     ) -> Result<(), RenderError> {
         let textures = &mut layers.textures;
         for (index, layer) in draws.iter().enumerate() {
@@ -982,13 +1149,46 @@ impl WgpuUiRenderer {
                         seed,
                     }
                 });
-                let binding = match &coverage {
-                    Some(mask) => self.scene_layer_binding([&view, &mask.view, &mask.seed]),
-                    None => bind(&view),
+                let filters = layer.effect.is_spatial().then(|| {
+                    Box::new(LayerFilters::new(
+                        self,
+                        &view,
+                        coverage.as_ref().map(|mask| (&mask.view, &mask.seed)),
+                        LayerFilterKey::new(layer.effect, scale, layer.uses_parent_scene()),
+                    ))
+                });
+                let output = filters.as_ref().map_or(&view, |filters| filters.view());
+                let destination = layer.blend_mode.reads_destination().then(|| {
+                    let format = if layer.parent == 0 {
+                        main.color_format()
+                    } else {
+                        layer_target.color_format()
+                    };
+                    attachment_texture(
+                        self,
+                        debug_labels::TEXTURE_LAYER_DESTINATION,
+                        format,
+                        extent,
+                        Usage::COPY_DST | Usage::TEXTURE_BINDING,
+                    )
+                    .create_view(&debug_labels::view_descriptor(
+                        debug_labels::VIEW_LAYER_DESTINATION,
+                    ))
+                });
+                let binding = if let Some(destination) = &destination {
+                    self.scene_mask_binding(output, destination)
+                } else if let Some(mask) = coverage.as_ref().filter(|_| layer.composites_scene()) {
+                    self.scene_layer_binding([output, &mask.view, &mask.seed])
+                } else {
+                    bind(output)
                 };
+                let coverage_source = destination.as_ref().map(|_| bind(output));
                 textures[index] = Some(LayerTexture {
                     view,
                     binding,
+                    coverage_source,
+                    destination,
+                    filters,
                     coverage,
                     scene_mask_binding: None,
                     scene_mask_parent: None,
@@ -1002,7 +1202,11 @@ impl WgpuUiRenderer {
                     .is_none()
             {
                 let binding = {
-                    let mask_view = &textures[index].as_ref().expect("allocated mask layer").view;
+                    let texture = textures[index].as_ref().expect("allocated mask layer");
+                    let mask_view = texture
+                        .filters
+                        .as_ref()
+                        .map_or(&texture.view, |filters| filters.view());
                     let parent_seed = &textures[parent]
                         .as_ref()
                         .expect("allocated scene parent layer")
@@ -1022,9 +1226,10 @@ impl WgpuUiRenderer {
 
     fn for_each_layer_pass(
         &self,
-        state: &UiPassState,
+        state: &mut UiPassState,
         mut record: impl FnMut(
-            &wgpu::TextureView,
+            &mut UiPassState,
+            usize,
             RecordTarget,
             Range<usize>,
         ) -> Result<(), RenderError>,
@@ -1044,14 +1249,11 @@ impl WgpuUiRenderer {
             let Some(pixels) = layer.pixels else {
                 continue;
             };
-            if !layer.has_backdrop {
+            if !layer.requires_capture {
                 let layer_target = layer_target.ok_or(RenderError::UnsupportedLayerTarget)?;
-                let view = &layers.textures[index]
-                    .as_ref()
-                    .expect("allocated isolated layer")
-                    .view;
                 record(
-                    view,
+                    state,
+                    index,
                     RecordTarget::layer(layer_target, pixels, scale),
                     layer.batches.clone(),
                 )?;
@@ -1110,6 +1312,7 @@ impl WgpuUiRenderer {
                     state.last_stats.layer_pass_count += 1;
                     state.last_stats.add_pass_pixels(scope.target.pass_pixels());
                 }
+                self.filter_layer(state, encoder, uploads, id)?;
                 scope = parent;
                 continue;
             }
@@ -1136,10 +1339,30 @@ impl WgpuUiRenderer {
                 }
                 BatchResources::Layer(id) => {
                     let layer = &state.geometry.layers.draws[id];
-                    if !layer.has_backdrop {
+                    let Some(pixels) = layer.pixels else { continue };
+                    let requires_capture = layer.requires_capture;
+                    if layer.blend_mode.reads_destination() {
+                        self.record_scope_prefix(state, encoder, &mut scope, index, &mut slots)?;
+                        let view = state.layers.as_ref().expect("layer state").textures[id]
+                            .as_ref()
+                            .and_then(|texture| texture.destination.as_ref())
+                            .expect("allocated destination snapshot");
+                        let mut copy = scope.view().texture().as_image_copy();
+                        copy.origin.x = pixels.origin[0] - scope.target.pixels.origin[0];
+                        copy.origin.y = pixels.origin[1] - scope.target.pixels.origin[1];
+                        encoder.copy_texture_to_texture(
+                            copy,
+                            view.texture().as_image_copy(),
+                            attachment_extent(pixels.size),
+                        );
+                        state
+                            .last_stats
+                            .backdrop_copy(scope.view().texture(), pixels.size);
+                    }
+                    if !requires_capture {
                         continue;
                     }
-                    let Some(pixels) = layer.pixels else { continue };
+                    let layer = &state.geometry.layers.draws[id];
                     let texture = state.layers.as_ref().expect("isolated layers").textures[id]
                         .as_ref()
                         .expect("allocated layer");

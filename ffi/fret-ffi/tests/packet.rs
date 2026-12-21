@@ -103,7 +103,7 @@ fn layer(list: &mut DrawList, bounds: Rect) {
         opacity: 0.6,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
 }
 
@@ -183,12 +183,14 @@ fn root_copy_layer_and_host_slot_keep_paint_order_with_exact_lifetimes() {
     quad(&mut list, Rect::new(1.0, 2.0, 20.0, 30.0), Color::WHITE);
     backdrop(&mut list, Rect::new(20.0, 10.0, 30.0, 40.0));
     let bounds = Rect::new(40.0, 10.0, 20.0, 10.0);
-    let matrix = list.push_color_matrix(ColorMatrix::brightness(0.8));
+    let matrix = list.push_layer_effect(
+        fret_render::LayerEffect::default().with_color_matrix(ColorMatrix::brightness(0.8)),
+    );
     list.push(DrawCmd::PushLayer {
         opacity: 0.8,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: Some(matrix),
+        effect: Some(matrix),
     });
     quad(&mut list, bounds, Color::WHITE);
     layer(&mut list, bounds);

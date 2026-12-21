@@ -120,7 +120,8 @@ impl BoxSample {
         if tree.kinds.get(id).is_some()
             || flags.opacity != 1.0
             || flags.isolation != fret_render::Isolation::Auto
-            || flags.blend_mode != fret_render::BlendMode::SrcOver
+            || tree.layer_blend_mode(id) != fret_render::BlendMode::SrcOver
+            || tree.layer_effect(id).is_some()
             || node.has_children && styles.clip_axes(id) != [false; 2]
             || visual.border_color.a != 0.0
             || visual.border_width != 0.0

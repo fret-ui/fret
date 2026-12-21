@@ -17,6 +17,7 @@ mod font;
 pub mod glyph;
 mod homography;
 mod icon;
+mod layer_effect;
 mod oklab;
 mod paint_payload;
 pub mod profile;
@@ -38,8 +39,8 @@ pub use clip::{
 pub use color_matrix::ColorMatrix;
 pub use damage::{DamageHistory, DamageRegion};
 pub use draw_list::{
-    BgImagePaint, ClipPolygonId, ColorMatrixId, DrawCmd, DrawList, DrawListCacheKey,
-    DrawListReplayError, FontScope, GlyphModulation, GlyphRunSource, MaterialPayload,
+    BgImagePaint, ClipPolygonId, DrawCmd, DrawList, DrawListCacheKey, DrawListReplayError,
+    FontScope, GlyphModulation, GlyphRunSource, LayerEffectId, MaterialPayload,
     MaterialPayloadError, QuadDecorationId, QuadPaint, QuadPaintId, ResolvedDrawCmd, SnapMode,
     TexturePaint, TexturePaintId, TransformId, next_font_namespace,
 };
@@ -48,6 +49,7 @@ pub use homography::Homography2d;
 pub use icon::{
     Icon, IconId, IconMaskIdentity, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin,
 };
+pub use layer_effect::{DropShadow, LayerBlur, LayerEffect};
 pub use oklab::{linear_srgb_to_oklab, oklab_to_linear_srgb, oklch_gradient_stop};
 pub use paint_payload::{
     BgImagePayloadIndex, BgImageRomTemplate, GpuBgImagePayload, GpuGradientPayload,

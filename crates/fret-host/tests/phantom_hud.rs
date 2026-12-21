@@ -158,9 +158,12 @@ fn check_filter(hud: &Hud, expected: ColorMatrix) {
     assert!(
         hud.list.commands().iter().any(|draw| match draw {
             DrawCmd::PushLayer {
-                color_matrix: Some(id),
-                ..
-            } => hud.list.color_matrix(*id) == Some(&expected),
+                effect: Some(id), ..
+            } =>
+                hud.list
+                    .layer_effect(*id)
+                    .and_then(|effect| effect.color_matrix.as_ref())
+                    == Some(&expected),
             _ => false,
         }),
         "expected color matrix {expected:?}"

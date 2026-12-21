@@ -844,7 +844,9 @@ fn extract_impl<const PUBLIC: bool>(
         && hooks.overlay.is_none()
         && previews.active.is_empty();
     let has_clip_paths = !styles.clip_paths.is_empty();
-    let has_color_matrices = !tree.color_matrices.is_empty();
+    let has_layer_effects = !tree.color_matrices.is_empty()
+        || !styles.filter_blurs.is_empty()
+        || !styles.drop_shadows.is_empty();
     let has_quad_details = !(styles.border_widths.is_empty()
         && styles.border_inline_widths.is_empty()
         && styles.border_colors.is_empty()
@@ -883,7 +885,7 @@ fn extract_impl<const PUBLIC: bool>(
         ));
     }
     let plain_subtrees =
-        plain_geometry && !has_quad_details && !has_clip_paths && !has_color_matrices;
+        plain_geometry && !has_quad_details && !has_clip_paths && !has_layer_effects;
     let mut ctx = PaintContext {
         opacity: 1.0,
         clip: mapped_clip,
@@ -1116,8 +1118,9 @@ fn extract_impl<const PUBLIC: bool>(
             }));
         }
         let flags = styles.flags[id];
+        let blend_mode = tree.layer_blend_mode(id);
         let opacity = ctx.opacity * paint_opacity(flags.opacity);
-        let Some(bounds) = (opacity > 0.0 || flags.blend_mode == BlendMode::DstIn)
+        let Some(bounds) = (opacity > 0.0 || blend_mode.clears_without_source())
             .then(|| node.rect(tree, ctx.layout_origin))
             .flatten()
         else {
@@ -1136,7 +1139,7 @@ fn extract_impl<const PUBLIC: bool>(
             continue;
         }
         let layout_origin = Some([bounds.x, bounds.y]);
-        let color_matrix = has_color_matrices.then(|| tree.color_matrix(id)).flatten();
+        let effect = has_layer_effects.then(|| tree.layer_effect(id)).flatten();
         let text_allowed = !PUBLIC || !tree.text_presentation(id).is_masked();
         let text_start = hooks.text_start(out);
         let scroll_axes = if scroll_paint.is_some() {
@@ -1153,8 +1156,8 @@ fn extract_impl<const PUBLIC: bool>(
             && ctx.clip.is_none()
             && opacity == 1.0
             && flags.isolation == Isolation::Auto
-            && flags.blend_mode == BlendMode::SrcOver
-            && color_matrix.is_none()
+            && blend_mode == BlendMode::SrcOver
+            && effect.is_none()
         {
             if index < end && layout_origin != ctx.layout_origin {
                 scopes.push(PaintScope {
@@ -1234,7 +1237,7 @@ fn extract_impl<const PUBLIC: bool>(
         }
         let mut polygon = path.and_then(|path| path.resolve(draw_bounds));
         let invalid_path = path.is_some() && polygon.is_none();
-        if invalid_path && flags.blend_mode != BlendMode::DstIn {
+        if invalid_path && !blend_mode.clears_without_source() {
             index = end;
             continue;
         }
@@ -1257,7 +1260,12 @@ fn extract_impl<const PUBLIC: bool>(
             Some([1.0, 0.0, 0.0, 1.0, x, y]) => Some([x, y]),
             _ => None,
         };
-        let active_clip = translation.and(ctx.clip);
+        let spatial_effect = effect.filter(|effect| effect.is_spatial());
+        let mut active_clip = translation.and(ctx.clip);
+        if let (Some(clip), Some(effect)) = (active_clip, spatial_effect) {
+            // Source ink outside the ancestor clip can contribute to the filtered layer inside it.
+            active_clip = Some(clip.outset(BorderWidths::default(), effect.outer_outset()));
+        }
         let mut descendant_clip = active_clip;
         let child_contour = child_clip
             .filter(|_| translation.is_some() || track_focus_clips)
@@ -1291,8 +1299,8 @@ fn extract_impl<const PUBLIC: bool>(
             return;
         }
         let isolated = flags.isolation == Isolation::Isolate
-            || flags.blend_mode != BlendMode::SrcOver
-            || color_matrix.is_some()
+            || blend_mode != BlendMode::SrcOver
+            || effect.is_some()
             || opacity < 1.0
                 && (paints_overlay
                     || footprints.overlap(
@@ -1381,18 +1389,19 @@ fn extract_impl<const PUBLIC: bool>(
             };
             out.push_transform_with_snap(local.matrix(), snap);
         }
-        let outer_path = polygon.is_some() && flags.blend_mode != BlendMode::DstIn;
-        let inner_path = polygon.is_some() && flags.blend_mode == BlendMode::DstIn;
+        let inner_path =
+            polygon.is_some() && (spatial_effect.is_some() || blend_mode.clears_without_source());
+        let outer_path = polygon.is_some() && !inner_path;
         if outer_path && let Some(polygon) = polygon.take() {
             out.push_clip_polygon(polygon);
         }
         let opacity = if isolated {
-            let color_matrix = color_matrix.map(|matrix| out.push_color_matrix(*matrix));
+            let effect = effect.map(|effect| out.push_layer_effect(effect));
             out.push(PushLayer {
                 opacity,
-                blend_mode: flags.blend_mode,
+                blend_mode,
                 bounds: draw_bounds,
-                color_matrix,
+                effect,
             });
             if opacity == 0.0 || invalid_path {
                 out.push(PopLayer);

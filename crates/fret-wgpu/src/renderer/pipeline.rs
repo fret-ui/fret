@@ -274,6 +274,7 @@ impl BuiltinShaders {
         target: PassTargetKey,
         mode: BlendMode,
         filtered: bool,
+        destination_layout: Option<&wgpu::PipelineLayout>,
     ) -> LayerBlendPipelines {
         use wgpu::{BlendComponent, BlendFactor as F, BlendOperation, BlendState};
         let blend = |src_factor, dst_factor| BlendComponent {
@@ -353,11 +354,36 @@ impl BuiltinShaders {
                     over_alpha,
                 )),
             ),
-            BlendMode::Darken | BlendMode::Lighten | BlendMode::Subtract | BlendMode::DstIn => {
+            BlendMode::SrcIn | BlendMode::Difference | BlendMode::Exclusion => (
+                pipeline(
+                    device,
+                    destination_layout.expect("destination sampling pipeline layout"),
+                    module,
+                    debug_labels::PIPELINE_LAYER_BLEND,
+                    target,
+                    "vs_main",
+                    (
+                        match mode {
+                            BlendMode::SrcIn => "fs_src_in",
+                            BlendMode::Difference => "fs_difference",
+                            BlendMode::Exclusion => "fs_exclusion",
+                            _ => unreachable!(),
+                        },
+                        None,
+                        color_matrix_constants(filtered),
+                    ),
+                ),
+                None,
+            ),
+            BlendMode::Darken
+            | BlendMode::Lighten
+            | BlendMode::Subtract
+            | BlendMode::DstIn
+            | BlendMode::DstOut => {
                 let state = fixed_layer_blend(mode).expect("fixed-function layer mode");
                 (
                     create(
-                        if mode == BlendMode::DstIn {
+                        if mode.is_destination_mask() {
                             target.with_read_only_depth_stencil()
                         } else {
                             target
@@ -366,6 +392,7 @@ impl BuiltinShaders {
                         match mode {
                             BlendMode::Darken => "fs_darken",
                             BlendMode::DstIn => "fs_dst_in",
+                            BlendMode::DstOut => "fs_dst_out",
                             _ => "fs_main",
                         },
                         state.color,
@@ -386,11 +413,18 @@ impl WgpuUiRenderer {
         mode: BlendMode,
         filtered: bool,
     ) {
+        if mode.reads_destination() {
+            self.ensure_filter_pipelines();
+        }
+        let layout = self
+            .backdrop_pipelines
+            .as_ref()
+            .map(|pipelines| &pipelines.scene_mask_layout);
         self.layer_pipelines
             .entry((target, mode, filtered))
             .or_insert_with(|| {
                 self.shaders
-                    .layer_blend(&self.device, target, mode, filtered)
+                    .layer_blend(&self.device, target, mode, filtered, layout)
             });
     }
 }
@@ -420,7 +454,7 @@ fn fixed_layer_blend(mode: BlendMode) -> Option<wgpu::BlendState> {
             component(Factor::One, Factor::One, Operation::ReverseSubtract),
             component(Factor::Zero, Factor::One, Operation::Add),
         ),
-        BlendMode::DstIn => {
+        BlendMode::DstIn | BlendMode::DstOut => {
             let weight = component(Factor::Zero, Factor::SrcAlpha, Operation::Add);
             (weight, weight)
         }
@@ -627,13 +661,15 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
                 BlendMode::Multiply,
                 BlendMode::Darken,
                 BlendMode::DstIn,
+                BlendMode::DstOut,
+                BlendMode::SrcIn,
+                BlendMode::Difference,
+                BlendMode::Exclusion,
             ] {
-                let _ = renderer
-                    .shaders
-                    .layer_blend(&device, target, mode, filtered);
+                renderer.ensure_layer_blend(target, mode, filtered);
             }
         }
-        renderer.ensure_backdrop_pipelines(target, true, [true, true], [true, true], true);
+        renderer.ensure_backdrop_pipelines(target, true, [true, true], [true; 4], true);
     }
 }
 

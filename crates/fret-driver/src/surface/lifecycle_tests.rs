@@ -329,7 +329,7 @@ fn vram_rebuild_renders_retained_content_in_one_frame_and_parks_between_frames()
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
         bounds: rect,
-        color_matrix: None,
+        effect: None,
     });
     list.push_external_texture(rect, TILE, UvRect::FULL, Color::WHITE, Default::default());
     list.push(DrawCmd::PopLayer);

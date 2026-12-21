@@ -4,7 +4,7 @@ use fret_render::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::blur::Blur;
+use crate::blur::{Blur, LayerFilters};
 use crate::geometry::{PixelRect, contains};
 use crate::pixel::{
     Pixel, blend, dither_srgb, filter, lerp, premultiply, rgba8, saturate, scale, src_over, unit,
@@ -33,6 +33,7 @@ pub(crate) struct Frame<'a> {
 pub(crate) struct Scratch {
     canvases: Vec<Canvas>,
     blur: Blur,
+    filters: LayerFilters,
 }
 
 #[derive(Debug, Default)]
@@ -43,7 +44,7 @@ struct Canvas {
     seeded: bool,
 }
 
-fn reserve_vec<T>(buf: &mut Vec<T>, len: usize) -> Result<(), CpuRenderError> {
+pub(crate) fn reserve_vec<T>(buf: &mut Vec<T>, len: usize) -> Result<(), CpuRenderError> {
     if len > buf.capacity() {
         buf.try_reserve_exact(len.saturating_sub(buf.len()))
             .map_err(|_| CpuRenderError::AllocationLimit)?;
@@ -59,6 +60,7 @@ pub(crate) fn peak_canvas_bytes(
 ) -> u64 {
     let pixel_bytes = size_of::<Pixel>() as u64;
     let coverage_bytes = size_of::<f32>() as u64;
+    let mut filter_peak = 0;
     let mut depth_peak: Vec<(u64, u64)> = Vec::new();
     let mut rects: Vec<PixelRect> = Vec::new();
     for &region in damage {
@@ -82,7 +84,7 @@ pub(crate) fn peak_canvas_bytes(
                     let layer = &scene.layers[id];
                     let current_depth = rects.len() - 1;
                     let parent = rects[current_depth];
-                    let rect = if current_depth > 0 && layer.mode == BlendMode::DstIn {
+                    let rect = if current_depth > 0 && layer.mode.clears_without_source() {
                         parent
                     } else {
                         layer.bounds.intersection(parent)
@@ -93,6 +95,9 @@ pub(crate) fn peak_canvas_bytes(
                     }
                     let next_depth = current_depth + 1;
                     let px = (rect.area() as u64).saturating_mul(pixel_bytes);
+                    if layer.effect.is_spatial() {
+                        filter_peak = filter_peak.max(px.saturating_mul(3));
+                    }
                     let cov = if layer.seeded {
                         (rect.area() as u64).saturating_mul(coverage_bytes)
                     } else {
@@ -112,9 +117,11 @@ pub(crate) fn peak_canvas_bytes(
             cursor += 1;
         }
     }
-    depth_peak.into_iter().fold(0u64, |total, (px, cov)| {
-        total.saturating_add(px).saturating_add(cov)
-    })
+    depth_peak
+        .into_iter()
+        .fold(filter_peak, |total, (px, cov)| {
+            total.saturating_add(px).saturating_add(cov)
+        })
 }
 
 impl Canvas {
@@ -143,6 +150,19 @@ impl Canvas {
             self.pixels.fill(clear);
         }
         Ok(())
+    }
+
+    fn isolate(&mut self, parent: &Canvas) {
+        for y in self.rect.y0..self.rect.y1 {
+            for x in self.rect.x0..self.rect.x1 {
+                let i = self.rect.index(x, y);
+                let dst = parent.pixels[parent.rect.index(x, y)];
+                let src = self.pixels[i];
+                let keep = scene_keep(dst, src, self.coverage[i]);
+                self.pixels[i] = std::array::from_fn(|channel| src[channel] - dst[channel] * keep);
+            }
+        }
+        self.seeded = false;
     }
 
     fn paint(&mut self, index: usize, source: Pixel) {
@@ -203,7 +223,11 @@ impl Frame<'_> {
     }
 
     fn replay(&self, scratch: &mut Scratch, bounds: PixelRect) -> Result<(), CpuRenderError> {
-        let Scratch { canvases, blur } = scratch;
+        let Scratch {
+            canvases,
+            blur,
+            filters,
+        } = scratch;
         if canvases.is_empty() {
             canvases
                 .try_reserve_exact(1)
@@ -219,7 +243,7 @@ impl Frame<'_> {
                 Op::Begin(id) => {
                     let layer = &self.scene.layers[id];
                     let parent = canvases[depth].rect;
-                    let rect = if depth > 0 && layer.mode == BlendMode::DstIn {
+                    let rect = if depth > 0 && layer.mode.clears_without_source() {
                         parent
                     } else {
                         layer.bounds.intersection(parent)
@@ -241,12 +265,20 @@ impl Frame<'_> {
                 Op::End(id) => {
                     let (stack, top) = canvases.split_at_mut(depth);
                     let (ancestors, parent) = stack.split_at_mut(depth - 1);
-                    self.resolve_layer(
-                        &self.scene.layers[id],
-                        &top[0],
-                        &mut parent[0],
-                        ancestors.last(),
-                    );
+                    let layer = &self.scene.layers[id];
+                    let source = &mut top[0];
+                    if layer.effect.is_spatial() {
+                        if source.seeded {
+                            source.isolate(&parent[0]);
+                        }
+                        filters.apply(
+                            &mut source.pixels,
+                            [source.rect.width(), source.rect.height()],
+                            layer.effect,
+                            self.scale,
+                        )?;
+                    }
+                    self.resolve_layer(layer, source, &mut parent[0], ancestors.last());
                     depth -= 1;
                 }
             }
@@ -262,22 +294,31 @@ impl Frame<'_> {
         parent: &mut Canvas,
         underlay: Option<&Canvas>,
     ) {
-        let matrix = layer.filter.and_then(|id| self.list.color_matrix(id));
+        let matrix = layer.effect.color_matrix.as_ref();
         for y in source.rect.y0..source.rect.y1 {
             for x in source.rect.x0..source.rect.x1 {
                 let j = source.rect.index(x, y);
                 let i = parent.rect.index(x, y);
                 let src = source.pixels[j];
                 let dst = parent.pixels[i];
-                let clip = if layer.mode == BlendMode::DstIn || matrix.is_some() || source.seeded {
+                let clip = if layer.deferred_clip || matrix.is_some() || source.seeded {
                     self.coverage(layer.clip, x, y)
                 } else {
                     1.0
                 };
-                if layer.mode == BlendMode::DstIn {
-                    let alpha =
-                        matrix.map_or(src, |matrix| filter(src, matrix, clip))[3] * layer.opacity;
-                    let keep = unit(1.0 - clip + alpha);
+                if clip == 0.0 {
+                    continue;
+                }
+                let filter_clip = if layer.deferred_clip { 1.0 } else { clip };
+                if layer.mode.is_destination_mask() {
+                    let alpha = matrix.map_or(src, |matrix| filter(src, matrix, filter_clip))[3]
+                        * layer.opacity;
+                    let remove = if layer.mode == BlendMode::DstOut {
+                        alpha
+                    } else {
+                        1.0 - alpha
+                    };
+                    let keep = unit(1.0 - clip * remove);
                     if parent.seeded
                         && let Some(underlay) = underlay
                     {
@@ -312,17 +353,32 @@ impl Frame<'_> {
                         *coverage += opacity * (1.0 - keep) * (1.0 - *coverage);
                     }
                 } else {
+                    let weight = if layer.deferred_clip {
+                        clip * layer.opacity
+                    } else {
+                        layer.opacity
+                    };
                     let mut src = scale(
-                        matrix.map_or(src, |matrix| filter(src, matrix, clip)),
-                        layer.opacity,
+                        matrix.map_or(src, |matrix| filter(src, matrix, filter_clip)),
+                        weight,
                     );
-                    if underlay.is_none() {
+                    if underlay.is_none() && !layer.mode.reads_destination() {
                         src = dither_srgb(src, x, y);
                     }
-                    parent.pixels[i] = blend(src, dst, layer.mode);
-                    if parent.seeded {
-                        let coverage = &mut parent.coverage[i];
-                        *coverage += src[3] * (1.0 - *coverage);
+                    if layer.mode == BlendMode::SrcIn {
+                        let keep = 1.0 - clip;
+                        parent.pixels[i] = std::array::from_fn(|channel| {
+                            src[channel] * dst[3] + dst[channel] * keep
+                        });
+                        if parent.seeded {
+                            parent.coverage[i] *= keep + src[3];
+                        }
+                    } else {
+                        parent.pixels[i] = blend(src, dst, layer.mode);
+                        if parent.seeded {
+                            let coverage = &mut parent.coverage[i];
+                            *coverage += src[3] * (1.0 - *coverage);
+                        }
                     }
                 }
             }

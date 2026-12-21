@@ -985,7 +985,7 @@ fn oracle_covers_clips_transforms_text_icons_themes_layers_and_side_payloads() {
     assert!(list.commands().iter().any(|cmd| matches!(
         cmd,
         DrawCmd::PushLayer {
-            color_matrix: Some(_),
+            effect: Some(_),
             ..
         }
     )));

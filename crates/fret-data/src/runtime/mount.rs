@@ -806,6 +806,8 @@ struct BundleEffects {
     skin: bool,
     motion: bool,
     blur: f32,
+    spatial_blur: f32,
+    spatial_filters: u64,
 }
 
 impl BundleEffects {
@@ -825,7 +827,39 @@ impl BundleEffects {
         let name = bundle.string(binding.name).ok_or(INVALID)?;
         match name {
             "isolation" => self.isolation |= may_enable("auto"),
-            "blend_mode" => self.isolation |= may_enable("normal"),
+            "blend_mode" => {
+                self.isolation |= may_enable("src_over");
+                self.spatial_filters += u64::from(constant().is_none_or(|(_, bits)| {
+                    matches!(
+                        fret_loader::schema::BlendModeKeyword::from_hash(bits),
+                        Some(
+                            fret_loader::schema::BlendModeKeyword::SrcIn
+                                | fret_loader::schema::BlendModeKeyword::Difference
+                                | fret_loader::schema::BlendModeKeyword::Exclusion
+                        )
+                    )
+                }));
+            }
+            "mask" => self.isolation |= may_enable("none"),
+            "drop_shadow" => {
+                let active = constant().is_none_or(|(ty, _)| ty != TY_NULL_LITERAL);
+                self.isolation |= active;
+                self.spatial_filters += u64::from(active) * 11;
+                if active {
+                    self.spatial_blur = self.spatial_blur.max(64.0);
+                }
+            }
+            "filter_blur" => {
+                let radius = match constant() {
+                    Some((TY_LENGTH_ID, bits)) if (bits >> 32) as u32 == LEN_TAG_PX => {
+                        f32::from_bits(bits as u32).max(0.0)
+                    }
+                    _ => return Err(BundleError::Sandbox(bundle_gpu_bounds())),
+                };
+                self.isolation |= radius > 0.0;
+                self.spatial_blur = self.spatial_blur.max(radius);
+                self.spatial_filters += u64::from(radius > 0.0) * 9;
+            }
             "opacity" => {
                 self.fade |= constant()
                     .is_none_or(|(ty, bits)| ty != TY_NUMBER_ID || f64::from_bits(bits) < 1.0)
@@ -873,6 +907,8 @@ impl BundleEffects {
             skin,
             motion,
             blur,
+            spatial_blur,
+            spatial_filters,
         } = other;
         self.isolation |= isolation;
         self.fade |= fade;
@@ -884,6 +920,8 @@ impl BundleEffects {
         self.skin |= skin;
         self.motion |= motion;
         self.blur = self.blur.max(blur);
+        self.spatial_blur = self.spatial_blur.max(spatial_blur);
+        self.spatial_filters = self.spatial_filters.saturating_add(spatial_filters);
     }
 }
 
@@ -1831,6 +1869,7 @@ impl MountedBundle {
         }
         let mut drag = false;
         let mut blur = 0.0_f32;
+        let mut filter_attachments = 0_u64;
         for (index, node) in self.nodes.iter().enumerate() {
             let mut effects = BundleEffects::default();
             for prop in &node.props {
@@ -1859,12 +1898,13 @@ impl MountedBundle {
             budget.clip_paths += u64::from(effects.polygon) + u64::from(effects.rounded);
             budget.backdrop_blurs +=
                 u64::from(effects.blur > 0.0) * (1 + u64::from(effects.overlay));
-            blur = blur.max(effects.blur);
+            blur = blur.max(effects.blur).max(effects.spatial_blur);
+            filter_attachments = filter_attachments.saturating_add(effects.spatial_filters);
             drag |= effects.drag;
         }
         budget.nesting_depth = budget.isolated_layers;
         sandbox
-            .bound_bundle_gpu(budget, blur, drag)
+            .bound_bundle_gpu(budget, blur, filter_attachments, drag)
             .map_err(BundleError::Sandbox)
     }
 

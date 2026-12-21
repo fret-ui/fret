@@ -147,7 +147,7 @@ fn push_layer(list: &mut DrawList, bounds: Rect) {
         opacity: 1.0,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
 }
 
@@ -201,7 +201,7 @@ fn only_root_scene_readers_allocate_a_full_attachment() {
         opacity: 1.0,
         blend_mode: BlendMode::Multiply,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     list.push_quad(
         bounds,
@@ -364,7 +364,7 @@ fn moving_glass_reuses_all_capture_textures_and_seed_bindings() {
             opacity: 0.8,
             blend_mode: BlendMode::SrcOver,
             bounds,
-            color_matrix: None,
+            effect: None,
         });
         list.push(DrawCmd::BackdropBlur {
             bounds,
@@ -400,6 +400,7 @@ fn moving_glass_reuses_all_capture_textures_and_seed_bindings() {
             capture.sharp.clone(),
             capture
                 .passes
+                .0
                 .iter()
                 .map(|pass| {
                     let binding = pass.bindings.current();

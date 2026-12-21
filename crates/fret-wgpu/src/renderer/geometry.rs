@@ -779,14 +779,35 @@ impl WgpuUiRenderer {
                     opacity,
                     blend_mode,
                     bounds,
-                    color_matrix,
+                    effect,
                 } => {
-                    geometry.push_layer(opacity, blend_mode, bounds, clip, transform, color_matrix);
+                    let effect = effect
+                        .map(|id| {
+                            list.layer_effect(id)
+                                .copied()
+                                .ok_or(RenderError::InvalidDrawPayload)
+                        })
+                        .transpose()?;
+                    geometry.push_layer(
+                        opacity,
+                        blend_mode,
+                        bounds,
+                        (clip, surface_clip),
+                        transform,
+                        effect,
+                    );
+                    if geometry.defer_layer_clip((clip, host_clip)) {
+                        let path_depth = clip.path_depth;
+                        clip = surface_clip.with_path_depth(path_depth);
+                        host_clip = surface_clip;
+                    }
                     GpuAdmissionResource::NestingDepth
                         .check(u64::from(geometry.layers.depth()), limits.max_nesting_depth)?;
                 }
                 DrawCmd::PopLayer => {
-                    geometry.pop_layer()?;
+                    if let Some(saved) = geometry.pop_layer()? {
+                        (clip, host_clip) = saved;
+                    }
                 }
                 DrawCmd::RenderSlot { id, bounds } => {
                     if pass.signature.sandbox.is_some() {
@@ -804,7 +825,6 @@ impl WgpuUiRenderer {
             return Err(RenderError::UnbalancedDrawList);
         }
         geometry.finalize_layers(
-            list,
             scale,
             pass.pixel_extent,
             pass.max_texture_dimension,

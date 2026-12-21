@@ -234,13 +234,21 @@ pub(super) fn needs_compositing_preflight(
             DrawCmd::PushLayer {
                 opacity,
                 blend_mode,
+                effect,
                 ..
             } => {
+                if blend_mode.reads_destination()
+                    || effect
+                        .and_then(|id| list.layer_effect(id))
+                        .is_some_and(fret_render::LayerEffect::is_spatial)
+                {
+                    return true;
+                }
                 layers += 1;
                 layer_depth += 1;
                 if layers > u64::from(limits.max_isolated_layers)
                     || layer_depth > u64::from(limits.max_nesting_depth)
-                    || (!surface_fits && (opacity > 0.0 || blend_mode == BlendMode::DstIn))
+                    || (!surface_fits && (opacity > 0.0 || blend_mode.clears_without_source()))
                 {
                     return true;
                 }
@@ -326,8 +334,23 @@ pub(super) fn admit_attachments(
         if let Some(extent) = layer.backing {
             // Scene-backed layers retain color, coverage and the original underlay.
             let scene = layer.uses_parent_scene();
-            reads_root |= scene && layer.parent == 0;
-            budget.reserve([extent.width, extent.height], if scene { 3 } else { 1 })?;
+            reads_root |= layer.reads_parent_prefix() && layer.parent == 0;
+            budget.reserve(
+                [extent.width, extent.height],
+                1 + 2 * u32::from(scene) + u32::from(layer.blend_mode.reads_destination()),
+            )?;
+            if layer.effect.is_spatial() {
+                let radius = layer
+                    .effect
+                    .blur
+                    .max(layer.effect.drop_shadow.map_or(0.0, |shadow| shadow.blur));
+                GpuAdmissionResource::BlurRadius.check(
+                    (radius * pass.signature.scale).ceil() as u64,
+                    limits.max_blur_radius,
+                )?;
+                super::backdrop::LayerFilterKey::new(layer.effect, pass.signature.scale, scene)
+                    .reserve(&mut budget, extent)?;
+            }
         }
     }
 
@@ -362,7 +385,16 @@ pub(super) fn admit_sandbox(
     let area = |[width, height]: [u32; 2]| u64::from(width) * u64::from(height);
     let mut prefix_passes = 0_u64;
     let mut filter_passes = 0_u64;
-    let scene_replay = if geometry.backdrops.is_empty() { 1 } else { 2 };
+    let has_destination_reads = geometry
+        .layers
+        .draws
+        .iter()
+        .any(|layer| layer.pixels.is_some() && layer.blend_mode.reads_destination());
+    let scene_replay = if geometry.backdrops.is_empty() && !has_destination_reads {
+        1
+    } else {
+        2
+    };
     let samples = u64::from(pass.signature.target.sample_count());
     let root = PixelRegion::attachment(pass.pixel_extent);
     let mut flux = geometry
@@ -373,10 +405,17 @@ pub(super) fn admit_sandbox(
     for layer in &geometry.layers.draws {
         if let (Some(extent), Some(pixels)) = (layer.backing, layer.pixels) {
             let scene = layer.uses_parent_scene();
-            reads_root |= scene && layer.parent == 0;
-            let passes = if scene { 4 } else { 1 };
-            prefix_passes += passes;
-            let clears_and_copies = if scene { 6 } else { 1 };
+            reads_root |= layer.reads_parent_prefix() && layer.parent == 0;
+            let snapshot = u64::from(layer.blend_mode.reads_destination());
+            prefix_passes += if scene { 4 } else { 1 } + snapshot;
+            let clears_and_copies = if scene { 6 } else { 1 } + 2 * snapshot;
+            if layer.effect.is_spatial() {
+                let (passes, work) =
+                    super::backdrop::LayerFilterKey::new(layer.effect, pass.signature.scale, scene)
+                        .work([extent.width, extent.height]);
+                filter_passes += passes;
+                flux = flux.saturating_add(work);
+            }
             let composite = if pass.signature.world_space {
                 root.size
             } else {

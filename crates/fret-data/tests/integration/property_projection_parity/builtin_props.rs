@@ -26,8 +26,8 @@ fn authored_value(prop: BuiltinProp) -> String {
         | RowGap | ColumnGap | BorderWidth | BorderXWidth | BorderYWidth | BorderStartWidth
         | BorderEndWidth | BorderLeftWidth | BorderRightWidth | BorderTopWidth
         | BorderBottomWidth | Radius | RadiusTopStart | RadiusTopEnd | RadiusBottomStart
-        | RadiusBottomEnd | BackdropBlur | X | Y | FontSize | LetterSpacing | HitSlop | Len
-        | StrokeWidth | Min | Max | FitTolerance => "8px",
+        | RadiusBottomEnd | BackdropBlur | FilterBlur | X | Y | FontSize | LetterSpacing
+        | HitSlop | Len | StrokeWidth | Min | Max | FitTolerance => "8px",
         Bg | Tint | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
         | BorderRightColor | BorderTopColor | BorderBottomColor | Color | FallbackColor | Fill
         | CaretColor | SelectionColor | PlaceholderColor => "#369",
@@ -79,6 +79,7 @@ fn authored_value(prop: BuiltinProp) -> String {
             "{ width: 2px, color: #369 }"
         }
         BgImage => r#"{ src: asset("assets/photo.png") }"#,
+        DropShadow => "{ x: 2px, blur: 3px, color: #369 }",
         TextShadow => "{ x: 2px, y: 3px, color: #369 }",
         BoxShadow => "{ color: #000, offset_y: 2px, blur: 1px }",
         ClipPath => "[(0px, 0px), (8px, 0px), (0px, 8px)]",
@@ -110,12 +111,12 @@ fn authored_value(prop: BuiltinProp) -> String {
         Skin => "Probe",
         Display | BgClip | BorderStyle | Direction | Overflow | OverflowX | OverflowY
         | Overscroll | Dir | Axis | Align | AlignX | AlignY | Distribute | SelfAlign
-        | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | BlendMode | Isolation | TextAlign
-        | FontStyle | FontNumeric | OverflowWrap | TypographyBoundary | VisibleCharsMode | Hit
-        | FocusMode | Focusable | Fit | PixelSnap | Sampling | NineSliceX | NineSliceY | A11y
-        | Role | A11yRole | A11yLive | AriaLive | AriaOrientation | AriaSort | AriaCurrent
-        | Cursor | DragEffect | DropZones | TouchAction | Layer | SafeArea | FillRule
-        | StrokeLinecap | StrokeLinejoin | Truncate => {
+        | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | BlendMode | Isolation | Mask
+        | TextAlign | FontStyle | FontNumeric | OverflowWrap | TypographyBoundary
+        | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
+        | NineSliceX | NineSliceY | A11y | Role | A11yRole | A11yLive | AriaLive
+        | AriaOrientation | AriaSort | AriaCurrent | Cursor | DragEffect | DropZones
+        | TouchAction | Layer | SafeArea | FillRule | StrokeLinecap | StrokeLinejoin | Truncate => {
             unreachable!("missing compiler keywords for {prop:?}")
         }
     }

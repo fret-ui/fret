@@ -2,7 +2,7 @@
 
 use bitflags::bitflags;
 use fret_render::{
-    BlendMode, BorderColors, BorderWidths, ClipPolygon, Color, Corners, Isolation,
+    BlendMode, BorderColors, BorderWidths, ClipPolygon, Color, Corners, DropShadow, Isolation,
     MAX_CLIP_POLYGON_VERTICES, QuadDecoration, Rect, TextureSampling,
 };
 use slotmap::SparseSecondaryMap;
@@ -749,7 +749,8 @@ style_columns! {
         blend_mode: BlendMode [Dirty::PAINT] = BlendMode::SrcOver => "blend-mode" =>
             parse_enum!(v, BlendMode, "src-over" => SrcOver, "multiply" => Multiply, "screen" => Screen,
                 "additive" => Additive, "darken" => Darken, "lighten" => Lighten,
-                "subtract" => Subtract, "dst-in" => DstIn),
+                "subtract" => Subtract, "dst-in" => DstIn, "dst-out" => DstOut,
+                "src-in" => SrcIn, "difference" => Difference, "exclusion" => Exclusion),
       }
       layout: LayoutStyle as DenseColumn {
         /// Authored direction for layout and logical horizontal edges.
@@ -864,7 +865,13 @@ style_columns! {
         scroll_padding in scroll_paddings: EdgeInsets [Dirty::HIT] = EdgeInsets::ZERO,
         /// Expands this node's area when revealing it within a scroll viewport.
         scroll_margin in scroll_margins: EdgeInsets [Dirty::HIT] = EdgeInsets::ZERO,
-        /// Blur radius in logical pixels for content behind the node.
+        /// Declarative masking override, applied after the authored blend mode.
+        mask in masks: Option<BlendMode> [Dirty::PAINT] = None,
+        /// Foreground Gaussian standard deviation in logical pixels.
+        filter_blur in filter_blurs: f32 [Dirty::PAINT] = 0.0 => "filter-blur" => v.pixel_scalar()?.max(0.0),
+        /// Shadow cast by the isolated subtree's alpha contour.
+        drop_shadow in drop_shadows: Option<DropShadow> [Dirty::PAINT] = None,
+        /// Backdrop blur radius in logical pixels.
         backdrop_blur in backdrop_blurs: f32 [Dirty::PAINT] = 0.0 => "backdrop-blur" => v.pixel_scalar()?,
     }
     optional {

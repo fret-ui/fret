@@ -44,7 +44,7 @@ fn copies_post_phase_b_geometry_into_the_isolated_pass() {
         bounds: rect,
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
-        color_matrix: None,
+        effect: None,
     });
     draw.push(DrawCmd::PopLayer);
     draw.push(DrawCmd::PopTransform);

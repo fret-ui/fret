@@ -325,13 +325,19 @@ impl Dag<'_> {
         }
     }
 
-    fn blur_radius(&self, symbols: &Symbols<'_>, op: &[u8; 8], cap: f32) -> Result<f32, LoadError> {
+    fn bounded_length(
+        &self,
+        symbols: &Symbols<'_>,
+        op: &[u8; 8],
+        min: f32,
+        cap: f32,
+    ) -> Result<f32, LoadError> {
         let Some((TY_LENGTH_ID, bits)) = self.scalar(symbols, op)? else {
             return Ok(cap);
         };
         let (unit, bits) = length_parts(bits);
         let radius = f32::from_bits(bits);
-        if !matches!(unit, LEN_TAG_DP | LEN_TAG_PX) || !(0.0..=cap).contains(&radius) {
+        if !matches!(unit, LEN_TAG_DP | LEN_TAG_PX) || !(min..=cap).contains(&radius) {
             return Err(BOUNDS);
         }
         Ok(radius)
@@ -361,7 +367,13 @@ fn read_bindings(
             let name = symbols.name(u32_at(record, 8)?)?;
             if matches!(
                 name,
-                b"backdrop_blur" | b"box_shadow" | b"isolation" | b"blend_mode"
+                b"backdrop_blur"
+                    | b"filter_blur"
+                    | b"drop_shadow"
+                    | b"box_shadow"
+                    | b"isolation"
+                    | b"blend_mode"
+                    | b"mask"
             ) {
                 composite_properties.insert(
                     u32_at(SafeBytes(refs), 0)? as usize,
@@ -387,22 +399,47 @@ fn read_bindings(
         let dag = dags.get(id)?;
         let result = dag.ops.last().ok_or(INVALID)?;
         let (offscreen, radius) = match name {
-            b"backdrop_blur" => {
-                let radius =
-                    dag.blur_radius(symbols, result, profile.max_mod_blur_radius_dp.min(64.0))?;
+            b"backdrop_blur" | b"filter_blur" => {
+                let radius = dag.bounded_length(
+                    symbols,
+                    result,
+                    0.0,
+                    profile.max_mod_blur_radius_dp.min(64.0),
+                )?;
                 (radius > 0.0, radius)
             }
             b"box_shadow" => {
                 let radius = blur_slot.map_or(Ok(0.0), |slot| {
-                    dag.blur_radius(symbols, dag.field(slot)?, 64.0)
+                    dag.bounded_length(symbols, dag.field(slot)?, 0.0, 64.0)
                 })?;
                 (radius > 0.0, radius)
             }
-            b"isolation" | b"blend_mode" => {
-                let default = if name == b"isolation" {
-                    b"auto".as_slice()
+            b"drop_shadow" => {
+                use fret_loader::schema::text_shadow_record::{BLUR_4, X_4, Y_4};
+                if dag
+                    .scalar(symbols, result)?
+                    .is_some_and(|(ty, _)| ty == TY_NULL_LITERAL)
+                {
+                    (false, 0.0)
                 } else {
-                    b"normal".as_slice()
+                    let cap = profile.max_mod_blur_radius_dp.min(64.0);
+                    let radius = if let Ok(blur) = dag.field(BLUR_4 as u32) {
+                        let radius = dag.bounded_length(symbols, blur, 0.0, cap)?;
+                        for slot in [X_4, Y_4] {
+                            dag.bounded_length(symbols, dag.field(slot as u32)?, -32.0, 32.0)?;
+                        }
+                        radius
+                    } else {
+                        cap
+                    };
+                    (true, radius)
+                }
+            }
+            b"isolation" | b"blend_mode" | b"mask" => {
+                let default: &[u8] = match name {
+                    b"isolation" => b"auto",
+                    b"mask" => b"none",
+                    _ => b"src_over",
                 };
                 let offscreen = dag
                     .scalar(symbols, result)?

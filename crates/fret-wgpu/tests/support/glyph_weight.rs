@@ -215,7 +215,7 @@ fn dim_text_uses_perceptual_weight_at_both_srgb_layer_opacities() {
                     opacity,
                     blend_mode: BlendMode::SrcOver,
                     bounds: Rect::new(HALF as f32, y, ROW_HEIGHT as f32, ROW_HEIGHT as f32),
-                    color_matrix: None,
+                    effect: None,
                 });
             }
             list.push_glyph_run_at(&[glyph], foreground, (HALF as f32, y));
@@ -329,7 +329,7 @@ fn software_srgb_glyphs_keep_the_same_coverage_in_isolated_layers() {
             opacity,
             blend_mode: BlendMode::SrcOver,
             bounds: Rect::new(x, 0.0, 32.0, 32.0),
-            color_matrix: None,
+            effect: None,
         });
         list.push_glyph_run_at(&[glyph], ink, (x, 0.0));
         list.push(DrawCmd::PopLayer);
@@ -395,7 +395,7 @@ fn hdr_glyph_display_transfer_preserves_white_and_matches_isolated_edges() {
         opacity: 1.0,
         blend_mode: BlendMode::SrcOver,
         bounds: Rect::new(HALF as f32, 0.0, HALF as f32, 48.0),
-        color_matrix: None,
+        effect: None,
     });
     list.push_glyph_run_at(&glyphs, Color::WHITE, (HALF as f32, 0.0));
     list.push(DrawCmd::PopLayer);

@@ -1091,7 +1091,12 @@ impl WgpuUiRenderer {
             geometry.batcher.invalidate();
             pins.clear();
         })?;
-        if !self.capabilities.backdrop && !geometry.backdrops.is_empty() {
+        let destination_reads = geometry
+            .layers
+            .draws
+            .iter()
+            .any(|layer| layer.pixels.is_some() && layer.blend_mode.reads_destination());
+        if !self.capabilities.backdrop && (!geometry.backdrops.is_empty() || destination_reads) {
             geometry.batcher.invalidate();
             pins.clear();
             return Err(RenderError::UnsupportedBackdropTarget);
@@ -1178,7 +1183,7 @@ impl WgpuUiRenderer {
         let mut backdrop_ct = 0;
         let mut captures_in_layer = false;
         let mut scene_layers = [false; 2];
-        let mut scene_masks = [false; 2];
+        let mut scene_masks = [false; 4];
         let mut filtered_scene_coverage = false;
         let mut indexed_paint = [false; 2];
         for (index, batch) in geometry.batcher.batches.iter().enumerate() {
@@ -1252,13 +1257,16 @@ impl WgpuUiRenderer {
                         .layers
                         .bind_batches(id, index, &geometry.batcher.batches);
                     let pixels = layer.pixels;
-                    let uses_parent_scene = layer.uses_parent_scene();
+                    let composites_scene = layer.composites_scene();
+                    if pixels.is_some() && layer.effect.is_spatial() {
+                        self.ensure_filter_pipelines();
+                    }
                     let mode = layer.blend_mode;
                     let parent = layer.parent;
                     let filtered = layer.is_filtered();
                     if pixels.is_none() {
                         stats.draw_calls -= 1;
-                    } else if uses_parent_scene {
+                    } else if composites_scene {
                         scene_layers[usize::from(filtered)] = true;
                         filtered_scene_coverage |= filtered
                             && parent.checked_sub(1).is_some_and(|parent| {
@@ -1270,9 +1278,12 @@ impl WgpuUiRenderer {
                         let parent_uses_scene = parent.checked_sub(1).is_some_and(|parent| {
                             geometry.layers.draws[parent as usize].uses_parent_scene()
                         });
-                        let scene_mask = parent_uses_scene && mode == BlendMode::DstIn;
+                        let scene_mask = parent_uses_scene && mode.is_destination_mask();
                         if scene_mask {
-                            scene_masks[usize::from(filtered)] = true;
+                            scene_masks
+                                [super::BackdropPipelines::scene_mask_index(mode, filtered)] = true;
+                        } else if parent_uses_scene && mode == BlendMode::SrcIn {
+                            self.ensure_layer_blend(batch_target, BlendMode::DstIn, filtered);
                         } else if parent_uses_scene && filtered && mode != BlendMode::SrcOver {
                             self.ensure_layer_blend(batch_target, BlendMode::SrcOver, true);
                         }
@@ -1294,7 +1305,7 @@ impl WgpuUiRenderer {
             };
             state.resources.push(resources);
         }
-        if backdrop_ct == 0 {
+        if backdrop_ct == 0 && !destination_reads {
             state.backdrop = None;
         } else {
             self.ensure_backdrop_pipelines(
@@ -1324,12 +1335,12 @@ impl WgpuUiRenderer {
                 && backdrop_ct == 0
                 && matches!(geometry.layers.draws.as_slice(), [layer]
                     if layer.parent == 0 && layer.pixels.is_some()
-                        && layer.blend_mode == fret_render::BlendMode::SrcOver && !layer.is_filtered())
+                        && layer.blend_mode == fret_render::BlendMode::SrcOver && layer.effect.is_identity())
                 && state.resources.iter().all(|resource| {
                     matches!(resource, BatchResources::Quad | BatchResources::Layer(0))
                 });
             layers.resize(geometry.layers.count(), cacheable);
-            layers.retire_replaced(&geometry.layers.draws);
+            layers.retire_replaced(&geometry.layers.draws, signature.scale, target);
         }
         let paint_uploads = self
             .stage_paint(
@@ -2053,7 +2064,7 @@ fn clipped_layer_with_an_icon_collects_once_when_admission_fits() {
         bounds,
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
-        color_matrix: None,
+        effect: None,
     });
     list.push_icon(
         &Icon::new([IconPath::new("M2 2H22V22H2Z", IconStyle::Fill)]),

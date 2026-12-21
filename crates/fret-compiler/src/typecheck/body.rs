@@ -1016,6 +1016,17 @@ impl Checker<'_> {
         self.body_with_handlers(site, env, body, None);
     }
 
+    fn check_mask_blend(&mut self, site: Site, node: &SyntaxNode, (mask, blend): (bool, bool)) {
+        if mask && blend {
+            self.error(
+                site,
+                node,
+                "E205",
+                "a non-.none mask conflicts with an explicit blend_mode on this branch",
+            );
+        }
+    }
+
     fn body_with_handlers(
         &mut self,
         site: Site,
@@ -1023,6 +1034,21 @@ impl Checker<'_> {
         body: &SyntaxNode,
         mut handlers: Option<&mut Vec<(ast::On, Env)>>,
     ) {
+        let mut mask_blend = std::mem::take(&mut env.mask_blend);
+        let inherited_conflict = body.kind() == K::WhenBlock && mask_blend.0 && mask_blend.1;
+        for prop in body.children().filter_map(ast::Property::cast) {
+            match prop.key().map(|name| key(&name)).as_deref() {
+                Some("mask") => {
+                    mask_blend.0 = !matches!(prop.value().and_then(structure::ungroup),
+                        Some(ast::Expr::DotEnum(dot)) if dot.member().is_some_and(|name| name.text() == "none"));
+                }
+                Some("blend_mode") => mask_blend.1 = true,
+                _ => {}
+            }
+        }
+        if !inherited_conflict {
+            self.check_mask_blend(site, body, mask_blend);
+        }
         for item in body.children() {
             match item.kind() {
                 K::Let => {
@@ -1061,6 +1087,7 @@ impl Checker<'_> {
                             }
                             self.emit_value(site, when.syntax(), "when", value, None);
                         }
+                        nested.mask_blend = mask_blend;
                         self.body(site, &mut nested, when.syntax());
                     }
                 }

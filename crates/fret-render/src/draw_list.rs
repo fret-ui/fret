@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     BackgroundClip, BgImagePayloadIndex, BlendMode, BorderStyle, BoxShadow, ClipContour,
-    ClipPolygon, ClipShape, ColorMatrix, GradientPayloadIndex, GradientStop, GradientView, Icon,
+    ClipPolygon, ClipShape, GradientPayloadIndex, GradientStop, GradientView, Icon, LayerEffect,
     NineSliceStyle, PaintPayloadBuffer, PixelSnap, QuadDecoration, QuadDecorationView,
     SpriteRadialFill,
     types::{
@@ -82,7 +82,7 @@ pub struct QuadDecorationId(NonZeroU32);
 
 /// Frame-local reference to a layer filter in the same [`DrawList`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ColorMatrixId(NonZeroU32);
+pub struct LayerEffectId(NonZeroU32);
 
 #[derive(Debug, Clone, Copy)]
 struct SideRange {
@@ -331,8 +331,8 @@ pub enum DrawCmd {
         blend_mode: BlendMode,
         /// Sizing hint for the layer in local logical pixels.
         bounds: Rect,
-        /// Optional linear color filter in the same draw list.
-        color_matrix: Option<ColorMatrixId>,
+        /// Optional filters in the same draw list. The renderer expands the crop for them.
+        effect: Option<LayerEffectId>,
     },
     /// Composite the most recent isolated layer once, in paint order.
     PopLayer,
@@ -358,7 +358,7 @@ pub struct DrawList {
     decorations: Vec<QuadDecorationRecord>,
     box_shadows: Vec<BoxShadow>,
     gradient_stops: Vec<GradientStop>,
-    color_matrices: Vec<ColorMatrix>,
+    layer_effects: Vec<LayerEffect>,
     quad_paint: Vec<QuadPaintRecord>,
     texture_paint: Vec<TexturePaintRecord>,
     clip_polygons: Vec<ClipPolygon>,
@@ -427,7 +427,7 @@ impl Clone for DrawList {
             decorations: self.decorations.clone(),
             box_shadows: self.box_shadows.clone(),
             gradient_stops: self.gradient_stops.clone(),
-            color_matrices: self.color_matrices.clone(),
+            layer_effects: self.layer_effects.clone(),
             quad_paint: self.quad_paint.clone(),
             texture_paint: self.texture_paint.clone(),
             clip_polygons: self.clip_polygons.clone(),
@@ -461,7 +461,7 @@ impl DrawList {
             decorations: Vec::new(),
             box_shadows: Vec::new(),
             gradient_stops: Vec::new(),
-            color_matrices: Vec::new(),
+            layer_effects: Vec::new(),
             quad_paint: Vec::new(),
             texture_paint: Vec::new(),
             clip_polygons: Vec::new(),
@@ -561,16 +561,16 @@ impl DrawList {
         QuadDecorationId(id)
     }
 
-    /// Returns the filter referenced by an isolated layer.
-    pub fn color_matrix(&self, id: ColorMatrixId) -> Option<&ColorMatrix> {
-        self.color_matrices.get(id.0.get() as usize - 1)
+    /// Returns the effect referenced by an isolated layer.
+    pub fn layer_effect(&self, id: LayerEffectId) -> Option<&LayerEffect> {
+        self.layer_effects.get(id.0.get() as usize - 1)
     }
 
-    /// Stores a filter outside the compact command stream.
-    pub fn push_color_matrix(&mut self, matrix: ColorMatrix) -> ColorMatrixId {
-        let id = push_side_record(&mut self.color_matrices, matrix);
+    /// Stores an effect outside the compact command stream.
+    pub fn push_layer_effect(&mut self, effect: LayerEffect) -> LayerEffectId {
+        let id = push_side_record(&mut self.layer_effects, effect.sanitized());
         self.bump_revision();
-        ColorMatrixId(id)
+        LayerEffectId(id)
     }
 
     /// Returns the quad paint referenced by this ID, if present in the list.
@@ -1026,7 +1026,7 @@ impl DrawList {
         self.decorations.clear();
         self.box_shadows.clear();
         self.gradient_stops.clear();
-        self.color_matrices.clear();
+        self.layer_effects.clear();
         self.quad_paint.clear();
         self.texture_paint.clear();
         self.clip_polygons.clear();
@@ -1065,7 +1065,7 @@ impl DrawList {
             decorations => 0,
             box_shadows => 0,
             gradient_stops => 0,
-            color_matrices => 0,
+            layer_effects => 0,
             quad_paint => 0,
             texture_paint => 0,
             clip_polygons => 0,
@@ -1278,14 +1278,24 @@ impl DrawList {
                 opacity,
                 blend_mode,
                 bounds,
-                color_matrix,
+                effect,
             } => {
                 opacity.to_bits().hash(hash);
                 blend_mode.hash(hash);
                 hash.write(bytemuck::bytes_of(bounds));
-                color_matrix.is_some().hash(hash);
-                if let Some(matrix) = color_matrix.and_then(|id| self.color_matrix(id)) {
-                    hash.write(bytemuck::bytes_of(&matrix.rows));
+                effect.is_some().hash(hash);
+                if let Some(effect) = effect.and_then(|id| self.layer_effect(id)) {
+                    effect.blur.to_bits().hash(hash);
+                    effect.color_matrix.is_some().hash(hash);
+                    if let Some(matrix) = effect.color_matrix {
+                        hash.write(bytemuck::bytes_of(&matrix.rows));
+                    }
+                    effect.drop_shadow.is_some().hash(hash);
+                    if let Some(shadow) = effect.drop_shadow {
+                        hash.write(bytemuck::bytes_of(&shadow.offset));
+                        shadow.blur.to_bits().hash(hash);
+                        hash.write(bytemuck::bytes_of(&shadow.color));
+                    }
                 }
             }
             DrawCmd::RenderSlot { id, bounds } => {
@@ -1710,7 +1720,7 @@ mod tests {
             bounds,
             opacity: 0.5,
             blend_mode: BlendMode::SrcOver,
-            color_matrix: None,
+            effect: None,
         };
         let mut destination = DrawList::new();
         destination.push_quad(
@@ -1979,13 +1989,17 @@ mod tests {
             BlendMode::Lighten,
             BlendMode::Subtract,
             BlendMode::DstIn,
+            BlendMode::DstOut,
+            BlendMode::SrcIn,
+            BlendMode::Difference,
+            BlendMode::Exclusion,
         ] {
             list.clear();
             list.push(DrawCmd::PushLayer {
                 opacity: 0.75,
                 blend_mode,
                 bounds: Rect::new(0.0, 0.0, 4.0, 4.0),
-                color_matrix: None,
+                effect: None,
             });
             list.push(DrawCmd::PopLayer);
             assert!(list.is_balanced());
@@ -2180,7 +2194,42 @@ mod tests {
     }
 
     #[test]
-    fn frame_reuses_flat_decoration_ranges_and_matrix_ids() {
+    fn replay_remaps_layer_effects_and_restores_the_side_table_on_failure() {
+        let effect = LayerEffect::default()
+            .with_blur(2.0)
+            .with_color_matrix(crate::ColorMatrix::grayscale(1.0))
+            .with_drop_shadow(crate::DropShadow::new([1.0, -2.0], 3.0, Color::BLACK));
+        let mut source = DrawList::new();
+        let id = source.push_layer_effect(effect);
+        source.push(DrawCmd::PushLayer {
+            opacity: 0.5,
+            blend_mode: BlendMode::Exclusion,
+            bounds: Rect::new(5.0, 5.0, 8.0, 8.0),
+            effect: Some(id),
+        });
+        source.push(DrawCmd::PopLayer);
+        let mut destination = DrawList::new();
+        assert_eq!(destination.push_layer_effect(LayerEffect::default()), id);
+        destination.append_remapped(&source, None, |id| id).unwrap();
+        let DrawCmd::PushLayer {
+            effect: Some(replayed),
+            ..
+        } = destination.commands()[0]
+        else {
+            panic!("expected an isolated filtered layer");
+        };
+        assert_ne!(replayed, id);
+        assert_eq!(destination.layer_effect(replayed), Some(&effect));
+        source.push(DrawCmd::PopLayer);
+        let before = destination.layer_effects.len();
+        assert!(destination.append_remapped(&source, None, |id| id).is_err());
+        assert_eq!(destination.layer_effects.len(), before);
+        assert!(destination.is_balanced());
+        assert!(size_of::<DrawCmd>() <= 64);
+    }
+
+    #[test]
+    fn frame_reuses_flat_decoration_ranges_and_effect_ids() {
         let decoration = QuadDecoration {
             shadows: (0..5).map(|_| BoxShadow::default()).collect(),
             gradient: Some(Gradient::Linear {
@@ -2198,14 +2247,14 @@ mod tests {
         let mut list = DrawList::new();
         let first = list.push_decoration(&decoration);
         let next = list.push_decoration(&decoration);
-        let matrix = ColorMatrix::brightness(1.2);
-        let filter = list.push_color_matrix(matrix);
+        let effect = LayerEffect::default().with_color_matrix(crate::ColorMatrix::brightness(1.2));
+        let filter = list.push_layer_effect(effect);
         let capacities = |list: &DrawList| {
             [
                 list.decorations.capacity(),
                 list.box_shadows.capacity(),
                 list.gradient_stops.capacity(),
-                list.color_matrices.capacity(),
+                list.layer_effects.capacity(),
             ]
         };
         let warmed = capacities(&list);
@@ -2215,11 +2264,11 @@ mod tests {
         assert!(std::ptr::eq(gradient.stops(), &list.gradient_stops[6..12]));
         list.clear();
         assert_eq!(list.decoration(first), None);
-        assert_eq!(list.color_matrix(filter), None);
+        assert_eq!(list.layer_effect(filter), None);
         assert_eq!(list.push_decoration(&decoration), first);
         assert_eq!(list.push_decoration(&decoration), next);
-        assert_eq!(list.push_color_matrix(matrix), filter);
-        assert_eq!(list.color_matrix(filter), Some(&matrix));
+        assert_eq!(list.push_layer_effect(effect), filter);
+        assert_eq!(list.layer_effect(filter), Some(&effect));
         assert_eq!(capacities(&list), warmed);
     }
 

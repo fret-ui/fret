@@ -111,7 +111,7 @@ fn reusable_empty_payload_validates_glyph_ranges_and_skips_empty_runs() {
         opacity: 0.75,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     list.push_glyph_pass(
         GlyphRunSource::Text { start: 0, count: 0 },
@@ -143,7 +143,7 @@ fn w2a_slot_inside_even_a_hidden_layer_is_an_error() {
         opacity: 0.0,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     list.push(DrawCmd::RenderSlot { id: 4, bounds });
     list.push(DrawCmd::PopLayer);

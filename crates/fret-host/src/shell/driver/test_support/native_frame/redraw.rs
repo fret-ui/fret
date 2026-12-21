@@ -73,7 +73,7 @@ fn static_gpu_redraw_publishes_recorded_stats_until_glyphs_settle() {
         opacity: 0.75,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     let icon = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
     list.push_icon(&icon, Rect::new(8.0, 8.0, 12.0, 12.0), Color::WHITE);

@@ -379,7 +379,7 @@ fn matrix_isolation_and_backdrop_saturation_remain_separate_paint_operations() {
     extract_draw_list(&tree, node, &mut text, &mut cache, 1.0, &mut list);
     let [
         DrawCmd::PushLayer {
-            color_matrix: Some(filter),
+            effect: Some(filter),
             ..
         },
         DrawCmd::BackdropBlur {
@@ -394,7 +394,11 @@ fn matrix_isolation_and_backdrop_saturation_remain_separate_paint_operations() {
             list.commands()
         );
     };
-    assert_eq!(list.color_matrix(*filter), Some(&matrix));
+    assert_eq!(
+        list.layer_effect(*filter)
+            .and_then(|effect| effect.color_matrix.as_ref()),
+        Some(&matrix)
+    );
 
     tree.set_color_matrix(node, Some(ColorMatrix::IDENTITY))
         .unwrap();

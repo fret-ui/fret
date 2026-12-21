@@ -829,7 +829,7 @@ impl WgpuUiRenderer {
                     continue;
                 }
                 let filtered = layer.is_filtered();
-                if !target.coverage_only && layer.uses_parent_scene() {
+                if !target.coverage_only && layer.composites_scene() {
                     layer_blend = Some(
                         self.backdrop_pipelines
                             .as_ref()
@@ -838,21 +838,25 @@ impl WgpuUiRenderer {
                     );
                 } else if target.scene_underlay
                     && !target.coverage_only
-                    && layer.blend_mode == BlendMode::DstIn
+                    && layer.blend_mode.is_destination_mask()
                 {
                     layer_blend = Some(
                         self.backdrop_pipelines
                             .as_ref()
                             .expect("backdrop pipelines")
-                            .scene_dst_in(filtered),
+                            .scene_mask(layer.blend_mode, filtered),
                     );
                 } else {
-                    let mode = if target.coverage_only && layer.blend_mode != BlendMode::DstIn {
-                        BlendMode::SrcOver
+                    let mode = if target.coverage_only {
+                        match layer.blend_mode {
+                            BlendMode::SrcIn => BlendMode::DstIn,
+                            mode if mode.is_destination_mask() => mode,
+                            _ => BlendMode::SrcOver,
+                        }
                     } else {
                         layer.blend_mode
                     };
-                    let filtered = filtered && !(target.coverage_only && layer.uses_parent_scene());
+                    let filtered = filtered && !(target.coverage_only && layer.composites_scene());
                     if mode != BlendMode::SrcOver || filtered {
                         layer_blend = Some(&self.layer_pipelines[&(target.key, mode, filtered)]);
                     }
@@ -975,7 +979,7 @@ impl WgpuUiRenderer {
                         let layer = state.layers.as_ref().expect("layer state").textures[*id]
                             .as_ref()
                             .expect("prepared layer texture");
-                        if target.coverage_only && draw.uses_parent_scene() && draw.is_filtered() {
+                        if target.coverage_only && draw.composites_scene() && draw.is_filtered() {
                             let coverage_pipeline = self
                                 .backdrop_pipelines
                                 .as_ref()
@@ -988,15 +992,17 @@ impl WgpuUiRenderer {
                                 layer_blend.map_or(&pipelines.external, |blend| &blend.first),
                             );
                             let binding = if target.coverage_only {
-                                layer
-                                    .coverage
-                                    .as_ref()
-                                    .map_or(&layer.binding, |mask| &mask.binding)
-                            } else if target.scene_underlay && draw.blend_mode == BlendMode::DstIn {
+                                if draw.composites_scene() {
+                                    &layer.coverage.as_ref().expect("scene coverage").binding
+                                } else {
+                                    layer.coverage_source.as_ref().unwrap_or(&layer.binding)
+                                }
+                            } else if target.scene_underlay && draw.blend_mode.is_destination_mask()
+                            {
                                 layer
                                     .scene_mask_binding
                                     .as_ref()
-                                    .expect("scene-backed DstIn binding")
+                                    .expect("scene-backed mask binding")
                             } else {
                                 &layer.binding
                             };

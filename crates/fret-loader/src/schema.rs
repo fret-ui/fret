@@ -219,6 +219,12 @@ pub enum BuiltinProp {
     RadiusBottomEnd,
     /// Backdrop blur radius (`backdrop_blur`).
     BackdropBlur,
+    /// Declarative alpha mask (`mask`).
+    Mask,
+    /// Foreground Gaussian blur (`filter_blur`).
+    FilterBlur,
+    /// Alpha-contour subtree shadow (`drop_shadow`).
+    DropShadow,
     /// Backdrop saturation multiplier (`backdrop_saturation`).
     BackdropSaturation,
     /// Outer/inset box shadows (`box_shadow`).
@@ -695,6 +701,9 @@ impl_builtin_props! {
         (RadiusBottomStart, "radius_bottom_start"),
         (RadiusBottomEnd, "radius_bottom_end"),
         (BackdropBlur, "backdrop_blur"),
+        (Mask, "mask"),
+        (FilterBlur, "filter_blur"),
+        (DropShadow, "drop_shadow"),
         (BackdropSaturation, "backdrop_saturation"),
         (BoxShadow, "box_shadow"),
         (ClipPath, "clip_path"),
@@ -884,8 +893,8 @@ impl BuiltinProp {
                 CAP_PAINT
             }
             Border | BorderStart | BorderEnd | BorderTop | BorderBottom => CAP_PAINT | CAP_LAYOUT,
-            BackdropBlur | BackdropSaturation | BoxShadow | ClipPath | BlendMode | Isolation
-            | ColorMatrix | Filter => CAP_COMPOSITE,
+            BackdropBlur | FilterBlur | DropShadow | Mask | BackdropSaturation | BoxShadow
+            | ClipPath | BlendMode | Isolation | ColorMatrix | Filter => CAP_COMPOSITE,
             Color | FontFamily | FontSize | FontWeight | LineHeight | TextAlign | FontStyle
             | FontNumeric | LetterSpacing | Lang | OverflowWrap | TextStyle | MaxLines
             | Truncate | TextOutline | TextShadow | VisibleRatio | VisibleChars
@@ -1084,6 +1093,9 @@ impl BuiltinProp {
                 | RadiusBottomStart
                 | RadiusBottomEnd
                 | BackdropBlur
+                | FilterBlur
+                | DropShadow
+                | Mask
                 | BackdropSaturation
                 | BoxShadow
                 | ClipPath
@@ -1615,7 +1627,7 @@ define_keyword_enum! {
     /// Closed keyword domain for `blend_mode`.
     pub enum BlendModeKeyword {
         /// Standard source-over compositing.
-        Normal => "normal",
+        SrcOver => "src_over",
         /// Multiply blend mode.
         Multiply => "multiply",
         /// Screen blend mode.
@@ -1630,6 +1642,26 @@ define_keyword_enum! {
         Subtract => "subtract",
         /// Destination-in alpha masking.
         DstIn => "dst_in",
+        /// Destination-out alpha masking.
+        DstOut => "dst_out",
+        /// Source-in alpha compositing.
+        SrcIn => "src_in",
+        /// Absolute difference of overlapping straight colors.
+        Difference => "difference",
+        /// Exclusion contrast compositing.
+        Exclusion => "exclusion",
+    }
+}
+
+define_keyword_enum! {
+    /// Closed keyword domain for declarative subtree masks.
+    pub enum MaskKeyword {
+        /// Leave the authored blend mode unchanged.
+        None => "none",
+        /// Keep the destination within the subtree alpha.
+        Clip => "clip",
+        /// Remove the destination within the subtree alpha.
+        Invert => "invert",
     }
 }
 
@@ -3037,6 +3069,8 @@ pub mod text_shadow_record {
     pub const X_4: usize = 2;
     /// Alphabetical 4-field layout `{ blur, color, x, y }`: index of `y`.
     pub const Y_4: usize = 3;
+    /// Field names shared by the canonical four-slot text and contour shadows.
+    pub const FIELDS_4: &[&str] = &["blur", "color", "x", "y"];
     /// Alphabetical 3-field layout `{ color, x, y }`: index of `color`.
     pub const COLOR_3: usize = 0;
     /// Alphabetical 3-field layout `{ color, x, y }`: index of `x`.
@@ -3215,6 +3249,7 @@ mod tests {
         check_enum!(SelfAlignKeyword);
         check_enum!(AnchorKeyword);
         check_enum!(BlendModeKeyword);
+        check_enum!(MaskKeyword);
         check_enum!(IsolationKeyword);
         check_enum!(TextAlignKeyword);
         check_enum!(FontStyleKeyword);

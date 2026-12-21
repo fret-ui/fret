@@ -240,7 +240,7 @@ impl DopesheetRenderer {
                 opacity,
                 blend_mode: BlendMode::SrcOver,
                 bounds: visible,
-                color_matrix: None,
+                effect: None,
             });
         }
         append(out, &layer.base);
