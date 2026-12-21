@@ -29,6 +29,7 @@ impl Checker<'_> {
                 owner: 0,
                 scope: Scope::Component,
                 pseudo: false,
+                scroll: false,
                 reach: None,
             };
             for item in m.ast.items() {
@@ -179,6 +180,7 @@ impl Checker<'_> {
                 owner: 0,
                 scope: Scope::Component,
                 pseudo: false,
+                scroll: false,
                 reach: Some(projection::Reach::Declaration((
                     module,
                     item.syntax().range().start,
@@ -277,6 +279,7 @@ impl Checker<'_> {
                 owner: 0,
                 scope,
                 pseudo: false,
+                scroll: false,
                 reach: None,
             },
             node,
@@ -584,6 +587,7 @@ impl Checker<'_> {
             owner: 0,
             scope: Scope::Component,
             pseudo: false,
+            scroll: false,
             reach: None,
         };
         let start = component.syntax().range().start;
@@ -1041,10 +1045,12 @@ impl Checker<'_> {
                 }
                 K::WhenBlock => {
                     if let Some(when) = ast::WhenBlock::cast(item) {
+                        let mut nested = env.clone();
                         if let Some(value) = when
                             .condition()
-                            .and_then(|e| self.condition(site.with_pseudo(), env, e))
+                            .and_then(|e| self.condition(site.with_pseudo().with_scroll(), env, e))
                         {
+                            nested.scroll_guard |= reads_scroll(&value);
                             if site.scope == Scope::Override
                                 && self.role == PackageRole::Mod
                                 && value.preorder().any(|expr| {
@@ -1055,7 +1061,7 @@ impl Checker<'_> {
                             }
                             self.emit_value(site, when.syntax(), "when", value, None);
                         }
-                        self.body(site, &mut env.clone(), when.syntax());
+                        self.body(site, &mut nested, when.syntax());
                     }
                 }
                 K::Track => {
@@ -1113,8 +1119,22 @@ impl Checker<'_> {
                 if let Some(prop) = ast::Property::cast(item)
                     && let (Some(n), Some(value)) = (prop.key(), prop.value())
                 {
-                    let n = key(&n);
+                    let n = match key(&n).as_str() {
+                        "translate_x" => "x".to_owned(),
+                        "translate_y" => "y".to_owned(),
+                        n => n.to_owned(),
+                    };
                     let properties = env.node_properties.unwrap_or(NodeProperties::STYLES);
+                    let scroll_style = scroll_style_property(&n)
+                        && properties.catalog_property(self.catalogs, &n).is_none()
+                        && properties
+                            .controller
+                            .and_then(|control| control.property(&n))
+                            .is_none_or(|property| matches!(property, NativeProperty::Style));
+                    if env.scroll_guard && !scroll_style {
+                        self.error(site, prop.syntax(), "E205", SCROLL_PHASE);
+                        return;
+                    }
                     if !self.validate_property(site, prop.syntax(), properties, &n) {
                         return;
                     }
@@ -1183,6 +1203,11 @@ impl Checker<'_> {
                             } else {
                                 None
                             };
+                            let site = if scroll_style {
+                                site.with_scroll()
+                            } else {
+                                site
+                            };
                             self.property(site, env, &n, value, expected, true)
                         }
                     } else {
@@ -1204,6 +1229,12 @@ impl Checker<'_> {
                 if let Some(directive) = ast::DirectiveAttachment::cast(item.clone())
                     .or_else(|| ast::Directive::cast(item).and_then(|d| d.attachment()))
                 {
+                    if env.scroll_guard
+                        && directive.builtin() != Some(fret_syntax::BuiltinDirective::Material)
+                    {
+                        self.error(site, directive.syntax(), "E205", SCROLL_PHASE);
+                        return;
+                    }
                     self.directive(site, env, &directive);
                 }
             }

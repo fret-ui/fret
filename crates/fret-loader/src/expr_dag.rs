@@ -56,7 +56,7 @@ pub const OP_LIST_LEN: u8 = 0x11;
 pub const OP_IS_VARIANT: u8 = 0x12;
 pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-// Parameter and host-state extension opcodes: 0x14..=0x20
+// Parameter and live-state extension opcodes: 0x14..=0x21
 pub const OP_LOAD_PARAM: u8 = 0x14;
 pub const OP_LOAD_EXTERN: u8 = 0x15;
 pub const OP_LOAD_STATE: u8 = 0x16;
@@ -70,6 +70,7 @@ pub const OP_RICH_SPAN: u8 = 0x1D;
 pub const OP_BUILD_RICH_TEXT: u8 = 0x1E;
 pub const OP_WRAP_SECRET: u8 = 0x1F;
 pub const OP_FORMAT: u8 = 0x20;
+pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21;
 
 // Frozen v1 scalar modes. These are immediates in arg_c when c_is_reg is clear.
 pub const ARITH_ADD: u16 = 0;
@@ -681,7 +682,7 @@ pub fn verify_single_flat_expr_dag(
             .ok_or(LoadError::InvalidExprDagTopology)?;
 
         let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
-        let is_app_op = (OP_LOAD_PARAM..=OP_FORMAT).contains(&opcode);
+        let is_app_op = (OP_LOAD_PARAM..=OP_LOAD_SCROLL_PROGRESS).contains(&opcode);
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -881,6 +882,20 @@ pub fn verify_single_flat_expr_dag(
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 source_ty_of(opcode, arg_a, 0).ok_or(LoadError::InvalidExprDagTopology)?
+            }
+            OP_LOAD_SCROLL_PROGRESS => {
+                if role != BundleRole::App
+                    || a_is_reg
+                    || b_is_reg
+                    || c_is_reg
+                    || arg_a > 1
+                    || arg_b != 0
+                    || arg_c != 0
+                    || source_ty_of(opcode, arg_a, 0) != Some(TY_RATIO_ID)
+                {
+                    return Err(LoadError::InvalidExprDagTopology);
+                }
+                TY_RATIO_ID
             }
             OP_SELECT => {
                 let (Some(ta), Some(tb)) = (ty_a, ty_b) else {

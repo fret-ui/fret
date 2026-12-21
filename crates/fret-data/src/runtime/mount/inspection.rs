@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use fret_core::{NodeId, PathId, PseudoState, UiTree};
 use fret_loader::{
     OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N,
-    OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC,
+    OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE, OP_LOAD_TOKEN,
+    TAINT_PUBLIC,
 };
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -642,7 +643,11 @@ impl MountedBundle {
                 origins.targets.push(WriteTarget::Extern(path));
                 return true;
             }
-            OP_LOAD_TOKEN | OP_LOAD_PSEUDO_STATE | OP_LOAD_CONTAINER | OP_LOAD_I18N
+            OP_LOAD_TOKEN
+            | OP_LOAD_PSEUDO_STATE
+            | OP_LOAD_CONTAINER
+            | OP_LOAD_SCROLL_PROGRESS
+            | OP_LOAD_I18N
             | OP_IS_PROVIDED => return true,
             OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {}
             _ => return false,

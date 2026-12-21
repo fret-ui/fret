@@ -158,6 +158,7 @@ struct Env {
     attached_component: Option<(u16, body::Axes)>,
     edited_input: Option<Expr>,
     edit_handler: EditHandler,
+    scroll_guard: bool,
 }
 
 impl Env {
@@ -194,6 +195,7 @@ struct Site {
     owner: u16,
     scope: Scope,
     pseudo: bool,
+    scroll: bool,
     reach: Option<projection::Reach>,
 }
 
@@ -213,7 +215,33 @@ impl Site {
             ..self
         }
     }
+
+    fn with_scroll(self) -> Self {
+        Self {
+            scroll: self.host_allowed(),
+            ..self
+        }
+    }
 }
+
+fn reads_scroll(value: &Expr) -> bool {
+    value.preorder().any(|expr| {
+        matches!(
+            expr.kind,
+            ExprKind::Load {
+                opcode: OP_LOAD_SCROLL_PROGRESS,
+                ..
+            }
+        )
+    })
+}
+
+fn scroll_style_property(name: &str) -> bool {
+    fret_loader::schema::BuiltinProp::from_name(name)
+        .is_some_and(fret_loader::schema::BuiltinProp::allows_scroll_progress)
+}
+
+const SCROLL_PHASE: &str = "scroll.progress_x and scroll.progress_y can only drive paint, composite, transform, or material properties";
 
 #[derive(Debug)]
 pub(crate) struct Owner {

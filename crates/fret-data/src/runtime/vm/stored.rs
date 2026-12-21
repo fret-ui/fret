@@ -1,6 +1,6 @@
 //! Owned values for mount storage and host action payloads.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use fret_core::{layout::Length, text::RichToken, value::UiValue};
 use fret_loader::*;
@@ -98,6 +98,23 @@ pub(super) fn encode(
     encoder.value(slot, 0)
 }
 
+/// Stores a public expression result, retaining storage for fixed-shape records.
+pub(super) fn update(
+    read: Read<'_, '_>,
+    slot: ValSlot<'_>,
+    tree: &impl ResolveText,
+    destination: &mut UiValue,
+) -> VmResult<()> {
+    let mut encoder = Encoder {
+        read,
+        tree,
+        allow_secret: false,
+        action_fields: None,
+        remaining: MAX_STORED_VALUES,
+    };
+    encoder.update(slot, destination, 0)
+}
+
 struct Encoder<'r, 'a, T> {
     read: Read<'r, 'a>,
     tree: &'r T,
@@ -107,6 +124,50 @@ struct Encoder<'r, 'a, T> {
 }
 
 impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
+    fn update(
+        &mut self,
+        slot: ValSlot<'a>,
+        destination: &mut UiValue,
+        depth: usize,
+    ) -> VmResult<()> {
+        if slot.ty.taint != TAINT_PUBLIC || depth >= MAX_DAG_LEN {
+            return Err(VmFault::Type);
+        }
+        if let UiValue::List(list) = destination
+            && let Some(items) = Arc::get_mut(list)
+        {
+            match slot.get()? {
+                Payload::Collection(collection)
+                    if !matches!(collection, Collection::Ui(value) if value.as_vector().is_some())
+                        && self.read.collection_len(slot)? == items.len() =>
+                {
+                    self.remaining = self.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
+                    for (index, item) in items.iter_mut().enumerate() {
+                        self.update(self.read.field(slot, index)?, item, depth + 1)?;
+                    }
+                    return Ok(());
+                }
+                Payload::Length(LengthValue::Linear([a, b, c, d, e, f, g, h])) => {
+                    if let [first, second] = items {
+                        *first = UiValue::Vec4([a, b, c, d]);
+                        *second = UiValue::Vec4([e, f, g, h]);
+                        return Ok(());
+                    }
+                }
+                Payload::Gradient(gradient) => {
+                    let gradient = gradient.project(self.read)?;
+                    if !update_gradient(gradient, items) {
+                        *destination = encode_gradient(gradient);
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        *destination = self.value(slot, depth)?;
+        Ok(())
+    }
+
     fn text(&self, text: Text<'a>) -> VmResult<UiValue> {
         if let Text::Shared(text) | Text::InlineShared { text, .. } = text {
             return Ok(UiValue::Str(text.clone()));
@@ -387,28 +448,54 @@ pub(super) fn decode_track(value: &UiValue, scope: Scope<'_>) -> VmResult<TrackV
     .checked(scope)
 }
 
-fn encode_gradient(value: GradientValue) -> UiValue {
+fn gradient_header(value: GradientValue) -> [UiValue; 3] {
     let kind = match value.kind {
         GradientKind::Linear => 0,
         GradientKind::Radial => 1,
         GradientKind::Conic => 2,
     };
-    let stops: Vec<_> = value
-        .stops()
-        .iter()
-        .map(|stop| {
-            list([
-                UiValue::Color(stop.color),
-                UiValue::F64(f64::from(stop.offset)),
-            ])
-        })
-        .collect();
-    list([
+    [
         UiValue::U64(kind),
         UiValue::F64(f64::from(value.angle)),
         UiValue::Vec2(value.center),
-        UiValue::List(stops.into()),
-    ])
+    ]
+}
+
+fn gradient_stop(stop: &GradientStop) -> [UiValue; 2] {
+    [
+        UiValue::Color(stop.color),
+        UiValue::F64(f64::from(stop.offset)),
+    ]
+}
+
+fn update_gradient(value: GradientValue, items: &mut [UiValue]) -> bool {
+    let [kind, angle, center, UiValue::List(stops)] = items else {
+        return false;
+    };
+    let Some(stops) = Arc::get_mut(stops).filter(|stops| stops.len() == value.stops().len()) else {
+        return false;
+    };
+    [*kind, *angle, *center] = gradient_header(value);
+    for (stored, stop) in stops.iter_mut().zip(value.stops()) {
+        if let UiValue::List(pair) = stored
+            && let Some([color, offset]) = Arc::get_mut(pair)
+        {
+            [*color, *offset] = gradient_stop(stop);
+        } else {
+            *stored = list(gradient_stop(stop));
+        }
+    }
+    true
+}
+
+fn encode_gradient(value: GradientValue) -> UiValue {
+    let [kind, angle, center] = gradient_header(value);
+    let stops: Vec<_> = value
+        .stops()
+        .iter()
+        .map(|stop| list(gradient_stop(stop)))
+        .collect();
+    list([kind, angle, center, UiValue::List(stops.into())])
 }
 
 pub(super) fn decode_gradient(value: &UiValue, scope: Scope<'_>) -> VmResult<GradientValue> {

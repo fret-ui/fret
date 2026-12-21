@@ -376,6 +376,7 @@ impl MountCommitPipeline {
                 }
             }
         }
+        mount.publish_scroll_progress(tree, store)?;
         Self::finish(mount, tree, store);
         Ok(())
     }

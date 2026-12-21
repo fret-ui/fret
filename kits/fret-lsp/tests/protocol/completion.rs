@@ -199,6 +199,7 @@ async fn authoring_schema_completions_compile_in_context() {
         ("row(w: 200dp, h: 100dp) @container(axis: .|)", ".", &[".block", ".inline", ".size"][..]),
         ("row(w: 200dp, h: 100dp) @container(axis: .size) { box { when container.| > 60dp { bg: #fff } } }", "container.", &["container.h", "container.w"]),
         ("row(w: 200dp) @container(axis: .inline) { box { when container.| > 60dp { bg: #fff } } }", "container.", &["container.w"]),
+        ("stack(@scroll_scope) { frame(opacity: scroll.|) }", "scroll.", &["scroll.progress_x", "scroll.progress_y"]),
         ("row @input_seat(.|)", ".", &[".hud"]),
         ("col @portal_host(space: .local, clip: .panel, modal: .local) { row &reference; frame @portal(to: &host) @anchor_to(&reference, collision: .|) }", ".", &[".flip", ".flip_shift", ".none", ".shift"]),
         ("row(w: $view.w|)", "view.w", &["view.w"]),

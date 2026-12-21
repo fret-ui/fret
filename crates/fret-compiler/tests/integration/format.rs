@@ -347,7 +347,7 @@ from .Hot->*{ &popup{transition .opacity duration:120ms curve:.linear phase:.exi
 col &root(... root,w:1fr,h:1fr,skin:[VeryLongGallerySkin(disabled:phase==.Cold),phase!=.Ready ? Base : null])
  @theme( apply : [ Scheme,phase==.Cold?light:null] )
  @portal_host(space:.local,clip:.panel,modal:.local)
- @input_seat(.hud) @container(axis:.inline) @focus(remember:true,up:.auto)
+ @input_seat(.hud) @container(axis:.inline) @scroll_scope() @focus(remember:true,up:.auto)
  as export part canvas:Skin<Layout,Paint> {
     provide density:6dp
     consume density as inset:Length=2dp
@@ -363,7 +363,7 @@ col &root(... root,w:1fr,h:1fr,skin:[VeryLongGallerySkin(disabled:phase==.Cold),
     fill first(row:local,relay:true){ text(local) }
     command_context { mask forward; help: true }
     slot detail(handle:&root, part:canvas, anchor:true){text("empty")}
-    scroll_view {
+    scroll_view(@scroll_scope, w:100dp) {
         for card,_idx in @ virtual ( card_adapter, extent:24dp, capacity:64, overscan:8 , when:phase==.Hot ) {
             for other in card.children key other.id @ bounded(max:4){
                 let selected=other?.payload ?. [ 0 ] ?? alternate
@@ -464,6 +464,7 @@ fn all_directives_and_v1_syntax_are_stable_at_each_width() {
             "count: Int = 10 % 3",
             "12.0 / 2 - -1.0",
             "@mod override Gallery",
+            "@scroll_scope,",
         ] {
             assert!(
                 formatted.contains(fragment),

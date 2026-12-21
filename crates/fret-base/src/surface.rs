@@ -557,6 +557,12 @@ impl<'a> UiSurfaceRuntime<'a> {
         {
             allow_feedback = allow_publication;
             self.feedback_checked = true;
+            for mount in &mut mounts {
+                mount.flush_scroll_progress(self.frame.tree, self.frame.store)?;
+            }
+            for bundle in &mut bundles {
+                bundle.flush_scroll_progress(self.frame.tree, self.frame.store)?;
+            }
             let tree = &*self.frame.tree;
             let pending = mounts
                 .iter()

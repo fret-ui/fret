@@ -256,6 +256,29 @@ pub(super) fn with_ui_value<T>(
     Some(use_value(ValueRef::new(read, slot)))
 }
 
+pub(super) fn with_stored_value<T>(
+    bundle: &FretBundle,
+    inputs: &impl VmInputs,
+    ty: u16,
+    value: &UiValue,
+    use_value: impl FnOnce(ValueRef<'_>) -> T,
+) -> VmResult<T> {
+    let scope = Scope {
+        bundle,
+        inputs,
+        is_mod: false,
+        mod_hdr: false,
+    };
+    let ty = scope.ty(ty)?;
+    let slot = ValSlot::new(ty, stored::decode(scope, ty, value)?);
+    let read = Read {
+        scope,
+        slots: &[],
+        pieces: &[],
+    };
+    Ok(use_value(ValueRef::new(read, slot)))
+}
+
 /// Borrowed register view exposed only while evaluating a DAG at the leaf frame.
 /// Keeping register arrays off caller frames prevents debug stack blowups.
 pub(super) struct EvalView<'r, 'a> {
@@ -394,7 +417,7 @@ impl Op {
 
     fn permit(self, kind: DagOwnerKind) -> bool {
         let max = match kind {
-            DagOwnerKind::AppComponent => OP_FORMAT,
+            DagOwnerKind::AppComponent => OP_LOAD_SCROLL_PROGRESS,
             DagOwnerKind::AppSkin | DagOwnerKind::ModSkin => OP_LOAD_PARAM,
             DagOwnerKind::ModOverride => OP_VARIANT_PAYLOAD_GET,
         };
@@ -849,8 +872,15 @@ fn execute<'a>(
             }
             scope.input(x.out, value, tree)
         }
-        OP_LOAD_TOKEN | OP_LOAD_PSEUDO_STATE | OP_LOAD_PARAM | OP_LOAD_EXTERN | OP_LOAD_STATE
-        | OP_LOAD_CONTEXT | OP_LOAD_CONTAINER | OP_IS_PROVIDED => load(x, source, tree),
+        OP_LOAD_TOKEN
+        | OP_LOAD_PSEUDO_STATE
+        | OP_LOAD_PARAM
+        | OP_LOAD_EXTERN
+        | OP_LOAD_STATE
+        | OP_LOAD_CONTEXT
+        | OP_LOAD_CONTAINER
+        | OP_LOAD_SCROLL_PROGRESS
+        | OP_IS_PROVIDED => load(x, source, tree),
         OP_PURE_ARITH => arithmetic(x, tree),
         OP_PURE_CLAMP => clamp(x),
         OP_PURE_COLOR_OP => color(x),

@@ -61,7 +61,7 @@ Legend:
 | **Enter and exit motion** | **L1/L2** `fret-core`, `fret-data` | Adopt | **DONE** | `@animation` and `choreography` support `.enter` and `.exit` tracks. On exit, a bounded snapshot retains paint while the live tree retires input and semantics. |
 | **Dynamic Loop Stagger, Multi-Track Node Animations & Playback Controls** | **L1/L2** `fret-core`, `fret-data` | Adopt | **DONE (Plan 03b)** | An explicit loop index can supply the typed delay of an admitted `@animation`, multiple concurrent animation tracks per node, and `pause`/`resume`/`seek`/`playback_rate`. |
 | **Deterministic-Clock WASM (`wasm32-unknown-unknown` + WebGPU) Core** | **L0–L2** All Hostless & GPU Crates | Adopt | **DONE (Plan 06)** | Zero `Instant::now()` / `std::fs` / OS window assumptions across hostless + `fret-wgpu` crates; WebGPU primary target (`RenderError::UnsupportedDevice` on WebGL2). |
-| **Scroll-Driven Progress Binding (`scroll-progress-x/y`)** | **L1/L2** `fret-core`, `fret-data` | Adapt | **Backlog** | Normalized `0..1` scroll progress driving motion/material uniforms at 120fps without layout re-runs. |
+| **Scroll-driven progress (`scroll.progress_x` / `scroll.progress_y`)** | **L1/L2** `fret-core`, `fret-data` | Adapt | **DONE (Plan 55 Wave 3)** | Normalized scroll progress drives paint, compositing, transforms, and material uniforms without layout re-runs. `@scroll_scope` exposes the first scrollable descendant to sibling overlays. |
 | **Scoped container metrics** | **L1/L2** `fret-core`, `fret-data` | Adapt | **DONE** | `@container(axis: .inline)` gives descendants a bounded `container.w` query with preorder invalidation. |
 
 ---

@@ -1,4 +1,4 @@
-use std::{mem, time::Duration};
+use std::{collections::VecDeque, mem, time::Duration};
 
 use fret_render::Rect;
 use rustc_hash::FxHashMap;
@@ -25,6 +25,34 @@ const MAX_OVERSHOOT: f32 = 36.0;
 const WHEEL_IDLE_SECONDS: f32 = 0.12;
 const PHASED_WHEEL_IDLE_SECONDS: f32 = 2.0;
 const PREWARM_WINDOW: usize = 128;
+
+// Mounts can publish independently. Keep enough history for the frame path and
+// let a lagging mount resample its own subscribed hosts.
+const SCROLL_CHANGE_HISTORY: usize = 256;
+
+#[derive(Debug, Default)]
+pub(crate) struct ScrollChanges {
+    revision: u64,
+    topology: u64,
+    hosts: VecDeque<NodeId>,
+}
+
+impl ScrollChanges {
+    pub(crate) fn topology_changed(&mut self) {
+        self.topology = self.topology.wrapping_add(1);
+    }
+
+    pub(crate) fn record(&mut self, host: NodeId) {
+        self.revision = self.revision.wrapping_add(1);
+        if self.hosts.capacity() == 0 {
+            self.hosts.reserve_exact(SCROLL_CHANGE_HISTORY);
+        }
+        if self.hosts.len() == SCROLL_CHANGE_HISTORY {
+            self.hosts.pop_front();
+        }
+        self.hosts.push_back(host);
+    }
+}
 
 /// Logical alignment of the revealed item along one viewport axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1161,6 +1189,57 @@ impl UiTree {
         self.scroll_offset_f64(id).map(|offset| offset as f32)
     }
 
+    /// Returns normalized horizontal and vertical progress from the layout origin
+    /// towards the far edge. Axes without a finite scroll range report zero.
+    pub fn scroll_progress(&self, id: NodeId) -> [f32; 2] {
+        if !self.node_scrolls(id) {
+            return [0.0; 2];
+        }
+        let range = self.scroll_limit(id);
+        let offset = self.scroll_offset_f64(id);
+        std::array::from_fn(|axis| {
+            let limit = f64::from(range[axis]);
+            if limit == 0.0 || !limit.is_finite() || !offset[axis].is_finite() {
+                0.0
+            } else {
+                // Reversed axes have both a negative limit and a negative offset.
+                (offset[axis] / limit).clamp(0.0, 1.0) as f32
+            }
+        })
+    }
+
+    /// Advances when a committed offset or measured scroll limit changes.
+    pub fn scroll_revision(&self) -> u64 {
+        self.scroll_changes.revision
+    }
+
+    /// Advances when tree order, visibility, or scroll-host eligibility changes.
+    #[doc(hidden)]
+    pub fn scroll_topology_revision(&self) -> u64 {
+        self.scroll_changes.topology
+    }
+
+    /// Lists scroll hosts changed since the supplied revision of this tree.
+    /// A host may occur more than once. Expired history returns `None`.
+    #[doc(hidden)]
+    pub fn scroll_changes_since(&self, revision: u64) -> Option<impl Iterator<Item = NodeId> + '_> {
+        let history = &self.scroll_changes.hosts;
+        let count = usize::try_from(self.scroll_revision().wrapping_sub(revision)).ok()?;
+        let start = history.len().checked_sub(count)?;
+        Some(history.range(start..).copied())
+    }
+
+    pub(crate) fn publish_scroll_limit(&mut self, id: NodeId) {
+        let limit = self.scroll_limit(id);
+        if update_sparse(
+            &mut self.scroll_progress_limits,
+            id,
+            (limit != [0.0; 2]).then_some(limit),
+        ) {
+            self.scroll_changes.record(id);
+        }
+    }
+
     /// Sets the origin used by caller-positioned content in this viewport. Lay out
     /// its content relative to this origin. Scroll offsets and ranges stay absolute.
     pub fn set_scroll_scene_origin(&mut self, id: NodeId, origin: [f64; 2]) -> bool {
@@ -1391,6 +1470,9 @@ impl UiTree {
             id,
             (offset != [0.0; 2]).then_some(offset),
         );
+        if changed {
+            self.scroll_changes.record(id);
+        }
         self.scroll_geometry_changed(id, changed)
     }
 

@@ -359,6 +359,10 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
 - A container with `overscroll: .contain` stops chaining at the edge of an axis
   with positive scroll range. Zero-overflow axes pass the delta along the hit
   path. `RoutingTrace` exposes the decision and responsible node on demand.
+- Scroll progress is measured from the current offset and the published scroll
+  range. A committed offset or a changed range invalidates the bound axes of
+  paint, composite, transform, and material subscribers. The surface publishes
+  those projections after layout and before paint extraction.
 - One snapped text origin drives glyphs, caret, selection, hits, baseline, and
   IME positioning. `ime_query` supplies current geometry. The Wayland surrounding
   text bridge uses a bounded UTF-8 excerpt and checks editor identity, session,

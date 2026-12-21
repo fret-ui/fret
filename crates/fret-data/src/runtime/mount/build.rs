@@ -1811,23 +1811,23 @@ impl<'a> Build<'a> {
         let caller = (site.instance, index);
         let mut root_directives = site.root_directives.clone();
         let inherited_directives = root_directives.len();
-        root_directives.extend(owner.children(index).filter_map(|(index, record)| {
-            (record.tag == rom::DIRECTIVE_ATTACHMENT
-                && matches!(
-                    self.mount.bundle.string(record.symbol),
-                    Some(
-                        "attach_to"
-                            | "input_seat"
-                            | "theme"
-                            | "portal"
-                            | "portal_host"
-                            | "anchor_to"
-                            | "visual_from"
-                            | "focus"
-                            | "focus_scope"
-                            | "container"
-                    )
-                ))
+        root_directives.extend(owner.node_directives(index).filter_map(|(index, record)| {
+            matches!(
+                self.mount.bundle.string(record.symbol),
+                Some(
+                    "attach_to"
+                        | "input_seat"
+                        | "theme"
+                        | "portal"
+                        | "portal_host"
+                        | "anchor_to"
+                        | "visual_from"
+                        | "focus"
+                        | "focus_scope"
+                        | "container"
+                        | "scroll_scope"
+                )
+            )
             .then_some((site.instance, index))
         }));
         let projects_theme = root_directives[inherited_directives..]
@@ -2042,31 +2042,31 @@ impl<'a> Build<'a> {
         let owner = self.owner(site)?;
         let mut portal_host = false;
         let mut body = None;
-        for (child, record) in owner.children(index) {
-            match record.tag {
-                rom::DIRECTIVE_ATTACHMENT => collect_directive(
-                    owner,
-                    child,
-                    site.instance,
-                    &self.mount.bundle,
-                    &mut props,
-                    &mut portal_host,
-                    &SmallVec::new(),
-                ),
-                rom::NODE_BODY => {
-                    collect_body(
-                        owner,
-                        child,
-                        site.instance,
-                        &mut props,
-                        &self.mount.bundle,
-                        &mut portal_host,
-                        SmallVec::new(),
-                    );
-                    body = Some(child);
-                }
-                _ => {}
-            }
+        for (directive, _) in owner.node_directives(index) {
+            collect_directive(
+                owner,
+                directive,
+                site.instance,
+                &bundle,
+                &mut props,
+                &mut portal_host,
+                &SmallVec::new(),
+            );
+        }
+        for (child, _) in owner
+            .children(index)
+            .filter(|(_, record)| record.tag == rom::NODE_BODY)
+        {
+            collect_body(
+                owner,
+                child,
+                site.instance,
+                &mut props,
+                &bundle,
+                &mut portal_host,
+                SmallVec::new(),
+            );
+            body = Some(child);
         }
         for &(instance, directive) in site.root_directives.iter().rev() {
             let owner = &self.mount.rom.owners[&self.mount.instances[instance].owner];

@@ -192,6 +192,7 @@ impl Checker<'_> {
             scope: Scope::Token,
             owner: 0,
             pseudo: false,
+            scroll: false,
             reach: Some(projection::Reach::Declaration(index)),
         };
         let n = decl_name(decl.syntax());
@@ -450,6 +451,7 @@ impl Checker<'_> {
             owner: 0,
             scope: Scope::Token,
             pseudo: false,
+            scroll: false,
             reach: (!imported_host_slot).then_some(projection::Reach::Declaration(reach)),
         };
         if self.token_active.len() >= 128
@@ -515,6 +517,7 @@ impl Checker<'_> {
             scope: Scope::Token,
             owner: 0,
             pseudo: false,
+            scroll: false,
             reach: Some(projection::Reach::Declaration(origin)),
         };
         let schema_name = theme.schema().map(|name_node| name(&name_node))?;

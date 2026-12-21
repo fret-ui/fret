@@ -43,7 +43,7 @@
 | `S` / `FMT` | Cooked double-quoted strings and raw strings `r#"..."#`. Format strings `f"..."` enter a nested soft-newline sub-expression parser upon `{`, **tracking balanced `{}`/`()`/`[]` delimiter depth** (allowing nested `"..."`, `r#"..."#`, and nested `f"..."` such as `f"{name ?? "Guest"}"`). **Only at delimiter depth `0` with no unclosed ternary `?`** is `:` `.` `DIGIT [DIGIT]` recognized as `FMT_PRECISION` (because floats require leading `0`, `.DIGIT` can never legally follow a ternary `:`, giving 100% zero ambiguity; precision `0..=18`, `{{`/`}}` escapes, lone `}` error). **`E210_FORMAT_NON_DISPLAYABLE`**: (1) interpolation slots are statically restricted to non-null scalars **`String \| Int \| u64 \| Number \| Ratio \| Bool`** (and their `Secret<...>` wrappers, promoting the result to `Secret<String>`; nullable `T?` and composites are forbidden); (2) precision suffix **`:.N` (`FMT_PRECISION`) is statically restricted to `Number \| Ratio`** (and their `Secret<...>` wrappers; specifying precision on `String`/`Bool`/`Int`/`u64` emits `E210`). |
 | `PUNCT` / `OP` | `_` `(` `)` `[` `]` `{` `}` `,` `;` `.` `?.` `...` `::` `@` `&` `$` `<=>?` `<=>` `=>` `->` `:` `=` `?` `??` `\|` `\|\|` `&&` `!` `==` `!=` `<` `<=` `>` `>=` `+` `-` `*` `/` `%`. `?.` is a maximal-munch single token (a non-nullable `Bool` hitting `flag?.fit:1fr` emits `E204` with a space Quick-Fix); when `AngleList` expects closing `>`, split `>=` and `>>=` on byte boundaries. |
 
-### 1.3 Four-Delimiter Structural Meta-Macros and Complete Self-Contained Typed EBNF (All 17 Directives Parenthesized, Zero `Trees`)
+### 1.3 Four-Delimiter Structural Meta-Macros and Complete Self-Contained Typed EBNF
 
 > **Four delimiters uniformly drive `nl_mode`**: The lexer faithfully emits `Newline` trivia (including multi-line nested block comments) and never tracks `<...>` or `{...}`. The parser maintains a single stack `nl_mode ∈ { Hard, Soft }`:
 > 1. All `(...)` and `[...]` → push `Soft`;
@@ -196,7 +196,7 @@ Node           = PathRef [ Handle ] [ PropList ] { [ NL ] NodeAttach } ([ NL ] N
 Handle         = "&" BindableV ;
 PropList       = "(" [ L(PropItem) ] ")" ;
 (* At most 1 positional Expr at index 0, permitted only on built-in leaf primitives text/rich_text/icon/image/spacer; components emit E408 *)
-PropItem       = "..." "root" | V Binding | Expr ;
+PropItem       = "..." "root" | V Binding | Expr | ScrollScope ;
 (* <=> requires static Writable<T> PlaceExpr; <=>? binds only non-! inout (binding inout! emits E407);
    HIR strips leading right-associative ?? spine of MaybeWritable<T> PlaceExpr before normal Null-coalescing typecheck on terminal Expr<T>;
    trailing ?? after an unconditionally Writable<T> emits dead-branch E407 *)
@@ -207,8 +207,9 @@ PlaceExpr      = BindableV { "." (V | UINT) | "[" Expr "]" } ;
 (* Channel-existence coalescing in write_intent only; every non-final item must be MaybeWritable<T> (dead ?? after Writable -> E407) *)
 ChannelTarget  = PlaceExpr { "??" PlaceExpr } ;
 
-NodeAttach     = Suffix
+NodeAttach     = Suffix | ScrollScope
                | "as" [ "export" ] "part" PartSpec ;
+ScrollScope    = "@" "scroll_scope" [ "(" ")" ] ;
 (* = inner valid only on child component calls (omitting : Skin<...> inherits Caps(inner); explicit ReqCaps <= Caps(inner) -> E412);
    multiple lexical export part sites with the same name must declare identical Caps -> E417 *)
 PartSpec       = V [ "=" V ] [ ":" "Skin" AngleList(T) ] { [ NL ] DeclSuffix } ;
@@ -273,7 +274,7 @@ PatArg         = "..." | V ":" Pattern | Pattern ;
 
 (* Tracks balanced {}/()/[] depth after "{" (allowing nested strings); recognizes FMT_PRECISION only at depth 0 with no open ternary ? *)
 Fmt            = FMT_OPEN { FMT_TEXT | FMT_ESCAPE | "{" Expr [ FMT_PRECISION ] "}" } FMT_CLOSE ;
-(* All 17 built-in @ directives use parenthesized arguments uniformly (including @focus), eliminating brace attachment ambiguity *)
+(* Directives take parenthesized arguments. The argument-free @scroll_scope may omit parentheses. *)
 Suffix         = "@" V [ "(" [ L(Arg) ] ")" ] ;
 DeclSuffix     = "@" "deprecated" "(" L(DeprecatedField) ")" ;
 DeprecatedField = ("note" | "since" | "replace_with") ":" S ;
@@ -420,6 +421,41 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
        - **Pure container-query gate (`E308_IMPURE_CONTAINER_QUERY`)**: flattened `when` conditions referencing `container.*` **forbid mixing pointer/focus/controller interactive pseudo-states** (only `container.*`, non-`Secret` discrete values, and structural `.rtl` allowed, preventing 120Hz hover-oscillation loops), and their bodies (including nested `when`) permit `Layout` properties only (no `Typography`/`Paint`/`Composite`);
        - **Self-queries**: allow internal child-arrangement properties only (`dir`, `wrap`, `gap*`, `pad*`, `border_*_width`, `align*`, `distribute`, `cross_stretch`, `cols`, `rows`, `split_scope`); mutating own outer box/positioning/display emits **`E304_CONTAINER_SELF_OUTER_MUTATION`**;
        - **Descendant queries & lexical preorder invalidation**: allow any `Layout` property (including responsive `display: .none` / `display: .auto`); `container_subscribers` register in **lexical preorder (parent before child)**, skip only `IS_EXITING_SNAPSHOT` (never `is_display_none`), reproject children whenever a subscriber's `(topology, x_stretch, y_stretch)` changes, and clear caches upward along effective physical layout parents to the host (`0 B`).
+
+  5. **Scroll progress**. `scroll.progress_x` and `scroll.progress_y` are read-only `Ratio` projections. They range from 0 at the layout origin to 1 at the far scroll edge, including on reversed axes. An axis with no scroll range reports 0.
+     - A binding uses the nearest live scrollable node on its ancestor path, including itself. If none exists, the nearest `@scroll_scope` supplies its first live scrollable descendant in preorder. A `@portal` bounds both searches. A missing host reports 0.
+     - Paint, composite, transform, and `@material(params:)` expressions can read these fields. A `when` that reads them can select declarations in the same phases. Layout, text measurement, and structural expressions that read them produce `E205`. `translate_x` and `translate_y` address the `x` and `y` transform properties.
+
+An isolated stack can mask its scroll view with a sibling gradient. The top is fully visible at the start, and the bottom is fully visible at the end. The gradient uses four stops to keep the center opaque.
+
+```fret
+@fret(1)
+tokens ScrollFadeColors as ui {
+    surface {
+        content: Color = #25334a
+        ink: Color = #fff
+        clear: Color = #ffffff00
+    }
+}
+
+export component Main() {
+    stack(@scroll_scope, isolation: .isolate, w: 180dp, h: 120dp) {
+        scroll_view(axis: .y, w: 180dp, h: 120dp) {
+            col(w: 180dp, h: 300dp, pad: 12dp, distribute: .space_between, bg: $ui.surface.content) {
+                text("Scroll to reveal the bottom edge", color: $ui.surface.ink)
+                text("End of content", color: $ui.surface.ink)
+            }
+        }
+        frame(w: 180dp, h: 120dp, blend_mode: .dst_in, hit: .none,
+            bg: linear_gradient(90deg, [
+                (mix_color($ui.surface.ink, $ui.surface.clear, scroll.progress_y), 0%),
+                ($ui.surface.ink, 12%),
+                ($ui.surface.ink, 88%),
+                (mix_color($ui.surface.clear, $ui.surface.ink, scroll.progress_y), 100%),
+            ]))
+    }
+}
+```
 
 ---
 
@@ -1726,12 +1762,13 @@ pub struct NodeTypographySlots {
 
 ## 8. Normative Appendices: Deterministic Static Contracts and Companion Engineering Specs
 
-### Appendix A: 17 Built-In `@` Directives Static Signature Table (100% Parenthesized; Unknown `@foo` Emits `E108`)
+### Appendix A: Built-In `@` Directive Signatures
 
 | Directive | Legal Attachment Target | Required / Optional Arguments & Static Constraints |
 | --- | --- | --- |
 | `@virtual` | `ForSource` (direct child of viewport container) | Positional `adapter: VirtualAdapter<T>`; **1D/2D axis pairing (`E307_VIRTUAL_AXIS_OPTION_MISMATCH`)**: 1D viewports (`axis: .y \| .x`) forbid `row_extent`/`col_extent`/`frozen_rows`/`frozen_cols` (fixed-extent adapters require `extent`); 2D viewports (`axis: .both`) require `row_extent` + `col_extent` and forbid `extent`; optional `capacity`/`overscan`/`rows`/`cols`/`when` (`when` forbids outer `Secret` -> `E501`); 2D supports `for cell, (r, c)`; pooled items bypass `E309` 64-track limits. |
 | `@container` | Any layout container node | `axis: .inline \| .block \| .size`; queried axis must prove **Extrinsic** (`E_UNBOUNDED_CONTAINER`); Border-Box two-phase evaluation; `<= 8` breakpoints; thresholds restricted to non-`%` `ConstExpr`/static `$Token`; forbids interactive pseudo-states (`E308`); self-queries forbid outer-box mutation (`E304`); does not cross `@portal` (`E306`); breakpoint flips invalidate subscribers in lexical preorder (never skipping `display: .none`). |
+| `@scroll_scope` | Retained container node | No arguments. Accepts `@scroll_scope` or `@scroll_scope()` after the node head or inside its property list. Exposes the first live scrollable descendant to paint-phase expressions within the scope. |
 | `@portal_host` | Retained container node | `space: .local`, `clip: .panel \| .surface`, `modal: .local \| .surface`; maintains an out-of-flow 1×1 Overlay `Stack` Plane laid out in a single pass immediately after normal-flow children finish. |
 | `@portal` | Retained overlay node | `to: Handle` (target must carry `@portal_host`, lie outside self subtree, and be acyclic -> **`E310_INVALID_PORTAL_TARGET`**). Uses `effective_parent = Stack` and inherits `ThemeScopeId(u16)`/`theme_baseline`/`direction`/`context` lexically while routing `clear_taffy_cache_to_root` via `@portal_host`. Acts as `typography_boundary: .reset` and a hard geometry barrier for `@container`/`split_scope` (`E306`). |
 | `@anchor_to` | **Only nodes also carrying `@portal` (`E310` otherwise)** | Positional `target: Handle \| DomainAnchorExpr`. Forbids cross-loop/cross-repeated-`fill` handles (`E_LOOP_SCOPED_HANDLE`). Optional `placement`, `collision`, `gap`, `cross_offset`, `margin`, `size`, `fallback`, `limit_shift`, `hide_when_clipped`, `behind`, and `offscreen` follow the placement contract below. |

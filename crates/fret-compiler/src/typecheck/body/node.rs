@@ -207,6 +207,15 @@ impl Checker<'_> {
                     || authored.clone(),
                     |(_, property)| crate::catalog::source_key(&property.key),
                 );
+                let k = if params.contains_key(&k) || catalog_property.is_some() {
+                    k
+                } else {
+                    match k.as_str() {
+                        "translate_x" => "x".into(),
+                        "translate_y" => "y".into(),
+                        _ => k,
+                    }
+                };
                 if (callee.is_some() && !has_root && !params.contains_key(&k))
                     || (n == "button" && k.starts_with("on_"))
                 {
@@ -369,6 +378,11 @@ impl Checker<'_> {
                         || bound_value_port
                         || node_properties.accepts(self.catalogs, &k)
                     {
+                        let site = if !bound_value_port && scroll_style_property(&k) {
+                            site.with_scroll()
+                        } else {
+                            site
+                        };
                         self.property(site, env, &k, e, expected, secret_sink.is_none())
                     } else {
                         self.expr(site, env, e, None)

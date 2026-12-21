@@ -80,12 +80,16 @@ fn wheel_and_trackpad_follow_the_hit_instead_of_an_explicit_edit_capture() {
             35.0,
         ),
     ] {
+        let revision = tree.scroll_revision();
         assert!(
             tree.dispatch(root, phase.at(pointer, [120.0, 20.0]), Default::default())
                 .consumed
         );
         assert_eq!(tree.scroll_offset(first), [0.0; 2]);
         assert_eq!(tree.scroll_offset(second), [0.0, expected]);
+        assert_eq!(tree.scroll_progress(first), [0.0; 2]);
+        assert_eq!(tree.scroll_progress(second), [0.0, expected / 200.0]);
+        assert!(tree.scroll_changes_since(revision).unwrap().eq([second]));
         assert_eq!(tree.pointer_capture(pointer).unwrap().target, handle);
     }
 }
@@ -1060,6 +1064,79 @@ fn column_reverse_uses_negative_offsets_for_wheel_drag_inertia_and_reveal() {
     assert!(tree.set_scroll_offset(root, [0.0; 2]));
     assert!(tree.set_scroll_offset(root, [0.0, -120.0]));
     assert_eq!(tree.scroll_offset(root), [0.0, -80.0]);
+}
+
+#[test]
+fn progress_tracks_clamped_offsets_and_resized_extent_without_solving_on_scroll() {
+    let mut tree = UiTree::new();
+    let root = viewport(&mut tree, 100.0, 50.0);
+    let content = tree
+        .spawn_child(root, NodeKind::Box, box_size(100.0, 50.0))
+        .unwrap();
+    layout(&mut tree);
+    assert_eq!(tree.scroll_progress(root), [0.0; 2]);
+    assert!(!tree.set_scroll_offset(root, [20.0, 20.0]));
+    let zero = tree.scroll_revision();
+
+    tree.node_mut(content)
+        .unwrap()
+        .set_style(box_size(300.0, 250.0))
+        .unwrap();
+    layout(&mut tree);
+    assert!(
+        tree.scroll_changes_since(zero)
+            .unwrap()
+            .any(|host| host == root)
+    );
+    assert_eq!(tree.scroll_progress(content), [0.0; 2]);
+    tree.track_layout_solves(true);
+    assert!(tree.set_scroll_offset(root, [50.0, 100.0]));
+    assert_eq!(tree.scroll_progress(root), [0.25, 0.5]);
+    assert!(tree.set_scroll_offset(root, [f32::MAX, -20.0]));
+    assert_eq!(tree.scroll_progress(root), [1.0, 0.0]);
+    let at_edge = tree.scroll_revision();
+    assert!(!tree.set_scroll_offset(root, [f32::NAN, f32::INFINITY]));
+    assert_eq!(tree.scroll_progress(root), [1.0, 0.0]);
+    assert_eq!(tree.scroll_revision(), at_edge);
+    layout(&mut tree);
+    assert_eq!(tree.layout_solve_count(), 0);
+
+    let scrolled = tree.scroll_revision();
+    tree.node_mut(content)
+        .unwrap()
+        .set_style(box_size(500.0, 250.0))
+        .unwrap();
+    layout(&mut tree);
+    assert_eq!(tree.scroll_offset(root), [200.0, 0.0]);
+    assert_eq!(tree.scroll_progress(root), [0.5, 0.0]);
+    assert!(
+        tree.scroll_changes_since(scrolled)
+            .unwrap()
+            .any(|host| host == root)
+    );
+}
+
+#[test]
+fn reversed_scroll_axes_normalize_from_origin_and_fit_is_zero() {
+    let mut tree = UiTree::new();
+    let root = viewport(&mut tree, 100.0, 50.0);
+    tree.node_mut(root)
+        .unwrap()
+        .edit_style(|style| style.direction = fret_core::layout::LayoutDirection::Rtl)
+        .unwrap();
+    let content = tree
+        .spawn_child(root, NodeKind::Box, box_size(300.0, 50.0))
+        .unwrap();
+    layout(&mut tree);
+    assert_eq!(tree.scroll_limit(root), [-200.0, 0.0]);
+    assert!(tree.set_scroll_offset(root, [-100.0, 50.0]));
+    assert_eq!(tree.scroll_progress(root), [0.5, 0.0]);
+    tree.node_mut(content)
+        .unwrap()
+        .set_style(box_size(100.0, 50.0))
+        .unwrap();
+    layout(&mut tree);
+    assert_eq!(tree.scroll_progress(root), [0.0; 2]);
 }
 
 #[test]

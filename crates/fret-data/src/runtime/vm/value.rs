@@ -847,6 +847,14 @@ impl<'a> ValueRef<'a> {
         super::stored::encode(self.read, self.slot, tree, allow_secret, None)
     }
 
+    pub(in crate::runtime) fn store_in(
+        self,
+        tree: &impl ResolveText,
+        destination: &mut UiValue,
+    ) -> VmResult<()> {
+        super::stored::update(self.read, self.slot, tree, destination)
+    }
+
     pub(in crate::runtime) fn to_host_action_value(
         self,
         tree: &impl ResolveText,

@@ -1110,6 +1110,7 @@ impl UiTree {
 #[derive(PartialEq)]
 pub(super) struct StyleKeys {
     pub(super) order: (Display, i32, [bool; 2]),
+    pub(super) scroll_axes: [bool; 2],
     pub(super) foreground: Color,
     pub(super) hit: (
         PointerFilter,
@@ -1180,6 +1181,7 @@ impl StyleColumns {
         let flags = self.flags[id];
         StyleKeys {
             order: (flags.display(), flags.z_index, self.clip_axes(id)),
+            scroll_axes: flags.scroll_axes(),
             foreground: self.visual[id].text_color,
             hit: (
                 flags.pointer_filter,

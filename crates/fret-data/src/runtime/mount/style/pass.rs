@@ -6,7 +6,8 @@ use fret_core::{
     layout::{DisplayMode, LayoutDirection, Length},
 };
 use fret_loader::{
-    OP_LOAD_CONTAINER, OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp,
+    OP_LOAD_CONTAINER, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_TOKEN, TAINT_PUBLIC,
+    schema::BuiltinProp,
 };
 
 use crate::{UiValue, motion::Effects, patch::configuration::DragConfig};
@@ -15,7 +16,7 @@ use super::super::{
     Binding, BundleError, DataStore, FretBundle, LiveBinding, MountedBundle, QUOTA, Retained,
     dirty::{Features, Invalidation},
     inspection::{ControlProperty, PropertyReads, PropertySample, PublishedValue, StyleOrigin},
-    material, motion, paint, rom, tree_error, typography, vm,
+    material, motion, paint, rom, scroll_queries, tree_error, typography, vm,
 };
 use super::{
     Cascade, Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall,
@@ -41,7 +42,8 @@ fn response_guard(bundle: &FretBundle, id: u32) -> bool {
             .iter()
             .any(|op| op[0] == OP_LOAD_PSEUDO_STATE)
             || dag.sources().any(|source| {
-                source.opcode == OP_LOAD_CONTAINER || source.opcode == OP_LOAD_TOKEN && source.a < 2
+                matches!(source.opcode, OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS)
+                    || source.opcode == OP_LOAD_TOKEN && source.a < 2
             })
     })
 }
@@ -50,6 +52,7 @@ fn response_guard(bundle: &FretBundle, id: u32) -> bool {
 enum Refresh {
     Frame,
     Bindings,
+    Scroll,
 }
 
 impl MountedBundle {
@@ -186,6 +189,7 @@ impl MountedBundle {
                 present: true,
                 preview: false,
                 image,
+                scroll_values: None,
             },
         )?;
         if visible != node.visible {
@@ -402,6 +406,7 @@ impl MountedBundle {
                 present: node.visible,
                 preview: false,
                 image: self.style_image(),
+                scroll_values: None,
             },
         )?;
         Ok(projection.staged_text.flatten().unwrap_or_default())
@@ -425,6 +430,7 @@ impl MountedBundle {
         invalidation.extend_structural_paths(&mut self.structural_paths);
         self.watch_structure_reads(store);
         invalidation.watch_state_attrs(tree);
+        self.scroll_queries = scroll_queries::ScrollQueries::link(self, tree);
         self.invalidation = Some(invalidation);
         self.presentation_sites = super::super::presentation_reload::Sites::build(self);
     }
@@ -592,6 +598,60 @@ impl MountedBundle {
         if result.is_ok() {
             self.publish_computed_readbacks(store, false);
         }
+        result
+    }
+
+    /// Publishes paint projections after the host settles scroll geometry.
+    #[doc(hidden)]
+    pub fn flush_scroll_progress(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Result<(), crate::BlueprintError> {
+        if !self.scroll_queries.needs_sync(tree) {
+            return Ok(());
+        }
+        self.check_owner_identity(tree, store)
+            .map_err(|error| crate::BlueprintError::new(Default::default(), error.to_string()))?;
+        self.publish_scroll_progress(tree, store)
+            .map_err(|error| crate::BlueprintError::new(Default::default(), error.to_string()))
+    }
+
+    pub(in crate::runtime::mount) fn publish_scroll_progress(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Result<(), BundleError> {
+        if !self.scroll_queries.needs_sync(tree) {
+            return Ok(());
+        }
+        self.scroll_queries.collect(tree);
+        let mut pending = std::mem::take(&mut self.scroll_queries.pending);
+        if pending.is_empty() {
+            self.scroll_queries.pending = pending;
+            return Ok(());
+        }
+        let mut usage = std::mem::take(&mut self.mod_frame_usage);
+        let mut computed = std::mem::take(&mut self.tables.computed_styles);
+        let mut reads = PropertyReads::new();
+        pending.sort_unstable();
+        pending.dedup();
+        let result = pending.iter().try_for_each(|&index| {
+            self.last_flush_nodes += 1;
+            self.refresh_one_node(
+                index,
+                tree,
+                store,
+                (&mut usage, &mut computed, &mut reads),
+                Refresh::Scroll,
+            )
+        });
+        if result.is_ok() {
+            pending.clear();
+        }
+        self.scroll_queries.pending = pending;
+        self.mod_frame_usage = usage;
+        self.tables.computed_styles = computed;
         result
     }
 
@@ -856,7 +916,12 @@ impl MountedBundle {
             store,
             tree,
             usage,
-            present,
+            NodePass {
+                present,
+                preview: false,
+                image: self.style_image(),
+                scroll_values: Some(refresh == Refresh::Scroll),
+            },
             ProjectionOutput {
                 control: controller_properties.as_mut(),
                 samples,
@@ -1082,7 +1147,7 @@ impl MountedBundle {
         store: &DataStore,
         tree: &mut UiTree,
         usage: &mut [ModFrameUsage],
-        present: bool,
+        pass: NodePass<'_>,
         ProjectionOutput {
             control,
             samples,
@@ -1098,11 +1163,7 @@ impl MountedBundle {
             &mut vm::Scratch::Live(tree),
             usage,
             &mut projection,
-            NodePass {
-                present,
-                preview: false,
-                image: self.style_image(),
-            },
+            pass,
         )?;
         // Core masks secret editors at presentation time. Writing the mask into
         // their document would replace the draft and retire its IME and undo state.
@@ -1131,10 +1192,18 @@ impl MountedBundle {
             present,
             preview,
             image,
+            scroll_values,
         }: NodePass<'_>,
     ) -> Result<bool, BundleError> {
         let node = &self.nodes[index];
         let mut scope = Inputs::app(self, store, None, Some(index), Some(tree.tree()));
+        if let Some((progress, values)) = self.scroll_queries.inputs(index, tree.tree()) {
+            scope.scroll = progress;
+            if let Some(reuse) = scroll_values {
+                scope.scroll_values = Some((values, values.begin(reuse)));
+                scope.reuse_scroll_values = reuse;
+            }
+        }
         let mut seeded_mask = PseudoState::empty();
         let mut seeded_bits = PseudoState::empty();
         let initial_local = resolve_authored_pseudo(tree.tree(), node, seeded_mask, seeded_bits);
@@ -1225,6 +1294,9 @@ impl MountedBundle {
             input.image = image;
             input.probe = projection.probe;
             input.pseudo = scope.pseudo;
+            input.scroll = scope.scroll;
+            input.scroll_values = scope.scroll_values;
+            input.reuse_scroll_values = scope.reuse_scroll_values;
             projection.apply_body(owner, caller.record, &input, node, tree, 0)?;
         }
         projection.property_origin = StyleOrigin::Mod;
@@ -1320,9 +1392,9 @@ impl MountedBundle {
                 }
                 input.instance = Some(prop.instance);
                 if let Ok(collected) =
-                    vm::evaluate_in_with(bundle, prop.binding.dag, &input, tree, |result, tree| {
+                    input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
                         let mut skins = smallvec::SmallVec::<[SkinCall; 4]>::new();
-                        collect_skins(result.value(), &input, tree, &mut skins)?;
+                        collect_skins(value, &input, tree, &mut skins)?;
                         Ok::<_, BundleError>(skins)
                     })
                 {
@@ -1476,6 +1548,7 @@ impl MountedBundle {
                         present: retained.visible,
                         preview: false,
                         image: self.style_image(),
+                        scroll_values: None,
                     },
                 )
                 .ok()?;
@@ -1580,6 +1653,7 @@ impl MountedBundle {
                 present: node.visible,
                 preview,
                 image: self.style_image(),
+                scroll_values: None,
             },
         )?;
         Ok(projection.properties.unwrap_or_default())
@@ -1619,6 +1693,7 @@ struct NodePass<'a> {
     present: bool,
     preview: bool,
     image: Image<'a>,
+    scroll_values: Option<bool>,
 }
 
 struct ProjectionOutput<'a> {
@@ -1896,7 +1971,7 @@ impl<'a> Projection<'a> {
             )
         ) && !node.secret
             && tree.tree().text_content(node.node).is_some();
-        let evaluated = vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
+        let evaluated = input.evaluate_style(bundle, binding.dag, tree, |value, tree| {
             self.apply_bound_value(
                 bundle,
                 ProjectedBinding {
@@ -1906,7 +1981,7 @@ impl<'a> Projection<'a> {
                 },
                 input,
                 node,
-                result.value(),
+                value,
                 tree,
             )
         });
@@ -2317,11 +2392,10 @@ impl<'a> Projection<'a> {
                         Some(None) => false,
                         Some(Some(false)) => true,
                         _ => {
-                            vm::evaluate_in_with(bundle, dag, &current, tree, |r, _| {
-                                r.value().as_bool()
-                            })
-                            .ok()
-                            .flatten()
+                            current
+                                .evaluate_style(bundle, dag, tree, |value, _| value.as_bool())
+                                .ok()
+                                .flatten()
                                 == Some(true)
                         }
                     };

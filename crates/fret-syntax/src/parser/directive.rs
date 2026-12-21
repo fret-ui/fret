@@ -9,7 +9,7 @@ macro_rules! builtins {
         pub enum BuiltinDirective { $($variant),+ }
 
         impl BuiltinDirective {
-            pub const ALL: [Self; 17] = [$(Self::$variant),+];
+            pub const ALL: [Self; 18] = [$(Self::$variant),+];
 
             pub const fn name(self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
@@ -28,6 +28,7 @@ macro_rules! builtins {
 builtins!(
     Virtual => "virtual",
     Container => "container",
+    ScrollScope => "scroll_scope",
     PortalHost => "portal_host",
     Portal => "portal",
     AnchorTo => "anchor_to",
@@ -71,6 +72,7 @@ impl BuiltinDirective {
         let (positional, required, optional): (_, &[_], &[_]) = match self {
             Virtual => (1..=1, &[], VIRTUAL_OPTIONS),
             Container => (0..=0, &["axis"], &[]),
+            ScrollScope => (0..=0, &[], &[]),
             PortalHost => (0..=0, &["space", "clip", "modal"], &[]),
             Portal => (0..=0, &["to"], &[]),
             AnchorTo => (
@@ -144,8 +146,8 @@ impl BuiltinDirective {
         );
         match self {
             Virtual => false, // Parsed separately as a for source.
-            Container | PortalHost | Portal | AnchorTo | AttachTo | VisualFrom | Theme | Focus
-            | InputSeat => node,
+            Container | ScrollScope | PortalHost | Portal | AnchorTo | AttachTo | VisualFrom
+            | Theme | Focus | InputSeat => node,
             Transition | Animation | Material => node || skin,
             Shortcut => owner == Owner::Keymap && standalone,
             Bounded => owner == Owner::For && !standalone,
@@ -294,7 +296,9 @@ impl Parser<'_> {
             // @virtual and @deprecated have their own field grammars at
             // their legal sites. Elsewhere we still recover typed Arg nodes.
             p.node(K::DirectivePayload, |p| {
-                p.directive_arguments(kind, name.range)
+                if kind != Some(BuiltinDirective::ScrollScope) || p.kind() == K::LParen {
+                    p.directive_arguments(kind, name.range);
+                }
             });
         });
     }

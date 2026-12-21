@@ -64,6 +64,64 @@ fn constants(output: &CompileOutput) -> Vec<(u16, u64)> {
         .collect()
 }
 
+#[test]
+fn scroll_progress_schema_and_paint_phase_use_the_same_axes() {
+    for (axis, name) in [(0, "progress_x"), (1, "progress_y")] {
+        let field = schema::AuthoringSchema::query_field(schema::QueryRoot::Scroll, name).unwrap();
+        assert_eq!(
+            (field.slot, field.type_id, field.type_name()),
+            (axis, TY_RATIO_ID, "Ratio")
+        );
+    }
+    assert!(
+        schema::AuthoringSchema::directive("scroll_scope")
+            .unwrap()
+            .arguments
+            .is_empty()
+    );
+    let output = app(r##"
+        export component Main() {
+            stack(@scroll_scope, isolation: .isolate) {
+                scroll_view(axis: .y, w: 100dp, h: 80dp) {
+                    frame(w: 100dp, h: 240dp, opacity: scroll.progress_y,
+                          translate_y: -24dp * scroll.progress_y)
+                }
+                frame(blend_mode: .dst_in, opacity: 1.0 - scroll.progress_y) {
+                    when scroll.progress_y > 0.0 { bg: #fff; scale: 1.0 + scroll.progress_x }
+                }
+                stack &host @portal_host(space: .local, clip: .panel, modal: .local) { frame }
+                frame(opacity: scroll.progress_y) @portal(to: &host)
+            }
+        }
+    "##);
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+}
+
+#[test]
+fn scroll_progress_cannot_affect_layout_structure_or_measurement() {
+    for body in [
+        "frame(w: 100dp * scroll.progress_y)",
+        "frame { when scroll.progress_y > 0.5 { display: .none } }",
+        "frame { when scroll.progress_y > 0.5 { visible: false } }",
+        "text(font_size: 12dp * scroll.progress_y)",
+        r#"text(text: scroll.progress_y > 0.5 ? "long" : "short")"#,
+        "if scroll.progress_y > 0.5 { frame }",
+        "match scroll.progress_y > 0.5 { true => { frame }; false => { frame } }",
+        "for item in (scroll.progress_y > 0.5 ? [1, 2] : [1]) key item { frame }",
+    ] {
+        reject(
+            &format!("export component Main() {{ col {{ {body} }} }}"),
+            "E205",
+            "can only drive paint, composite, transform, or material properties",
+        );
+    }
+    reject(
+        "export component Main() { frame(opacity: scroll.foo) }",
+        "E202",
+        "unknown scroll field",
+    );
+}
+
 fn composite_slot_constants(output: &CompileOutput) -> Vec<(u16, u64)> {
     let bundle = bundle(output);
     let consts = constants(output);
