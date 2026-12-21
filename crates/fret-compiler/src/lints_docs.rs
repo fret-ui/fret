@@ -1,6 +1,9 @@
 //! Rule-specific help for the compiler registry. Examples are excerpts in the indicated grammar.
 use super::LintRuleSpec;
 
+/// Base URL for stable per-rule lint documentation pages.
+pub const LINT_DOCS_BASE_URL: &str = "https://fret-ui.dev/docs/lints";
+
 /// Documentation for a lint, including illustrative v1 excerpts.
 #[derive(Debug, Default, Clone, Copy)]
 #[non_exhaustive]
@@ -16,6 +19,11 @@ pub struct LintExplanation {
 }
 
 impl LintRuleSpec {
+    /// Stable documentation URL for this lint rule.
+    pub fn doc_url(&self) -> String {
+        format!("{LINT_DOCS_BASE_URL}/{}", self.name)
+    }
+
     /// Look up the rule's long-form documentation.
     pub fn explanation(&self) -> Option<LintExplanation> {
         Some(match self.name {
@@ -32,7 +40,7 @@ impl LintRuleSpec {
                 fix: "Remove the repeated flag or manifest entry.",
             },
             "no_raw_duration" => LintExplanation {
-                rationale: "Shared Duration tokens keep @transition and @animation timing consistent across themes. Zero (including 0ms) is allowed for instantaneous feedback.",
+                rationale: "Shared Duration tokens keep @transition and @animation timing consistent across themes. Zero (including 0ms) is allowed for instantaneous feedback, and `role = \"mod\"` packages are exempt because E613 requires static admission-checked durations.",
                 bad: "@fret(1)\nskin Hover { @transition(prop: .bg, duration: 80ms) }",
                 good: "@fret(1)\ntokens Motion { fast: Duration = 80ms }\nskin Hover { @transition(prop: .bg, duration: $Motion.fast) }",
                 fix: "Declare nonzero durations in a token schema, customize them in themes, and reference the tokens from motion directives.",
@@ -647,6 +655,11 @@ mod tests {
             for field in [rule.summary, doc.rationale, doc.bad, doc.good, doc.fix] {
                 assert!(!field.trim().is_empty(), "{}", rule.name);
             }
+            assert!(!rule.doc_url().is_empty(), "{}", rule.name);
+            assert_eq!(
+                rule.doc_url(),
+                format!("{}/{}", super::LINT_DOCS_BASE_URL, rule.name)
+            );
             assert_ne!(doc.bad, doc.good, "{}", rule.name);
             for sample in [doc.bad, doc.good] {
                 assert!(sample.starts_with("@fret(1)\n"), "{}", rule.name);

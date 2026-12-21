@@ -32,6 +32,28 @@ pub use fret_compiler::{
     normalize_contained_path, parse_manifest,
 };
 
+/// Validate CLI lint overrides once at command scope and reuse the resolved policy
+/// on synthetic standalone manifests without re-emitting command-level diagnostics per file.
+pub fn with_standalone_check_lints<T>(check: impl FnOnce() -> T) -> (T, Vec<Diagnostic>) {
+    let (policy, diagnostics) = fret_compiler::manifest::check_lints(|flags| {
+        if flags.is_empty() {
+            return (None, Vec::new());
+        }
+        let mut resolved = ResolvedLintConfig::default();
+        let diagnostics = resolved
+            .apply_overrides(flags, "<command line>")
+            .into_iter()
+            .map(|item| Diagnostic::from_compiler(item, "<command line>", None))
+            .collect();
+        (Some(resolved), diagnostics)
+    });
+    let output = match policy {
+        Some(resolved) => fret_compiler::manifest::with_standalone_lint_policy(resolved, check),
+        None => check(),
+    };
+    (output, diagnostics)
+}
+
 /// Apply the warnings policy to source-tool diagnostics and surface CLI errors for loose files.
 pub fn apply_check_lints(diagnostics: &mut Vec<Diagnostic>, standalone: bool) {
     fret_compiler::manifest::check_lints(|flags| {
@@ -43,10 +65,32 @@ pub fn apply_check_lints(diagnostics: &mut Vec<Diagnostic>, standalone: bool) {
                     .map(|item| Diagnostic::from_compiler(item, "<command line>", None)),
             );
         }
-        if let Some((_, LintLevel::Allow)) = flags.iter().rev().find(|(key, _)| key == "warnings") {
-            diagnostics.retain(|item| {
-                item.severity == crate::Severity::Error || item.lint_info().is_some()
-            });
+        let warnings_forbid = flags
+            .iter()
+            .any(|(key, level)| key == "warnings" && *level == LintLevel::Forbid);
+        let warnings_level = if warnings_forbid {
+            Some(LintLevel::Forbid)
+        } else {
+            flags
+                .iter()
+                .rev()
+                .find(|(key, _)| key == "warnings")
+                .map(|(_, level)| *level)
+        };
+        match warnings_level {
+            Some(LintLevel::Allow) => {
+                diagnostics.retain(|item| {
+                    item.severity == crate::Severity::Error || item.lint_info().is_some()
+                });
+            }
+            Some(LintLevel::Deny | LintLevel::Forbid) => {
+                for item in diagnostics.iter_mut() {
+                    if item.severity == crate::Severity::Warning && item.lint_info().is_none() {
+                        item.severity = crate::Severity::Error;
+                    }
+                }
+            }
+            _ => {}
         }
     });
 }

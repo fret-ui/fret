@@ -1,16 +1,44 @@
 use fret_syntax::{
-    SyntaxKind as K, SyntaxNode,
+    BuiltinDirective, SyntaxKind as K, SyntaxNode, TextRange,
     ast::{self, AstNode, BindingMode, Expr},
 };
-use fret_tooling::{ByteSpan, Source, semantic::DocumentIndex};
+use fret_tooling::{
+    ByteSpan, Source,
+    semantic::{DocumentIndex, ReferenceKind, SymbolKind},
+};
 use tower_lsp_server::ls_types::{InlayHint, InlayHintTooltip};
 
 use crate::{
+    index::Index,
     positions::range,
     syntax::{bytes, path, spelling},
 };
 
 const MAX_COUNTER_BYTES: usize = 64;
+const MAX_THEME_BRANCHES: usize = 16;
+const MAX_EVAL_STEPS: u8 = 32;
+
+#[derive(Clone)]
+enum ThemeEntry<'a> {
+    Theme {
+        doc: &'a DocumentIndex,
+        schema_uri: String,
+        schema_name: String,
+        theme: ast::Theme,
+    },
+    ResetSchema {
+        schema_uri: String,
+        schema_name: String,
+    },
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+struct EvalContext<'a> {
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    themes: &'a [Vec<ThemeEntry<'a>>],
+}
 
 #[derive(Debug)]
 struct Property {
@@ -35,12 +63,23 @@ impl Property {
         matches!(&self.value, Expr::Literal(value) if value.value().is_some_and(|token| token.text() == "null"))
     }
 
-    fn visible_color(&self, root: &SyntaxNode) -> Option<bool> {
-        match &self.value {
-            Expr::Literal(value) => literal_color_visible(value),
-            Expr::Token(query) => query_color_visible(query, root),
-            _ => None,
+    fn visible_color(&self, ctx: EvalContext<'_>) -> Option<bool> {
+        if ctx.themes.is_empty() {
+            let mut remaining = MAX_EVAL_STEPS;
+            return expr_color_visible(ctx.workspace, ctx.doc, &self.value, &[], &mut remaining);
         }
+        let mut combined: Option<bool> = None;
+        for branch in ctx.themes {
+            let mut remaining = MAX_EVAL_STEPS;
+            let visible =
+                expr_color_visible(ctx.workspace, ctx.doc, &self.value, branch, &mut remaining)?;
+            match combined {
+                None => combined = Some(visible),
+                Some(prev) if prev == visible => {}
+                Some(_) => return None,
+            }
+        }
+        combined
     }
 }
 
@@ -69,19 +108,78 @@ fn token_segment_name(segment: &ast::TokenSegment) -> Option<String> {
     }
 }
 
-fn resolve_local_token_value(root: &SyntaxNode, schema: &str, segments: &[String]) -> Option<Expr> {
+fn resolve_ref<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    span: TextRange,
+    expected_kind: Option<ReferenceKind>,
+) -> Option<(&'a DocumentIndex, SyntaxNode, SymbolKind)> {
+    let refs = doc.references();
+    let end = refs.partition_point(|r| r.span.bytes.end <= span.end as usize);
+    let reference = refs.get(end.checked_sub(1)?)?;
+    if reference.span.bytes.start < span.start as usize {
+        return None;
+    }
+    if expected_kind.is_some_and(|kind| reference.kind != kind) {
+        return None;
+    }
+    let (target, _) = match workspace {
+        Some(ws) => ws.resolve_reference(doc, reference)?,
+        None => doc.resolve_reference(reference, |_, _| None).ok()??,
+    };
+    Some((target.index, target.syntax()?, target.symbol().kind))
+}
+
+fn is_color_type(ty: Option<ast::TypeExpr>) -> bool {
+    ty.is_some_and(|ty| !ty.is_nullable() && ty.name().is_some_and(|name| path(&name) == "Color"))
+}
+
+fn find_local_tokens(root: &SyntaxNode, name_or_alias: &str) -> Option<ast::Tokens> {
+    ast::Module::cast(root.clone())?.tokens().find(|decl| {
+        decl.name().is_some_and(|name| path(&name) == name_or_alias)
+            || decl
+                .alias()
+                .is_some_and(|alias| path(&alias) == name_or_alias)
+    })
+}
+
+fn find_local_theme(root: &SyntaxNode, name: &str) -> Option<ast::Theme> {
+    ast::Module::cast(root.clone())?.themes().find(|decl| {
+        decl.name()
+            .is_some_and(|decl_name| path(&decl_name) == name)
+    })
+}
+
+fn find_token_field(tokens: &ast::Tokens, segments: &[String]) -> Option<ast::TokenField> {
     let (last, parents) = segments.split_last()?;
-    let tokens = ast::Module::cast(root.clone())?.tokens().find(|decl| {
-        decl.name().is_some_and(|name| path(&name) == schema)
-            || decl.alias().is_some_and(|alias| path(&alias) == schema)
-    })?;
     if parents.is_empty() {
-        return tokens
+        return tokens.fields().find(|field| {
+            field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last)
+        });
+    }
+    let mut group = tokens.groups().find(|group| {
+        group.key().and_then(|key| token_key_name(&key)).as_deref() == Some(parents[0].as_str())
+    })?;
+    for parent in &parents[1..] {
+        let next = group.groups().find(|nested| {
+            nested.key().and_then(|key| token_key_name(&key)).as_deref() == Some(parent.as_str())
+        })?;
+        group = next;
+    }
+    group
+        .fields()
+        .find(|field| field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last))
+}
+
+fn find_theme_field(theme: &ast::Theme, segments: &[String]) -> Option<Expr> {
+    let (last, parents) = segments.split_last()?;
+    if parents.is_empty() {
+        return theme
             .fields()
             .find(|field| field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last))
             .and_then(|field| field.value());
     }
-    let mut group = tokens.groups().find(|group| {
+    let mut group = theme.groups().find(|group| {
         group.key().and_then(|key| token_key_name(&key)).as_deref() == Some(parents[0].as_str())
     })?;
     for parent in &parents[1..] {
@@ -96,7 +194,11 @@ fn resolve_local_token_value(root: &SyntaxNode, schema: &str, segments: &[String
         .and_then(|field| field.value())
 }
 
-fn query_color_visible(query: &ast::Query, root: &SyntaxNode) -> Option<bool> {
+fn resolve_token_declaration<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    query: &ast::Query,
+) -> Option<(&'a DocumentIndex, String, Vec<String>, ast::TokenField)> {
     let token_path = query.path()?;
     let head: Vec<_> = token_path.head().collect();
     let first = head.first()?.text();
@@ -110,16 +212,396 @@ fn query_color_visible(query: &ast::Query, root: &SyntaxNode) -> Option<bool> {
     if segments.is_empty() {
         return None;
     }
-    if head.len() == 1
-        && let Some(value) = resolve_local_token_value(root, first, &segments)
-        && let Expr::Literal(literal) = &value
+    if let Some((target_doc, syntax, kind)) = resolve_ref(
+        workspace,
+        doc,
+        token_path.syntax().range(),
+        Some(ReferenceKind::Token),
+    ) && kind == SymbolKind::Token
+        && let Some(field) = ast::TokenField::cast(syntax)
     {
-        return literal_color_visible(literal);
+        let tokens = std::iter::successors(field.syntax().parent(), |node| node.parent())
+            .find_map(|node| ast::Tokens::cast(node.clone()))?;
+        let schema_name = path(&tokens.name()?);
+        return Some((target_doc, schema_name, segments, field));
     }
-    Some(true)
+    if head.len() == 1
+        && let Some(tokens) = find_local_tokens(&doc.parse().root(), first)
+        && let Some(field) = find_token_field(&tokens, &segments)
+    {
+        let schema_name = path(&tokens.name()?);
+        return Some((doc, schema_name, segments, field));
+    }
+    None
 }
 
+fn resolve_theme_schema<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    theme: &ast::Theme,
+) -> Option<(String, String)> {
+    let schema = theme.schema()?;
+    if let Some((target_doc, syntax, _)) =
+        resolve_ref(workspace, doc, schema.syntax().range(), None)
+        && let Some(tokens) = ast::Tokens::cast(syntax)
+    {
+        return Some((target_doc.uri().to_owned(), path(&tokens.name()?)));
+    }
+    let schema_text = path(&schema);
+    if !schema_text.contains("::")
+        && let Some(tokens) = find_local_tokens(&doc.parse().root(), &schema_text)
+    {
+        return Some((doc.uri().to_owned(), path(&tokens.name()?)));
+    }
+    None
+}
+
+fn resolve_theme_override<'a>(
+    workspace: Option<&'a Index>,
+    mut doc: &'a DocumentIndex,
+    mut theme: ast::Theme,
+    segments: &[String],
+    remaining: &mut u8,
+) -> Result<Option<(&'a DocumentIndex, Expr)>, ()> {
+    loop {
+        *remaining = remaining.checked_sub(1).ok_or(())?;
+        if let Some(expr) = find_theme_field(&theme, segments) {
+            return Ok(Some((doc, expr)));
+        }
+        let Some(base) = theme.base() else {
+            return Ok(None);
+        };
+        if let Some((base_doc, syntax, _)) =
+            resolve_ref(workspace, doc, base.syntax().range(), None)
+            && let Some(base_theme) = ast::Theme::cast(syntax)
+        {
+            doc = base_doc;
+            theme = base_theme;
+            continue;
+        }
+        let base_text = path(&base);
+        if !base_text.contains("::")
+            && let Some(base_theme) = find_local_theme(&doc.parse().root(), &base_text)
+        {
+            theme = base_theme;
+            continue;
+        }
+        // Unresolved base theme: cannot prove whether it overrides this token.
+        return Err(());
+    }
+}
+
+fn resolve_theme_name<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    name_expr: &ast::NameExpr,
+) -> ThemeEntry<'a> {
+    let Some(name) = name_expr.name() else {
+        return ThemeEntry::Unknown;
+    };
+    if let Some((target_doc, syntax, _)) = resolve_ref(workspace, doc, name.syntax().range(), None)
+    {
+        if let Some(theme) = ast::Theme::cast(syntax.clone()) {
+            let Some((schema_uri, schema_name)) =
+                resolve_theme_schema(workspace, target_doc, &theme)
+            else {
+                return ThemeEntry::Unknown;
+            };
+            return ThemeEntry::Theme {
+                doc: target_doc,
+                schema_uri,
+                schema_name,
+                theme,
+            };
+        }
+        if let Some(tokens) = ast::Tokens::cast(syntax)
+            && let Some(schema_name) = tokens.name().map(|n| path(&n))
+        {
+            return ThemeEntry::ResetSchema {
+                schema_uri: target_doc.uri().to_owned(),
+                schema_name,
+            };
+        }
+        return ThemeEntry::Unknown;
+    }
+    let text = path(&name);
+    if !text.contains("::") {
+        if let Some(theme) = find_local_theme(&doc.parse().root(), &text) {
+            let Some((schema_uri, schema_name)) = resolve_theme_schema(workspace, doc, &theme)
+            else {
+                return ThemeEntry::Unknown;
+            };
+            return ThemeEntry::Theme {
+                doc,
+                schema_uri,
+                schema_name,
+                theme,
+            };
+        }
+        if let Some(tokens) = find_local_tokens(&doc.parse().root(), &text)
+            && let Some(schema_name) = tokens.name().map(|n| path(&n))
+        {
+            return ThemeEntry::ResetSchema {
+                schema_uri: doc.uri().to_owned(),
+                schema_name,
+            };
+        }
+    }
+    ThemeEntry::Unknown
+}
+
+fn collect_theme_branches<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    expr: &Expr,
+    depth: usize,
+) -> Vec<Vec<ThemeEntry<'a>>> {
+    if depth >= 16 {
+        return vec![vec![ThemeEntry::Unknown]];
+    }
+    match expr {
+        Expr::Group(group) => group.expression().map_or_else(
+            || vec![vec![ThemeEntry::Unknown]],
+            |inner| collect_theme_branches(workspace, doc, &inner, depth + 1),
+        ),
+        Expr::Literal(lit) if lit.value().is_some_and(|tok| tok.text() == "null") => {
+            vec![Vec::new()]
+        }
+        Expr::Name(name_expr) => vec![vec![resolve_theme_name(workspace, doc, name_expr)]],
+        Expr::List(list) => {
+            let mut stacks = vec![Vec::new()];
+            for item in list.items() {
+                let ast::ListItem::Value(value) = item else {
+                    return vec![vec![ThemeEntry::Unknown]];
+                };
+                let choices = collect_theme_branches(workspace, doc, &value, depth + 1);
+                if stacks.len().saturating_mul(choices.len()) > MAX_THEME_BRANCHES {
+                    return vec![vec![ThemeEntry::Unknown]];
+                }
+                stacks = stacks
+                    .into_iter()
+                    .flat_map(|stack| {
+                        choices.iter().map(move |choice| {
+                            let mut next = stack.clone();
+                            next.extend(choice.iter().cloned());
+                            next
+                        })
+                    })
+                    .collect();
+            }
+            stacks
+        }
+        Expr::Ternary(ternary) => {
+            let mut branches = Vec::new();
+            for branch in ternary.operands().skip(1) {
+                branches.extend(collect_theme_branches(workspace, doc, &branch, depth + 1));
+                if branches.len() > MAX_THEME_BRANCHES {
+                    return vec![vec![ThemeEntry::Unknown]];
+                }
+            }
+            if branches.is_empty() {
+                vec![vec![ThemeEntry::Unknown]]
+            } else {
+                branches
+            }
+        }
+        Expr::Match(choice) => {
+            let mut branches = Vec::new();
+            for arm in choice.arms() {
+                let Some(value) = arm.value() else {
+                    return vec![vec![ThemeEntry::Unknown]];
+                };
+                branches.extend(collect_theme_branches(workspace, doc, &value, depth + 1));
+                if branches.len() > MAX_THEME_BRANCHES {
+                    return vec![vec![ThemeEntry::Unknown]];
+                }
+            }
+            if branches.is_empty() {
+                vec![vec![ThemeEntry::Unknown]]
+            } else {
+                branches
+            }
+        }
+        _ => vec![vec![ThemeEntry::Unknown]],
+    }
+}
+
+fn node_theme_directives(node: &ast::Node) -> Vec<Expr> {
+    node.directives()
+        .chain(
+            node.items()
+                .filter_map(|item| ast::Directive::cast(item.syntax().clone())?.attachment()),
+        )
+        .filter(|directive| directive.builtin() == Some(BuiltinDirective::Theme))
+        .filter_map(|directive| {
+            directive
+                .payload()?
+                .arguments()
+                .find(|arg| {
+                    arg.key()
+                        .and_then(|key| key.identifier())
+                        .is_some_and(|id| id.text() == "apply")
+                })?
+                .value()
+        })
+        .collect()
+}
+
+fn extend_theme_branches<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    base: &[Vec<ThemeEntry<'a>>],
+    apply_exprs: &[Expr],
+) -> Vec<Vec<ThemeEntry<'a>>> {
+    let mut current: Vec<Vec<ThemeEntry<'a>>> = if base.is_empty() {
+        vec![Vec::new()]
+    } else {
+        base.to_vec()
+    };
+    for expr in apply_exprs {
+        let additions = collect_theme_branches(workspace, doc, expr, 0);
+        if current.len().saturating_mul(additions.len()) > MAX_THEME_BRANCHES {
+            return vec![vec![ThemeEntry::Unknown]];
+        }
+        current = current
+            .into_iter()
+            .flat_map(|stack| {
+                additions.iter().map(move |extra| {
+                    let mut next = stack.clone();
+                    next.extend(extra.iter().cloned());
+                    next
+                })
+            })
+            .collect();
+    }
+    current
+}
+
+fn expr_color_visible<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    expr: &Expr,
+    active_themes: &[ThemeEntry<'a>],
+    remaining: &mut u8,
+) -> Option<bool> {
+    *remaining = remaining.checked_sub(1)?;
+    match expr {
+        Expr::Group(group) => expr_color_visible(
+            workspace,
+            doc,
+            &group.expression()?,
+            active_themes,
+            remaining,
+        ),
+        Expr::Literal(value) => literal_color_visible(value),
+        Expr::Call(call) => {
+            let name = call.name()?;
+            let func = name.syntax().text().trim();
+            let args: Vec<Expr> = call
+                .arguments()
+                .map(|arg| arg.value())
+                .collect::<Option<_>>()?;
+            match func {
+                "rgba" | "srgba" | "linear_rgba" if args.len() == 4 => {
+                    let alpha = literal_number(&args[3])?;
+                    Some(alpha > 0.0)
+                }
+                "oklch" if args.len() == 3 => Some(true),
+                "oklch" if args.len() == 4 => {
+                    let alpha = literal_number(&args[3])?;
+                    Some(alpha > 0.0)
+                }
+                "with_alpha" if args.len() == 2 => {
+                    let _base =
+                        expr_color_visible(workspace, doc, &args[0], active_themes, remaining)?;
+                    let alpha = literal_number(&args[1])?;
+                    Some(alpha > 0.0)
+                }
+                "mix_color" if args.len() == 3 => {
+                    let left =
+                        expr_color_visible(workspace, doc, &args[0], active_themes, remaining)?;
+                    let right =
+                        expr_color_visible(workspace, doc, &args[1], active_themes, remaining)?;
+                    let t = literal_number(&args[2])?;
+                    if t <= 0.0 {
+                        Some(left)
+                    } else if t >= 1.0 {
+                        Some(right)
+                    } else {
+                        Some(left || right)
+                    }
+                }
+                _ => None,
+            }
+        }
+        Expr::Token(query) => {
+            let (target_doc, schema_name, segments, field) =
+                resolve_token_declaration(workspace, doc, query)?;
+            if !is_color_type(field.type_expr()) {
+                return None;
+            }
+            for entry in active_themes.iter().rev() {
+                match entry {
+                    ThemeEntry::Unknown => return None,
+                    ThemeEntry::ResetSchema {
+                        schema_uri,
+                        schema_name: target_schema,
+                    } if schema_uri == target_doc.uri() && target_schema == &schema_name => {
+                        break;
+                    }
+                    ThemeEntry::Theme {
+                        doc: theme_doc,
+                        schema_uri,
+                        schema_name: target_schema,
+                        theme,
+                    } if schema_uri == target_doc.uri() && target_schema == &schema_name => {
+                        match resolve_theme_override(
+                            workspace,
+                            theme_doc,
+                            theme.clone(),
+                            &segments,
+                            remaining,
+                        ) {
+                            Ok(Some((override_doc, override_expr))) => {
+                                return expr_color_visible(
+                                    workspace,
+                                    override_doc,
+                                    &override_expr,
+                                    active_themes,
+                                    remaining,
+                                );
+                            }
+                            Ok(None) => {}
+                            Err(()) => return None,
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let default_value = field.value()?;
+            expr_color_visible(
+                workspace,
+                target_doc,
+                &default_value,
+                active_themes,
+                remaining,
+            )
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn hints(index: &DocumentIndex, source: &Source, visible: ByteSpan) -> Vec<InlayHint> {
+    hints_in_workspace(None, index, source, visible)
+}
+
+pub(crate) fn hints_in_workspace(
+    workspace: Option<&Index>,
+    index: &DocumentIndex,
+    source: &Source,
+    visible: ByteSpan,
+) -> Vec<InlayHint> {
     if index.parse().revision() != Some("1")
         || !index.parse().is_ok()
         || visible.start >= visible.end
@@ -128,31 +610,62 @@ pub(crate) fn hints(index: &DocumentIndex, source: &Source, visible: ByteSpan) -
     }
     let mut hints = Vec::new();
     let root = index.parse().root();
-    let mut pending = vec![root.clone()];
-    while let Some(owner) = pending.pop() {
-        let span = bytes(owner.range());
-        if span.end < visible.start || span.start >= visible.end {
-            continue;
-        }
-        pending.extend(owner.children());
-        let (tag, properties) = if let Some(node) = ast::Node::cast(owner.clone()) {
-            let tag = node.name().map(|name| path(&name));
-            let properties = node_properties(&node, tag.as_deref() == Some("text"));
-            (tag, properties)
-        } else if matches!(
-            owner.kind(),
-            K::SkinBody | K::SkinLeafBody | K::ModPartBody | K::WhenBlock
-        ) {
-            (None, skin_properties(&owner))
+    walk_hints(workspace, index, source, visible, &root, &[], &mut hints);
+    hints.sort_by_key(|hint| (hint.position.line, hint.position.character));
+    hints
+}
+
+fn walk_hints<'a>(
+    workspace: Option<&'a Index>,
+    doc: &'a DocumentIndex,
+    source: &Source,
+    visible: ByteSpan,
+    owner: &SyntaxNode,
+    active_themes: &[Vec<ThemeEntry<'a>>],
+    hints: &mut Vec<InlayHint>,
+) {
+    let span = bytes(owner.range());
+    if span.end < visible.start || span.start >= visible.end {
+        return;
+    }
+    let extended_themes;
+    let node_themes = if let Some(node) = ast::Node::cast(owner.clone()) {
+        let apply_exprs = node_theme_directives(&node);
+        if apply_exprs.is_empty() {
+            active_themes
         } else {
-            continue;
+            extended_themes = extend_theme_branches(workspace, doc, active_themes, &apply_exprs);
+            &extended_themes
+        }
+    } else {
+        active_themes
+    };
+
+    let properties_entry = if let Some(node) = ast::Node::cast(owner.clone()) {
+        let tag = node.name().map(|name| path(&name));
+        let properties = node_properties(&node, tag.as_deref() == Some("text"));
+        Some((tag, properties))
+    } else if matches!(
+        owner.kind(),
+        K::SkinBody | K::SkinLeafBody | K::ModPartBody | K::WhenBlock
+    ) {
+        Some((None, skin_properties(owner)))
+    } else {
+        None
+    };
+
+    if let Some((tag, properties)) = properties_entry {
+        let ctx = EvalContext {
+            workspace,
+            doc,
+            themes: node_themes,
         };
         for property in &properties {
             let anchor = spelling(property.value.syntax()).1.end;
             if anchor < visible.start || anchor >= visible.end {
                 continue;
             }
-            let Some((label, detail)) = cost(&root, tag.as_deref(), property, &properties) else {
+            let Some((label, detail)) = cost(ctx, tag.as_deref(), property, &properties) else {
                 continue;
             };
             let Some(position) = range(
@@ -176,8 +689,10 @@ pub(crate) fn hints(index: &DocumentIndex, source: &Source, visible: ByteSpan) -
             });
         }
     }
-    hints.sort_by_key(|hint| (hint.position.line, hint.position.character));
-    hints
+
+    for child in owner.children() {
+        walk_hints(workspace, doc, source, visible, &child, node_themes, hints);
+    }
 }
 
 fn node_properties(node: &ast::Node, text: bool) -> Vec<Property> {
@@ -255,7 +770,7 @@ fn string_literal(value: &Expr) -> Option<String> {
 type Hint = (&'static str, &'static str);
 
 fn cost(
-    root: &SyntaxNode,
+    ctx: EvalContext<'_>,
     tag: Option<&str>,
     property: &Property,
     properties: &[Property],
@@ -305,7 +820,7 @@ fn cost(
                 "A positive resolved radius requires a scene capture and filter pass.",
             )),
         },
-        "bg" if property.visible_color(root) == Some(true)
+        "bg" if property.visible_color(ctx) == Some(true)
             && tag.is_none_or(|tag| {
                 matches!(
                     tag,
@@ -497,6 +1012,95 @@ mod tests {
         assert_eq!(
             labels,
             ["⚠ backdrop-blur may capture", "⚠ group opacity may isolate"]
+        );
+    }
+
+    #[test]
+    fn visible_color_resolves_declared_tokens_constructors_and_active_themes() {
+        let text = r#"@fret(1)
+tokens Palette {
+    clear: Color = #0000
+    clear_alias: Color = $Palette.clear
+    zero_srgba: Color = srgba(1.0, 0.0, 0.0, 0.0)
+    zero_rgba: Color = rgba(1.0, 0.0, 0.0, 0.0)
+    zero_oklch: Color = oklch(0.5, 0.1, 20deg, 0.0)
+    opaque_oklch: Color = oklch(0.5, 0.1, 20deg)
+    length_tok: Length = 8dp
+}
+theme solid for Palette {
+    clear = #112233
+}
+theme transparent_override for Palette {
+    opaque_oklch = #00000000
+}
+export component Main() {
+    col {
+        row(bg: $Unknown.surface)
+        row(bg: $Palette.length_tok)
+        row(bg: $Palette.clear)
+        row(bg: $Palette.clear_alias)
+        row(bg: $Palette.zero_srgba)
+        row(bg: $Palette.zero_rgba)
+        row(bg: $Palette.zero_oklch)
+        row(bg: $Palette.opaque_oklch)
+        col() @theme(apply: solid) {
+            row(bg: $Palette.clear)
+            row(bg: $Palette.clear_alias)
+        }
+        col() @theme(apply: transparent_override) {
+            row(bg: $Palette.opaque_oklch)
+        }
+        col() @theme(apply: UnknownTheme) {
+            row(bg: $Palette.opaque_oklch)
+        }
+    }
+}
+"#;
+        let source = Source::new("colors.fret", text);
+        let index = DocumentIndex::new(source.uri(), text);
+        let all = hints(
+            &index,
+            &source,
+            ByteSpan {
+                start: 0,
+                end: text.len(),
+            },
+        );
+        let fs_simple_lines: Vec<u32> = all
+            .iter()
+            .filter_map(|hint| match &hint.label {
+                tower_lsp_server::ls_types::InlayHintLabel::String(label)
+                    if label.contains("fs_simple") =>
+                {
+                    Some(hint.position.line)
+                }
+                _ => None,
+            })
+            .collect();
+        let line_of =
+            |needle: &str| text.lines().position(|line| line.contains(needle)).unwrap() as u32;
+        let second_clear = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains("row(bg: $Palette.clear)"))
+            .nth(1)
+            .unwrap()
+            .0 as u32;
+        let second_alias = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains("row(bg: $Palette.clear_alias)"))
+            .nth(1)
+            .unwrap()
+            .0 as u32;
+        assert_eq!(
+            fs_simple_lines,
+            vec![
+                line_of("row(bg: $Palette.opaque_oklch)"),
+                second_clear,
+                second_alias,
+            ],
+            "{all:#?}"
         );
     }
 }

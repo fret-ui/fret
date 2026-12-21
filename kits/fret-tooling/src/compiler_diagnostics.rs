@@ -95,6 +95,9 @@ struct LintMetadata {
     rule: &'static str,
     group: &'static str,
     help: String,
+    rule_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix_hint: Option<&'static str>,
 }
 
 impl Diagnostic {
@@ -103,6 +106,16 @@ impl Diagnostic {
         self.lint
             .as_ref()
             .map(|lint| (lint.rule, lint.group, lint.help.as_str()))
+    }
+
+    /// Stable documentation URL when this diagnostic corresponds to a registered lint rule.
+    pub fn rule_url(&self) -> Option<&str> {
+        self.lint.as_ref().map(|lint| lint.rule_url.as_str())
+    }
+
+    /// General documented remediation guidance from the lint registry, distinct from machine `fix`.
+    pub fn fix_hint(&self) -> Option<&str> {
+        self.lint.as_ref().and_then(|lint| lint.fix_hint)
     }
 
     pub(crate) fn at_source(
@@ -165,6 +178,158 @@ impl Diagnostic {
 
     pub fn render_json(diagnostics: &[Self]) -> serde_json::Result<String> {
         serde_json::to_string(diagnostics)
+    }
+
+    /// Renders diagnostics as OASIS SARIF v2.1.0 with stable rule URLs and fix hints.
+    pub fn render_sarif(diagnostics: &[Self], tool_version: &str) -> serde_json::Result<String> {
+        use std::collections::BTreeSet;
+
+        let mut seen_rules = BTreeSet::new();
+        let mut rules = Vec::new();
+        for item in diagnostics {
+            if !seen_rules.insert(item.code) {
+                continue;
+            }
+            if let Some(spec) = fret_compiler::find_lint_rule(item.code) {
+                let doc = spec.explanation();
+                let default_level = match spec.default_level {
+                    fret_compiler::LintLevel::Allow => "none",
+                    fret_compiler::LintLevel::Warn => "warning",
+                    fret_compiler::LintLevel::Deny | fret_compiler::LintLevel::Forbid => "error",
+                };
+                let url = spec.doc_url();
+                let mut rule = serde_json::Map::new();
+                rule.insert("id".into(), serde_json::Value::String(spec.name.into()));
+                rule.insert("name".into(), serde_json::Value::String(spec.name.into()));
+                rule.insert(
+                    "shortDescription".into(),
+                    serde_json::json!({ "text": spec.summary }),
+                );
+                if let Some(doc) = doc {
+                    rule.insert(
+                        "fullDescription".into(),
+                        serde_json::json!({ "text": doc.rationale }),
+                    );
+                    rule.insert(
+                        "help".into(),
+                        serde_json::json!({
+                            "text": format!("{}\n\nRun: fret check --explain {}", doc.fix, spec.name),
+                        }),
+                    );
+                }
+                rule.insert("helpUri".into(), serde_json::Value::String(url));
+                rule.insert(
+                    "defaultConfiguration".into(),
+                    serde_json::json!({ "level": default_level }),
+                );
+                let mut props = serde_json::Map::new();
+                props.insert(
+                    "group".into(),
+                    serde_json::Value::String(spec.group.as_str().into()),
+                );
+                props.insert("tags".into(), serde_json::json!([spec.group.as_str()]));
+                if let Some(doc) = doc {
+                    props.insert("fixHint".into(), serde_json::Value::String(doc.fix.into()));
+                }
+                rule.insert("properties".into(), serde_json::Value::Object(props));
+                rules.push(serde_json::Value::Object(rule));
+            } else {
+                rules.push(serde_json::json!({
+                    "id": item.code,
+                }));
+            }
+        }
+
+        let results: Vec<_> = diagnostics
+            .iter()
+            .map(|item| {
+                let level = match item.severity {
+                    Severity::Error => "error",
+                    Severity::Warning => "warning",
+                };
+                let mut region = serde_json::Map::new();
+                region.insert("startLine".into(), serde_json::json!(item.line.max(1)));
+                region.insert("startColumn".into(), serde_json::json!(item.column.max(1)));
+                if item.span.end > item.span.start {
+                    region.insert("byteOffset".into(), serde_json::json!(item.span.start));
+                    region.insert(
+                        "byteLength".into(),
+                        serde_json::json!(item.span.end - item.span.start),
+                    );
+                }
+                let mut result = serde_json::Map::new();
+                result.insert("ruleId".into(), serde_json::Value::String(item.code.into()));
+                result.insert("level".into(), serde_json::Value::String(level.into()));
+                result.insert(
+                    "message".into(),
+                    serde_json::json!({ "text": item.message }),
+                );
+                result.insert(
+                    "locations".into(),
+                    serde_json::json!([{
+                        "physicalLocation": {
+                            "artifactLocation": { "uri": item.uri.replace('\\', "/") },
+                            "region": serde_json::Value::Object(region),
+                        }
+                    }]),
+                );
+                if !item.related_spans.is_empty() {
+                    let related: Vec<_> = item
+                        .related_spans
+                        .iter()
+                        .enumerate()
+                        .map(|(index, span)| {
+                            let mut rel_region = serde_json::Map::new();
+                            rel_region
+                                .insert("byteOffset".into(), serde_json::json!(span.span.start));
+                            rel_region.insert(
+                                "byteLength".into(),
+                                serde_json::json!(span.span.end.saturating_sub(span.span.start)),
+                            );
+                            serde_json::json!({
+                                "id": index + 1,
+                                "message": { "text": span.message },
+                                "physicalLocation": {
+                                    "artifactLocation": { "uri": span.uri.replace('\\', "/") },
+                                    "region": serde_json::Value::Object(rel_region),
+                                }
+                            })
+                        })
+                        .collect();
+                    result.insert("relatedLocations".into(), serde_json::Value::Array(related));
+                }
+                let mut props = serde_json::Map::new();
+                if let Some(url) = item.rule_url() {
+                    props.insert("ruleUrl".into(), serde_json::Value::String(url.into()));
+                }
+                if let Some(hint) = item.fix_hint() {
+                    props.insert("fixHint".into(), serde_json::Value::String(hint.into()));
+                }
+                if let Some(fix) = &item.fix {
+                    props.insert("fix".into(), serde_json::Value::String(fix.clone()));
+                }
+                if !props.is_empty() {
+                    result.insert("properties".into(), serde_json::Value::Object(props));
+                }
+                serde_json::Value::Object(result)
+            })
+            .collect();
+
+        serde_json::to_string(&serde_json::json!({
+            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            "version": "2.1.0",
+            "runs": [{
+                "tool": {
+                    "driver": {
+                        "name": "fret",
+                        "version": tool_version,
+                        "informationUri": "https://fret-ui.dev",
+                        "rules": rules,
+                    }
+                },
+                "results": results,
+            }]
+        }))
     }
 
     /// Guidance for authoring decisions that have no mechanical edit.
@@ -322,6 +487,8 @@ impl Diagnostic {
             rule: spec.name,
             group: spec.group.as_str(),
             help: format!("fret check --explain {}", spec.name),
+            rule_url: spec.doc_url(),
+            fix_hint: spec.explanation().map(|doc| doc.fix),
         });
         self.code != "E000_COMPILER"
     }

@@ -101,13 +101,19 @@ fn ordered_flags_control_package_diagnostics_and_exit_status() {
             .iter()
             .any(|d| d["rule"] == "no_raw_duration"
                 && d["group"] == "craft"
-                && d["help"] == "fret check --explain no_raw_duration"),
+                && d["help"] == "fret check --explain no_raw_duration"
+                && d["rule_url"] == "https://fret-ui.dev/docs/lints/no_raw_duration"
+                && d["fix_hint"]
+                    .as_str()
+                    .is_some_and(|hint| hint.contains("Duration") || hint.contains("token"))
+                && d["fix"].is_null()),
         "{items}"
     );
     check(&["-D", "craft", "-A", "no_raw_duration"], true);
     check(&["--allow", "craft", "--deny", "no-raw-duration"], false);
     let denied = check(&["-Wno_raw_duration", "-D", "warnings"], false);
-    assert_eq!(denied, items);
+    assert_eq!(denied[0]["rule"], "no_raw_duration");
+    assert_eq!(denied[0]["severity"], "error");
     assert_eq!(
         check(&["--warn", "no-raw-duration", "--deny-warnings"], false),
         items
@@ -207,4 +213,203 @@ fn standalone_check_and_lint_honor_overrides() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(json(&output)[0]["rule"], "no_raw_duration", "{output:?}");
     }
+}
+
+#[test]
+fn warn_after_deny_warnings_is_not_flagged_as_useless_override() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("main.fret"),
+        "@fret(1)\nexport component Main() { row() @transition(prop: .bg, duration: 80ms) }\n",
+    )
+    .unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "check",
+            "main.fret",
+            "-W",
+            "useless_lint_override",
+            "-D",
+            "warnings",
+            "-W",
+            "no_raw_duration",
+            "--format=json",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let items = json(&output);
+    let items = items.as_array().unwrap();
+    assert!(
+        items.iter().all(|d| d["rule"] != "useless_lint_override"),
+        "{items:?}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|d| d["rule"] == "no_raw_duration" && d["severity"] == "warning"),
+        "{items:?}"
+    );
+
+    // Repeating -W no_raw_duration without an intervening level change IS redundant.
+    let redundant = run(
+        dir.path(),
+        &[
+            "check",
+            "main.fret",
+            "-W",
+            "useless_lint_override",
+            "-W",
+            "no_raw_duration",
+            "--format=json",
+        ],
+    );
+    assert!(redundant.status.success(), "{redundant:?}");
+    assert!(
+        json(&redundant)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["rule"] == "useless_lint_override"),
+        "{redundant:?}"
+    );
+
+    // Repeating -D no_raw_duration after -D warnings IS redundant (and fails because denied).
+    let redundant_deny = run(
+        dir.path(),
+        &[
+            "check",
+            "main.fret",
+            "-W",
+            "useless_lint_override",
+            "-D",
+            "warnings",
+            "-D",
+            "no_raw_duration",
+            "--format=json",
+        ],
+    );
+    assert!(!redundant_deny.status.success(), "{redundant_deny:?}");
+    assert!(
+        json(&redundant_deny)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["rule"] == "useless_lint_override"),
+        "{redundant_deny:?}"
+    );
+}
+
+#[test]
+fn standalone_forbid_conflict_is_reported_once_on_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["a.fret", "b.fret"] {
+        fs::write(
+            dir.path().join(file),
+            "@fret(1)\nexport component Main() { row() @transition(prop: .bg, duration: 80ms) }\n",
+        )
+        .unwrap();
+    }
+    for target in ["a.fret", "."] {
+        let output = run(
+            dir.path(),
+            &[
+                "check",
+                target,
+                "-F",
+                "no_raw_duration",
+                "-W",
+                "no_raw_duration",
+                "--format=json",
+            ],
+        );
+        assert!(!output.status.success(), "{output:?}");
+        let items = json(&output);
+        let items = items.as_array().unwrap();
+        let conflicts: Vec<_> = items.iter().filter(|d| d["code"] == "E608").collect();
+        assert_eq!(conflicts.len(), 1, "{target}: {items:?}");
+        assert_eq!(conflicts[0]["uri"], "<command line>", "{conflicts:?}");
+        assert!(
+            items
+                .iter()
+                .any(|d| d["rule"] == "no_raw_duration" && d["severity"] == "error"),
+            "{target}: {items:?}"
+        );
+    }
+}
+
+#[test]
+fn sarif_output_emits_rule_urls_and_fix_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("main.fret"),
+        "@fret(1)\nexport component Main() { row() @transition(prop: .bg, duration: 80ms) }\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["check", "main.fret", "--format", "sarif"]);
+    assert!(output.status.success(), "{output:?}");
+    let sarif = json(&output);
+    assert_eq!(sarif["version"], "2.1.0");
+    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "fret");
+    let rules = sarif["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
+    let rule = rules
+        .iter()
+        .find(|r| r["id"] == "no_raw_duration")
+        .unwrap_or_else(|| panic!("{sarif}"));
+    assert_eq!(
+        rule["helpUri"],
+        "https://fret-ui.dev/docs/lints/no_raw_duration"
+    );
+    assert!(
+        !rule["properties"]["fixHint"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
+    assert_eq!(rule["properties"]["group"], "craft");
+    assert!(
+        rule["help"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fret check --explain no_raw_duration")
+    );
+
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    let result = results
+        .iter()
+        .find(|r| r["ruleId"] == "no_raw_duration")
+        .unwrap_or_else(|| panic!("{sarif}"));
+    assert_eq!(result["level"], "warning");
+    assert_eq!(
+        result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "main.fret"
+    );
+    assert_eq!(
+        result["locations"][0]["physicalLocation"]["region"]["startLine"],
+        2
+    );
+    assert_eq!(
+        result["properties"]["ruleUrl"],
+        "https://fret-ui.dev/docs/lints/no_raw_duration"
+    );
+    assert!(
+        !result["properties"]["fixHint"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
+
+    // Discovery JSON also exposes stable rule_url.
+    let explain = json(&run(
+        dir.path(),
+        &["check", "--explain", "no_raw_duration", "--format=json"],
+    ));
+    assert_eq!(
+        explain["rule_url"],
+        "https://fret-ui.dev/docs/lints/no_raw_duration"
+    );
 }

@@ -181,7 +181,7 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
                     "14: Toolbar uses raw frame", "17: Toolbar uses raw button",
                 ])
 
-    def test_primitive_allowance_does_not_extend_to_the_next_component(self):
+    def test_primitive_allowance_does_not_extend_to_non_activation_controllers_or_triggers(self):
         errors = self.diagnostics("studio", '''\
             @fret(1)
             export component Button() { button() }
@@ -189,11 +189,31 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
             component MenuTrigger() { frame { on click => emit open() } }
             component ControllerWrapper()
                 wraps headless::Button { row { on click => emit open() } }
+            component ButtonWithNestedShell()
+                wraps headless::Button {
+                    row {
+                        on click => emit open()
+                        button()
+                    }
+                }
+            component SliderWithNestedShell()
+                wraps headless::Slider {
+                    slider() {
+                        button() as export part thumb: Skin<Paint> {}
+                        button()
+                        row { on click => emit bypass() }
+                    }
+                }
             component ToolbarButton() { button() }
             component OtherWrapper() wraps extension::Button { button() }
             ''')
         self.assertEqual([error.split(". ")[0] for error in errors], [
-            "7: ToolbarButton uses raw button", "8: OtherWrapper uses raw button",
+            "4: MenuTrigger uses raw frame",
+            "11: ButtonWithNestedShell uses raw button",
+            "18: SliderWithNestedShell uses raw button",
+            "19: SliderWithNestedShell uses raw row",
+            "22: ToolbarButton uses raw button",
+            "23: OtherWrapper uses raw button",
         ])
 
     def test_shells_ignore_comments_literals_pure_calls_and_nested_handlers(self):
@@ -310,6 +330,21 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
         }, errors)
         self.assertEqual(errors, [])
 
+    def test_full_registry_scan_rejects_unconsumed_existing_shell_allowances(self):
+        root = check_boundaries.ROOT
+        errors = []
+        check_boundaries.check_official_registry_sources({
+            root / "registries/fret-ui-app/src/sample.fret": "@fret(1)\ncomponent CleanApp() { row {} }",
+            root / "registries/fret-ui-studio/src/sample.fret": "@fret(1)\ncomponent CleanStudio() { row {} }",
+        }, errors)
+        self.assertEqual(len(errors), len(check_boundaries.EXISTING_REGISTRY_SHELLS))
+        self.assertTrue(all("stale EXISTING_REGISTRY_SHELLS entry" in error for error in errors))
+        for retired in ("DopeSheet", "GradientRamp", "LogSelection", "TimelineEditor", "TimelineRuler"):
+            self.assertFalse(
+                any(entry[1] == retired for entry in check_boundaries.EXISTING_REGISTRY_SHELLS),
+                f"{retired} should be removed from EXISTING_REGISTRY_SHELLS",
+            )
+
 
 class LegacyRustSymbolBoundaryTests(unittest.TestCase):
     def test_private_declarations_and_public_symbol_names_in_both_workspaces(self):
@@ -407,6 +442,42 @@ fn live() { #[cfg(test)] { fn legacy_probe() {} } }
         errors = []
         check_boundaries.check_legacy_rust_symbols({src / "font_proof.rs": f"pub(crate) {kerning}"}, errors)
         self.assertEqual(len(errors), 1, errors)
+
+    def test_exported_legacy_macro_rules_respect_attributes_comments_and_cfg_test(self):
+        root = check_boundaries.ROOT
+        errors = []
+        check_boundaries.check_legacy_rust_symbols({
+            root / "crates/sample/src/lib.rs": '''\
+#[macro_export]
+macro_rules! legacy_direct { () => {}; }
+
+#[doc(hidden)]
+/* attribute ordering and comments */
+#[macro_export]
+#[doc = "helper"]
+macro_rules! /* spaced */ r#legacy_ordered { () => {}; }
+
+#[cfg_attr(feature = "compat", macro_export)]
+macro_rules! legacy_cfg_exported { () => {}; }
+
+#[cfg(test)]
+#[macro_export]
+macro_rules! legacy_test_only { () => {}; }
+
+#[cfg_attr(test, macro_export)]
+macro_rules! legacy_cfg_test_only { () => {}; }
+
+#[macro_export]
+macro_rules! ok_macro { () => {}; }
+
+macro_rules! legacy_private { () => {}; }
+''',
+        }, errors)
+        self.assertEqual([error.split(": pre-release legacy Rust symbol ") for error in errors], [
+            ["crates/sample/src/lib.rs:2", "exported macro legacy_direct"],
+            ["crates/sample/src/lib.rs:8", "exported macro legacy_ordered"],
+            ["crates/sample/src/lib.rs:11", "exported macro legacy_cfg_exported"],
+        ])
 
 
 class HostConcurrencyBoundaryTests(unittest.TestCase):
@@ -525,6 +596,56 @@ impl LivePopoutTitlebar {
             "crates/fret-host/src/other.rs:5: .read().ok()",
             "crates/fret-host/src/shell/window/popout.rs:3: .read().ok()",
             "crates/fret-host/src/shell/window/popout.rs:5: .read().ok()",
+        ])
+
+    def test_drop_trait_aliases_reject_blocking_join_and_ignore_non_std_drop(self):
+        errors = self.diagnostics('''\
+use std::ops::Drop as Cleanup;
+use ::core::ops::{self as core_ops, Drop as Finalize};
+
+impl Cleanup for Worker {
+    fn drop(&mut self) { self.handle.join(); }
+}
+impl core_ops::Drop for Runner {
+    fn drop(&mut self) { std::thread::JoinHandle::join(other); }
+}
+impl Finalize for Helper {
+    fn drop(&mut self) { task.join(); }
+}
+
+mod isolated {
+    use service::Drop as Cleanup;
+    impl Cleanup for FakeWorker {
+        fn drop(&mut self) { self.handle.join(); }
+    }
+}
+
+mod inherited {
+    use super::Cleanup;
+    impl Cleanup for NestedWorker {
+        fn drop(&mut self) { self.handle.join(); }
+    }
+}
+''')
+        self.assertEqual([error.split(": ")[0] for error in errors], ["5", "8", "11", "24"])
+        self.assertTrue(all("blocking join() in Drop" in error for error in errors))
+
+    def test_parenthesized_lock_ok_chains_are_rejected_without_flagging_calls_or_tuples(self):
+        errors = self.diagnostics('''\
+fn update() {
+    let a = (state.lock()).ok();
+    let b = ((state.read())).ok()?;
+    let c = (Mutex::lock(&state)).ok();
+    if (state.write()).ok().is_some() {}
+    let ok_call = wrap(state.lock()).ok();
+    let ok_some = Some(state.read()).ok();
+    let ok_tuple = (state.lock(),).ok();
+    let ok_pair = (1, state.lock()).ok();
+    let ok_nested = wrap((state.lock())).ok();
+}
+''')
+        self.assertEqual([error.split(" discards")[0] for error in errors], [
+            "2: .lock().ok()", "3: .read().ok()", "4: .lock().ok()", "5: .write().ok()",
         ])
 
 

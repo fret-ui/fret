@@ -169,7 +169,9 @@ pub(super) fn run_contract(
         args.windows(2)
             .any(|pair| pair[0] == "--format" && pair[1] == format)
     };
-    let error_format = if requests("json") {
+    let error_format = if requests("sarif") {
+        Format::Sarif
+    } else if requests("json") {
         Format::Json
     } else if requests("human") {
         Format::Human
