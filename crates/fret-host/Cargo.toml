@@ -55,6 +55,11 @@ name = "phantom_hud"
 required-features = ["backend-wgpu"]
 
 [[example]]
+name = "streaming_ui"
+required-features = ["backend-wgpu"]
+test = true
+
+[[example]]
 name = "three_kingdoms_menu"
 required-features = ["backend-wgpu"]
 test = true
@@ -154,6 +159,7 @@ accesskit_consumer = { workspace = true }
 allocation-counter = { workspace = true }
 bytemuck = { workspace = true }
 fret-canvas = { workspace = true }
+fret-compiler = { workspace = true }
 fret-cpu = { workspace = true }
 fret-datetime = { path = "../../kits/fret-datetime" }
 fret-devtools = { workspace = true }

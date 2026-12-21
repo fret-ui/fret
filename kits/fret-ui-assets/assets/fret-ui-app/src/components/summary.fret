@@ -1,0 +1,89 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { PanelSkin } from "./card.fret"
+
+/// A labeled value with optional supporting text. Values may be bound to live calculations.
+export component MetricTile(
+    label: String,
+    value: String,
+    detail: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(w: 100%, skin: PanelSkin, gap: $AppTokens.space.sm, ...root)
+        as export part root: Skin<Paint, Typography> {
+        text(
+            label,
+            w: 100%,
+            color: $AppTokens.text.secondary,
+            font_weight: 550,
+            text_align: .start,
+            overflow_wrap: .anywhere,
+            selectable: false,
+        ) as export part label: Skin<Paint, Typography>
+        text(
+            value,
+            w: 100%,
+            font_size: $AppTokens.font.size_3xl,
+            font_weight: 650,
+            font_numeric: .tabular,
+            text_align: .start,
+            overflow_wrap: .anywhere,
+            selectable: true,
+        ) as export part value: Skin<Paint, Typography>
+        if detail != "" {
+            text(
+                detail,
+                w: 100%,
+                color: $AppTokens.text.secondary,
+                font_size: $AppTokens.font.size_sm,
+                text_align: .start,
+                overflow_wrap: .anywhere,
+                selectable: false,
+            ) as export part detail: Skin<Paint, Typography>
+        }
+    }
+}
+
+/// One labeled comparison with two values. All three cells grow for wrapped text.
+export component ComparisonRow(
+    label: String,
+    primary: String,
+    secondary: String,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    grid(
+        w: 100%,
+        cols: [1fr, 1fr, 1fr],
+        skin: PanelSkin,
+        pad_y: $AppTokens.space.sm,
+        align_y: .center,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
+        text(
+            label,
+            w: 100%,
+            font_weight: 600,
+            text_align: .start,
+            overflow_wrap: .anywhere,
+            selectable: false,
+        ) as export part label: Skin<Paint, Typography>
+        text(
+            primary,
+            w: 100%,
+            font_numeric: .tabular,
+            text_align: .end,
+            overflow_wrap: .anywhere,
+            selectable: true,
+        ) as export part primary: Skin<Paint, Typography>
+        text(
+            secondary,
+            w: 100%,
+            color: $AppTokens.text.secondary,
+            font_numeric: .tabular,
+            text_align: .end,
+            overflow_wrap: .anywhere,
+            selectable: true,
+        ) as export part secondary: Skin<Paint, Typography>
+    }
+}

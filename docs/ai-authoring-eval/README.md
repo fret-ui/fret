@@ -1,6 +1,6 @@
 # First-attempt Fret authoring evaluation
 
-Corpus version 1 targets frozen `@fret(1)`. Its 15 tasks include 11 accepted modules, two typed-action compiler rejections, and two `Secret<T>` compiler rejections. Every task uses a self-contained App module with explicit host inputs. This lets the compiler test the corpus independently of the registry migration.
+Corpus version 2 targets frozen `@fret(1)`. Its 16 tasks include 12 accepted modules, two typed-action compiler rejections, and two `Secret<T>` compiler rejections. Every task uses a self-contained App module with an explicit host contract.
 
 Each task directory contains a standalone `prompt.md` and a `reference.fret`. The localization task also supplies two Fluent catalogs. The corpus index records entry names, host contracts, source requirements, and expected diagnostic codes. [Corpus index](cases.json)
 
@@ -8,6 +8,7 @@ Each task directory contains a standalone `prompt.md` and a `reference.fret`. Th
 | --- | --- |
 | [app-delete-dialog](tasks/app-delete-dialog/prompt.md) | Host-owned confirmation and a positional `u64` project ID |
 | [app-profile-form](tasks/app-profile-form/prompt.md) | Writable form bindings and a named save payload |
+| [app-streaming-calculator](tasks/app-streaming-calculator/prompt.md) | A live budget slider and readout that survive streamed comparisons and prose |
 | [game-ability-radial](tasks/game-ability-radial/prompt.md) | Keyed, disabled and selectable radial items |
 | [game-cooldown](tasks/game-cooldown/prompt.md) | Cooldown state, guarded progress and a `u64` ability ID |
 | [game-shield-hud](tasks/game-shield-hud/prompt.md) | Accessible meter and safe division |
@@ -30,9 +31,10 @@ Run from the repository root.
 cargo nextest run -p fret-compiler --test registries ai_eval_references::
 ```
 
-The test matches the 15 IDs in `cases.json` to the task directories and checks that each has a prompt and a canonically formatted reference. It supplies a minimal `fret.toml` through `MemoryPackageFs` for each module and includes both catalogs and locale configuration for the localization task. It compiles each reference with `compile_package` and reports failures by task ID.
+The test matches the 16 IDs in `cases.json` to the task directories and checks that each has a prompt and a canonically formatted reference. It supplies a minimal `fret.toml` through `MemoryPackageFs` for each module and includes both catalogs and locale configuration for the localization task. It compiles each reference with `compile_package` and reports failures by task ID.
 
 - Each accepted reference must compile with zero diagnostics and emit an App `.fretb` that passes `verify_fretb_envelope`.
+- The calculator also feeds syntax tokens and partial prose through `StreamingCompiler::push_chunk`. Published prefixes advance monotonically and `finish()` must compile the original source with zero diagnostics.
 - Each rejected reference must produce exactly one source-spanned error and emit no `.fretb` or `.fretpak`. The test pins `E501` for both Secret cases and `E205` for both action cases, along with their messages and the exact byte range of each offending expression.
 
 ## Collect first attempts
@@ -43,11 +45,12 @@ The test matches the 15 IDs in `cases.json` to the task directories and checks t
 
 ## Scoring contract
 
-The reference test covers formatting, compiler diagnostics, and binary envelopes. First-attempt scoring for corpus v1 adds source and host-contract checks and the mounted probes described here via the `fret-cli` scorer in `zero_shot_ai_eval.rs`. [Implementation plan](../plans/23-fret-v1-cutover.md)
+The reference test covers formatting, compiler diagnostics, and binary envelopes. First-attempt scoring adds source and host-contract checks and the mounted probes described here via the `fret-cli` scorer in `zero_shot_ai_eval.rs`. [Implementation plan](../plans/23-fret-v1-cutover.md)
 
 - For an accepted task, check the exported entry, extern names, types and write grants, live write routes, action payloads, and source requirements recorded in `cases.json`. In `nodes`, a `null` property expectation means the property or directive is present with an authored expression. Literal expectations pin spelling or value.
 - For a rejected task, match the single expected compiler diagnostic on the intended control-flow, write, or payload expression.
 - For localization, check both Fluent signatures at compile time and verify inline reading order and accessible alternatives when mounted. For theming, sample the resolved foreground and background in dark, light, and high contrast.
+- For the calculator, mount the prefix before the first city and check the default margin. Drag the budget slider and publish the comparisons and the full document through streaming reload while the pointer stays down. Check that both updates preserve pointer capture and the edited budget, then release and verify the committed budget and recalculated margin.
 - For the wire probe, press each button and round-trip its action through the host codec. Compare the expected envelopes, including a payload-free action, an explicit nullable payload, and nested nullable ticks. The string key `$u64` remains distinct from the tagged unsigned tick representation.
 
-Each task earns one point when its applicable gates pass. Divide by all 15 tasks, counting missing or unreadable submissions as zero. Update the prompt, reference, index, and rejection expectations together. Increment the corpus version when tasks or scoring criteria change.
+Each task earns one point when its applicable gates pass. Divide by all 16 tasks, counting missing or unreadable submissions as zero. Update the prompt, reference, index, and rejection expectations together. Increment the corpus version when tasks or scoring criteria change.

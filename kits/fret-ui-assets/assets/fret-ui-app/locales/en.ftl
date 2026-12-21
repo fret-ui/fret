@@ -8,6 +8,8 @@ fret-ui-app-number-field-increase = { $label ->
 
 fret-ui-app-gallery-workspace = Project workspace
 fret-ui-app-gallery-craft = Control craft and overlays
+fret-ui-app-gallery-summaries = Summary cards
+fret-ui-app-gallery-preview-cache = Preview cache
 fret-ui-app-gallery-collections = Exports and preview assets
 
 # Component defaults

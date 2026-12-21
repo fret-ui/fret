@@ -9,6 +9,8 @@ import { DataTable, DataTableColumn, DataTableRow } from "./components/data_tabl
 
 import { DataGrid, GridTileSkin } from "./components/data_grid.fret"
 
+import { ComparisonRow, MetricTile } from "./components/summary.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 extern readonly quality_options: List<ChoiceItem>? = "gallery.quality_options"
@@ -600,6 +602,10 @@ component GalleryCraft() {
                     }
                 }
             }
+        }
+        Frame(title: t("fret-ui-app-gallery-summaries")) {
+            MetricTile(label: t("fret-ui-app-gallery-preview-cache"), value: "72%")
+            ComparisonRow(label: "PNG", primary: "1920 × 1080", secondary: "sRGB")
         }
     }
 }

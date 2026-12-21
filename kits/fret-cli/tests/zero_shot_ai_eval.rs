@@ -9,16 +9,25 @@ use std::{
     sync::Arc,
 };
 
+use fret_base::{BaseRuntime, CONTROL_TAGS, PartId};
 use fret_bindgen::BindingPayload;
-use fret_core::{ChangeSource, EventKind, UiAction, UiTree};
-use fret_data::{ActionWireEnvelope, DataStore, UiValue, patch::CompiledModule};
+use fret_core::{
+    ChangeSource, EventKind, PointerButton, PointerId, UiAction, UiTree,
+    input::PointerPhase,
+    layout::{LayoutPass, ViewportMetrics},
+};
+use fret_data::{
+    ActionWireEnvelope, DataStore, UiValue,
+    patch::CompiledModule,
+    runtime::{BundleMountOptions, FretBundle, MountedBundle},
+};
 use fret_tooling::{
     catalog::ProjectCatalog,
     project::{ProjectFiles, compile_project},
     syntax::{
         SyntaxNode,
         ast::{self, AstNode},
-        decode_string_literal, parse,
+        decode_string_literal, parse, prepare_streaming_prefix,
     },
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -253,6 +262,7 @@ enum Probe {
     MountRejection { diagnostic: Diagnostic },
     ThemeContrast,
     WireActions { envelopes: BTreeMap<String, Value> },
+    StreamingBudget,
 }
 
 #[test]
@@ -336,8 +346,8 @@ fn score_first_attempts(corpus: &Corpus, scratch: &Path, candidates: &Path) {
 fn read_corpus() -> Corpus {
     let corpus: Corpus =
         serde_json::from_str(include_str!("../../../docs/ai-authoring-eval/cases.json")).unwrap();
-    assert_eq!(corpus.version, 1);
-    assert_eq!(corpus.tasks.len(), 15);
+    assert_eq!(corpus.version, 2);
+    assert_eq!(corpus.tasks.len(), 16);
     let mut ids = BTreeSet::new();
     for task in &corpus.tasks {
         assert!(
@@ -551,7 +561,8 @@ fn verify_contract(
         .collect();
     expect_equal("linked extern writers", &actual_writes, &expected_writes)?;
 
-    let parsed = parse(std::str::from_utf8(&source)?);
+    let source = std::str::from_utf8(&source)?;
+    let parsed = parse(source);
     let root = parsed.root();
     let components: BTreeMap<_, _> = root
         .children()
@@ -591,8 +602,156 @@ fn verify_contract(
         Some(Probe::MountRejection { diagnostic }) => mount_rejection(task, &work, diagnostic),
         Some(Probe::ThemeContrast) => theme_contrast(&work),
         Some(Probe::WireActions { envelopes }) => wire_actions(&program, &task.entry, envelopes),
+        Some(Probe::StreamingBudget) => streaming_budget(&task.entry, source, &nodes),
         None => Ok(()),
     }
+}
+
+fn streaming_budget(entry: &str, source: &str, nodes: &[SyntaxNode]) -> EvalResult<()> {
+    let start_of = |name| {
+        nodes
+            .iter()
+            .cloned()
+            .filter_map(ast::Node::cast)
+            .find(|node| {
+                node.reference()
+                    .and_then(|r| r.name())
+                    .is_some_and(|r| r.text() == name)
+            })
+            .map(|node| node.syntax().range().start as usize)
+            .ok_or_else(|| format!("missing streamed node &{name}"))
+    };
+    let [first_city, summary] = [start_of("first_city")?, start_of("summary")?];
+    if first_city >= summary {
+        return Err("comparison must arrive before the summary".into());
+    }
+    let compile_prefix = |boundary| {
+        FretBundle::compile_single_module_with_tags(
+            &prepare_streaming_prefix(&source[..boundary]).source,
+            CONTROL_TAGS,
+        )
+    };
+    let options = || {
+        BundleMountOptions::default()
+            .with_tags(CONTROL_TAGS)
+            .with(|options| options.capture_properties = true)
+    };
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let mut mount = compile_prefix(first_city)?.mount(entry, &mut tree, &mut store, options())?;
+    base.attach_bundle(&mut tree, &mut store, &mount)?;
+    base.flush_bundle(&mut tree, &mut store, &mut mount)?;
+    expect_equal(
+        "early budget margin",
+        mounted_text(&tree, &mount, "margin")?,
+        "Budget margin: $550",
+    )?;
+    expect_equal("early comparison", &mount.named_node("first_city"), &None)?;
+
+    let owner = mount
+        .named_node("budget")
+        .ok_or("missing early budget slider")?;
+    let control = base
+        .control(owner)
+        .ok_or("budget slider has no controller")?;
+    let state = base.state(control).ok_or("missing slider state")?;
+    let thumb = state.part(PartId("thumb")).ok_or("missing slider thumb")?;
+    let track = state.part(PartId("track")).ok_or("missing slider track")?;
+    for _ in 0..2 {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
+        base.sync_range_layout(&mut tree);
+    }
+    let bounds = tree.bounds(thumb).ok_or("missing slider thumb layout")?;
+    let point = [
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    ];
+    let dx = tree
+        .bounds(track)
+        .ok_or("missing slider track layout")?
+        .width
+        * 0.2;
+    let dragged = [point[0] + dx, point[1]];
+    for (phase, point) in [
+        (PointerPhase::Down(PointerButton::Primary), point),
+        (PointerPhase::Move([dx, 0.0]), dragged),
+    ] {
+        if !base
+            .dispatch(
+                &mut tree,
+                &mut store,
+                mount.root(),
+                phase.at(PointerId::Mouse, point),
+                Default::default(),
+            )
+            .consumed
+        {
+            return Err("budget slider did not consume pointer input".into());
+        }
+    }
+    publish_budget(&mut tree, &mut store, &mut base, &mut mount)?;
+    let capture = tree
+        .pointer_capture(PointerId::Mouse)
+        .ok_or("slider did not capture the pointer")?;
+    let current_budget = |base: &BaseRuntime| {
+        base.state(control)
+            .and_then(|state| state.displayed_value().as_f64())
+    };
+    let budget = current_budget(&base)
+        .filter(|&value| value > 2400.0)
+        .ok_or("slider drag did not raise the budget")?;
+    let complete = FretBundle::compile_single_module_with_tags(source, CONTROL_TAGS)?;
+    for (bundle, has_summary) in [(compile_prefix(summary)?, false), (complete, true)] {
+        base.reload_bundle_streaming(&mut tree, &mut store, &mut mount, &bundle, entry, options())?;
+        expect_equal(
+            "active drag capture",
+            &tree.pointer_capture(PointerId::Mouse),
+            &Some(capture),
+        )?;
+        expect_equal("retained budget", &current_budget(&base), &Some(budget))?;
+        if mount.named_node("first_city").is_none()
+            || mount.named_node("summary").is_some() != has_summary
+        {
+            return Err(
+                "comparison and summary must appear progressively below the calculator".into(),
+            );
+        }
+    }
+    let release = PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, dragged);
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        mount.root(),
+        release,
+        Default::default(),
+    );
+    publish_budget(&mut tree, &mut store, &mut base, &mut mount)?;
+    expect_equal("committed budget", &current_budget(&base), &Some(budget))?;
+    let margin = format!("Budget margin: ${:.0}", budget - 1850.0);
+    expect_equal(
+        "recalculated budget margin",
+        mounted_text(&tree, &mount, "margin")?,
+        margin.as_str(),
+    )
+}
+
+fn publish_budget(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    base: &mut BaseRuntime,
+    mount: &mut MountedBundle,
+) -> EvalResult<()> {
+    let batch = store.publish_frame_with_bundles(tree, [], [&mut *mount])?;
+    base.flush_bundle(tree, store, mount)?;
+    base.settle_bundle_edits(tree, store, mount, &batch.settlements);
+    Ok(())
+}
+
+fn mounted_text<'a>(tree: &'a UiTree, mount: &MountedBundle, name: &str) -> EvalResult<&'a str> {
+    mount
+        .named_node(name)
+        .and_then(|id| tree.text_content(id))
+        .map(|text| text.as_str())
+        .ok_or_else(|| format!("missing mounted text &{name}").into())
 }
 
 fn payload_shape(payload: &BindingPayload) -> Value {

@@ -1,0 +1,50 @@
+@fret(1)
+tokens BudgetTokens as ui {
+    surface: Color = #f5f7fa
+    primary: Color = #162536
+    secondary: Color = #3e5267
+    track: Color = #8295a8
+    thumb: Color = #225b89
+    pad: Length = 16dp
+    gap: Length = 10dp
+    radius: Length = 8dp
+    body: Length = 0.875rem
+    heading: Length = 1.25rem
+}
+
+component Slider(inout! value: Number) wraps headless::Slider {
+    slider(value <=> value, min: 1500, max: 4500, step: 50, w: 100%, h: 36dp) {
+        stack(w: 100%, h: 6dp, anchor: .center, radius: $ui.radius, bg: $ui.track)
+            as export part track: Skin<Paint> {
+            frame(w: 18dp, h: 18dp, radius: $ui.radius, bg: $ui.thumb, a11y_label: "Monthly budget")
+                as export part thumb: Skin<Paint>
+        }
+    }
+}
+
+export component BudgetPreview() {
+    state monthly_budget: Number = 2400.0
+
+    col(
+        w: 100vw,
+        gap: $ui.gap,
+        pad: $ui.pad,
+        radius: $ui.radius,
+        bg: $ui.surface,
+        color: $ui.primary,
+        font_size: $ui.body,
+        line_height: 1.4x,
+    ) {
+        text("Relocation budget", font_size: $ui.heading, font_weight: 600)
+        text("Adjust your monthly budget to see how much stays available after housing.")
+        text("Monthly budget")
+        Slider &budget(value <=> monthly_budget)
+        text &margin(f"Budget margin: ${monthly_budget - 1850.0:.0}", font_weight: 600)
+        text &first_city("Austin: $1850 per month")
+        text("Seattle: $2450 per month")
+        text &summary(
+            "Illustrative housing costs leave room to compare utilities, transport, and other expenses.",
+            color: $ui.secondary,
+        )
+    }
+}
