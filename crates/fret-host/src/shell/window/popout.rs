@@ -55,7 +55,11 @@ impl LivePopoutTitlebar {
     }
 
     pub(in crate::session) fn current(&self) -> Option<PopoutTitlebar> {
-        self.0.read().ok()?.as_ref().map(|v| v.bar.clone())
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|v| v.bar.clone())
     }
 
     /// Convert signed client pixels using the layout published for this exact client.

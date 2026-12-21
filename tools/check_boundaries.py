@@ -4204,21 +4204,6 @@ def check_host_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
 
 
 LOCK_TYPES = {"lock": "Mutex", "read": "RwLock", "write": "RwLock"}
-POPOUT_TITLEBAR_QUERY = [token for token, _ in rust_tokens(
-    "fn current(&self) -> Option<PopoutTitlebar> { self.0.read().ok()?.as_ref().map(|v| v.bar.clone()) }"
-)]
-
-
-def is_existing_popout_read(path: Path, tokens: list[str], groups: dict[int, int], index: int) -> bool:
-    # Plan 54's source baseline has one read-only snapshot query that drops a
-    # poisoned value. Keep the allowance at that exact method until it handles poison.
-    if path != ROOT / "crates/fret-host/src/shell/window/popout.rs":
-        return False
-    start = index - POPOUT_TITLEBAR_QUERY.index("read")
-    return start >= 0 and tokens[start:start + len(POPOUT_TITLEBAR_QUERY)] == POPOUT_TITLEBAR_QUERY and any(
-        body < start < end and tokens[body - 2:body + 1] == ["impl", "LivePopoutTitlebar", "{"]
-        for body, end in groups.items()
-    )
 
 
 def in_drop_impl(tokens: list[str], groups: dict[int, int], index: int) -> bool:
@@ -4252,8 +4237,7 @@ def host_concurrency_issue(path: Path, tokens: list[str], groups: dict[int, int]
         if (method_call or qualifier in {"JoinHandle", "ScopedJoinHandle"}) and in_drop_impl(tokens, groups, index):
             return "blocking join() in Drop; use the bounded worker shutdown helper"
     elif ((method_call or qualifier == LOCK_TYPES[method])
-          and tokens[end + 1:end + 5] == [".", "ok", "(", ")"]
-          and not is_existing_popout_read(path, tokens, groups, index)):
+          and tokens[end + 1:end + 5] == [".", "ok", "(", ")"]):
         return f".{method}().ok() discards lock poison; handle PoisonError explicitly or propagate it"
     return None
 

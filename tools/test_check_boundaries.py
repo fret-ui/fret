@@ -506,7 +506,7 @@ fn update() { #[cfg(test)] { state.read().ok(); } }
             "crates/fret-host/src/lib.rs:6: .write().ok()",
         ])
 
-    def test_popout_allowance_covers_only_the_existing_read_only_query(self):
+    def test_popout_read_ok_is_rejected_without_exemptions(self):
         popout = '''\
 impl LivePopoutTitlebar {
     pub(in crate::session) fn current(&self) -> Option<PopoutTitlebar> {
@@ -523,6 +523,7 @@ impl LivePopoutTitlebar {
         self.assertEqual([error.split(" discards")[0] for error in errors], [
             "crates/fret-host/src/other.rs:3: .read().ok()",
             "crates/fret-host/src/other.rs:5: .read().ok()",
+            "crates/fret-host/src/shell/window/popout.rs:3: .read().ok()",
             "crates/fret-host/src/shell/window/popout.rs:5: .read().ok()",
         ])
 
