@@ -122,6 +122,9 @@ pub struct StreamingCompiler<'a> {
     source: String,
     exceeded_limit: bool,
     last_good: Option<Arc<CompileOutput>>,
+    last_published_source: Option<String>,
+    last_prepared_source: Option<String>,
+    last_attempt_diagnostics: Vec<CompilerDiagnostic>,
     last_progress: StreamingProgress,
 }
 
@@ -135,6 +138,9 @@ impl Default for StreamingCompiler<'_> {
             source: String::new(),
             exceeded_limit: false,
             last_good: None,
+            last_published_source: None,
+            last_prepared_source: None,
+            last_attempt_diagnostics: Vec::new(),
             last_progress: StreamingProgress::default(),
         }
     }
@@ -177,22 +183,43 @@ impl<'a> StreamingCompiler<'a> {
         self.source.push_str(chunk);
         let prepared = prepare_streaming_prefix(&self.source);
         let attempted_safe_len = prepared.safe_len;
+        if self.last_good.is_some()
+            && self.last_published_source.as_deref() == Some(prepared.source.as_str())
+        {
+            self.last_prepared_source = Some(prepared.source.clone());
+            self.last_attempt_diagnostics = self.last_progress.diagnostics.clone();
+            return self.reuse_published(prepared, attempted_safe_len);
+        }
+        if self.last_prepared_source.as_deref() == Some(prepared.source.as_str()) {
+            return self.hold(self.last_attempt_diagnostics.clone(), attempted_safe_len, 0);
+        }
         let mut output = self.compile(&prepared.source);
         let mut diagnostics = output.diagnostics.clone();
         if successful(&output) {
+            self.last_prepared_source = Some(prepared.source.clone());
+            self.last_attempt_diagnostics = diagnostics.clone();
             return self.publish(prepared, output, diagnostics, attempted_safe_len, 1);
         }
         if let Some(cut) = self.backoff_cut(&prepared, &output.diagnostics) {
             let earlier = prepare_streaming_prefix(&self.source[..cut]);
             if earlier.source != prepared.source {
+                if self.last_published_source.as_deref() == Some(earlier.source.as_str()) {
+                    self.last_prepared_source = Some(prepared.source);
+                    self.last_attempt_diagnostics = diagnostics.clone();
+                    return self.hold(diagnostics, attempted_safe_len, 1);
+                }
                 output = self.compile(&earlier.source);
                 diagnostics.extend(output.diagnostics.iter().cloned());
+                self.last_prepared_source = Some(prepared.source);
+                self.last_attempt_diagnostics = diagnostics.clone();
                 if successful(&output) {
                     return self.publish(earlier, output, diagnostics, attempted_safe_len, 2);
                 }
                 return self.hold(diagnostics, attempted_safe_len, 2);
             }
         }
+        self.last_prepared_source = Some(prepared.source);
+        self.last_attempt_diagnostics = diagnostics.clone();
         self.hold(diagnostics, attempted_safe_len, 1)
     }
 
@@ -307,7 +334,7 @@ impl<'a> StreamingCompiler<'a> {
             return self.hold(diagnostics, attempted_safe_len, compile_attempts);
         }
         let StreamingPrefix {
-            source: _,
+            source,
             safe_len,
             auto_closed_delimiters,
             trailing_text_streaming,
@@ -328,6 +355,44 @@ impl<'a> StreamingCompiler<'a> {
             compile_attempts,
         };
         self.last_good = Some(Arc::new(output));
+        self.last_published_source = Some(source);
+        self.last_progress = progress.clone();
+        StreamingCompileOutcome {
+            output: self.last_good.clone(),
+            progress,
+        }
+    }
+
+    fn reuse_published(
+        &mut self,
+        prepared: StreamingPrefix,
+        attempted_safe_len: usize,
+    ) -> StreamingCompileOutcome {
+        let diagnostics = self.last_progress.diagnostics.clone();
+        if prepared.safe_len < self.last_progress.safe_len {
+            return self.hold(diagnostics, attempted_safe_len, 0);
+        }
+        let StreamingPrefix {
+            source: _,
+            safe_len,
+            auto_closed_delimiters,
+            trailing_text_streaming,
+            open_spans,
+            truncated_tail,
+            ..
+        } = prepared;
+        let progress = StreamingProgress {
+            safe_len,
+            open_spans,
+            trailing_text_streaming,
+            auto_closed_delimiters,
+            truncated_tail: truncated_tail || safe_len < self.source.len(),
+            used_fallback_snapshot: true,
+            diagnostics,
+            buffered_len: self.source.len(),
+            attempted_safe_len,
+            compile_attempts: 0,
+        };
         self.last_progress = progress.clone();
         StreamingCompileOutcome {
             output: self.last_good.clone(),

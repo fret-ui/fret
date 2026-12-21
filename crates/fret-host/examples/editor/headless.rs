@@ -2837,7 +2837,7 @@ mod tests {
             .tree
             .find_by_key(mount.root(), "outline-layer")
             .ok_or("Missing Outliner layer button")?;
-        assert_eq!(mount.tag(layer), Some("button"));
+        assert_eq!(mount.tag(layer), Some("base_button"));
         assert_eq!(
             scene.tree.semantic_node(layer).and_then(|node| node.label),
             Some("Change layer".into())

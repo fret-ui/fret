@@ -46,7 +46,7 @@ fn check_workbench() -> Result<()> {
     let workspace = ui.tree.children(ui.tree.children(ui.root)[0])[0];
     let original = ui.tree.style(workspace).unwrap().background;
 
-    let source = SOURCE.replace("bg: $Studio.surface.frame", "bg: #102030");
+    let source = SOURCE.replace("bg: $Studio.surface.frame", "bg: $Studio.surface.section");
     eprintln!("1 MiB stack: reloading editor workbench");
     ui.controls.reload(
         &mut ui.tree,
@@ -63,7 +63,7 @@ fn check_workbench() -> Result<()> {
     let nodes = ui.tree.len();
 
     let rejected = budget_candidate(
-        &source.replace("#102030", "#304050"),
+        &source.replace("bg: $Studio.surface.section", "bg: $Studio.surface.control"),
         "studio::CanvasEditors()",
     );
     seed_over_budget_rows(&mut ui.store);

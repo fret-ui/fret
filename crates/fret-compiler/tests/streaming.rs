@@ -272,7 +272,7 @@ fn select_registry_export(package: &mut MemoryPackageFs, registry: &str, key: &s
     package.insert_text(path, toml::to_string(&manifest).unwrap());
 }
 
-fn assert_registry_prefixes(studio: bool, source: &str) {
+fn assert_registry_prefixes(studio: bool, source: &str, char_sweep: bool, token_sweep: bool) {
     const ENTRY: &str = "app/src/main.fret";
     let mut package = registry_fs(studio);
     let original = package.read_bytes(ENTRY);
@@ -316,28 +316,69 @@ export { Toggle } from "./components/toggle.fret"
         );
     }
     let context = || StreamingCompileContext::new(&package, "app", ENTRY);
-    sweep(
-        &mut StreamingCompiler::with_context(context()),
-        source,
-        source
-            .char_indices()
-            .map(|entry| entry.0)
-            .chain([source.len()]),
-    );
-    let mut token_stream = StreamingCompiler::with_context(context());
-    let tokens = lexer::lex(source, ParseLimits::default());
-    sweep(
-        &mut token_stream,
-        source,
-        tokens.tokens.iter().map(|token| token.range.end as usize),
-    );
-    assert_eq!(package.read_bytes(ENTRY), original);
-    let mut strict_package = package.clone();
-    strict_package.insert_text(ENTRY, source);
-    assert_eq!(
-        token_stream.finish().fretb,
-        compile_package(&strict_package, "app", None, &options).fretb
-    );
+    if char_sweep {
+        sweep(
+            &mut StreamingCompiler::with_context(context()),
+            source,
+            source
+                .char_indices()
+                .map(|entry| entry.0)
+                .chain([source.len()]),
+        );
+    }
+    if token_sweep {
+        let mut token_stream = StreamingCompiler::with_context(context());
+        let tokens = lexer::lex(source, ParseLimits::default());
+        sweep(
+            &mut token_stream,
+            source,
+            tokens.tokens.iter().map(|token| token.range.end as usize),
+        );
+        assert_eq!(package.read_bytes(ENTRY), original);
+        let mut strict_package = package.clone();
+        strict_package.insert_text(ENTRY, source);
+        assert_eq!(
+            token_stream.finish().fretb,
+            compile_package(&strict_package, "app", None, &options).fretb
+        );
+    }
+}
+
+#[test]
+fn unchanged_prepared_prefix_reuses_snapshot_with_zero_compile_attempts() {
+    let mut compiler = StreamingCompiler::new();
+    let first = compiler.push_chunk("@fret(1)\nexport component Main() {\n    row(w: 100dp, ");
+    assert_eq!(first.progress.compile_attempts, 1);
+    assert_eq!(first.progress.auto_closed_delimiters, 2);
+    assert!(!first.progress.truncated_tail);
+    let first_bundle = first.output.expect("initial snapshot");
+
+    // Appending an incomplete property name sanitizes to the exact same source: 0 compile attempts.
+    let mid = compiler.push_chunk("ga");
+    assert_eq!(mid.progress.compile_attempts, 0);
+    assert!(mid.progress.used_fallback_snapshot);
+    assert!(mid.progress.truncated_tail);
+    assert!(Arc::ptr_eq(
+        mid.output.as_ref().expect("reused snapshot"),
+        &first_bundle
+    ));
+
+    // Closing the open block directly without adding a new node reuses the compiled bundle
+    // while advancing safe_len and clearing auto_closed_delimiters / truncated_tail.
+    let mut closing = StreamingCompiler::new();
+    let open = closing.push_chunk("@fret(1)\nexport component Main() { text(\"Hi\")");
+    assert_eq!(open.progress.compile_attempts, 1);
+    assert_eq!(open.progress.auto_closed_delimiters, 1);
+    let open_bundle = open.output.expect("open snapshot");
+    let closed = closing.push_chunk("\n}");
+    assert_eq!(closed.progress.compile_attempts, 0);
+    assert_eq!(closed.progress.auto_closed_delimiters, 0);
+    assert!(!closed.progress.truncated_tail);
+    assert_eq!(closed.progress.safe_len, closing.source().len());
+    assert!(Arc::ptr_eq(
+        closed.output.as_ref().expect("reused closed snapshot"),
+        &open_bundle
+    ));
 }
 
 #[test]
@@ -354,7 +395,24 @@ export component Main() {
     }
 }
 "#;
-    assert_registry_prefixes(false, source);
+    assert_registry_prefixes(false, source, false, true);
+}
+
+#[test]
+fn official_app_imports_stream_char_by_char_through_provider() {
+    let source = r#"@fret(1)
+import { Card, Slider, Toggle } from "@fret_ui/app/core"
+export component Main() {
+    state level: Number = 50.0
+    state enabled: Bool = true
+    Card(title: "Go") {
+        Slider(value <=> level, label: "A")
+        Toggle(checked <=> enabled, label: "B")
+        text("Hi 世")
+    }
+}
+"#;
+    assert_registry_prefixes(false, source, true, false);
 }
 
 #[test]
@@ -363,7 +421,7 @@ fn official_studio_status_bar_streams_through_provider() {
 import { StatusBar } from "@fret_ui/studio"
 export component Main() { StatusBar(label: "就绪 🌍") }
 "#;
-    assert_registry_prefixes(true, source);
+    assert_registry_prefixes(true, source, true, true);
 }
 
 #[test]
