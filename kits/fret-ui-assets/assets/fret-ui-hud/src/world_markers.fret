@@ -12,6 +12,11 @@ fn label_offset(x: Number, width: Number) -> Length {
     (clamp(label_half_width(width), x, width - label_half_width(width)) - x) * 1dp
 }
 
+skin MarkerGlyphSkin(directional: Bool, reduced_transparency: Bool) {
+    when directional { drop_shadow: { x: 1dp, y: 1dp, blur: 2dp, color: $GameTokens.halo } }
+    when .high_contrast || $GameTokens.high_contrast || reduced_transparency { drop_shadow: null }
+}
+
 export enum MarkerFaction { Friendly, Hostile, Neutral }
 
 export struct WorldMarker {
@@ -76,6 +81,10 @@ export component WorldMarkerPool(
             ) as export part slot: Skin<Paint, Typography, Motion> {
                 text(
                     offscreen ? "→" : "◆",
+                    skin: MarkerGlyphSkin(
+                        directional: offscreen,
+                        reduced_transparency: $env.prefers_reduced_transparency,
+                    ),
                     anchor: .center,
                     size: 20dp * $GameViewportTokens.scale,
                     text_align: .center,

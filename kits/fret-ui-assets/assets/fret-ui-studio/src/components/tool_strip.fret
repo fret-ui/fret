@@ -1,6 +1,8 @@
 @fret(1)
 import { StudioTokens } from "../themes/dark.fret"
 
+import { format_shortcut } from "@fret_ui/app/core"
+
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { Icons, NamedIcon } from "@fret_ui/icons"
@@ -20,7 +22,7 @@ export struct ToolItem {
 
 // Use the target platform when previewing a remote workspace.
 export fn primary_shortcut(key: String, macos: Bool) -> String {
-    key == "" ? "" : macos ? f"⌘{key}" : f"Ctrl+{key}"
+    format_shortcut(key, macos, true, false, false, false, false)
 }
 
 fn tool_selected(item: ToolItem, exclusive: Bool, active_key: RowKey?) -> Bool {
@@ -32,6 +34,7 @@ skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
     pad_end: $StudioTokens.space.md
     gap: $StudioTokens.space.md
     radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
     bg: $StudioTokens.action.idle
     color: $StudioTokens.text.secondary

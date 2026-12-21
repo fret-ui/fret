@@ -42,6 +42,15 @@ skin RadialWedgeSkin(unavailable: Bool, cue: HudCueProfile? = null) {
     }
 }
 
+skin RadialPointerSkin(reduced_transparency: Bool) {
+    display: .none
+    when .selected {
+        display: .auto
+        drop_shadow: { x: 1dp, y: 1dp, blur: 2dp, color: $GameTokens.halo }
+    }
+    when .high_contrast || $GameTokens.high_contrast || reduced_transparency { drop_shadow: null }
+}
+
 component RadialMenuView(
     items: List<RadialItem>,
     short_labels: List<String>,
@@ -202,6 +211,27 @@ component RadialMenuView(
                             a11y: .decorative,
                         ) @visual_from(&sector, .selected) {
                             when .selected { display: .auto }
+                        }
+                        if needle_length >= 12.0 {
+                            text(
+                                "▸",
+                                key: "radial-pointer-glyph",
+                                skin: RadialPointerSkin(
+                                    reduced_transparency: $env.prefers_reduced_transparency,
+                                ),
+                                w: 12dp,
+                                anchor: .center,
+                                offset_x: cos(angle) * (needle_length - 3.0) * 1dp - x,
+                                offset_y: sin(angle) * (needle_length - 3.0) * 1dp - y,
+                                transform: { rotate: angle },
+                                font_size: $GameTokens.font_size.radial_value * $GameViewportTokens.scale,
+                                color: item.disabled ? $GameTokens.signal.warning : aim_ink,
+                                text_align: .center,
+                                direction: .ltr,
+                                selectable: false,
+                                hit: .none,
+                                a11y: .decorative,
+                            ) @visual_from(&sector, .selected)
                         }
                         stack(
                             key: "radial-hub",

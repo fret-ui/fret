@@ -15,6 +15,7 @@ export(package) skin StudioPopupSkin {
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
     radius: $StudioTokens.radius.lg
+    corner_smoothing: $StudioTokens.radius.smoothing
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     pad: $StudioTokens.space.sm
     gap: $StudioTokens.space.sm

@@ -30,6 +30,7 @@ skin InventorySlotSkin(
     inline_details: Bool = false,
 ) {
     ...HudActionSkin
+    let ink = rarity_ink(rarity)
     h: max(
         ((inline_details ? 6.5rem : 5rem) + 40dp) * $GameViewportTokens.scale,
         92dp * $GameViewportTokens.scale,
@@ -37,12 +38,18 @@ skin InventorySlotSkin(
     pad: $GameTokens.space_sm * $GameViewportTokens.scale
     gap: $GameTokens.space_xs * $GameViewportTokens.scale
     bg: $GameTokens.panel
-    border_color: rarity_ink(rarity)
+    border_color: ink
+    border_gradient: linear_gradient(
+        135deg,
+        [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
+    )
     radius: $GameTokens.radius
     when selected && !.pressed {
         bg: $GameTokens.local_row
         border_color: $GameTokens.accent
+        border_gradient: linear_gradient(135deg, [(ink, 0%), ($GameTokens.accent, 100%)])
     }
+    when .high_contrast || $GameTokens.high_contrast { border_gradient: null }
 }
 
 export struct InventorySlot {

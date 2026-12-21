@@ -11,6 +11,7 @@ export skin PanelSkin {
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
     radius: $AppTokens.radius.lg
+    corner_smoothing: $AppTokens.radius.smoothing
 }
 
 component FrameHeading(

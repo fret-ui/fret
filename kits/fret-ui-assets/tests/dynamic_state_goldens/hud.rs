@@ -289,9 +289,10 @@ fn gpu_z3_hotbar_keeps_the_selected_border_while_hovered() {
 import { GameTokens } from "@fret_ui/game/tokens"
 
 import { Hotbar } from "@fret_ui/hud_recipes"
+import { hud_high_contrast } from "@fret_ui/game/themes"
 
 export component Scene() {
-    col(w: 100%, h: 100%, bg: $GameTokens.curtain, pad: 20px, align_x: .start) {
+    col(w: 100%, h: 100%, bg: $GameTokens.curtain, pad: 20px, align_x: .start) THEME {
         Hotbar(current: 2u64, slots: [
             { id: 2u64, label: "Dash", binding: "X" },
             { id: 5u64, label: "Tonic", binding: "A" },
@@ -299,35 +300,92 @@ export component Scene() {
     }
 }
 "#;
-    let mut ui = mount_dynamic_scene(source, [280, 124], 1.0, Direction::Ltr, |_| {});
-    let dash = find(
-        &ui,
-        Finder::Label("Dash").and(Finder::Role(SemanticsRole::Button)),
-    );
-    let tonic = find(
-        &ui,
-        Finder::Label("Tonic").and(Finder::Role(SemanticsRole::Button)),
-    );
-    let border = |ui: &FretTester, node| ui.tree.style(node).unwrap().border_color;
-    let accent = border(&ui, dash);
-    mouse(&mut ui, PointerPhase::Move([1.0, 0.0]), tonic);
-    ui.pump(Duration::ZERO).unwrap();
-    assert_ne!(border(&ui, tonic), accent);
-    mouse(&mut ui, PointerPhase::Move([-1.0, 0.0]), dash);
-    ui.pump(Duration::ZERO).unwrap();
-    assert!(
-        ui.tree
-            .pseudo_state(dash)
-            .contains(PseudoState::SELECTED | PseudoState::HOVERED)
-    );
-    assert_eq!(border(&ui, dash), accent);
-    let image = assert_gpu_and_cpu_parity("z3_hotbar_selected_hovered", &mut ui, STATE_TOLERANCE);
-    let bounds = ui.tree.visual_bounds(dash).unwrap();
-    assert_pixel_color(
-        &image,
-        [bounds.x + bounds.width / 2.0, bounds.y + 0.5],
-        accent,
-    );
+    for (theme, suffix, high_contrast) in [
+        ("", "default", false),
+        ("@theme(apply: hud_high_contrast)", "hc", true),
+    ] {
+        let mut ui = mount_dynamic_scene(
+            &source.replace("THEME", theme),
+            [280, 124],
+            1.0,
+            Direction::Ltr,
+            |_| {},
+        );
+        let dash = find(
+            &ui,
+            Finder::Label("Dash").and(Finder::Role(SemanticsRole::Button)),
+        );
+        let tonic = find(
+            &ui,
+            Finder::Label("Tonic").and(Finder::Role(SemanticsRole::Button)),
+        );
+        let border = |ui: &FretTester, node| ui.tree.style(node).unwrap().border_color;
+        let gradient = |ui: &FretTester| {
+            ui.tree
+                .style(dash)
+                .unwrap()
+                .decoration
+                .and_then(|decoration| decoration.border_gradient)
+        };
+        let selected_gradient = gradient(&ui);
+        assert_eq!(selected_gradient.is_none(), high_contrast);
+        let accent = border(&ui, dash);
+        mouse(&mut ui, PointerPhase::Move([1.0, 0.0]), tonic);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_ne!(border(&ui, tonic), accent);
+        let resting = assert_gpu_and_cpu_parity(
+            &format!("z3_hotbar_selected_{suffix}"),
+            &mut ui,
+            STATE_TOLERANCE,
+        );
+        mouse(&mut ui, PointerPhase::Move([-1.0, 0.0]), dash);
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(
+            ui.tree
+                .pseudo_state(dash)
+                .contains(PseudoState::SELECTED | PseudoState::HOVERED)
+        );
+        assert_eq!(border(&ui, dash), accent);
+        assert_eq!(gradient(&ui), selected_gradient);
+        let hovered = assert_gpu_and_cpu_parity(
+            &format!("z3_hotbar_selected_hovered_{suffix}"),
+            &mut ui,
+            STATE_TOLERANCE,
+        );
+        let bounds = ui.tree.visual_bounds(dash).unwrap();
+        let points =
+            [[0.25, 0.0], [0.75, 0.0], [0.25, 1.0], [0.75, 1.0]].map(|[horizontal, vertical]| {
+                [
+                    bounds.x + bounds.width * horizontal,
+                    bounds.y + 0.5 + (bounds.height - 1.0) * vertical,
+                ]
+            });
+        let sample = |image: &RgbaImage, [pixel_x, pixel_y]: [f32; 2]| {
+            image.pixel(pixel_x as u32, pixel_y as u32).unwrap()
+        };
+        for point in points {
+            assert_eq!(
+                sample(&resting, point),
+                sample(&hovered, point),
+                "{suffix} selected border changed on hover"
+            );
+            if high_contrast {
+                assert_pixel_color(&hovered, point, accent);
+            }
+        }
+        if !high_contrast {
+            let colors = points.map(|point| sample(&hovered, point));
+            assert!(
+                colors.iter().any(|start| colors.iter().any(|end| {
+                    start
+                        .iter()
+                        .zip(end)
+                        .any(|(start, end)| start.abs_diff(*end) >= 12)
+                })),
+                "gradient border painted flat: {colors:?}"
+            );
+        }
+    }
 }
 
 #[test]

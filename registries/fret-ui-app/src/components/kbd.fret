@@ -1,11 +1,79 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+/// The keyboard conventions of the surface or remote workspace.
+export enum ShortcutPlatform { MacOs, Control }
+
+export struct ShortcutChord {
+    /// A logical key name such as Enter or ArrowUp, or a printable key cap such as S.
+    key: String
+    primary: Bool = false
+    ctrl: Bool = false
+    alt: Bool = false
+    shift: Bool = false
+    meta: Bool = false
+}
+
+fn key_cap(key: String) -> String {
+    match key {
+        "ArrowUp" => "↑",
+        "ArrowDown" => "↓",
+        "ArrowLeft" => "←",
+        "ArrowRight" => "→",
+        "ArrowUpLeft" => "↖",
+        "ArrowUpRight" => "↗",
+        "ArrowDownLeft" => "↙",
+        "ArrowDownRight" => "↘",
+        "Escape" => "Esc",
+        "ContextMenu" => "Menu",
+        _ => key,
+    }
+}
+
+/// Format a printable key cap in control, alt, shift, meta order.
+export fn format_shortcut(
+    key: String,
+    mac: Bool,
+    primary: Bool,
+    ctrl: Bool,
+    alt: Bool,
+    shift: Bool,
+    meta: Bool,
+) -> String {
+    let control = ctrl || (primary && !mac) ? (mac ? "⌃" : "Ctrl+") : ""
+    let option = alt ? (mac ? "⌥" : "Alt+") : ""
+    let upper = shift ? (mac ? "⇧" : "Shift+") : ""
+    let command = meta || (primary && mac) ? (mac ? "⌘" : "Meta+") : ""
+    key == "" ? "" : f"{control}{option}{upper}{command}{key}"
+}
+
+fn shortcut_name(chord: ShortcutChord, platform: ShortcutPlatform) -> String {
+    let mac = platform == .MacOs
+    let control = chord.ctrl || (chord.primary && !mac) ? "Control + " : ""
+    let alt = chord.alt ? (mac ? "Option + " : "Alt + ") : ""
+    let shift = chord.shift ? "Shift + " : ""
+    let command = chord.meta || (chord.primary && mac) ? (mac ? "Command + " : "Meta + ") : ""
+    chord.key == "" ? "" : f"{control}{alt}{shift}{command}{chord.key}"
+}
+
 export component Kbd(
     label: String = t("fret-ui-app-enter"),
-    accessible_label: String = label,
+    accessible_label: String? = null,
+    chord: ShortcutChord? = null,
+    platform: ShortcutPlatform = .Control,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    let keys: ShortcutChord = chord ?? { key: "" }
+    let caption = chord == null ? label : format_shortcut(
+        key_cap(keys.key),
+        platform == .MacOs,
+        keys.primary,
+        keys.ctrl,
+        keys.alt,
+        keys.shift,
+        keys.meta,
+    )
+    let spoken = accessible_label ?? (chord == null ? label : shortcut_name(keys, platform))
     frame(
         w: .fit,
         align_x: .center,
@@ -21,7 +89,7 @@ export component Kbd(
         ...root,
         direction: .ltr,
     ) as export part root: Skin<Paint, Typography> {
-        text(label, selectable: false, a11y_label: accessible_label)
+        text(caption, selectable: false, a11y_label: spoken)
             as export part label: Skin<Paint, Typography>
     }
 }

@@ -17,6 +17,7 @@ export skin HudPanelSkin {
     bg: $GameTokens.panel
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
 }
 
 export skin HudReadoutSkin(backing: Bool = true) {
@@ -24,6 +25,7 @@ export skin HudReadoutSkin(backing: Bool = true) {
     when backing {
         bg: $GameTokens.panel
         radius: $GameTokens.radius
+        corner_smoothing: $GameTokens.radius_smoothing
         pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
         pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
     }
@@ -46,6 +48,7 @@ export skin HudActionSurfaceSkin {
     bg: $GameTokens.band
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
     cursor: .default
     @transition(prop: .bg, duration: $GameTokens.motion.fast, curve: .ease_out)
     @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)

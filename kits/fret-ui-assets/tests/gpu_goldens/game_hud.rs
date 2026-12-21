@@ -388,15 +388,155 @@ fn assert_text_contrast(
     scene
 }
 
-fn assert_reference(ui: &FretTester, capture: &Capture, name: &str) {
+fn assert_reference(ui: &FretTester, capture: &Capture, name: &str) -> Option<String> {
     let reference =
         RgbaImage::read_png(&path(&format!("../fret-test/tests/goldens/{name}"))).unwrap();
     let cpu = CpuGoldenRenderer::default().capture(ui).unwrap();
-    for expected in [&reference, &cpu.image] {
+    let tolerance = GoldenTolerance {
+        max_channel_delta: 3,
+        max_differing_pixels: 64,
+    };
+    capture.assert_pixels(name, &cpu.image, tolerance).unwrap();
+    capture
+        .assert_pixels(name, &reference, tolerance)
+        .err()
+        .map(|error| format!("{name}: {error}"))
+}
+
+const DEFAULT_PRIMITIVES: &str = r#"@fret(1)
+import { AuraStrip, InventorySlotCard, hud_high_contrast } from "@fret_ui/game"
+import { Hotbar, RadialWheel, WorldMarkerPool } from "@fret_ui/hud_recipes"
+
+export component Scene() {
+    stack(w: 100vw, h: 100vh, bg: #263A4C) THEME {
+        col(w: 100%, h: 100%, pad: 20dp, gap: 16dp) {
+            row(gap: 12dp, align_y: .center) {
+                Hotbar(current: 1u64, slots: [
+                    { id: 1u64, label: "Dash", binding: "1" },
+                    { id: 2u64, label: "Guard", binding: "2" },
+                ])
+                InventorySlotCard(w: 128dp, label: "Shield", rarity: .Rare, show_rarity: true)
+                InventorySlotCard(w: 128dp, label: "Relic", rarity: .Legendary, show_rarity: true, selected: true)
+            }
+            row(gap: 28dp) {
+                RadialWheel(default_value: "ping", items: [
+                    { id: "ping", label: "Ping" }, { id: "hold", label: "Hold" },
+                    { id: "move", label: "Move" }, { id: "back", label: "Back" },
+                ])
+                AuraStrip(compact: true, effects: [
+                    { id: 1u64, label: "Haste", stacks: 2 },
+                    { id: 2u64, label: "Burn", polarity: .Debuff, remaining_seconds: 2.0, expiring: true },
+                    { id: 3u64, label: "Ward", remaining_seconds: 0.0 },
+                ])
+            }
+        }
+        WorldMarkerPool(markers: [
+            { id: 1u64, label: "Relay", x: 580.0, y: 286.0, offscreen: true },
+            { id: 2u64, label: "Ally", x: 580.0, y: 370.0, faction: .Friendly },
+        ])
+    }
+}
+"#;
+
+#[test]
+fn game_hud_default_primitives_gpu_goldens() {
+    use fret_render::DrawCmd;
+
+    const SIZE: [u32; 2] = [656, 430];
+    let mut captures = Vec::new();
+    for (name, theme, high_contrast, reduced_transparency) in [
+        (Some("game-hud-primitives.png"), "", false, false),
+        (
+            Some("game-hud-primitives-hc.png"),
+            "@theme(apply: hud_high_contrast)",
+            true,
+            false,
+        ),
+        (None, "", false, true),
+    ] {
+        let mut ui = crate::craft_harness::SceneBuilder::new(
+            &DEFAULT_PRIMITIVES.replace("THEME", theme),
+            SIZE,
+        )
+        .high_contrast(high_contrast)
+        .mount();
+        if reduced_transparency {
+            ui.set_environment(
+                fret_data::SurfaceEnvironment::new(
+                    ViewportMetrics::new(SIZE.map(|value| value as f32)),
+                    96.0,
+                    1.0,
+                )
+                .with(|env| {
+                    env.reduced_motion = Some(true);
+                    env.reduced_transparency = true;
+                }),
+            );
+            ui.pump(Duration::ZERO).unwrap();
+        }
+        let wheel = only(&ui, Finder::Role(SemanticsRole::Menu));
+        assert!(ui.tree.set_focus_in(ui.root(), wheel));
+        key_down(
+            &mut ui,
+            KeyCode::Arrow(fret_core::input::NavDirection::Right),
+        );
+        ui.pump(Duration::ZERO).unwrap();
+        let list = ui.draw_list();
+        assert!(list.is_balanced());
+        let gradients: Vec<_> = list
+            .commands()
+            .iter()
+            .filter_map(|command| list.resolve_cmd(command)?.decoration?.border_gradient)
+            .collect();
+        assert_eq!(gradients.len(), if high_contrast { 0 } else { 5 });
+        for gradient in gradients {
+            let stops = gradient.stops();
+            assert_ne!(stops[0].color, stops[1].color);
+        }
+        let shadows: Vec<_> = list
+            .commands()
+            .iter()
+            .filter_map(|command| {
+                if let DrawCmd::PushLayer {
+                    bounds,
+                    effect: Some(effect),
+                    ..
+                } = command
+                {
+                    list.layer_effect(*effect)?.drop_shadow.map(|_| *bounds)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            shadows.len(),
+            if high_contrast || reduced_transparency {
+                0
+            } else {
+                2
+            }
+        );
+        assert!(
+            shadows
+                .iter()
+                .all(|rect| rect.width <= 28.0 && rect.height <= 28.0),
+            "{shadows:?}"
+        );
+
+        let capture = capture_gpu(&ui, SIZE).unwrap();
+        assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+        if let Some(name) = name {
+            save_fixture_capture(&capture.image, name);
+            captures.push((name, capture));
+        } else {
+            assert_ne!(capture.image.bytes(), captures[0].1.image.bytes());
+        }
+    }
+    for (name, capture) in captures {
         capture
-            .assert_pixels(
-                name,
-                expected,
+            .assert_golden(
+                &path(&format!("../fret-test/tests/goldens/{name}")),
                 GoldenTolerance {
                     max_channel_delta: 3,
                     max_differing_pixels: 64,
@@ -406,7 +546,12 @@ fn assert_reference(ui: &FretTester, capture: &Capture, name: &str) {
     }
 }
 
-fn check_fullscreen_hud(case: HudCase, scale: f32, mixed: bool, proof: Option<&str>) {
+fn check_fullscreen_hud(
+    case: HudCase,
+    scale: f32,
+    mixed: bool,
+    proof: Option<&str>,
+) -> Option<String> {
     let mut ui = mount(case, scale, mixed);
     let capture = capture_gpu(&ui, case.size).unwrap();
     if let Some(name) = proof {
@@ -420,9 +565,9 @@ fn check_fullscreen_hud(case: HudCase, scale: f32, mixed: bool, proof: Option<&s
             .all(|glyph| glyph.key.glyph_id != 0)
     );
     let (safe, widgets) = assert_safe_layout(&ui, case, scale);
-    if let Some(name) = proof.filter(|name| name.starts_with("game-hud-")) {
-        assert_reference(&ui, &capture, name);
-    }
+    let reference_error = proof
+        .filter(|name| name.starts_with("game-hud-"))
+        .and_then(|name| assert_reference(&ui, &capture, name));
     let vitals = widgets[5];
     let panel = capture
         .image
@@ -460,10 +605,12 @@ fn check_fullscreen_hud(case: HudCase, scale: f32, mixed: bool, proof: Option<&s
         }
     }
     assert!(painted.iter().all(|seen| *seen));
+    reference_error
 }
 
 #[test]
 fn game_hud_fullscreen_gpu_goldens_respect_safe_frame_direction_and_contrast() {
+    let mut errors = Vec::new();
     for (case, name) in [
         (DESKTOP, "desktop"),
         (HANDHELD, "handheld"),
@@ -489,8 +636,13 @@ fn game_hud_fullscreen_gpu_goldens_respect_safe_frame_direction_and_contrast() {
             "rtl",
         ),
     ] {
-        check_fullscreen_hud(case, 1., false, Some(&format!("game-hud-{name}.png")));
+        if let Some(error) =
+            check_fullscreen_hud(case, 1., false, Some(&format!("game-hud-{name}.png")))
+        {
+            errors.push(error);
+        }
     }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 #[test]
@@ -505,8 +657,8 @@ fn game_hud_fullscreen_sightlines_at_four_text_scales() {
                     case.theme.to_lowercase()
                 ),
             };
-            check_fullscreen_hud(case, scale, false, Some(&name));
-            check_fullscreen_hud(case, scale, true, None);
+            assert!(check_fullscreen_hud(case, scale, false, Some(&name)).is_none());
+            assert!(check_fullscreen_hud(case, scale, true, None).is_none());
         }
     }
 }

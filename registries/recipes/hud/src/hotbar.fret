@@ -12,6 +12,17 @@ import {
 
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
+skin HotbarSlotSkin {
+    ...HudActionSkin
+    when .selected {
+        border_gradient: linear_gradient(
+            135deg,
+            [(mix_color($GameTokens.accent, $GameTokens.ink, 0.5), 0%), ($GameTokens.accent, 100%)],
+        )
+    }
+    when .high_contrast || $GameTokens.high_contrast { border_gradient: null }
+}
+
 export struct HotbarSlot {
     id: RowKey
     label: String
@@ -90,7 +101,7 @@ component HotbarTrigger(
         quantity != null ? f"{quantity ?? ""}, {time}" : time
     ) : quantity
     col &trigger(
-        skin: HudActionSkin,
+        skin: HotbarSlotSkin,
         h: max(68dp * $GameViewportTokens.scale, 4.25rem + 24dp),
         w: clamp(68dp * $GameViewportTokens.scale, .fit, 180dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs,

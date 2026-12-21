@@ -27,6 +27,7 @@ export tokens GameTokens as hud {
     halo: Color = #02050DEC
     outline_width: Length = 1px
     radius: Length = 8dp
+    radius_smoothing: Ratio = $hud.radius == 0dp ? 0.0 : 0.6
     marker_radius: Length = 3dp
     round_radius: Length = $hud.radius == 0dp ? 0dp : 999dp
     halo_blur: Length = 8dp
