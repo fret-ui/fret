@@ -312,6 +312,91 @@ export component Main() {
 }
 
 #[test]
+fn presentation_reload_invalidates_scroll_cached_constants() {
+    let source = r#"@fret(1)
+export component Main() {
+    stack(w: 100px, h: 100px) @scroll_scope {
+        scroll_view &scroll(axis: .y, w: 100px, h: 100px) { frame(w: 100px, h: 300px) }
+        frame &indicator(w: 20px, h: 20px, opacity: scroll.progress_y, scale: 1.0)
+    }
+}
+"#;
+    let replacement = app(&source.replace("scale: 1.0", "scale: 2.0"));
+    for streaming in [false, true] {
+        let mut ui = Surface::default();
+        let options = BundleMountOptions::default();
+        let mut mount = app(source)
+            .mount("Main", &mut ui.tree, &mut ui.store, options)
+            .unwrap();
+        let scroll = mount.named_node("scroll").unwrap();
+        let indicator = mount.named_node("indicator").unwrap();
+        ui.frame(&mut mount, 100.0);
+        assert!(ui.tree.set_scroll_offset(scroll, [0.0, 50.0]));
+        mount
+            .flush_scroll_progress(&mut ui.tree, &ui.store)
+            .unwrap();
+        assert_eq!(ui.tree.visual_bounds(indicator).unwrap().width, 20.0);
+        let revision = ui.tree.settled_layout_revision();
+
+        if streaming {
+            mount
+                .reload_streaming(&replacement, "Main", &mut ui.tree, &mut ui.store, options)
+                .unwrap();
+        } else {
+            mount
+                .reload(&replacement, "Main", &mut ui.tree, &mut ui.store, options)
+                .unwrap();
+        }
+        assert_eq!(mount.named_node("indicator"), Some(indicator));
+        assert_eq!(ui.tree.visual_bounds(indicator).unwrap().width, 40.0);
+        assert!(ui.tree.set_scroll_offset(scroll, [0.0, 150.0]));
+        mount
+            .flush_scroll_progress(&mut ui.tree, &ui.store)
+            .unwrap();
+        assert_eq!(ui.tree.style(indicator).unwrap().opacity, 0.75);
+        assert_eq!(ui.tree.visual_bounds(indicator).unwrap().width, 40.0);
+        assert_eq!(ui.tree.settled_layout_revision(), revision);
+    }
+}
+
+#[test]
+fn scroll_scope_prunes_controller_hidden_subtrees() {
+    let mut ui = Surface::default();
+    let mut mount = app(r#"@fret(1)
+export component Main() {
+    stack(w: 100px, h: 100px) @scroll_scope {
+        stack &page(w: 100px, h: 100px) {
+            scroll_view &first(axis: .y, w: 100px, h: 100px) { frame(w: 100px, h: 300px) }
+        }
+        scroll_view &second(axis: .y, w: 100px, h: 100px) { frame(w: 100px, h: 300px) }
+        frame &indicator(opacity: scroll.progress_y)
+    }
+}
+"#)
+    .mount(
+        "Main",
+        &mut ui.tree,
+        &mut ui.store,
+        BundleMountOptions::default(),
+    )
+    .unwrap();
+    let [page, first, second, indicator] =
+        ["page", "first", "second", "indicator"].map(|name| mount.named_node(name).unwrap());
+    ui.frame(&mut mount, 100.0);
+    assert!(ui.tree.set_scroll_offset(second, [0.0, 150.0]));
+    for hidden in [first, page] {
+        let _ = ui.tree.set_scroll_offset(first, [0.0, 50.0]);
+        ui.frame(&mut mount, 100.0);
+        assert_eq!(ui.tree.style(indicator).unwrap().opacity, 0.25);
+        ui.tree.set_control_hidden(hidden, true);
+        ui.frame(&mut mount, 100.0);
+        assert_eq!(ui.tree.style(indicator).unwrap().opacity, 0.75);
+        ui.tree.set_control_hidden(hidden, false);
+        ui.frame(&mut mount, 100.0);
+    }
+}
+
+#[test]
 fn axis_changes_reach_only_their_readers_and_caller_guards_restore_the_base_style() {
     let source = r#"@fret(1)
 component Chrome() {

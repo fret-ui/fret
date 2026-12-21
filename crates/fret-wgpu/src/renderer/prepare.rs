@@ -1183,7 +1183,7 @@ impl WgpuUiRenderer {
         let mut backdrop_ct = 0;
         let mut captures_in_layer = false;
         let mut scene_layers = [false; 2];
-        let mut scene_masks = [false; 4];
+        let mut scene_masks = [false; 6];
         let mut filtered_scene_coverage = false;
         let mut indexed_paint = [false; 2];
         for (index, batch) in geometry.batcher.batches.iter().enumerate() {
@@ -1283,6 +1283,8 @@ impl WgpuUiRenderer {
                             scene_masks
                                 [super::BackdropPipelines::scene_mask_index(mode, filtered)] = true;
                         } else if parent_uses_scene && mode == BlendMode::SrcIn {
+                            scene_masks
+                                [super::BackdropPipelines::scene_mask_index(mode, filtered)] = true;
                             self.ensure_layer_blend(batch_target, BlendMode::DstIn, filtered);
                         } else if parent_uses_scene && filtered && mode != BlendMode::SrcOver {
                             self.ensure_layer_blend(batch_target, BlendMode::SrcOver, true);

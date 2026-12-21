@@ -1077,7 +1077,7 @@ impl Projection<'_> {
             }
             BorderGradient => {
                 let gradient = value.as_gradient().map(|gradient| {
-                    paint::gradient_paint(&gradient, fret_render::GradientColorSpace::Oklab).into()
+                    paint::gradient_paint(&gradient, fret_render::GradientColorSpace::Linear).into()
                 });
                 if gradient.is_some() || self.style.decoration.is_some() {
                     self.style

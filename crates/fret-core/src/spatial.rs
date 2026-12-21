@@ -394,8 +394,31 @@ fn map_homography_point(relative: Homography2d, [x, y]: [f64; 2]) -> Option<[f64
     mapped.into_iter().all(f64::is_finite).then_some(mapped)
 }
 
-/// Returns a separating half-plane in anchor-local coordinates if `point` lies outside
-/// one of `contour`'s rounded corner ellipses (and therefore strictly outside the contour).
+fn corner_power(value: f64, exponent: f64) -> f64 {
+    if exponent == 2.0 {
+        value * value
+    } else {
+        value.abs().powf(exponent)
+    }
+}
+
+fn corner_slope(value: f64, exponent: f64) -> f64 {
+    if exponent == 2.0 {
+        value
+    } else {
+        value.abs().powf(exponent - 1.0).copysign(value)
+    }
+}
+
+fn outside_corner(power: f64, closed: bool) -> bool {
+    if closed {
+        power > 1.0 + 1e-12
+    } else {
+        power >= 1.0 - 1e-12
+    }
+}
+
+/// Returns a separating half-plane in anchor-local coordinates through a corner tangent.
 fn separating_rounded_plane(
     point: [f64; 2],
     relative: Homography2d,
@@ -405,6 +428,7 @@ fn separating_rounded_plane(
     let local = map_homography_point(relative, point)?;
     let check_boundary = |boundary: ClipContour<'_>| -> Option<[f64; 3]> {
         let (rx_arr, ry_arr, [x0, y0, x1, y1]) = rounded_corner_geometry(boundary)?;
+        let exponent = f64::from(fret_render::corner_exponent(boundary.corner_smoothing));
         for corner in 0..4 {
             let (rx, ry) = (rx_arr[corner], ry_arr[corner]);
             if rx <= 0.0 || ry <= 0.0 {
@@ -421,18 +445,13 @@ fn separating_rounded_plane(
             }
             let qx = (local[0] - cx) / rx;
             let qy = (local[1] - cy) / ry;
-            let dist_sq = qx * qx + qy * qy;
-            let outside = if closed {
-                dist_sq > 1.0 + 1e-12
-            } else {
-                dist_sq >= 1.0 - 1e-12
-            };
-            if !outside {
+            let power = corner_power(qx, exponent) + corner_power(qy, exponent);
+            if !outside_corner(power, closed) {
                 continue;
             }
-            let dist = dist_sq.sqrt();
-            let nx = -(qx / dist) / rx;
-            let ny = -(qy / dist) / ry;
+            let norm = power.powf(exponent.recip());
+            let nx = -corner_slope(qx / norm, exponent) / rx;
+            let ny = -corner_slope(qy / norm, exponent) / ry;
             let offset = 1.0 - nx * cx - ny * cy;
             let [c0, c1, c2] = relative.0;
             let pw = f64::from(c0[2]) * point[0] + f64::from(c1[2]) * point[1] + f64::from(c2[2]);
@@ -479,6 +498,7 @@ fn rounded_boundary_overlaps(points: &[[f64; 2]], contour: ClipContour<'_>, clos
     let Some((rx_arr, ry_arr, [x0, y0, x1, y1])) = rounded_corner_geometry(contour) else {
         return true;
     };
+    let exponent = f64::from(fret_render::corner_exponent(contour.corner_smoothing));
     for corner in 0..4 {
         let rx = rx_arr[corner];
         let ry = ry_arr[corner];
@@ -496,7 +516,7 @@ fn rounded_boundary_overlaps(points: &[[f64; 2]], contour: ClipContour<'_>, clos
         if !points.iter().all(in_quadrant) {
             continue;
         }
-        let mut min_dist_sq = f64::INFINITY;
+        let mut min_power = f64::INFINITY;
         for index in 0..points.len() {
             let a = points[index];
             let b = points[(index + 1) % points.len()];
@@ -504,22 +524,42 @@ fn rounded_boundary_overlaps(points: &[[f64; 2]], contour: ClipContour<'_>, clos
             let qb = [(b[0] - cx) / rx, (b[1] - cy) / ry];
             let dx = qb[0] - qa[0];
             let dy = qb[1] - qa[1];
-            let len_sq = dx * dx + dy * dy;
-            let t = if len_sq > 0.0 {
-                ((-qa[0] * dx - qa[1] * dy) / len_sq).clamp(0.0, 1.0)
+            let t = if exponent == 2.0 {
+                let len_sq = dx * dx + dy * dy;
+                if len_sq > 0.0 {
+                    ((-qa[0] * dx - qa[1] * dy) / len_sq).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
             } else {
-                0.0
+                // The power sum is convex along the segment. Find its minimum by
+                // bisecting the derivative, including minima at either endpoint.
+                let slope = |t| {
+                    corner_slope(qa[0] + t * dx, exponent) * dx
+                        + corner_slope(qa[1] + t * dy, exponent) * dy
+                };
+                if slope(0.0) >= 0.0 {
+                    0.0
+                } else if slope(1.0) <= 0.0 {
+                    1.0
+                } else {
+                    let (mut lo, mut hi) = (0.0, 1.0);
+                    for _ in 0..32 {
+                        let mid = (lo + hi) * 0.5;
+                        if slope(mid) < 0.0 {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    (lo + hi) * 0.5
+                }
             };
             let px = qa[0] + t * dx;
             let py = qa[1] + t * dy;
-            min_dist_sq = min_dist_sq.min(px * px + py * py);
+            min_power = min_power.min(corner_power(px, exponent) + corner_power(py, exponent));
         }
-        let disjoint = if closed {
-            min_dist_sq > 1.0 + 1e-12
-        } else {
-            min_dist_sq >= 1.0 - 1e-12
-        };
-        if disjoint {
+        if outside_corner(min_power, closed) {
             return false;
         }
     }

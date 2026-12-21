@@ -55,7 +55,7 @@ impl Typography {
         tree.set_node_text_gradient(
             id,
             self.gradient.as_ref().map(|value| {
-                super::paint::gradient_paint(value, fret_render::GradientColorSpace::Oklab)
+                super::paint::gradient_paint(value, fret_render::GradientColorSpace::Linear)
             }),
         );
     }

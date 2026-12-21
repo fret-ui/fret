@@ -923,7 +923,7 @@ export component Main() {{
             assert_eq!(border, text);
             assert_eq!(border.is_none(), cleared);
             if let Some(fill) = border {
-                assert_eq!(fill.color_space(), GradientColorSpace::Oklab);
+                assert_eq!(fill.color_space(), GradientColorSpace::Linear);
                 assert_eq!(fill.stops().len(), 3);
                 assert!(matches!(
                     (index, fill.as_view()),

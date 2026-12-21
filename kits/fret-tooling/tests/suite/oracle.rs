@@ -22,6 +22,83 @@ use fret_tooling::oracle::{
 };
 
 #[test]
+fn gradient_text_needs_review_even_with_a_contrasting_fallback_color() {
+    use std::collections::BTreeMap;
+
+    use fret_render::{GradientStop, GradientView};
+    use fret_tooling::oracle::{TextContrastInput, TextContrastPaint, inspect_text_contrast};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| style.background = Color::WHITE),
+    );
+    let node = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("White text".into()),
+            NodeStyle::default().with(|style| {
+                style.text_color = Color::BLACK;
+            }),
+        )
+        .unwrap();
+    let viewport = Rect::new(0.0, 0.0, 160.0, 80.0);
+    let mut text = TextLayoutCache::new();
+    assert!(
+        text.register_font_bytes(include_bytes!(
+            "../../../fret-test/tests/fixtures/FiraMono-subset.ttf"
+        )) > 0
+    );
+    let stops = [
+        GradientStop {
+            color: Color::WHITE,
+            offset: 0.0,
+        },
+        GradientStop {
+            color: Color::WHITE,
+            offset: 1.0,
+        },
+    ];
+    let gradient = GradientView::Linear {
+        angle: 0.0,
+        stops: &stops,
+        color_space: Default::default(),
+    };
+    let mut draw = DrawList::new();
+    let mut cache = PaintCache::default();
+    for (gradient, verdict, status) in [
+        (None, OracleVerdict::Pass, OracleStatus::Enforced),
+        (
+            Some(gradient),
+            OracleVerdict::NeedsReview,
+            OracleStatus::Measured,
+        ),
+    ] {
+        tree.set_node_text_gradient(node, gradient);
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([160.0, 80.0]))
+                .for_root(root, RootSizing::Surface)
+                .with_text(&mut text, 1.0),
+        );
+        extract_draw_list(&tree, root, &mut text, &mut cache, 1.0, &mut draw);
+        let paint =
+            TextContrastPaint::capture(&tree, root, &mut text, &draw, 1.0, viewport, Color::WHITE);
+        let finding = inspect_text_contrast(TextContrastInput {
+            tree: &tree,
+            node,
+            source: None,
+            file_uris: &BTreeMap::new(),
+            viewport,
+            paint: &paint,
+            root_font_size: 16.0,
+            high_contrast: false,
+        })
+        .unwrap();
+        assert_eq!((finding.verdict, finding.status), (verdict, status));
+    }
+}
+
+#[test]
 fn high_contrast_disabled_state_requires_a_visible_change() {
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Box, sized(80.0, 32.0));

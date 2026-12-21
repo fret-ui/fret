@@ -120,14 +120,16 @@ impl BackdropDraw {
         let stride = 1 << self.reductions;
         let PixelRegion { origin, size } = pixels;
         let offset = std::array::from_fn(|i| {
-            let min = (self.sample_bounds.min[i] * scale).floor() as u32;
-            (min / stride * stride)
+            let min = (self.sample_bounds.min[i] * scale).floor() as i64;
+            min.saturating_sub(min.rem_euclid(stride))
                 .saturating_sub(origin[i])
-                .min(size[i] - 1)
+                .clamp(0, i64::from(size[i] - 1))
         });
         let size = std::array::from_fn(|i| {
-            let max = (self.sample_bounds.max[i] * scale).ceil() as u32;
-            max.saturating_sub(origin[i]).clamp(offset[i] + 1, size[i]) - offset[i]
+            let max = (self.sample_bounds.max[i] * scale).ceil() as i64;
+            (max.saturating_sub(origin[i])
+                .clamp(offset[i] + 1, i64::from(size[i]))
+                - offset[i]) as u32
         });
         PixelRegion {
             origin: offset,
@@ -443,7 +445,7 @@ impl Capture {
         pins: &mut Vec<Arc<()>>,
     ) -> Result<u64, RenderError> {
         let mut copy = source.as_image_copy();
-        [copy.origin.x, copy.origin.y] = key.region.origin;
+        [copy.origin.x, copy.origin.y] = key.region.origin.map(|value| value as u32);
         encoder.insert_debug_marker(debug_labels::MARKER_BACKDROP_CAPTURE);
         encoder.copy_texture_to_texture(
             copy,
@@ -1041,10 +1043,10 @@ impl BackdropState {
             (encoder, uploads),
             FilterParams {
                 offset: std::array::from_fn(|i| {
-                    (i64::from(child.target.pixels.origin[i])
-                        - i64::from(parent.target.pixels.origin[i])) as f32
+                    child.target.pixels.origin[i].saturating_sub(parent.target.pixels.origin[i])
+                        as f32
                 }),
-                flags: u32::from(parent.target.encoding() == 2),
+                flags: 2 | u32::from(parent.target.encoding() == 2),
                 white: parent.target.white_scale(),
                 extent: parent.target.pixels.size,
                 ..FilterParams::default()
@@ -1072,6 +1074,8 @@ pub(super) struct BackdropPipelines {
     scene_textures: wgpu::BindGroupLayout,
     scene_mask_textures: wgpu::BindGroupLayout,
     pub(super) scene_mask_layout: wgpu::PipelineLayout,
+    scene_src_in_textures: wgpu::BindGroupLayout,
+    scene_src_in_layout: wgpu::PipelineLayout,
     copy: wgpu::RenderPipeline,
     reduce: wgpu::RenderPipeline,
     gaussian: wgpu::RenderPipeline,
@@ -1081,7 +1085,7 @@ pub(super) struct BackdropPipelines {
     composite: FxHashMap<PassTargetKey, LayerBlendPipelines>,
     coverage: Option<wgpu::RenderPipeline>,
     pub(super) filtered_scene_coverage: Option<wgpu::RenderPipeline>,
-    scene_masks: [Option<LayerBlendPipelines>; 4],
+    scene_masks: [Option<LayerBlendPipelines>; 6],
     scene_layer: FxHashMap<(PassTargetKey, bool), LayerBlendPipelines>,
 }
 
@@ -1155,6 +1159,16 @@ impl BackdropPipelines {
             bind_group_layouts: &[Some(&renderer.frame_layout), Some(&scene_mask_textures)],
             immediate_size: 0,
         });
+        let scene_src_in_textures =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(debug_labels::BIND_GROUP_LAYOUT_BACKDROP_MASK),
+                entries: &[texture(0), sampler, texture(2), texture(4), texture(5)],
+            });
+        let scene_src_in_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_MASK),
+            bind_group_layouts: &[Some(&renderer.frame_layout), Some(&scene_src_in_textures)],
+            immediate_size: 0,
+        });
         let post = |label, entry| {
             pipeline(
                 device,
@@ -1192,13 +1206,15 @@ impl BackdropPipelines {
             scene_textures,
             scene_mask_textures,
             scene_mask_layout,
+            scene_src_in_textures,
+            scene_src_in_layout,
             copy,
             reduce,
             gaussian,
             composite: FxHashMap::default(),
             coverage: None,
             filtered_scene_coverage: None,
-            scene_masks: [None, None, None, None],
+            scene_masks: Default::default(),
             scene_layer: FxHashMap::default(),
         }
     }
@@ -1217,7 +1233,13 @@ impl BackdropPipelines {
     }
 
     pub(super) fn scene_mask_index(mode: BlendMode, filtered: bool) -> usize {
-        usize::from(mode == BlendMode::DstOut) * 2 + usize::from(filtered)
+        let base = match mode {
+            BlendMode::DstIn => 0,
+            BlendMode::DstOut => 2,
+            BlendMode::SrcIn => 4,
+            _ => unreachable!("scene mask mode"),
+        };
+        base + usize::from(filtered)
     }
 
     pub(super) fn scene_mask(&self, mode: BlendMode, filtered: bool) -> &LayerBlendPipelines {
@@ -1247,7 +1269,7 @@ impl WgpuUiRenderer {
         target: PassTargetKey,
         captures_in_layer: bool,
         scene_layers: [bool; 2],
-        scene_masks: [bool; 4],
+        scene_masks: [bool; 6],
         filtered_scene_coverage: bool,
     ) {
         self.ensure_filter_pipelines();
@@ -1311,6 +1333,21 @@ impl WgpuUiRenderer {
             }
             let isolated = layer_target.expect("isolated mask target");
             let filtered = variant % 2 != 0;
+            if variant >= 4 {
+                pipelines.scene_masks[variant] = Some(LayerBlendPipelines {
+                    first: pipeline(
+                        &self.device,
+                        &pipelines.scene_src_in_layout,
+                        self.shaders.external_shader(),
+                        debug_labels::PIPELINE_BACKDROP_DST_IN_MASK,
+                        isolated,
+                        "vs_main",
+                        ("fs_scene_src_in", None, color_matrix_constants(filtered)),
+                    ),
+                    second: None,
+                });
+                continue;
+            }
             let invert = variant >= 2;
             let dst_in = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::Zero,
@@ -1458,6 +1495,38 @@ impl WgpuUiRenderer {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(underlay),
                 },
+            ],
+        })
+    }
+
+    pub(super) fn scene_src_in_binding(&self, views: [&wgpu::TextureView; 4]) -> wgpu::BindGroup {
+        let pipelines = self
+            .backdrop_pipelines
+            .as_ref()
+            .expect("backdrop pipelines");
+        let mut entries =
+            [0, 2, 4, 5]
+                .into_iter()
+                .zip(views)
+                .map(|(binding, view)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::TextureView(view),
+                });
+        let textures: [_; 4] = std::array::from_fn(|_| entries.next().expect("scene texture"));
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(debug_labels::BIND_GROUP_BACKDROP_MASK),
+            layout: &pipelines.scene_src_in_textures,
+            entries: &[
+                textures[0].clone(),
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(
+                        &self.samplers[&TextureSamplerDesc::LINEAR].sampler,
+                    ),
+                },
+                textures[1].clone(),
+                textures[2].clone(),
+                textures[3].clone(),
             ],
         })
     }

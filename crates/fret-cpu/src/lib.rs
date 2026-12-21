@@ -376,7 +376,7 @@ impl CpuUiRenderer {
             let band = Band {
                 pixels: target.pixels,
                 y0: 0,
-                y1: extent.y1,
+                y1: extent.height(),
                 stride: target.stride,
                 format: target.format,
             };
@@ -858,8 +858,8 @@ fn native_bands(
         ..
     } = band;
     let jobs = Mutex::new((
-        region.y0,
-        &mut pixels[region.y0 * stride..],
+        region.y0 as usize,
+        &mut pixels[region.y0 as usize * stride..],
         workers[..count - 1]
             .iter_mut()
             .chain(std::iter::once(scratch)),
@@ -876,7 +876,7 @@ fn native_bands(
                 let (y, remaining, workers) = &mut *jobs;
                 let Some(scratch) = workers.next() else { break };
                 let y0 = *y;
-                let y1 = (y0 + rows).min(region.y1);
+                let y1 = (y0 + rows).min(region.y1 as usize);
                 let length = ((y1 - y0) * stride).min(remaining.len());
                 let (pixels, rest) = std::mem::take(remaining).split_at_mut(length);
                 *remaining = rest;

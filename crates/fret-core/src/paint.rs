@@ -2052,13 +2052,26 @@ fn paint_node(
     (out, cache): (&mut DrawList, Option<&mut RichCache>),
 ) {
     if visible && paints_backdrop(tree, id, style.backdrop_blur) {
+        let smoothed = style.corner_smoothing > 0.0 && style.corners != Corners::default();
+        if smoothed {
+            out.push(PushClip(ClipShape::Box(
+                ClipBox::new(bounds, style.corners).with_corner_smoothing(style.corner_smoothing),
+            )));
+        }
         out.push(DrawCmd::BackdropBlur {
             bounds,
-            corners: style.corners,
+            corners: if smoothed {
+                Corners::default()
+            } else {
+                style.corners
+            },
             radius: style.backdrop_blur,
             opacity,
             saturation: tree.backdrop_saturation(id),
         });
+        if smoothed {
+            out.push(PopClip);
+        }
     }
     if visible {
         paint_node_background(tree, id, style, bounds, opacity, out, cache);

@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use fret_render::{BlendMode, Color as UiColor, ColorTransfer, LayerEffect, Rect, UvRect};
+use fret_render::{
+    BlendMode, Color as UiColor, ColorTransfer, LayerEffect, Rect, UvRect, layer_pixel_bounds,
+};
 use wgpu::{Color, LoadOp, TextureUsages as Usage};
 
 use super::backdrop::{CaptureUploads, FilterPins, LayerFilterKey, LayerFilters};
@@ -22,7 +24,7 @@ use crate::{FrameRingUpload, UiRenderPass, batch::Batch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PixelRegion {
-    pub(super) origin: [u32; 2],
+    pub(super) origin: [i64; 2],
     pub(super) size: [u32; 2],
 }
 
@@ -35,17 +37,43 @@ impl PixelRegion {
     }
 
     pub(super) fn crop(bounds: Bounds, scale: f32, extent: [u32; 2]) -> Option<Self> {
-        let scale = f64::from(scale);
-        let [x, y] = std::array::from_fn(|i| {
-            ((f64::from(bounds.min[i]) * scale).floor() as u32).min(extent[i])
+        let [min, max] = layer_pixel_bounds([bounds.min, bounds.max], 0.0, scale)?;
+        Self::from_edges(
+            min.map(|v| v.max(0)),
+            std::array::from_fn(|i| max[i].min(i64::from(extent[i]))),
+        )
+    }
+
+    fn from_edges(origin: [i64; 2], end: [i64; 2]) -> Option<Self> {
+        let size = std::array::from_fn(|i| {
+            u32::try_from(end[i].saturating_sub(origin[i]).max(0)).unwrap_or(u32::MAX)
         });
-        let [right, bottom] = std::array::from_fn(|i| {
-            ((f64::from(bounds.max[i]) * scale).ceil() as u32).min(extent[i])
-        });
-        (right > x && bottom > y).then(|| Self {
-            origin: [x, y],
-            size: [right - x, bottom - y],
-        })
+        (!size.contains(&0)).then_some(Self { origin, size })
+    }
+
+    fn end(self) -> [i64; 2] {
+        std::array::from_fn(|i| self.origin[i].saturating_add(i64::from(self.size[i])))
+    }
+
+    fn offset_of(self, region: Self) -> [u32; 2] {
+        std::array::from_fn(|i| (region.origin[i] - self.origin[i]) as u32)
+    }
+
+    fn intersection(self, other: Self) -> Option<Self> {
+        let (a, b) = (self.end(), other.end());
+        Self::from_edges(
+            std::array::from_fn(|i| self.origin[i].max(other.origin[i])),
+            std::array::from_fn(|i| a[i].min(b[i])),
+        )
+    }
+
+    fn union(self, other: Self) -> Self {
+        let (a, b) = (self.end(), other.end());
+        Self::from_edges(
+            std::array::from_fn(|i| self.origin[i].min(other.origin[i])),
+            std::array::from_fn(|i| a[i].max(b[i])),
+        )
+        .expect("nonempty layer bounds")
     }
 
     fn logical(self, scale: f32) -> Rect {
@@ -54,14 +82,13 @@ impl PixelRegion {
         Rect::new(x, y, width, height)
     }
 
-    pub(super) fn scissor(self, [x, y, width, height]: [u32; 4]) -> Option<[u32; 4]> {
-        let [ox, oy] = self.origin;
-        let [w, h] = self.size;
-        let left = x.saturating_sub(ox).min(w);
-        let top = y.saturating_sub(oy).min(h);
-        let right = x.saturating_add(width).saturating_sub(ox).min(w);
-        let bottom = y.saturating_add(height).saturating_sub(oy).min(h);
-        (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
+    pub(super) fn scissor(self, [x, y, width, height]: [i32; 4]) -> Option<[u32; 4]> {
+        let overlap = self.intersection(Self {
+            origin: [x.into(), y.into()],
+            size: [width as u32, height as u32],
+        })?;
+        let [x, y] = self.offset_of(overlap);
+        Some([x, y, overlap.size[0], overlap.size[1]])
     }
 }
 
@@ -184,6 +211,7 @@ pub(super) struct LayerDraw {
     pub(super) requires_capture: bool,
     restore_clip: Option<(ClipState, ClipState)>,
     clip_bounds: Bounds,
+    source_clip: Bounds,
     needs_parent_scene: bool,
     pub(super) blend_mode: BlendMode,
     pub(super) effect: LayerEffect,
@@ -318,12 +346,23 @@ impl Geometry {
             return;
         }
         let effect = effect.unwrap_or_default();
+        let scope_clip = self
+            .layers
+            .current()
+            .map_or(surface_clip.rect, |id| self.layers.draws[id].source_clip);
         let source_clip = if effect.is_spatial() {
-            surface_clip
+            let [min, max] =
+                effect.required_source([clip.rect.min, clip.rect.max], self.sandbox_scale);
+            Bounds { min, max }
+        } else {
+            scope_clip
+        };
+        let hint_clip = if effect.is_spatial() {
+            ClipState::new(source_clip)
         } else {
             clip
         };
-        let bounds = self.clipped_bounds(Bounds::from_rect(bounds), source_clip, transform);
+        let bounds = self.clipped_bounds(Bounds::from_rect(bounds), hint_clip, transform);
         let index = self.layers.count();
         self.layers.pending_start.get_or_insert(index);
         self.layers.draws.push(LayerDraw {
@@ -336,6 +375,7 @@ impl Geometry {
             has_content: false,
             composite_clip: Some(clip.chain),
             clip_bounds: clip.rect,
+            source_clip,
             restore_clip: None,
             opacity,
             backing: None,
@@ -349,14 +389,15 @@ impl Geometry {
         self.layers.scope = index as u32 + 1;
     }
 
-    pub(super) fn defer_layer_clip(&mut self, clips: (ClipState, ClipState)) -> bool {
+    pub(super) fn defer_layer_clip(&mut self, clips: (ClipState, ClipState)) -> Option<ClipState> {
         if let Some(index) = self.layers.current().filter(|_| !self.layers.is_hidden())
             && self.layers.draws[index].defers_clip()
         {
-            self.layers.draws[index].restore_clip = Some(clips);
-            return true;
+            let layer = &mut self.layers.draws[index];
+            layer.restore_clip = Some(clips);
+            return Some(ClipState::new(layer.source_clip));
         }
-        false
+        None
     }
 
     pub(super) fn emit_pending_layer_composites(&mut self) {
@@ -465,19 +506,28 @@ impl Geometry {
                     self.layers.draws[parent as usize].pixels
                 });
             let pixels = parent_pixels.and_then(|parent| {
-                if layer.parent != 0 && layer.blend_mode.clears_without_source() {
+                let clears_parent = layer.parent != 0 && layer.blend_mode.clears_without_source();
+                if layer.effect.is_spatial() {
+                    let work = layer.bounds.and_then(|bounds| {
+                        let bounds = bounds.intersection(layer.source_clip);
+                        let [min, max] = layer_pixel_bounds([bounds.min, bounds.max], 0.0, scale)?;
+                        PixelRegion::from_edges(min, max)
+                    });
+                    if clears_parent {
+                        Some(work.map_or(parent, |work| work.union(parent)))
+                    } else {
+                        work.filter(|work| work.intersection(parent).is_some())
+                    }
+                } else if clears_parent {
                     Some(parent)
                 } else if layer.has_content || layer.transparent_source_affects_destination() {
-                    let mut pixels = PixelRegion::crop(layer.bounds?, scale, extent)?;
-                    let [x, y, width, height] = parent.scissor([
-                        pixels.origin[0],
-                        pixels.origin[1],
-                        pixels.size[0],
-                        pixels.size[1],
-                    ])?;
-                    pixels.origin = [parent.origin[0] + x, parent.origin[1] + y];
-                    pixels.size = [width, height];
-                    Some(pixels)
+                    let bounds = layer.bounds?;
+                    let [min, max] = layer_pixel_bounds([bounds.min, bounds.max], 0.0, scale)?;
+                    let end = parent.end();
+                    PixelRegion::from_edges(
+                        std::array::from_fn(|i| min[i].max(parent.origin[i])),
+                        std::array::from_fn(|i| max[i].min(end[i])),
+                    )
                 } else {
                     None
                 }
@@ -669,10 +719,8 @@ impl Drop for LayerPrepass<'_> {
     }
 }
 
-fn scene_mask_parent(layer: &LayerDraw, draws: &[LayerDraw]) -> Option<usize> {
-    layer
-        .blend_mode
-        .is_destination_mask()
+pub(super) fn scene_mask_parent(layer: &LayerDraw, draws: &[LayerDraw]) -> Option<usize> {
+    (layer.blend_mode.is_destination_mask() || layer.blend_mode == BlendMode::SrcIn)
         .then(|| layer.parent.checked_sub(1).map(|parent| parent as usize))
         .flatten()
         .filter(|&parent| draws[parent].uses_parent_scene())
@@ -1207,14 +1255,22 @@ impl WgpuUiRenderer {
                         .filters
                         .as_ref()
                         .map_or(&texture.view, |filters| filters.view());
-                    let parent_seed = &textures[parent]
+                    let parent = textures[parent]
                         .as_ref()
                         .expect("allocated scene parent layer")
                         .coverage
                         .as_ref()
-                        .expect("scene parent coverage")
-                        .seed;
-                    self.scene_mask_binding(mask_view, parent_seed)
+                        .expect("scene parent coverage");
+                    if layer.blend_mode == BlendMode::SrcIn {
+                        self.scene_src_in_binding([
+                            mask_view,
+                            &parent.view,
+                            &parent.seed,
+                            texture.destination.as_ref().expect("source-in destination"),
+                        ])
+                    } else {
+                        self.scene_mask_binding(mask_view, &parent.seed)
+                    }
                 };
                 let slot = textures[index].as_mut().expect("allocated mask layer");
                 slot.scene_mask_binding = Some(binding);
@@ -1287,31 +1343,7 @@ impl WgpuUiRenderer {
                 };
                 let end = scope.end;
                 self.record_scope_prefix(state, encoder, &mut scope, end, &mut slots)?;
-                let texture = &state.layers.as_ref().expect("isolated layers").textures[id];
-                if let Some(mask) = texture
-                    .as_ref()
-                    .and_then(|texture| texture.coverage.as_ref())
-                {
-                    // Preserve untouched samples in the main target. Filter padding belongs
-                    // to the capture, while the actual layer draws determine its coverage.
-                    self.record_capture_pass(
-                        state,
-                        encoder,
-                        &mask.view,
-                        (
-                            RecordTarget {
-                                coverage_only: true,
-                                scene_underlay: false,
-                                ..scope.target
-                            },
-                            LoadOp::Clear(Color::TRANSPARENT),
-                        ),
-                        state.geometry.layers.draws[id].batches.clone(),
-                        None,
-                    )?;
-                    state.last_stats.layer_pass_count += 1;
-                    state.last_stats.add_pass_pixels(scope.target.pass_pixels());
-                }
+                self.record_scene_coverage(state, encoder, &mut scope, id, end)?;
                 self.filter_layer(state, encoder, uploads, id)?;
                 scope = parent;
                 continue;
@@ -1341,23 +1373,36 @@ impl WgpuUiRenderer {
                     let layer = &state.geometry.layers.draws[id];
                     let Some(pixels) = layer.pixels else { continue };
                     let requires_capture = layer.requires_capture;
-                    if layer.blend_mode.reads_destination() {
+                    let blend_mode = layer.blend_mode;
+                    if blend_mode.reads_destination() {
                         self.record_scope_prefix(state, encoder, &mut scope, index, &mut slots)?;
+                        // A preceding SrcIn in this prefix still samples the previous coverage.
+                        if blend_mode == BlendMode::SrcIn
+                            && scope.target.scene_underlay
+                            && let Some((_, parent)) = parents.last()
+                        {
+                            self.record_scene_coverage(state, encoder, &mut scope, *parent, index)?;
+                        }
                         let view = state.layers.as_ref().expect("layer state").textures[id]
                             .as_ref()
                             .and_then(|texture| texture.destination.as_ref())
                             .expect("allocated destination snapshot");
-                        let mut copy = scope.view().texture().as_image_copy();
-                        copy.origin.x = pixels.origin[0] - scope.target.pixels.origin[0];
-                        copy.origin.y = pixels.origin[1] - scope.target.pixels.origin[1];
-                        encoder.copy_texture_to_texture(
-                            copy,
-                            view.texture().as_image_copy(),
-                            attachment_extent(pixels.size),
-                        );
-                        state
-                            .last_stats
-                            .backdrop_copy(scope.view().texture(), pixels.size);
+                        if let Some(overlap) = pixels.intersection(scope.target.pixels) {
+                            let mut source = scope.view().texture().as_image_copy();
+                            [source.origin.x, source.origin.y] =
+                                scope.target.pixels.offset_of(overlap);
+                            let mut destination = view.texture().as_image_copy();
+                            [destination.origin.x, destination.origin.y] =
+                                pixels.offset_of(overlap);
+                            encoder.copy_texture_to_texture(
+                                source,
+                                destination,
+                                attachment_extent(overlap.size),
+                            );
+                            state
+                                .last_stats
+                                .backdrop_copy(scope.view().texture(), overlap.size);
+                        }
                     }
                     if !requires_capture {
                         continue;
@@ -1410,6 +1455,43 @@ impl WgpuUiRenderer {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    /// Completes the group coverage up to a destination read, or through the last draw.
+    fn record_scene_coverage(
+        &self,
+        state: &mut UiPassState,
+        encoder: &mut wgpu::CommandEncoder,
+        scope: &mut LayerPass,
+        id: usize,
+        end: usize,
+    ) -> Result<(), RenderError> {
+        let Some(mask) = state.layers.as_ref().expect("isolated layers").textures[id]
+            .as_ref()
+            .and_then(|texture| texture.coverage.as_ref())
+        else {
+            return Ok(());
+        };
+        self.record_capture_pass(
+            state,
+            encoder,
+            &mask.view,
+            (
+                RecordTarget {
+                    coverage_only: true,
+                    scene_underlay: false,
+                    ..scope.target
+                },
+                scope.coverage_load,
+            ),
+            scope.coverage_start..end,
+            None,
+        )?;
+        scope.coverage_start = end;
+        scope.coverage_load = LoadOp::Load;
+        state.last_stats.layer_pass_count += 1;
+        state.last_stats.add_pass_pixels(scope.target.pass_pixels());
         Ok(())
     }
 
@@ -1489,6 +1571,8 @@ pub(super) struct LayerPass {
     view: Option<wgpu::TextureView>,
     load: LoadOp<Color>,
     start: usize,
+    coverage_start: usize,
+    coverage_load: LoadOp<Color>,
     cursor: usize,
     end: usize,
 }
@@ -1505,6 +1589,8 @@ impl LayerPass {
             view,
             load,
             start: batches.start,
+            coverage_start: batches.start,
+            coverage_load: LoadOp::Clear(Color::TRANSPARENT),
             cursor: batches.start,
             end: batches.end,
         }

@@ -31,7 +31,7 @@ enum PublicationMode {
         root: NodeId,
         allow_publication: bool,
     },
-    FinalHover,
+    PostLayout,
 }
 
 /// Runs a hostless retained surface frame with Base controls.
@@ -129,7 +129,7 @@ impl<'a> UiSurfaceRuntime<'a> {
     pub fn is_layout_feedback(&self) -> bool {
         matches!(
             self.mode,
-            PublicationMode::LayoutFeedback { .. } | PublicationMode::FinalHover
+            PublicationMode::LayoutFeedback { .. } | PublicationMode::PostLayout
         )
     }
 
@@ -533,10 +533,16 @@ impl<'a> UiSurfaceRuntime<'a> {
         if let Some((_, controls)) = &additional {
             controls.check_owner(self.frame.tree, self.frame.store)?;
         }
-        if matches!(self.mode, PublicationMode::FinalHover) {
+        if matches!(self.mode, PublicationMode::PostLayout) {
             self.feedback_checked = true;
             if let Some((_, controls)) = additional {
                 controls.sync_control_hover_after_layout(self.frame.tree);
+            }
+            for mount in mounts {
+                mount.flush_scroll_progress(self.frame.tree, self.frame.store)?;
+            }
+            for bundle in bundles {
+                bundle.flush_scroll_progress(self.frame.tree, self.frame.store)?;
             }
             return Ok(empty_batch(PublishBatchId(0)));
         }
@@ -827,15 +833,15 @@ fn solve_surface_layout<T, E: From<BlueprintError>>(
     mut feedback: impl FnMut(&mut T, &mut UiSurfaceRuntime<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
     controls.settle_logical_focus(frame.tree);
-    let mut context = (controls, context, false);
+    let mut context = (controls, context, false, frame.tree.scroll_revision());
     frame.settle_layout_with_feedback(
         input,
         &mut context,
-        |(controls, context, _), input, tree, text| {
+        |(controls, context, ..), input, tree, text| {
             layout(context, input, tree, text);
             controls.sync_control_geometry(tree, Some(text));
         },
-        |(controls, context, additional_layout), frame, allow_publication| {
+        |(controls, context, additional_layout, scroll_revision), frame, allow_publication| {
             let mut runtime = UiSurfaceRuntime::new(frame.reborrow(), controls);
             runtime.mode = PublicationMode::LayoutFeedback {
                 root: input.root,
@@ -844,6 +850,7 @@ fn solve_surface_layout<T, E: From<BlueprintError>>(
             feedback(context, &mut runtime)?;
             *additional_layout |= runtime.additional_layout;
             let rows = sync_resident_rows(runtime.controls, &mut runtime.frame, allow_publication)?;
+            *scroll_revision = runtime.frame.tree.scroll_revision();
             Ok::<_, E>(
                 runtime.feedback_pending
                     || rows
@@ -851,11 +858,12 @@ fn solve_surface_layout<T, E: From<BlueprintError>>(
             )
         },
     )?;
-    let (controls, context, additional_layout) = context;
+    let (controls, context, additional_layout, scroll_revision) = context;
     controls.sync_control_hover_after_layout(frame.tree);
-    if additional_layout {
+    // Focus requests can reveal a node by scrolling after the final layout feedback.
+    if additional_layout || scroll_revision != frame.tree.scroll_revision() {
         let mut runtime = UiSurfaceRuntime::new(frame.reborrow(), controls);
-        runtime.mode = PublicationMode::FinalHover;
+        runtime.mode = PublicationMode::PostLayout;
         feedback(context, &mut runtime)?;
     }
     Ok(())

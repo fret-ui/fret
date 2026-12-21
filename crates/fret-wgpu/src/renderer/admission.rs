@@ -409,6 +409,14 @@ pub(super) fn admit_sandbox(
             let snapshot = u64::from(layer.blend_mode.reads_destination());
             prefix_passes += if scene { 4 } else { 1 } + snapshot;
             let clears_and_copies = if scene { 6 } else { 1 } + 2 * snapshot;
+            if layer.blend_mode == BlendMode::SrcIn
+                && let Some(parent) =
+                    super::layers::scene_mask_parent(layer, &geometry.layers.draws)
+                && let Some(parent_pixels) = geometry.layers.draws[parent].pixels
+            {
+                prefix_passes += 1;
+                flux = flux.saturating_add(area(parent_pixels.size));
+            }
             if layer.effect.is_spatial() {
                 let (passes, work) =
                     super::backdrop::LayerFilterKey::new(layer.effect, pass.signature.scale, scene)

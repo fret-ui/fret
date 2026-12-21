@@ -84,11 +84,7 @@ pub(crate) fn peak_canvas_bytes(
                     let layer = &scene.layers[id];
                     let current_depth = rects.len() - 1;
                     let parent = rects[current_depth];
-                    let rect = if current_depth > 0 && layer.mode.clears_without_source() {
-                        parent
-                    } else {
-                        layer.bounds.intersection(parent)
-                    };
+                    let rect = layer.canvas_bounds(parent, current_depth > 0);
                     if !layer.visible || rect.is_empty() {
                         cursor = layer.end;
                         continue;
@@ -136,25 +132,28 @@ impl Canvas {
         let area = rect.area();
         reserve_vec(&mut self.pixels, area)?;
         self.pixels.resize(area, clear);
+        self.pixels.fill(clear);
         self.coverage.clear();
         if let Some(seed) = seed {
-            for y in rect.y0..rect.y1 {
-                let src = seed.rect.index(rect.x0, y);
-                let dst = rect.index(rect.x0, y);
-                self.pixels[dst..dst + rect.width()]
-                    .copy_from_slice(&seed.pixels[src..src + rect.width()]);
+            let overlap = rect.intersection(seed.rect);
+            if !overlap.is_empty() {
+                for y in overlap.y0..overlap.y1 {
+                    let src = seed.rect.index(overlap.x0, y);
+                    let dst = rect.index(overlap.x0, y);
+                    let width = overlap.width();
+                    self.pixels[dst..dst + width].copy_from_slice(&seed.pixels[src..src + width]);
+                }
             }
             reserve_vec(&mut self.coverage, area)?;
             self.coverage.resize(area, 0.0);
-        } else {
-            self.pixels.fill(clear);
         }
         Ok(())
     }
 
     fn isolate(&mut self, parent: &Canvas) {
-        for y in self.rect.y0..self.rect.y1 {
-            for x in self.rect.x0..self.rect.x1 {
+        let overlap = self.rect.intersection(parent.rect);
+        for y in overlap.y0..overlap.y1 {
+            for x in overlap.x0..overlap.x1 {
                 let i = self.rect.index(x, y);
                 let dst = parent.pixels[parent.rect.index(x, y)];
                 let src = self.pixels[i];
@@ -163,6 +162,14 @@ impl Canvas {
             }
         }
         self.seeded = false;
+    }
+
+    fn sample(&self, x: i64, y: i64) -> Pixel {
+        if self.rect.contains(x, y) {
+            self.pixels[self.rect.index(x, y)]
+        } else {
+            [0.0; 4]
+        }
     }
 
     fn paint(&mut self, index: usize, source: Pixel) {
@@ -190,8 +197,8 @@ impl Frame<'_> {
         damage: &[PixelRect],
     ) -> Result<usize, CpuRenderError> {
         let clip = PixelRect {
-            y0: band.y0,
-            y1: band.y1,
+            y0: band.y0 as i64,
+            y1: band.y1 as i64,
             ..self.extent
         };
         let mut count = 0;
@@ -204,8 +211,9 @@ impl Frame<'_> {
             self.replay(scratch, replay)?;
             let canvas = &scratch.canvases[0];
             for y in dirty.y0..dirty.y1 {
-                let start = (y - band.y0) * band.stride;
-                let row = &mut band.pixels[start + dirty.x0 * 4..start + dirty.x1 * 4];
+                let start = (y as usize - band.y0) * band.stride;
+                let row =
+                    &mut band.pixels[start + dirty.x0 as usize * 4..start + dirty.x1 as usize * 4];
                 for (x, pixel) in (dirty.x0..dirty.x1).zip(row.as_chunks_mut::<4>().0) {
                     // Outward rounding can create a shared physical edge pixel.
                     if damage[..i].iter().any(|&prior| prior.contains(x, y)) {
@@ -243,11 +251,7 @@ impl Frame<'_> {
                 Op::Begin(id) => {
                     let layer = &self.scene.layers[id];
                     let parent = canvases[depth].rect;
-                    let rect = if depth > 0 && layer.mode.clears_without_source() {
-                        parent
-                    } else {
-                        layer.bounds.intersection(parent)
-                    };
+                    let rect = layer.canvas_bounds(parent, depth > 0);
                     if !layer.visible || rect.is_empty() {
                         cursor = layer.end;
                         continue;
@@ -295,8 +299,9 @@ impl Frame<'_> {
         underlay: Option<&Canvas>,
     ) {
         let matrix = layer.effect.color_matrix.as_ref();
-        for y in source.rect.y0..source.rect.y1 {
-            for x in source.rect.x0..source.rect.x1 {
+        let overlap = source.rect.intersection(parent.rect);
+        for y in overlap.y0..overlap.y1 {
+            for x in overlap.x0..overlap.x1 {
                 let j = source.rect.index(x, y);
                 let i = parent.rect.index(x, y);
                 let src = source.pixels[j];
@@ -322,7 +327,7 @@ impl Frame<'_> {
                     if parent.seeded
                         && let Some(underlay) = underlay
                     {
-                        let background = underlay.pixels[underlay.rect.index(x, y)];
+                        let background = underlay.sample(x, y);
                         parent.pixels[i] = lerp(background, dst, keep);
                         parent.coverage[i] *= keep;
                     } else {
@@ -363,16 +368,26 @@ impl Frame<'_> {
                         weight,
                     );
                     if underlay.is_none() && !layer.mode.reads_destination() {
-                        src = dither_srgb(src, x, y);
+                        src = dither_srgb(src, x as usize, y as usize);
                     }
                     if layer.mode == BlendMode::SrcIn {
                         let keep = 1.0 - clip;
-                        parent.pixels[i] = std::array::from_fn(|channel| {
-                            src[channel] * dst[3] + dst[channel] * keep
-                        });
-                        if parent.seeded {
+                        let (seed, dst_alpha) = if let Some(underlay) =
+                            underlay.filter(|_| parent.seeded)
+                        {
+                            let seed = underlay.sample(x, y);
+                            let dst_alpha =
+                                unit(dst[3] - seed[3] * scene_keep(seed, dst, parent.coverage[i]));
                             parent.coverage[i] *= keep + src[3];
-                        }
+                            (seed, dst_alpha)
+                        } else {
+                            ([0.0; 4], dst[3])
+                        };
+                        parent.pixels[i] = std::array::from_fn(|channel| {
+                            src[channel] * dst_alpha
+                                + dst[channel] * keep
+                                + seed[channel] * (clip - src[3] * dst_alpha)
+                        });
                     } else {
                         parent.pixels[i] = blend(src, dst, layer.mode);
                         if parent.seeded {
@@ -409,7 +424,7 @@ impl Frame<'_> {
                         };
                         let color = quad.paint_clipped(local(x, y), clip(x, y), ring_clip);
                         if root {
-                            dither_srgb(color, x, y)
+                            dither_srgb(color, x as usize, y as usize)
                         } else {
                             color
                         }
@@ -480,7 +495,7 @@ impl Frame<'_> {
                     };
                     let color = scale(sample, coverage);
                     if root && external {
-                        dither_srgb(color, x, y)
+                        dither_srgb(color, x as usize, y as usize)
                     } else {
                         color
                     }
@@ -521,10 +536,16 @@ impl Frame<'_> {
                                     (color, GlyphCoverage::new(color, gamma, transfer))
                                 });
                             scale(
-                                mask.sample_distance(point, derivative, [x, y], color, coverage)
-                                    .unwrap_or_else(|| {
-                                        mask.sample(point, color, tint_color_glyphs, coverage)
-                                    }),
+                                mask.sample_distance(
+                                    point,
+                                    derivative,
+                                    [x as usize, y as usize],
+                                    color,
+                                    coverage,
+                                )
+                                .unwrap_or_else(|| {
+                                    mask.sample(point, color, tint_color_glyphs, coverage)
+                                }),
                                 clip(x, y),
                             )
                         } else {
@@ -618,21 +639,17 @@ impl Frame<'_> {
         }
     }
 
-    fn point(&self, x: usize, y: usize) -> [f32; 2] {
+    fn point(&self, x: i64, y: i64) -> [f32; 2] {
         [(x as f32 + 0.5) / self.scale, (y as f32 + 0.5) / self.scale]
     }
 
-    fn coverage(&self, clip: Option<usize>, x: usize, y: usize) -> f32 {
+    fn coverage(&self, clip: Option<usize>, x: i64, y: i64) -> f32 {
         self.scene
             .coverage(self.list, clip, [x, y], self.point(x, y))
     }
 }
 
-fn paint_pixels(
-    canvas: &mut Canvas,
-    rect: PixelRect,
-    mut sample: impl FnMut(usize, usize) -> Pixel,
-) {
+fn paint_pixels(canvas: &mut Canvas, rect: PixelRect, mut sample: impl FnMut(i64, i64) -> Pixel) {
     for y in rect.y0..rect.y1 {
         for x in rect.x0..rect.x1 {
             let source = sample(x, y);

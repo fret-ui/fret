@@ -210,7 +210,8 @@ impl TextContrastPaint {
                 }
             }
             if let Some(bounds) = footprint {
-                let uniform = run.modulations.is_none() && run.stroke_width == 0.0;
+                let uniform =
+                    run.modulations.is_none() && run.stroke_width == 0.0 && run.gradient.is_none();
                 runs.insert(cursor.index(), (node, bounds, uniform));
             }
         });

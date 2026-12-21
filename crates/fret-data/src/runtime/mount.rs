@@ -849,7 +849,9 @@ impl BundleEffects {
                 self.isolation |= active;
                 self.spatial_filters += u64::from(active) * 11;
                 if active {
-                    self.spatial_blur = self.spatial_blur.max(64.0);
+                    self.spatial_blur = self
+                        .spatial_blur
+                        .max(static_drop_shadow_blur(bundle, binding.dag).unwrap_or(64.0));
                 }
             }
             "filter_blur" => {
@@ -925,6 +927,51 @@ impl BundleEffects {
         self.blur = self.blur.max(blur);
         self.spatial_blur = self.spatial_blur.max(spatial_blur);
         self.spatial_filters = self.spatial_filters.saturating_add(spatial_filters);
+    }
+}
+
+fn static_drop_shadow_blur(bundle: &FretBundle, id: u32) -> Option<f32> {
+    use super::bundle::ConstantValue::Bits;
+    use fret_loader::{
+        LEN_TAG_DP, LEN_TAG_PX, TY_LENGTH_ID,
+        expr_dag::{OP_CONST_SCALAR, OP_MAKE_COMPOSITE},
+        schema::text_shadow_record::BLUR_4,
+    };
+
+    let dag = bundle.dag(id)?;
+    let (ops, _) = dag.ops.as_chunks::<8>();
+    let mut index = ops.len().checked_sub(1)?;
+    // Walk the verified record constructor to the register that supplies blur.
+    let blur = loop {
+        let [op, flags, a, b, c, d, e, f] = *ops.get(index)?;
+        let field = u16::from_le_bytes([e, f]);
+        let prior = usize::from(u16::from_le_bytes([a, b]));
+        let value = usize::from(u16::from_le_bytes([c, d]));
+        match (op, flags & 7) {
+            (OP_MAKE_COMPOSITE, 0b110) if BLUR_4 == 0 && value < index => break value,
+            (OP_MAKE_COMPOSITE, 0b010 | 0b011) if usize::from(field) == BLUR_4 && value < index => {
+                break value;
+            }
+            (OP_MAKE_COMPOSITE, 0b011) if prior < index => index = prior,
+            _ => return None,
+        }
+    };
+    let [OP_CONST_SCALAR, _, lo, hi, ..] = *ops.get(blur)? else {
+        return None;
+    };
+    let constant = bundle.constant(
+        dag.const_base
+            .checked_add(u16::from_le_bytes([lo, hi]).into())?,
+    )?;
+    let (TY_LENGTH_ID, Bits(bits)) = (constant.ty, constant.value) else {
+        return None;
+    };
+    let radius = f32::from_bits(bits as u32);
+    // Px is independent of the environment. Zero dp is density-independent too.
+    match ((bits >> 32) as u32, radius) {
+        (LEN_TAG_PX, radius) if radius.is_finite() => Some(radius.max(0.0)),
+        (LEN_TAG_DP, 0.0) => Some(0.0),
+        _ => None,
     }
 }
 
