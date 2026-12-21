@@ -284,7 +284,7 @@ fn global_survivors_build_one_index_and_probe_linearly() {
                 (&mut tree, &mut store),
                 options,
                 BundleReconcile {
-                    replacement: true,
+                    mode: super::ReconcileMode::Reload,
                     ..Default::default()
                 },
             )

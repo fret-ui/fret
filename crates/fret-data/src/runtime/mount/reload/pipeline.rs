@@ -145,7 +145,7 @@ impl MountCommitPipeline {
         let ids = candidate.bind_staged_nodes(current, plan, staging, tree, anchors)?;
         if plan.scoped.is_none() {
             current.transfer_survivors(candidate, plan, tree);
-            if plan.replacement {
+            if plan.mode.replaces_image() {
                 candidate.rebind_virtual_geometry(|node| ids[&node]);
             }
         }
@@ -244,16 +244,20 @@ impl MountCommitPipeline {
                 ..
             } => {
                 mount.refresh_values(tree, store)?;
+                let replacement = plan.mode.replaces_image();
                 mount.update_choreography_with(
                     tree,
                     store,
-                    Some((previous, plan.replacement)),
-                    plan.replacement
-                        .then(|| std::mem::take(&mut plan.choreography)),
+                    Some((previous, replacement)),
+                    replacement.then(|| std::mem::take(&mut plan.choreography)),
                 )?;
                 mount.start_closing_rows(previous, std::mem::take(&mut plan.closing), tree, store);
                 if plan.window_nodes.is_none() {
-                    mount.publish_nodes(tree, store)?;
+                    if plan.mode == super::ReconcileMode::Streaming {
+                        mount.publish_streaming_nodes(tree, store, &plan.previous)?;
+                    } else {
+                        mount.publish_nodes(tree, store)?;
+                    }
                     mount.queries.record_projected_layout(tree);
                 }
                 let prior = PriorState::borrow(previous, &plan.indices);
@@ -311,7 +315,7 @@ impl MountCommitPipeline {
                     }
                     mount.refresh_dirty(tree, store)?;
                 }
-                if plan.replacement {
+                if plan.mode.replaces_image() {
                     mount.publish_virtual_extents(tree)?;
                 } else {
                     mount.refresh_virtual_geometry(tree, store)?;
@@ -754,7 +758,7 @@ impl MountedBundle {
             plan.removed_openings.contains(&node) || plan.released_openings.contains(&node)
         })?;
         let staging = staging.tree_mut()?;
-        if plan.replacement {
+        if plan.mode.replaces_image() {
             candidate.prepare_virtual_reload(staging, tree, store, retained)?;
         }
         let shortcuts = candidate.prepare_shortcuts(staging, store)?;
@@ -762,7 +766,7 @@ impl MountedBundle {
             self,
             (tree, staging),
             store,
-            plan.replacement,
+            plan.mode.replaces_image(),
             (retained, |node| {
                 plan.closing
                     .iter()

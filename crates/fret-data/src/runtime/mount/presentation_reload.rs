@@ -31,6 +31,7 @@ pub(crate) struct PresentationReload {
     pools: Option<Arc<pools::Pools>>,
     nodes: Vec<style::PreparedNode>,
     relink: bool,
+    pub(super) preserve_entrances: bool,
 }
 
 // The expansion cap leaves these ordinals available for non-node readers.
@@ -492,6 +493,7 @@ impl MountedBundle {
             pools,
             nodes,
             relink,
+            preserve_entrances: false,
         })
     }
 
@@ -717,6 +719,7 @@ impl MountedBundle {
             pools,
             nodes,
             relink,
+            preserve_entrances,
         } = prepared;
         // Preflight every fallible target before mutating mount or tree state.
         if rom.is_none() && !ink_edits.patches.is_empty() {
@@ -806,7 +809,7 @@ impl MountedBundle {
         if let Some(base) = static_ink_base {
             self.end.static_ink_base = base;
         }
-        self.publish_presentation_nodes(tree, store, nodes)?;
+        self.publish_presentation_nodes(tree, store, nodes, preserve_entrances)?;
         self.publish_motion_faults(store);
         if relink {
             let previous = self.invalidation.take();

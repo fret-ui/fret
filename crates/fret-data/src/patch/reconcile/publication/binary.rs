@@ -2,7 +2,8 @@ use super::*;
 use crate::runtime::{
     BundleError, BundleMountOptions, FretBundle,
     mount::{
-        BundleReconcile, PreparedBundleUpdate, PreparedReload, ReconcileAdmission, ReloadImpact,
+        BundleReconcile, BundleReplacement, PreparedBundleUpdate, PreparedReload,
+        ReconcileAdmission, ReconcileMode, ReloadImpact,
     },
 };
 
@@ -22,6 +23,58 @@ impl DataStore {
         bundle: &FretBundle,
         entry: &str,
         options: BundleMountOptions<'_>,
+        controllers: &mut impl MountPublication,
+    ) -> std::result::Result<crate::patch::PatchImpactReport, BundleError> {
+        self.reload_binary(
+            tree,
+            mount,
+            BundleReplacement {
+                bundle,
+                entry,
+                options,
+                mode: ReconcileMode::Reload,
+                report_impact: true,
+            },
+            controllers,
+        )
+    }
+
+    /// Admits a progressive bundle snapshot and settles its controllers in one publication.
+    /// Rejected candidates leave the admitted tree and controller sessions live.
+    pub fn reload_bundle_streaming_with(
+        &mut self,
+        tree: &mut UiTree,
+        mount: &mut MountedBundle,
+        bundle: &FretBundle,
+        entry: &str,
+        options: BundleMountOptions<'_>,
+        controllers: &mut impl MountPublication,
+    ) -> std::result::Result<crate::patch::PatchImpactReport, BundleError> {
+        self.reload_binary(
+            tree,
+            mount,
+            BundleReplacement {
+                bundle,
+                entry,
+                options,
+                mode: ReconcileMode::Streaming,
+                report_impact: true,
+            },
+            controllers,
+        )
+    }
+
+    pub(crate) fn reload_binary(
+        &mut self,
+        tree: &mut UiTree,
+        mount: &mut MountedBundle,
+        BundleReplacement {
+            bundle,
+            entry,
+            options,
+            mode,
+            report_impact,
+        }: BundleReplacement<'_>,
         controllers: &mut impl MountPublication,
     ) -> std::result::Result<crate::patch::PatchImpactReport, BundleError> {
         if self.publication_stage().is_some() {
@@ -56,7 +109,14 @@ impl DataStore {
                 controllers,
                 |tree, store, reconcile| {
                     mount
-                        .prepare_replacement(bundle, entry, tree, store, options, reconcile)
+                        .prepare_replacement(
+                            bundle,
+                            entry,
+                            tree,
+                            store,
+                            options,
+                            BundleReconcile { mode, ..reconcile },
+                        )
                         .map(Some)
                 },
             )?
@@ -83,15 +143,17 @@ impl DataStore {
                     |token| token == owner,
                 )
                 .map_err(BundleError::Sandbox)?;
-            let impact = ReloadImpact::prepare(
-                mount,
-                Some(&prepared),
-                tree,
-                &store,
-                Some(mount.root_instance()),
-                |_| None,
-                |_| None,
-            );
+            let impact = report_impact.then(|| {
+                ReloadImpact::prepare(
+                    mount,
+                    Some(&prepared),
+                    tree,
+                    &store,
+                    Some(mount.root_instance()),
+                    |_| None,
+                    |_| None,
+                )
+            });
             store.start_projection(
                 prepared
                     .structure()
@@ -107,7 +169,9 @@ impl DataStore {
             store.flush(tree);
             store.settle_focus_requests(tree, None);
             store.finish_publication(tree);
-            Ok(impact.finish(mount, tree, &store))
+            Ok(impact.map_or_else(Default::default, |impact| {
+                impact.finish(mount, tree, &store)
+            }))
         });
         if result.is_err() {
             store.reject_publication(tree);

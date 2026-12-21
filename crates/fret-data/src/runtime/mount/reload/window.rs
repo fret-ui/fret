@@ -3,15 +3,15 @@
 use super::super::{
     BundleError, DataStore, MountedBundle, NodeId, UiTree, UiValue, VirtualAdapterSnapshot,
     VirtualAdapters,
-    build::{VirtualRow, VirtualWindow, site_identity, virtual_row_identity},
+    build::{SiteIdentity, VirtualRow, VirtualWindow, site_identity, virtual_row_identity},
     rom, tree_error,
     virtual_window::{
         AdmittedItems, EditPin, EditPins, ReadingView, WindowGeometry, WindowTracks, admit_window,
         occupant_value,
     },
 };
-use super::BundleReconcile;
 use super::commit::retire_subtree;
+use super::{BundleReconcile, ReconcileMode};
 use crate::patch::{AdmittedWindow, VirtualAdmission};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -84,8 +84,8 @@ impl KeyedRows {
 
 pub(super) struct RecycledRow {
     frame: usize,
-    identity: u64,
-    pub(super) nodes: Vec<(usize, u64)>,
+    identity: SiteIdentity,
+    pub(super) nodes: Vec<(usize, SiteIdentity)>,
     roots: SmallVec<[usize; 1]>,
 }
 
@@ -173,7 +173,7 @@ impl MountedBundle {
             return Ok(None);
         }
         let mut edit_pins = EditPins::default();
-        self.capture_edit_pins(tree, id, adapters, &mut edit_pins)?;
+        self.capture_edit_pins(tree, id, adapters, ReconcileMode::Update, &mut edit_pins)?;
         self.prepare_virtual_update(tree, id, adapters, &edit_pins)
             .map(|plan| plan.map(|plan| (id.clone(), plan)))
     }
@@ -203,7 +203,10 @@ impl MountedBundle {
                 id,
                 next,
                 window.budget,
-                edit_pins.get(&window.identity).cloned().unwrap_or_default(),
+                edit_pins
+                    .get(&window.identity.reload)
+                    .cloned()
+                    .unwrap_or_default(),
             )?;
             if occupants.len() as u64 > window.max_items {
                 return Err(super::super::mount_error(
@@ -625,7 +628,7 @@ impl MountedBundle {
                     .get(id)
                     .into_iter()
                     .flatten()
-                    .find(|earlier| earlier.identity == window.identity)
+                    .find(|earlier| earlier.identity.reload == window.identity.reload)
                 else {
                     continue;
                 };

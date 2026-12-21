@@ -715,11 +715,12 @@ pub(super) fn link_native(
         }
         let name = SmolStr::new(name);
         let prior_sample = prior.and_then(|prior| {
+            let previous_site = prior.native_site(retained)?;
             prior
                 .mount()
                 .port_schedule
                 .native
-                .get(&(retained.identity, name.clone()))
+                .get(&(previous_site, name.clone()))
                 .and_then(|slot| prior.mount().port_schedule.reads.get(slot))
                 .filter(|read| read.ty == ty)
                 .and_then(|read| {
@@ -743,7 +744,7 @@ pub(super) fn link_native(
             .and_then(|prior| {
                 prior
                     .controller_outputs?
-                    .get(&(retained.identity, name.clone()))
+                    .get(&(retained.identity.reload, name.clone()))
             })
             .cloned()
             .or(prior_sample);
@@ -983,7 +984,10 @@ impl Schedule {
                 && schedule
                     .native
                     .insert(
-                        (mount.nodes[output.node].identity, output.name.clone()),
+                        (
+                            mount.nodes[output.node].identity.reload,
+                            output.name.clone(),
+                        ),
                         slot,
                     )
                     .is_some()
@@ -1083,7 +1087,7 @@ impl MountedBundle {
         let slot = self
             .port_schedule
             .native
-            .get(&(retained.identity, name.into()))?;
+            .get(&(retained.identity.reload, name.into()))?;
         let read = self.port_schedule.reads.get(slot)?;
         Some((read.output.native()?, read.ty))
     }
@@ -1107,7 +1111,7 @@ impl MountedBundle {
         {
             let observed = self.active_property(store, node, &name).cloned();
             outputs.insert(
-                (self.nodes[index].identity, name),
+                (self.nodes[index].identity.reload, name),
                 NativeSample { value, observed },
             );
         }

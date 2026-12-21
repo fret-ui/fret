@@ -36,6 +36,7 @@ mod ranges;
 mod scrub_group;
 mod selection_commands;
 mod send_sync;
+mod streaming_reload;
 mod surface_parity;
 mod tree_catalog;
 mod typeahead;

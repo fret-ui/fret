@@ -49,10 +49,11 @@ fn response_guard(bundle: &FretBundle, id: u32) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Refresh {
+enum Refresh<'a> {
     Frame,
     Bindings,
     Scroll,
+    Streaming(&'a [Option<usize>]),
 }
 
 impl MountedBundle {
@@ -152,6 +153,17 @@ impl MountedBundle {
         Ok(())
     }
 
+    pub(in crate::runtime::mount) fn publish_streaming_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        previous: &[Option<usize>],
+    ) -> Result<(), BundleError> {
+        self.publish_projection(tree, store, None, Refresh::Streaming(previous))?;
+        self.refresh_event_inputs();
+        Ok(())
+    }
+
     pub(in crate::runtime::mount) fn prepare_presentation_node(
         &self,
         index: usize,
@@ -225,6 +237,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
         nodes: Vec<PreparedNode>,
+        preserve_entrances: bool,
     ) -> Result<(), BundleError> {
         self.last_flush_nodes = nodes.len();
         for PreparedNode {
@@ -259,9 +272,13 @@ impl MountedBundle {
                     .motion
                     .as_deref()
                     .map_or(&empty, |motion| &motion.effects);
-                motion
-                    .effects
-                    .remove_replaced_animations(tree, id, old, origin);
+                motion.effects.remove_replaced_animations(
+                    tree,
+                    id,
+                    old,
+                    origin,
+                    preserve_entrances,
+                );
                 motion.effects.set_transitions(tree, id, old);
             }
             let computed = computed.map(|boxed| *boxed).unwrap_or_default();
@@ -362,9 +379,14 @@ impl MountedBundle {
                     .map_or(&empty, |motion| &motion.effects);
                 motion.effects.apply_exit_animations(tree, id, old);
                 let deferred = tree.layer_placement(id).is_none() && tree.portal_host(id).is_some();
-                motion
-                    .effects
-                    .play_animations(tree, id, Some(old), deferred, origin);
+                motion.effects.play_animations(
+                    tree,
+                    id,
+                    Some(old),
+                    deferred,
+                    origin,
+                    preserve_entrances,
+                );
                 settle_motion(node, motion, &mut self.motion_faults);
             }
             if !properties.is_empty() || self.tables.properties.contains_key(&id) {
@@ -534,7 +556,7 @@ impl MountedBundle {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        refresh: Refresh,
+        refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
         let Some(mut dirty) = self.invalidation.take() else {
             self.refresh_values(tree, store)?;
@@ -660,7 +682,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
         dirty: Option<&mut Invalidation>,
-        refresh: Refresh,
+        refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
         let mut usage = std::mem::take(&mut self.mod_frame_usage);
         let mut computed = std::mem::take(&mut self.tables.computed_styles);
@@ -683,7 +705,7 @@ impl MountedBundle {
         usage: &mut [ModFrameUsage],
         computed: &mut ComputedStyles,
         mut dirty: Option<&mut Invalidation>,
-        refresh: Refresh,
+        refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
         self.prune_mod_usage(tree);
         let mut reads = PropertyReads::new();
@@ -809,7 +831,7 @@ impl MountedBundle {
             &mut ComputedStyles,
             &mut PropertyReads,
         ),
-        refresh: Refresh,
+        refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
         let node = self.nodes.get(index).ok_or(rom::INVALID)?.node;
         usage.fill(ModFrameUsage::default());
@@ -830,7 +852,9 @@ impl MountedBundle {
             self.record_control_node(node, index, false);
             return Ok(());
         }
-        if refresh == Refresh::Frame && self.nodes[index].features.has(Features::PORTAL) {
+        if matches!(refresh, Refresh::Frame | Refresh::Streaming(_))
+            && self.nodes[index].features.has(Features::PORTAL)
+        {
             self.settle_portal_presence(index, tree, store)?;
         }
         if !self.nodes[index].exiting && tree.is_exiting_snapshot(node)
@@ -927,6 +951,7 @@ impl MountedBundle {
                 samples,
                 reads,
                 computed,
+                preserve_entrances: matches!(refresh, Refresh::Streaming(previous) if previous[index].is_some()),
             },
         );
         if let Some(properties) = controller_properties {
@@ -1153,6 +1178,7 @@ impl MountedBundle {
             samples,
             reads,
             computed,
+            preserve_entrances,
         }: ProjectionOutput<'_>,
     ) -> Result<Published, BundleError> {
         let node = self.nodes.get(index).ok_or(rom::INVALID)?;
@@ -1178,7 +1204,7 @@ impl MountedBundle {
         }
         let deferred = tree.layer_placement(node.node).is_none()
             && (tree.portal_host(node.node).is_some() || node.features.has(Features::PORTAL));
-        projection.publish(node, visible, deferred, tree, computed)
+        projection.publish(node, visible, deferred, tree, computed, preserve_entrances)
     }
 
     fn project_node(
@@ -1701,6 +1727,7 @@ struct ProjectionOutput<'a> {
     samples: Option<Vec<PropertySample>>,
     reads: &'a mut PropertyReads,
     computed: &'a mut ComputedStyles,
+    preserve_entrances: bool,
 }
 
 pub(in crate::runtime::mount) struct PreparedNode {
@@ -2539,6 +2566,7 @@ impl<'a> Projection<'a> {
         deferred: bool,
         tree: &mut UiTree,
         computed: &mut ComputedStyles,
+        preserve_entrances: bool,
     ) -> Result<Published, BundleError> {
         self.complete_style();
         let material = self.material.is_some();
@@ -2556,7 +2584,7 @@ impl<'a> Projection<'a> {
             .map_or(&empty, |motion| &motion.effects);
         let motion = &mut self.motion.effects;
         let origin = self.origin;
-        motion.remove_replaced_animations(tree, node, old, origin);
+        motion.remove_replaced_animations(tree, node, old, origin, preserve_entrances);
         if retained.visible {
             motion.set_transitions(tree, node, old);
         } else {
@@ -2649,6 +2677,7 @@ impl<'a> Projection<'a> {
             retained.visible.then_some(old),
             deferred,
             origin,
+            preserve_entrances,
         );
         if !visible && let Some(properties) = self.control_properties {
             for property in properties.iter_mut() {
