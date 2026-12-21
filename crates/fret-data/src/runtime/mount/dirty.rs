@@ -46,7 +46,7 @@ impl Features {
                 PropKey::Portal => Self::PORTAL,
                 PropKey::Focus => Self::FOCUS_REQUEST,
                 PropKey::FocusScope => Self::FOCUS_POLICY,
-                PropKey::Transition | PropKey::Animation => Self::MOTION,
+                PropKey::Transition | PropKey::Animation | PropKey::Flip => Self::MOTION,
                 PropKey::CommandContext => Self::COMMAND_CONTEXT,
                 _ => 0,
             };

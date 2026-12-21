@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use fret_render::{Affine2d, Rect};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -217,6 +219,88 @@ pub struct FlipState {
     pub velocity: [f32; 4],
 }
 
+/// Caller-ticked FLIP for a decorative box measured by a controller.
+#[derive(Debug, Default)]
+pub struct PaintFlip {
+    target: Option<Rect>,
+    track: Option<CurveTrack>,
+}
+
+impl PaintFlip {
+    /// Retargets a flight, or follows a change in the measured box when no timing is supplied.
+    pub fn update(&mut self, target: Rect, spec: Option<TransitionSpec>) {
+        let previous = self.target.replace(target);
+        if let Some(spec) = spec
+            && let Some(previous) = previous.filter(|&previous| previous != target)
+        {
+            let from = self.sample(previous);
+            self.track = (valid_duration(spec.duration) && positive_bounds(target))
+                .then(|| {
+                    CurveTrack::segment(
+                        MotionProperty::TranslateX,
+                        spec,
+                        rect_sample(from),
+                        rect_sample(target),
+                        self.track.map(|track| track.sample().velocity),
+                    )
+                })
+                .flatten();
+        }
+    }
+
+    /// Advances the current flight by the time supplied by the controller's clock.
+    pub fn advance(&mut self, elapsed: Duration) {
+        if let Some(track) = &mut self.track
+            && !track.advance(elapsed.as_secs_f32())
+        {
+            self.settle();
+        }
+    }
+
+    /// Completes the flight at the current target.
+    pub fn settle(&mut self) {
+        self.track = None;
+    }
+
+    /// Returns whether a flight still needs time samples.
+    pub fn running(&self) -> bool {
+        self.track.is_some()
+    }
+
+    /// Projects the measured box in paint space, using the same scale policy as layout FLIP.
+    pub fn publish(&mut self, tree: &mut UiTree, id: NodeId, layout: Rect) {
+        if tree.reduced_motion() || tree.motion.flips.specs.contains_key(&id) {
+            self.settle();
+        }
+        let transform = self
+            .target
+            .filter(|_| positive_bounds(layout))
+            .map(|target| {
+                let sample = self.sample(target).translated([-layout.x, -layout.y]);
+                FlipProjection {
+                    bounds: sample,
+                    mode: FlipMode::Scale,
+                }
+                .affine(Rect::new(0.0, 0.0, layout.width, layout.height), true)
+            });
+        tree.set_paint_transform(id, transform);
+    }
+
+    fn sample(&self, bounds: Rect) -> Rect {
+        let Some(track) = self.track else {
+            return bounds;
+        };
+        let [delta_x, delta_y, delta_width, delta_height] =
+            std::array::from_fn(|axis| track.sample().position[axis] - track.target()[axis]);
+        Rect::new(
+            bounds.x + delta_x,
+            bounds.y + delta_y,
+            (bounds.width + delta_width).max(0.0),
+            (bounds.height + delta_height).max(0.0),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Flip {
     occupant: OccupantEpoch,
@@ -433,6 +517,17 @@ impl UiTree {
     ) {
         self.set_shared_element_key(id, Some(key));
         self.set_layout_transition_with_mode(id, Some(spec), mode);
+    }
+
+    /// Clears layout FLIP, its shared key, and any handoff captured from this node.
+    pub fn clear_layout_transition(&mut self, id: NodeId) {
+        self.set_layout_transition(id, None);
+        self.motion.flips.shared_elements.remove(&id);
+        self.motion
+            .flips
+            .departures
+            .entries
+            .retain(|_, departure| departure.node != id);
     }
 
     /// Captures the keyed node's current presented border box in surface coordinates.
@@ -1143,6 +1238,18 @@ impl UiTree {
                     mode,
                 },
             );
+            let flips = &mut self.motion.flips;
+            let capacity = flips.tracks.len();
+            if flips.changed_scratch.capacity() < capacity {
+                flips
+                    .changed_scratch
+                    .reserve(capacity - flips.changed_scratch.len());
+            }
+            if flips.completed_scratch.capacity() < capacity {
+                flips
+                    .completed_scratch
+                    .reserve(capacity - flips.completed_scratch.len());
+            }
             self.invalidate_flip(id);
         } else if self.motion.flips.tracks.remove(&id).is_some() {
             self.invalidate_flip(id);

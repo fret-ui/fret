@@ -23,7 +23,7 @@ mod tests;
 use super::finite;
 pub use curve::{CurveTrack, MotionSample};
 pub use easing::{Curve, TransitionSpec};
-pub use flip::FlipState;
+pub use flip::{FlipState, PaintFlip};
 pub use keyframe::{KeyframeError, KeyframeTrack};
 pub use marker::{AnimationMarker, MarkerEvent};
 pub use material::MaterialParam;

@@ -196,7 +196,7 @@ Node           = PathRef [ Handle ] [ PropList ] { [ NL ] NodeAttach } ([ NL ] N
 Handle         = "&" BindableV ;
 PropList       = "(" [ L(PropItem) ] ")" ;
 (* At most 1 positional Expr at index 0, permitted only on built-in leaf primitives text/rich_text/icon/image/spacer; components emit E408 *)
-PropItem       = "..." "root" | V Binding | Expr | ScrollScope ;
+PropItem       = "..." "root" | V Binding | Expr | ScrollScope | Flip ;
 (* <=> requires static Writable<T> PlaceExpr; <=>? binds only non-! inout (binding inout! emits E407);
    HIR strips leading right-associative ?? spine of MaybeWritable<T> PlaceExpr before normal Null-coalescing typecheck on terminal Expr<T>;
    trailing ?? after an unconditionally Writable<T> emits dead-branch E407 *)
@@ -207,9 +207,14 @@ PlaceExpr      = BindableV { "." (V | UINT) | "[" Expr "]" } ;
 (* Channel-existence coalescing in write_intent only; every non-final item must be MaybeWritable<T> (dead ?? after Writable -> E407) *)
 ChannelTarget  = PlaceExpr { "??" PlaceExpr } ;
 
-NodeAttach     = Suffix | ScrollScope
+NodeAttach     = Flip | Suffix | ScrollScope
                | "as" [ "export" ] "part" PartSpec ;
 ScrollScope    = "@" "scroll_scope" [ "(" ")" ] ;
+(* Named built-in forms take precedence over generic Suffix parsing; @flip is node-attachment-only. *)
+Flip           = "@" "flip" "(" L(FlipArg) ")" ;
+FlipArg        = ( "key" ":" Expr ) | ( "duration" ":" Expr )
+               | ( "curve" ":" Expr ) | ( "mode" ":" DotEnum ) ;
+(* duration is required exactly once. key, curve, and mode are optional and may occur at most once. *)
 (* = inner valid only on child component calls (omitting : Skin<...> inherits Caps(inner); explicit ReqCaps <= Caps(inner) -> E412);
    multiple lexical export part sites with the same name must declare identical Caps -> E417 *)
 PartSpec       = V [ "=" V ] [ ":" "Skin" AngleList(T) ] { [ NL ] DeclSuffix } ;
@@ -368,6 +373,7 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
 - `hud_layer`: defaults to `size: 1fr, hit: .passthrough`, maps to `Stack`, supports `safe_area: .title | .action | .none`.
 - `scroll_view(axis: .y | .x | .both = .y)`: defaults to `Auto`, `Overflow::Scroll` on scroll axes; normal flow maps `.y -> Col`, `.x -> Row`, `.both -> Grid(auto × auto)`:
   - **Scroll chaining containment by default**: supports **`overscroll: OverscrollMode = { .contain, .propagate }`** defaulting to **`.contain`** (consumes residual wheel/touch momentum at scroll boundaries so nested panels never accidentally scroll parent panes or zoom 3D cameras);
+  - **Declarative bounce configuration**: accepts nullable typed record **`scroll_bounce`**. A non-null record requires `enabled: Bool`, `resistance: Ratio` in `0..=1`, `max_overscroll: Length` in `0..=4096` logical pixels (no parent-relative `%`), `response: Number` in `0.0001..=1000`, and `damping: Number` in `0.0001..=16`. All numeric fields must be finite. The source fields are canonicalized in ABI order `[damping, enabled, max_overscroll, resistance, response]`. The compiler rejects statically invalid parameters; the runtime resolves surface-relative length units and validates dynamic parameters, falling back to the exact Core default for invalid records. Omission and `null` select the same default `{ enabled: true, resistance: 0.28, max_overscroll: 36px, response: 19.0, damping: 1.0 }`, including after reload or streaming reload removes the property;
   - **Declarative scroll-into-view**: supports one-way target key **`ensure_visible_key: Key?`** (non-`Secret` discrete key; changing to a non-null key scrolls the matching `@virtual` or `key`-ed loop item into view once; imperative `node.ensure_visible()` methods are permanently excluded); keyboard/gamepad `@focus` traversal also auto-scrolls focused descendants into view;
   - **`@virtual` virtualized viewport contract**: pooled items bypass CSS Grid auto-placement (exempt from `E309`'s 64-track limit); the viewport synthesizes logical scrollable extent from adapter counts and `extent` / `(col_extent, row_extent)`, supplying definite cross width + `extent` for 1D rows or `(col_extent, row_extent)` for 2D cells `(r, c)` positioned at virtual window offsets (`frozen_rows`/`frozen_cols` pinned to viewport start edges).
 - **7 Built-In Zero-Child Leaf Primitives (supplying any structural child emits `E301`)**:
@@ -422,11 +428,11 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
        - **Self-queries**: allow internal child-arrangement properties only (`dir`, `wrap`, `gap*`, `pad*`, `border_*_width`, `align*`, `distribute`, `cross_stretch`, `cols`, `rows`, `split_scope`); mutating own outer box/positioning/display emits **`E304_CONTAINER_SELF_OUTER_MUTATION`**;
        - **Descendant queries & lexical preorder invalidation**: allow any `Layout` property (including responsive `display: .none` / `display: .auto`); `container_subscribers` register in **lexical preorder (parent before child)**, skip only `IS_EXITING_SNAPSHOT` (never `is_display_none`), reproject children whenever a subscriber's `(topology, x_stretch, y_stretch)` changes, and clear caches upward along effective physical layout parents to the host (`0 B`).
 
-  5. **Scroll progress**. `scroll.progress_x` and `scroll.progress_y` are read-only `Ratio` projections. They range from 0 at the layout origin to 1 at the far scroll edge, including on reversed axes. An axis with no scroll range reports 0.
-     - A binding uses the nearest live scrollable node on its ancestor path, including itself. If none exists, the nearest `@scroll_scope` supplies its first live scrollable descendant in preorder. A `@portal` bounds both searches. A missing host reports 0.
+  5. **Scroll queries**. `scroll.progress_x` and `scroll.progress_y` are read-only `Ratio` projections. They range from 0 at the layout origin to 1 at the far scroll edge, including on reversed axes. An axis with no scroll range reports 0. `scroll.can_scroll_x` and `scroll.can_scroll_y` are read-only `Bool` projections that are true strictly when the axis maximum scroll range is greater than `0.0`. A missing host reports the zero value for either query.
+     - Resolution first uses the nearest live visible scroll host on the reader's ancestor path, including the reader itself. The nearest enclosing `@scroll_scope` is a strict boundary. Once reached, the resolver searches only that scope's owned subtree in preorder for the first live visible scroll host. It does not cross into a nested `@scroll_scope` or portal boundary and skips `Display::None`, exiting snapshots, and control-hidden hosts. It never falls back to a host outside the nearest scope. Query changes invalidate only the dependent paint-phase value and do not relayout or allocate in the steady state.
      - Paint, composite, transform, and `@material(params:)` expressions can read these fields. A `when` that reads them can select declarations in the same phases. Layout, text measurement, and structural expressions that read them produce `E205`. `translate_x` and `translate_y` address the `x` and `y` transform properties.
 
-An isolated stack can mask its scroll view with a sibling gradient. The top is fully visible at the start, and the bottom is fully visible at the end. The gradient uses four stops to keep the center opaque.
+An isolated stack can mask its scroll view with a sibling gradient. The top is fully visible at the start, and the bottom is fully visible at the end. The gradient uses four stops to keep the center opaque. The `scroll.can_scroll_y` guards keep the whole mask opaque when the content fits.
 
 ```fret
 @fret(1)
@@ -448,14 +454,43 @@ export component Main() {
         }
         frame(w: 180dp, h: 120dp, blend_mode: .dst_in, hit: .none,
             bg: linear_gradient(90deg, [
-                (mix_color($ui.surface.ink, $ui.surface.clear, scroll.progress_y), 0%),
+                (scroll.can_scroll_y ? mix_color($ui.surface.ink, $ui.surface.clear, scroll.progress_y) : $ui.surface.ink, 0%),
                 ($ui.surface.ink, 12%),
                 ($ui.surface.ink, 88%),
-                (mix_color($ui.surface.clear, $ui.surface.ink, scroll.progress_y), 100%),
+                (scroll.can_scroll_y ? mix_color($ui.surface.clear, $ui.surface.ink, scroll.progress_y) : $ui.surface.ink, 100%),
             ]))
     }
 }
 ```
+
+#### Declarative layout FLIP
+
+`@flip(key: "selection", duration: 160ms, curve: .ease_out, mode: .redraw)`
+is a node-only attachment, accepted after the node head or inside its property
+list, never as a standalone body directive. `duration` is required and must be a
+finite `Duration` in `0ms..=60000ms`. `curve` accepts the existing motion easing
+curves and defaults to `.ease_out`. `mode` defaults to `.redraw` and accepts
+`.redraw` or `.scale`. `.redraw` samples the moving
+border box for paint, while `.scale` paints the destination box with the
+intermediate FLIP scale and translation.
+
+Without `key`, the node retains its own previous positive layout box and runs a
+same-node FLIP after a layout change. With `key`, the compiler requires a
+non-empty public `ConstExpr` `String`. Runtime namespacing combines a stable
+component-instance namespace with the constant key and excludes the keyed
+node's item-loop identity, so keyed items can hand off across loop positions
+within one instance. Sibling component instances, including instances created
+by a loop, remain isolated. A first visible frame with neither a prior box nor a
+matching departure does not fly in. Hidden or zero-sized arrivals wait for a
+positive visible box, and a captured departure remains eligible for the next
+two animation ticks.
+
+Only one `@flip` may attach to a node. It conflicts with `enter`, `exit`,
+`keep`, `infinite`, and choreography tracks. It is forbidden in `skin`, Mod
+injection, and secret-tainted expressions. Tree or surface reduced motion
+snaps to the destination. Reload removal clears the layout transition, shared
+key, and departure snapshot. The track uses the host clock, has no per-frame
+heap allocation after warm-up, and parks its wake demand after settling.
 
 ---
 
@@ -1768,7 +1803,8 @@ pub struct NodeTypographySlots {
 | --- | --- | --- |
 | `@virtual` | `ForSource` (direct child of viewport container) | Positional `adapter: VirtualAdapter<T>`; **1D/2D axis pairing (`E307_VIRTUAL_AXIS_OPTION_MISMATCH`)**: 1D viewports (`axis: .y \| .x`) forbid `row_extent`/`col_extent`/`frozen_rows`/`frozen_cols` (fixed-extent adapters require `extent`); 2D viewports (`axis: .both`) require `row_extent` + `col_extent` and forbid `extent`; optional `capacity`/`overscan`/`rows`/`cols`/`when` (`when` forbids outer `Secret` -> `E501`); 2D supports `for cell, (r, c)`; pooled items bypass `E309` 64-track limits. |
 | `@container` | Any layout container node | `axis: .inline \| .block \| .size`; queried axis must prove **Extrinsic** (`E_UNBOUNDED_CONTAINER`); Border-Box two-phase evaluation; `<= 8` breakpoints; thresholds restricted to non-`%` `ConstExpr`/static `$Token`; forbids interactive pseudo-states (`E308`); self-queries forbid outer-box mutation (`E304`); does not cross `@portal` (`E306`); breakpoint flips invalidate subscribers in lexical preorder (never skipping `display: .none`). |
-| `@scroll_scope` | Retained container node | No arguments. Accepts `@scroll_scope` or `@scroll_scope()` after the node head or inside its property list. Exposes the first live scrollable descendant to paint-phase expressions within the scope. |
+| `@scroll_scope` | Retained container node | No arguments. Accepts `@scroll_scope` or `@scroll_scope()` after the node head or inside its property list. The nearest scope strictly bounds host lookup: prefer an ancestor host within it, otherwise its first live visible host in preorder, skipping nested scopes, portals, and hidden hosts; never fall through to an outer host. |
+| `@flip(...)` | Node attachment only | Required `duration: Duration`, finite and bounded to `0ms..=60000ms`. Optional `curve: CurveEnum` defaults to `.ease_out`, optional `mode: .redraw \| .scale` defaults to `.redraw`, and optional `key: String` must be a non-empty public constant. Without `key` the node performs same-node layout FLIP. A key is hashed with a stable component-instance namespace, excluding loop iteration identity. At most one attachment is allowed. It conflicts with `enter`/`exit`/`keep`/`infinite` animation lifecycles and choreography. It is forbidden in `skin` and Mod injection and rejects secret-tainted keys. Reduced motion snaps to the destination. |
 | `@portal_host` | Retained container node | `space: .local`, `clip: .panel \| .surface`, `modal: .local \| .surface`; maintains an out-of-flow 1×1 Overlay `Stack` Plane laid out in a single pass immediately after normal-flow children finish. |
 | `@portal` | Retained overlay node | `to: Handle` (target must carry `@portal_host`, lie outside self subtree, and be acyclic -> **`E310_INVALID_PORTAL_TARGET`**). Uses `effective_parent = Stack` and inherits `ThemeScopeId(u16)`/`theme_baseline`/`direction`/`context` lexically while routing `clear_taffy_cache_to_root` via `@portal_host`. Acts as `typography_boundary: .reset` and a hard geometry barrier for `@container`/`split_scope` (`E306`). |
 | `@anchor_to` | **Only nodes also carrying `@portal` (`E310` otherwise)** | Positional `target: Handle \| DomainAnchorExpr`. Forbids cross-loop/cross-repeated-`fill` handles (`E_LOOP_SCOPED_HANDLE`). Optional `placement`, `collision`, `gap`, `cross_offset`, `margin`, `size`, `fallback`, `limit_shift`, `hide_when_clipped`, `behind`, and `offscreen` follow the placement contract below. |

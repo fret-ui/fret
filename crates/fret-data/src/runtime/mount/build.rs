@@ -1832,6 +1832,7 @@ impl<'a> Build<'a> {
                         | "focus_scope"
                         | "container"
                         | "scroll_scope"
+                        | "flip"
                 )
             )
             .then_some((site.instance, index))

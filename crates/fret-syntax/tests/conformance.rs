@@ -1166,6 +1166,11 @@ fn all_builtin_directives_have_typed_payloads() {
             true,
         ),
         (
+            "@flip(key: \"selection\", duration: 160ms, curve: .ease_out, mode: .redraw)",
+            Node,
+            false,
+        ),
+        (
             "@focus(up: &above, down: .auto, left: .block, right: &next, unavailable: .auto, scope: .trap, remember: true, request: seq)",
             Node,
             false,
@@ -1588,7 +1593,7 @@ fn all_builtins_attach_through_the_module_entry_point() {
 component Preview(value: Number @deprecated(note: "use energy")) {
     grid &board(@scroll_scope) @container(axis: .size) @portal_host(space: .local, clip: .panel, modal: .local)
         @focus(scope: .trap) @input_seat(.hud) @theme(apply: Game) {
-        button &trigger @transition(prop: .opacity, duration: 30ms) @attach_to(&board) {
+        button &trigger @transition(prop: .opacity, duration: 30ms) @attach_to(&board) @flip(duration: 160ms) {
             @material(glow, params: { value: value })
         }
         popup &menu @portal(to: &board) @anchor_to(&trigger, placement: .bottom)

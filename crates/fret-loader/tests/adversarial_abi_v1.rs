@@ -8,6 +8,70 @@ use support::{build_fretb, fake_digest_parts};
 
 const INVALID_ROM: LoadError = LoadError::InvalidHeaderOrDigest;
 
+#[test]
+fn flip_reuses_the_frozen_motion_record_without_loosening_reserved_fields() {
+    assert_eq!(ROM_MOTION_TRACK_LEN, 52);
+    let mut valid = [0u8; ROM_MOTION_TRACK_LEN];
+    valid[0..4].copy_from_slice(&160.0f32.to_le_bytes());
+    valid[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+    valid[12..14].copy_from_slice(&ROM_MOTION_FLIP.to_le_bytes());
+    valid[24..26].copy_from_slice(&u16::MAX.to_le_bytes());
+    valid[32..36].copy_from_slice(&1u32.to_le_bytes());
+    for offset in [36, 40, 44, 48] {
+        valid[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    }
+    assert!(RomMotionTiming::decode(&valid).is_ok());
+    let mut scale = valid;
+    scale[12..14].copy_from_slice(&(ROM_MOTION_FLIP | ROM_MOTION_FLIP_SCALE).to_le_bytes());
+    assert!(RomMotionTiming::decode(&scale).is_ok());
+    for (offset, bytes) in [
+        (0, f32::NAN.to_le_bytes().to_vec()),
+        (0, (-1.0f32).to_le_bytes().to_vec()),
+        (0, 60_001.0f32.to_le_bytes().to_vec()),
+        (4, 1.0f32.to_le_bytes().to_vec()),
+        (8, 2.0f32.to_le_bytes().to_vec()),
+        (12, ROM_MOTION_FLIP_SCALE.to_le_bytes().to_vec()),
+        (
+            12,
+            (ROM_MOTION_FLIP | ROM_MOTION_ENTER).to_le_bytes().to_vec(),
+        ),
+        (
+            12,
+            (ROM_MOTION_FLIP | ROM_MOTION_EXIT).to_le_bytes().to_vec(),
+        ),
+        (
+            12,
+            (ROM_MOTION_FLIP | ROM_MOTION_KEEP).to_le_bytes().to_vec(),
+        ),
+        (
+            12,
+            (ROM_MOTION_FLIP | ROM_MOTION_INFINITE)
+                .to_le_bytes()
+                .to_vec(),
+        ),
+        (
+            12,
+            (ROM_MOTION_FLIP | ROM_MOTION_CHOREOGRAPHY)
+                .to_le_bytes()
+                .to_vec(),
+        ),
+        (24, 0u16.to_le_bytes().to_vec()),
+        (26, 1u16.to_le_bytes().to_vec()),
+        (28, u32::MAX.to_le_bytes().to_vec()),
+        (32, u32::MAX.to_le_bytes().to_vec()),
+        (36, 0u32.to_le_bytes().to_vec()),
+        (40, 0u32.to_le_bytes().to_vec()),
+        (48, 0u32.to_le_bytes().to_vec()),
+    ] {
+        let mut invalid = valid;
+        invalid[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        assert!(
+            RomMotionTiming::decode(&invalid).is_err(),
+            "accepted field at {offset}: {bytes:?}"
+        );
+    }
+}
+
 fn verify_rom_section(kind: SectionKind, count: u32, bytes: &[u8]) -> Result<(), LoadError> {
     let mut sections: Vec<(SectionKind, u32, &[u8])> = vec![
         (SectionKind::StaticAdmission, 1, &[0; STATIC_ADMISSION_LEN]),
@@ -435,6 +499,7 @@ fn fixture_source_ty(opcode: u8, arg_a: u16, _arg_b: u16) -> Option<u16> {
     match opcode {
         OP_CONST_SCALAR | OP_LOAD_EXTERN | OP_LOAD_PARAM => Some(arg_a),
         OP_LOAD_SCROLL_PROGRESS if arg_a <= 1 => Some(TY_RATIO_ID),
+        OP_LOAD_SCROLL_CAN_SCROLL if arg_a <= 1 => Some(TY_BOOL_ID),
         _ => None,
     }
 }
@@ -549,69 +614,60 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16, exp_taint: u8) -> Result<(), LoadEr
 }
 
 #[test]
-fn scroll_progress_load_accepts_only_two_immediate_axes_in_an_app_component() {
-    let load = |axis| {
-        enc_op(
-            OP_LOAD_SCROLL_PROGRESS,
-            false,
-            false,
-            false,
-            TY_RATIO_ID,
-            axis,
-            0,
-            0,
-        )
-    };
-    for axis in [0, 1] {
-        assert_eq!(
-            run_app_dag(&[load(axis)], TY_RATIO_ID, TAINT_PUBLIC),
-            Ok(())
-        );
-    }
-    for op in [
-        load(2),
-        load(u16::MAX),
-        {
-            let mut op = load(0);
-            op[1] |= 1;
-            op
-        },
-        {
-            let mut op = load(1);
-            op[4] = 1;
-            op
-        },
-        {
-            let mut op = load(0);
-            op[6] = 1;
-            op
-        },
+fn scroll_queries_accept_only_two_immediate_axes_in_an_app_component() {
+    for (opcode, ty) in [
+        (OP_LOAD_SCROLL_PROGRESS, TY_RATIO_ID),
+        (OP_LOAD_SCROLL_CAN_SCROLL, TY_BOOL_ID),
     ] {
+        let load = |axis| enc_op(opcode, false, false, false, ty, axis, 0, 0);
+        for axis in [0, 1] {
+            assert_eq!(run_app_dag(&[load(axis)], ty, TAINT_PUBLIC), Ok(()));
+        }
+        for op in [
+            load(2),
+            load(u16::MAX),
+            {
+                let mut op = load(0);
+                op[1] |= 1;
+                op
+            },
+            {
+                let mut op = load(1);
+                op[4] = 1;
+                op
+            },
+            {
+                let mut op = load(0);
+                op[6] = 1;
+                op
+            },
+        ] {
+            assert_eq!(
+                run_app_dag(&[op], ty, TAINT_PUBLIC),
+                Err(LoadError::InvalidExprDagTopology)
+            );
+        }
         assert_eq!(
-            run_app_dag(&[op], TY_RATIO_ID, TAINT_PUBLIC),
+            run_app_dag(&[load(0)], TY_LENGTH_ID, TAINT_PUBLIC),
             Err(LoadError::InvalidExprDagTopology)
         );
+        assert!(
+            verify_single_flat_expr_dag(
+                &load(0),
+                DagVerification {
+                    role: BundleRole::Mod,
+                    owner_kind: DagOwnerKind::ModOverride,
+                    allow_mod_hdr_headroom: false,
+                    expected_result_ty_id: ty,
+                    expected_result_taint: TAINT_PUBLIC,
+                },
+                &FixtureTypes,
+                fixture_source_ty,
+                |_, _, _, _| None,
+            )
+            .is_err()
+        );
     }
-    assert_eq!(
-        run_app_dag(&[load(0)], TY_LENGTH_ID, TAINT_PUBLIC),
-        Err(LoadError::InvalidExprDagTopology)
-    );
-    assert!(
-        verify_single_flat_expr_dag(
-            &load(0),
-            DagVerification {
-                role: BundleRole::Mod,
-                owner_kind: DagOwnerKind::ModOverride,
-                allow_mod_hdr_headroom: false,
-                expected_result_ty_id: TY_RATIO_ID,
-                expected_result_taint: TAINT_PUBLIC,
-            },
-            &FixtureTypes,
-            fixture_source_ty,
-            |_, _, _, _| None,
-        )
-        .is_err()
-    );
 }
 
 #[test]

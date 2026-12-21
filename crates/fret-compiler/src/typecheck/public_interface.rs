@@ -1241,7 +1241,11 @@ fn hash_load(
             // Built-in query operands are fixed by the wire ABI. Other slots
             // are local to a build, so use their declaration or token names.
             match (opcode, a) {
-                (OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS | OP_LOAD_PSEUDO_STATE, _)
+                (
+                    OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL
+                    | OP_LOAD_PSEUDO_STATE,
+                    _,
+                )
                 | (OP_LOAD_TOKEN, 0 | 1) => {
                     hash.update(&a.to_le_bytes());
                     hash.update(&b.to_le_bytes());

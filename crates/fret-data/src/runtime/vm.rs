@@ -417,7 +417,7 @@ impl Op {
 
     fn permit(self, kind: DagOwnerKind) -> bool {
         let max = match kind {
-            DagOwnerKind::AppComponent => OP_LOAD_SCROLL_PROGRESS,
+            DagOwnerKind::AppComponent => OP_LOAD_SCROLL_CAN_SCROLL,
             DagOwnerKind::AppSkin | DagOwnerKind::ModSkin => OP_LOAD_PARAM,
             DagOwnerKind::ModOverride => OP_VARIANT_PAYLOAD_GET,
         };
@@ -880,6 +880,7 @@ fn execute<'a>(
         | OP_LOAD_CONTEXT
         | OP_LOAD_CONTAINER
         | OP_LOAD_SCROLL_PROGRESS
+        | OP_LOAD_SCROLL_CAN_SCROLL
         | OP_IS_PROVIDED => load(x, source, tree),
         OP_PURE_ARITH => arithmetic(x, tree),
         OP_PURE_CLAMP => clamp(x),

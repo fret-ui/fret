@@ -9,7 +9,7 @@ macro_rules! builtins {
         pub enum BuiltinDirective { $($variant),+ }
 
         impl BuiltinDirective {
-            pub const ALL: [Self; 18] = [$(Self::$variant),+];
+            pub const ALL: [Self; 19] = [$(Self::$variant),+];
 
             pub const fn name(self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
@@ -37,6 +37,7 @@ builtins!(
     Theme => "theme",
     Transition => "transition",
     Animation => "animation",
+    Flip => "flip",
     Focus => "focus",
     InputSeat => "input_seat",
     Material => "material",
@@ -96,6 +97,7 @@ impl BuiltinDirective {
             VisualFrom => (2..=usize::MAX, &[], &[]),
             Theme => (0..=0, &["apply"], &[]),
             Transition => (0..=0, &["prop", "duration"], &["curve"]),
+            Flip => (0..=0, &["duration"], &["curve", "mode", "key"]),
             Animation => (
                 0..=0,
                 &["frames", "duration", "track"],
@@ -149,6 +151,7 @@ impl BuiltinDirective {
             Container | ScrollScope | PortalHost | Portal | AnchorTo | AttachTo | VisualFrom
             | Theme | Focus | InputSeat => node,
             Transition | Animation | Material => node || skin,
+            Flip => node && !standalone,
             Shortcut => owner == Owner::Keymap && standalone,
             Bounded => owner == Owner::For && !standalone,
             Story => owner == Owner::Module && standalone,

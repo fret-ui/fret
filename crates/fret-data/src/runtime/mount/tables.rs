@@ -99,6 +99,7 @@ node_tables! {
     computed_styles: style::ComputedStyle,
     modal_barriers: fret_core::behaviors::OpeningId,
     scroll_reveals: overlay::ScrollReveal,
+    scroll_bounces: (),
     focus_observations: UiValue,
     published_textures: resources::NodeTextures,
     published_icons: resources::IconSample,
@@ -109,6 +110,27 @@ node_tables! {
 }
 
 impl MountNodeTables {
+    pub(super) fn publish_scroll_bounce(
+        &mut self,
+        tree: &mut UiTree,
+        node: NodeId,
+        config: Option<fret_core::behaviors::ScrollBounceConfig>,
+    ) {
+        let default = fret_core::behaviors::ScrollBounceConfig::default();
+        match config {
+            Some(config) if config != default => {
+                self.scroll_bounces.insert(node, ());
+                tree.set_scroll_bounce_config(node, config);
+            }
+            config => {
+                let had_config = self.scroll_bounces.remove(&node).is_some();
+                if had_config || config.is_some() {
+                    tree.set_scroll_bounce_config(node, default);
+                }
+            }
+        }
+    }
+
     pub(super) fn remove_nodes(
         &mut self,
         nodes: impl IntoIterator<Item = NodeId>,

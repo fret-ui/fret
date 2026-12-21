@@ -572,6 +572,7 @@ impl Checker<'_> {
             }
         }
         let directives = super::structure::node_directives(node);
+        self.check_flip_conflicts(site, node);
         if let Some(anchor) = directives
             .iter()
             .find(|directive| directive.builtin() == Some(fret_syntax::BuiltinDirective::AnchorTo))

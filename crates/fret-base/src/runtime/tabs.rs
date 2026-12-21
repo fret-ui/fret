@@ -1216,7 +1216,13 @@ impl BaseRuntime {
         self.sync_paused_toasts(tree);
     }
 
-    pub(super) fn advance_tabs(&mut self, tree: &mut UiTree, id: ControlId, elapsed: Duration) {
+    pub(super) fn advance_tabs(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        elapsed: Duration,
+        reduced_motion: bool,
+    ) {
         let control = &mut self.controls[id];
         let node = control.part(INDICATOR);
         let Behavior::Tabs(tabs) = &mut control.behavior else {
@@ -1229,7 +1235,7 @@ impl BaseRuntime {
             self.timed.remove(&id);
             return;
         };
-        if tree.reduced_motion() {
+        if reduced_motion || tree.reduced_motion() {
             tabs.indicator.settle();
         } else {
             tabs.indicator.advance(elapsed);
@@ -1265,14 +1271,15 @@ fn sync_indicator(
     if !valid {
         tabs.indicator.clear(tree);
     }
+    tabs.indicator.apply_paint(tree, node);
     if tabs.indicator.moving() {
         if !timed.schedule_motion(tree, id, node, WakeReason::Animation) {
             tabs.indicator.settle();
+            tabs.indicator.apply_paint(tree, node);
         }
     } else {
         timed.remove(&id);
     }
-    tabs.indicator.apply_paint(tree, node);
 }
 
 fn candidate_tab_key(store: &mut DataStore, part: &ControllerCandidate<'_>) -> Option<RowKey> {

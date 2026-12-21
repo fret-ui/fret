@@ -1158,7 +1158,11 @@ impl UiTree {
                     axis.max_overscroll = limit;
                 }
                 ScrollMode::Rebound(_) if limit == 0.0 => *axis = AxisMotion::default(),
-                ScrollMode::Rebound(_) => axis.max_overscroll = limit,
+                ScrollMode::Rebound(rebound) => {
+                    axis.max_overscroll = limit;
+                    rebound.response = config.rebound_response;
+                    rebound.damping = config.rebound_damping;
+                }
                 _ => {}
             }
         }
@@ -1206,6 +1210,11 @@ impl UiTree {
                 (offset[axis] / limit).clamp(0.0, 1.0) as f32
             }
         })
+    }
+
+    /// Whether each axis has a positive scroll range, regardless of its direction or offset.
+    pub fn can_scroll(&self, id: NodeId) -> [bool; 2] {
+        self.scroll_limit(id).map(|limit| limit.abs() > 0.0)
     }
 
     /// Advances when a committed offset or measured scroll limit changes.

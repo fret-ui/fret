@@ -16,9 +16,9 @@ use fret_core::{
 use fret_loader::{
     EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, NULLABLE_TYPE_BIT, NominalTypeKind,
     OP_CONST_SCALAR, OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN,
-    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE,
-    OP_LOAD_TOKEN, TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_NULL_LITERAL,
-    TY_U64_ID, blake3_64,
+    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL,
+    OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE, OP_LOAD_TOKEN, TAINT_CONTAINS_SECRET,
+    TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_NULL_LITERAL, TY_U64_ID, blake3_64,
 };
 
 use crate::{PathPrivacy, UiValue};
@@ -27,7 +27,9 @@ use self::{computed::ComputedLengths, media::MediaProjection, text_reveal::TextR
 use super::{
     Binding, BundleError, DataStore, FretBundle, ModLayer, MountedBundle, Retained,
     inspection::{ControlProperty, PropertyReads, PropertySample, StyleOrigin},
-    material, motion, pools, rom, typography, vm,
+    material, motion, pools, rom,
+    scroll_queries::ScrollSample,
+    typography, vm,
 };
 
 pub(super) use computed::{ComputedStyle, PixelUnits};
@@ -78,7 +80,7 @@ pub(super) struct Inputs<'a> {
     skin: Option<&'a rom::Skin>,
     cascade: Cascade,
     container: [Option<f32>; 2],
-    scroll: [f32; 2],
+    scroll: ScrollSample,
     scroll_values: Option<(&'a super::scroll_queries::Values, u64)>,
     reuse_scroll_values: bool,
     default_root_font_size: bool,
@@ -132,7 +134,7 @@ impl<'a> Inputs<'a> {
             default_root_font_size: false,
             viewport_override: None,
             override_guards: None,
-            scroll: [0.0; 2],
+            scroll: ScrollSample::default(),
             scroll_values: None,
             reuse_scroll_values: false,
             container: node
@@ -202,7 +204,7 @@ impl<'a> Inputs<'a> {
             rtl: self.rtl,
         };
         if self.reuse_scroll_values
-            && let Some(sample) = values.sampled(site, generation, dag.scroll_axes(), self.scroll)
+            && let Some(sample) = values.sampled(site, generation, dag.scroll_fields(), self.scroll)
         {
             return vm::with_stored_value(bundle, self, dag.result_ty, &sample, |value| {
                 apply(value, tree)
@@ -299,6 +301,11 @@ impl<'a> Inputs<'a> {
     pub(in crate::runtime::mount) fn environment_reduces_motion(&self) -> bool {
         self.environment
             .is_some_and(|env| env.reduced_motion == Some(true))
+    }
+
+    pub(super) fn component_namespace(&self) -> Option<u64> {
+        let scope = self.mount.instances.get(self.instance?)?.state_scope;
+        Some(self.mount.instances.get(scope)?.identity.streaming)
     }
 }
 
@@ -443,7 +450,10 @@ impl vm::VmInputs for Inputs<'_> {
             OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo & a == a)),
             OP_LOAD_CONTAINER => super::queries::extent_input(self.container, a)?,
             OP_LOAD_SCROLL_PROGRESS => {
-                vm::Input::Bits(f64::from(*self.scroll.get(usize::from(a))?).to_bits())
+                vm::Input::Bits(f64::from(*self.scroll.progress.get(usize::from(a))?).to_bits())
+            }
+            OP_LOAD_SCROLL_CAN_SCROLL => {
+                vm::Input::Bits(u64::from(*self.scroll.can_scroll.get(usize::from(a))?))
             }
             OP_LOAD_I18N => return None,
             _ => return None,
@@ -988,6 +998,7 @@ struct Projection<'a> {
     cursor_asset: Option<[u8; 16]>,
     reduced_transparency: bool,
     split: Option<fret_core::runtime::SplitScopeConfig>,
+    scroll_bounce: Option<fret_core::behaviors::ScrollBounceConfig>,
     editor: Option<TextEditConfig>,
     max_lines: Option<std::num::NonZeroU16>,
     truncate: bool,

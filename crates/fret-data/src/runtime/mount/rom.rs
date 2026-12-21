@@ -4,9 +4,10 @@ use std::{collections::BTreeMap, ops::Range};
 
 use fret_loader::{
     BundleRole, DagOwnerKind, LoadError, OP_CONST_SCALAR, ROM_BINDING_LEN, ROM_MOTION_CHOREOGRAPHY,
-    ROM_MOTION_ENTER, ROM_MOTION_EXIT, ROM_MOTION_INFINITE, ROM_MOTION_KEEP, ROM_MOTION_TRACK_LEN,
-    ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT, ROM_NODE_TEXT, RomMotionTiming, RomOwnerHeader,
-    RomRecordTag, RomTree, SafeBytes, SectionKind, TAINT_PUBLIC, blake3_64,
+    ROM_MOTION_ENTER, ROM_MOTION_EXIT, ROM_MOTION_FLIP, ROM_MOTION_FLIP_SCALE, ROM_MOTION_INFINITE,
+    ROM_MOTION_KEEP, ROM_MOTION_TRACK_LEN, ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT,
+    ROM_NODE_TEXT, RomMotionTiming, RomOwnerHeader, RomRecordTag, RomTree, SafeBytes, SectionKind,
+    TAINT_PUBLIC, blake3_64,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -324,7 +325,7 @@ impl Owner {
             frames: Vec::new(),
             words,
         };
-        if bundle.reads_scroll_progress() {
+        if bundle.reads_scroll_queries() {
             owner.verify_scroll_sinks(bundle)?;
         }
         let mut loop_groups = FxHashMap::<_, SmallVec<[usize; 1]>>::default();
@@ -369,7 +370,7 @@ impl Owner {
     }
 
     fn verify_scroll_sinks(&self, bundle: &FretBundle) -> Result<(), LoadError> {
-        use super::{scroll_queries::axes, style::PropKey};
+        use super::{scroll_queries::fields, style::PropKey};
         use RomRecordTag::{Arg, DirectivePayload};
 
         let mut parents = SmallVec::<[&Record; 16]>::new();
@@ -388,7 +389,7 @@ impl Owner {
                 FOR => payload.get(..2),
                 _ => None,
             };
-            if structural.is_some_and(|ids| ids.iter().any(|&id| axes(bundle, id) != 0)) {
+            if structural.is_some_and(|ids| ids.iter().any(|&id| fields(bundle, id) != 0)) {
                 return Err(INVALID);
             }
 
@@ -397,7 +398,7 @@ impl Owner {
             } else {
                 None
             };
-            if let Some(id) = guard.filter(|&id| axes(bundle, id) != 0) {
+            if let Some(id) = guard.filter(|&id| fields(bundle, id) != 0) {
                 if !parents.last().is_some_and(|parent| {
                     matches!(
                         parent.tag,
@@ -433,8 +434,8 @@ impl Owner {
             }
 
             for binding in self.refs(record) {
-                if (!guarded && axes(bundle, binding.dag) == 0)
-                    || (matches!(tag, LET | PURE_ALIAS) && axes(bundle, binding.dag) == 0)
+                if (!guarded && fields(bundle, binding.dag) == 0)
+                    || (matches!(tag, LET | PURE_ALIAS) && fields(bundle, binding.dag) == 0)
                     || (guard == Some(binding.dag) && bundle.string(binding.name) == Some("when"))
                 {
                     continue;
@@ -454,7 +455,7 @@ impl Owner {
                     && (bundle.string(binding.name) == Some("@material:params")
                         || guarded
                             && binding.key == PropKey::Material
-                            && axes(bundle, binding.dag) == 0);
+                            && fields(bundle, binding.dag) == 0);
                 if !style && !material {
                     return Err(INVALID);
                 }
@@ -551,6 +552,15 @@ impl Owner {
         mut track: MotionTrack,
     ) -> Result<(), LoadError> {
         let record = self.records.get(track.record).ok_or(INVALID)?;
+        if track.flip() {
+            self.verify_flip_track(bundle, &track, record)?;
+            return self
+                .motion
+                .insert(track.record, track)
+                .is_none()
+                .then_some(())
+                .ok_or(INVALID);
+        }
         if track.flags & ROM_MOTION_CHOREOGRAPHY != 0 {
             if record.tag != RomRecordTag::Track
                 || bundle.header().role != BundleRole::App
@@ -616,6 +626,109 @@ impl Owner {
         }
         Ok(())
     }
+
+    fn verify_flip_track(
+        &self,
+        bundle: &FretBundle,
+        track: &MotionTrack,
+        record: &Record,
+    ) -> Result<(), LoadError> {
+        if bundle.header().role != BundleRole::App
+            || self.records[0].tag != COMPONENT
+            || record.tag != DIRECTIVE_ATTACHMENT
+            || bundle.string(record.symbol) != Some("flip")
+        {
+            return Err(INVALID);
+        }
+        let mut seen = 0u8;
+        for binding in self.directive_bindings(track.record) {
+            let dag = bundle.dag(binding.dag).ok_or(INVALID)?;
+            if binding.taint != TAINT_PUBLIC || dag.taint != TAINT_PUBLIC || dag.owner != self.id {
+                return Err(INVALID);
+            }
+            let bit = match bundle.string(binding.name) {
+                Some("@flip:duration")
+                    if dag.result_ty == fret_loader::TY_DURATION_ID
+                        && track.duration_dag == binding.dag =>
+                {
+                    1
+                }
+                Some("@flip:curve") if track.curve_dag == binding.dag => 2,
+                Some("@flip:key")
+                    if dag.result_ty == fret_loader::TY_STRING_ID
+                        && literal_text(bundle, binding.dag).is_some_and(|key| {
+                            !key.is_empty() && blake3_64(key.as_bytes()).max(1) == track.key
+                        }) =>
+                {
+                    4
+                }
+                Some("@flip:mode")
+                    if dag.result_ty == fret_loader::TY_U64_ID
+                        && literal(bundle, binding.dag).is_some_and(|value| {
+                            let mode = if track.flags & ROM_MOTION_FLIP_SCALE == 0 {
+                                b"redraw".as_slice()
+                            } else {
+                                b"scale".as_slice()
+                            };
+                            value.value == ConstantValue::Bits(blake3_64(mode))
+                        }) =>
+                {
+                    8
+                }
+                _ => return Err(INVALID),
+            };
+            if seen & bit != 0 {
+                return Err(INVALID);
+            }
+            seen |= bit;
+        }
+        if seen & 1 == 0
+            || (seen & 2 != 0) != (track.curve_dag != NO_REF)
+            || (seen & 4 != 0) != (track.key != 0)
+            || seen & 8 == 0 && track.flags & ROM_MOTION_FLIP_SCALE != 0
+        {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
+    fn verify_flip_sites(&self, bundle: &FretBundle) -> Result<(), LoadError> {
+        let is_flip = |record: &Record| {
+            record.tag == DIRECTIVE_ATTACHMENT && bundle.string(record.symbol) == Some("flip")
+        };
+        if !self.records.iter().any(is_flip) {
+            return Ok(());
+        }
+        let mut scopes = SmallVec::<[(usize, &Record); 16]>::new();
+        let mut flips = FxHashSet::default();
+        let mut conflicts = FxHashSet::default();
+        for (index, record) in self.records.iter().enumerate() {
+            while scopes.last().is_some_and(|(_, parent)| parent.end <= index) {
+                scopes.pop();
+            }
+            if is_flip(record) {
+                let Some(&(node, _)) = scopes.last().filter(|(_, parent)| parent.tag == NODE)
+                else {
+                    return Err(INVALID);
+                };
+                if !flips.insert(node) || !self.motion.get(&index).is_some_and(MotionTrack::flip) {
+                    return Err(INVALID);
+                }
+            } else if self.motion.get(&index).is_some_and(|track| {
+                track.flags
+                    & (ROM_MOTION_ENTER | ROM_MOTION_EXIT | ROM_MOTION_KEEP | ROM_MOTION_INFINITE)
+                    != 0
+            }) && let Some(&(node, _)) =
+                scopes.iter().rev().find(|(_, parent)| parent.tag == NODE)
+            {
+                conflicts.insert(node);
+            }
+            if record.end > index + 1 {
+                scopes.push((index, record));
+            }
+        }
+        flips.is_disjoint(&conflicts).then_some(()).ok_or(INVALID)
+    }
 }
 
 pub(super) fn literal(bundle: &FretBundle, id: u32) -> Option<crate::runtime::bundle::Constant> {
@@ -661,6 +774,18 @@ pub(super) struct MotionTrack {
 }
 
 impl MotionTrack {
+    pub(super) fn flip(&self) -> bool {
+        self.flags & ROM_MOTION_FLIP != 0
+    }
+
+    pub(super) fn flip_mode(&self) -> fret_core::FlipMode {
+        if self.flags & ROM_MOTION_FLIP_SCALE == 0 {
+            fret_core::FlipMode::Redraw
+        } else {
+            fret_core::FlipMode::Scale
+        }
+    }
+
     pub(super) fn choreography(&self) -> bool {
         self.flags & ROM_MOTION_CHOREOGRAPHY != 0
     }
@@ -958,6 +1083,7 @@ impl Templates {
             for track in read_tracks(&mut reader, header.count(4)?, bundle.header().role)? {
                 let (id, track) = track?;
                 if !track.transition()
+                    && !track.flip()
                     && rom
                         .owners
                         .get(&track.frames)
@@ -1138,6 +1264,9 @@ impl Templates {
                 }
             }
             reader.done()?;
+        }
+        for owner in rom.owners.values() {
+            owner.verify_flip_sites(bundle)?;
         }
         rom.symbol_limit = rom.owners.values().fold(0, |limit, owner| {
             let symbols = std::iter::once(owner.name)

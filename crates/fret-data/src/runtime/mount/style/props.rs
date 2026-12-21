@@ -14,7 +14,8 @@ use fret_loader::{
     MountProfile, TAINT_PUBLIC, blake3_64,
     schema::{
         AnchorKeyword, BorderStyleKeyword, BuiltinProp, PixelSnapKeyword, SamplingKeyword,
-        ScrollAxisKeyword, border_edge_record, insets_record, split_scope_record,
+        ScrollAxisKeyword, border_edge_record, insets_record, scroll_bounce_record,
+        split_scope_record,
     },
 };
 
@@ -107,6 +108,7 @@ pub(in crate::runtime::mount) enum PropKey {
     SplitScope,
     Transition,
     Animation,
+    Flip,
     Material,
     Portal,
     PortalHost,
@@ -130,6 +132,7 @@ impl PropKey {
             "@split_scope:apply" => Self::SplitScope,
             "@transition:prop" => Self::Transition,
             "@animation:track" => Self::Animation,
+            "@flip:duration" => Self::Flip,
             "@material:" => Self::Material,
             "@portal:to" => Self::Portal,
             "@focus:request" => Self::Focus,
@@ -191,6 +194,7 @@ impl PropKey {
                 | Self::SplitScope
                 | Self::Transition
                 | Self::Animation
+                | Self::Flip
                 | Self::Material
                 | Self::Portal
                 | Self::PortalHost
@@ -999,6 +1003,9 @@ impl Projection<'_> {
                     }
                 }
             }
+            ScrollBounce => {
+                self.scroll_bounce = Some(self.scroll_bounce_config(value).unwrap_or_default())
+            }
             Overflow | OverflowX | OverflowY => {
                 use fret_core::layout::Overflow as O;
                 let overflow = enum_value(
@@ -1325,6 +1332,44 @@ impl Projection<'_> {
             | Expanded => (),
         }
         Ok(())
+    }
+
+    fn scroll_bounce_config(
+        &self,
+        value: vm::ValueRef<'_>,
+    ) -> Option<fret_core::behaviors::ScrollBounceConfig> {
+        use scroll_bounce_record::*;
+        let [damping, enabled, max_overscroll, resistance, response] =
+            std::array::from_fn::<_, 5, _>(|index| {
+                let (_, ty) = FIELDS[index];
+                let field = value.field(index)?;
+                (field.ty() == ty).then_some(field)
+            });
+        let length = max_overscroll?.as_length()?;
+        if length
+            .terms()
+            .any(|(unit, _)| unit == vm::LengthUnit::Percent)
+        {
+            return None;
+        }
+        let max_overscroll = self.units.pixels(length)?;
+        let damping = damping?.as_f64().filter(|value| DAMPING.contains(value))?;
+        let resistance = resistance?
+            .as_f64()
+            .filter(|value| RESISTANCE.contains(value))?;
+        let response = response?
+            .as_f64()
+            .filter(|value| RESPONSE.contains(value))?;
+        MAX_OVERSCROLL
+            .contains(&f64::from(max_overscroll))
+            .then_some(
+                fret_core::behaviors::ScrollBounceConfig::default()
+                    .with_enabled(enabled?.as_bool()?)
+                    .with_max_overscroll_ratio(max_overscroll)
+                    .with_resistance(resistance as f32)
+                    .with_rebound_response(response as f32)
+                    .with_rebound_damping(damping as f32),
+            )
     }
 
     pub(super) fn split_config(

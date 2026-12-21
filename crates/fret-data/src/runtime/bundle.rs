@@ -508,8 +508,8 @@ impl FretBundle {
         )
     }
 
-    pub(super) fn reads_scroll_progress(&self) -> bool {
-        self.0.verified.dags.reads_scroll_progress
+    pub(super) fn reads_scroll_queries(&self) -> bool {
+        self.0.verified.dags.reads_scroll_queries
     }
 
     /// Returns the nominal type kind, ignoring outer nullability.
