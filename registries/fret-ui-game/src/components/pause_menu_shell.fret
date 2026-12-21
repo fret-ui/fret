@@ -59,6 +59,7 @@ export component PauseMenuShell(
                     frames: hud_fade_out,
                     track: "departure",
                     duration: $GameTokens.motion.normal,
+                    curve: .ease_out,
                     phase: .exit,
                 )
                 as export part scrim: Skin<Paint, Motion> {

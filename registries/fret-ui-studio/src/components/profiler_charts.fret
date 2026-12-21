@@ -232,6 +232,7 @@ export component ProfilerFlameGraph(
                             w: 1fr,
                             pad_x: $StudioTokens.space.sm,
                             color: bar.selected ? $StudioTokens.text.on_accent : $StudioTokens.text.primary,
+                            font_numeric: .tabular,
                             truncate: true,
                             selectable: false,
                             hit: .none,

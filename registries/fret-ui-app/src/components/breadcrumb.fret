@@ -13,7 +13,7 @@ component BreadcrumbLink(label: String, disabled: Bool) wraps headless::Button {
     row(
         key: "breadcrumb-link",
         skin: [ButtonSurfaceSkin(variant: .Ghost), ButtonSizeSkin(size: .Xs), NeutralFocusSkin],
-        w: flex_fit(0),
+        w: clamp(0dp, .fit, 1fr),
         align_y: .center,
         overflow: .clip,
         role: .link,
@@ -22,7 +22,7 @@ component BreadcrumbLink(label: String, disabled: Bool) wraps headless::Button {
         disabled: disabled,
     ) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
-        text(label, w: flex_fit(0), truncate: true, selectable: false)
+        text(label, w: clamp(0dp, .fit, 1fr), truncate: true, selectable: false)
     }
 }
 
@@ -74,7 +74,7 @@ export component Breadcrumb(
                             color: $AppTokens.text.primary,
                             font_weight: 600,
                             aria_current: .page,
-                            w: flex_fit(0),
+                            w: clamp(0dp, .fit, 1fr),
                             truncate: true,
                             selectable: false,
                         ) as export part current: Skin<Paint, Typography>
@@ -88,7 +88,7 @@ export component Breadcrumb(
                             item.label,
                             color: $AppTokens.text.secondary,
                             selectable: false,
-                            w: flex_fit(0),
+                            w: clamp(0dp, .fit, 1fr),
                             truncate: true,
                         ) as export part segment: Skin<Paint, Typography>
                     }

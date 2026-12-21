@@ -65,6 +65,7 @@ fret-ui-hud-health = Health
 fret-ui-hud-quests = Quests
 fret-ui-hud-quest-track = Track
 fret-ui-hud-quest-untrack = Untrack
+fret-ui-hud-quest-complete = Complete
 fret-ui-hud-paused = Paused
 fret-ui-hud-incoming-threats = Incoming threats
 fret-ui-hud-touch-controls = Touch controls

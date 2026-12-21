@@ -31,6 +31,7 @@ export(package) skin EditorInk {
 export(package) skin SingleLineEditorInk {
     ...EditorInk
     h: clamp(1.25rem, .fit, .unbounded)
+    overflow: .clip
 }
 
 export skin FieldSkin(invalid: Bool = false) {

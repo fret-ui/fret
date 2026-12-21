@@ -65,6 +65,7 @@ fret-ui-hud-health = Gesundheit
 fret-ui-hud-quests = Quests
 fret-ui-hud-quest-track = Verfolgen
 fret-ui-hud-quest-untrack = Verfolgung beenden
+fret-ui-hud-quest-complete = Abgeschlossen
 fret-ui-hud-paused = Pausiert
 fret-ui-hud-incoming-threats = Nahende Bedrohungen
 fret-ui-hud-touch-controls = Touch-Steuerung

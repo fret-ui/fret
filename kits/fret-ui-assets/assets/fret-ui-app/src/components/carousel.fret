@@ -158,7 +158,7 @@ export component Carousel(
                         when current && !.focus_visible && !.disabled {
                             border_color: $AppTokens.accent.selection_mark
                         }
-                        text(f"{dot_page:.0}", selectable: false)
+                        text(f"{dot_page:.0}", font_numeric: .tabular, selectable: false)
                     }
                 }
             }
