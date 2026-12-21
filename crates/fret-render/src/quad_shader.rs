@@ -23,6 +23,7 @@ struct FretGlobals {
         r"
 }
 const FRET_SOFTWARE_SRGB: u32 = 1u;
+const FRET_ISOLATED_ATTACHMENT: u32 = 128u;
 const FRET_MIN_SURFACE_W: f32 = 1e-4;
 const FRET_CLIP_NONE: u32 = 0u;
 const FRET_POLYGON_CLIP: u32 = 16u;
@@ -269,6 +270,11 @@ fn fret_polygon_coverage(clip: FretClip, point: vec2<f32>, footprint: mat2x2<f32
 @diagnostic(off, derivative_uniformity)
 fn fret_clip_coverage(input: FretVertex, handle: u32) -> f32 {
     if handle == FRET_CLIP_NONE {
+        // The attachment bounds already clip isolated draws. The root viewport
+        // applies when their filtered result is composited back to the surface.
+        if (fret_globals.flags & FRET_ISOLATED_ATTACHMENT) != 0u {
+            return select(0.0, 1.0, input.surface_position.w > FRET_MIN_SURFACE_W);
+        }
         return select(1.0, 0.0, fret_outside_clip(input, fret_viewport_clip()));
     }
     let position = input.surface_position;

@@ -3,7 +3,7 @@ use fret_render::{
     BlendMode, ClipShape, Color, ColorMatrix, Corners, DamageRegion, DrawCmd, DrawList, DropShadow,
     LayerEffect, Rect, font_resolver,
 };
-use fret_wgpu::{UiPassState, WgpuUiRenderer};
+use fret_wgpu::{SandboxRenderQuota, UiPassState, WgpuUiRenderer};
 
 use super::gpu_harness::{GpuContext, capture_artifact};
 use super::{BLUE, GREEN, RED, SIDE, SURFACE, TARGET, at, headless_gpu, quad, read_layers};
@@ -17,13 +17,12 @@ fn push_group(list: &mut DrawList, bounds: Rect, mode: BlendMode, opacity: f32) 
     });
 }
 
-fn compare(
+fn render_pair(
     gpu: &GpuContext,
     renderer: &mut WgpuUiRenderer,
     state: &mut UiPassState,
     list: &DrawList,
-    name: &str,
-) -> Vec<[u8; 4]> {
+) -> (Vec<[u8; 4]>, Vec<[u8; 4]>) {
     let (_, device, queue) = gpu;
     renderer
         .prepare(state, queue, list, TARGET, SURFACE)
@@ -46,7 +45,7 @@ fn compare(
         )
         .unwrap();
     // Software publishes straight sRGB8. The GPU fixture stores premultiplied linear RGBA8.
-    let expected: Vec<_> = bytes
+    let expected = bytes
         .as_chunks::<4>()
         .0
         .iter()
@@ -57,6 +56,17 @@ fn compare(
             [r, g, b, a]
         })
         .collect();
+    (actual, expected)
+}
+
+fn compare(
+    gpu: &GpuContext,
+    renderer: &mut WgpuUiRenderer,
+    state: &mut UiPassState,
+    list: &DrawList,
+    name: &str,
+) -> Vec<[u8; 4]> {
+    let (actual, expected) = render_pair(gpu, renderer, state, list);
     let diff: Vec<[u8; 4]> = actual
         .iter()
         .zip(&expected)
@@ -170,7 +180,250 @@ fn destination_out_restores_the_scene_underlay_and_ignores_zero_opacity() {
     assert_eq!(at(&pixels, 32, 80), [255, 0, 0, 255]);
     assert_eq!(at(&pixels, 24, 24), [255, 0, 0, 255]);
     assert_eq!(at(&pixels, 80, 88), [0, 255, 0, 255]);
-    assert_eq!(at(&pixels, 88, 88), [0; 4]);
+    assert_eq!(at(&pixels, 88, 88), [0, 0, 255, 255]);
+}
+
+#[test]
+fn source_in_reads_only_the_isolated_destination_in_a_scene_backed_group() {
+    let gpu = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
+    let mut state = renderer.create_pass_state();
+    let full = Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32);
+    let panel = Rect::new(8.0, 8.0, 112.0, 112.0);
+    for (name, source, opacity, consecutive) in [
+        ("empty", false, 1.0, false),
+        ("zero-opacity", true, 0.0, false),
+        ("partial-overlap", true, 1.0, false),
+        ("consecutive", true, 0.5, true),
+    ] {
+        let mut list = DrawList::new();
+        list.push(quad(full, BLUE));
+        push_group(&mut list, panel, BlendMode::SrcOver, 1.0);
+        list.push(quad(
+            Rect::new(12.0, 12.0, 8.0, 8.0),
+            RED.modulate_alpha(0.5),
+        ));
+        list.push(DrawCmd::BackdropBlur {
+            bounds: Rect::new(88.0, 88.0, 12.0, 12.0),
+            corners: Corners::default(),
+            radius: 2.0,
+            opacity: 1.0,
+            saturation: 1.0,
+        });
+        push_group(&mut list, panel, BlendMode::SrcIn, opacity);
+        if source {
+            list.push(quad(Rect::new(12.0, 12.0, 32.0, 8.0), GREEN));
+        }
+        list.push(DrawCmd::PopLayer);
+        if consecutive {
+            list.push(DrawCmd::PushClip(ClipShape::new(
+                Rect::new(16.0, 8.0, 104.0, 112.0),
+                Corners::default(),
+            )));
+            push_group(&mut list, panel, BlendMode::SrcIn, 0.5);
+            list.push(quad(Rect::new(12.0, 12.0, 32.0, 8.0), RED));
+            list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopClip]);
+        }
+        list.push(DrawCmd::PopLayer);
+        let pixels = compare(
+            &gpu,
+            &mut renderer,
+            &mut state,
+            &list,
+            &format!("src-in-{name}"),
+        );
+        let overlap = at(&pixels, 16, 16);
+        if consecutive {
+            assert!(overlap[1] == 0 && overlap[3] == 255);
+            assert!(overlap[0].abs_diff(32) <= 1 && overlap[2].abs_diff(223) <= 1);
+            let first_only = at(&pixels, 14, 16);
+            assert!(first_only[0] == 0 && first_only[3] == 255);
+            assert!(first_only[1].abs_diff(64) <= 1 && first_only[2].abs_diff(191) <= 1);
+        } else if source && opacity > 0.0 {
+            assert!(overlap[0] == 0 && overlap[3] == 255);
+            assert!(overlap[1].abs_diff(128) <= 1 && overlap[2].abs_diff(127) <= 1);
+        } else {
+            assert_eq!(overlap, [0, 0, 255, 255]);
+        }
+        assert_eq!(at(&pixels, 32, 16), [0, 0, 255, 255]);
+    }
+}
+
+fn push_spatial_layer(list: &mut DrawList, bounds: Rect, effect: LayerEffect) {
+    let effect = Some(list.push_layer_effect(effect));
+    list.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+        bounds,
+        effect,
+    });
+}
+
+#[test]
+fn offscreen_sources_cast_visible_shadows() {
+    let gpu = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
+    let mut list = DrawList::new();
+    for (bounds, offset) in [
+        (Rect::new(-24.0, 20.0, 12.0, 12.0), [32.0, 0.0]),
+        (Rect::new(132.0, -24.0, 12.0, 12.0), [-32.0, 64.0]),
+    ] {
+        push_spatial_layer(
+            &mut list,
+            bounds,
+            LayerEffect::default().with_drop_shadow(DropShadow::new(offset, 0.0, GREEN)),
+        );
+        list.extend_commands([quad(bounds, RED), DrawCmd::PopLayer]);
+    }
+    for (name, mut state) in [
+        ("offscreen-shadows", renderer.create_pass_state()),
+        (
+            "offscreen-shadows-sandbox",
+            renderer.create_sandbox_pass_state(SandboxRenderQuota::default()),
+        ),
+    ] {
+        let pixels = compare(&gpu, &mut renderer, &mut state, &list, name);
+        for (x, y) in [(8, 20), (19, 31), (100, 40), (111, 51)] {
+            assert_eq!(at(&pixels, x, y), [0, 255, 0, 255]);
+        }
+        for (x, y) in [(7, 20), (20, 20), (99, 40), (112, 40)] {
+            assert_eq!(at(&pixels, x, y), [0; 4]);
+        }
+    }
+}
+
+#[test]
+fn nested_blur_reads_past_the_parent_attachment_clip() {
+    let gpu = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let clip = Rect::new(20.0, 0.0, 60.0, 100.0);
+    list.push(DrawCmd::PushClip(ClipShape::new(clip, Corners::default())));
+    push_group(&mut list, bounds, BlendMode::SrcOver, 1.0);
+    push_spatial_layer(&mut list, bounds, LayerEffect::default().with_blur(8.0));
+    list.extend_commands([
+        quad(bounds, Color::WHITE),
+        DrawCmd::PopLayer,
+        DrawCmd::PopLayer,
+        DrawCmd::PopClip,
+    ]);
+    let pixels = compare(&gpu, &mut renderer, &mut state, &list, "nested-blur-clip");
+    assert!(at(&pixels, 20, 50)[3] >= 253);
+    assert!(at(&pixels, 79, 50)[3] >= 253);
+    assert_eq!(at(&pixels, 19, 50), [0; 4]);
+    assert_eq!(at(&pixels, 80, 50), [0; 4]);
+}
+
+#[test]
+fn fractional_layer_bounds_keep_the_cpu_and_gpu_blur_grid_aligned() {
+    let gpu = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let blur = 8.05;
+    assert!(fret_render::LayerBlur::new(blur, 1.0).unwrap().reductions() > 0);
+    push_spatial_layer(
+        &mut list,
+        Rect::new(61.8, 32.0, 40.0, 64.0),
+        LayerEffect::default().with_blur(blur),
+    );
+    list.extend_commands([
+        quad(Rect::new(64.0, 32.0, 20.0, 64.0), Color::WHITE),
+        DrawCmd::PopLayer,
+    ]);
+    let pixels = compare(
+        &gpu,
+        &mut renderer,
+        &mut state,
+        &list,
+        "fractional-blur-grid",
+    );
+    assert!((180..220).contains(&at(&pixels, 73, 63)[3]));
+}
+
+#[test]
+fn backdrop_blur_covers_the_squircle_shoulders_on_both_backends() {
+    use fret_core::{
+        NodeKind, NodeStyle, UiTree,
+        paint::{PaintCache, extract_draw_list},
+        text::TextLayoutCache,
+    };
+
+    let gpu = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| style.background = Color::WHITE),
+    );
+    tree.node_mut(root)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32))
+        .unwrap();
+    for x in (0..SIDE).step_by(2) {
+        let stripe = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| style.background = Color::BLACK),
+            )
+            .unwrap();
+        tree.node_mut(stripe)
+            .unwrap()
+            .set_bounds(Rect::new(x as f32, 0.0, 1.0, SIDE as f32))
+            .unwrap();
+    }
+    let card = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.corners = Corners::all(20.0);
+                style.backdrop_blur = 16.0;
+                style.background = Color::WHITE.modulate_alpha(0.25);
+            }),
+        )
+        .unwrap();
+    tree.node_mut(card)
+        .unwrap()
+        .set_bounds(Rect::new(16.0, 16.0, 80.0, 60.0))
+        .unwrap();
+    let mut text = TextLayoutCache::new();
+    let mut cache = PaintCache::default();
+    let mut list = DrawList::new();
+    for (name, corner_smoothing) in [("round", 0.0), ("squircle", 0.6)] {
+        tree.node_mut(card)
+            .unwrap()
+            .edit_style(|style| style.corner_smoothing = corner_smoothing)
+            .unwrap();
+        extract_draw_list(&tree, root, &mut text, &mut cache, 1.0, &mut list);
+        let (actual, expected) = render_pair(&gpu, &mut renderer, &mut state, &list);
+        let shoulder = at(&actual, 20, 20);
+        let cpu_shoulder = at(&expected, 20, 20);
+        assert_eq!(shoulder[3], 255);
+        assert_eq!(cpu_shoulder[3], 255);
+        if corner_smoothing > 0.0 {
+            assert!((135..180).contains(&shoulder[0]), "{shoulder:?}");
+            // The CPU box and GPU Gaussian kernels have different weights for these stripes.
+            assert!(
+                shoulder[0].abs_diff(cpu_shoulder[0]) <= 8,
+                "{shoulder:?} != {cpu_shoulder:?}"
+            );
+        } else {
+            assert_eq!(shoulder, [0, 0, 0, 255]);
+            assert_eq!(cpu_shoulder, shoulder);
+        }
+        for (backend, pixels) in [("gpu", actual), ("cpu", expected)] {
+            capture_artifact(
+                &format!("backdrop-{name}-{backend}.png"),
+                [SIDE; 2],
+                &pixels,
+            );
+        }
+    }
 }
 
 #[test]

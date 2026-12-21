@@ -1041,6 +1041,9 @@ impl UiTree {
                     .copied()
                     .unwrap_or(self.styles.flags[id].display)
             });
+        /// Returns the display mode used by layout, including controller visibility.
+        pub fn effective_layout_display(&self, id: NodeId) -> Option<Display> =
+            self.styles.flags.get(id).map(|flags| flags.display());
         /// Borrows the key stored on this node, if a key was assigned.
         pub fn key(&self, id: NodeId) -> Option<&str> = self.keys.get(id).map(|key| key.name.as_str());
         /// Copies an authored style value from the retained columns.

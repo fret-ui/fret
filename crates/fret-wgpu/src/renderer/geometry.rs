@@ -681,14 +681,14 @@ impl WgpuUiRenderer {
                     if vertex_count == 0 {
                         continue;
                     }
+                    let root_extent = (geometry.layers.scope() == 0).then_some(pass.pixel_extent);
                     let scissor = if registered.shader_clipped {
                         if registered.enforce_rect_scissor
                             && geometry.world_bounds.is_none()
                             && clip.shaped_chain == 0
                             && clip.chain != 0
                         {
-                            let Some(scissor) =
-                                material_scissor(clip.rect, scale, pass.pixel_extent)
+                            let Some(scissor) = material_scissor(clip.rect, scale, root_extent)
                             else {
                                 continue;
                             };
@@ -700,8 +700,7 @@ impl WgpuUiRenderer {
                         if clip.shaped_chain != 0 {
                             return Err(RenderError::ShapedMaterialRequiresShaderClip(material));
                         }
-                        let Some(scissor) = material_scissor(clip.rect, scale, pass.pixel_extent)
-                        else {
+                        let Some(scissor) = material_scissor(clip.rect, scale, root_extent) else {
                             continue;
                         };
                         Some(scissor)
@@ -828,10 +827,10 @@ impl WgpuUiRenderer {
                         transform,
                         effect,
                     );
-                    if geometry.defer_layer_clip((clip, host_clip)) {
+                    if let Some(source_clip) = geometry.defer_layer_clip((clip, host_clip)) {
                         let path_depth = clip.path_depth;
-                        clip = surface_clip.with_path_depth(path_depth);
-                        host_clip = surface_clip;
+                        clip = source_clip.with_path_depth(path_depth);
+                        host_clip = source_clip;
                     }
                     GpuAdmissionResource::NestingDepth
                         .check(u64::from(geometry.layers.depth()), limits.max_nesting_depth)?;
@@ -1063,11 +1062,14 @@ impl Geometry {
             let scale = f64::from(self.sandbox_scale);
             let [x, y] = bounds
                 .min
-                .map(|edge| (f64::from(edge) * scale).floor() as u32);
+                .map(|edge| (f64::from(edge) * scale).floor() as i32);
             let [right, bottom] = bounds
                 .max
-                .map(|edge| (f64::from(edge) * scale).ceil() as u32);
-            let [width, height] = [right.saturating_sub(x), bottom.saturating_sub(y)];
+                .map(|edge| (f64::from(edge) * scale).ceil() as i32);
+            let [width, height] = [
+                right.saturating_sub(x).max(0),
+                bottom.saturating_sub(y).max(0),
+            ];
             // The restricted root pass enforces the prepared projection and viewport.
             // Unpadded identity image and glyph vertices are already inside
             // the outward-rounded rectangle (and clipped by the root viewport).
@@ -1088,8 +1090,7 @@ impl Geometry {
                 key.scissor = Some([x, y, width, height]);
             }
             *flux = flux.saturating_add(
-                (u64::from(width) * u64::from(height))
-                    .saturating_mul(u64::from(self.sandbox_samples)),
+                (width as u64 * height as u64).saturating_mul(u64::from(self.sandbox_samples)),
             );
         }
         let scope = self.layers.scope();
@@ -1274,7 +1275,7 @@ mod tests {
         for clip in clips {
             let clip = ClipState::new(Bounds::from_rect(clip));
             let key = BatchKey {
-                scissor: material_scissor(clip.rect, 1.0, [64; 2]),
+                scissor: material_scissor(clip.rect, 1.0, Some([64; 2])),
                 ..BatchKey::quad(Pipeline::Custom(0), 0)
             };
             let bounds = Rect::new(0.0, 0.0, 48.0, 8.0);

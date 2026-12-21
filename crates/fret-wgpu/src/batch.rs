@@ -475,7 +475,8 @@ pub(crate) struct BatchKey {
     /// Render target scope. Changes preserve paint order at the boundary.
     pub scope: u32,
     pub transform: usize,
-    pub scissor: Option<[u32; 4]>,
+    // Surface pixel coordinates. Filter inputs can lie outside the root viewport.
+    pub scissor: Option<[i32; 4]>,
     pub vertex_count: u32,
     pub barrier: bool,
     pub non_planar_transform: bool,
@@ -544,7 +545,7 @@ pub(crate) struct Batcher {
     len: usize,
     changed: bool,
     tree: BoundsTree,
-    scissors: FxHashMap<[u32; 4], u32>,
+    scissors: FxHashMap<[i32; 4], u32>,
     keys: Vec<(Key, u32)>,
     pub permutation: Vec<u32>,
     pub batches: Vec<Batch>,

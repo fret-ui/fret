@@ -107,6 +107,47 @@ impl LayerEffect {
     pub fn outer_outset(&self) -> f32 {
         3.0 * self.blur + self.drop_shadow.map_or(0.0, DropShadow::outer_outset)
     }
+
+    /// Inverts the filter footprint to bound the source needed for an output clip.
+    #[doc(hidden)]
+    pub fn required_source(&self, [min, max]: [[f32; 2]; 2], scale: f32) -> [[f32; 2]; 2] {
+        let support = |blur| {
+            LayerBlur::new(blur, scale).map_or(0.0, |plan| {
+                ((plan.sigma() * 3.0).ceil() + 2.0) * plan.stride() as f32 / scale
+            })
+        };
+        let foreground = support(self.blur);
+        let mut before = [foreground; 2];
+        let mut after = before;
+        if let Some(shadow) = self.drop_shadow.filter(|shadow| shadow.color.a > 0.0) {
+            let pad = foreground + support(shadow.blur) + scale.recip();
+            for axis in 0..2 {
+                before[axis] = before[axis].max(pad + shadow.offset[axis]);
+                after[axis] = after[axis].max(pad - shadow.offset[axis]);
+            }
+        }
+        [
+            std::array::from_fn(|i| min[i] - before[i]),
+            std::array::from_fn(|i| max[i] + after[i]),
+        ]
+    }
+}
+
+/// Outsets logical edges and rounds them outwards on the signed surface pixel grid.
+#[doc(hidden)]
+pub fn layer_pixel_bounds(
+    [min, max]: [[f32; 2]; 2],
+    outset: f32,
+    scale: f32,
+) -> Option<[[i64; 2]; 2]> {
+    if !(0..2).all(|i| min[i].is_finite() && max[i].is_finite() && min[i] < max[i]) {
+        return None;
+    }
+    let scale = f64::from(scale);
+    Some([
+        min.map(|edge| (f64::from(edge - outset) * scale).floor() as i64),
+        max.map(|edge| (f64::from(edge + outset) * scale).ceil() as i64),
+    ])
 }
 
 fn finite(value: f32) -> f32 {

@@ -214,7 +214,7 @@ records! {
         run_revision:u64, font_rev: Option<u64>, text: String,
         private_fingerprint: Option<(usize, u64, u64)>, style: TextStyle, layout: Arc<TextLayout>,
         numeric: Option<NumericLine>, canonical_width: Option<f32>,
-        presentation: TextPresentation, map: Option<Arc<DisplayMap>>, text_x: [f32; 2],
+        presentation: TextPresentation, map: Option<Arc<DisplayMap>>, line_x: [f32; 2],
         explicit_isolates: bool,
         rich: Option<Arc<RichText>>, runs: Vec<GlyphRunPaint>, ellipsis: Option<Arc<TextLayout>>,
         paint_spans: PaintSpans, paint_spans_valid: bool,
@@ -321,13 +321,15 @@ impl CachedTextLayout {
 
     fn set_line_width(&mut self, width: WidthKey, cap_trim: Option<CapTrim>) {
         let scale = self.layout.scale();
-        self.text_x = self.layout.lines().fold([0.0, 0.0], |[lo, hi], line| {
+        let mut widths = self.layout.lines().map(|line| {
             let metrics = line.metrics();
             let left = metrics.inline_min_coord + metrics.offset;
-            [
-                lo.min(left / scale),
-                hi.max((left + metrics.advance) / scale),
-            ]
+            [left / scale, (left + metrics.advance) / scale]
+        });
+        self.line_x = widths.next().map_or([0.0; 2], |first| {
+            widths.fold(first, |[lo, hi], [left, right]| {
+                [lo.min(left), hi.max(right)]
+            })
         });
         self.run_revision = crate::tree::next_identity();
         self.line_width = Some(width);
@@ -340,7 +342,7 @@ impl CachedTextLayout {
             size: [content.width, content.height],
             font_size: self.style().font_size,
             map: self.map.clone(),
-            text_x: self.text_x,
+            text_x: [self.line_x[0].min(0.0), self.line_x[1].max(0.0)],
             block: self.block(true),
             single_line: self.presentation.single_line,
             editor_vertical: self
@@ -395,7 +397,7 @@ impl CachedTextLayout {
             return Rect::default();
         }
         let block = self.block(editing);
-        let [left, right] = self.text_x;
+        let [left, right] = self.line_x;
         Rect::new(left, block.top_trim, right - left, block.height)
     }
 
@@ -1290,7 +1292,7 @@ impl TextShaper {
                 }
             }
             entry.line_width = Some(None);
-            entry.text_x = [0.0, line.measured.size.0];
+            entry.line_x = [0.0, line.measured.size.0];
             entry.cap_trim = line.trim;
             entry.glyph_key = Some((None, false));
             entry.runs.clear();
@@ -4575,7 +4577,73 @@ mod tests {
         );
         let first = entry.glyphs.first().unwrap();
         assert!(first.x < -20.0);
-        assert!((entry.text_x[0] - first.x).abs() < 0.01);
+        assert!((entry.edit_geometry(Rect::default()).text_x[0] - first.x).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_gradients_follow_aligned_logical_lines() {
+        use fret_render::Color;
+
+        let mut tree = UiTree::new();
+        let mut cache = TextLayoutCache::new();
+        assert!(cache.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
+        let gradient = Arc::new(fret_render::Gradient::Linear {
+            angle: 0.0,
+            stops: [
+                fret_render::GradientStop {
+                    color: Color::BLACK,
+                    offset: 0.0,
+                },
+                fret_render::GradientStop {
+                    color: Color::WHITE,
+                    offset: 1.0,
+                },
+            ]
+            .into_iter()
+            .collect(),
+            color_space: Default::default(),
+        });
+        for value in ["AB", "A\nAB"] {
+            let id = tree.spawn(NodeKind::Text(value.into()), NodeStyle::default());
+            let mut width = 0.0;
+            for (alignment, bias) in [
+                (Alignment::Left, 0.0),
+                (Alignment::Center, 0.5),
+                (Alignment::Right, 1.0),
+            ] {
+                let style = super::super::TextStyle::default().with(|style| {
+                    style.alignment = alignment;
+                    style.gradient = Some(Arc::clone(&gradient));
+                });
+                let style = style.resolve(crate::layout::Direction::Ltr, None, 16.0);
+                let entry = cache.shape(
+                    (tree.id(), id),
+                    value.into(),
+                    style,
+                    (Some(200.0), 1.0),
+                    TextPresentation::default(),
+                    (ShapePurpose::Display, false),
+                );
+                let bounds = entry.gradient_bounds(style, false);
+                if bias == 0.0 {
+                    width = bounds.width;
+                    assert!(width > 10.0 && width < 100.0);
+                    if value.contains('\n') {
+                        let first = entry.layout.lines().next().unwrap();
+                        assert!(width > first.metrics().advance);
+                    }
+                }
+                assert!(
+                    (bounds.x - (200.0 - width) * bias).abs() < 0.01,
+                    "{value:?} {alignment:?}: {bounds:?}"
+                );
+                assert!(
+                    (bounds.width - width).abs() < 0.01,
+                    "{value:?} {alignment:?}: {bounds:?}"
+                );
+                assert_eq!(entry.edit_geometry(Rect::default()).text_x[0], 0.0);
+            }
+        }
     }
 
     #[test]

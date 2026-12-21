@@ -721,7 +721,8 @@ impl WgpuUiRenderer {
                 self.gamma.is_tuned(),
                 exact_glyph_grid,
             ) | Globals::dither_flags(target.key.color_format())
-                | Globals::headroom_flags(target.headroom()),
+                | Globals::headroom_flags(target.headroom())
+                | (u32::from(target.is_layer) * Globals::ISOLATED_ATTACHMENT),
             primitive_aux_start: state.geometry.instances.extra_start(),
             gamma_ratios: self.gamma.gamma_ratios,
             glyph_contrast: self.gamma.contrast,
@@ -838,7 +839,8 @@ impl WgpuUiRenderer {
                     );
                 } else if target.scene_underlay
                     && !target.coverage_only
-                    && layer.blend_mode.is_destination_mask()
+                    && (layer.blend_mode.is_destination_mask()
+                        || layer.blend_mode == BlendMode::SrcIn)
                 {
                     layer_blend = Some(
                         self.backdrop_pipelines
@@ -997,7 +999,9 @@ impl WgpuUiRenderer {
                                 } else {
                                     layer.coverage_source.as_ref().unwrap_or(&layer.binding)
                                 }
-                            } else if target.scene_underlay && draw.blend_mode.is_destination_mask()
+                            } else if target.scene_underlay
+                                && (draw.blend_mode.is_destination_mask()
+                                    || draw.blend_mode == BlendMode::SrcIn)
                             {
                                 layer
                                     .scene_mask_binding

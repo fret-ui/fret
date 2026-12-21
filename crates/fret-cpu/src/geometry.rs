@@ -2,10 +2,10 @@ use fret_render::{Affine2d, Corners, PixelSnap, Rect, SnapMode};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PixelRect {
-    pub x0: usize,
-    pub y0: usize,
-    pub x1: usize,
-    pub y1: usize,
+    pub x0: i64,
+    pub y0: i64,
+    pub x1: i64,
+    pub y1: i64,
 }
 
 impl PixelRect {
@@ -13,8 +13,8 @@ impl PixelRect {
         Self {
             x0: 0,
             y0: 0,
-            x1: width,
-            y1: height,
+            x1: width as i64,
+            y1: height as i64,
         }
     }
 
@@ -30,35 +30,39 @@ impl PixelRect {
         }
         let edge = |v: f32| f64::from(v) * f64::from(scale);
         Self {
-            x0: (edge(rect.x) - f64::from(pad)).floor() as usize,
-            y0: (edge(rect.y) - f64::from(pad)).floor() as usize,
-            x1: (edge(right) + f64::from(pad)).ceil() as usize,
-            y1: (edge(bottom) + f64::from(pad)).ceil() as usize,
+            x0: (edge(rect.x) - f64::from(pad)).floor() as i64,
+            y0: (edge(rect.y) - f64::from(pad)).floor() as i64,
+            x1: (edge(right) + f64::from(pad)).ceil() as i64,
+            y1: (edge(bottom) + f64::from(pad)).ceil() as i64,
         }
         .intersection(extent)
     }
 
+    pub fn from_edges([[x0, y0], [x1, y1]]: [[i64; 2]; 2]) -> Self {
+        Self { x0, y0, x1, y1 }
+    }
+
     pub fn width(self) -> usize {
-        self.x1.saturating_sub(self.x0)
+        self.x1.saturating_sub(self.x0).max(0) as usize
     }
 
     pub fn height(self) -> usize {
-        self.y1.saturating_sub(self.y0)
+        self.y1.saturating_sub(self.y0).max(0) as usize
     }
 
     pub fn area(self) -> usize {
-        self.width() * self.height()
+        self.width().saturating_mul(self.height())
     }
 
     pub fn is_empty(self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
     }
 
-    pub fn index(self, x: usize, y: usize) -> usize {
-        (y - self.y0) * self.width() + x - self.x0
+    pub fn index(self, x: i64, y: i64) -> usize {
+        (y - self.y0) as usize * self.width() + (x - self.x0) as usize
     }
 
-    pub fn contains(self, x: usize, y: usize) -> bool {
+    pub fn contains(self, x: i64, y: i64) -> bool {
         self.x0 <= x && x < self.x1 && self.y0 <= y && y < self.y1
     }
 
@@ -87,6 +91,7 @@ impl PixelRect {
     }
 
     pub fn expand(self, pad: usize, extent: Self) -> Self {
+        let pad = pad as i64;
         Self {
             x0: self.x0.saturating_sub(pad),
             y0: self.y0.saturating_sub(pad),

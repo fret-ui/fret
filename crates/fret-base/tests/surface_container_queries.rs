@@ -83,6 +83,71 @@ export component Main() {
 }
 
 #[test]
+fn focus_reveal_updates_scroll_readers_before_drawing_the_same_frame() {
+    let mut scene = Scene::default();
+    let sequence = scene.store.path("sequence");
+    assert!(scene.store.set(sequence, 0_i64.into()));
+    let mut mount = FretBundle::compile_single_module(
+        r##"@fret(1)
+extern readonly sequence: Int
+export component Main() {
+    stack(w: 100px, h: 100vh) @scroll_scope {
+        scroll_view &scroll(axis: .y, w: 100px, h: 100vh) {
+            col(w: 100px, h: 290px, align_y: .end) {
+                row &target(w: 100px, h: 40px, focusable: true) @focus(request: sequence)
+            }
+        }
+        frame &indicator(w: 10px, h: 10px, bg: #ffffff, opacity: scroll.progress_y)
+    }
+}
+"##,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut scene.tree,
+        &mut scene.store,
+        BundleMountOptions::default().with_extern_paths(&[sequence]),
+    )
+    .unwrap();
+    let [scroll, target, indicator] =
+        ["scroll", "target", "indicator"].map(|name| mount.named_node(name).unwrap());
+    let root = mount.root();
+    let frame =
+        |height| SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, height]), 1.0, 0.0);
+    scene
+        .surface()
+        .step_with_bundles(frame(300.0), [], [&mut mount], SurfaceFrameInput::layout)
+        .unwrap();
+    assert_eq!(scene.tree.scroll_limit(scroll)[1], 0.0);
+    assert_eq!(scene.tree.style(indicator).unwrap().opacity, 0.0);
+    assert!(scene.store.set(sequence, 1_i64.into()));
+    let mut layouts = 0;
+    scene
+        .surface()
+        .step_with_bundles(frame(80.0), [], [&mut mount], |input, tree, text| {
+            layouts += 1;
+            input.layout(tree, text);
+        })
+        .unwrap();
+    assert_eq!(layouts, 1);
+    assert_eq!(scene.tree.focus_mode(target), fret_core::FocusMode::All);
+    let limit = scene.tree.scroll_limit(scroll)[1];
+    assert_eq!(limit, 210.0);
+    assert_eq!(scene.tree.focused(), Some(target));
+    assert_eq!(scene.tree.scroll_offset(scroll)[1], limit);
+    assert_eq!(scene.tree.style(indicator).unwrap().opacity, 1.0);
+    assert!(scene.draw_list.commands().iter().any(|command| matches!(
+        command,
+        DrawCmd::SdfQuad {
+            opacity: 1.0,
+            fill: Color::WHITE,
+            ..
+        }
+    )));
+}
+
+#[test]
 fn feedback_does_not_emit_transient_pointer_transitions() {
     use fret_core::{ActionId, InputEvent, PointerId, PseudoState};
     use fret_data::BlueprintError;

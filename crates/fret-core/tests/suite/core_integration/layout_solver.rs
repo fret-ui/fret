@@ -2961,3 +2961,57 @@ fn disjoint_nested_rounded_circles_with_polygon_clip_hide_and_retire_anchor() {
     );
     assert_eq!(tree.opening_id(auto_close), None);
 }
+
+#[test]
+fn polygonal_visibility_uses_smoothed_corner_boundaries() {
+    for (smoothing, offset, visible) in [(0.0, 16.0, false), (0.6, 16.0, true), (0.6, 4.0, false)] {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+        let polygon = child(
+            &mut tree,
+            surface,
+            fixed(320., 240.).with(|style| {
+                assert!(style.apply_property(
+                    "clip-path",
+                    &UiValue::Str("polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)".into())
+                ));
+            }),
+        );
+        let mut parent = polygon;
+        for _ in 0..2 {
+            parent = child(
+                &mut tree,
+                parent,
+                topology(Stack, Fixed(Px(320.)), Fixed(Px(240.))).with(|style| {
+                    style.clip_children = true;
+                    style.corners = fret_render::Corners::all(80.0);
+                    style.corner_smoothing = smoothing;
+                }),
+            );
+        }
+        let anchor = child(
+            &mut tree,
+            parent,
+            fixed(4., 4.).with(|style| {
+                style.offset_x = Some(Px(offset));
+                style.offset_y = Some(Px(offset));
+            }),
+        );
+        let popup = child(&mut tree, surface, fixed(20., 12.));
+        open_reference_visibility_popup(
+            &mut tree,
+            surface,
+            None,
+            Layer::new(popup, LayerKind::Persistent),
+            anchor,
+        );
+        tree.layout(pass(320., 240.));
+        assert_eq!(
+            tree.layer_placement(popup)
+                .unwrap()
+                .visibility()
+                .reference_hidden,
+            !visible
+        );
+    }
+}

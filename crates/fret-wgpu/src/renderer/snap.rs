@@ -198,20 +198,20 @@ fn icon_zoom_buckets_do_not_change_final_screen_snapping_or_resting_dpr() {
 pub(super) fn material_scissor(
     clip: Bounds,
     scale: f32,
-    [pixel_width, pixel_height]: [u32; 2],
-) -> Option<[u32; 4]> {
+    root_extent: Option<[u32; 2]>,
+) -> Option<[i32; 4]> {
     if clip.is_empty() {
         return None;
     }
     let [left, top, right, bottom] = clip.as_array();
     // Match the shader's half-open bounds at physical pixel centers. This also avoids
     // opening a neighboring column when a snapped edge round-trips through logical units.
-    let edge = |value| (f64::from(value) * f64::from(scale) - 0.5).ceil() as u32;
-    let x = edge(left).min(pixel_width);
-    let y = edge(top).min(pixel_height);
-    let right = edge(right).min(pixel_width);
-    let bottom = edge(bottom).min(pixel_height);
-    (x < right && y < bottom).then(|| [x, y, right - x, bottom - y])
+    let edge = |value, axis| {
+        let pixel = (f64::from(value) * f64::from(scale) - 0.5).ceil();
+        root_extent.map_or(pixel, |size| pixel.clamp(0.0, f64::from(size[axis]))) as i32
+    };
+    let [x, y, right, bottom] = [edge(left, 0), edge(top, 1), edge(right, 0), edge(bottom, 1)];
+    (x < right && y < bottom).then(|| [x, y, right.saturating_sub(x), bottom.saturating_sub(y)])
 }
 
 pub(super) fn mul(a: Matrix, b: Matrix) -> Matrix {

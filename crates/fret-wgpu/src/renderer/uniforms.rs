@@ -23,6 +23,8 @@ pub(super) struct Globals {
 }
 
 impl Globals {
+    pub const ISOLATED_ATTACHMENT: u32 = 1 << 7;
+
     pub fn encode_flags(
         software_srgb: bool,
         glyph_display_srgb: bool,

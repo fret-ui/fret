@@ -829,6 +829,14 @@ fn layer_modes_and_shorthand_use_closed_keyword_domains() {
 }
 
 #[test]
+fn component_parameters_can_share_compositing_property_names() {
+    app(r#"
+component Label(mask: String, blend_mode: String) { text(mask) }
+export component App() { Label(mask: "Soft", blend_mode: "Preview") }
+"#);
+}
+
+#[test]
 fn drop_shadow_is_a_nullable_canonical_record() {
     let slots = composite_slot_constants(&property(
         "drop_shadow",

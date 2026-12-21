@@ -15,6 +15,7 @@ struct FilterParams {
 }
 @group(1) @binding(3) var<uniform> blur_params: FilterParams;
 @group(1) @binding(4) var scene_underlay: texture_2d<f32>;
+@group(1) @binding(5) var scene_destination: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
@@ -319,12 +320,12 @@ fn fs_scene_dst_out_underlay(input: FretVertex) -> @location(0) vec4<f32> {
     return restore_underlay(input, true);
 }
 
-fn destination_sample(input: FretVertex) -> vec4<f32> {
-    let size = vec2<f32>(textureDimensions(scene_underlay));
+fn destination_sample(input: FretVertex, destination: texture_2d<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(destination));
     let rect = fret_float_word(input.instance + 2u);
     let last = vec2<i32>(round(rect.zw * size)) - 1;
     let pixel = clamp(vec2<i32>(mix(rect.xy, rect.zw, input.unit) * size), vec2<i32>(0), last);
-    let color = textureLoad(scene_underlay, pixel, 0);
+    let color = textureLoad(destination, pixel, 0);
     var linear = color.rgb;
     if (fret_globals.flags & FRET_SOFTWARE_SRGB) != 0u && color.a > 0.0 {
         linear = fret_srgb_to_linear(color.rgb / color.a) * color.a;
@@ -338,8 +339,23 @@ fn fs_src_in(input: FretVertex) -> @location(0) vec4<f32> {
     let clip = fret_clip_coverage(input, refs.x);
     if clip == 0.0 { discard; }
     let src = layer_sample(input, refs) * (clip * fret_float_word(input.instance + 1u).a);
-    let dst = destination_sample(input);
+    let dst = destination_sample(input, scene_underlay);
     return fret_target_color(converge_highlights(src, 1.0) * dst.a + dst * (1.0 - clip));
+}
+
+@fragment
+fn fs_scene_src_in(input: FretVertex) -> @location(0) vec4<f32> {
+    let refs = fret_instances[input.instance + 3u];
+    let clip = fret_clip_coverage(input, refs.x);
+    if clip == 0.0 { discard; }
+    let src = layer_sample(input, refs) * (clip * fret_float_word(input.instance + 1u).a);
+    let dst = destination_sample(input, scene_destination);
+    let pixel = vec2<i32>(input.position.xy);
+    let seed = textureLoad(scene_underlay, pixel, 0);
+    let coverage = textureLoad(filtered_image, pixel, 0).a;
+    let dst_alpha = clamp(dst.a - seed.a * scene_keep(seed, dst, coverage), 0.0, 1.0);
+    let masked = src * dst_alpha;
+    return masked + dst * (1.0 - clip) + seed * (clip - masked.a);
 }
 
 fn layer_contrast(input: FretVertex, exclusion: bool) -> vec4<f32> {
@@ -347,7 +363,7 @@ fn layer_contrast(input: FretVertex, exclusion: bool) -> vec4<f32> {
     let clip = fret_clip_coverage(input, refs.x);
     let src = converge_highlights(layer_sample(input, refs), 1.0) * (clip * fret_float_word(input.instance + 1u).a);
     if src.a == 0.0 { discard; }
-    let dst = destination_sample(input);
+    let dst = destination_sample(input, scene_underlay);
     let overlap = select(min(src.a * dst.rgb, dst.a * src.rgb), src.rgb * dst.rgb, exclusion);
     return fret_target_color(vec4<f32>(dst.rgb + src.rgb - 2.0 * overlap,
                                       src.a + dst.a - src.a * dst.a));

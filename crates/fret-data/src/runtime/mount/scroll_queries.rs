@@ -188,6 +188,12 @@ impl ScrollQueries {
         Some((progress, &reader.values))
     }
 
+    pub(super) fn invalidate_style_values(&self) {
+        for reader in self.readers.values() {
+            reader.values.begin(false);
+        }
+    }
+
     pub(super) fn needs_sync(&self, tree: &UiTree) -> bool {
         !self.readers.is_empty()
             && (self.revision != tree.scroll_revision()
@@ -290,10 +296,13 @@ impl Reader {
 }
 
 fn scroll_host(tree: &UiTree, node: NodeId) -> bool {
-    tree.node_scrolls(node) && tree.layout_display(node) != Some(Display::None)
+    tree.node_scrolls(node) && tree.effective_layout_display(node) != Some(Display::None)
 }
 
 fn first_host(tree: &UiTree, scope: NodeId, barrier: impl Fn(NodeId) -> bool) -> Option<NodeId> {
+    if tree.effective_layout_display(scope) == Some(Display::None) {
+        return None;
+    }
     let mut stack: SmallVec<[_; 16]> = smallvec![tree.children(scope).iter()];
     while let Some(children) = stack.last_mut() {
         let Some(&child) = children.next() else {
@@ -302,7 +311,7 @@ fn first_host(tree: &UiTree, scope: NodeId, barrier: impl Fn(NodeId) -> bool) ->
         };
         if barrier(child)
             || tree.is_exit_snapshot_root(child)
-            || tree.layout_display(child) == Some(Display::None)
+            || tree.effective_layout_display(child) == Some(Display::None)
         {
             continue;
         }

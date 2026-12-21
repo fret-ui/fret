@@ -817,6 +817,8 @@ impl MountedBundle {
             if let (Some(next), Some(previous)) = (&mut self.invalidation, previous) {
                 next.inherit_pending(previous);
             }
+        } else {
+            self.scroll_queries.invalidate_style_values();
         }
         self.host_schema_pin = self.host_schema_pin.or(host_schema_pin);
         Ok(())

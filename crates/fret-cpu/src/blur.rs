@@ -20,10 +20,11 @@ impl Blur {
         canvas: PixelRect,
         output: PixelRect,
         radius: usize,
-        mut composite: impl FnMut(usize, usize, Pixel, &mut Pixel),
+        mut composite: impl FnMut(i64, i64, Pixel, &mut Pixel),
     ) {
         let width = output.width();
         let sample = output.expand(radius, canvas);
+        let radius = radius as i64;
         let kernel = 2 * radius as u64 + 1;
         self.horizontal.resize(width * sample.height(), [0; 4]);
         let x_range = (canvas.x0, canvas.x1 - 1);
@@ -40,14 +41,14 @@ impl Blur {
         self.vertical.resize(width, [0; 4]);
         let y_range = (sample.y0, sample.y1 - 1);
         let horizontal = &self.horizontal;
-        let get = |x, y| horizontal[(y - sample.y0) * width + x];
+        let get = |x, y| horizontal[(y - sample.y0) as usize * width + x];
         for (x, sum) in self.vertical.iter_mut().enumerate() {
             *sum = start_sum(output.y0, radius, y_range, |y| get(x, y));
         }
         let normalization = (kernel as f32 * MAX_SAMPLE).recip();
         for y in output.y0..output.y1 {
             for (column, sum) in self.vertical.iter_mut().enumerate() {
-                let x = output.x0 + column;
+                let x = output.x0 + column as i64;
                 let filtered = sum.map(|v| v as f32 * normalization);
                 composite(x, y, filtered, &mut pixels[canvas.index(x, y)]);
                 step(sum, y, radius, y_range, |y| get(column, y));
@@ -56,14 +57,9 @@ impl Blur {
     }
 }
 
-fn start_sum(
-    center: usize,
-    radius: usize,
-    (lo, hi): (usize, usize),
-    get: impl Fn(usize) -> Sample,
-) -> Sum {
-    let left = radius.saturating_sub(center - lo) as u64;
-    let right = radius.saturating_sub(hi - center) as u64;
+fn start_sum(center: i64, radius: i64, (lo, hi): (i64, i64), get: impl Fn(i64) -> Sample) -> Sum {
+    let left = (radius - (center - lo)).max(0) as u64;
+    let right = (radius - (hi - center)).max(0) as u64;
     let low = get(lo);
     let high = get(hi);
     let mut sum = std::array::from_fn(|i| left * u64::from(low[i]) + right * u64::from(high[i]));
@@ -78,10 +74,10 @@ fn start_sum(
 
 fn step(
     sum: &mut Sum,
-    center: usize,
-    radius: usize,
-    (lo, hi): (usize, usize),
-    get: impl Fn(usize) -> Sample,
+    center: i64,
+    radius: i64,
+    (lo, hi): (i64, i64),
+    get: impl Fn(i64) -> Sample,
 ) {
     let leaving = get(center.saturating_sub(radius).max(lo));
     let entering = get(center.saturating_add(radius).saturating_add(1).min(hi));

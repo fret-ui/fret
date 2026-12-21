@@ -669,7 +669,7 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
                 renderer.ensure_layer_blend(target, mode, filtered);
             }
         }
-        renderer.ensure_backdrop_pipelines(target, true, [true, true], [true; 4], true);
+        renderer.ensure_backdrop_pipelines(target, true, [true, true], [true; 6], true);
     }
 }
 

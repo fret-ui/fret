@@ -12,6 +12,7 @@ struct CheckedNode {
     properties: NodeProperties,
     inputs: NativeInputs,
     seen: BTreeMap<String, Expr>,
+    mask_blend: (bool, bool),
     attached_component: Option<u16>,
     secret_sink_node: Option<&'static str>,
     check_secret: bool,
@@ -26,6 +27,7 @@ impl Checker<'_> {
             properties: node_properties,
             mut inputs,
             seen,
+            mask_blend,
             attached_component,
             secret_sink_node,
             check_secret,
@@ -38,11 +40,6 @@ impl Checker<'_> {
         let start = node.syntax().range().start;
         let controller = node_properties.controller;
         let custom = node_properties.custom.and_then(|id| self.catalogs.get(id));
-        let mask_blend = (
-            seen.get("mask")
-                .is_some_and(|expr| scalar(expr) != Some(blake3_64(b"none"))),
-            seen.contains_key("blend_mode"),
-        );
         if let Some(body) = node.body() {
             let mut events = BTreeSet::new();
             for handler in body.syntax().children().filter_map(ast::On::cast) {
@@ -190,6 +187,7 @@ impl Checker<'_> {
             .as_ref()
             .is_some_and(|(_, component)| has_root_props(component));
         let mut seen: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut mask_blend = (false, false);
         if let Some(actuals) = node.actuals() {
             for actual in actuals.arguments() {
                 let authored = actual.key().map(|k| key(&k)).unwrap_or_else(|| {
@@ -432,6 +430,15 @@ impl Checker<'_> {
                 if params.contains_key(&k) {
                     self.emit_value(site, actual.syntax(), &k, value.clone(), None);
                 } else {
+                    if catalog_property.is_none()
+                        && native.is_none_or(|property| matches!(property, NativeProperty::Style))
+                    {
+                        match k.as_str() {
+                            "mask" => mask_blend.0 = scalar(&value) != Some(blake3_64(b"none")),
+                            "blend_mode" => mask_blend.1 = true,
+                            _ => {}
+                        }
+                    }
                     self.emit_style_value(site, actual.syntax(), &k, value.clone());
                 }
                 seen.insert(k, value);
@@ -587,6 +594,7 @@ impl Checker<'_> {
             properties: node_properties,
             inputs,
             seen,
+            mask_blend,
             attached_component,
             secret_sink_node,
             check_secret: !text_secret && wrapped.is_none(),
