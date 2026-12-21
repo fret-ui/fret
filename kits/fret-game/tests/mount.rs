@@ -63,8 +63,15 @@ entry = "src/play_in_editor.fret"
 
 [fonts.families]
 "Inter Variable" = { files = ["fonts/InterVariable.ttf"], fallback = ["Inter", "Noto Sans", "system-ui", "sans-serif"] }
+
+[i18n]
+canonical = "locales/en.ftl"
 "#
             .to_vec(),
+        ),
+        (
+            "app/locales/en.ftl".into(),
+            include_bytes!("../../../registries/fret-ui-studio/locales/en.ftl").to_vec(),
         ),
         (
             "icons/fret.toml".into(),
