@@ -557,8 +557,20 @@ impl Param {
 }
 
 accessors!(Node, name -> Name, reference -> Ref, actuals -> Actuals, body -> NodeBody);
-iterators!(Node, directives -> DirectiveAttachment, parts -> PartSpec);
+iterators!(Node, parts -> PartSpec);
 impl Node {
+    pub fn directives(&self) -> impl Iterator<Item = DirectiveAttachment> {
+        self.actuals()
+            .into_iter()
+            .flat_map(|actuals| {
+                actuals
+                    .0
+                    .into_children()
+                    .filter_map(DirectiveAttachment::cast)
+            })
+            .chain(self.0.children().filter_map(DirectiveAttachment::cast))
+    }
+
     pub fn items(&self) -> impl Iterator<Item = Item> {
         self.body()
             .into_iter()

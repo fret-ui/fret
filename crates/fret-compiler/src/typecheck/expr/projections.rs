@@ -16,6 +16,25 @@ impl Checker<'_> {
         if let ast::Expr::Handle(handle) = &ast {
             return self.output_read(site, env, field, handle.name()?.text(), member.text());
         }
+        if matches!(&ast, ast::Expr::Name(n) if n.name().is_some_and(|n| name(&n) == "scroll")) {
+            let Some(input) = AuthoringSchema::query_field(QueryRoot::Scroll, member.text()) else {
+                self.error(
+                    site,
+                    field.syntax(),
+                    "E202",
+                    format!(
+                        "unknown scroll field `{}`; expected progress_x or progress_y",
+                        member.text()
+                    ),
+                );
+                return None;
+            };
+            if !site.scroll || self.mod_site(site) {
+                self.error(site, field.syntax(), "E205", SCROLL_PHASE);
+                return None;
+            }
+            return Some(load(input.type_id, OP_LOAD_SCROLL_PROGRESS, input.slot, 0));
+        }
         if matches!(&ast, ast::Expr::Name(n) if n.name().is_some_and(|n| name(&n) == "container")) {
             if !site.host_allowed() {
                 self.error(

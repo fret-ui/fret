@@ -91,37 +91,42 @@ impl BundleMaterialBinding {
         let mut bytes = [0; 64];
         if let Some(params) = params {
             let (bundle, _) = input.image();
-            let packed = vm::evaluate_with(bundle, params.dag, input, tree, |result, _| {
-                let value = result.value();
-                if bundle.nominal_kind(value.ty()) != Some(NominalTypeKind::Struct)
-                    || value.len() != Some(self.uniforms.len())
-                {
-                    return None;
-                }
-                for (ordinal, descriptor) in self.uniforms.iter().enumerate() {
-                    // Mod material bindings encode fields in the same lexical order
-                    // as the host shader grant. Apps resolve the named record directly.
-                    let index = if input.layer.is_some() {
-                        ordinal
-                    } else {
-                        input
-                            .mount
-                            .record_fields
-                            .get(&value.ty())?
-                            .iter()
-                            .position(|name| name.as_str() == descriptor.name)?
-                    };
-                    let uniform = uniform_value(bundle, value.field(index)?, descriptor)?;
-                    let field = UniformField::from_descriptor(descriptor);
-                    if !field.accepts(&uniform) {
-                        return None;
-                    }
-                    field.pack(&uniform, &mut bytes);
-                }
-                Some(())
-            })
-            .ok()
-            .flatten();
+            let packed = input
+                .evaluate_style(
+                    bundle,
+                    params.dag,
+                    &mut vm::Scratch::Live(tree),
+                    |value, _| {
+                        if bundle.nominal_kind(value.ty()) != Some(NominalTypeKind::Struct)
+                            || value.len() != Some(self.uniforms.len())
+                        {
+                            return None;
+                        }
+                        for (ordinal, descriptor) in self.uniforms.iter().enumerate() {
+                            // Mod material bindings encode fields in the same lexical order
+                            // as the host shader grant. Apps resolve the named record directly.
+                            let index = if input.layer.is_some() {
+                                ordinal
+                            } else {
+                                input
+                                    .mount
+                                    .record_fields
+                                    .get(&value.ty())?
+                                    .iter()
+                                    .position(|name| name.as_str() == descriptor.name)?
+                            };
+                            let uniform = uniform_value(bundle, value.field(index)?, descriptor)?;
+                            let field = UniformField::from_descriptor(descriptor);
+                            if !field.accepts(&uniform) {
+                                return None;
+                            }
+                            field.pack(&uniform, &mut bytes);
+                        }
+                        Some(())
+                    },
+                )
+                .ok()
+                .flatten();
             packed?;
         } else if !self.uniforms.is_empty() {
             return None;
@@ -149,26 +154,27 @@ pub(super) fn project(
             _ => {}
         }
     }
-    let binding = vm::evaluate_with(bundle, name?.dag, input, tree, |result, tree| {
-        let name = result
-            .value()
-            .as_text()?
-            .resolve(tree, bundle.text_bytes())?;
-        if input.layer.is_none() {
-            let layout = input
-                .mount
-                .bus
-                .materials
-                .iter()
-                .find(|layout| layout.material_name_hash == blake3_64(name.as_bytes()))?;
-            if (layout.param_schema_hash != 0) != params.is_some() {
-                return None;
-            }
-        }
-        input.mount.bus.material_bindings.get(name)
-    })
-    .ok()
-    .flatten()?;
+    let binding = input
+        .evaluate_style(
+            bundle,
+            name?.dag,
+            &mut vm::Scratch::Live(tree),
+            |value, tree| {
+                let name = value.as_text()?.resolve(tree, bundle.text_bytes())?;
+                if input.layer.is_none() {
+                    let layout =
+                        input.mount.bus.materials.iter().find(|layout| {
+                            layout.material_name_hash == blake3_64(name.as_bytes())
+                        })?;
+                    if (layout.param_schema_hash != 0) != params.is_some() {
+                        return None;
+                    }
+                }
+                input.mount.bus.material_bindings.get(name)
+            },
+        )
+        .ok()
+        .flatten()?;
     binding.project(input, params, tree)
 }
 

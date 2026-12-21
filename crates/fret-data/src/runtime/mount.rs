@@ -22,6 +22,7 @@ mod queries;
 mod reflection;
 mod reload;
 pub(crate) mod resources;
+mod scroll_queries;
 pub use reflection::{BundleAction, BundleEntryPort, BundleExtern, UnseededExtern};
 #[cfg(all(test, feature = "source"))]
 mod retirement_tests;
@@ -1153,6 +1154,7 @@ pub struct MountedBundle {
     decorators: Vec<crate::patch::DecoratorAttachment>,
     portal_sites: Vec<usize>,
     queries: queries::Queries,
+    scroll_queries: scroll_queries::ScrollQueries,
     textures: BTreeMap<[u8; 16], fret_render::TextureId>,
     texture_inputs: Option<Arc<resources::TextureInputs>>,
     icons: BTreeMap<[u8; 16], fret_render::Icon>,
@@ -1700,6 +1702,7 @@ impl FretBundle {
             decorators: Vec::new(),
             portal_sites: Vec::new(),
             queries: Default::default(),
+            scroll_queries: Default::default(),
             package: package.map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
             textures: textures.iter().copied().collect(),
             texture_inputs: None,
@@ -2633,6 +2636,7 @@ impl MountedBundle {
         self.refresh_dirty_effects(tree, store)?;
         self.settle_modal_barriers(tree);
         self.reap_exit_removals(tree, store);
+        self.publish_scroll_progress(tree, store)?;
         self.refresh_event_environment();
         self.publish_motion_faults(store);
         Ok(())
@@ -2913,6 +2917,7 @@ impl MountedBundle {
         self.invalidation = None;
         self.release_preview_paint(tree);
         self.queries = queries::Queries::default();
+        self.scroll_queries = scroll_queries::ScrollQueries::default();
         self.retain_node_tables(tree, |_| false, |_| false);
         self.tables = Default::default();
         self.property_scratch = Vec::new();

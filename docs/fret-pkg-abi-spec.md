@@ -1282,7 +1282,7 @@ pub const OP_LIST_LEN: u8            = 0x11;
 pub const OP_IS_VARIANT: u8          = 0x12;
 pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-// Parameter and host-state extension opcodes: 0x14..=0x20
+// Parameter and live-state extension opcodes: 0x14..=0x21
 pub const OP_LOAD_PARAM: u8          = 0x14; // Allowed in AppComponent / AppSkin / ModSkin
 pub const OP_LOAD_EXTERN: u8         = 0x15;
 pub const OP_LOAD_STATE: u8          = 0x16;
@@ -1296,6 +1296,7 @@ pub const OP_RICH_SPAN: u8           = 0x1D; // Chained: ty_a is String/RichSpan
 pub const OP_BUILD_RICH_TEXT: u8     = 0x1E; // Supports single-arg List var and 0 B chained (opt_prev_rich, span_a, opt_span_b)
 pub const OP_WRAP_SECRET: u8         = 0x1F; // One-way lift U -> SecretWrap(U) and Secret<U>? -> Secret<U?>
 pub const OP_FORMAT: u8              = 0x20; // Format string f"..." (E210 6-scalar allowlist & :.0..=18 precision)
+pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21; // AppComponent, immediate axis 0 = X or 1 = Y, zero B and C, public Ratio
 
 #[derive(Clone, Copy, Default)]
 struct BranchFrame {
@@ -1414,7 +1415,7 @@ pub fn verify_single_flat_expr_dag(
         let arg_c  = reader.u16_le(base + 6).ok_or(LoadError::InvalidExprDagTopology)?;
 
         let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
-        let is_app_op  = (OP_LOAD_PARAM..=OP_FORMAT).contains(&opcode);
+        let is_app_op  = (OP_LOAD_PARAM..=OP_LOAD_SCROLL_PROGRESS).contains(&opcode);
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -1579,6 +1580,15 @@ pub fn verify_single_flat_expr_dag(
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 source_ty_of(opcode, arg_a, 0).ok_or(LoadError::InvalidExprDagTopology)?
+            }
+            OP_LOAD_SCROLL_PROGRESS => {
+                if role != BundleRole::App || a_is_reg || b_is_reg || c_is_reg
+                    || arg_a > 1 || arg_b != 0 || arg_c != 0
+                    || source_ty_of(opcode, arg_a, 0) != Some(TY_RATIO_ID)
+                {
+                    return Err(LoadError::InvalidExprDagTopology);
+                }
+                TY_RATIO_ID
             }
             OP_SELECT => {
                 let (Some(ta), Some(tb)) = (ty_a, ty_b) else {

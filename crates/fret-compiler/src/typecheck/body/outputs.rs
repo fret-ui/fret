@@ -138,6 +138,7 @@ impl Checker<'_> {
                     reach: None,
                     scope: Scope::Component,
                     pseudo: false,
+                    scroll: false,
                 },
                 &node,
                 "E216",

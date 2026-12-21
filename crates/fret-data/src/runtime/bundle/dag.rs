@@ -53,6 +53,11 @@ impl Dag<'_> {
     pub fn sources(&self) -> impl ExactSizeIterator<Item = DagSource> + '_ {
         self.sources.iter().map(decode_source)
     }
+
+    pub(in crate::runtime) fn scroll_axes(&self) -> u8 {
+        u8::from(self.source_type(OP_LOAD_SCROLL_PROGRESS, 0, 0).is_some())
+            | (u8::from(self.source_type(OP_LOAD_SCROLL_PROGRESS, 1, 0).is_some()) << 1)
+    }
 }
 
 fn decode_source(&[opcode, _, a0, a1, b0, b1, t0, t1]: &[u8; 8]) -> DagSource {
@@ -79,6 +84,7 @@ pub(super) struct DagTable {
     op_base: usize,
     reg_types: Vec<u16>,
     pub(super) reads_hdr_env: bool,
+    pub(super) reads_scroll_progress: bool,
 }
 
 impl DagTable {
@@ -161,8 +167,10 @@ impl DagTable {
             {
                 return Err(INVALID);
             }
+            let reads_scroll_progress = dag.scroll_axes() != 0;
             let (types, reads_hdr_env) = verify.dag(dag, const_count)?;
             table.reads_hdr_env |= reads_hdr_env;
+            table.reads_scroll_progress |= reads_scroll_progress;
             let op_end = op_start.checked_add(op_count).ok_or(INVALID)?;
             table
                 .reg_types
@@ -279,8 +287,14 @@ impl Verification<'_> {
                     continue;
                 }
                 OP_LOAD_I18N => (opcode, a, 0),
-                OP_LOAD_TOKEN | OP_LOAD_PARAM | OP_LOAD_EXTERN | OP_LOAD_STATE
-                | OP_LOAD_CONTEXT | OP_LOAD_CONTAINER | OP_IS_PROVIDED => (opcode, a, b),
+                OP_LOAD_TOKEN
+                | OP_LOAD_PARAM
+                | OP_LOAD_EXTERN
+                | OP_LOAD_STATE
+                | OP_LOAD_CONTEXT
+                | OP_LOAD_CONTAINER
+                | OP_LOAD_SCROLL_PROGRESS
+                | OP_IS_PROVIDED => (opcode, a, b),
                 _ => continue,
             };
             let index = find_source(dag.sources, source).ok_or(INVALID)?;
@@ -328,6 +342,9 @@ impl Verification<'_> {
                         == expected
                 }),
             OP_LOAD_CONTAINER => a <= 1 && b == 0 && ty == TY_LENGTH_ID,
+            OP_LOAD_SCROLL_PROGRESS => {
+                owner == DagOwnerKind::AppComponent && a <= 1 && b == 0 && ty == TY_RATIO_ID
+            }
             OP_IS_PROVIDED => b == 0 && ty == TY_BOOL_ID,
             OP_LOAD_I18N => b == 0 && self.i18n_result(a) == Some(ty),
             OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => b == 0,

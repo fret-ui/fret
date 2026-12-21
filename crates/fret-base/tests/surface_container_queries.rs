@@ -53,6 +53,36 @@ impl Scene {
 }
 
 #[test]
+fn host_layout_feedback_publishes_scroll_progress_on_resize() {
+    let mut scene = Scene::default();
+    let mut mount = scene.mount(
+        r#"@fret(1)
+export component Main() {
+    stack(@scroll_scope, w: 100px, h: 100vh) {
+        scroll_view &scroll(axis: .y, w: 100px, h: 100vh) { frame(w: 100px, h: 300px) }
+        frame &indicator(w: 100px, h: 10px, opacity: scroll.progress_y)
+    }
+}
+"#,
+        &[],
+    );
+    let root = mount.root();
+    let scroll = mount.named_node("scroll").unwrap();
+    let indicator = mount.named_node("indicator").unwrap();
+    for (height, progress) in [(100.0, 0.0), (200.0, 0.5), (300.0, 0.0)] {
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, height]), 1.0, 0.0);
+        scene
+            .surface()
+            .step_with_bundles(input, [], [&mut mount], SurfaceFrameInput::layout)
+            .unwrap();
+        assert_eq!(scene.tree.style(indicator).unwrap().opacity, progress);
+        if height == 100.0 {
+            assert!(scene.tree.set_scroll_offset(scroll, [0.0, 50.0]));
+        }
+    }
+}
+
+#[test]
 fn feedback_does_not_emit_transient_pointer_transitions() {
     use fret_core::{ActionId, InputEvent, PointerId, PseudoState};
     use fret_data::BlueprintError;

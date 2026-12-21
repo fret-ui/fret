@@ -51,6 +51,16 @@ impl Checker<'_> {
     ) -> Option<()> {
         let payload = directive.payload()?;
         let d = directive.key().map(|k| key(&k)).unwrap_or_default();
+        if d == "scroll_scope" {
+            self.emit_value(
+                site,
+                payload.syntax(),
+                "@scroll_scope:",
+                constant(TY_BOOL_ID, 1),
+                None,
+            );
+            return Some(());
+        }
         let schema = AuthoringSchema::directive(&d);
         if d == "shortcut" {
             return self.shortcut(site, env, directive, payload.arguments());
@@ -91,7 +101,7 @@ impl Checker<'_> {
                     Some(value)
                 }
                 ("material", "params") => {
-                    let value = self.expr(site, env, ast, None)?;
+                    let value = self.expr(site.with_scroll(), env, ast, None)?;
                     if !self.public(site, a.syntax(), &value, "material params", true) {
                         return None;
                     }

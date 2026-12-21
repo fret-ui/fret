@@ -292,6 +292,7 @@ impl UiTree {
             );
         }
         self.exit_snapshots.roots.insert(root, bounds);
+        self.scroll_changes.topology_changed();
         let mut revoked = (self.has_explicit_exit_snapshot(root) && self.has_input_output())
             .then(|| std::mem::take(&mut self.exit_snapshots.revoked_routes));
         self.walk_exit_presentation(root, |tree, node| {
@@ -326,6 +327,7 @@ impl UiTree {
         if self.exit_snapshots.roots.remove(root).is_none() {
             return;
         }
+        self.scroll_changes.topology_changed();
         self.thaw_paint_for_exit(root);
         self.walk_exit_presentation(root, |tree, node| {
             if tree.is_exiting_snapshot(node) {

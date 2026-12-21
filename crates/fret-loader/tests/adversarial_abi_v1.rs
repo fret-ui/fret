@@ -434,6 +434,7 @@ fn fixture_coarse_ty(ty: u16) -> Option<u8> {
 fn fixture_source_ty(opcode: u8, arg_a: u16, _arg_b: u16) -> Option<u16> {
     match opcode {
         OP_CONST_SCALAR | OP_LOAD_EXTERN | OP_LOAD_PARAM => Some(arg_a),
+        OP_LOAD_SCROLL_PROGRESS if arg_a <= 1 => Some(TY_RATIO_ID),
         _ => None,
     }
 }
@@ -545,6 +546,72 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16, exp_taint: u8) -> Result<(), LoadEr
         |_, _, _, _| None,
     )
     .map(|_| ())
+}
+
+#[test]
+fn scroll_progress_load_accepts_only_two_immediate_axes_in_an_app_component() {
+    let load = |axis| {
+        enc_op(
+            OP_LOAD_SCROLL_PROGRESS,
+            false,
+            false,
+            false,
+            TY_RATIO_ID,
+            axis,
+            0,
+            0,
+        )
+    };
+    for axis in [0, 1] {
+        assert_eq!(
+            run_app_dag(&[load(axis)], TY_RATIO_ID, TAINT_PUBLIC),
+            Ok(())
+        );
+    }
+    for op in [
+        load(2),
+        load(u16::MAX),
+        {
+            let mut op = load(0);
+            op[1] |= 1;
+            op
+        },
+        {
+            let mut op = load(1);
+            op[4] = 1;
+            op
+        },
+        {
+            let mut op = load(0);
+            op[6] = 1;
+            op
+        },
+    ] {
+        assert_eq!(
+            run_app_dag(&[op], TY_RATIO_ID, TAINT_PUBLIC),
+            Err(LoadError::InvalidExprDagTopology)
+        );
+    }
+    assert_eq!(
+        run_app_dag(&[load(0)], TY_LENGTH_ID, TAINT_PUBLIC),
+        Err(LoadError::InvalidExprDagTopology)
+    );
+    assert!(
+        verify_single_flat_expr_dag(
+            &load(0),
+            DagVerification {
+                role: BundleRole::Mod,
+                owner_kind: DagOwnerKind::ModOverride,
+                allow_mod_hdr_headroom: false,
+                expected_result_ty_id: TY_RATIO_ID,
+                expected_result_taint: TAINT_PUBLIC,
+            },
+            &FixtureTypes,
+            fixture_source_ty,
+            |_, _, _, _| None,
+        )
+        .is_err()
+    );
 }
 
 #[test]

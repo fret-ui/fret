@@ -205,9 +205,15 @@ tokens Palette {
 }
 export component Screen() {
     frame &card(w: 100%, bg: $Palette.accent) as export part card: Skin<Paint> {
-        button(key: "apply", w: 120px) {
-            on click => emit apply(count + 1)
-            text(f"Step {count}")
+        col {
+            button(key: "apply", w: 120px) {
+                on click => emit apply(count + 1)
+                text(f"Step {count}")
+            }
+            stack(@scroll_scope, w: 80px, h: 40px) {
+                scroll_view(axis: .y, w: 80px, h: 40px) { frame(w: 80px, h: 160px) }
+                frame(opacity: scroll.progress_y, translate_x: 4dp * scroll.progress_x)
+            }
         }
     }
 }

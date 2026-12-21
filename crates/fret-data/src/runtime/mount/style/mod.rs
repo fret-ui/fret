@@ -16,8 +16,9 @@ use fret_core::{
 use fret_loader::{
     EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, NULLABLE_TYPE_BIT, NominalTypeKind,
     OP_CONST_SCALAR, OP_IS_PROVIDED, OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN,
-    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE, OP_LOAD_TOKEN,
-    TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_NULL_LITERAL, TY_U64_ID, blake3_64,
+    OP_LOAD_I18N, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_PROGRESS, OP_LOAD_STATE,
+    OP_LOAD_TOKEN, TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_NULL_LITERAL,
+    TY_U64_ID, blake3_64,
 };
 
 use crate::{PathPrivacy, UiValue};
@@ -77,6 +78,9 @@ pub(super) struct Inputs<'a> {
     skin: Option<&'a rom::Skin>,
     cascade: Cascade,
     container: [Option<f32>; 2],
+    scroll: [f32; 2],
+    scroll_values: Option<(&'a super::scroll_queries::Values, u64)>,
+    reuse_scroll_values: bool,
     default_root_font_size: bool,
     viewport_override: Option<fret_core::layout::ViewportMetrics>,
     override_guards: Option<&'a std::collections::BTreeMap<u32, rom::OverrideGuard>>,
@@ -128,6 +132,9 @@ impl<'a> Inputs<'a> {
             default_root_font_size: false,
             viewport_override: None,
             override_guards: None,
+            scroll: [0.0; 2],
+            scroll_values: None,
+            reuse_scroll_values: false,
             container: node
                 .filter(|_| retained.is_some())
                 .zip(tree)
@@ -169,6 +176,47 @@ impl<'a> Inputs<'a> {
 
     pub(super) fn store(&self) -> &'a DataStore {
         self.store
+    }
+
+    /// Replays previously evaluated public values in scroll-only publication.
+    pub(super) fn evaluate_style<R>(
+        &self,
+        bundle: &FretBundle,
+        id: u32,
+        tree: &mut vm::Scratch<'_>,
+        apply: impl FnOnce(vm::ValueRef<'_>, &mut vm::Scratch<'_>) -> R,
+    ) -> vm::VmResult<R> {
+        let cached = self.scroll_values.zip(bundle.dag(id)).filter(|(_, dag)| {
+            self.layer.is_none() && self.skin.is_none() && dag.taint == TAINT_PUBLIC
+        });
+        let Some(((values, generation), dag)) = cached else {
+            return vm::evaluate_in_with(bundle, id, self, tree, |view, tree| {
+                apply(view.value(), tree)
+            });
+        };
+        let site = super::scroll_queries::Site {
+            instance: self.instance,
+            node: self.node,
+            dag: id,
+            pseudo: self.pseudo,
+            rtl: self.rtl,
+        };
+        if self.reuse_scroll_values
+            && let Some(sample) = values.sampled(site, generation, dag.scroll_axes(), self.scroll)
+        {
+            return vm::with_stored_value(bundle, self, dag.result_ty, &sample, |value| {
+                apply(value, tree)
+            });
+        }
+        let result = vm::evaluate_in_with(bundle, id, self, tree, |view, tree| {
+            let value = view.value();
+            values.record(site, generation, self.scroll, value, tree);
+            apply(value, tree)
+        });
+        if result.is_err() {
+            values.invalidate(site);
+        }
+        result
     }
 
     fn handle(&self, value: vm::ValueRef<'_>) -> Option<NodeId> {
@@ -394,6 +442,9 @@ impl vm::VmInputs for Inputs<'_> {
             }
             OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo & a == a)),
             OP_LOAD_CONTAINER => super::queries::extent_input(self.container, a)?,
+            OP_LOAD_SCROLL_PROGRESS => {
+                vm::Input::Bits(f64::from(*self.scroll.get(usize::from(a))?).to_bits())
+            }
             OP_LOAD_I18N => return None,
             _ => return None,
         };
@@ -872,11 +923,12 @@ fn query_gates_pass(
             guard = guard.with_default_root_font_size();
         }
         guard.instance = Some(gate.instance);
-        vm::evaluate_in_with(inputs.image.bundle, gate.dag, &guard, tree, |result, _| {
-            result.value().as_bool()
-        })
-        .ok()
-        .flatten()
+        guard
+            .evaluate_style(inputs.image.bundle, gate.dag, tree, |value, _| {
+                value.as_bool()
+            })
+            .ok()
+            .flatten()
             == Some(gate.sense)
     })
 }

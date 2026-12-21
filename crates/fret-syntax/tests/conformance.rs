@@ -1127,7 +1127,7 @@ fn choreography_track_continuations_do_not_consume_next_track() {
 }
 
 #[test]
-fn all_seventeen_parenthesized_directives_have_typed_payloads() {
+fn all_builtin_directives_have_typed_payloads() {
     use DirectiveOwner::*;
     let samples = [
         (
@@ -1136,6 +1136,7 @@ fn all_seventeen_parenthesized_directives_have_typed_payloads() {
             false,
         ),
         ("@container(axis: .inline)", Node, false),
+        ("@scroll_scope()", Node, false),
         (
             "@portal_host(space: .local, clip: .panel, modal: .surface)",
             Node,
@@ -1208,7 +1209,11 @@ fn all_seventeen_parenthesized_directives_have_typed_payloads() {
         let bare = format!("@{}", kind.name());
         let parsed = parse_directive(&bare, owner, standalone);
         assert_lossless(&parsed, &bare);
-        assert!(!parsed.is_ok(), "unparenthesized {bare}");
+        assert_eq!(
+            parsed.is_ok(),
+            kind == BuiltinDirective::ScrollScope,
+            "{bare}"
+        );
     }
     let source = "@foo(arg: { a: f\"{price:.2}\" })";
     let p = invalid(parse_directive_payload, source);
@@ -1581,7 +1586,7 @@ fn all_builtins_attach_through_the_module_entry_point() {
     let source = r#"@fret(1)
 @story("sample")
 component Preview(value: Number @deprecated(note: "use energy")) {
-    grid &board @container(axis: .size) @portal_host(space: .local, clip: .panel, modal: .local)
+    grid &board(@scroll_scope) @container(axis: .size) @portal_host(space: .local, clip: .panel, modal: .local)
         @focus(scope: .trap) @input_seat(.hud) @theme(apply: Game) {
         button &trigger @transition(prop: .opacity, duration: 30ms) @attach_to(&board) {
             @material(glow, params: { value: value })

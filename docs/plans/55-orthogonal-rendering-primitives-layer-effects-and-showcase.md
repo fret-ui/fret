@@ -17,7 +17,7 @@ Fret's `DrawList` already ships analytical multi-shadow & Oklab-gradient `SdfQua
 3. **Continuous-Curvature Squircle Corners (`corner_smoothing`), Single-Pass Gradient Text & Gradient Borders**:
    - `corner_smoothing: Ratio` (`0.0` exact circular arc, `0.6` G2 squircle) upgrades `SdfQuad` and `ClipBox` visual craft with zero extra passes.
    - Single-pass gradient fills on `GlyphRun` and `border_gradient` on `SdfQuad` reuse existing `Gradient` aux buffers with zero offscreen-layer cost.
-4. **Scroll-Driven Progress Binding (`scroll_progress_x` / `scroll_progress_y`)**:
+4. **Scroll-Driven Progress Binding (`scroll.progress_x` / `scroll.progress_y`)**:
    - Closes the [UI Semantics Matrix](../ui-semantics-matrix.md) backlog item: normalized `0.0..=1.0` scroll progress evaluated at paint/transform time (0 layout passes), pairing directly with `DstIn` scroll-edge fade masks and sticky chrome.
 5. **Expressive Showcase & Attributed Reference Examples**:
    - Proves the entire stack end-to-end with interactive examples and CPU/GPU parity goldens, including an interactive **Pixel Art Water Tracker** showcase inspired by Aadi Chowdhury's design (`https://x.com/AadiChowdhury7/status/2134355586468684206`), with clear source attribution preserved in example code and documentation.
@@ -42,7 +42,7 @@ Fret's `DrawList` already ships analytical multi-shadow & Oklab-gradient `SdfQua
 - Add optional `border_gradient` on `SdfQuad` (`sdf_quad.wgsl` + `fret-cpu`), reusing the existing gradient aux buffer for metallic/glowing/accent borders in the same single draw call.
 - Plumb all three properties cleanly through `fret-compiler`, `fret-loader`, `fret-data`, and `fret-core`, plus CPU/GPU parity tests.
 
-### `P55-W3`: Scroll-Driven Progress Binding (`scroll_progress_x` / `scroll_progress_y`) (`fret-core`, `fret-data`, `fret-compiler`)
+### `P55-W3`: Scroll-Driven Progress Binding (`scroll.progress_x` / `scroll.progress_y`) (`fret-core`, `fret-data`, `fret-compiler`)
 - Expose bounded, read-only normalized `0.0..=1.0` scroll progress projections for scroll viewports evaluated without triggering layout re-runs.
 - Verify 120Hz paint-only updates with zero layout passes and zero steady-state allocations; wire an example/recipe demonstrating auto-hiding `DstIn` top/bottom scroll-edge fade masks.
 

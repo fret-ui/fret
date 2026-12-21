@@ -438,17 +438,19 @@ fn container_axes(node: &SyntaxNode) -> impl Iterator<Item = ContainerAxisKeywor
         .flatten()
 }
 
-fn container_field(node: &SyntaxNode) -> Option<ast::PostfixField> {
+fn local_query_field(node: &SyntaxNode, root: QueryRoot) -> Option<ast::PostfixField> {
     let field = ast::PostfixField::cast(node.clone())?;
     let ast::Expr::Name(receiver) = field.receiver()? else {
         return None;
     };
-    (name(receiver.syntax()).as_deref() == Some(QueryRoot::Container.prefix())).then_some(field)
+    (name(receiver.syntax()).as_deref() == Some(root.prefix())).then_some(field)
 }
 
 fn query_hover(node: &SyntaxNode) -> Option<&'static QueryField> {
-    if let Some(field) = container_field(node) {
-        return AuthoringSchema::query_field(QueryRoot::Container, field.member()?.text());
+    for root in [QueryRoot::Container, QueryRoot::Scroll] {
+        if let Some(field) = local_query_field(node, root) {
+            return AuthoringSchema::query_field(root, field.member()?.text());
+        }
     }
     let query = ast::Query::cast(node.clone())?.path()?;
     let mut head = query.head();
@@ -669,7 +671,9 @@ impl DocumentIndex {
         let context = nearest_context(self, byte)?;
         let when = container_condition(&context, byte)?;
         let axes: Vec<_> = container_axes(when).collect();
-        let replace = if let Some(field) = parents(&context).find_map(container_field) {
+        let replace = if let Some(field) =
+            parents(&context).find_map(|node| local_query_field(node, QueryRoot::Container))
+        {
             let dot = ast::token(field.syntax(), K::Dot)?;
             if byte < dot.range().end as usize {
                 return None;
@@ -690,6 +694,26 @@ impl DocumentIndex {
         let items = AuthoringSchema::QUERY_FIELDS
             .iter()
             .filter(|field| axes.iter().any(|axis| axis.covers(**field)))
+            .collect();
+        Some((replace, items))
+    }
+
+    /// Completes the read-only progress fields on the retained scroll namespace.
+    pub fn scroll_query_completions(
+        &self,
+        byte: usize,
+    ) -> Option<(ByteSpan, Vec<&'static QueryField>)> {
+        let context = nearest_context(self, byte)?;
+        let field =
+            parents(&context).find_map(|node| local_query_field(node, QueryRoot::Scroll))?;
+        let dot = ast::token(field.syntax(), K::Dot)?;
+        if byte < dot.range().end as usize {
+            return None;
+        }
+        let replace = bytes(trimmed(field.syntax()).1);
+        let items = AuthoringSchema::QUERY_FIELDS
+            .iter()
+            .filter(|field| field.root == QueryRoot::Scroll)
             .collect();
         Some((replace, items))
     }
@@ -879,7 +903,10 @@ pub fn complete(
         items.retain(|item| item.label.starts_with(prefix));
         return items;
     }
-    if let Some((span, fields)) = index.container_query_completions(offset) {
+    if let Some((span, fields)) = index
+        .scroll_query_completions(offset)
+        .or_else(|| index.container_query_completions(offset))
+    {
         let prefix = index.source().get(span.start..offset).unwrap_or_default();
         return fields
             .into_iter()

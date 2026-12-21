@@ -226,6 +226,7 @@ impl Checker<'_> {
                 reach: None,
                 scope: Scope::Const,
                 pseudo: false,
+                scroll: false,
             };
             let Some(m) = self.program.modules.get(module) else {
                 continue;

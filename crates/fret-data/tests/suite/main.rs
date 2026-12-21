@@ -56,6 +56,7 @@ mod rest_binding;
 mod sandbox;
 mod schema_effectiveness;
 mod scoped_focus;
+mod scroll_queries;
 mod send_sync;
 #[cfg(feature = "source")]
 mod size_rich_wave2a;

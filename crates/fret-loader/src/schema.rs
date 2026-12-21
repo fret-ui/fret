@@ -582,6 +582,8 @@ macro_rules! impl_builtin_props {
             #[must_use]
             pub fn from_name(name: &str) -> Option<Self> {
                 match name {
+                    "translate_x" => Some(Self::X),
+                    "translate_y" => Some(Self::Y),
                     $($c_name => Some(Self::$c_var),)*
                     $($e_name => Some(Self::$e_var),)*
                     $($s_name => Some(Self::$s_var),)*
@@ -859,6 +861,16 @@ impl_builtin_props! {
 }
 
 impl BuiltinProp {
+    /// Whether this property can depend on scroll progress without changing layout.
+    pub const fn allows_scroll_progress(self) -> bool {
+        let caps = self.mod_caps();
+        // Visibility in v1 can suppress the layout box. Text ink is paint-only.
+        matches!(self, Self::Color)
+            || (!matches!(self, Self::Visible)
+                && caps != 0
+                && caps & !(CAP_PAINT | CAP_COMPOSITE | CAP_TRANSFORM) == 0)
+    }
+
     /// Required capability bitmask for overriding this property in skins, `Props<...>`, or `@mod`.
     #[must_use]
     pub const fn mod_caps(self) -> u8 {
@@ -2595,6 +2607,12 @@ const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
         description: "Expose the container's border-box size to `when` conditions. Each queried axis must have a definite size. `@portal` stops query lookup.",
     },
     DirectiveSchema {
+        name: "scroll_scope",
+        target: Target::Container,
+        arguments: &[],
+        description: "Expose the first scrollable descendant in tree order to paint, compositing, transforms, and material uniforms. `@portal` stops lookup.",
+    },
+    DirectiveSchema {
         name: "portal_host",
         target: Target::Container,
         arguments: &[
@@ -2779,6 +2797,8 @@ pub enum QueryRoot {
     Env,
     /// `container` reads a scoped layout container's dimensions.
     Container,
+    /// `scroll` reads a scroll host's normalized progress.
+    Scroll,
 }
 
 impl QueryRoot {
@@ -2788,6 +2808,7 @@ impl QueryRoot {
             Self::View => "$view",
             Self::Env => "$env",
             Self::Container => "container",
+            Self::Scroll => "scroll",
         }
     }
 
@@ -2796,7 +2817,7 @@ impl QueryRoot {
         match self {
             Self::View => Some(0),
             Self::Env => Some(1),
-            Self::Container => None,
+            Self::Container | Self::Scroll => None,
         }
     }
 }
@@ -2808,7 +2829,7 @@ pub struct QueryField {
     pub root: QueryRoot,
     /// Field name without the namespace.
     pub name: &'static str,
-    /// Operand slot in the namespace's token table or container axes.
+    /// Operand slot in the namespace's token table or axis projection.
     pub slot: u16,
     /// Built-in type ID in the expression ABI.
     pub type_id: u16,
@@ -2823,6 +2844,7 @@ impl QueryField {
             crate::TY_BOOL_ID => "Bool",
             crate::TY_NUMBER_ID => "Number",
             crate::TY_LENGTH_ID => "Length",
+            crate::TY_RATIO_ID => "Ratio",
             _ => "Value",
         }
     }
@@ -2856,8 +2878,8 @@ const fn query_field(
     }
 }
 
-use crate::{NULLABLE_TYPE_BIT, TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_STRING_ID};
-use QueryRoot::{Container, Env, View};
+use crate::{NULLABLE_TYPE_BIT, TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_RATIO_ID, TY_STRING_ID};
+use QueryRoot::{Container, Env, Scroll, View};
 
 const QUERY_FIELDS: &[QueryField] = &[
     query_field(View, "w", 0, TY_LENGTH_ID, "Viewport width."),
@@ -2974,6 +2996,20 @@ const QUERY_FIELDS: &[QueryField] = &[
         1,
         TY_LENGTH_ID,
         "Border-box height from the nearest `@container` that measures the block axis.",
+    ),
+    query_field(
+        Scroll,
+        "progress_x",
+        0,
+        TY_RATIO_ID,
+        "Horizontal scroll progress from 0 to 1, or 0 when there is no scroll range.",
+    ),
+    query_field(
+        Scroll,
+        "progress_y",
+        1,
+        TY_RATIO_ID,
+        "Vertical scroll progress from 0 to 1, or 0 when there is no scroll range.",
     ),
 ];
 
@@ -3101,6 +3137,34 @@ mod tests {
                 assert_ne!(prop.as_str(), other.as_str(), "duplicate prop name {name}");
             }
         }
+    }
+
+    #[test]
+    fn scroll_names_are_read_only_and_phase_checked() {
+        assert_eq!(QueryRoot::Scroll.prefix(), "scroll");
+        assert_eq!(QueryRoot::Scroll.token_binding(), None);
+        for (slot, name) in [(0, "progress_x"), (1, "progress_y")] {
+            assert_eq!(
+                AuthoringSchema::query_field(QueryRoot::Scroll, name).map(|field| (
+                    field.slot,
+                    field.type_id,
+                    field.type_name()
+                )),
+                Some((slot, TY_RATIO_ID, "Ratio"))
+            );
+        }
+        assert!(AuthoringSchema::query_field(QueryRoot::Scroll, "foo").is_none());
+        assert!(
+            AuthoringSchema::directive("scroll_scope")
+                .is_some_and(|schema| schema.arguments.is_empty())
+        );
+        assert!(BuiltinProp::Opacity.allows_scroll_progress());
+        assert!(BuiltinProp::Outline.allows_scroll_progress());
+        assert!(BuiltinProp::ColorMatrix.allows_scroll_progress());
+        assert!(BuiltinProp::Y.allows_scroll_progress());
+        assert!(!BuiltinProp::Border.allows_scroll_progress());
+        assert!(!BuiltinProp::FontSize.allows_scroll_progress());
+        assert!(!BuiltinProp::Visible.allows_scroll_progress());
     }
 
     #[test]

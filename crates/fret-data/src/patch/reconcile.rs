@@ -196,6 +196,15 @@ struct PreparedApply {
 }
 
 impl MountedBlueprint {
+    /// Publishes paint projections after the host settles scroll geometry.
+    #[doc(hidden)]
+    pub fn flush_scroll_progress(&mut self, tree: &mut UiTree, store: &DataStore) -> Result<()> {
+        if let Some(mount) = &mut self.mounted_bundle {
+            mount.flush_scroll_progress(tree, store)?;
+        }
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
         self.mounted_bundle

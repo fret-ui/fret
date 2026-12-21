@@ -577,8 +577,13 @@ impl<'a> Builder<'a> {
         match opcode {
             OP_LOAD_PSEUDO_STATE if ty == TY_BOOL_ID && b == 0 => {}
             OP_LOAD_TOKEN | OP_IS_PROVIDED => self.record_source(opcode, a, b, ty)?,
-            OP_LOAD_PARAM | OP_LOAD_EXTERN | OP_LOAD_STATE | OP_LOAD_CONTEXT
-            | OP_LOAD_CONTAINER | OP_LOAD_I18N
+            OP_LOAD_PARAM
+            | OP_LOAD_EXTERN
+            | OP_LOAD_STATE
+            | OP_LOAD_CONTEXT
+            | OP_LOAD_CONTAINER
+            | OP_LOAD_SCROLL_PROGRESS
+            | OP_LOAD_I18N
                 if b == 0 =>
             {
                 self.record_source(opcode, a, b, ty)?
@@ -1207,8 +1212,15 @@ impl Verification<'_> {
             OP_CONST_SCALAR | OP_CONST_COLOR => {
                 constant_ty(self.constants.get(usize::from(a))?, opcode)
             }
-            OP_LOAD_PARAM | OP_LOAD_EXTERN | OP_LOAD_STATE | OP_LOAD_CONTEXT
-            | OP_LOAD_CONTAINER | OP_LOAD_TOKEN | OP_LOAD_I18N | OP_IS_PROVIDED => {
+            OP_LOAD_PARAM
+            | OP_LOAD_EXTERN
+            | OP_LOAD_STATE
+            | OP_LOAD_CONTEXT
+            | OP_LOAD_CONTAINER
+            | OP_LOAD_SCROLL_PROGRESS
+            | OP_LOAD_TOKEN
+            | OP_LOAD_I18N
+            | OP_IS_PROVIDED => {
                 let index = self
                     .sources
                     .binary_search_by_key(&(opcode, a, b), |source| {

@@ -264,6 +264,9 @@ impl Owner {
             frames: Vec::new(),
             words,
         };
+        if bundle.reads_scroll_progress() {
+            owner.verify_scroll_sinks(bundle)?;
+        }
         let mut loop_groups = FxHashMap::<_, SmallVec<[usize; 1]>>::default();
         let mut scopes = SmallVec::<[(usize, usize); 8]>::new();
         for index in 0..owner.records.len() {
@@ -303,6 +306,104 @@ impl Owner {
             }
         }
         Ok(owner)
+    }
+
+    fn verify_scroll_sinks(&self, bundle: &FretBundle) -> Result<(), LoadError> {
+        use super::{scroll_queries::axes, style::PropKey};
+        use RomRecordTag::{Arg, DirectivePayload};
+
+        let mut parents = SmallVec::<[&Record; 16]>::new();
+        let mut scroll_guards = SmallVec::<[usize; 4]>::new();
+        for (index, record) in self.records.iter().enumerate() {
+            while parents.last().is_some_and(|parent| parent.end <= index) {
+                parents.pop();
+            }
+            while scroll_guards.last().is_some_and(|&end| end <= index) {
+                scroll_guards.pop();
+            }
+            let tag = record.tag;
+            let payload = self.payload(record);
+            let structural = match tag {
+                IF | IF_HANDLER | MATCH | MATCH_HANDLER | ARM | HANDLER_ARM => payload.get(..1),
+                FOR => payload.get(..2),
+                _ => None,
+            };
+            if structural.is_some_and(|ids| ids.iter().any(|&id| axes(bundle, id) != 0)) {
+                return Err(INVALID);
+            }
+
+            let guard = if tag == WHEN {
+                payload.first().copied()
+            } else {
+                None
+            };
+            if let Some(id) = guard.filter(|&id| axes(bundle, id) != 0) {
+                if !parents.last().is_some_and(|parent| {
+                    matches!(
+                        parent.tag,
+                        NODE_BODY | WHEN | OVERRIDE_PART | SKIN_LEAF_BODY
+                    )
+                }) || !bundle.dag(id).is_some_and(|dag| {
+                    dag.owner == self.id && dag.result_ty == fret_loader::TY_BOOL_ID
+                }) {
+                    return Err(INVALID);
+                }
+                scroll_guards.push(record.end);
+            }
+            let guarded = !scroll_guards.is_empty();
+            if guarded
+                && !matches!(
+                    tag,
+                    WHEN | PROPERTY
+                        | LET
+                        | PURE_ALIAS
+                        | DIRECTIVE
+                        | DIRECTIVE_ATTACHMENT
+                        | DirectivePayload
+                        | Arg
+                )
+            {
+                return Err(INVALID);
+            }
+            if guarded
+                && tag == DIRECTIVE_ATTACHMENT
+                && bundle.string(record.symbol) != Some("material")
+            {
+                return Err(INVALID);
+            }
+
+            for binding in self.refs(record) {
+                if (!guarded && axes(bundle, binding.dag) == 0)
+                    || (matches!(tag, LET | PURE_ALIAS) && axes(bundle, binding.dag) == 0)
+                    || (guard == Some(binding.dag) && bundle.string(binding.name) == Some("when"))
+                {
+                    continue;
+                }
+                let style = matches!(tag, PROPERTY | ACTUAL)
+                    && binding.slot.is_none()
+                    && binding
+                        .key
+                        .builtin()
+                        .is_some_and(fret_loader::schema::BuiltinProp::allows_scroll_progress);
+                let material = matches!(tag, DirectivePayload | Arg)
+                    && parents
+                        .iter()
+                        .rev()
+                        .find(|parent| parent.tag == DIRECTIVE_ATTACHMENT)
+                        .is_some_and(|parent| bundle.string(parent.symbol) == Some("material"))
+                    && (bundle.string(binding.name) == Some("@material:params")
+                        || guarded
+                            && binding.key == PropKey::Material
+                            && axes(bundle, binding.dag) == 0);
+                if !style && !material {
+                    return Err(INVALID);
+                }
+            }
+            if record.end > index + 1 {
+                parents.push(record);
+            }
+        }
+        Ok(())
     }
 
     fn named(
@@ -368,8 +469,20 @@ impl Owner {
     pub(super) fn directive_bindings(&self, index: usize) -> impl Iterator<Item = Binding> + '_ {
         self.children(index)
             .filter(|(_, record)| record.tag == RomRecordTag::DirectivePayload)
-            .flat_map(|(payload, _)| self.children(payload))
-            .flat_map(|(_, record)| self.refs(record))
+            .flat_map(|(payload, record)| {
+                self.refs(record).chain(
+                    self.children(payload)
+                        .flat_map(|(_, argument)| self.refs(argument)),
+                )
+            })
+    }
+
+    pub(super) fn node_directives(&self, index: usize) -> impl Iterator<Item = (usize, &Record)> {
+        self.children(index)
+            .filter(|(_, record)| record.tag == ACTUALS)
+            .flat_map(|(actuals, _)| self.children(actuals))
+            .chain(self.children(index))
+            .filter(|(_, record)| record.tag == DIRECTIVE_ATTACHMENT)
     }
 
     fn link_motion(

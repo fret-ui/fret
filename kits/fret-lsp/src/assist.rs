@@ -14,7 +14,7 @@ use fret_syntax::{
 use fret_tooling::{
     ByteSpan,
     catalog::{
-        AuthoringSchema, QueryRoot, TagScope, canonical_descriptor_property, descriptor_properties,
+        AuthoringSchema, TagScope, canonical_descriptor_property, descriptor_properties,
         source_property_key,
     },
     semantic::{CompletionKind, DocumentIndex, SymbolKind, SymbolSite, deprecation, documentation},
@@ -437,7 +437,11 @@ impl Assist<'_> {
                 .collect();
             return Some((span, items));
         }
-        if let Some((span, fields)) = self.document.container_query_completions(byte) {
+        if let Some((span, fields)) = self
+            .document
+            .scroll_query_completions(byte)
+            .or_else(|| self.document.container_query_completions(byte))
+        {
             let items = fields
                 .into_iter()
                 .map(|field| {
@@ -706,7 +710,7 @@ impl Assist<'_> {
         });
         let mut result: Vec<_> = AuthoringSchema::QUERY_FIELDS
             .iter()
-            .filter(|field| field.root != QueryRoot::Container)
+            .filter(|field| field.root.token_binding().is_some())
             .map(|field| {
                 let label = format!(
                     "{}.{}",

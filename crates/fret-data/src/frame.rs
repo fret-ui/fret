@@ -510,19 +510,27 @@ impl SurfaceFrame<'_> {
             input.catch_up_motion(self.tree);
             let _ = self.tree.resolve_keymap_deadlines();
         }
-        let publication = self
-            .store
-            .publish_mount_group(self.tree, mounts, Some(input), false);
+        let mut mounts: SmallVec<[_; 8]> = mounts.into_iter().collect();
+        let publication = self.store.publish_mount_group(
+            self.tree,
+            mounts.iter_mut().map(|mount| &mut **mount),
+            Some(input),
+            false,
+        );
         if let Some(epoch) = input.frame_epoch {
             self.tree
                 .flush_diagnostics(epoch, fret_core::FrameStage::Publication);
         }
         publication?;
         prune_controllers(self.tree);
-        Ok(self.finish(input, |input, tree, text| {
-            input.layout(tree, text);
-            None
-        }))
+        self.try_finish_with_layout(input, |frame| {
+            input.layout(frame.tree, frame.text);
+            frame.settle_container_metrics(input, SurfaceFrameInput::layout);
+            for mount in &mut mounts {
+                mount.flush_scroll_progress(frame.tree, frame.store)?;
+            }
+            Ok(None)
+        })
     }
 
     /// Presents an admitted frame with caller layout and an optional frame-local overlay.
@@ -639,6 +647,12 @@ impl SurfaceFrame<'_> {
                     Ok::<_, BlueprintError>(pending)
                 },
             )?;
+            for mount in &mut *mounts.0 {
+                mount.flush_scroll_progress(frame.tree, frame.store)?;
+            }
+            for bundle in &mut *mounts.1 {
+                bundle.flush_scroll_progress(frame.tree, frame.store)?;
+            }
             Ok(overlay(context))
         })
     }

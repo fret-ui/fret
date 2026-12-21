@@ -85,6 +85,7 @@ impl Checker<'_> {
                     owner: 0,
                     scope: Scope::Component,
                     pseudo: false,
+                    scroll: false,
                     reach: None,
                 };
                 for node in declaration.descendants().filter_map(ast::Node::cast) {

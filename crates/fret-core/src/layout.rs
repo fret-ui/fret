@@ -4088,6 +4088,9 @@ fn publish_layout(
             tree.mark_semantic_geometry(id);
         }
         on_layout(tree, id);
+        if tree.node_scrolls(id) || tree.scroll_progress_limits.contains_key(id) {
+            tree.publish_scroll_limit(id);
+        }
         if tree.scroll_offsets.contains_key(id) {
             tree.reclamp_scroll(id);
         }

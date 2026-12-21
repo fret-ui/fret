@@ -743,6 +743,7 @@ tree_columns! {
             => "Returns the horizontal and vertical logical scroll offsets at full precision." scroll_offset_f64 -> [f64; 2] [copied, unwrap_or_default],
         pub(crate) scroll_scene_origins: SparseSecondaryMap<NodeId, [f64; 2]>,
         pub(crate) scroll_content_extents: SparseSecondaryMap<NodeId, [f32; 2]>,
+        pub(crate) scroll_progress_limits: SparseSecondaryMap<NodeId, [f32; 2]>,
         viewport_contents: SparseSecondaryMap<NodeId, [f32; 2]>,
         surface_paint: SparseSecondaryMap<NodeId, SurfacePaint>,
         viewport_shrink: SparseSecondaryMap<NodeId, f32>,
@@ -770,6 +771,7 @@ tree_columns! {
     sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, anim_frame_requests, }
     fields {
         pub(crate) document_selections: Vec<crate::text::ActiveDocument>,
+        pub(crate) scroll_changes: crate::layout::scroll::ScrollChanges,
         pub(crate) links: SlotMap<NodeId, NodeLinks>,
         keyed_nodes: FxHashMap<SmolStr, SmallVec<[NodeId; 1]>>,
         child_order_scratch: FxHashSet<NodeId>,
@@ -1086,7 +1088,9 @@ impl UiTree {
             self.finished_editing.extract_if(matches);
         pub(crate) fn reset_scroll(&mut self, id: NodeId) -> () = {
             self.stop_scroll_motion(id);
-            let scrolled = self.scroll_offsets.remove(id).is_some() | self.scroll_scene_origins.remove(id).is_some();
+            let offset_changed = self.scroll_offsets.remove(id).is_some();
+            if offset_changed { self.scroll_changes.record(id); }
+            let scrolled = offset_changed | self.scroll_scene_origins.remove(id).is_some();
             self.scroll_geometry_changed(id, scrolled);
         };
         /// Invalidates text measurements when the caller changes the font database.
@@ -1660,6 +1664,7 @@ impl UiTree {
         self.nonzero_z_children.contains_key(parent)
     }
     fn children_changed(&mut self, parents: impl IntoIterator<Item = NodeId>) {
+        self.scroll_changes.topology_changed();
         self.invalidate_paint_order();
         for parent in parents {
             self.refresh_document_spans_in(parent);
@@ -2045,6 +2050,10 @@ impl UiTree {
             return false;
         }
         let new = self.styles.keys(id, self.layout.direction(id));
+        if old.scroll_axes != new.scroll_axes || old.order.0 != new.order.0 {
+            self.scroll_changes.topology_changed();
+            self.publish_scroll_limit(id);
+        }
         if old.foreground != new.foreground {
             self.invalidate_projected_foreground(id);
         }
