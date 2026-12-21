@@ -1574,7 +1574,7 @@ EXISTING_LITERAL_SEAMS = {
             "SmolStr >, matched : FuzzyMatch"
         ),
     },
-    "crates/fret-base/src/controls/form.rs": {
+    "crates/fret-base/src/controls/form/validation.rs": {
         "ValidationKey": "control : ControlId, binding_generation : u32, validation_generation : u64",
     },
     "crates/fret-base/src/controls/toasts.rs": {
@@ -1792,13 +1792,15 @@ EXISTING_LITERAL_SEAMS = {
             "Option < bool >, dismiss_on_wheel : Option < bool >, command : Option < Arc < CommandContext > >"
         ),
     },
-    "crates/fret-core/src/behaviors/motion.rs": {
+    "crates/fret-core/src/behaviors/motion/easing.rs": {
+        "TransitionSpec": "duration : f32, curve : Curve",
+    },
+    "crates/fret-core/src/behaviors/motion/timeline.rs": {
         "Animation": (
             "duration : f32, delay : f32, curve : Curve, fill : AnimationFill, iterations : "
             "AnimationIterations, direction : AnimationDirection, essential : bool, tracks : Vec < "
             "KeyframeTrack >, markers : Vec < AnimationMarker >"
         ),
-        "TransitionSpec": "duration : f32, curve : Curve",
     },
     "crates/fret-core/src/behaviors/motion/flip.rs": {
         "FlipState": "bounds : Rect, velocity : [ f32 ; 4 ]",
