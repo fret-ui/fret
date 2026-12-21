@@ -114,7 +114,7 @@ fret-bindgen = { path = "../fret/kits/fret-bindgen" }
 
 In `build.rs`, list every source file and manifest. Add new modules to the list as the project grows.
 
-```rust
+```rust,no_run
 use std::{env, fs, path::PathBuf};
 use fret_bindgen::{Options, generate};
 use fret_data::UiBlueprint;
@@ -136,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Include the generated module at crate scope in `src/main.rs`.
 
-```rust
+```rust,ignore
 include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
 fn main() {

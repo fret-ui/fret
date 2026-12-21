@@ -176,7 +176,7 @@ fn main() {
         surface.mounted().unwrap().tag(node) == Some(DATA_GRID_TAG.tag)
     });
     let controller = &mut tables.get_mut(table).unwrap().table;
-    assert_eq!(controller.row_height(), 28.);
+    assert_eq!(controller.row_height(), 32.);
     controller
         .set_columns(vec![ColumnDef::new("name", 160.)])
         .unwrap();
@@ -194,10 +194,10 @@ fn main() {
     assert!(tiles.item_at(Cell::new(0, 0)).is_some());
     tiles.set_viewport([288., 108.]).unwrap();
     assert_eq!(tiles.lanes(), 4);
-    assert!(surface.store.set_typed(row_height, 30_i64));
+    assert!(surface.store.set_typed(row_height, 36_i64));
     assert!(surface.store.set_typed(tile_width, 96_i64));
     step(&mut surface, &mut tables, &mut grids);
-    assert_eq!(tables.get(table).unwrap().table.row_height(), 30.);
+    assert_eq!(tables.get(table).unwrap().table.row_height(), 36.);
     let tiles = grids.get(grid).unwrap();
     assert_eq!(tiles.lanes(), 3);
     assert!(tiles.item_at(Cell::new(0, 0)).is_some());
