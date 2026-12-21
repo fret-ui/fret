@@ -412,7 +412,9 @@ async fn workspace_and_reachable_dependency_manifest_errors_keep_their_locations
     lsp.open(&entry, 1, main).await;
     let issues = lsp.diagnostics(&workspace_uri, None).await;
     assert!(
-        issues.iter().any(|issue| issue["code"] == "E608"
+        issues.iter().any(|issue| issue["code"] == "unknown_lint"
+            && issue["severity"] == 2
+            && issue["data"]["rule"] == "unknown_lint"
             && issue["message"].as_str().unwrap().contains("not_a_real_lint")),
         "{issues:?}"
     );
