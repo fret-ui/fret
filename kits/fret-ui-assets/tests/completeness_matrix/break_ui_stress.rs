@@ -1,15 +1,16 @@
 //! Deliverable 3B: `Break-UI` Worst-Case Stress Suite across App, Studio, and Game:
 //! - 120+ character unbroken strings (long filenames / URLs / IDs)
 //! - Mixed CJK / Latin / RTL / emoji strings at `1.0x` and `2.0x` text scale
-//! - Boundary cardinality (`0`, `1`, and `1,024` virtualized rows)
-//! - Extreme narrow/short containers (`420px` narrow split / `180px` short dock panel)
-//! - Mid-animation `Escape` / pointer-cancel interrupts with clean focus return & zero wake leaks.
+//! - Boundary cardinality (`0`, `1`, and `1,024` virtualized rows with tail scroll & interaction)
+//! - Extreme narrow/short containers (`420px` narrow split / `180px` short dock with real clip,
+//!   hit-test, pointer, and keyboard activation checks)
+//! - Mid-animation `Escape` / pointer-cancel interrupts verified while motion is actively running.
 
 use std::time::Duration;
 
 use fret_core::{
-    InputEvent, KeyCode, PointerButton, PointerId, PseudoState, layout::Direction,
-    semantics::SemanticsRole,
+    InputEvent, KeyCode, PointerButton, PointerId, PseudoState, WakeDemand, input::NavDirection,
+    layout::Direction, semantics::SemanticsRole,
 };
 use fret_data::{
     DataStore, UiValue, ValueKey,
@@ -20,12 +21,13 @@ use fret_data::{
 use fret_test::{Finder, FretTester};
 
 use super::{
-    assert_clean_at, assert_wake_parked, find_button, maybe_save_proof_png, pointer_center,
-    press_key_up,
+    assert_clean_at, assert_text_present, assert_wake_parked, assert_within_clip_and_hit_testable,
+    drained_action_names, find_button, is_descendant_of, is_text_painted, maybe_save_proof_png,
+    pointer_center, press_key, press_key_up,
 };
 use crate::craft_harness::{
     APP_FONTS, SceneBuilder, compile_scene, only, pin_fonts, record, rects_overlap,
-    required_bounds, set_fixture_locale, surface_environment,
+    required_bounds, required_text, set_fixture_locale, surface_environment,
 };
 
 #[test]
@@ -135,40 +137,51 @@ export component Scene() {
 "#;
     let mut ui = SceneBuilder::new(empty_and_single, [560, 860]).mount();
     assert_clean_at(&mut ui, [560, 860], 1.0, "0/1 cardinality stress");
+    // P2-19: Explicitly verify single-item `"Only item"` and empty-state copy actually render!
+    assert_text_present(&ui, "No items", "0 cardinality EmptyState");
+    assert_text_present(&ui, "Only item", "1 cardinality DataTable single item");
 
     // 1,024-row virtualized Studio LogConsole backed by VirtualAdapterSnapshot.
     let virtual_source = r#"@fret(1)
 import { LogConsole, LogEntry, StudioTokens, studio_dark } from "@fret_ui/studio"
 extern readonly window: VirtualAdapter<LogEntry> = "stress.logs"
+action log_picked(String)
 export component Scene() {
     col(w: 100%, h: 100%, bg: $StudioTokens.surface.panel) @theme(apply: studio_dark) {
-        LogConsole(w: 100%, view_height: 180dp, adapter: window)
+        LogConsole(w: 100%, view_height: 180dp, adapter: window) {
+            on select(key) => emit log_picked(f"{key}")
+        }
     }
 }
 "#;
-    let rows: Vec<_> = (0..1024u64)
-        .map(|idx| {
-            let value = record([
-                ("id", idx.into()),
-                ("message", format!("Log entry #{idx}").into()),
-                ("level", 0u64.into()),
-                ("level_label", UiValue::Null),
-                ("time", "12:00".into()),
-                ("detail", format!("Detail {idx}").into()),
-                ("repeats", 1.into()),
-            ]);
-            (ValueKey::U64(idx), value)
-        })
-        .collect();
-    let snapshot =
-        VirtualAdapterSnapshot::new(1, 1, rows, 0..24, VirtualRowSize::Fixed(24.0)).unwrap();
+    let make_row = |idx: u64| {
+        let value = record([
+            ("id", idx.into()),
+            ("message", format!("Log entry #{idx}").into()),
+            ("level", 0u64.into()),
+            ("level_label", UiValue::Null),
+            ("time", "12:00".into()),
+            ("detail", format!("Detail {idx}").into()),
+            ("repeats", 1.into()),
+        ]);
+        (ValueKey::U64(idx), value)
+    };
+    let initial_rows: Vec<_> = (0..1024u64).map(make_row).collect();
+    let initial_snapshot = VirtualAdapterSnapshot::new(
+        1,
+        1,
+        initial_rows.clone(),
+        0..24,
+        VirtualRowSize::Fixed(24.0),
+    )
+    .unwrap();
     let mut adapters = VirtualAdapters::default();
-    adapters.insert("stress.logs", snapshot).unwrap();
+    adapters.insert("stress.logs", initial_snapshot).unwrap();
 
     let module = compile_scene(virtual_source, "virtual_1024");
     let mut store = DataStore::new();
     set_fixture_locale(&mut store, Direction::Ltr);
-    let size = [560.0, 260.0];
+    let size = [560.0, 280.0];
     let env = surface_environment(size).with(|e| e.reduced_motion = Some(true));
     let mut v_ui = FretTester::mount_compiled(
         module,
@@ -188,12 +201,79 @@ export component Scene() {
     v_ui.set_screen_overlay(true);
     v_ui.pump_until_settled().unwrap();
 
+    // P2-19: Verify bounded materialization AND non-empty initial rows actually rendered!
+    let node_count = v_ui.tree.node_ids().count();
     assert!(
-        v_ui.tree.node_ids().count() < 512,
-        "1024-row virtual LogConsole materialized too many nodes: {}",
-        v_ui.tree.node_ids().count()
+        node_count < 512,
+        "1024-row virtual LogConsole materialized too many nodes: {node_count}"
     );
-    assert_clean_at(&mut v_ui, [560, 260], 1.0, "1024-row virtual LogConsole");
+    let initial_rendered = (0..24u64)
+        .filter(|idx| is_text_painted(&v_ui, &format!("Log entry #{idx}")))
+        .count();
+    assert!(
+        initial_rendered >= 4,
+        "1024-row virtual LogConsole rendered only {initial_rendered} initial rows (expected >=4)"
+    );
+    assert_text_present(&v_ui, "Log entry #0", "virtual LogConsole initial head");
+    assert!(
+        !is_text_painted(&v_ui, "Log entry #1023"),
+        "tail row #1023 should not be materialized before scrolling to tail"
+    );
+    assert_clean_at(&mut v_ui, [560, 280], 1.0, "1024-row virtual LogConsole");
+
+    // P2-19: Scroll the virtual viewport to the tail AND advance the virtual adapter window to
+    // the final slice (1000..1024), verifying Log entry #1023 renders, is visible, and responds
+    // to pointer activation!
+    let tail_snapshot =
+        VirtualAdapterSnapshot::new(1, 2, initial_rows, 1000..1024, VirtualRowSize::Fixed(24.0))
+            .unwrap();
+    v_ui.with_mount(|_, _, _, mount| mount.set_virtual_adapter("stress.logs", tail_snapshot))
+        .unwrap()
+        .unwrap();
+    let scroll_node = v_ui
+        .tree
+        .node_ids()
+        .find(|&id| {
+            v_ui.tree.is_painted(id)
+                && v_ui
+                    .tree
+                    .semantic_node(id)
+                    .is_some_and(|s| s.role == SemanticsRole::ScrollView)
+        })
+        .expect("missing LogConsole ScrollView");
+    let _ = v_ui
+        .tree
+        .set_scroll_offset(scroll_node, [0.0, 24.0 * 1024.0]);
+    v_ui.pump_until_settled().unwrap();
+
+    let tail_text = required_text(&v_ui, "Log entry #1023");
+    let tail_row = v_ui.tree.parent(tail_text).unwrap_or(tail_text);
+    assert_within_clip_and_hit_testable(
+        &v_ui,
+        tail_row,
+        [560, 280],
+        "virtual LogConsole tail row #1023",
+    );
+    let _ = v_ui.take_output();
+    let tail_pt = pointer_center(&v_ui, tail_text);
+    v_ui.dispatch(InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point: tail_pt,
+        button: PointerButton::Primary,
+    });
+    v_ui.dispatch(InputEvent::PointerUp {
+        id: PointerId::Mouse,
+        point: tail_pt,
+        button: PointerButton::Primary,
+    });
+    v_ui.pump_until_settled().unwrap();
+    let actions = drained_action_names(&mut v_ui);
+    assert!(
+        actions
+            .iter()
+            .any(|(name, arg)| name == "log_picked" && arg.as_deref() == Some("1023")),
+        "clicking virtual tail row Log entry #1023 did not emit select(1023): {actions:?}"
+    );
 }
 
 #[test]
@@ -206,14 +286,21 @@ import {
 
 export component Scene() {
     state tab: RowKey? = 1u64
+    state tool: RowKey? = 1u64
     state exposure: Number? = 2.4
     col(w: 100vw, h: 100vh, bg: $StudioTokens.surface.panel, color: $StudioTokens.text.primary, text_style: $StudioTokens.font.body)
         @theme(apply: studio_dark) {
         DockTabBar(active <=> tab, tabs: [{ id: 1u64, label: "Inspector" }, { id: 2u64, label: "Console" }])
-        ToolStrip(tools: [
-            { id: 1u64, label: "Select", shortcut: null, checked: null },
-            { id: 2u64, label: "Move", shortcut: null, checked: null },
-        ])
+        ToolStrip(
+            active_key: tool,
+            exclusive: true,
+            tools: [
+                { id: 1u64, label: "Select", shortcut: null, checked: null },
+                { id: 2u64, label: "Move", shortcut: null, checked: null },
+            ],
+        ) {
+            on activate(id) => set tool = id
+        }
         SplitPanel(w: 100%, h: 1fr, value: 0.45) {
             fill first {
                 InspectorSection(label: "Transform", expanded: true) {
@@ -234,7 +321,8 @@ export component Scene() {
     }
 }
 "#;
-    let mut narrow = SceneBuilder::new(narrow_studio, [420, 460])
+    let narrow_vp = [420, 460];
+    let mut narrow = SceneBuilder::new(narrow_studio, narrow_vp)
         .font_scale(2.0)
         .mount();
     maybe_save_proof_png(&mut narrow, "studio-break-ui-narrow-2x.png");
@@ -248,12 +336,54 @@ export component Scene() {
             );
         }
     }
-    let select_btn = required_bounds(&narrow, find_button(&narrow, "Select"));
-    let move_btn = required_bounds(&narrow, find_button(&narrow, "Move"));
-    assert!(select_btn.width > 0.0 && select_btn.height > 0.0);
+
+    // P2-20: Verify targets lie within effective clip rects, are hit-testable, AND actually
+    // change tab/tool state on REAL pointer AND keyboard activation!
+    let select_node = find_button(&narrow, "Select");
+    let move_node = find_button(&narrow, "Move");
+    let select_btn =
+        assert_within_clip_and_hit_testable(&narrow, select_node, narrow_vp, "narrow Select");
+    let move_btn =
+        assert_within_clip_and_hit_testable(&narrow, move_node, narrow_vp, "narrow Move");
     assert!(!rects_overlap(select_btn, move_btn, 0.5));
 
-    let short_dock = SceneBuilder::new(narrow_studio, [420, 180]).mount();
+    // Real pointer activation changes active tool from Select -> Move.
+    assert!(
+        narrow
+            .tree
+            .pseudo_state(select_node)
+            .contains(PseudoState::CHECKED)
+    );
+    narrow
+        .click(
+            &Finder::Label("Move").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+    narrow.pump_until_settled().unwrap();
+    assert!(
+        narrow
+            .tree
+            .pseudo_state(find_button(&narrow, "Move"))
+            .contains(PseudoState::CHECKED),
+        "narrow 420px 2x: clicking Move tool did not switch active tool"
+    );
+
+    // Real keyboard navigation switches tool back Move -> Select.
+    press_key_up(&mut narrow, KeyCode::Arrow(NavDirection::Left));
+    press_key_up(&mut narrow, KeyCode::Space);
+    narrow.pump_until_settled().unwrap();
+    assert!(
+        narrow
+            .tree
+            .pseudo_state(find_button(&narrow, "Select"))
+            .contains(PseudoState::CHECKED),
+        "narrow 420px 2x: keyboard activation did not switch tool back to Select"
+    );
+
+    // Short 180px dock stress: verify clip + hit-test + pointer & keyboard tab switching!
+    let short_vp = [420, 180];
+    let mut short_dock = SceneBuilder::new(narrow_studio, short_vp).mount();
     for node in short_dock.tree.node_ids() {
         if let Some(rect) = short_dock.tree.visual_bounds(node) {
             assert!(
@@ -264,14 +394,51 @@ export component Scene() {
             );
         }
     }
-    let tab = required_bounds(
+    let inspector_tab = only(
         &short_dock,
-        only(
-            &short_dock,
-            Finder::Label("Inspector").and(Finder::Role(SemanticsRole::Tab)),
-        ),
+        Finder::Label("Inspector").and(Finder::Role(SemanticsRole::Tab)),
     );
-    assert!(tab.width > 0.0 && tab.height > 0.0);
+    let console_tab = only(
+        &short_dock,
+        Finder::Label("Console").and(Finder::Role(SemanticsRole::Tab)),
+    );
+    assert_within_clip_and_hit_testable(
+        &short_dock,
+        inspector_tab,
+        short_vp,
+        "short dock Inspector tab",
+    );
+    assert_within_clip_and_hit_testable(
+        &short_dock,
+        console_tab,
+        short_vp,
+        "short dock Console tab",
+    );
+    // Pointer click activates Console tab.
+    short_dock
+        .click(
+            &Finder::Label("Console").and(Finder::Role(SemanticsRole::Tab)),
+            true,
+        )
+        .unwrap();
+    short_dock.pump_until_settled().unwrap();
+    assert!(
+        short_dock
+            .tree
+            .pseudo_state(console_tab)
+            .contains(PseudoState::SELECTED),
+        "short 180px dock: pointer click did not activate Console tab"
+    );
+    // Keyboard ArrowLeft switches back to Inspector tab.
+    press_key_up(&mut short_dock, KeyCode::Arrow(NavDirection::Left));
+    short_dock.pump_until_settled().unwrap();
+    assert!(
+        short_dock
+            .tree
+            .pseudo_state(inspector_tab)
+            .contains(PseudoState::SELECTED),
+        "short 180px dock: keyboard navigation did not switch tab back to Inspector"
+    );
 }
 
 #[test]
@@ -311,48 +478,91 @@ export component Scene() {
     let mut ui = SceneBuilder::new(source, [640, 420])
         .reduced_motion(false)
         .mount();
+    assert_wake_parked(&mut ui, "initial mid-animation interrupt fixture");
 
-    for trigger_label in [
-        "Launch dialog",
-        "Launch popover",
-        "Launch menu",
-        "Launch palette",
+    // P1-3: Assert closed -> mounted & actively animating (WakeDemand != Parked) BEFORE Escape,
+    // then assert clean wake parking, exit cleanup (content no longer painted), and focus return!
+    for (trigger_label, overlay_text) in [
+        ("Launch dialog", "Interruptible dialog"),
+        ("Launch popover", "Interruptible popover"),
+        ("Launch menu", "Action one"),
+        ("Launch palette", "Quick jump"),
     ] {
+        assert!(
+            !is_text_painted(&ui, overlay_text),
+            "{trigger_label}: overlay {overlay_text:?} should start closed"
+        );
         let trigger = find_button(&ui, trigger_label);
         ui.click(
             &Finder::Label(trigger_label).and(Finder::Role(SemanticsRole::Button)),
             true,
         )
         .unwrap();
-        ui.pump(Duration::from_millis(48)).unwrap();
+        ui.pump(Duration::from_millis(16)).unwrap();
+
+        assert_text_present(
+            &ui,
+            overlay_text,
+            &format!("{trigger_label} mounted open before mid-animation Escape"),
+        );
+        let now_ns = ui.tree.frame_monotonic_ns();
+        let demand = ui.tree.surface_wake_demand(ui.root(), now_ns).demand;
+        assert_ne!(
+            demand,
+            WakeDemand::Parked,
+            "P1-3: {trigger_label} enter animation was NOT actively running before Escape interrupt (demand={demand:?})"
+        );
+
         press_key_up(&mut ui, KeyCode::Escape);
         assert_wake_parked(&mut ui, &format!("mid-animation Escape {trigger_label}"));
+        assert!(
+            !is_text_painted(&ui, overlay_text),
+            "{trigger_label}: overlay {overlay_text:?} did not clean up after mid-animation Escape"
+        );
         let focused = ui.tree.focused();
         assert!(
-            focused.is_some_and(|f| {
-                std::iter::successors(Some(f), |&n| ui.tree.parent(n)).any(|n| n == trigger)
-            }),
+            focused.is_some_and(|f| is_descendant_of(&ui, f, trigger)),
             "{trigger_label}: focus did not return cleanly after mid-animation Escape (focused={focused:?}, trigger={trigger:?})"
         );
     }
 
+    // PointerCancel mid-press/transition interrupt: verify active press + clean cancel recovery.
     let pop_trigger = find_button(&ui, "Launch popover");
     let pt = pointer_center(&ui, pop_trigger);
+    ui.dispatch(InputEvent::PointerMove {
+        id: PointerId::Mouse,
+        point: pt,
+        delta: [0.0, 0.0],
+    });
     ui.dispatch(InputEvent::PointerDown {
         id: PointerId::Mouse,
         point: pt,
         button: PointerButton::Primary,
     });
-    ui.pump(Duration::from_millis(24)).unwrap();
+    ui.pump(Duration::from_millis(16)).unwrap();
+    assert!(
+        ui.tree
+            .pseudo_state(pop_trigger)
+            .contains(PseudoState::ACTIVE),
+        "P1-3: trigger did not enter :pressed before PointerCancel"
+    );
     ui.dispatch(InputEvent::PointerCancel {
         id: PointerId::Mouse,
     });
-    ui.pump(Duration::from_millis(24)).unwrap();
+    ui.pump(Duration::from_millis(16)).unwrap();
     assert!(
         !ui.tree
             .pseudo_state(pop_trigger)
             .contains(PseudoState::ACTIVE),
         "PointerCancel left trigger stuck in :pressed"
     );
+    assert!(
+        !is_text_painted(&ui, "Interruptible popover"),
+        "PointerCancel must not leave popover open"
+    );
     assert_wake_parked(&mut ui, "pointer-cancel interrupt");
+
+    // Ensure Tab focus remains alive after interrupts.
+    press_key(&mut ui, KeyCode::Tab);
+    assert!(ui.tree.focused().is_some());
 }

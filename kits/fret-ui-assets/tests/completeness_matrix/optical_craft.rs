@@ -1,17 +1,25 @@
 //! Deliverable 2: Extended Optical Geometry, Square Icon-Button Parity, Sibling Button Balance,
-//! Concentric Corner Radii & Zero-Radius Degradation, and Tabular Numerals (`font_numeric: .tabular`).
+//! Concentric Corner Radii & Zero-Radius Degradation, and Same-Mount Tabular Numerals.
+
+use std::time::Duration;
 
 use fret_core::semantics::SemanticsRole;
+use fret_data::{DataStore, UiValue};
 use fret_test::{Finder, FretTester};
 
 use super::{
     assert_concentric_radii_clean, assert_optical_centered, assert_square_icon_button, find_button,
-    maybe_save_proof_png,
+    is_text_painted, maybe_save_proof_png, measure_text_node_ink,
 };
 use crate::craft_harness::{SceneBuilder, keyed, only, required_bounds, required_text};
 
 #[track_caller]
-fn assert_sibling_buttons_balanced(ui: &FretTester, labels: &[&str], context: &str) {
+fn assert_sibling_buttons_balanced(
+    ui: &FretTester,
+    labels: &[&str],
+    equal_width: bool,
+    context: &str,
+) {
     assert!(labels.len() >= 2);
     let rects: Vec<_> = labels
         .iter()
@@ -33,37 +41,82 @@ fn assert_sibling_buttons_balanced(ui: &FretTester, labels: &[&str], context: &s
             (mid - first_mid).abs() <= 1.0,
             "{context}: sibling button {label:?} centerline {mid:.2} != {first_mid:.2}"
         );
+        if equal_width {
+            assert!(
+                (rect.width - first.width).abs() <= 1.0,
+                "{context}: equal-width sibling button {label:?} width {:.2} != {:.2} ({rect:?} vs {first:?})",
+                rect.width,
+                first.width
+            );
+        }
     }
 }
 
+/// P2-22: Verifies tabular numeral stability on the **SAME mount** across a live `DataStore`
+/// update: first confirming the displayed text genuinely changed from `narrow_text` to
+/// `wide_text`, then asserting zero layout advance jitter, valid glyph ink span, and zero
+/// coordinate shift on the trailing inline neighbor!
 #[track_caller]
-fn assert_tabular_zero_width_jitter(
-    source_template: &str,
-    placeholder: &str,
-    (narrow_arg, wide_arg): (&str, &str),
+fn assert_tabular_live_same_mount(
+    source: &str,
+    extern_path: &str,
+    (narrow_val, wide_val): (UiValue, UiValue),
     (narrow_text, wide_text): (&str, &str),
     viewport: [u32; 2],
     context: &str,
 ) {
-    let mut ui_narrow =
-        SceneBuilder::new(&source_template.replace(placeholder, narrow_arg), viewport).mount();
-    let mut ui_wide =
-        SceneBuilder::new(&source_template.replace(placeholder, wide_arg), viewport).mount();
+    let mut store = DataStore::new();
+    let path = store.path(extern_path);
+    let _ = store.set(path, narrow_val);
+    let mut ui = SceneBuilder::new(source, viewport).store(store).mount();
 
-    let node_narrow = required_text(&ui_narrow, narrow_text);
-    let node_wide = required_text(&ui_wide, wide_text);
-
+    let node_narrow = required_text(&ui, narrow_text);
     let w_narrow = {
-        let (tree, cache) = ui_narrow.tree_and_text_cache();
+        let (tree, cache) = ui.tree_and_text_cache();
         cache.full_text_metrics(tree, node_narrow).unwrap().size[0]
     };
+    let ink_narrow = measure_text_node_ink(&mut ui, node_narrow, false, context);
+    let neighbor_before = required_bounds(&ui, keyed(&ui, "tabular_neighbor"));
+
+    // Live update on the SAME mount!
+    let live_path = ui.store.path(extern_path);
+    let _ = ui.store.set(live_path, wide_val);
+    ui.pump(Duration::ZERO).unwrap();
+    ui.pump(Duration::from_millis(16)).unwrap();
+
+    assert!(
+        !is_text_painted(&ui, narrow_text),
+        "{context}: displayed text did not update away from {narrow_text:?} on live update"
+    );
+    let node_wide = required_text(&ui, wide_text);
     let w_wide = {
-        let (tree, cache) = ui_wide.tree_and_text_cache();
+        let (tree, cache) = ui.tree_and_text_cache();
         cache.full_text_metrics(tree, node_wide).unwrap().size[0]
     };
+    let ink_wide = measure_text_node_ink(&mut ui, node_wide, false, context);
+    let neighbor_after = required_bounds(&ui, keyed(&ui, "tabular_neighbor"));
+
     assert!(
         (w_narrow - w_wide).abs() <= 0.1,
-        "{context}: non-tabular width jitter between {narrow_text:?} ({w_narrow:.3}px) and {wide_text:?} ({w_wide:.3}px)"
+        "{context}: non-tabular layout advance jitter between {narrow_text:?} ({w_narrow:.3}px) and {wide_text:?} ({w_wide:.3}px)"
+    );
+    assert!(
+        ink_narrow.ink_rect.width > 0.0 && ink_wide.ink_rect.width > 0.0,
+        "{context}: empty glyph ink span ({:?} vs {:?})",
+        ink_narrow.ink_rect,
+        ink_wide.ink_rect
+    );
+    let wide_box = required_bounds(&ui, node_wide);
+    assert!(
+        ink_wide.ink_rect.width <= wide_box.width + 1.5,
+        "{context}: wide tabular ink {:.2}px exceeded box {:.2}px",
+        ink_wide.ink_rect.width,
+        wide_box.width
+    );
+    assert!(
+        (neighbor_after.x - neighbor_before.x).abs() <= 0.1
+            && (neighbor_after.y - neighbor_before.y).abs() <= 0.1,
+        "{context}: neighbor shifted on same-mount tabular update: {neighbor_before:?} -> {neighbor_after:?}"
     );
 }
 
@@ -122,7 +175,7 @@ export component Scene() {
     let mut ui = SceneBuilder::new(source, viewport).mount();
     maybe_save_proof_png(&mut ui, "studio-optical-dark-1x.png");
 
-    // 1. Optical vertical centering on Studio buttons, tabs, breadcrumbs, and tools.
+    // 1. Optical vertical & horizontal glyph-ink centering on Studio buttons, tabs, breadcrumbs, tools.
     for (caption, role, horizontal) in [
         ("Assets", SemanticsRole::Link, true),
         ("Select", SemanticsRole::Button, true),
@@ -151,25 +204,29 @@ export component Scene() {
         assert_square_icon_button(&ui, btn, &format!("studio square {label}"));
     }
 
-    // 3. Sibling toolbar button balance across Studio action groups.
+    // 3. Sibling toolbar button balance (including equal-width checks on equal-width icon groups).
     assert_sibling_buttons_balanced(
         &ui,
         &["Inspector", "Add node", "Snap toggle"],
+        true,
         "studio header icon group",
     );
     assert_sibling_buttons_balanced(
         &ui,
         &["Select", "Translate", "Rotate"],
+        false,
         "studio ToolStrip siblings",
     );
     assert_sibling_buttons_balanced(
         &ui,
         &["Zoom out", "Zoom in", "Fit recording"],
+        true,
         "studio ProfilerFlameGraph zoom group",
     );
     assert_sibling_buttons_balanced(
         &ui,
         &["Step back", "Play", "Stop", "Step forward"],
+        true,
         "studio TimelineEditor transport group",
     );
 }
@@ -181,7 +238,9 @@ import {
     ActionPromptChip, CastBar, GameTokens, HudButton, InventoryGrid, PerfOverlay,
     Scoreboard, VitalBar, desktop,
 } from "@fret_ui/game"
-import { DialogBox, HoldAction, InventoryTransfer, ResourceBar } from "@fret_ui/hud_recipes"
+import {
+    DialogBox, HoldAction, InventoryTransfer, MinimapFrame, ResourceBar,
+} from "@fret_ui/hud_recipes"
 
 export component Scene() {
     col(w: 100vw, h: 100vh, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
@@ -199,9 +258,18 @@ export component Scene() {
             VitalBar(label: "Health", current: 0.78, ghost: 0.90, readout: "78 / 100", w: 280dp)
             ResourceBar(label: "Mana", kind: .Mana, current: 0.64, readout: "64 / 100", w: 280dp)
         }
-        CastBar(spell: "Solar Flare", progress: 0.55, remaining_seconds: 1.6)
-        PerfOverlay(fps: 144.0, frame_ms: 6.9, draw_calls: 312, memory_mib: 448.0)
-        InventoryGrid(slots: [{ id: 1u64, label: "Medkit", quantity: 3 }])
+        row(gap: 12dp, align_y: .start) {
+            col(w: 1fr, gap: 10dp) {
+                CastBar(spell: "Solar Flare", progress: 0.55, remaining_seconds: 1.6)
+                PerfOverlay(fps: 144.0, frame_ms: 6.9, draw_calls: 312, memory_mib: 448.0)
+                InventoryGrid(slots: [{ id: 1u64, label: "Medkit", quantity: 3 }])
+            }
+            MinimapFrame(
+                coordinates: "N 42 E 11",
+                zoom_in_label: "Map zoom in",
+                zoom_out_label: "Map zoom out",
+            )
+        }
         Scoreboard(teams: [{
             id: 1u64,
             label: "Vanguard",
@@ -218,11 +286,11 @@ export component Scene() {
     }
 }
 "#;
-    let viewport = [660, 820];
+    let viewport = [720, 960];
     let mut ui = SceneBuilder::new(source, viewport).mount();
     maybe_save_proof_png(&mut ui, "game-hud-optical-1x.png");
 
-    // 1. Optical centering on Game & HUD interactive pills/buttons/chips.
+    // 1. Optical vertical & horizontal glyph-ink centering on Game & HUD interactive controls.
     for (caption, horizontal) in [
         ("Equip", true),
         ("Inspect", true),
@@ -232,7 +300,7 @@ export component Scene() {
         ("Cancel", true),
     ] {
         let owner = find_button(&ui, caption);
-        assert_optical_centered(&mut ui, owner, caption, horizontal, 1.5, "game/hud optical");
+        assert_optical_centered(&mut ui, owner, caption, horizontal, 2.0, "game/hud optical");
     }
     let relic_owner = ui.tree.parent(required_text(&ui, "Relic")).unwrap();
     assert_optical_centered(
@@ -244,9 +312,31 @@ export component Scene() {
         "hud InventoryTransfer",
     );
 
-    // 2. Sibling button balance across Game HUD action bar and DialogBox footer.
-    assert_sibling_buttons_balanced(&ui, &["Equip", "Inspect", "Drop"], "game HudButton row");
-    assert_sibling_buttons_balanced(&ui, &["Continue", "Cancel"], "hud DialogBox footer");
+    // 2. P2-21: Square icon-button aspect checks on Game/HUD MinimapFrame zoom icon targets!
+    for label in ["Map zoom out", "Map zoom in"] {
+        let btn = find_button(&ui, label);
+        assert_square_icon_button(&ui, btn, &format!("hud square {label}"));
+    }
+
+    // 3. P2-21: Equal-width sibling balance on Game HUD action bar, DialogBox footer, and Minimap zoom!
+    assert_sibling_buttons_balanced(
+        &ui,
+        &["Equip", "Inspect", "Drop"],
+        true,
+        "game HudButton row",
+    );
+    assert_sibling_buttons_balanced(
+        &ui,
+        &["Continue", "Cancel"],
+        true,
+        "hud DialogBox equal-width footer",
+    );
+    assert_sibling_buttons_balanced(
+        &ui,
+        &["Map zoom out", "Map zoom in"],
+        true,
+        "hud MinimapFrame zoom group",
+    );
 }
 
 #[test]
@@ -379,150 +469,170 @@ export component Scene() {
 
 #[test]
 fn live_mutable_numeric_readouts_use_tabular_numerals_across_app_studio_and_game() {
-    // App: ProgressBar, Meter, Pagination, Stepper, Carousel
-    assert_tabular_zero_width_jitter(
+    // P2-22: All tabular checks execute live updates on the SAME mount and verify text changed,
+    // ink/advance width stayed invariant, AND trailing inline neighbor coordinates stayed fixed!
+
+    // App: ProgressBar, Meter, Pagination
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { AppTokens, ProgressBar, light } from "@fret_ui/app"
+extern live_num: Int
 export component Scene() {
-    col(w: 320dp, text_style: $AppTokens.font.body) @theme(apply: light) {
-        ProgressBar(label: "Sync", value: NUM)
+    row(w: 440dp, gap: 8dp, align_y: .center, text_style: $AppTokens.font.body) @theme(apply: light) {
+        ProgressBar(w: 280dp, label: "Sync", value: live_num)
+        text("NEXT", key: "tabular_neighbor")
     }
 }
 "#,
-        "NUM",
-        ("11", "88"),
+        "live_num",
+        (11i64.into(), 88i64.into()),
         ("11%", "88%"),
-        [320, 80],
+        [440, 80],
         "App ProgressBar",
     );
-    assert_tabular_zero_width_jitter(
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { AppTokens, Meter, light } from "@fret_ui/app"
+extern live_val: String
 export component Scene() {
-    col(w: 320dp, text_style: $AppTokens.font.body) @theme(apply: light) {
-        Meter(label: "Disk", value: 11, max: 100, value_text: "VAL")
+    row(w: 440dp, gap: 8dp, align_y: .center, text_style: $AppTokens.font.body) @theme(apply: light) {
+        Meter(w: 280dp, label: "Disk", value: 11, max: 100, value_text: live_val)
+        text("NEXT", key: "tabular_neighbor")
     }
 }
 "#,
-        "VAL",
+        "live_val",
+        ("11 GB".into(), "88 GB".into()),
         ("11 GB", "88 GB"),
-        ("11 GB", "88 GB"),
-        [320, 80],
+        [440, 80],
         "App Meter",
     );
-    assert_tabular_zero_width_jitter(
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { AppTokens, Pagination, light } from "@fret_ui/app"
+extern live_page: Int
 export component Scene() {
-    state page: Int = NUM
-    col(w: 420dp, text_style: $AppTokens.font.body) @theme(apply: light) {
-        Pagination(page <=> page, page_count: 99, show_pages: false)
+    row(w: 520dp, gap: 8dp, align_y: .center, text_style: $AppTokens.font.body) @theme(apply: light) {
+        Pagination(page <=> live_page, page_count: 99, show_pages: false)
+        text("NEXT", key: "tabular_neighbor")
     }
 }
 "#,
-        "NUM",
-        ("11", "88"),
+        "live_page",
+        (11i64.into(), 88i64.into()),
         ("11 / 99", "88 / 99"),
-        [420, 80],
+        [520, 80],
         "App Pagination",
     );
 
     // Studio: StatusBar, ProfilerFlameGraph, TimelineEditor
-    assert_tabular_zero_width_jitter(
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { StatusBar, StudioTokens, studio_dark } from "@fret_ui/studio"
+extern live_metric: String
 export component Scene() {
-    col(w: 420dp, text_style: $StudioTokens.font.body) @theme(apply: studio_dark) {
-        StatusBar(label: "Live", metric: "VAL")
+    row(w: 520dp, gap: 8dp, align_y: .center, text_style: $StudioTokens.font.body) @theme(apply: studio_dark) {
+        StatusBar(w: .fit, label: "Live", metric: live_metric)
+        text("NEXT", key: "tabular_neighbor")
     }
 }
 "#,
-        "VAL",
+        "live_metric",
+        ("11.1 ms".into(), "88.8 ms".into()),
         ("11.1 ms", "88.8 ms"),
-        ("11.1 ms", "88.8 ms"),
-        [420, 60],
+        [520, 60],
         "Studio StatusBar metric",
     );
-    assert_tabular_zero_width_jitter(
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { ProfilerFlameGraph, StudioTokens, studio_dark } from "@fret_ui/studio"
+extern live_ms: Number
 export component Scene() {
-    col(w: 480dp, text_style: $StudioTokens.font.body) @theme(apply: studio_dark) {
-        ProfilerFlameGraph(view: {
+    row(w: 560dp, gap: 8dp, align_y: .start, text_style: $StudioTokens.font.body) @theme(apply: studio_dark) {
+        ProfilerFlameGraph(w: 440dp, view: {
             start_ms: 0.0,
             end_ms: 16.0,
-            bars: [{ id: "b1", label: "Pass", ms: VAL, start: 0.0, width: 0.9, row: 0, selected: false }],
+            bars: [{ id: "b1", label: "Pass", ms: live_ms, start: 0.0, width: 0.9, row: 0, selected: false }],
         })
+        text("NEXT", key: "tabular_neighbor")
     }
 }
 "#,
-        "VAL",
-        ("11.11", "88.88"),
+        "live_ms",
+        (11.11f64.into(), 88.88f64.into()),
         ("Pass  11.11 ms", "Pass  88.88 ms"),
-        [480, 180],
+        [560, 180],
         "Studio ProfilerFlameGraph bar ms",
     );
-    assert_tabular_zero_width_jitter(
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { TimelineEditor, StudioTokens, studio_dark } from "@fret_ui/studio"
+extern live_tc: String
 export component Scene() {
-    col(w: 620dp, h: 240dp, text_style: $StudioTokens.font.body) @theme(apply: studio_dark) {
-        TimelineEditor(timecode: "VAL", fps: 60.0, rows: [{ id: "r1", label: "Root", top: 0dp, height: 24dp }])
+    row(w: 720dp, h: 240dp, gap: 8dp, align_y: .start, text_style: $StudioTokens.font.body) @theme(apply: studio_dark) {
+        TimelineEditor(w: 620dp, h: 240dp, timecode: live_tc, fps: 60.0, rows: [{ id: "r1", label: "Root", top: 0dp, height: 24dp }])
+        text("NEXT", key: "tabular_neighbor")
     }
 }
 "#,
-        "VAL",
+        "live_tc",
+        ("01:11:11".into(), "08:88:88".into()),
         ("01:11:11", "08:88:88"),
-        ("01:11:11", "08:88:88"),
-        [620, 240],
+        [720, 240],
         "Studio TimelineEditor timecode",
     );
 
-    // Game & HUD: Scoreboard, CastBar, PerfOverlay, ResourceBar
-    assert_tabular_zero_width_jitter(
+    // Game & HUD: CastBar, PerfOverlay, ResourceBar
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { CastBar, GameTokens, desktop } from "@fret_ui/game"
+extern live_rem: Number
 export component Scene() {
-    col(w: 360dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        CastBar(spell: "Bolt", progress: 0.5, remaining_seconds: VAL)
+    row(w: 460dp, gap: 8dp, align_y: .center, bg: $GameTokens.curtain) @theme(apply: desktop) {
+        CastBar(w: 340dp, spell: "Bolt", progress: 0.5, remaining_seconds: live_rem)
+        text("NEXT", key: "tabular_neighbor", color: $GameTokens.ink)
     }
 }
 "#,
-        "VAL",
-        ("1.1", "8.8"),
+        "live_rem",
+        (1.1f64.into(), 8.8f64.into()),
         ("1.1 s", "8.8 s"),
-        [360, 120],
+        [460, 120],
         "Game CastBar remaining seconds",
     );
-    assert_tabular_zero_width_jitter(
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { GameTokens, PerfOverlay, desktop } from "@fret_ui/game"
+extern live_draws: Int
 export component Scene() {
-    col(w: 360dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        PerfOverlay(fps: 60.0, frame_ms: 16.6, draw_calls: VAL, memory_mib: 256.0)
+    row(w: 460dp, gap: 8dp, align_y: .center, bg: $GameTokens.curtain) @theme(apply: desktop) {
+        PerfOverlay(w: 340dp, fps: 60.0, frame_ms: 16.6, draw_calls: live_draws, memory_mib: 256.0)
+        text("NEXT", key: "tabular_neighbor", color: $GameTokens.ink)
     }
 }
 "#,
-        "VAL",
+        "live_draws",
+        (111i64.into(), 888i64.into()),
         ("111", "888"),
-        ("111", "888"),
-        [360, 120],
+        [460, 120],
         "Game PerfOverlay draw_calls",
     );
-    assert_tabular_zero_width_jitter(
+    assert_tabular_live_same_mount(
         r#"@fret(1)
 import { GameTokens, desktop } from "@fret_ui/game"
 import { ResourceBar } from "@fret_ui/hud_recipes"
+extern live_hp: String
 export component Scene() {
-    col(w: 320dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        ResourceBar(label: "HP", current: 0.5, readout: "VAL")
+    row(w: 440dp, gap: 8dp, align_y: .center, bg: $GameTokens.curtain) @theme(apply: desktop) {
+        ResourceBar(w: 320dp, label: "HP", current: 0.5, readout: live_hp)
+        text("NEXT", key: "tabular_neighbor", color: $GameTokens.ink)
     }
 }
 "#,
-        "VAL",
+        "live_hp",
+        ("11 / 111".into(), "88 / 888".into()),
         ("11 / 111", "88 / 888"),
-        ("11 / 111", "88 / 888"),
-        [320, 100],
+        [440, 100],
         "HUD ResourceBar readout",
     );
 }

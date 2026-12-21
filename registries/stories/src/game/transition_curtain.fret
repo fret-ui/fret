@@ -2,10 +2,52 @@
 @fret(1)
 @story("game.transition-curtain")
 
-import { TransitionCurtain } from "@fret_ui/game"
+import {
+    GameTokens,
+    GameViewportTokens,
+    HudButton,
+    HudLabel,
+    HudTypography,
+    TransitionCurtain,
+} from "@fret_ui/game"
 
 export component Story() {
-    stack(w: 100vw, h: 100vh) {
-        TransitionCurtain(covered: true, loading_text: "Loading checkpoint")
+    state covered: Bool = true
+    stack(w: 100vw, h: 100vh, bg: $GameTokens.panel, skin: HudTypography) {
+        col(
+            size: .fill,
+            pad: $GameTokens.space_lg * $GameViewportTokens.scale,
+            gap: $GameTokens.space_md * $GameViewportTokens.scale,
+            align_x: .center,
+            align_y: .center,
+        ) {
+            HudLabel(label: "Checkpoint ready", heading: true, text_align: .center)
+            HudButton(key: "curtain-cover", label: "Load next scene", w: .fit) {
+                on press => set covered = true
+            }
+        }
+        TransitionCurtain(covered: covered, loading_text: "Loading checkpoint") {
+            fill loading {
+                col(
+                    gap: $GameTokens.space_md * $GameViewportTokens.scale,
+                    align_x: .center,
+                    align_y: .center,
+                ) {
+                    text(
+                        "Loading checkpoint",
+                        key: "game-curtain-loading",
+                        color: $GameTokens.ink,
+                        font_size: $GameTokens.title_size * $GameViewportTokens.scale,
+                        font_weight: 600,
+                        text_align: .center,
+                        overflow_wrap: .anywhere,
+                        selectable: false,
+                    )
+                    HudButton(key: "curtain-uncover", label: "Finish loading", w: .fit) {
+                        on press => set covered = false
+                    }
+                }
+            }
+        }
     }
 }
