@@ -11,7 +11,7 @@ which mount and tooling paths have adopted those APIs.
 1. **One paint ABI.** `DrawList` records ordered `DrawCmd` values of at most 64 B.
    `GpuClip` is 112 B, `QuadInstance` is at most 64 B, and `GlyphInstance` is at
    most 48 B. Frame-local side tables store transforms, materials, decoration,
-   and glyph gradients with their logical text bounds.
+   glyph gradients with their logical text bounds, and `LayerEffect` records.
    `DrawList::clear` preserves capacity. `DrawList::decoration` borrows contiguous
    shadow and gradient-stop storage. Repeated extraction of unchanged decorated
    geometry allocates zero bytes after warmup. `BorderWidths` describes logical
@@ -23,6 +23,8 @@ which mount and tooling paths have adopted those APIs.
    `fret-cpu` reads equivalent indexed records from the same list. The context key
    separates simultaneous themes. Quad fills, border gradients, and glyph fills
    share evaluation of two to eight gradient stops in their primitive draw.
+   `border_gradient` paints the quad's border coverage and `text_gradient`
+   paints glyph coverage. Both reuse the gradient storage in a single pass.
    A glyph gradient uses the bounds of the full logical text block across
    lines and shares its atlas with solid text. Text shadows and outlines retain
    their own colors. Color interpolation and compositing use
@@ -30,7 +32,8 @@ which mount and tooling paths have adopted those APIs.
 
    Quad, texture, and clip contours accept finite `corner_smoothing` in `0..=1`.
    Zero selects the original circular arc. Positive values use a superellipse
-   with continuous curvature at the straight edges. The CPU and GPU normalize
+   with continuous curvature at the straight edges. `0.6` gives a squircle and
+   `1.0` gives the maximum smoothing. The CPU and GPU normalize
    the signed distance by its gradient magnitude for analytic antialiasing.
    Padding clips and hit testing use the same corner contour.
 3. **Surface coordinates.** `fret_render::SurfaceMapping` maps logical pixels
@@ -120,8 +123,20 @@ which mount and tooling paths have adopted those APIs.
      blend modes use isolated layer scopes. `prepare_layers` records cropped
      intermediates. Use `WgpuUiRenderer::isolated_layer_target()` for materials
      within a layer. Non-`SrcOver` scopes composite over the scene after rendering
-     their contents. Filters apply in order to straight linear RGBA before
-     re-premultiplication. Backdrop saturation adjusts the existing blur result.
+     their contents. `DstIn` keeps destination paint in proportion to source
+     alpha. `DstOut` removes it in the same proportion. `SrcIn` retains source
+     paint within the destination alpha. `Difference` and `Exclusion` blend
+     straight linear RGB in the overlap, combining alpha with source-over.
+   - Author `mask: .clip` for `DstIn` or `mask: .invert` for `DstOut`. The mask's
+     paint follows the destination paint inside the same `isolation: .isolate`
+     group. `mask: .none` leaves the authored `blend_mode` active. Both mask
+     operations use the existing layer ABI.
+   - `PushLayer.effect` indexes a frame-local `LayerEffect`. Foreground `blur`
+     (`filter_blur` in source) filters the subtree before the alpha-contour
+     `drop_shadow` derives its shape from that filtered content. The renderer
+     composites the shadow underneath the foreground, applies the straight
+     linear `color_matrix`, then applies the layer's blend and opacity. Backdrop
+     saturation adjusts the separate backdrop blur result.
    - Screen and offscreen blur sample prior paint or the host's resolved
      `BackdropSource::Copy`. Prefix replay uses a depthless 1× target and skips
      inline slots. An inline `RenderSlot` records in the root pass. An isolated
@@ -163,6 +178,12 @@ which mount and tooling paths have adopted those APIs.
      `RendererStatsSnapshot` for the DevTools performance view.
 
 [Shared paint ADR](adr/0021-shared-drawlist.md) | [Caller-owned GPU pass ADR](adr/0022-caller-owned-gpu-pass.md)
+
+The Pixel Art Water Tracker example uses two isolated ink layers with
+`mask: .clip` and `mask: .invert`. A single quantized heightfield produces both
+the water texture and its alpha silhouette. The host registers them with
+nearest sampling and marks both textures updated before compositing. The example
+was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host/examples/water_tracker/README.md) · [Design inspiration](https://x.com/AadiChowdhury7/status/2134355586468684206)
 
 ## Contract 2: `@fret(1)` Source, Compiled Assets and Reactive State
 
@@ -379,10 +400,17 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
 - A container with `overscroll: .contain` stops chaining at the edge of an axis
   with positive scroll range. Zero-overflow axes pass the delta along the hit
   path. `RoutingTrace` exposes the decision and responsible node on demand.
-- Scroll progress is measured from the current offset and the published scroll
-  range. A committed offset or a changed range invalidates the bound axes of
-  paint, composite, transform, and material subscribers. The surface publishes
-  those projections after layout and before paint extraction.
+- `scroll.progress_x` and `scroll.progress_y` project the current offset onto
+  the published range as a read-only `0..=1` ratio. The layout origin is `0`
+  and the far edge is `1`, including on reversed axes. A missing host or an axis
+  with no range yields `0`.
+- A binding reads the nearest live scrollable node on its ancestor path,
+  including itself. Otherwise the nearest `@scroll_scope` provides its first live
+  scrollable descendant in preorder. A portal bounds both searches. Paint,
+  composite, transform, and material bindings update after layout and before
+  extraction without triggering another layout solve. An isolated scroll view
+  can use a sibling `mask: .clip` gradient driven by `scroll.progress_y` to fade
+  the edges with more content. [Scroll progress source form](fret-language-spec.md#23-strict-extrinsic-vs-intrinsic-dichotomy-dual-axis-aspect_ratio-lock-portal-overlay-plane-and-container-preorder-invalidation)
 - One snapped text origin drives glyphs, caret, selection, hits, baseline, and
   IME positioning. `ime_query` supplies current geometry. The Wayland surrounding
   text bridge uses a bounded UTF-8 excerpt and checks editor identity, session,

@@ -35,6 +35,8 @@ mod pixel_fixture;
 mod pixel_goldens;
 #[path = "gpu_goldens/registries.rs"]
 mod registry_goldens;
+#[path = "gpu_goldens/rendering_primitives.rs"]
+mod rendering_primitives;
 #[path = "registries/visual_qa/mod.rs"]
 mod visual_qa;
 #[path = "w2b_kit_goldens/mod.rs"]

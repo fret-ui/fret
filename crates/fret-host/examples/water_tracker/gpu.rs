@@ -1,0 +1,148 @@
+use fret_render::{AlphaMode, ColorTransfer, UiSurface};
+use fret_wgpu::{
+    BackdropSource, ExternalTextureDesc, FrameStats, PassTargetKey, TextureSamplerDesc,
+    UiPassState, UiRenderPass, WgpuUiRenderer,
+};
+
+use super::{ART, Result, SILHOUETTE, Tracker, pond::SIDE};
+
+pub const CAPTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const EXTENT: wgpu::Extent3d = wgpu::Extent3d {
+    width: SIDE as u32,
+    height: SIDE as u32,
+    depth_or_array_layers: 1,
+};
+
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    renderer: WgpuUiRenderer,
+    pass: UiPassState,
+    target: PassTargetKey,
+    art: wgpu::Texture,
+    silhouette: wgpu::Texture,
+}
+
+impl Gpu {
+    pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self> {
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("water_tracker.device"),
+                ..Default::default()
+            }))?;
+        let mut renderer = WgpuUiRenderer::new(&device, adapter)?;
+        let art = create_texture(&device, "water_tracker.art");
+        let silhouette = create_texture(&device, "water_tracker.silhouette");
+        let nearest = TextureSamplerDesc::LINEAR.with(|sampler| {
+            sampler.min_filter = wgpu::FilterMode::Nearest;
+            sampler.mag_filter = wgpu::FilterMode::Nearest;
+        });
+        for (id, texture) in [(ART, &art), (SILHOUETTE, &silhouette)] {
+            // The sRGB view decodes RGB in hardware. The mask's alpha remains binary.
+            renderer.register_external_texture(
+                id,
+                ExternalTextureDesc::from_texture(
+                    texture.clone(),
+                    ColorTransfer::Linear,
+                    AlphaMode::Straight,
+                    nearest,
+                ),
+            )?;
+        }
+        let mut pass = renderer.create_pass_state();
+        if !format.is_srgb() {
+            pass.set_target_encoding(ColorTransfer::Srgb);
+        }
+        pass.set_glyph_display_transfer(ColorTransfer::Srgb);
+        Ok(Self {
+            device,
+            queue,
+            renderer,
+            pass,
+            target: PassTargetKey::new(format),
+            art,
+            silhouette,
+        })
+    }
+
+    pub fn draw(
+        &mut self,
+        tracker: &Tracker,
+        view: &wgpu::TextureView,
+        surface: UiSurface,
+    ) -> Result<FrameStats> {
+        for (id, texture, pixels) in [
+            (ART, &self.art, tracker.pond.pixels.as_ref()),
+            (
+                SILHOUETTE,
+                &self.silhouette,
+                tracker.pond.silhouette.as_ref(),
+            ),
+        ] {
+            self.queue.write_texture(
+                texture.as_image_copy(),
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(EXTENT.width * 4),
+                    rows_per_image: None,
+                },
+                EXTENT,
+            );
+            self.renderer.mark_texture_updated(id);
+        }
+        self.renderer.prepare_with_resolver(
+            &mut self.pass,
+            &self.queue,
+            &tracker.list,
+            self.target,
+            surface,
+            &tracker.text,
+        )?;
+
+        let size = [view.texture().width(), view.texture().height()];
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("water_tracker.frame"),
+            });
+        self.renderer.prepare_layers(
+            &mut self.pass,
+            &mut encoder,
+            size,
+            BackdropSource::Clear(wgpu::Color::BLACK),
+        )?;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water_tracker.paint"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.renderer
+                .render_screen(&self.pass, &mut UiRenderPass::new(&mut pass, size))?;
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(self.pass.last_stats())
+    }
+}
+
+fn create_texture(device: &wgpu::Device, label: &'static str) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: EXTENT,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: CAPTURE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
