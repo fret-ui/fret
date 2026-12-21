@@ -77,6 +77,11 @@ export struct MenuCheckRequest {
 
 skin MenuTriggerSkin(nested: Bool = false) {
     ...StudioButtonSkin
+    h: clamp(
+        max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4),
+        .fit,
+        .unbounded,
+    )
     when nested {
         pad_start: $StudioTokens.space.sm
         pad_end: $StudioTokens.space.sm
@@ -131,7 +136,7 @@ component MenuCaption(
             )
         }
         if disabled && disabled_reason != null {
-            col(w: fit ? .fit : 1fr) {
+            col(w: fit ? .fit : 1fr, h: .fit, gap: 4dp, pad_y: 3dp, line_height: 1.4x) {
                 text(
                     label,
                     w: 1fr,
@@ -141,7 +146,7 @@ component MenuCaption(
                 )
                 text(
                     disabled_reason ?? "",
-                    w: 1fr,
+                    w: fit ? .fit : clamp(0dp, 250dp, max(0dp, 100vw - 56dp)),
                     color: $StudioTokens.text.secondary,
                     font_size: $StudioTokens.font.size_sm,
                     overflow_wrap: .anywhere,

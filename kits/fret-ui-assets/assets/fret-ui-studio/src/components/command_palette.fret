@@ -105,7 +105,7 @@ export component CommandPalette(
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
-    let count = virtualized ? 0 : len(commands ?? [])
+    let count = len(commands ?? [])
     let page = floor(176dp / max($StudioDensityTokens.density.row, 1.05rem + 2px))
 
     col(
@@ -115,7 +115,7 @@ export component CommandPalette(
         query: is_provided(query) ? query : local_query,
         authored_results: virtualized || commands != null,
         loading: loading,
-        error: error != "",
+        error: error != "" && !loading,
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
     ) {
@@ -172,6 +172,27 @@ export component CommandPalette(
             ) as export part input: Skin<Paint, Typography> {
                 on submit => emit self::submit()
             }
+            text(
+                loading_label,
+                role: .status,
+                a11y_live: .polite,
+                color: $StudioTokens.text.secondary,
+                selectable: false,
+            ) as part loading
+            text(
+                error,
+                role: .alert,
+                color: $StudioTokens.status.danger,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            ) as part failure
+            text(
+                t("fret-ui-studio-command-empty"),
+                color: $StudioTokens.text.secondary,
+                selectable: false,
+                a11y_role: .status,
+            ) as part empty
+
             scroll_view &results(
                 skin: StudioScrollViewportSkin,
                 w: 1fr,
@@ -187,24 +208,6 @@ export component CommandPalette(
             )
                 as export part results: Skin<Paint>
                 @portal_host(space: .local, clip: .surface, modal: .surface) {
-                if loading {
-                    text(
-                        loading_label,
-                        role: .status,
-                        a11y_live: .polite,
-                        color: $StudioTokens.text.secondary,
-                        selectable: false,
-                    )
-                }
-                if error != "" {
-                    text(
-                        error,
-                        role: .alert,
-                        color: $StudioTokens.status.danger,
-                        overflow_wrap: .anywhere,
-                        selectable: true,
-                    )
-                }
                 for candidate in active_adapters key 0 {
                     if let window = candidate {
                         for command in @virtual(
@@ -213,8 +216,11 @@ export component CommandPalette(
                             capacity: 64,
                             overscan: 4,
                         ) {
-                            CommandOptionRow(item_key: command.id, command: command)
-                                as part option = option {
+                            CommandOptionRow(
+                                item_key: command.id,
+                                command: command,
+                                pad_end: $StudioTokens.scrollbar.track_width + $StudioTokens.space.sm,
+                            ) as part option = option {
                                 export part option_label = option_label
                                 export part shortcut = shortcut
                                 on select(key) => emit self::select(key)
@@ -246,17 +252,12 @@ export component CommandPalette(
                         }
                     }
                 }
-                text(
-                    t("fret-ui-studio-command-empty"),
-                    color: $StudioTokens.text.secondary,
-                    selectable: false,
-                    a11y_role: .status,
-                ) as part empty
-                if count > page {
+                if virtualized || count > page {
                     stack(size: 100%, hit: .passthrough) @portal(to: &results) {
                         StudioCollectionScrollBar(
                             label: palette_label,
                             count: count,
+                            native_viewport: virtualized,
                             page: page,
                             offset: offset,
                         ) {

@@ -6,7 +6,7 @@ export(package) const motion_instant: Duration = 0ms
 
 export tokens AppTokens as app {
     motion {
-        instant: Duration = motion_instant
+        instant: Duration = 0ms
         fast: Duration = 80ms
         normal: Duration = 120ms
         slow: Duration = 200ms

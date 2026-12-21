@@ -75,6 +75,9 @@ export component StudioScrollArea(
                 }
             }
         }
+        slot empty(part: empty) {
+            col(display: .none)
+        }
         if orientation != .Horizontal {
             frame(
                 key: "studio_scroll_area_track",
@@ -120,6 +123,7 @@ export component StudioScrollArea(
 // A sibling ScrollBar requests a keyed reveal without taking ownership of the rows.
 export(package) component StudioCollectionScrollBar(
     label: String,
+    native_viewport: Bool = false,
     count: Int,
     page: Number,
     offset: Number,
@@ -133,12 +137,14 @@ export(package) component StudioCollectionScrollBar(
         anchor: .top_end,
         orientation: "vertical",
         visibility: page == 0.0 ? "hover" : "always",
-        content_size: count,
-        viewport_size: page,
         step: 1,
-        value: offset,
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
     ) {
+        when !native_viewport {
+            content_size: count
+            viewport_size: page
+            value: offset
+        }
         on change(next) => emit self::change(next)
         frame(
             key: "studio_scroll_area_track",

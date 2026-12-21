@@ -208,7 +208,8 @@ pub(crate) const SCROLL_BAR: ControlSpec = ControlSpec {
     ],
 };
 
-const AREA_PARTS: [ControlPartSpec; 5] = [
+const AREA_PARTS: [ControlPartSpec; 6] = [
+    direct(PartId("empty"), Count::ZeroOrOne),
     direct(VIEWPORT, Count::One),
     direct(AREA_TRACKS[0], Count::ZeroOrOne),
     overlay_thumb(AREA_THUMBS[0], AREA_TRACKS[0]),
@@ -895,6 +896,8 @@ enum Model {
 #[derive(Debug, Default)]
 struct ScrollBar {
     virtual_metrics: Scroll,
+    portal_viewport: Option<NodeId>,
+    has_metrics: bool,
     current: Scroll,
 }
 
@@ -1214,6 +1217,8 @@ impl Range {
                 step.unwrap_or(0.05)
             }
             Model::Bar(bar) => {
+                bar.has_metrics = prop.finite_f64("content-size").is_some()
+                    || prop.finite_f64("viewport-size").is_some();
                 let scroll = &mut bar.virtual_metrics;
                 scroll.page = prop.f64("viewport-size", 0.0).max(0.0);
                 scroll.limit = (prop.f64("content-size", 0.0) - scroll.page).max(0.0);
@@ -1322,7 +1327,15 @@ impl Range {
                 let viewport = part(VIEWPORT);
                 let track = part(TRACK);
                 let thumb = part(THUMB);
-                let scroll = if let Some(viewport) = viewport {
+                // A portal keeps the collection's option parts under their own controller.
+                // Without explicit logical metrics the bar drives its host viewport directly.
+                let host = tree
+                    .parent(root)
+                    .and_then(|layer| tree.portal_host(layer))
+                    .map(|host| host.panel())
+                    .filter(|&node| tree.scroll_viewport_rect(node).is_some());
+                bar.portal_viewport = host.filter(|_| viewport.is_none() && !bar.has_metrics);
+                let scroll = if let Some(viewport) = viewport.or(bar.portal_viewport) {
                     Scroll::from_viewport(tree, viewport, self.axis)
                 } else {
                     let mut scroll = bar.virtual_metrics;
@@ -1335,13 +1348,17 @@ impl Range {
                 // A virtual bar portalled over a scroll view keeps its logical
                 // range, but its visibility follows the actual laid-out content.
                 if viewport.is_none()
-                    && let Some(host) = tree.parent(root).and_then(|layer| tree.portal_host(layer))
-                    && tree.scroll_viewport_rect(host.panel()).is_some()
+                    && let Some(host) = host
                 {
-                    let limit = tree.scroll_limit(host.panel())[axis_index(self.axis)];
+                    let limit = tree.scroll_limit(host)[axis_index(self.axis)];
                     tree.set_control_hidden(root, limit == 0.0);
                 }
                 prepare_scroll_parts(tree, viewport, track, thumb);
+                if let Some(host) = bar.portal_viewport {
+                    for node in track.into_iter().chain(thumb) {
+                        tree.set_wheel_scroll_target(node, Some(host));
+                    }
+                }
                 if let Some(overlay) = &mut self.overlay {
                     overlay.project(
                         tree,
@@ -1535,7 +1552,7 @@ impl Range {
                         thumb: THUMB,
                     },
                     bar.current,
-                    viewport
+                    self.scroll_target(control)
                         .is_none()
                         .then(|| scalar(&control.accepted))
                         .flatten(),
@@ -1666,7 +1683,10 @@ impl Range {
                 keys_for_axis(axis) | ControlKeys::EDGES | ControlKeys::ENTER
             }
             Model::Bar(_) | Model::Area(_) => {
-                projection.semantics.controls.extend(control.part(VIEWPORT));
+                projection
+                    .semantics
+                    .controls
+                    .extend(self.scroll_target(control));
                 keys_for_axis(axis) | ControlKeys::EDGES | ControlKeys::PAGE | ControlKeys::SPACE
             }
         };
@@ -1853,6 +1873,13 @@ impl Range {
                 })
             }
             _ => None,
+        }
+    }
+
+    fn scroll_target(&self, control: &ControlState) -> Option<NodeId> {
+        match &self.model {
+            Model::Bar(bar) => bar.portal_viewport.or_else(|| control.part(VIEWPORT)),
+            _ => control.part(VIEWPORT),
         }
     }
 
@@ -2353,8 +2380,22 @@ fn set_bounds(tree: &mut UiTree, node: NodeId, rect: Rect) {
 }
 
 impl BaseRuntime {
-    pub(super) fn sync_range_parts(&mut self, tree: &UiTree, id: ControlId) {
+    pub(super) fn sync_range_parts(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        mount: crate::runtime::ControlMount<'_>,
+    ) {
         let control = &mut self.controls[id];
+        if let Some(empty) = control.part(PartId("empty"))
+            && let Some(viewport) = control.part(VIEWPORT)
+            && let crate::runtime::ControlMount::Source(source) = mount
+        {
+            let visible = source
+                .virtual_viewport_snapshot(viewport)
+                .is_some_and(|snapshot| snapshot.row_count() == 0);
+            tree.set_control_hidden(empty, !visible);
+        }
         let Behavior::Range(range) = &mut control.behavior else {
             return;
         };
@@ -2541,7 +2582,7 @@ impl BaseRuntime {
                 && if moving {
                     range.overlay.is_some()
                 } else {
-                    self.controls[id].part(VIEWPORT).is_some()
+                    range.scroll_target(&self.controls[id]).is_some()
                 }
             {
                 self.project(input.tree, id);
@@ -2621,8 +2662,8 @@ impl BaseRuntime {
                 track: geometry.node,
                 base: numeric.value,
                 grab,
-                viewport: control
-                    .part(VIEWPORT)
+                viewport: range
+                    .scroll_target(control)
                     .map(|node| (node, tree.semantics_id(node))),
                 spec,
                 immediate: !split && !slider_touch,
@@ -3010,8 +3051,8 @@ impl BaseRuntime {
             && range.target(control, drag.target()).is_some_and(|target| {
                 target.axis == drag.axis && range.track(control, target) == Some(drag.track)
             })
-            && control
-                .part(VIEWPORT)
+            && range
+                .scroll_target(control)
                 .map(|node| (node, tree.semantics_id(node)))
                 == drag.viewport
             && drag.viewport.is_none_or(|(node, _)| {
@@ -3253,7 +3294,7 @@ impl BaseRuntime {
         {
             return None;
         }
-        if let Some(viewport) = control.part(VIEWPORT) {
+        if let Some(viewport) = range.scroll_target(control) {
             let value = scalar(&value)?;
             let lease = tree.acquire_scroll_write_lease_for_seat(
                 surface,

@@ -47,12 +47,12 @@ export skin HudActionSurfaceSkin {
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
     cursor: .default
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    @transition(prop: .border_color, duration: 80ms, curve: .ease_out)
+    @transition(prop: .bg, duration: $GameTokens.motion.fast, curve: .ease_out)
+    @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
     when .hover && !.selected && !.disabled { border_color: $GameTokens.ink }
     when .pressed && !.disabled {
         bg: $GameTokens.track
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .bg, duration: $GameTokens.motion.instant, curve: .linear)
     }
     when .disabled {
         opacity: $GameTokens.disabled_opacity

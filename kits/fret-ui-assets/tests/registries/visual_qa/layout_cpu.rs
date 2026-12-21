@@ -2,7 +2,7 @@
 fn breadcrumb_chevron_ink_points_toward_the_next_segment() {
     for (registry, role) in [
         ("app", SemanticsRole::Navigation),
-        ("studio", SemanticsRole::Group),
+        ("studio", SemanticsRole::Navigation),
     ] {
         let mut ui = mount(
             registry,

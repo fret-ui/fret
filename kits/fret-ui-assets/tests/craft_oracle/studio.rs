@@ -2010,56 +2010,185 @@ export component Scene() {
     capture_fixture(&mut ui, "p49-coarse.png");
 }
 
-#[test]
-fn studio_collection_templates_keep_their_headless_and_window_contracts() {
-    let source = |name: &str| {
-        let template = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../registries/fret-ui-studio/src/components")
-                .join(format!("{name}.fret")),
-        )
-        .unwrap()
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .flat_map(str::split_whitespace)
-        .collect::<String>();
-        for prefix in [
-            "text(\"",
-            "a11y_label:\"",
-            "placeholder:\"",
-            "label:String=\"",
-        ] {
-            for literal in template.split(prefix).skip(1) {
-                let value = literal.split('"').next().unwrap();
-                assert!(
-                    !value.chars().any(|ch| ch.is_ascii_alphabetic()),
-                    "{name}: localize {value:?} with t(...)"
-                );
+mod registry_authoring {
+    use fret_syntax::{BuiltinDirective, SyntaxNode, ast::{self, AstNode}};
+
+    fn english(expr: ast::Expr) -> bool {
+        // Units, color-space notation, quaternion notation and keyboard chords are invariant.
+        let has_word = |text: &str| {
+            let text = text.trim_matches('"').trim();
+            !matches!(text, "x" | "ms" | "HDR" | "Hex · SDR" | "Hex" | "Quat" | "Alt+↑ / ↓")
+                && text.chars().any(|ch| ch.is_ascii_alphabetic())
+        };
+        match expr {
+            ast::Expr::Literal(value) => value.value().is_some_and(|token| {
+                token.text().starts_with('"') && has_word(token.text())
+            }),
+            ast::Expr::Format(value) => value.parts().any(|part| {
+                matches!(part, ast::FmtPart::Text(text) if has_word(text.text()))
+            }),
+            ast::Expr::Group(_) | ast::Expr::Ternary(_) => {
+                expr.syntax().children().filter_map(ast::Expr::cast).any(english)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_copy(key: &str) -> bool {
+        matches!(key, "label" | "title" | "subtitle" | "placeholder") || key.ends_with("_title") || key.ends_with("_label")
+    }
+
+    fn copy_literal(syntax: &SyntaxNode) -> bool {
+        if let Some(param) = ast::Param::cast(syntax.clone()) {
+            return param.name().is_some_and(|name| is_copy(name.syntax().text().trim()))
+                && param.default_value().is_some_and(english);
+        }
+        if let Some(field) = ast::Field::cast(syntax.clone()) {
+            return field.key().is_some_and(|key| is_copy(key.syntax().text().trim()))
+                && field.default_value().is_some_and(english);
+        }
+        let Some(node) = ast::Node::cast(syntax.clone()) else { return false };
+        let text = node.name().is_some_and(|name| name.syntax().text().trim() == "text");
+        node.actuals().is_some_and(|args| args.arguments().enumerate().any(|(index, arg)| {
+            let copy = arg.key().map_or(text && index == 0, |key| is_copy(key.syntax().text().trim()));
+            copy && arg.expression().is_some_and(english)
+        }))
+    }
+
+    fn audit(source: &str) -> Vec<String> {
+        let parsed = fret_syntax::parse(source);
+        assert!(parsed.is_ok(), "{:?}", parsed.diagnostics());
+        let mut findings = Vec::new();
+        for syntax in parsed.root().descendants() {
+            let component = syntax.ancestors().find_map(ast::Component::cast);
+            let name = component.as_ref().and_then(ast::Component::name)
+                .map(|name| name.syntax().text().trim().to_owned()).unwrap_or_default();
+            if copy_literal(&syntax) {
+                findings.push(format!("{name} localize {}", syntax.text().trim()));
+            }
+            if let Some(loop_node) = ast::ForNode::cast(syntax.clone())
+                && !loop_node.directives().any(|d| d.builtin() == Some(BuiltinDirective::Bounded))
+                && let Some(iterable) = loop_node.source().and_then(|s| s.iterable())
+                && syntax.ancestors().filter_map(ast::Node::cast).any(|node| {
+                    node.name().is_some_and(|tag| tag.syntax().text().trim() == "scroll_view")
+                })
+            {
+                findings.push(format!("{name} eager {}", iterable.syntax().text().trim()));
+            }
+            if let Some(event) = ast::On::cast(syntax.clone()).and_then(|on| on.event())
+                && matches!(event.syntax().text().trim(), "click" | "press")
+                && let Some(node) = syntax.ancestors().find_map(ast::Node::cast)
+                && let Some(tag) = node.name()
+                && matches!(tag.syntax().text().trim(), "row" | "col" | "frame" | "flow" | "stack" | "grid" | "text" | "button")
+                && !node.parts().any(|part| part.name().is_some_and(|key| matches!(
+                    key.syntax().text().trim(), "option" | "item" | "row" | "safe_action"
+                )))
+                && !component.and_then(|c| c.wraps()).and_then(|wraps| wraps.controller())
+                    .is_some_and(|controller| controller.segments().next().is_some_and(|s| s.text() == "headless"))
+            {
+                let action = syntax.descendants().filter_map(ast::EmitOp::cast)
+                    .filter_map(|op| op.action()).map(|a| a.syntax().text().trim().to_owned())
+                    .collect::<Vec<_>>().join(",");
+                findings.push(format!("{name} raw {} {} {action}", tag.syntax().text().trim(), event.syntax().text().trim()));
             }
         }
-        template
-    };
-    let breadcrumb = source("breadcrumb");
-    assert!(breadcrumb.contains("componentBreadcrumbSegment("));
-    assert!(breadcrumb.contains("wrapsheadless::Button"));
-    assert!(breadcrumb.contains("onpress=>emitself::activate()"));
-    assert!(!breadcrumb.contains("button("));
-    for (file, rows) in [
-        ("command_palette", 1),
-        ("data_table", 1),
-        ("asset_picker_popover", 1),
-        ("log_console", 1),
-        ("devtools", 2),
-    ] {
-        let template = source(file);
-        assert!(template.matches("in@virtual(").count() >= rows, "{file}");
+        findings
     }
-    let devtools = source("devtools");
-    assert!(devtools.contains("keypath.id@bounded(max:128)"));
-    assert!(source("context_menu").contains("wrapsheadless::MenuItem"));
-    assert!(source("menu_bar").contains("wrapsheadless::MenuBar"));
-    let outliner = source("workbench_outliner");
-    assert!(outliner.contains("mode:TreeOutlinerMode=.Virtual"));
+
+    #[test]
+    fn independent_violations_survive_a_neighboring_virtual_loop() {
+        let findings = audit(r#"@fret(1)
+component Bad(title: String = "Settings") {
+    scroll_view(h: 160dp) {
+        for item in @virtual(window, extent: 2rem, capacity: 12) { text(item.label) }
+        for item in rows key item.id { text("Item") }
+        text(f"{count:.0} selected")
+        row() { on click => emit open() }
+    }
+}
+"#);
+        assert_eq!(findings.len(), 5, "{findings:?}");
+    }
+
+    #[test]
+    fn official_components_keep_their_headless_and_window_contracts() {
+        // Pin individual inline fallbacks and native actions. A second use of the same
+        // source or action must be reviewed independently, even beside a virtual loop.
+        let mut existing = vec![
+            "app Autocomplete eager items",
+            "app Autocomplete eager options",
+            "app CalendarBody eager view.rows",
+            "app CalendarBody eager view.weekdays",
+            "app CalendarBody eager week.cells",
+            "app Combobox raw button click self::retry",
+            "app ComboboxControl eager items",
+            "app CommandPalettePanel eager active_adapters",
+            "app DataTable raw button click self::sort",
+            "app DialogActions raw button click self::close",
+            "app DialogPanel raw button click self::close",
+            "app FileDropzone raw button click self::browse",
+            "app SelectControl eager items",
+            "app SelectControl eager options",
+            "app Tabs eager items",
+            "app TagEditor eager items",
+            "app TimeSlotList eager slots",
+            "studio ColumnPicker eager options",
+            "studio CommandPalette eager [1u64, 2u64, 3u64, 4u64, 5u64]",
+            "studio CommandPalette eager active_adapters",
+            "studio CommandPalette eager items",
+            "studio DataTable eager [virtual_height]",
+            "studio DataTable eager inline_rows",
+            "studio DevTools eager elements",
+            "studio DevTools eager store_paths",
+            "studio DockTabBar eager tabs",
+            "studio DopeSheet raw frame click self::track_select",
+            "studio DopesheetEditor eager tracks",
+            "studio GradientRamp raw button click self::select",
+            "studio InlinePickerResults eager windows",
+            "studio InspectorChoiceField eager choices",
+            "studio LogConsole eager entries",
+            "studio LogSelection raw button click self::select",
+            "studio OutlinerPoolActionButton raw button click self::activate",
+            "studio PickerButton raw button click self::activate",
+            "studio ProfilerFlameGraph eager view.bars",
+            "studio ProfilerFlameGraph raw button click self::select",
+            "studio SwatchButton raw button click self::choose",
+            "studio TimelineEditor raw frame click self::range_change",
+            "studio TimelineEditor raw frame click self::range_change",
+            "studio TimelineEditor raw row click self::range_change",
+            "studio TimelineEditor raw stack click self::range_change",
+            "studio TimelineRuler raw frame click self::loop_range_change",
+            "studio TimelineRuler raw frame click self::loop_range_change",
+            "studio TimelineRuler raw frame click self::loop_range_change",
+            "studio TimelineRuler raw frame click self::select_marker,self::seek",
+            "studio TimelineRuler raw stack click self::seek",
+            "studio ToolOverflow eager tools",
+            "studio TreeOutliner eager items ?? []",
+            "studio WorkbenchInspector eager group.fields",
+            "studio WorkbenchInspector eager model.groups",
+        ];
+        let mut findings = Vec::new();
+        for family in ["app", "studio"] {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../registries/fret-ui-{family}/src/components"));
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|ext| ext == "fret") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    for issue in audit(&source) {
+                        let finding = format!("{family} {issue}");
+                        if let Some(index) = existing.iter().position(|item| *item == finding) {
+                            existing.swap_remove(index);
+                        } else {
+                            findings.push(format!("{} {issue}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(findings.is_empty(), "{findings:#?}");
+        assert!(existing.is_empty(), "Retire resolved sites: {existing:#?}");
+    }
 }
 
 #[test]
@@ -2132,6 +2261,70 @@ export component Scene() {
                 ui.pump(Duration::ZERO).unwrap();
                 assert_action(&mut ui, "studio.visit", Some(id.into()));
             }
+        }
+    }
+}
+
+#[test]
+fn disabled_menu_captions_grow_with_localized_reasons() {
+    let source = r#"@fret(1)
+import "@fret_ui/studio"
+export component Scene() {
+    col(w: 100%, h: 100%, bg: $StudioTokens.surface.panel, pad: 8dp, gap: 12dp) {
+        MenuBar(menus: [{ id: 1u64, label: "Freigabe", disabled: true }],
+            presentations: [{ disabled_reason: "Zum Freigeben benötigen Sie eine Schreibberechtigung." }])
+        ContextMenu(open: true, label: "Actions",
+            items: [{ id: 2u64, label: "Partager", disabled: true }],
+            presentations: [{ disabled_reason: "Vous devez enregistrer le projet avant de pouvoir le partager." }])
+    }
+}
+"#;
+    for scale in [1.0, 2.0] {
+        let mut ui = SceneBuilder::new(source, [900, 500])
+            .font_scale(scale)
+            .reduced_motion(true)
+            .screen_overlay(true)
+            .mount();
+        ui.pump_until_settled().unwrap();
+        capture_fixture(&mut ui, if scale == 2.0 { "context-disabled-reason-2x.png" } else { "context-disabled-reason-1x.png" });
+        for (label, reason) in [
+            ("Freigabe", "Zum Freigeben benötigen Sie eine Schreibberechtigung."),
+            ("Partager", "Vous devez enregistrer le projet avant de pouvoir le partager."),
+        ] {
+            let title = required_text(&ui, label);
+            let caption = required_bounds(&ui, title);
+            let explanation = required_bounds(&ui, required_text(&ui, reason));
+            assert!(explanation.y >= caption.y + caption.height + 1.5, "{label}: {caption:?} {explanation:?}");
+            let mut owner = title;
+            for _ in 0..3 {
+                owner = ui.tree.parent(owner).unwrap();
+            }
+            let bounds = required_bounds(&ui, owner);
+            assert!(explanation.y + explanation.height <= bounds.y + bounds.height + 0.5,
+                "{label}: {bounds:?} {explanation:?}");
+            assert!(explanation.width <= bounds.width + 0.5);
+        }
+    }
+}
+
+#[test]
+fn disabled_list_rows_follow_the_host_contrast_preference() {
+    for theme in ["light", "dark"] {
+        let source = format!(r#"@fret(1)
+import {{ ListRow, {theme} }} from "@fret_ui/app"
+export component Scene() {{
+    col(w: 360dp) @theme(apply: {theme}) {{
+        ListRow(title: "Unavailable", disabled: true)
+        ListRow(key: "option", title: "Unavailable option", item_key: 1u64, disabled: true)
+    }}
+}}
+"#);
+        let ui = SceneBuilder::new(&source, [360, 160]).high_contrast(true).mount();
+        let button = only(&ui, Finder::Role(SemanticsRole::Button).and(Finder::Label("Unavailable")));
+        for node in [button, keyed(&ui, "option")] {
+            let style = ui.tree.style(node).unwrap();
+            assert_eq!(style.decoration.unwrap().border_style, fret_render::BorderStyle::Dashed);
+            assert_eq!(style.border_color.a, 1.0);
         }
     }
 }

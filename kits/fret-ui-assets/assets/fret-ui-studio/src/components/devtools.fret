@@ -605,12 +605,9 @@ export component DevTools(
                                 }
                             }
                         } else {
-                            // Match the DevTools store inspector's page size.
-                            for paths in [store_paths] key 0 {
-                                for path in paths key path.id @bounded(max: 128) {
-                                    StorePathRow(path: path, selected: store_selected?.id) {
-                                        on select(key) => emit self::select_path(key)
-                                    }
+                            for path in store_paths key path.id {
+                                StorePathRow(path: path, selected: store_selected?.id) {
+                                    on select(key) => emit self::select_path(key)
                                 }
                             }
                         }

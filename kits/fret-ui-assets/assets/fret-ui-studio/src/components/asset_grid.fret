@@ -8,7 +8,7 @@ import { StudioDensityTokens } from "../themes/density.fret"
 export struct AssetItem {
     id: RowKey
     label: String
-    kind_label: String? = null
+    kind_label: String = ""
     icon: AssetRef<Icon> = $Icons.mesh
     disabled: Bool = false
 }
@@ -138,7 +138,7 @@ component AssetThumbnail(disabled: Bool, kind_label: String, glyph: AssetRef<Ico
 export component AssetTile(
     asset_key: RowKey = 0u64,
     label: String = t("fret-ui-studio-untitled"),
-    kind_label: String? = null,
+    kind_label: String = "",
     glyph: AssetRef<Icon> = $Icons.mesh,
     selected: Bool = false,
     disabled: Bool = false,
@@ -153,7 +153,7 @@ export component AssetTile(
 ) {
     event select(key: RowKey)
     state lifting: Bool = false
-    let kind = kind_label ?? t("fret-ui-studio-asset")
+    let kind = kind_label == "" ? t("fret-ui-studio-asset") : kind_label
 
     col &tile(
         w: clamp(0dp, 112dp, 100%),
@@ -226,7 +226,7 @@ component AssetGridTiles(
                 disabled: asset.disabled,
                 label: asset.label,
                 caption_suffix: "",
-                kind_label: asset.kind_label ?? t("fret-ui-studio-asset"),
+                kind_label: asset.kind_label == "" ? t("fret-ui-studio-asset") : asset.kind_label,
                 glyph: asset.icon,
                 truncate_caption: truncate_caption,
             )

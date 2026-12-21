@@ -806,7 +806,7 @@ export component TimelineEditor(
                     }
                     row(skin: TimelineReadoutSkin, direction: .ltr) {
                         text(
-                            f"{selection_count:.0} selected",
+                            t("fret-ui-studio-selection", args: { count: round(selection_count) }),
                             color: $StudioTokens.text.secondary,
                             selectable: false,
                         )

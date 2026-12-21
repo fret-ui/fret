@@ -39,6 +39,11 @@ export struct LogEntry {
     detail: String = ""
 }
 
+export struct VirtualLogEntry {
+    entry: LogEntry
+    metadata: LogMetadata = {}
+}
+
 export struct LogMetadata {
     category: String = ""
     stack_trace: String = ""
@@ -529,6 +534,7 @@ export component LogConsole(
     inout selected: RowKey? = null,
     inout details_open: Bool = false,
     adapter: VirtualAdapter<LogEntry>? = null,
+    virtual_rows: VirtualAdapter<VirtualLogEntry>? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
@@ -536,9 +542,8 @@ export component LogConsole(
     state fallback: Int = 0
     state local_selected: RowKey? = null
     state local_open: Bool = false
-    state picked: LogEntry? = null
-    state picked_metadata: LogMetadata = {}
-    let entries: List<LogEntry> = adapter == null ? (rows ?? []) : []
+    let virtualized = virtual_rows != null || adapter != null
+    let entries: List<LogEntry> = virtualized ? [] : (rows ?? [])
     let controlled = is_provided(selected)
     let current = controlled ? selected : local_selected
     let expanded = is_provided(details_open) ? details_open : local_open
@@ -560,7 +565,7 @@ export component LogConsole(
     ) && (!error || severity_counts.error?.raw == 0) && (
         !success || severity_counts.success?.raw == 0
     )
-    let show_empty = empty || (adapter == null && len(entries) == 0) || no_visible_levels
+    let show_empty = empty || (!virtualized && len(entries) == 0) || no_visible_levels
     let has_selection = current != null && (rows == null || !show_empty)
     let check_filtered = filters && !(info && warning && error && success) && (
         (info && severity_counts.info == null) || (warning && severity_counts.warning == null) || (
@@ -700,7 +705,6 @@ export component LogConsole(
                             if !is_provided(details_open) {
                                 set local_open = false
                             }
-                            set picked = null
                             emit self::clear()
                         }
                     }
@@ -725,7 +729,7 @@ export component LogConsole(
                             }
                         }
                     }
-                    if adapter != null || rows == null {
+                    if virtualized || rows == null {
                         IconButton(
                             label: expanded ? hide_details_label : details_label,
                             icon: expanded ? $Icons.chevron_down : $Icons.chevron_up,
@@ -747,12 +751,17 @@ export component LogConsole(
         }
         LogPanes(
             resize_label: resize_details_label,
-            inline_rows: adapter != null || rows != null,
+            inline_rows: virtualized || rows != null,
             open: expanded && has_selection,
             height: view_height,
         ) {
             fill list(view_size) {
                 StudioScrollArea(w: 1fr, h: view_size, label: label) {
+                    fill empty {
+                        col(w: 100%, h: .fit) {
+                            text(empty_label, role: .status, a11y_live: .polite, selectable: false)
+                        }
+                    }
                     fill viewport {
                         scroll_view(
                             w: 1fr,
@@ -762,9 +771,69 @@ export component LogConsole(
                             bg: $StudioTokens.surface.input,
                             a11y_label: label,
                         ) as export part viewport: Skin<Layout, Paint> {
-                            if let window = adapter {
+                            if let window = virtual_rows {
                                 if !show_empty {
-                                    for entry, index in @virtual(
+                                    for item in @virtual(
+                                        window,
+                                        extent: max($StudioDensityTokens.density.row, 1.4rem),
+                                        capacity: 128,
+                                        overscan: 4,
+                                    ) {
+                                        let entry = item.entry
+                                        let entry_meta = item.metadata
+                                        LogSelection(
+                                            entry: entry,
+                                            selected: current == entry.id,
+                                            w: 100%,
+                                            overflow: .clip,
+                                        ) {
+                                            on select => {
+                                                if !is_provided(selected) {
+                                                    set local_selected = entry.id
+                                                }
+                                                if !is_provided(details_open) {
+                                                    set local_open = true
+                                                }
+                                                emit self::select(entry.id)
+                                                emit write_intent(selected, entry.id)
+                                                emit write_intent(details_open, true)
+                                                emit self::details_change(true)
+                                            }
+                                            if expanded && current == entry.id {
+                                                frame(size: 100%) @portal(to: &detail_host) {
+                                                    StudioScrollArea(
+                                                        label: details_view_label,
+                                                        h: 100%,
+                                                    ) {
+                                                        LogDetails(
+                                                            entry: entry,
+                                                            metadata: entry_meta,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            LogRow(
+                                                entry: entry,
+                                                single_line: true,
+                                                selectable: false,
+                                                icon_name: entry_meta.icon_name,
+                                                w: 1fr,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    slot empty {
+                                        text(
+                                            empty_label,
+                                            role: .status,
+                                            a11y_live: .polite,
+                                            selectable: false,
+                                        )
+                                    }
+                                }
+                            } else if let window = adapter {
+                                if !show_empty {
+                                    for entry in @virtual(
                                         window,
                                         extent: max($StudioDensityTokens.density.row, 1.4rem),
                                         capacity: 128,
@@ -777,8 +846,6 @@ export component LogConsole(
                                             overflow: .clip,
                                         ) {
                                             on select => {
-                                                set picked = entry
-                                                set picked_metadata = metadata_at(metadata, index)
                                                 if !is_provided(selected) {
                                                     set local_selected = entry.id
                                                 }
@@ -790,11 +857,21 @@ export component LogConsole(
                                                 emit write_intent(details_open, true)
                                                 emit self::details_change(true)
                                             }
+                                            if expanded && current == entry.id {
+                                                frame(size: 100%) @portal(to: &detail_host) {
+                                                    StudioScrollArea(
+                                                        label: details_view_label,
+                                                        h: 100%,
+                                                    ) {
+                                                        LogDetails(entry: entry, metadata: {})
+                                                    }
+                                                }
+                                            }
                                             LogRow(
                                                 entry: entry,
                                                 single_line: true,
                                                 selectable: false,
-                                                icon_name: metadata_at(metadata, index).icon_name,
+                                                icon_name: null,
                                                 w: 1fr,
                                             )
                                         }
@@ -940,16 +1017,11 @@ export component LogConsole(
                 }
             }
             fill details {
-                if adapter != null || rows == null {
-                    StudioScrollArea(label: details_view_label, h: 1fr) {
-                        fill {
-                            slot details {
-                                if let entry = picked {
-                                    if adapter != null && current == entry.id {
-                                        LogDetails(entry: entry, metadata: picked_metadata)
-                                    }
-                                }
-                            }
+                if virtualized || rows == null {
+                    col &detail_host(w: 1fr, h: 1fr)
+                        @portal_host(space: .local, clip: .surface, modal: .surface) {
+                        StudioScrollArea(label: details_view_label, h: 1fr) {
+                            slot details
                         }
                     }
                 } else {

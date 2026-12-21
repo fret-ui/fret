@@ -121,7 +121,17 @@ pub(super) enum CollectionOpenIntent {
 impl Collection {
     pub(super) fn keys(&self) -> ControlKeys {
         if self.editable() {
-            return ControlKeys::VERTICAL
+            let edges = if self.palette()
+                && self.authored_virtual
+                && self.external
+                && self.open.presented
+            {
+                ControlKeys::EDGES
+            } else {
+                ControlKeys::empty()
+            };
+            return edges
+                | ControlKeys::VERTICAL
                 | ControlKeys::PAGE
                 | ControlKeys::ENTER
                 | ControlKeys::EDITING

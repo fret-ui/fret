@@ -739,7 +739,7 @@ export component Gallery(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     state section: RowKey? = 1
-    col(
+    stack(
         w: 100%,
         h: 100%,
         bg: $AppTokens.surface.base,
@@ -747,44 +747,50 @@ export component Gallery(
         text_style: $AppTokens.font.body,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
-        flow(
-            w: 100%,
-            dir: .row,
-            wrap: true,
-            distribute: .space_between,
-            align_y: .center,
-            gap: $AppTokens.space.sm,
-            pad_y: $AppTokens.space.sm,
-            pad_x: $AppTokens.space.xl,
-            bg: $AppTokens.surface.raised,
-            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
-        ) as export part toolbar: Skin<Paint> {
-            SegmentedControl(
-                items: gallery_sections,
-                selected <=> section,
-                label: "Gallery section",
-            )
-            if show_palette {
-                GalleryCommandPalette()
-            }
-        }
-        scroll_view(w: 100%, h: clamp(0dp, 1fr, 100vh), axis: .y, a11y_label: "Component gallery")
-            as export part viewport: Skin<Paint> {
-            match section {
-                2 => {
-                    GalleryCraft()
-                }
-                3 => {
-                    GalleryCollections(hosted_collections: hosted_collections)
-                }
-                _ => {
-                    GalleryWorkspace(
-                        hosted_collections: hosted_collections,
-                        selected_render_quality <=>? selected_render_quality,
-                    )
+        col(w: 100%, h: 100%) {
+            flow(
+                w: 100%,
+                dir: .row,
+                wrap: true,
+                distribute: .space_between,
+                align_y: .center,
+                gap: $AppTokens.space.sm,
+                pad_y: $AppTokens.space.sm,
+                pad_x: $AppTokens.space.xl,
+                bg: $AppTokens.surface.raised,
+                border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+            ) as export part toolbar: Skin<Paint> {
+                SegmentedControl(
+                    items: gallery_sections,
+                    selected <=> section,
+                    label: "Gallery section",
+                )
+                if show_palette {
+                    GalleryCommandPalette()
                 }
             }
+            scroll_view(
+                w: 100%,
+                h: clamp(0dp, 1fr, 100vh),
+                axis: .y,
+                a11y_label: "Component gallery",
+            ) as export part viewport: Skin<Paint> {
+                match section {
+                    2 => {
+                        GalleryCraft()
+                    }
+                    3 => {
+                        GalleryCollections(hosted_collections: hosted_collections)
+                    }
+                    _ => {
+                        GalleryWorkspace(
+                            hosted_collections: hosted_collections,
+                            selected_render_quality <=>? selected_render_quality,
+                        )
+                    }
+                }
+            }
         }
-        ToastViewport()
+        ToastViewport(pad: $AppTokens.space.lg)
     }
 }

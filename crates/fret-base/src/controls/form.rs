@@ -1358,7 +1358,10 @@ fn field_issue(
             if partial_pin {
                 return Some(WriteRejection {
                     code: "tooShort".into(),
-                    message: "Enter the complete PIN.".into(),
+                    message: field
+                        .required_message
+                        .clone()
+                        .unwrap_or_else(|| "Enter the complete PIN.".into()),
                 });
             }
             (!private && field.required && !field.status.filled).then(|| WriteRejection {

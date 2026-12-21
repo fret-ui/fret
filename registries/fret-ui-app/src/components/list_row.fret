@@ -6,7 +6,6 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 import { FocusSkin } from "./button.fret"
 
 skin ListRowSkin(selected: Bool, disabled: Bool) {
-    let high_contrast = $AppTokens.contrast.high
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
@@ -25,7 +24,10 @@ skin ListRowSkin(selected: Bool, disabled: Bool) {
     when .pressed && !.disabled && !disabled { bg: $AppTokens.surface.pressed }
     when disabled || .disabled {
         color: $AppTokens.text.disabled
-        when high_contrast { border_color: $AppTokens.border.strong; border_style: .dashed }
+        when $AppTokens.contrast.high || .high_contrast {
+            border_color: $AppTokens.border.strong;
+            border_style: .dashed
+        }
     }
     ...FocusSkin(validates: false)
 }

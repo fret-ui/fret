@@ -195,7 +195,6 @@ component CommandPalettePanel(
     close_label: String,
     search_label: String,
     empty_label: String,
-    loading: Bool,
     loading_label: String,
     error: String,
     show_close: Bool,
@@ -236,18 +235,15 @@ component CommandPalettePanel(
     ) as export part results: Skin<Paint> {
         when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
         when 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
-        if loading {
-            text(loading_label, role: .status, a11y_live: .polite, selectable: false)
-        }
-        if error != "" {
-            text(
-                error,
-                role: .alert,
-                color: $AppTokens.status.danger_ink,
-                overflow_wrap: .anywhere,
-                selectable: true,
-            )
-        }
+        text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+            as export part loading: Skin<Paint, Typography>
+        text(
+            error,
+            role: .alert,
+            color: $AppTokens.status.danger_ink,
+            overflow_wrap: .anywhere,
+            selectable: true,
+        ) as export part failure: Skin<Paint, Typography>
         text(empty_label, role: .status, color: $AppTokens.text.muted, selectable: false)
             as export part empty: Skin<Paint, Typography>
         for candidate in active_adapters key 0 {
@@ -313,7 +309,7 @@ export component CommandPalette(
         title: title,
         backdrop_blur: scrim.blur,
         loading: loading,
-        error: error != "",
+        error: error != "" && !loading,
         results_revision: results_revision,
         ...root,
         open <=>? open,
@@ -355,7 +351,6 @@ export component CommandPalette(
                 close_label: close_label,
                 search_label: search_label,
                 empty_label: empty_label,
-                loading: loading,
                 loading_label: loading_label,
                 error: error,
                 show_close: show_close,
@@ -366,6 +361,8 @@ export component CommandPalette(
                 export part close = close
                 export part input = input
                 export part results = results
+                export part loading = loading
+                export part failure = failure
                 export part empty = empty
                 export part option = option
                 export part option_label = option_label
