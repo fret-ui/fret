@@ -2,124 +2,356 @@
 
 use std::time::Duration;
 
-use fret_core::{KeyCode, layout::Direction};
-use fret_render::Color;
+use fret_core::{
+    KeyCode, SeatId,
+    layout::Direction,
+    semantics::{SemanticsActions, SemanticsRole},
+};
+use fret_data::DataStore;
+use fret_render::{Color, Rect};
+use fret_test::{Finder, FretTester};
 
 use super::{
-    assert_bidirectional_catalog, assert_clean_at, assert_hover_press_disabled,
-    assert_interactive_a11y_roles_and_names, assert_locale_catalog_key_parity,
-    assert_no_plain_text, assert_tab_focus_ring, assert_text_present, find_button, press_key_up,
-    switch_locale,
+    ExecutedCoverage, assert_clean_at, assert_hover_press_disabled_actions,
+    assert_interactive_a11y_roles_and_names, assert_interactive_owner,
+    assert_locale_catalog_key_parity, assert_no_plain_text, assert_tab_focus_ring,
+    assert_text_present, assert_text_present_in_subtree, assert_within_clip_and_hit_testable,
+    find_button, is_text_painted, maybe_save_proof_png, mount_with_arabic_catalogs, press_key_up,
+    resolve_accessible_name, switch_locale,
 };
 use crate::craft_harness::{
-    CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder, rects_overlap, required_bounds,
-    required_text,
+    APP_FONTS, CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder,
+    assert_drawlist_text_contrast_with_required, keyed, luminance, pin_fonts, rects_overlap,
+    required_bounds, required_text,
 };
-
-const GAME_EXERCISED_COMPONENTS: &[&str] = &[
-    "ActionPromptChip",
-    "AuraStrip",
-    "CastBar",
-    "DeathRecap",
-    "HudButton",
-    "HudLabel",
-    "HudProgress",
-    "HudSafeFrame",
-    "InventoryGrid",
-    "InventorySlotCard",
-    "ObjectiveBanner",
-    "PartyFrame",
-    "PauseMenuShell",
-    "PerfOverlay",
-    "PromptLegend",
-    "Scoreboard",
-    "StatDiffCard",
-    "SubtitleOverlay",
-    "ToastQueue",
-    "TransitionCurtain",
-    "TurnTimeline",
-    "VitalBar",
-    "WorldMarkerPin",
-];
-
-// Low-level bar fill primitive covered via HudProgress / CastBar / VitalBar.
-const GAME_AUXILIARY_COMPONENTS: &[&str] = &["HudFill"];
-
-const HUD_EXERCISED_COMPONENTS: &[&str] = &[
-    "ChatOverlay",
-    "CombatFeed",
-    "CompassBar",
-    "CrossHotbar",
-    "DamageNumberPool",
-    "DialogBox",
-    "HoldAction",
-    "Hotbar",
-    "InventoryTransfer",
-    "KeybindCapture",
-    "MinimapFrame",
-    "NameplatePool",
-    "QuestTracker",
-    "RadialWheel",
-    "ResourceBar",
-    "SeatModalHost",
-    "ThreatRing",
-    "TouchControls",
-    "TypewriterDialog",
-    "WorldMarkerPool",
-];
 
 #[test]
 fn game_and_hud_bidirectional_exported_catalogs_are_complete() {
-    assert_bidirectional_catalog(
-        "fret-ui-game",
-        GAME_EXERCISED_COMPONENTS,
-        GAME_AUXILIARY_COMPONENTS,
+    let mut game_cov = ExecutedCoverage::new("fret-ui-game");
+    let mut hud_cov = ExecutedCoverage::new("recipes/hud");
+
+    for (uri, viewport, is_game, is_hud) in [
+        (
+            "@fret_ui/stories/src/game/tactical_hud.fret",
+            (800.0, 680.0),
+            true,
+            false,
+        ),
+        (
+            "@fret_ui/stories/src/game/combat_and_rpg.fret",
+            (960.0, 760.0),
+            true,
+            true,
+        ),
+        (
+            "@fret_ui/stories/src/game/hud_kit_suite.fret",
+            (1024.0, 816.0),
+            true,
+            true,
+        ),
+        (
+            "@fret_ui/stories/src/game/pause_menu.fret",
+            (960.0, 360.0),
+            true,
+            false,
+        ),
+        (
+            "@fret_ui/stories/src/game/transition_curtain.fret",
+            (640.0, 360.0),
+            true,
+            false,
+        ),
+        (
+            "@fret_ui/stories/src/hud/mission.fret",
+            (720.0, 920.0),
+            false,
+            true,
+        ),
+    ] {
+        let roles: &[(&str, SeatId)] = if uri.ends_with("hud_kit_suite.fret") {
+            &[("player_two", SeatId(1))]
+        } else {
+            &[]
+        };
+        if is_game {
+            game_cov.mount_and_record_story_with_roles(uri, viewport, roles);
+        }
+        if is_hud {
+            hud_cov.mount_and_record_story_with_roles(uri, viewport, roles);
+        }
+    }
+
+    game_cov.assert_complete(&["HudSafeFrame", "PauseMenuShell", "TransitionCurtain"]);
+    hud_cov.assert_complete(&["DialogBox", "HoldAction", "QuestTracker", "MinimapFrame"]);
+}
+
+#[test]
+fn game_story_transition_curtain_interactive_uncover_and_recover() {
+    let blueprint =
+        crate::package_fixtures::load("@fret_ui/stories/src/game/transition_curtain.fret");
+    let viewport = [640, 360];
+    let mut ui = FretTester::mount_with_store(
+        blueprint,
+        "Story",
+        (viewport[0] as f32, viewport[1] as f32),
+        crate::package_fixtures::standard_tags(),
+        DataStore::new(),
+    )
+    .unwrap();
+    pin_fonts(&mut ui, APP_FONTS);
+    ui.set_screen_overlay(true);
+    ui.pump(Duration::ZERO).unwrap();
+    ui.pump(Duration::from_millis(16)).unwrap();
+
+    // Frame 0: starts covered with `"Loading checkpoint"` (contrast >= 4.5) and interactive
+    // `"Finish loading"` button so the Gallery user is never deadlocked!
+    let curtain = keyed(&ui, "game-curtain");
+    let loading = keyed(&ui, "game-curtain-loading");
+    assert_eq!(
+        required_bounds(&ui, curtain),
+        Rect::new(0.0, 0.0, 640.0, 360.0)
     );
-    assert_bidirectional_catalog("recipes/hud", HUD_EXERCISED_COMPONENTS, &[]);
+    assert!(ui.tree.eligibility(loading).is_painted());
+    let fg = ui.tree.style(loading).unwrap().text_color;
+    let bg = ui.tree.style(curtain).unwrap().background;
+    assert!((luminance(fg) + 0.05) / (luminance(bg) + 0.05) >= 4.5);
+
+    // Let the curtain's enter fade settle to full opacity before capturing the covered proof PNG.
+    ui.pump_until_settled().unwrap();
+    let uncover = keyed(&ui, "curtain-uncover");
+    assert_within_clip_and_hit_testable(&ui, uncover, viewport, "transition_curtain uncover btn");
+    maybe_save_proof_png(&mut ui, "transition-curtain-covered.png");
+
+    // Click `"Finish loading"` -> curtain exits cleanly, loaded scene is visible & interactive!
+    ui.click(&Finder::Key("curtain-uncover"), true).unwrap();
+    ui.pump_until_settled().unwrap();
+    assert!(
+        !is_text_painted(&ui, "Loading checkpoint"),
+        "TransitionCurtain remained painted after clicking Finish loading"
+    );
+    assert!(
+        ui.tree.find_by_key(ui.root(), "game-curtain").is_none()
+            || !ui.tree.is_painted(keyed(&ui, "game-curtain")),
+        "game-curtain did not exit cleanly after uncovering"
+    );
+    assert_text_present(
+        &ui,
+        "Checkpoint ready",
+        "transition_curtain uncovered scene",
+    );
+    let cover = keyed(&ui, "curtain-cover");
+    assert_within_clip_and_hit_testable(&ui, cover, viewport, "transition_curtain cover btn");
+    maybe_save_proof_png(&mut ui, "transition-curtain-uncovered.png");
+
+    // Click `"Load next scene"` -> curtain re-covers cleanly!
+    ui.click(&Finder::Key("curtain-cover"), true).unwrap();
+    ui.pump_until_settled().unwrap();
+    assert_text_present(
+        &ui,
+        "Loading checkpoint",
+        "transition_curtain re-covered scene",
+    );
+    assert!(ui.tree.is_painted(keyed(&ui, "game-curtain")));
+    assert_within_clip_and_hit_testable(
+        &ui,
+        keyed(&ui, "curtain-uncover"),
+        viewport,
+        "transition_curtain re-covered uncover btn",
+    );
+}
+
+#[test]
+fn game_p2_2_hud_safe_frame_preserves_custom_high_contrast_theme() {
+    let custom_source = r##"@fret(1)
+import { GameTokens, HudSafeFrame } from "@fret_ui/game"
+
+theme custom_hc for GameTokens {
+    panel = #101820
+    ink = #E0FFFF
+    accent = #FF44AA
+    outline = #44FF88
+    high_contrast = true
+}
+
+export component Scene() {
+    col(w: 100vw, h: 100vh) @theme(apply: custom_hc) {
+        HudSafeFrame(w: 100%, h: 100%) {
+            fill content {
+                frame(
+                    key: "custom_probe",
+                    w: 120dp,
+                    h: 40dp,
+                    bg: $GameTokens.accent,
+                    border: { width: 2px, color: $GameTokens.outline },
+                ) {
+                    text("Custom HC", key: "custom_ink", color: $GameTokens.ink)
+                }
+            }
+        }
+    }
+}
+"##;
+    // 1. Omitted `high_contrast` prop + `$env.prefers_high_contrast == false`:
+    //    custom high-contrast GameTokens theme MUST NOT be clobbered by built-in hud_high_contrast!
+    //    `game-safe-inner` lives directly inside HudSafeFrame's own @theme scope (`color: $GameTokens.ink`).
+    let custom_ink = Color::from_srgb8(0xE0, 0xFF, 0xFF, 0xFF);
+    let builtin_hc_ink = Color::from_srgb8(0xFF, 0xFF, 0xFF, 0xFF);
+    let ui = SceneBuilder::new(custom_source, [640, 360])
+        .high_contrast(false)
+        .mount();
+    let safe_inner_style = ui.tree.style(keyed(&ui, "game-safe-inner")).unwrap();
+    let probe_style = ui.tree.style(keyed(&ui, "custom_probe")).unwrap();
+    let ink_style = ui.tree.style(keyed(&ui, "custom_ink")).unwrap();
+    assert_eq!(
+        safe_inner_style.text_color, custom_ink,
+        "P2-2: HudSafeFrame clobbered caller custom high-contrast ink inside safe_inner!"
+    );
+    assert_eq!(
+        probe_style.background,
+        Color::from_srgb8(0xFF, 0x44, 0xAA, 0xFF),
+        "P2-2: HudSafeFrame clobbered caller custom high-contrast accent!"
+    );
+    assert_eq!(
+        probe_style.border_color,
+        Color::from_srgb8(0x44, 0xFF, 0x88, 0xFF),
+        "P2-2: HudSafeFrame clobbered caller custom high-contrast outline!"
+    );
+    assert_eq!(
+        ink_style.text_color, custom_ink,
+        "P2-2: HudSafeFrame clobbered caller custom high-contrast ink!"
+    );
+
+    // 2. Ambient `$env.prefers_high_contrast == true` still applies built-in `hud_high_contrast`
+    //    inside HudSafeFrame's own theme scope (`game-safe-inner` ink becomes #FFFFFF).
+    let ambient_hc = SceneBuilder::new(custom_source, [640, 360])
+        .high_contrast(true)
+        .mount();
+    assert_eq!(
+        ambient_hc
+            .tree
+            .style(keyed(&ambient_hc, "game-safe-inner"))
+            .unwrap()
+            .text_color,
+        builtin_hc_ink,
+        "ambient prefers_high_contrast should apply built-in hud_high_contrast ink (#FFFFFF)"
+    );
+
+    // 3. Explicit `high_contrast: false` overrides ambient `$env.prefers_high_contrast == true`.
+    let explicit_false_source = custom_source.replace(
+        "HudSafeFrame(w: 100%, h: 100%)",
+        "HudSafeFrame(w: 100%, h: 100%, high_contrast: false)",
+    );
+    let explicit_false = SceneBuilder::new(&explicit_false_source, [640, 360])
+        .high_contrast(true)
+        .mount();
+    assert_eq!(
+        explicit_false
+            .tree
+            .style(keyed(&explicit_false, "game-safe-inner"))
+            .unwrap()
+            .text_color,
+        custom_ink,
+        "explicit high_contrast: false must keep caller theme even when prefers_high_contrast is true"
+    );
+
+    // 4. Explicit `high_contrast: true` applies built-in `hud_high_contrast` even when ambient is false.
+    let explicit_true_source = custom_source.replace(
+        "HudSafeFrame(w: 100%, h: 100%)",
+        "HudSafeFrame(w: 100%, h: 100%, high_contrast: true)",
+    );
+    let explicit_true = SceneBuilder::new(&explicit_true_source, [640, 360])
+        .high_contrast(false)
+        .mount();
+    assert_eq!(
+        explicit_true
+            .tree
+            .style(keyed(&explicit_true, "game-safe-inner"))
+            .unwrap()
+            .text_color,
+        builtin_hc_ink,
+        "explicit high_contrast: true must apply built-in hud_high_contrast"
+    );
 }
 
 #[test]
 fn game_and_hud_dim1_keyboard_focus_activation_and_focus_ring() {
     let source = r#"@fret(1)
-import { GameTokens, HudButton, desktop } from "@fret_ui/game"
+import { GameTokens, HudButton, HudSafeFrame, PauseMenuShell, desktop } from "@fret_ui/game"
 import { DialogBox, HoldAction, QuestTracker } from "@fret_ui/hud_recipes"
 
 export component Scene() {
     state presses: Int = 0
     state toggled: Bool = false
-    col(w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        HudButton(label: "Deploy") { on press => set presses = presses + 1 }
-        HoldAction(label: "Extract", ready: true)
-        QuestTracker(
-            quests: [{
-                id: 1u64,
-                label: "Secure relay",
-                collapsed: toggled,
-                objectives: [{ id: 1u64, label: "Power core", completed: true }],
-            }],
-        ) {
-            on toggle(_) => set toggled = !toggled
+    state paused: Bool = false
+    HudSafeFrame(w: 100%, h: 100%, bg: $GameTokens.curtain) @theme(apply: desktop) {
+        fill content {
+            PauseMenuShell(
+                open: paused,
+                title: "Paused",
+                status: "Standing by",
+                reduced_transparency: true,
+            ) {
+                on dismiss => set paused = false
+                fill content {
+                    col(w: 100%, h: 100%, pad: 12dp, gap: 10dp) {
+                        row(gap: 8dp) {
+                            HudButton(label: "Deploy") { on press => set presses = presses + 1 }
+                            HudButton(label: "Pause game") { on press => set paused = true }
+                        }
+                        HoldAction(label: "Extract", ready: true)
+                        QuestTracker(
+                            quests: [{
+                                id: 1u64,
+                                label: "Secure relay",
+                                collapsed: toggled,
+                                objectives: [{ id: 1u64, label: "Power core", completed: true }],
+                            }],
+                        ) {
+                            on toggle(_) => set toggled = !toggled
+                        }
+                        DialogBox(
+                            speaker: "Navigator",
+                            line: "Beacon signal locked.",
+                            show_advance: true,
+                            choices: [{ id: 1u64, label: "Proceed" }],
+                        )
+                        text(f"Presses: {presses}")
+                    }
+                }
+                fill actions {
+                    HudButton(label: "Resume mission") { on press => set paused = false }
+                }
+            }
         }
-        DialogBox(
-            speaker: "Navigator",
-            line: "Beacon signal locked.",
-            show_advance: true,
-            choices: [{ id: 1u64, label: "Proceed" }],
-        )
-        text(f"Presses: {presses}")
     }
 }
 "#;
-    let viewport = [540, 480];
+    let viewport = [640, 560];
     let mut ui = SceneBuilder::new(source, viewport).mount();
     let backdrop = ui.tree.style(ui.root()).unwrap().background;
 
     let deploy = find_button(&ui, "Deploy");
+    assert_interactive_owner(
+        &ui,
+        deploy,
+        SemanticsRole::Button,
+        Some("Deploy"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "game HudButton owner",
+    );
     assert_tab_focus_ring(&mut ui, deploy, viewport, backdrop, "game HudButton");
     press_key_up(&mut ui, KeyCode::Enter);
     required_text(&ui, "Presses: 1");
 
     let quest_btn = find_button(&ui, "Secure relay");
+    assert_interactive_owner(
+        &ui,
+        quest_btn,
+        SemanticsRole::Button,
+        Some("Secure relay"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "hud QuestTracker toggle",
+    );
     assert_tab_focus_ring(
         &mut ui,
         quest_btn,
@@ -130,6 +362,48 @@ export component Scene() {
 
     let proceed = find_button(&ui, "Proceed");
     assert_tab_focus_ring(&mut ui, proceed, viewport, backdrop, "hud DialogBox choice");
+
+    // P1-1: Exercise PauseMenuShell modal open, keyboard focus inside modal, and Escape dismiss!
+    ui.click(
+        &Finder::Label("Pause game").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    ui.pump_until_settled().unwrap();
+    let resume = find_button(&ui, "Resume mission");
+    assert_interactive_owner(
+        &ui,
+        resume,
+        SemanticsRole::Button,
+        Some("Resume mission"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "game PauseMenuShell Resume action",
+    );
+    assert_tab_focus_ring(
+        &mut ui,
+        resume,
+        viewport,
+        backdrop,
+        "game PauseMenuShell Resume",
+    );
+    let resp = ui.dispatch(fret_core::InputEvent::KeyDown {
+        stroke: fret_core::KeyStroke::logical(KeyCode::Escape, fret_core::Modifiers::default()),
+        repeat: false,
+    });
+    assert!(resp.consumed, "PauseMenuShell did not consume Escape");
+    let attempts: Vec<_> = ui.tree.drain_dismiss_attempts().collect();
+    assert_eq!(
+        attempts.len(),
+        1,
+        "PauseMenuShell did not enqueue dismiss attempt on Escape"
+    );
+    assert!(ui.tree.resolve_dismiss_attempt(attempts[0], true));
+    ui.pump_until_settled().unwrap();
+    assert!(
+        !is_text_painted(&ui, "Resume mission"),
+        "PauseMenuShell did not dismiss on Escape"
+    );
+    assert_eq!(ui.tree.surface_layers(ui.root()).count(), 0);
 }
 
 #[test]
@@ -138,35 +412,54 @@ fn game_and_hud_dim2_pointer_hover_pressed_and_disabled_transitions() {
 import { GameTokens, HudButton, desktop } from "@fret_ui/game"
 import { HoldAction } from "@fret_ui/hud_recipes"
 
+action fired(String)
+
 export component Scene() {
     col(w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
         row(gap: 10dp) {
-            HudButton(label: "Ready action")
-            HudButton(label: "Locked action", disabled: true)
+            HudButton(label: "Ready action") { on press => emit fired("Ready action") }
+            HudButton(label: "Locked action", disabled: true) { on press => emit fired("Locked action") }
         }
         row(gap: 10dp) {
-            HoldAction(label: "Hold enabled")
-            HoldAction(label: "Hold disabled", disabled: true)
+            HoldAction(label: "Hold enabled", hold_ms: 500) { on press => emit fired("Hold enabled") }
+            HoldAction(label: "Hold disabled", hold_ms: 500, disabled: true) { on press => emit fired("Hold disabled") }
         }
     }
 }
 "#;
-    let mut ui = SceneBuilder::new(source, [460, 220]).mount();
+    // P2-15: Normal motion (`reduced_motion(false)`), target-scoped paint diffs, observable
+    // actions on enabled & disabled controls, and advancing HoldAction to real 500ms confirm!
+    let mut ui = SceneBuilder::new(source, [460, 220])
+        .reduced_motion(false)
+        .mount();
     let on = find_button(&ui, "Ready action");
     let off = find_button(&ui, "Locked action");
-    assert_hover_press_disabled(&mut ui, on, off, "game HudButton");
+    assert_hover_press_disabled_actions(
+        &mut ui,
+        on,
+        off,
+        ("fired", Some("Ready action")),
+        None,
+        "game HudButton",
+    );
 
     let hold_on = find_button(&ui, "Hold enabled");
     let hold_off = find_button(&ui, "Hold disabled");
-    assert_hover_press_disabled(&mut ui, hold_on, hold_off, "hud HoldAction");
+    assert_hover_press_disabled_actions(
+        &mut ui,
+        hold_on,
+        hold_off,
+        ("fired", Some("Hold enabled")),
+        Some(500),
+        "hud HoldAction",
+    );
 }
 
 #[test]
 fn game_and_hud_dim3_all_official_themes_have_clean_layout_and_contrast() {
     let mut backgrounds = Vec::<Color>::new();
-    CraftMatrix::new(&[MatrixCase::new([960, 1920])])
+    CraftMatrix::new(&[MatrixCase::new([980, 2400])])
         .layout(LayoutCheck::Clean)
-        .text_contrast()
         .run_with_setup(
             &[
                 ("desktop", false),
@@ -178,70 +471,101 @@ fn game_and_hud_dim3_all_official_themes_have_clean_layout_and_contrast() {
                 format!(
                     r#"@fret(1)
 import {{
-    ActionPromptChip, CastBar, GameTokens, HudButton, InventoryGrid, PartyFrame,
-    PerfOverlay, Scoreboard, StatDiffCard, VitalBar, {theme},
+    ActionPromptChip, CastBar, GameTokens, HudButton, HudLabel, HudSafeFrame, HudTypography,
+    InventoryGrid, PartyFrame, PauseMenuShell, PerfOverlay, Scoreboard, StatDiffCard, VitalBar,
+    {theme},
 }} from "@fret_ui/game"
 import {{ CombatFeed, HoldAction, QuestTracker, ResourceBar }} from "@fret_ui/hud_recipes"
 
 export component Scene() {{
-    col(key: "themed_root", w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: {theme}) {{
-        row(gap: 10dp, align_y: .center) {{
-            HudButton(label: "Resume")
-            ActionPromptChip(glyph: "E", action_label: "Interact")
-            HoldAction(label: "Revive")
+    col(key: "themed_root", w: 100vw, h: 100vh, bg: $GameTokens.curtain, skin: HudTypography) @theme(apply: {theme}) {{
+        HudSafeFrame(w: 100%, h: 100%, band: .Action) {{
+            fill content {{
+                col(w: 100%, h: 100%, pad: 12dp, gap: 10dp) {{
+                    row(gap: 10dp, align_y: .center) {{
+                        HudButton(label: "Resume")
+                        ActionPromptChip(glyph: "E", action_label: "Interact")
+                        HoldAction(label: "Revive")
+                    }}
+                    row(gap: 12dp) {{
+                        VitalBar(label: "Health", current: 0.72, ghost: 0.85, readout: "72 / 100", w: 260dp)
+                        ResourceBar(label: "Shield", kind: .Shield, current: 0.50, readout: "50 / 100", w: 260dp)
+                    }}
+                    CastBar(spell: "Nova", progress: 0.65, remaining_seconds: 1.4)
+                    PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 420, memory_mib: 512.0)
+                    PartyFrame(members: [{{ id: 1u64, name: "Vanguard", role_label: "Tank", health: 0.82 }}])
+                    InventoryGrid(slots: [{{ id: 1u64, label: "Medkit", quantity: 3 }}])
+                    StatDiffCard(stats: [{{ id: 1u64, label: "Armor", equipped: 40, candidate: 52 }}])
+                    Scoreboard(teams: [{{
+                        id: 1u64,
+                        label: "Alpha",
+                        faction: .Friendly,
+                        affiliation: "Ally",
+                        players: [{{ id: 1u64, rank: 1, callsign: "Nova", kills: 8, deaths: 2, assists: 5, ping_ms: 19 }}],
+                    }}])
+                    QuestTracker(quests: [{{
+                        id: 1u64,
+                        label: "Hold sector",
+                        objectives: [{{ id: 1u64, label: "Defend core", completed: true }}],
+                    }}])
+                    CombatFeed(events: [{{ id: 1u64, text: "Parry successful", kind: .Block }}])
+                    PauseMenuShell(open: false, host_height: 44dp) {{
+                        fill content {{ HudLabel(label: "Live match active") }}
+                    }}
+                }}
+            }}
         }}
-        row(gap: 12dp) {{
-            VitalBar(label: "Health", current: 0.72, ghost: 0.85, readout: "72 / 100", w: 260dp)
-            ResourceBar(label: "Shield", kind: .Shield, current: 0.50, readout: "50 / 100", w: 260dp)
-        }}
-        CastBar(spell: "Nova", progress: 0.65, remaining_seconds: 1.4)
-        PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 420, memory_mib: 512.0)
-        PartyFrame(members: [{{ id: 1u64, name: "Vanguard", role_label: "Tank", health: 0.82 }}])
-        InventoryGrid(slots: [{{ id: 1u64, label: "Medkit", quantity: 3 }}])
-        StatDiffCard(stats: [{{ id: 1u64, label: "Armor", equipped: 40, candidate: 52 }}])
-        Scoreboard(teams: [{{
-            id: 1u64,
-            label: "Alpha",
-            faction: .Friendly,
-            affiliation: "Ally",
-            players: [{{ id: 1u64, rank: 1, callsign: "Nova", kills: 8, deaths: 2, assists: 5, ping_ms: 19 }}],
-        }}])
-        QuestTracker(quests: [{{
-            id: 1u64,
-            label: "Hold sector",
-            objectives: [{{ id: 1u64, label: "Defend core", completed: true }}],
-        }}])
-        CombatFeed(events: [{{ id: 1u64, text: "Parry successful", kind: .Block }}])
     }}
 }}
 "#
                 )
             },
             |&hc, _, scene| scene.high_contrast(hc),
-            |_, _, ui, ctx| {
-                assert_interactive_a11y_roles_and_names(&ui, ctx);
-                backgrounds.push(
-                    ui.tree
-                        .style(crate::craft_harness::keyed(&ui, "themed_root"))
-                        .unwrap()
-                        .background,
+            |&hc, case, mut ui, ctx| {
+                // P2-24: Assert explicit contrast verdicts (resolving any NeedsReview via CPU
+                // pixel sampling) on key Game/HUD labels across all 4 official themes!
+                assert_drawlist_text_contrast_with_required(
+                    &mut ui,
+                    case.viewport,
+                    ctx,
+                    hc,
+                    16.0,
+                    &[
+                        "Resume",
+                        "Interact",
+                        "Revive",
+                        "Health",
+                        "Shield",
+                        "Vanguard",
+                        "Medkit",
+                        "Armor",
+                        "Ally · Alpha",
+                        "Hold sector",
+                        "Parry successful",
+                        "Live match active",
+                    ],
                 );
+                assert_interactive_a11y_roles_and_names(&ui, ctx);
+                backgrounds.push(ui.tree.style(keyed(&ui, "themed_root")).unwrap().background);
             },
         );
-    // High contrast uses pure black #000000 while desktop uses deep slate #060B12.
     assert_ne!(backgrounds[0], backgrounds[2]);
 }
 
 #[test]
 fn game_and_hud_dim4_viewport_scale_and_density_modes_scale_monotonically() {
     let source = r#"@fret(1)
-import { CastBar, GameTokens, HudButton, PartyFrame, THEME } from "@fret_ui/game"
+import { CastBar, GameTokens, HudButton, HudSafeFrame, PartyFrame, THEME } from "@fret_ui/game"
 
 export component Scene() {
-    col(w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: THEME) {
-        HudButton(label: "Engage")
-        CastBar(key: "cast_probe", spell: "Charge", progress: 0.5, remaining_seconds: 1.2, compact: COMPACT)
-        PartyFrame(compact: COMPACT, members: [{ id: 1u64, name: "Scout", role_label: "DPS", health: 0.9 }])
+    HudSafeFrame(w: 100vw, h: 100vh, bg: $GameTokens.curtain) @theme(apply: THEME) {
+        fill content {
+            col(w: 100%, h: 100%, pad: 12dp, gap: 10dp) {
+                HudButton(label: "Engage")
+                CastBar(key: "cast_probe", spell: "Charge", progress: 0.5, remaining_seconds: 1.2, compact: COMPACT)
+                PartyFrame(compact: COMPACT, members: [{ id: 1u64, name: "Scout", role_label: "DPS", health: 0.9 }])
+            }
+        }
     }
 }
 "#;
@@ -252,10 +576,10 @@ export component Scene() {
         ("tv-large", "tv", "false"),
     ] {
         let code = source.replace("THEME", theme).replace("COMPACT", compact);
-        let mut ui = SceneBuilder::new(&code, [640, 560]).mount();
-        assert_clean_at(&mut ui, [640, 560], 1.0, label);
+        let mut ui = SceneBuilder::new(&code, [860, 760]).mount();
+        assert_clean_at(&mut ui, [860, 760], 1.0, label);
         let btn_h = required_bounds(&ui, find_button(&ui, "Engage")).height;
-        let cast_h = required_bounds(&ui, crate::craft_harness::keyed(&ui, "cast_probe")).height;
+        let cast_h = required_bounds(&ui, keyed(&ui, "cast_probe")).height;
         assert!(btn_h > 0.0 && cast_h > 0.0);
         metrics.push((label, btn_h, cast_h));
     }
@@ -272,38 +596,46 @@ export component Scene() {
 #[test]
 fn game_and_hud_dim5_text_scaling_1x_and_2x_zero_clip_and_zero_overlap() {
     let source = r#"@fret(1)
-import { CastBar, GameTokens, HudButton, PerfOverlay, Scoreboard, VitalBar, desktop } from "@fret_ui/game"
+import {
+    CastBar, GameTokens, HudButton, HudSafeFrame, PerfOverlay, Scoreboard, VitalBar, desktop,
+} from "@fret_ui/game"
 import { CombatFeed, HoldAction, QuestTracker, ResourceBar } from "@fret_ui/hud_recipes"
 
 export component Scene() {
-    col(w: 100%, h: 100%, pad: 12dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        row(gap: 10dp) {
-            HudButton(label: "Strike")
-            HoldAction(label: "Capture")
+    HudSafeFrame(w: 100%, h: 100%, bg: $GameTokens.curtain) @theme(apply: desktop) {
+        fill content {
+            col(w: 100%, h: 100%, pad: 12dp, gap: 10dp) {
+                row(gap: 10dp) {
+                    HudButton(label: "Strike")
+                    HoldAction(label: "Capture")
+                }
+                VitalBar(label: "Health", current: 0.6, readout: "60 / 100", w: 360dp)
+                ResourceBar(label: "Energy", kind: .Mana, current: 0.4, readout: "40 / 100", w: 360dp)
+                CastBar(spell: "Barrier", progress: 0.5, remaining_seconds: 1.8)
+                PerfOverlay(fps: 90.0, frame_ms: 11.1, draw_calls: 310, memory_mib: 410.0)
+                Scoreboard(teams: [{
+                    id: 1u64,
+                    label: "Blue",
+                    faction: .Friendly,
+                    affiliation: "Ally",
+                    players: [{ id: 1u64, rank: 1, callsign: "Pilot", kills: 4, deaths: 1, assists: 2, ping_ms: 25 }],
+                }])
+                QuestTracker(quests: [{
+                    id: 1u64,
+                    label: "Escort convoy",
+                    objectives: [{ id: 1u64, label: "Reach gate", completed: true }],
+                }])
+                CombatFeed(events: [{ id: 1u64, text: "Shield restored", kind: .Heal }])
+            }
         }
-        VitalBar(label: "Health", current: 0.6, readout: "60 / 100", w: 320dp)
-        ResourceBar(label: "Energy", kind: .Mana, current: 0.4, readout: "40 / 100", w: 320dp)
-        CastBar(spell: "Barrier", progress: 0.5, remaining_seconds: 1.8)
-        PerfOverlay(fps: 90.0, frame_ms: 11.1, draw_calls: 310, memory_mib: 410.0)
-        Scoreboard(teams: [{
-            id: 1u64,
-            label: "Blue",
-            faction: .Friendly,
-            affiliation: "Ally",
-            players: [{ id: 1u64, rank: 1, callsign: "Pilot", kills: 4, deaths: 1, assists: 2, ping_ms: 25 }],
-        }])
-        QuestTracker(quests: [{
-            id: 1u64,
-            label: "Escort convoy",
-            objectives: [{ id: 1u64, label: "Reach gate", completed: true }],
-        }])
-        CombatFeed(events: [{ id: 1u64, text: "Shield restored", kind: .Heal }])
     }
 }
 "#;
-    let viewport = [600, 1280];
-    let normal = SceneBuilder::new(source, viewport).font_scale(1.0).mount();
+    let viewport = [760, 1560];
+    let mut normal = SceneBuilder::new(source, viewport).font_scale(1.0).mount();
     let mut scaled = SceneBuilder::new(source, viewport).font_scale(2.0).mount();
+    // P1-2: Enforce ZERO `TextTruncation` at BOTH 1.0x and 2.0x text scale!
+    assert_clean_at(&mut normal, viewport, 1.0, "game+hud 1.0x text scale");
     assert_clean_at(&mut scaled, viewport, 2.0, "game+hud 2.0x text scale");
     assert_interactive_a11y_roles_and_names(&scaled, "game+hud 2.0x text scale");
 
@@ -319,25 +651,29 @@ export component Scene() {
 #[test]
 fn game_and_hud_dim6_ltr_and_rtl_mirroring_preserves_ltr_telemetry_islands() {
     let source = r#"@fret(1)
-import { CastBar, GameTokens, HudButton, PerfOverlay, desktop } from "@fret_ui/game"
+import { CastBar, GameTokens, HudButton, HudSafeFrame, PerfOverlay, desktop } from "@fret_ui/game"
 import { ResourceBar } from "@fret_ui/hud_recipes"
 
 export component Scene() {
-    col(w: 100%, h: 100%, pad: 16dp, gap: 12dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        row(gap: 12dp) {
-            HudButton(label: "First action")
-            HudButton(label: "Second action")
+    HudSafeFrame(w: 100%, h: 100%, bg: $GameTokens.curtain) @theme(apply: desktop) {
+        fill content {
+            col(w: 100%, h: 100%, pad: 12dp, gap: 12dp) {
+                row(gap: 12dp) {
+                    HudButton(label: "First action")
+                    HudButton(label: "Second action")
+                }
+                CastBar(spell: "Pulse", progress: 0.4, remaining_seconds: 2.5)
+                ResourceBar(label: "Health", readout: "80 / 100", current: 0.8, w: 300dp)
+                PerfOverlay(fps: 60.0, frame_ms: 16.6, draw_calls: 256, memory_mib: 384.0)
+            }
         }
-        CastBar(spell: "Pulse", progress: 0.4, remaining_seconds: 2.5)
-        ResourceBar(label: "Health", readout: "80 / 100", current: 0.8, w: 300dp)
-        PerfOverlay(fps: 60.0, frame_ms: 16.6, draw_calls: 256, memory_mib: 384.0)
     }
 }
 "#;
-    let ltr = SceneBuilder::new(source, [560, 420])
+    let ltr = SceneBuilder::new(source, [640, 480])
         .direction(Direction::Ltr)
         .mount();
-    let rtl = SceneBuilder::new(source, [560, 420])
+    let rtl = SceneBuilder::new(source, [640, 480])
         .direction(Direction::Rtl)
         .mount();
 
@@ -349,7 +685,6 @@ export component Scene() {
         required_bounds(&rtl, find_button(&rtl, "First action")).x
             > required_bounds(&rtl, find_button(&rtl, "Second action")).x
     );
-    // Physical .ltr numeric islands stay LTR inside RTL HUD surfaces.
     assert_eq!(
         rtl.tree
             .resolved_layout_direction(required_text(&rtl, "2.5 s")),
@@ -365,16 +700,17 @@ export component Scene() {
 #[test]
 fn game_and_hud_dim7_a11y_and_live_locale_switching_including_quest_complete() {
     let source = r#"@fret(1)
-import { CastBar, GameTokens, Scoreboard, VitalBar, desktop } from "@fret_ui/game"
+import { CastBar, GameTokens, PauseMenuShell, Scoreboard, VitalBar, desktop } from "@fret_ui/game"
 import { DialogBox, HoldAction, QuestTracker } from "@fret_ui/hud_recipes"
 
 export component Scene() {
-    col(w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
+    col(key: "game_l10n_root", w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
         VitalBar(current: 0.65, readout: "65 / 100")
-        CastBar(status: .Completed, progress: 1.0)
+        CastBar(key: "cast_bar_l10n", status: .Completed, progress: 1.0)
         Scoreboard(teams: [])
         HoldAction(ready: true)
         QuestTracker(
+            key: "quest_tracker_l10n",
             show_track: true,
             quests: [{
                 id: 1u64,
@@ -382,74 +718,194 @@ export component Scene() {
                 objectives: [{ id: 1u64, label: "Signal", completed: true }],
             }],
         )
-        DialogBox(speaker: "HQ", line: "Standing by.", show_advance: true, show_cancel: true)
+        DialogBox(
+            key: "dialog_box_l10n",
+            speaker: "HQ",
+            line: "Standing by.",
+            show_advance: true,
+            show_cancel: true,
+        )
+        PauseMenuShell(open: false, host_height: 24dp) {
+            fill content { text("HUD active") }
+        }
     }
 }
 "#;
     assert_locale_catalog_key_parity("@fret_ui/game");
     assert_locale_catalog_key_parity("@fret_ui/hud_recipes");
-    let mut ui = SceneBuilder::new(source, [640, 760]).mount();
-    for (locale, expected) in [
+    let mut ui = mount_with_arabic_catalogs(
+        source,
+        &[
+            (
+                "@fret_ui/game",
+                &[
+                    ("fret-ui-game-vital-health", "الصحة"),
+                    ("fret-ui-game-cast-completed", "تم الإلقاء"),
+                    ("fret-ui-game-scoreboard", "لوحة النتائج"),
+                ],
+            ),
+            (
+                "@fret_ui/hud_recipes",
+                &[
+                    ("fret-ui-hud-quest-complete", "مكتمل"),
+                    ("fret-ui-hud-quests", "المهام"),
+                    ("fret-ui-hud-quest-track", "تتبع"),
+                    ("fret-ui-hud-dialogue", "حوار"),
+                    ("fret-ui-hud-dialogue-continue", "متابعة"),
+                    ("fret-ui-hud-radial-cancel", "إلغاء"),
+                    ("fret-ui-hud-hold-label", "اضغط مطولاً"),
+                    ("fret-ui-hud-hold-confirm-again", "تأكيد"),
+                ],
+            ),
+        ],
+        [640, 820],
+    );
+    for (locale, health, quest_complete, cast_completed, cont, cancel, scoreboard) in [
         (
             "en",
-            ["Health", "Complete", "Continue", "Cancel", "Scoreboard"],
+            "Health",
+            "Complete",
+            "Completed",
+            "Continue",
+            "Cancel",
+            "Scoreboard",
         ),
         (
             "fr",
-            [
-                "Santé",
-                "Terminé",
-                "Continuer",
-                "Annuler",
-                "Tableau des scores",
-            ],
+            "Santé",
+            "Terminé",
+            "Terminé",
+            "Continuer",
+            "Annuler",
+            "Tableau des scores",
         ),
         (
             "de",
-            [
-                "Gesundheit",
-                "Abgeschlossen",
-                "Weiter",
-                "Abbrechen",
-                "Punktetafel",
-            ],
+            "Gesundheit",
+            "Abgeschlossen",
+            "Abgeschlossen",
+            "Weiter",
+            "Abbrechen",
+            "Punktetafel",
         ),
     ] {
         switch_locale(&mut ui, locale, Direction::Ltr);
         assert_interactive_a11y_roles_and_names(&ui, &format!("game+hud locale {locale}"));
-        for label in expected {
+        for label in [health, cont, cancel, scoreboard] {
             assert_text_present(&ui, label, &format!("game+hud locale {locale}"));
         }
+
+        // P2-18: Scope QuestTracker completion badge strictly inside the targeted QuestTracker
+        // objective row ("Signal"), separate from CastBar!
+        let quest_tracker = keyed(&ui, "quest_tracker_l10n");
+        let signal_node = assert_text_present_in_subtree(
+            &ui,
+            quest_tracker,
+            "Signal",
+            &format!("QuestTracker objective row {locale}"),
+        );
+        let objective_row = std::iter::successors(Some(signal_node), |&n| ui.tree.parent(n))
+            .find(|&n| {
+                ui.tree
+                    .semantic_node(n)
+                    .is_some_and(|s| s.role == SemanticsRole::ListItem)
+            })
+            .expect("missing ListItem ancestor for QuestTracker objective");
+        assert_text_present_in_subtree(
+            &ui,
+            objective_row,
+            quest_complete,
+            &format!("P2-18 QuestTracker objective completion badge ({locale})"),
+        );
+
+        let cast_bar = keyed(&ui, "cast_bar_l10n");
+        assert_text_present_in_subtree(
+            &ui,
+            cast_bar,
+            cast_completed,
+            &format!("P2-18 CastBar completed status ({locale})"),
+        );
+
         if locale != "en" {
             assert_no_plain_text(
                 &ui,
-                &["Health", "Complete", "Continue", "Cancel", "Scoreboard"],
+                &[
+                    "Health",
+                    "Complete",
+                    "Completed",
+                    "Continue",
+                    "Cancel",
+                    "Scoreboard",
+                ],
                 &format!("game+hud locale {locale}"),
             );
         }
     }
 
-    let pseudo = fret_data::i18n::PseudoLocalizer::transform("Mission complete", Direction::Rtl);
-    let rtl_scene = r#"@fret(1)
-import { GameTokens, HudButton, desktop } from "@fret_ui/game"
-import { DialogBox } from "@fret_ui/hud_recipes"
-extern pseudo_label: String
-export component Scene() {
-    col(w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        HudButton(label: pseudo_label)
-        DialogBox(speaker: pseudo_label, line: pseudo_label, show_advance: true, advance_label: pseudo_label)
+    // Record LTR DialogBox footer button order before switching live to Arabic RTL on SAME mount.
+    let de_continue_x = required_bounds(&ui, find_button(&ui, "Weiter")).x;
+    let de_cancel_x = required_bounds(&ui, find_button(&ui, "Abbrechen")).x;
+    assert!(de_continue_x < de_cancel_x);
+
+    // P2-17: Live same-mount `en -> fr -> de -> ar` Arabic switching via compiled in-memory ar.ftl!
+    switch_locale(&mut ui, "ar", Direction::Rtl);
+    assert_interactive_a11y_roles_and_names(&ui, "game+hud live arabic rtl");
+    for ar_label in ["الصحة", "لوحة النتائج", "متابعة", "إلغاء"] {
+        assert_text_present(&ui, ar_label, "game+hud live arabic rtl");
     }
-}
-"#;
-    let mut store = fret_data::DataStore::new();
-    let key = store.path("pseudo_label");
-    let _ = store.set(key, pseudo.clone().into());
-    let mut rtl_ui = SceneBuilder::new(rtl_scene, [560, 320])
-        .direction(Direction::Rtl)
-        .store(store)
-        .mount();
-    rtl_ui.pump(Duration::ZERO).unwrap();
-    assert_clean_at(&mut rtl_ui, [560, 320], 1.0, "game+hud expanded rtl pseudo");
-    assert_interactive_a11y_roles_and_names(&rtl_ui, "game+hud expanded rtl pseudo");
-    assert_text_present(&rtl_ui, &pseudo, "game+hud expanded rtl pseudo");
+
+    // P2-18 in Arabic too: distinct QuestTracker badge `"مكتمل"` vs CastBar `"تم الإلقاء"`.
+    let quest_tracker = keyed(&ui, "quest_tracker_l10n");
+    let signal_node = assert_text_present_in_subtree(&ui, quest_tracker, "Signal", "ar quest row");
+    let objective_row = std::iter::successors(Some(signal_node), |&n| ui.tree.parent(n))
+        .find(|&n| {
+            ui.tree
+                .semantic_node(n)
+                .is_some_and(|s| s.role == SemanticsRole::ListItem)
+        })
+        .expect("missing ListItem ancestor in Arabic");
+    assert_text_present_in_subtree(&ui, objective_row, "مكتمل", "ar QuestTracker badge");
+    assert_text_present_in_subtree(
+        &ui,
+        keyed(&ui, "cast_bar_l10n"),
+        "تم الإلقاء",
+        "ar CastBar status",
+    );
+
+    assert_no_plain_text(
+        &ui,
+        &[
+            "Health",
+            "Complete",
+            "Completed",
+            "Continue",
+            "Cancel",
+            "Scoreboard",
+            "Gesundheit",
+            "Abgeschlossen",
+            "Weiter",
+            "Abbrechen",
+            "Punktetafel",
+        ],
+        "game+hud live arabic rtl",
+    );
+    assert_eq!(
+        ui.tree
+            .resolved_layout_direction(keyed(&ui, "game_l10n_root")),
+        Direction::Rtl
+    );
+    let ar_continue = find_button(&ui, "متابعة");
+    let ar_cancel = find_button(&ui, "إلغاء");
+    assert_eq!(
+        resolve_accessible_name(&ui, ar_continue).as_deref(),
+        Some("متابعة")
+    );
+    assert_eq!(
+        resolve_accessible_name(&ui, ar_cancel).as_deref(),
+        Some("إلغاء")
+    );
+    assert!(
+        required_bounds(&ui, ar_continue).x > required_bounds(&ui, ar_cancel).x,
+        "DialogBox footer buttons must mirror in live Arabic RTL switch"
+    );
 }

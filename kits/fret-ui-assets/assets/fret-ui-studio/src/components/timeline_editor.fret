@@ -7,7 +7,7 @@ import { StudioDensityTokens } from "../themes/density.fret"
 
 import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
-import { TimelineHitTarget, TimelineRuler } from "./timeline_editor_tracks.fret"
+import { TimelinePointerTarget, TimelineRuler } from "./timeline_editor_tracks.fret"
 
 export { DopeSheet, CurveEditor } from "./timeline_editor_tracks.fret"
 
@@ -409,24 +409,19 @@ export component TimelineEditor(
         if let bar = range_bar {
             let range_start = visible_start ?? bar.start
             let range_end = visible_end ?? bar.end
-            stack(
+            TimelinePointerTarget(
                 key: "timeline_range_bar",
                 w: 1fr,
                 h: 8dp,
                 bg: $StudioTokens.surface.track,
-                hit: .passthrough,
-            ) as export part range_bar: Skin<Paint> {
-                TimelineHitTarget(
-                    w: 1fr,
-                    h: 1fr,
-                    hit: .opaque,
-                    a11y_label: range_label ?? t(
-                        "fret-ui-studio-visible-time",
-                        args: { start: range_start, end: range_end },
-                    ),
-                ) {
-                    on activate => emit self::range_change(bar.domain_start, bar.domain_end)
-                }
+                hit: .opaque,
+                role: .button,
+                a11y_label: range_label ?? t(
+                    "fret-ui-studio-visible-time",
+                    args: { start: range_start, end: range_end },
+                ),
+            ) as export part range_bar = trigger: Skin<Paint> {
+                on activate => emit self::range_change(bar.domain_start, bar.domain_end)
                 row(w: 1fr, h: 1fr, pad_start: track_width, hit: .passthrough) {
                     row(w: 1fr, h: 1fr, direction: .ltr, hit: .passthrough) {
                         if bar.start_fraction > 0.0 {
@@ -447,7 +442,7 @@ export component TimelineEditor(
                             a11y_label: t("fret-ui-studio-pan-range"),
                         ) {
                             on click => emit self::range_change(range_start, range_end)
-                            TimelineHitTarget(
+                            TimelinePointerTarget(
                                 key: "timeline_range_start",
                                 w: 4dp,
                                 h: 1fr,
@@ -459,7 +454,7 @@ export component TimelineEditor(
                             ) {
                                 on activate => emit self::range_change(range_start, range_end)
                             }
-                            TimelineHitTarget(
+                            TimelinePointerTarget(
                                 key: "timeline_range_end",
                                 w: 4dp,
                                 h: 1fr,

@@ -18,10 +18,13 @@ use fret_data::{
     patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountOptions},
 };
 use fret_render::{Affine2d, Color, DrawCmd, GlyphRunSource, PixelSnap, PositionedGlyph, Rect};
-use fret_test::{Finder, FretTester, golden::RgbaImage};
+use fret_test::{
+    Finder, FretTester,
+    golden::{CpuGoldenRenderer, RgbaImage},
+};
 use fret_tooling::oracle::{
-    LayoutInput, LayoutIssue, LayoutIssueKind, LayoutPolicy, OracleVerdict, TextContrastInput,
-    TextContrastPaint, inspect_layout_in_viewport, inspect_text_contrast,
+    LayoutInput, LayoutIssue, LayoutIssueKind, LayoutPolicy, Measurements, OracleVerdict,
+    TextContrastInput, TextContrastPaint, inspect_layout_in_viewport, inspect_text_contrast,
 };
 
 pub const INTER: &[u8] = include_bytes!("../../assets/fret-ui-app/fonts/InterVariable.ttf");
@@ -207,9 +210,7 @@ impl SceneBuilder {
             },
         )
         .unwrap_or_else(|err| panic!("{context}: {err:?}"));
-        ui.set_viewport(environment.viewport);
-        let root = ui.root();
-        ui.store.set_surface_metrics(&ui.tree, root, environment);
+        ui.set_environment(environment);
         ui.tree
             .set_reduced_motion(environment.reduced_motion == Some(true));
         pin_fonts(&mut ui, fonts);
@@ -315,6 +316,29 @@ pub fn required_bounds(ui: &FretTester, node: NodeId) -> Rect {
 #[track_caller]
 pub fn assert_layout_clean(ui: &mut FretTester, viewport: [u32; 2], scale: f32, fixture: &str) {
     assert_layout_with_clip_exceptions(ui, viewport, scale, fixture, |_, _, _, _| false);
+}
+
+/// Enforces clean layout AND zero `TextTruncation` anomalies except on explicitly allowlisted texts.
+#[track_caller]
+pub fn assert_layout_with_truncation_allowlist(
+    ui: &mut FretTester,
+    viewport: [u32; 2],
+    scale: f32,
+    fixture: &str,
+    allowed_truncated: &[&str],
+) {
+    assert_layout_issues(ui, viewport, scale, fixture, |tree, issue| {
+        match issue.kind {
+            LayoutIssueKind::InvalidRect
+            | LayoutIssueKind::ZeroWidth
+            | LayoutIssueKind::ZeroHeight
+            | LayoutIssueKind::ChildOverflow { .. } => true,
+            LayoutIssueKind::TextTruncation => !tree
+                .text_content(issue.node)
+                .is_some_and(|text| allowed_truncated.contains(&text.as_str())),
+            _ => false,
+        }
+    });
 }
 
 #[track_caller]
@@ -499,6 +523,29 @@ pub fn assert_drawlist_text_contrast(
     high_contrast: bool,
     root_font_size: f32,
 ) {
+    assert_drawlist_text_contrast_with_required(
+        ui,
+        viewport,
+        context,
+        high_contrast,
+        root_font_size,
+        &[],
+    );
+}
+
+/// Verifies WCAG contrast on every painted text node, resolving `NeedsReview` (gradient,
+/// rounded-corner, or translucent backdrops) empirically via rendered foreground/backdrop
+/// CPU pixel sampling so no text silently passes via `NeedsReview`.
+/// Every label listed in `required_labels` MUST produce an explicit `Pass` verdict.
+#[track_caller]
+pub fn assert_drawlist_text_contrast_with_required(
+    ui: &mut FretTester,
+    viewport: [u32; 2],
+    context: &str,
+    high_contrast: bool,
+    root_font_size: f32,
+    required_labels: &[&str],
+) {
     let root = ui.root();
     let backdrop = ui
         .tree
@@ -516,6 +563,15 @@ pub fn assert_drawlist_text_contrast(
     let empty_uris = std::collections::BTreeMap::new();
     let mut checked = 0usize;
     let mut violations = Vec::new();
+    let mut verified_labels = std::collections::BTreeSet::<String>::new();
+    let modal_roots: Vec<NodeId> = ui
+        .tree
+        .surface_layers(root)
+        .filter(|layer| layer.kind == fret_core::behaviors::LayerKind::Modal)
+        .map(|layer| layer.root)
+        .collect();
+    let mut needs_review = Vec::<(NodeId, String, Rect, f32, f32)>::new();
+
     for id in ui.tree.node_ids() {
         let Some(finding) = inspect_text_contrast(TextContrastInput {
             tree: &ui.tree,
@@ -529,25 +585,161 @@ pub fn assert_drawlist_text_contrast(
         }) else {
             continue;
         };
-        if finding.verdict == OracleVerdict::Pass {
-            checked += 1;
-        } else if finding.verdict == OracleVerdict::Fail {
-            checked += 1;
-            let label = ui
-                .tree
-                .text_content(id)
-                .map(|t| t.as_str().to_owned())
-                .unwrap_or_default();
-            violations.push(format!("{label:?}: {:?}", finding.measurements));
+        let label = ui
+            .tree
+            .text_content(id)
+            .map(|t| t.as_str().to_owned())
+            .unwrap_or_default();
+        match finding.verdict {
+            OracleVerdict::Pass => {
+                checked += 1;
+                verified_labels.insert(label);
+            }
+            OracleVerdict::Fail => {
+                checked += 1;
+                violations.push(format!("{label:?}: {:?}", finding.measurements));
+            }
+            OracleVerdict::NeedsReview => {
+                let eff_opacity: f32 = std::iter::successors(Some(id), |&n| ui.tree.parent(n))
+                    .filter_map(|n| ui.tree.style(n).map(|s| s.opacity))
+                    .product();
+                // Skip intentionally invisible text nodes (e.g., resting opacity: 0.0 overlays).
+                if eff_opacity <= 0.001 {
+                    continue;
+                }
+                // Background controls dimmed behind an active modal dialog scrim are inert.
+                let required = required_labels.contains(&label.as_str());
+                if !modal_roots.is_empty() && !required {
+                    let inside_modal = std::iter::successors(Some(id), |&n| ui.tree.parent(n))
+                        .any(|n| modal_roots.contains(&n));
+                    if !inside_modal {
+                        continue;
+                    }
+                }
+                let min_ratio = match finding.measurements {
+                    Measurements::Contrast { min, .. } => min,
+                    _ => {
+                        if high_contrast {
+                            7.0
+                        } else {
+                            4.5
+                        }
+                    }
+                };
+                if let Some(bounds) = finding.visual_bounds {
+                    needs_review.push((id, label, bounds, min_ratio, eff_opacity));
+                } else {
+                    violations.push(format!(
+                        "{label:?}: NeedsReview without visual_bounds ({:?})",
+                        finding.measurements
+                    ));
+                }
+            }
         }
     }
+
+    if !needs_review.is_empty() {
+        ui.pump(Duration::ZERO).unwrap();
+        let drawn_glyphs: Vec<(PositionedGlyph, Rect)> = text_glyphs_with_clip(ui)
+            .filter_map(|(_, glyph, clip)| {
+                let active = clip.unwrap_or(viewport_rect);
+                let visible = active.intersection(viewport_rect)?;
+                (visible.width > 0.0
+                    && visible.height > 0.0
+                    && glyph.x >= visible.x - 4.0
+                    && glyph.x <= visible.x + visible.width + 4.0
+                    && glyph.y >= visible.y - 4.0
+                    && glyph.y <= visible.y + visible.height + 4.0)
+                    .then_some((glyph, visible))
+            })
+            .collect();
+        let rendered = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        let [img_w, img_h] = rendered.size();
+        for (id, label, bounds, min_ratio, eff_opacity) in needs_review {
+            // Only evaluate NeedsReview nodes that actually emitted visible glyphs inside an
+            // active DrawList clip rect (nodes scrolled outside a ScrollView scissor are clipped
+            // out and not painted on screen; required_labels still enforces presence below).
+            let visible_clip = drawn_glyphs
+                .iter()
+                .filter(|(g, _)| {
+                    g.x >= bounds.x - 2.0
+                        && g.x <= bounds.x + bounds.width + 2.0
+                        && g.y >= bounds.y - 2.0
+                        && g.y <= bounds.y + bounds.height + 2.0
+                })
+                .filter_map(|(_, clip)| bounds.intersection(*clip))
+                .reduce(|a, b| {
+                    let min_x = a.x.min(b.x);
+                    let min_y = a.y.min(b.y);
+                    let max_x = (a.x + a.width).max(b.x + b.width);
+                    let max_y = (a.y + a.height).max(b.y + b.height);
+                    Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
+                });
+            let Some(sample_bounds) = visible_clip else {
+                continue;
+            };
+            let x0 = ((sample_bounds.x * scale).floor() as i32).clamp(0, img_w as i32) as u32;
+            let y0 = ((sample_bounds.y * scale).floor() as i32).clamp(0, img_h as i32) as u32;
+            let x1 = (((sample_bounds.x + sample_bounds.width) * scale).ceil() as i32)
+                .clamp(0, img_w as i32) as u32;
+            let y1 = (((sample_bounds.y + sample_bounds.height) * scale).ceil() as i32)
+                .clamp(0, img_h as i32) as u32;
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let fg = ui.tree.node_foreground(id);
+            let fg_eff = Color::from_linear(fg.r, fg.g, fg.b, fg.a * eff_opacity);
+            // Sample across the text bounding box without mutating UiTree. Roughly 65-85% of pixels
+            // inside any line box (including cap-height-trimmed button captions) are untouched
+            // backdrop, while glyph ink pixels monotonically lower contrast toward 1.0; the median
+            // therefore recovers the true rendered backdrop contrast while still failing bad
+            // solid or gradient backdrops.
+            let step_x = ((x1 - x0) / 32).max(1);
+            let step_y = ((y1 - y0) / 8).max(1);
+            let mut box_ratios = Vec::<f32>::new();
+            let mut py = y0;
+            while py < y1 {
+                let mut px = x0;
+                while px < x1 {
+                    let [r, g, b, a] = rendered.pixel(px, py).unwrap();
+                    let bg = composite_over(Color::from_srgb8(r, g, b, a), backdrop);
+                    box_ratios.push(contrast_over(fg_eff, bg));
+                    px += step_x;
+                }
+                py += step_y;
+            }
+            if box_ratios.is_empty() {
+                continue;
+            }
+            box_ratios.sort_by(|a, b| a.total_cmp(b));
+            let measured = box_ratios[box_ratios.len() / 2];
+            checked += 1;
+            if measured >= min_ratio {
+                verified_labels.insert(label);
+            } else {
+                violations.push(format!(
+                    "{label:?} ({id:?}): rendered-backdrop contrast {measured:.2} < min {min_ratio:.2} (samples={})",
+                    box_ratios.len()
+                ));
+            }
+        }
+    }
+
+    for &required in required_labels {
+        if !verified_labels.contains(required) {
+            violations.push(format!(
+                "required label {required:?} did not receive an explicit contrast Pass verdict (verified={verified_labels:?})"
+            ));
+        }
+    }
+
     assert!(
         checked > 0,
         "{context}: contrast oracle found zero enforceable text samples"
     );
     assert!(
         violations.is_empty(),
-        "{context}: DrawList WCAG text contrast failures ({checked} checked):\n{}",
+        "{context}: DrawList/pixel WCAG text contrast failures ({checked} checked):\n{}",
         violations.join("\n")
     );
 }

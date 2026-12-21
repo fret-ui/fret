@@ -25,18 +25,24 @@ component FrameHeading(
                 w: clamp(0dp, .fit, 100%),
                 font_size: $AppTokens.font.size_lg,
                 font_weight: 600,
+                text_align: .start,
                 overflow_wrap: .anywhere,
                 selectable: false,
-            ) as export part title: Skin<Paint, Typography>
+            ) as export part title: Skin<Paint, Typography> {
+                when .rtl { text_align: .right }
+            }
         }
         if description != "" {
             text(
                 description,
                 w: clamp(0dp, .fit, 100%),
                 color: $AppTokens.text.secondary,
+                text_align: .start,
                 overflow_wrap: .anywhere,
                 selectable: true,
-            ) as export part description: Skin<Paint, Typography>
+            ) as export part description: Skin<Paint, Typography> {
+                when .rtl { text_align: .right }
+            }
         }
     }
 }

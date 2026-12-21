@@ -1,39 +1,164 @@
 //! 7-Dimension Official Component Completeness Matrix for `@fret_ui/app`.
 
-use std::time::Duration;
-
 use fret_core::{
-    KeyCode, PseudoState, input::NavDirection, layout::Direction, semantics::SemanticsRole,
+    KeyCode, PseudoState,
+    input::NavDirection,
+    layout::Direction,
+    semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
 };
+use fret_data::DataStore;
 use fret_render::Color;
 use fret_test::Finder;
 
-use super::catalogs::{APP_AUXILIARY_COMPONENTS, APP_EXERCISED_COMPONENTS};
 use super::{
-    assert_bidirectional_catalog, assert_clean_at, assert_hover_press_disabled,
-    assert_interactive_a11y_roles_and_names, assert_locale_catalog_key_parity,
-    assert_no_plain_text, assert_tab_focus_ring, assert_text_present, find_button, press_key_up,
-    switch_locale,
+    ExecutedCoverage, assert_clean_at, assert_hover_press_disabled_actions,
+    assert_interactive_a11y_roles_and_names, assert_interactive_owner,
+    assert_locale_catalog_key_parity, assert_no_plain_text, assert_tab_focus_ring,
+    assert_text_present, find_button, measure_text_node_ink, mount_with_arabic_catalogs,
+    press_key_up, resolve_accessible_name, switch_locale,
 };
 use crate::craft_harness::{
-    CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder, only, rects_overlap, required_bounds,
+    CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder,
+    assert_drawlist_text_contrast_with_required, keyed, only, rects_overlap, required_bounds,
     required_text,
 };
 
 #[test]
 fn app_bidirectional_exported_catalog_is_complete() {
-    assert_bidirectional_catalog(
-        "fret-ui-app",
-        APP_EXERCISED_COMPONENTS,
-        APP_AUXILIARY_COMPONENTS,
+    let mut coverage = ExecutedCoverage::new("fret-ui-app");
+
+    // Mount official App showcase stories covering core controls, overlays, datetime, collections,
+    // pin/tag inputs, surfaces, and workspace.
+    for (uri, viewport) in [
+        ("@fret_ui/stories/src/app/controls.fret", (960.0, 720.0)),
+        ("@fret_ui/stories/src/app/overlays.fret", (960.0, 720.0)),
+        ("@fret_ui/stories/src/app/datetime.fret", (960.0, 720.0)),
+        ("@fret_ui/stories/src/app/collections.fret", (960.0, 720.0)),
+        ("@fret_ui/stories/src/app/pin_input.fret", (760.0, 540.0)),
+        ("@fret_ui/stories/src/app/tag_input.fret", (760.0, 540.0)),
+        ("@fret_ui/stories/src/app/surfaces.fret", (960.0, 720.0)),
+        ("@fret_ui/stories/src/app/craft.fret", (960.0, 720.0)),
+        ("@fret_ui/stories/src/app/workspace.fret", (1220.0, 990.0)),
+    ] {
+        coverage.mount_and_record_story(uri, viewport);
+    }
+
+    // Mount explicit matrix coverage entries for every App component not directly instantiated
+    // in the stories above plus required direct mounts (`PasswordInput`, `CardFrame`, `Gallery`).
+    let extra_source = r#"@fret(1)
+import {
+    Accordion, ActionBar, AppTokens, Button, CardFrame, Collapsible, ConfirmDialog, DataGrid,
+    Drawer, FieldGroup, Frame, FramePanel, ListRow, PageHeader, PasswordInput, RadioGroup,
+    SettingsRow, Sheet, Slider, Submenu, TextArea, ToggleGroup, Toolbar, light,
+} from "@fret_ui/app"
+import { Gallery } from "@fret_ui/app/gallery"
+
+export component CoreExtras() {
+    state acc: RowKey? = 1u64
+    state confirm_open: Bool = false
+    state drawer_open: Bool = false
+    state sheet_open: Bool = false
+    state slider_val: Number = 48.0
+    state notes: String = "Coverage notes"
+    state tg: RowKey? = 1u64
+    state radio_sel: RowKey? = 1u64
+    state grid_sel: RowKey? = 1u64
+    state grid_keys: List<RowKey> = []
+    state password: Secret<String> = "hunter2"
+    col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        PageHeader(title: "Settings", description: "Workspace defaults")
+        Toolbar(label: "Formatting") {
+            Button(label: "Bold")
+        }
+        ToggleGroup(
+            label: "Alignment",
+            selected <=> tg,
+            items: [{ id: 1u64, label: "Left" }, { id: 2u64, label: "Center" }],
+        )
+        RadioGroup(
+            label: "Plan",
+            selected <=> radio_sel,
+            items: [{ id: 1u64, label: "Standard" }, { id: 2u64, label: "Pro" }],
+        )
+        FieldGroup(title: "Credentials", description: "Account security") {
+            PasswordInput(value <=> password, label: "Passphrase", allow_reveal: true, show_submit: true)
+        }
+        SettingsRow(label: "Auto-sync", description: "Keep local assets mirrored")
+        ListRow(title: "Build target", subtitle: "Desktop x64")
+        Slider(value <=> slider_val, label: "Volume")
+        TextArea(value <=> notes, label: "Notes")
+        Accordion(
+            expanded <=> acc,
+            items: [{ id: 1u64, label: "General", content: "Accordion body" }],
+        )
+        Collapsible(label: "Advanced") {
+            text("Collapsible body")
+        }
+        DataGrid(
+            label: "Metrics",
+            selection <=> grid_sel,
+            selected_keys <=> grid_keys,
+        ) {
+            fill tile { text("Tile") }
+        }
+        Frame(title: "Frame title", description: "Frame desc") {
+            FramePanel {
+                text("Inside panel")
+            }
+        }
+        CardFrame(title: "Card frame", description: "Card frame body") {
+            text("Card frame content")
+        }
+        Submenu(item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
+        ActionBar {
+            Button(label: "Save")
+        }
+        ConfirmDialog(open <=> confirm_open, title: "Confirm reset")
+        Drawer(open <=> drawer_open, title: "Inspector drawer") {
+            text("Drawer body")
+        }
+        Sheet(open <=> sheet_open, title: "Details sheet") {
+            text("Sheet body")
+        }
+    }
+}
+
+export component GalleryEntry() {
+    Gallery(w: 100%, h: 100%)
+}
+"#;
+    coverage.mount_and_record_entries(
+        "app_extras",
+        extra_source,
+        &[
+            ("CoreExtras", (840.0, 960.0)),
+            ("GalleryEntry", (960.0, 720.0)),
+        ],
+        |_| DataStore::new(),
     );
+
+    coverage.assert_complete(&[
+        "PasswordInput",
+        "CardFrame",
+        "Accordion",
+        "Collapsible",
+        "ConfirmDialog",
+        "DataGrid",
+        "Drawer",
+        "Sheet",
+        "Slider",
+        "TextArea",
+        "ToggleGroup",
+        "Toolbar",
+        "Gallery",
+    ]);
 }
 
 #[test]
 fn app_dim1_keyboard_focus_activation_and_focus_ring() {
     let source = r#"@fret(1)
 import {
-    AppTokens, Button, Checkbox, IconButton, RadioGroup, SegmentedControl,
+    AppTokens, Button, Checkbox, IconButton, PasswordInput, RadioGroup, SegmentedControl,
     Switch, Tabs, Toggle, light,
 } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
@@ -43,6 +168,8 @@ export component Scene() {
     state switched: Bool = false
     state toggled: Bool = false
     state clicked: Int = 0
+    state submits: Int = 0
+    state password: Secret<String> = "s3cr3t"
     state radio: RowKey? = 1u64
     state tab: RowKey? = 1u64
     state seg: RowKey? = 1u64
@@ -54,6 +181,15 @@ export component Scene() {
         }
         Checkbox(label: "Enable sync", checked <=> checked)
         Switch(label: "Auto backup", checked <=> switched)
+        PasswordInput(
+            value <=> password,
+            label: "Passphrase",
+            allow_reveal: true,
+            show_submit: true,
+            submit_label: "Unlock",
+        ) {
+            on submit => set submits = submits + 1
+        }
         RadioGroup(
             label: "Mode",
             selected <=> radio,
@@ -69,20 +205,36 @@ export component Scene() {
             selected <=> tab,
             items: [{ id: 1u64, label: "General" }, { id: 2u64, label: "Security" }],
         )
-        text(f"Clicks: {clicked}", key: "clicks")
+        text(f"Clicks: {clicked} Submits: {submits}", key: "clicks")
     }
 }
 "#;
-    let viewport = [520, 440];
+    let viewport = [560, 560];
     let mut ui = SceneBuilder::new(source, viewport).mount();
     let backdrop = ui.tree.style(ui.root()).unwrap().background;
 
     let save = find_button(&ui, "Save action");
+    assert_interactive_owner(
+        &ui,
+        save,
+        SemanticsRole::Button,
+        Some("Save action"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "app Button owner",
+    );
     assert_tab_focus_ring(&mut ui, save, viewport, backdrop, "app Button");
     press_key_up(&mut ui, KeyCode::Enter);
-    required_text(&ui, "Clicks: 1");
+    required_text(&ui, "Clicks: 1 Submits: 0");
 
     let icon_btn = find_button(&ui, "Open settings");
+    assert_interactive_owner(
+        &ui,
+        icon_btn,
+        SemanticsRole::Button,
+        Some("Open settings"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "app IconButton owner",
+    );
     assert_tab_focus_ring(&mut ui, icon_btn, viewport, backdrop, "app IconButton");
 
     let toggle = find_button(&ui, "Pin item");
@@ -93,6 +245,14 @@ export component Scene() {
     let checkbox = only(
         &ui,
         Finder::Label("Enable sync").and(Finder::Role(SemanticsRole::CheckBox)),
+    );
+    assert_interactive_owner(
+        &ui,
+        checkbox,
+        SemanticsRole::CheckBox,
+        Some("Enable sync"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "app Checkbox owner",
     );
     assert_tab_focus_ring(&mut ui, checkbox, viewport, backdrop, "app Checkbox");
     press_key_up(&mut ui, KeyCode::Space);
@@ -106,9 +266,61 @@ export component Scene() {
         &ui,
         Finder::Label("Auto backup").and(Finder::Role(SemanticsRole::Switch)),
     );
+    assert_interactive_owner(
+        &ui,
+        switch,
+        SemanticsRole::Switch,
+        Some("Auto backup"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "app Switch owner",
+    );
     assert_tab_focus_ring(&mut ui, switch, viewport, backdrop, "app Switch");
     press_key_up(&mut ui, KeyCode::Space);
     assert!(ui.tree.pseudo_state(switch).contains(PseudoState::CHECKED));
+
+    // P1-1 + P2-16: PasswordInput editor (secret suppresses EDIT_TEXT), reveal toggle, and submit.
+    let pw_input = keyed(&ui, "password_input");
+    assert!(
+        ui.tree
+            .semantic_flags(pw_input)
+            .contains(SemanticsFlags::SECRET),
+        "PasswordInput editor must carry SemanticsFlags::SECRET"
+    );
+    assert_interactive_owner(
+        &ui,
+        pw_input,
+        SemanticsRole::TextInput,
+        Some("Passphrase"),
+        SemanticsActions::FOCUS | SemanticsActions::BLUR,
+        "app PasswordInput editor",
+    );
+    assert_tab_focus_ring(&mut ui, pw_input, viewport, backdrop, "app PasswordInput");
+    let pw_reveal = keyed(&ui, "password_reveal");
+    assert_interactive_owner(
+        &ui,
+        pw_reveal,
+        SemanticsRole::Button,
+        Some("Show password"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "app PasswordInput reveal toggle",
+    );
+    assert_tab_focus_ring(
+        &mut ui,
+        pw_reveal,
+        viewport,
+        backdrop,
+        "app PasswordInput reveal",
+    );
+    let pw_submit = find_button(&ui, "Unlock");
+    assert_tab_focus_ring(
+        &mut ui,
+        pw_submit,
+        viewport,
+        backdrop,
+        "app PasswordInput submit",
+    );
+    press_key_up(&mut ui, KeyCode::Enter);
+    required_text(&ui, "Clicks: 1 Submits: 1");
 
     let fast = only(
         &ui,
@@ -130,6 +342,14 @@ export component Scene() {
         &ui,
         Finder::Label("General").and(Finder::Role(SemanticsRole::Tab)),
     );
+    assert_interactive_owner(
+        &ui,
+        general,
+        SemanticsRole::Tab,
+        Some("General"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "app Tab owner",
+    );
     assert_tab_focus_ring(&mut ui, general, viewport, backdrop, "app Tabs");
     press_key_up(&mut ui, KeyCode::Arrow(NavDirection::Right));
     let security = only(
@@ -146,59 +366,126 @@ export component Scene() {
 #[test]
 fn app_dim2_pointer_hover_pressed_and_disabled_transitions() {
     let source = r#"@fret(1)
-import { AppTokens, Button, Checkbox, IconButton, Switch, Toggle, light } from "@fret_ui/app"
+import {
+    AppTokens, Button, Checkbox, HoldButton, IconButton, Switch, Toggle, light,
+} from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
+action fired(String)
+
 export component Scene() {
+    state tog_on: Bool = false
+    state tog_off: Bool = false
+    state chk_on: Bool? = false
+    state chk_off: Bool? = false
+    state sw_on: Bool = false
+    state sw_off: Bool = false
     col(w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $AppTokens.surface.base) @theme(apply: light) {
         row(gap: 8dp) {
-            Button(label: "Solid active", variant: .Solid)
-            Button(label: "Solid disabled", variant: .Solid, disabled: true)
+            Button(label: "Solid active", variant: .Solid) { on activate => emit fired("Solid active") }
+            Button(label: "Solid disabled", variant: .Solid, disabled: true) { on activate => emit fired("Solid disabled") }
         }
         row(gap: 8dp) {
-            Button(label: "Outline active", variant: .Outline)
-            Button(label: "Outline disabled", variant: .Outline, disabled: true)
+            Button(label: "Outline active", variant: .Outline) { on activate => emit fired("Outline active") }
+            Button(label: "Outline disabled", variant: .Outline, disabled: true) { on activate => emit fired("Outline disabled") }
         }
         row(gap: 8dp) {
-            IconButton(icon: $Icons.settings, a11y_label: "Icon active")
-            IconButton(icon: $Icons.settings, a11y_label: "Icon disabled", disabled: true)
+            IconButton(icon: $Icons.settings, a11y_label: "Icon active") { on activate => emit fired("Icon active") }
+            IconButton(icon: $Icons.settings, a11y_label: "Icon disabled", disabled: true) { on activate => emit fired("Icon disabled") }
         }
         row(gap: 8dp) {
-            Toggle(label: "Toggle active")
-            Toggle(label: "Toggle disabled", disabled: true)
+            Toggle(label: "Toggle active", checked: tog_on) {
+                on change(v) => { set tog_on = v; emit fired("Toggle active") }
+            }
+            Toggle(label: "Toggle disabled", checked: tog_off, disabled: true) {
+                on change(v) => { set tog_off = v; emit fired("Toggle disabled") }
+            }
         }
         row(gap: 8dp) {
-            Checkbox(label: "Check active")
-            Checkbox(label: "Check disabled", disabled: true)
+            Checkbox(label: "Check active", checked: chk_on) {
+                on change(v) => { set chk_on = v; emit fired("Check active") }
+            }
+            Checkbox(label: "Check disabled", checked: chk_off, disabled: true) {
+                on change(v) => { set chk_off = v; emit fired("Check disabled") }
+            }
         }
         row(gap: 8dp) {
-            Switch(label: "Switch active")
-            Switch(label: "Switch disabled", disabled: true)
+            Switch(label: "Switch active", checked: sw_on) {
+                on change(v) => { set sw_on = v; emit fired("Switch active") }
+            }
+            Switch(label: "Switch disabled", checked: sw_off, disabled: true) {
+                on change(v) => { set sw_off = v; emit fired("Switch disabled") }
+            }
+        }
+        row(gap: 8dp) {
+            HoldButton(label: "Hold active", hold_ms: 400) { on activate => emit fired("Hold active") }
+            HoldButton(label: "Hold disabled", hold_ms: 400, disabled: true) { on activate => emit fired("Hold disabled") }
         }
     }
 }
 "#;
-    let mut ui = SceneBuilder::new(source, [480, 360]).mount();
-    for (enabled, disabled, role) in [
-        ("Solid active", "Solid disabled", SemanticsRole::Button),
-        ("Outline active", "Outline disabled", SemanticsRole::Button),
-        ("Icon active", "Icon disabled", SemanticsRole::Button),
-        ("Toggle active", "Toggle disabled", SemanticsRole::Button),
-        ("Check active", "Check disabled", SemanticsRole::CheckBox),
-        ("Switch active", "Switch disabled", SemanticsRole::Switch),
+    // P2-15: Run under normal motion (`reduced_motion(false)`), testing target-scoped paint
+    // changes on frame 1 + post-release, enabled vs disabled action emission, and real hold confirm.
+    let mut ui = SceneBuilder::new(source, [480, 440])
+        .reduced_motion(false)
+        .mount();
+    for (enabled, disabled, role, hold_ms) in [
+        (
+            "Solid active",
+            "Solid disabled",
+            SemanticsRole::Button,
+            None,
+        ),
+        (
+            "Outline active",
+            "Outline disabled",
+            SemanticsRole::Button,
+            None,
+        ),
+        ("Icon active", "Icon disabled", SemanticsRole::Button, None),
+        (
+            "Toggle active",
+            "Toggle disabled",
+            SemanticsRole::Button,
+            None,
+        ),
+        (
+            "Check active",
+            "Check disabled",
+            SemanticsRole::CheckBox,
+            None,
+        ),
+        (
+            "Switch active",
+            "Switch disabled",
+            SemanticsRole::Switch,
+            None,
+        ),
+        (
+            "Hold active",
+            "Hold disabled",
+            SemanticsRole::Button,
+            Some(400),
+        ),
     ] {
         let on = only(&ui, Finder::Label(enabled).and(Finder::Role(role)));
         let off = only(&ui, Finder::Label(disabled).and(Finder::Role(role)));
-        assert_hover_press_disabled(&mut ui, on, off, enabled);
+        assert_hover_press_disabled_actions(
+            &mut ui,
+            on,
+            off,
+            ("fired", Some(enabled)),
+            hold_ms,
+            enabled,
+        );
     }
 }
 
 #[test]
 fn app_dim3_all_four_official_themes_have_clean_layout_and_contrast() {
     let mut backgrounds = Vec::<(&str, Color)>::new();
-    CraftMatrix::new(&[MatrixCase::new([760, 1080])])
+    CraftMatrix::new(&[MatrixCase::new([760, 1200])])
         .layout(LayoutCheck::Clean)
-        .text_contrast()
         .run_with_setup(
             &[
                 ("light", false),
@@ -211,12 +498,13 @@ fn app_dim3_all_four_official_themes_have_clean_layout_and_contrast() {
                     r#"@fret(1)
 import {{
     Alert, AppTokens, Avatar, Badge, Breadcrumb, Button, Card, Checkbox,
-    EmptyState, Input, Kbd, Meter, Pagination, ProgressBar, RadioGroup,
+    EmptyState, Input, Kbd, Meter, Pagination, PasswordInput, ProgressBar, RadioGroup,
     SegmentedControl, Switch, Tabs, Tag, Toggle, {theme},
 }} from "@fret_ui/app"
 
 export component Scene() {{
     state name: String = "Workspace"
+    state password: Secret<String> = "abc123"
     state page: Int = 2
     col(key: "themed_root", w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
         @theme(apply: {theme}) {{
@@ -241,6 +529,7 @@ export component Scene() {{
             RadioGroup(label: "Quality", selected: 1u64, items: [{{ id: 1u64, label: "Draft" }}, {{ id: 2u64, label: "Final" }}])
         }}
         Input(label: "Project", value <=> name)
+        PasswordInput(label: "Passphrase", value <=> password, allow_reveal: true)
         SegmentedControl(label: "Range", selected: 1u64, items: [{{ id: 1u64, label: "Day" }}, {{ id: 2u64, label: "Week" }}])
         Tabs(label: "Views", selected: 1u64, items: [{{ id: 1u64, label: "Overview", content: "Overview panel" }}, {{ id: 2u64, label: "Logs", content: "Logs panel" }}])
         Pagination(page <=> page, page_count: 5)
@@ -251,8 +540,51 @@ export component Scene() {{
                 )
             },
             |&hc, _, scene| scene.high_contrast(hc),
-            |_, _, ui, ctx| {
+            |&hc, case, mut ui, ctx| {
+                // P2-24: Assert explicit contrast verdicts (resolving any NeedsReview via CPU pixel
+                // sampling) on every key targeted label across all 4 themes!
+                assert_drawlist_text_contrast_with_required(
+                    &mut ui,
+                    case.viewport,
+                    ctx,
+                    hc,
+                    16.0,
+                    &[
+                        "Save",
+                        "Cancel",
+                        "Pinned",
+                        "Beta",
+                        "Release",
+                        "Storage",
+                        "Ready",
+                        "Notifications",
+                        "Sync",
+                        "Project",
+                        "Passphrase",
+                        "Overview",
+                        "No warnings",
+                    ],
+                );
                 assert_interactive_a11y_roles_and_names(&ui, ctx);
+                assert_interactive_owner(
+                    &ui,
+                    keyed(&ui, "password_input"),
+                    SemanticsRole::TextInput,
+                    Some("Passphrase"),
+                    SemanticsActions::FOCUS | SemanticsActions::BLUR,
+                    ctx,
+                );
+                assert_interactive_owner(
+                    &ui,
+                    only(
+                        &ui,
+                        Finder::Label("Project").and(Finder::Role(SemanticsRole::TextInput)),
+                    ),
+                    SemanticsRole::TextInput,
+                    Some("Project"),
+                    SemanticsActions::EDIT_TEXT | SemanticsActions::FOCUS,
+                    ctx,
+                );
                 backgrounds.push((
                     if ctx.starts_with("light") {
                         "light"
@@ -263,14 +595,10 @@ export component Scene() {{
                     } else {
                         "high_contrast"
                     },
-                    ui.tree
-                        .style(crate::craft_harness::keyed(&ui, "themed_root"))
-                        .unwrap()
-                        .background,
+                    ui.tree.style(keyed(&ui, "themed_root")).unwrap().background,
                 ));
             },
         );
-    // Light, Dark, Pine Light, and High Contrast must resolve distinct surface themes.
     assert_ne!(backgrounds[0].1, backgrounds[1].1);
     assert_ne!(backgrounds[0].1, backgrounds[2].1);
     assert_ne!(backgrounds[1].1, backgrounds[3].1);
@@ -331,13 +659,14 @@ export component Scene() {
 fn app_dim5_text_scaling_1x_and_2x_zero_clip_and_zero_overlap() {
     let source = r#"@fret(1)
 import {
-    AppTokens, Badge, Button, Checkbox, DataTable, Field, Input, Pagination,
+    AppTokens, Badge, Button, Checkbox, DataTable, Field, Input, Pagination, PasswordInput,
     ProgressBar, SearchInput, Stepper, Switch, Tabs, light,
 } from "@fret_ui/app"
 
 export component Scene() {
     state query: String = "Find"
     state title: String = "Design spec"
+    state password: Secret<String> = "abc"
     state page: Int = 2
     col(w: 100%, h: 100%, pad: 12dp, gap: 10dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
         @theme(apply: light) {
@@ -346,6 +675,7 @@ export component Scene() {
             Badge(label: "Ready", tone: .Success)
         }
         Field(label: "Document") { Input(value <=> title) }
+        PasswordInput(label: "Passphrase", value <=> password, allow_reveal: true)
         SearchInput(query <=> query, match_count: 4)
         row(gap: 12dp) {
             Checkbox(label: "Archive", checked: true)
@@ -362,13 +692,14 @@ export component Scene() {
     }
 }
 "#;
-    let viewport = [560, 1280];
-    let normal = SceneBuilder::new(source, viewport).font_scale(1.0).mount();
+    let viewport = [640, 1480];
+    let mut normal = SceneBuilder::new(source, viewport).font_scale(1.0).mount();
     let mut scaled = SceneBuilder::new(source, viewport).font_scale(2.0).mount();
+    // P1-2: Enforce ZERO `TextTruncation` anomalies at BOTH 1.0x and 2.0x text scale!
+    assert_clean_at(&mut normal, viewport, 1.0, "app 1.0x text scale");
     assert_clean_at(&mut scaled, viewport, 2.0, "app 2.0x text scale");
     assert_interactive_a11y_roles_and_names(&scaled, "app 2.0x text scale");
 
-    // Verify key captions grew at 2.0x and neighboring buttons do not overlap.
     let n_pub = required_bounds(&normal, required_text(&normal, "Publish"));
     let s_pub = required_bounds(&scaled, required_text(&scaled, "Publish"));
     assert!(s_pub.height > n_pub.height * 1.4, "{n_pub:?} vs {s_pub:?}");
@@ -395,28 +726,41 @@ export component Scene() {
 
 #[test]
 fn app_dim6_ltr_and_rtl_mirroring_preserves_ltr_islands() {
-    let source = r#"@fret(1)
-import {
-    AppTokens, Breadcrumb, Button, PinInput, Tabs, light,
-} from "@fret_ui/app"
+    let heading_title = "Narrow card heading wrapping across lines";
+    let heading_desc = "Secondary description line confirming logical start edge alignment";
+    let source = format!(
+        r#"@fret(1)
+import {{
+    AppTokens, Breadcrumb, Button, CardFrame, PinInput, Tabs, light,
+}} from "@fret_ui/app"
 
-export component Scene() {
+export component Scene() {{
     state pin: String = "1234"
-    col(w: 100%, h: 100%, pad: 16dp, gap: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {
-        Breadcrumb(items: [{ id: 1u64, label: "Root" }, { id: 2u64, label: "Branch" }])
-        row(gap: 12dp) {
+    col(w: 100%, h: 100%, pad: 16dp, gap: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {{
+        Breadcrumb(items: [{{ id: 1u64, label: "Root" }}, {{ id: 2u64, label: "Branch" }}])
+        row(gap: 12dp) {{
             Button(label: "Leading")
             Button(label: "Trailing")
-        }
-        Tabs(label: "Nav", selected: 1u64, items: [{ id: 1u64, label: "Alpha" }, { id: 2u64, label: "Beta" }])
+        }}
+        Tabs(label: "Nav", selected: 1u64, items: [{{ id: 1u64, label: "Alpha" }}, {{ id: 2u64, label: "Beta" }}])
         PinInput(value <=> pin, length: 4)
-    }
-}
-"#;
-    let ltr = SceneBuilder::new(source, [560, 420])
+        CardFrame(
+            key: "narrow_card_frame",
+            w: 210dp,
+            title: "{heading_title}",
+            description: "{heading_desc}",
+            show_footer: false,
+        ) {{
+            text("Body item")
+        }}
+    }}
+}}
+"#
+    );
+    let mut ltr = SceneBuilder::new(&source, [560, 620])
         .direction(Direction::Ltr)
         .mount();
-    let rtl = SceneBuilder::new(source, [560, 420])
+    let mut rtl = SceneBuilder::new(&source, [560, 620])
         .direction(Direction::Rtl)
         .mount();
 
@@ -444,19 +788,59 @@ export component Scene() {
             < required_bounds(&rtl, required_text(&rtl, "4")).x,
         "PinInput digits must stay physically LTR inside RTL surfaces"
     );
+
+    // P2-23: Paired narrow LTR and RTL multiline CardFrame FrameHeading regression checking
+    // actual wrapped glyph line alignment against each side's logical start edge!
+    for caption in [heading_title, heading_desc] {
+        let ltr_node = required_text(&ltr, caption);
+        let ltr_box = required_bounds(&ltr, ltr_node);
+        let ltr_ink = measure_text_node_ink(&mut ltr, ltr_node, true, "CardFrame LTR multiline");
+        assert!(
+            ltr_ink.lines.len() >= 2,
+            "LTR CardFrame {caption:?} should wrap onto >=2 lines, got {:?}",
+            ltr_ink.lines
+        );
+        for &(y, line_min_x, line_max_x) in &ltr_ink.lines {
+            let start_gap = (line_min_x - ltr_box.x).abs();
+            let end_gap = (ltr_box.x + ltr_box.width - line_max_x).max(0.0);
+            assert!(
+                start_gap <= 4.0,
+                "LTR CardFrame {caption:?} line y={y:.1} drifted from logical start (left) edge: start_gap={start_gap:.2}, end_gap={end_gap:.2}, box={ltr_box:?}"
+            );
+        }
+
+        let rtl_node = required_text(&rtl, caption);
+        let rtl_box = required_bounds(&rtl, rtl_node);
+        let rtl_ink = measure_text_node_ink(&mut rtl, rtl_node, true, "CardFrame RTL multiline");
+        assert!(
+            rtl_ink.lines.len() >= 2,
+            "RTL CardFrame {caption:?} should wrap onto >=2 lines, got {:?}",
+            rtl_ink.lines
+        );
+        for &(y, line_min_x, line_max_x) in &rtl_ink.lines {
+            let start_gap = (rtl_box.x + rtl_box.width - line_max_x).abs();
+            let end_gap = (line_min_x - rtl_box.x).max(0.0);
+            assert!(
+                start_gap <= 4.0,
+                "RTL CardFrame {caption:?} line y={y:.1} drifted from logical start (right) edge: start_gap={start_gap:.2}, end_gap={end_gap:.2}, box={rtl_box:?}"
+            );
+        }
+    }
 }
 
 #[test]
-fn app_dim7_a11y_and_live_locale_switching_en_fr_de_and_expanded_rtl() {
+fn app_dim7_a11y_and_live_locale_switching_en_fr_de_and_ar_rtl() {
     let source = r#"@fret(1)
 import {
-    AppTokens, Dialog, FileDropzone, Form, Pagination, SearchInput, light,
+    AppTokens, Dialog, FileDropzone, Form, Pagination, PasswordInput, SearchInput, light,
 } from "@fret_ui/app"
 
 export component Scene() {
     state page: Int = 2
-    col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+    state password: Secret<String> = "abc"
+    col(key: "app_l10n_root", w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: light) {
         SearchInput(match_count: 3)
+        PasswordInput(value <=> password, allow_reveal: true)
         Form(show_submit: true, show_reset: true)
         FileDropzone(show_browse: true)
         Pagination(page <=> page, page_count: 3)
@@ -465,9 +849,33 @@ export component Scene() {
 }
 "#;
     assert_locale_catalog_key_parity("@fret_ui/app");
-    let mut ui = SceneBuilder::new(source, [680, 760]).mount();
+    // P2-17: Compile real in-memory Arabic (`ar.ftl`) catalog alongside `en`/`fr`/`de`
+    // so live same-mount `en -> fr -> de -> ar` switching updates target components' own copy,
+    // accessible names, and RTL direction on the exact same mount!
+    let mut ui = mount_with_arabic_catalogs(
+        source,
+        &[(
+            "@fret_ui/app",
+            &[
+                ("fret-ui-app-submit", "إرسال"),
+                ("fret-ui-app-reset", "إعادة تعيين"),
+                ("fret-ui-app-cancel", "إلغاء"),
+                ("fret-ui-app-dialog-save", "حفظ التغييرات"),
+                ("fret-ui-app-password", "كلمة المرور"),
+                ("fret-ui-app-password-show", "إظهار كلمة المرور"),
+                ("fret-ui-app-search", "بحث"),
+                ("fret-ui-app-previous", "السابق"),
+                ("fret-ui-app-next", "التالي"),
+                ("fret-ui-app-dialog-title", "تفاصيل"),
+            ],
+        )],
+        [720, 880],
+    );
     for (locale, expected) in [
-        ("en", ["Submit", "Reset", "Cancel", "Save changes"]),
+        (
+            "en",
+            ["Submit", "Reset", "Cancel", "Save changes", "Password"],
+        ),
         (
             "fr",
             [
@@ -475,6 +883,7 @@ export component Scene() {
                 "Réinitialiser",
                 "Annuler",
                 "Enregistrer les modifications",
+                "Mot de passe",
             ],
         ),
         (
@@ -484,6 +893,7 @@ export component Scene() {
                 "Zurücksetzen",
                 "Abbrechen",
                 "Änderungen speichern",
+                "Passwort",
             ],
         ),
     ] {
@@ -502,33 +912,70 @@ export component Scene() {
                     "Save changes",
                     "Previous",
                     "Next",
+                    "Password",
                 ],
                 &format!("app locale {locale}"),
             );
         }
     }
 
-    // Expanded RTL pseudo-locale check via runtime extern string (satisfies E101 Trojan Source guard).
-    let pseudo = fret_data::i18n::PseudoLocalizer::transform("Submit changes", Direction::Rtl);
-    let rtl_scene = r#"@fret(1)
-import { AppTokens, Button, Dialog, light } from "@fret_ui/app"
-extern pseudo_label: String
-export component Scene() {
-    col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: light) {
-        Button(label: pseudo_label)
-        Dialog(open: true, presentation: .Embedded, show_cancel: true, show_confirm: true, confirm_label: pseudo_label)
+    // Record LTR button order before switching live to Arabic RTL on the SAME mount.
+    let de_cancel_x = required_bounds(&ui, find_button(&ui, "Abbrechen")).x;
+    let de_confirm_x = required_bounds(&ui, find_button(&ui, "Änderungen speichern")).x;
+    assert!(
+        de_cancel_x < de_confirm_x,
+        "expected Cancel left of Confirm in LTR: {de_cancel_x} vs {de_confirm_x}"
+    );
+
+    // P2-17: Live same-mount `en -> fr -> de -> ar` Arabic switching via compiled in-memory ar.ftl!
+    switch_locale(&mut ui, "ar", Direction::Rtl);
+    assert_interactive_a11y_roles_and_names(&ui, "app live arabic rtl");
+    for ar_label in [
+        "إرسال",
+        "إعادة تعيين",
+        "إلغاء",
+        "حفظ التغييرات",
+        "كلمة المرور",
+    ] {
+        assert_text_present(&ui, ar_label, "app live arabic rtl");
     }
-}
-"#;
-    let mut store = fret_data::DataStore::new();
-    let key = store.path("pseudo_label");
-    let _ = store.set(key, pseudo.clone().into());
-    let mut rtl_ui = SceneBuilder::new(rtl_scene, [640, 420])
-        .direction(Direction::Rtl)
-        .store(store)
-        .mount();
-    rtl_ui.pump(Duration::ZERO).unwrap();
-    assert_clean_at(&mut rtl_ui, [640, 420], 1.0, "app expanded rtl pseudo");
-    assert_interactive_a11y_roles_and_names(&rtl_ui, "app expanded rtl pseudo");
-    assert_text_present(&rtl_ui, &pseudo, "app expanded rtl pseudo");
+    assert_no_plain_text(
+        &ui,
+        &[
+            "Submit",
+            "Reset",
+            "Cancel",
+            "Save changes",
+            "Password",
+            "Absenden",
+            "Abbrechen",
+            "Passwort",
+        ],
+        "app live arabic rtl",
+    );
+
+    // Verify target components' own accessible names AND RTL direction updated live on SAME mount!
+    let ar_cancel = find_button(&ui, "إلغاء");
+    let ar_confirm = find_button(&ui, "حفظ التغييرات");
+    assert_eq!(
+        resolve_accessible_name(&ui, ar_cancel).as_deref(),
+        Some("إلغاء")
+    );
+    assert_eq!(
+        resolve_accessible_name(&ui, ar_confirm).as_deref(),
+        Some("حفظ التغييرات")
+    );
+    assert_eq!(
+        resolve_accessible_name(&ui, keyed(&ui, "password_input")).as_deref(),
+        Some("كلمة المرور")
+    );
+    assert_eq!(
+        ui.tree
+            .resolved_layout_direction(keyed(&ui, "app_l10n_root")),
+        Direction::Rtl
+    );
+    assert!(
+        required_bounds(&ui, ar_cancel).x > required_bounds(&ui, ar_confirm).x,
+        "Dialog footer buttons must mirror in live Arabic RTL switch"
+    );
 }

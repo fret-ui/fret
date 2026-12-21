@@ -23,7 +23,18 @@ export(package) component TimelineHitTarget(
     event activate()
 
     frame(...root, focusable: focusable) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+    }
+}
+
+export(package) component TimelinePointerTarget(
+    ...root: Props<Layout, Paint, A11y, Hit>,
+) {
+    event activate()
+
+    stack(...root, focus_mode: .none) as export part trigger: Skin<Paint> {
         on click => emit self::activate()
+        slot
     }
 }
 
@@ -69,7 +80,7 @@ export(package) component TimelineRuler(
             on click => emit self::seek(playhead)
             if let region = loop_region {
                 if region.visible {
-                    TimelineHitTarget(
+                    TimelinePointerTarget(
                         key: "timeline_loop",
                         w: region.end_x - region.start_x,
                         h: 1fr,
@@ -83,7 +94,7 @@ export(package) component TimelineRuler(
                         on activate => emit self::loop_range_change(region.start, region.end)
                     }
                     if region.start_handle {
-                        TimelineHitTarget(
+                        TimelinePointerTarget(
                             key: "timeline_loop_start",
                             w: 3dp,
                             h: 1fr,
@@ -99,7 +110,7 @@ export(package) component TimelineRuler(
                         }
                     }
                     if region.end_handle {
-                        TimelineHitTarget(
+                        TimelinePointerTarget(
                             key: "timeline_loop_end",
                             w: 3dp,
                             h: 1fr,
@@ -150,6 +161,7 @@ export(package) component TimelineRuler(
                     h: 10dp,
                     anchor: .bottom_start,
                     offset_x: marker.x - 2dp,
+                    offset_y: -3dp,
                     bg: marker.dragging ? $StudioTokens.accent.text : $StudioTokens.status.warning,
                     a11y_role: .button,
                     a11y_label: marker.label,

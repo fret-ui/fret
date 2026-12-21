@@ -103,6 +103,7 @@ export component DialogBox(
             if show_advance {
                 HudButton(
                     label: advance_label,
+                    w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
                     cue_asset: feedback?.asset,
                     cue_haptic: feedback?.haptic ?? "light",
                     color: cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.ink,
@@ -113,6 +114,7 @@ export component DialogBox(
             if show_cancel {
                 HudButton(
                     label: cancel_label,
+                    w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
                     cue_asset: feedback?.asset,
                     cue_haptic: feedback?.haptic ?? "light",
                 ) as export part cancel = trigger: Skin<Paint, Typography, Motion> {

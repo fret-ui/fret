@@ -37,7 +37,7 @@ export component HudSafeFrame(
         @theme(
             apply: [
                 viewport == HudViewport::Desktop ? desktop : viewport == HudViewport::Handheld ? handheld : viewport == HudViewport::Tv ? tv : null,
-                (high_contrast ?? ($env.prefers_high_contrast || $GameTokens.high_contrast)) ? hud_high_contrast : null,
+                (high_contrast ?? $env.prefers_high_contrast) ? hud_high_contrast : null,
             ],
         )
         as export part root: Skin<Paint> {

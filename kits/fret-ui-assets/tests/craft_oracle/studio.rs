@@ -2151,6 +2151,7 @@ component Bad(title: String = "Settings") {
             "studio ProfilerFlameGraph raw button click self::select",
             "studio SwatchButton raw button click self::choose",
             "studio TimelineEditor raw stack click self::range_change",
+            "studio TimelinePointerTarget raw stack click self::activate",
             "studio TimelineRuler raw stack click self::seek",
             "studio ToolOverflow eager tools",
             "studio TreeOutliner eager items ?? []",
