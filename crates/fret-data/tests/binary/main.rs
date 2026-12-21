@@ -10,6 +10,8 @@ mod computed;
 mod entry_parameters;
 mod frame;
 mod host_abi;
+#[cfg(feature = "source")]
+mod localization;
 mod mount;
 mod publication;
 mod reload;

@@ -41,6 +41,46 @@ fn reseal(bytes: &mut [u8]) -> Result<(), LoadError> {
 }
 
 #[test]
+fn i18n_catalog_rejects_invalid_empty_and_truncated_package_domains() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("fret.toml", format!("{APP}[i18n]\ncanonical = 'en.ftl'\n"));
+    fs.insert_text(
+        "src/main.fret",
+        "@fret(1)\nexport component Main() {\n    col {\n        text(t(\"hello\"))\n        text(\"\")\n    }\n}\n",
+    );
+    fs.insert_text("en.ftl", "hello = Hello\n");
+    let bundle = FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
+    let catalog = bundle.section(SectionKind::I18nCatalog).unwrap();
+    let raw_symbols = bundle.section(SectionKind::StringAndSymPool).unwrap();
+    let symbols = &bundle.0.verified.symbols;
+    let decode = |bytes: &[u8]| catalog::Catalog::decode(Some((bytes, 1)), symbols, raw_symbols);
+    let domain_at = 20 + 12;
+    assert!(decode(catalog).is_ok());
+    for end in domain_at..domain_at + 4 {
+        assert!(decode(catalog.get(..end).unwrap()).is_err());
+    }
+    let mut changed = catalog.to_vec();
+    changed
+        .get_mut(domain_at..domain_at + 4)
+        .unwrap()
+        .copy_from_slice(&(u32::MAX - 1).to_le_bytes());
+    assert!(decode(&changed).is_err());
+    let empty = (0..SafeBytes(raw_symbols).u32_le(0).unwrap())
+        .find(|&id| symbols.string(raw_symbols, id) == Some(""))
+        .unwrap();
+    changed
+        .get_mut(domain_at..domain_at + 4)
+        .unwrap()
+        .copy_from_slice(&empty.to_le_bytes());
+    assert!(decode(&changed).is_err());
+    changed
+        .get_mut(domain_at..domain_at + 4)
+        .unwrap()
+        .copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(decode(&changed).is_ok());
+}
+
+#[test]
 fn round_trips_text_constants_and_exact_source_types() -> Result<(), BundleError> {
     let bundle = FretBundle::compile_single_module(COMPONENT)?;
     let bytes = build_app(COMPONENT)?;

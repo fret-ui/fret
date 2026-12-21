@@ -2,6 +2,7 @@
 
 use fret_core::layout::Direction;
 use smol_str::SmolStr;
+use std::cell::Cell;
 
 use crate::value::UiValue;
 
@@ -103,6 +104,11 @@ pub struct PseudoLocalizer {
     direction: Direction,
 }
 
+thread_local! {
+    static PSEUDO_TEXT: Cell<String> = const { Cell::new(String::new()) };
+    static PSEUDO_PARTS: Cell<Vec<LocalizedPart>> = const { Cell::new(Vec::new()) };
+}
+
 impl std::fmt::Debug for PseudoLocalizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PseudoLocalizer")
@@ -184,12 +190,43 @@ impl Localizer for PseudoLocalizer {
     }
 
     fn format(&self, req: &L10nRequest<'_>, out: &mut String) -> bool {
-        let mut text = String::new();
-        if !self.source.format(req, &mut text) {
-            return false;
-        }
-        Self::write(&text, self.direction, out);
-        true
+        PSEUDO_TEXT.with(|cache| {
+            let mut text = cache.take();
+            text.clear();
+            let found = self.source.format(req, &mut text);
+            if found {
+                Self::write(&text, self.direction, out);
+            }
+            cache.set(text);
+            found
+        })
+    }
+
+    fn format_inline(
+        &self,
+        req: &L10nRequest<'_>,
+        names: &[SmolStr],
+        out: &mut Vec<LocalizedPart>,
+    ) -> bool {
+        PSEUDO_PARTS.with(|cache| {
+            let mut parts = cache.take();
+            parts.clear();
+            let found = self.source.format_inline(req, names, &mut parts);
+            if found {
+                out.extend(parts.iter().map(|part| match part {
+                    LocalizedPart::Text(text) => {
+                        LocalizedPart::Text(Self::transform(text, self.direction).into())
+                    }
+                    LocalizedPart::Inline(name) => LocalizedPart::Inline(name.clone()),
+                }));
+            }
+            cache.set(parts);
+            found
+        })
+    }
+
+    fn input_prompt(&self, action: &str, family: &str, engaged: bool) -> Option<InputPrompt> {
+        self.source.input_prompt(action, family, engaged)
     }
 }
 

@@ -83,7 +83,7 @@ struct CatalogReader<'a> {
 
 impl CatalogReader<'_> {
     fn verify_group(&self, mut remaining: &[u8]) -> Result<Signature, LoadError> {
-        let header = SafeBytes(take(&mut remaining, 1, 12).ok_or(INVALID)?);
+        let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
         let locale_count = header.u16_le(4).ok_or(INVALID)?;
         let args = header.u16_le(6).ok_or(INVALID)?;
         let inline = header.u16_le(8).ok_or(INVALID)?;
@@ -93,6 +93,10 @@ impl CatalogReader<'_> {
             return Err(INVALID);
         }
         self.string_ref(header.u32_le(0).ok_or(INVALID)?, true)?;
+        let domain = header.u32_le(12).ok_or(INVALID)?;
+        if domain != u32::MAX {
+            self.string_ref(domain, true)?;
+        }
         let names = take(&mut remaining, name_count, 4).ok_or(INVALID)?;
         let mut name_ids = Vec::new();
         name_ids

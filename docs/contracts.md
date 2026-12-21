@@ -288,6 +288,16 @@ which mount and tooling paths have adopted those APIs.
   signatures. Resolution discards a failed locale's partial output before trying
   the next admitted locale. `rich_text` places inline boxes in translation order
   and exposes their alternatives at the corresponding accessible positions.
+  Binary VM requests first call the injected `Localizer::format` or
+  `format_inline` with the owning manifest's package name as `domain`,
+  the message's `key` and optional dotted `attr`, and public named scalar
+  arguments. No explicit plural count or wording context is invented: Fluent
+  selectors consume named arguments. A missing host key, rejected override, or
+  unknown inline name falls back atomically to the compiled catalog's exact
+  locale, primary-language match, or canonical row. Changing `revision()`
+  invalidates mounted localized bindings, including same-locale catalog edits.
+  Idle frames at the same revision allocate nothing after warmup. Core crates
+  do not depend on Fluent; `PseudoLocalizer` can wrap any host implementation.
   [Localization ADR](adr/0008-injected-localization.md)
 - The host injects assets through `AssetProvider`. It registers ready textures
   before publishing them with `DataStore::set_texture_resolution`. Pending and
@@ -490,6 +500,41 @@ routing preserves keyboard focus. [Scoped commands ADR](adr/0019-scoped-commands
   `render_slot`, or `Viewport` surfaces. Fret owns their shared clip, transform,
   hit testing, and z-order. Independent native windows and popups retain their
   host-owned lifecycle. [Hostless runtime ADR](adr/0001-hostless-runtime.md)
+
+### Localization extraction and host overrides
+
+`fret l10n extract <source.fret|dir> [--format json|ftl] [--out <path>]`
+walks the source import/re-export closure, including transitive packages by
+default. `--no-deps` keeps only the root package. The usual `--root`,
+`--package @org/pkg=<dir>`, and `--builtin` resolution options also apply.
+
+JSON is the default: a stable, pretty-printed array sorted by domain, key, and
+attribute. Each row contains `key`, `attr`, nullable `domain`, sorted
+`args` and `inline` names, nullable canonical `default` pattern text,
+and sorted logical URI/line/column `locations`. Manifestless sources have
+no domain. Use this format for custom Rust/JSON/CSV/game StringTable or TMS
+pipelines; implement `Localizer` without any Fluent dependency.
+
+FTL templates preserve canonical reference patterns and group messages under
+`# domain: @pkg/name` headers, with source and signature comments. Dotted
+keys become Fluent attributes; inline slots retain `data-l10n-name` spans.
+If two domains reuse the same Fluent ID, extract those packages separately or
+use JSON: a single flat Fluent resource cannot distinguish duplicate IDs.
+Generated templates include a dependency-scope header so the existing
+`fret l10n <source> <catalog>...` command can validate the same source closure.
+Ordinary catalogs retain root-package-only validation.
+
+`fret l10n extract src/main.fret --format ftl --builtin --out zh-CN.ftl`
+creates a translator starting point. Load translated text with
+`FluentCatalog::new("zh-CN", [translated_ftl])` and install
+`FluentLocalizer::new(catalog)` through `DataStore::set_localizer`.
+The default Fluent catalog accepts both application IDs and official registry
+IDs such as `fret-ui-app-close = 关闭`; an unregistered package domain uses
+that default chain. `set_domain` explicitly selects an isolated per-package
+chain for colliding IDs. Missing translations return `false` and keep
+the compiled package's fallback copy visible. `format_inline` supports named
+span placeholders in translator-selected order. Update catalog resources to
+advance the localizer revision without remounting the tree.
 
 ### Tree and surface ownership
 

@@ -129,7 +129,16 @@ export component Label() {
         );
         assert_eq!(catalog.u16_le(record + 4), Some(2));
         let arg_count = catalog.u16_le(record + 6).unwrap();
-        let mut locale = record + 12 + usize::from(arg_count) * 4;
+        let domain = string(&pool, catalog.u32_le(record + 12).unwrap());
+        assert_eq!(
+            domain,
+            if arg_count == 0 {
+                "labels"
+            } else {
+                "localized_app"
+            }
+        );
+        let mut locale = record + 16 + usize::from(arg_count) * 4;
         let mut literals = Vec::new();
         for expected in ["en", "fr"] {
             assert_eq!(string(&pool, catalog.u32_le(locale).unwrap()), expected);

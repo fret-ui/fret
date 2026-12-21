@@ -168,6 +168,35 @@ Each `SectionEntry` is fixed `16 B`: `(kind: u16, version: u16, elem_count: u32,
 | `0x0D` | `FlatExprDag` | Shared | Zero-orphan directory (`dag_base`, 4-state `DagOwnerKind`) + exact `TypeId(u16)` + total `taint_of_type_id` + structured live-mask + zeroed-unused-bits `FlatExprOp` (§3.6). |
 | `0x0E` | `ModOverrides` | **[Mod only, req]** | Target `(comp_name_hash, part_name_hash, required_caps: u8)` + 15-bit `PseudoState` buckets referencing relocated 12-pool handles; verifies §3.8 bounds, `verify_mod_motion_timing`, and final `derived_min` against `0x01`. |
 
+#### `I18nCatalog` package domains and message programs
+
+Section `0x0C` starts with a 16-byte header: `group_count:u32` and twelve
+zero bytes, followed by `group_count` little-endian `u32` offsets relative
+to the end of that directory. A group ordinal is its `OP_LOAD_I18N` operand.
+Each group starts with this 16-byte record:
+
+| Offset | Field |
+|---|---|
+| 0 | Message key string ID (`u32`). |
+| 4 | Locale count (`u16`), including the canonical row. |
+| 6 | Scalar argument count (`u16`). |
+| 8 | Inline slot count (`u16`). |
+| 10 | Reserved zero (`u16`). |
+| 12 | Package domain string ID (`u32`); `u32::MAX` means no domain. |
+
+The domain is the owning `[package].name`, not a filesystem path or a
+dependency alias. A present domain must reference a nonempty string. Ordered
+argument-name IDs and then inline-name IDs follow, each `u32`. Locale rows
+contain a locale string ID and pattern byte length (both `u32`), then the
+compiled pattern. The first row is canonical; translated rows follow in locale
+order. The verifier rejects invalid domain IDs, truncation, duplicate slot
+names, invalid locale rows, and malformed programs before mount publication.
+
+This is the single current pre-1.0 catalog payload layout. Rebuild previously
+compiled localized images; there is no alternate legacy decoder. The container
+envelope and its section kind remain ABI v1. Runtime host overrides take
+precedence over these rows; see the [localization contract](contracts.md#hostless-seams-retained-mounts-and-virtualization).
+
 ### 3.3 `TextStyle` 64-Byte (4 Consecutive `RawTokenSlot`) Layout, Anti-Micro-Font Phishing, and `LocaleInterner`
 
 Each `TextStyle` composite token occupies **4 consecutive `TokenSlotId(u16)` (`64 B`)**:

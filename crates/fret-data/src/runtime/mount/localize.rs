@@ -1,9 +1,15 @@
 //! Projects the verified catalog into the same scratch writer as formatted strings.
 
-use std::fmt::Write;
+use std::{cell::Cell, fmt::Write, sync::Arc};
 
 use fret_core::text::{RichInlineBinding, RichToken};
 use fret_loader::{SafeBytes, SectionKind};
+use smol_str::SmolStr;
+
+use crate::{
+    i18n::{L10nRequest, LocalizedPart, Localizer},
+    value::UiValue,
+};
 
 use super::{
     DataStore, FretBundle,
@@ -57,8 +63,19 @@ pub(super) fn format(
         writer.write_str(&prompt.alt).ok()?;
         return Some(Localized::Prompt(size));
     }
-    let group = group(bundle, request.key, locale)?;
-    pattern(bundle, group, request, writer, 0)?;
+    let group = Group::read(bundle, request.key)?;
+    if let Some(localizer) = store.localizer() {
+        let intercepted = LOCALIZATION_SCRATCH.with(|cache| {
+            let mut scratch = cache.take();
+            let result = scratch.format(bundle, &group, localizer, request, writer);
+            cache.set(scratch);
+            result
+        });
+        if let Some(output) = intercepted? {
+            return Some(output);
+        }
+    }
+    pattern(bundle, group.pattern(bundle, locale)?, request, writer, 0)?;
     if request.inline.is_some() {
         Some(Localized::Rich)
     } else {
@@ -71,46 +88,170 @@ struct Pattern<'a> {
     locale: &'a str,
 }
 
-fn group<'a>(bundle: &'a FretBundle, key: u16, locale: Option<&str>) -> Option<Pattern<'a>> {
-    let mut reader = Reader::new(bundle.section(SectionKind::I18nCatalog)?);
-    let header = reader.record(16).ok()?;
-    let group_count = header.count(0).ok()?;
-    let offsets = reader.take(group_count, 4).ok()?;
-    let start = offsets.count(usize::from(key) * 4).ok()?;
-    reader.take(start, 1).ok()?;
-    let header = reader.record(12).ok()?;
-    reader
-        .take(
-            usize::from(header.short(6).ok()?) + usize::from(header.short(8).ok()?),
-            4,
-        )
-        .ok()?;
-    let mut selected = None;
-    let mut fallback = None;
-    for _ in 0..header.short(4).ok()? {
-        let row = reader.record(8).ok()?;
-        let language = bundle.string(row.word(0).ok()?)?;
-        let bytes = reader.take(row.count(4).ok()?, 1).ok()?.0;
-        let candidate = Pattern {
-            text: bytes,
-            locale: language,
+struct Group<'a> {
+    key: &'a str,
+    domain: Option<&'a str>,
+    arg_names: SafeBytes<'a>,
+    inline_names: SafeBytes<'a>,
+    rows: &'a [u8],
+    locale_count: u16,
+}
+
+impl<'a> Group<'a> {
+    fn read(bundle: &'a FretBundle, key: u16) -> Option<Self> {
+        let section = bundle.section(SectionKind::I18nCatalog)?;
+        let mut reader = Reader::new(section);
+        let group_count = reader.record(16).ok()?.count(0).ok()?;
+        let offsets = reader.take(group_count, 4).ok()?;
+        let start = offsets.count(usize::from(key) * 4).ok()?;
+        reader.take(start, 1).ok()?;
+        let header = reader.record(16).ok()?;
+        let domain = match header.word(12).ok()? {
+            u32::MAX => None,
+            id => Some(bundle.string(id)?),
         };
-        if locale.is_some_and(|locale| language.eq_ignore_ascii_case(locale)) {
-            return Some(candidate);
-        }
-        if selected.is_none()
-            && locale.is_some_and(|locale| primary(language).eq_ignore_ascii_case(primary(locale)))
-        {
-            selected = Some(Pattern {
+        let arg_names = reader.take(usize::from(header.short(6).ok()?), 4).ok()?;
+        let inline_names = reader.take(usize::from(header.short(8).ok()?), 4).ok()?;
+        Some(Self {
+            key: bundle.string(header.word(0).ok()?)?,
+            domain,
+            arg_names,
+            inline_names,
+            rows: section.get(
+                16 + group_count * 4 + start + 16 + arg_names.0.len() + inline_names.0.len()..,
+            )?,
+            locale_count: header.short(4).ok()?,
+        })
+    }
+
+    fn pattern(&self, bundle: &'a FretBundle, locale: Option<&str>) -> Option<Pattern<'a>> {
+        let mut reader = Reader::new(self.rows);
+        let mut selected = None;
+        let mut fallback = None;
+        for _ in 0..self.locale_count {
+            let row = reader.record(8).ok()?;
+            let language = bundle.string(row.word(0).ok()?)?;
+            let bytes = reader.take(row.count(4).ok()?, 1).ok()?.0;
+            let candidate = Pattern {
                 text: bytes,
                 locale: language,
-            });
+            };
+            if locale.is_some_and(|locale| language.eq_ignore_ascii_case(locale)) {
+                return Some(candidate);
+            }
+            if selected.is_none()
+                && locale
+                    .is_some_and(|locale| primary(language).eq_ignore_ascii_case(primary(locale)))
+            {
+                selected = Some(Pattern {
+                    text: bytes,
+                    locale: language,
+                });
+            }
+            if fallback.is_none() {
+                fallback = Some(candidate);
+            }
         }
-        if fallback.is_none() {
-            fallback = Some(candidate);
+        selected.or(fallback)
+    }
+}
+
+#[derive(Default)]
+struct LocalizerScratch {
+    names: Vec<SmolStr>,
+    values: Vec<UiValue>,
+    inline: Vec<SmolStr>,
+    text: String,
+    parts: Vec<LocalizedPart>,
+}
+
+thread_local! {
+    static LOCALIZATION_SCRATCH: Cell<LocalizerScratch> = Cell::new(LocalizerScratch::default());
+}
+
+impl LocalizerScratch {
+    fn format(
+        &mut self,
+        bundle: &FretBundle,
+        group: &Group<'_>,
+        localizer: &dyn Localizer,
+        request: LocaleRequest<'_>,
+        writer: &mut TextScratch<'_, '_>,
+    ) -> Option<Option<Localized>> {
+        read_names(bundle, group.arg_names, &mut self.names)?;
+        read_names(bundle, group.inline_names, &mut self.inline)?;
+        self.values.resize_with(self.names.len(), UiValue::default);
+        for (index, value) in self.values.iter_mut().enumerate() {
+            let field = request.args?.field(index)?;
+            if let Some(text) = field.as_text() {
+                let text = writer.resolve(text)?;
+                if !matches!(value, UiValue::Str(previous) if previous.as_ref() == text) {
+                    *value = UiValue::Str(Arc::from(text));
+                }
+            } else {
+                *value = if let Some(value) = field.as_i64() {
+                    UiValue::I64(value)
+                } else if let Some(value) = field.as_u64() {
+                    UiValue::U64(value)
+                } else if let Some(value) = field.as_f64() {
+                    UiValue::F64(value)
+                } else {
+                    UiValue::Bool(field.as_bool()?)
+                };
+            }
+        }
+        let (key, attr) = group
+            .key
+            .split_once('.')
+            .map_or((group.key, None), |(key, attr)| (key, Some(attr)));
+        let req = L10nRequest {
+            key,
+            attr,
+            domain: group.domain,
+            context: None,
+            plural: None,
+            names: &self.names,
+            values: &self.values,
+        };
+        if request.inline.is_none() {
+            self.text.clear();
+            if !localizer.format(&req, &mut self.text) {
+                return Some(None);
+            }
+            writer.write_str(&self.text).ok()?;
+            return Some(Some(Localized::Text));
+        }
+        self.parts.clear();
+        if !localizer.format_inline(&req, &self.inline, &mut self.parts)
+            || self.parts.iter().any(
+                |part| matches!(part, LocalizedPart::Inline(name) if !self.inline.contains(name)),
+            )
+        {
+            return Some(None);
+        }
+        for part in &self.parts {
+            match part {
+                LocalizedPart::Text(text) => writer.write_str(text).ok()?,
+                LocalizedPart::Inline(name) => {
+                    let ordinal = self.inline.iter().position(|candidate| candidate == name)?;
+                    writer.push_inline(u16::try_from(ordinal).ok()?).ok()?;
+                }
+            }
+        }
+        Some(Some(Localized::Rich))
+    }
+}
+
+fn read_names(bundle: &FretBundle, ids: SafeBytes<'_>, names: &mut Vec<SmolStr>) -> Option<()> {
+    let len = ids.0.len() / 4;
+    names.resize_with(len, SmolStr::default);
+    for (index, name) in names.iter_mut().enumerate() {
+        let text = bundle.string(ids.word(index * 4).ok()?)?;
+        if name != text {
+            *name = SmolStr::new(text);
         }
     }
-    selected.or(fallback)
+    Some(())
 }
 
 fn primary(locale: &str) -> &str {

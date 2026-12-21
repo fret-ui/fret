@@ -90,7 +90,7 @@ fn count(value: usize) -> Result<u32, LoadError> {
 
 pub(crate) fn encode(
     program: &LinkedProgram,
-    checked: Checked,
+    mut checked: Checked,
     interface: Option<&PublicInterfaceModel>,
     manifest: &PackageManifest,
     opts: &CompileOptions,
@@ -156,6 +156,7 @@ pub(crate) fn encode(
         sections.push(host_bus);
         sections.push(rom::templates(&checked, &types, &mut strings, &pool_refs)?);
         if !checked.resources.messages.is_empty() {
+            catalog::resolve_domains(program, &mut checked.resources.messages);
             sections.push(catalog::encode(&checked.resources.messages, &mut strings)?);
         }
         (hash, None)

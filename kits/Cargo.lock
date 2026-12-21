@@ -734,8 +734,10 @@ dependencies = [
  "fluent-syntax",
  "fret-core",
  "fret-data",
+ "fret-ui-assets",
  "intl-memoizer",
  "intl_pluralrules",
+ "smol_str",
  "thiserror",
  "unic-langid",
 ]
