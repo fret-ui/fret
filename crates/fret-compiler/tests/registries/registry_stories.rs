@@ -246,6 +246,8 @@ const STORIES: [Story; 27] = [
             "Progress",
             "SparkBar",
             "CapacityMeter",
+            "MetricTile",
+            "ComparisonRow",
             "Skeleton",
             "ScrollArea",
             "Empty",
