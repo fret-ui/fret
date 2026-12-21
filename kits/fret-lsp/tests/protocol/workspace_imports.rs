@@ -387,7 +387,7 @@ async fn workspace_and_reachable_dependency_manifest_errors_keep_their_locations
     let members = "[workspace]\nmembers = ['app', 'widgets']\n";
     fs::write(
         &workspace,
-        format!("{members}[workspace.lints]\nunknown_lint = 'deny'\n"),
+        format!("{members}[workspace.lints]\nnot_a_real_lint = 'deny'\n"),
     )
     .unwrap();
     let dependency = root.join("widgets/fret.toml");
@@ -413,7 +413,7 @@ async fn workspace_and_reachable_dependency_manifest_errors_keep_their_locations
     let issues = lsp.diagnostics(&workspace_uri, None).await;
     assert!(
         issues.iter().any(|issue| issue["code"] == "E608"
-            && issue["message"].as_str().unwrap().contains("unknown_lint")),
+            && issue["message"].as_str().unwrap().contains("not_a_real_lint")),
         "{issues:?}"
     );
     let watch = |uri| json!({"changes": [{"uri": uri, "type": 2}]});

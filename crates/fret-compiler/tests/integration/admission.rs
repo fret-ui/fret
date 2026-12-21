@@ -107,10 +107,7 @@ fn mod_quota_lint_uses_default_quota_at_all_manifest_levels() {
         (format!("{RULE} = 'allow'"), None),
         (format!("{RULE} = 'warn'"), Some(Severity::Warning)),
         (format!("{RULE} = 'deny'"), Some(Severity::Error)),
-        (
-            format!("perf = 'forbid'\n{RULE} = 'allow'"),
-            Some(Severity::Error),
-        ),
+        ("perf = 'forbid'".to_owned(), Some(Severity::Error)),
     ] {
         let output = check(
             1700,

@@ -64,6 +64,8 @@ pub enum Applicability {
 pub struct Diagnostic {
     pub severity: Severity,
     pub code: &'static str,
+    #[serde(flatten)]
+    lint: Option<LintMetadata>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<DiagnosticTag>,
     pub uri: String,
@@ -88,7 +90,21 @@ pub struct Diagnostic {
     snippet: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct LintMetadata {
+    rule: &'static str,
+    group: &'static str,
+    help: String,
+}
+
 impl Diagnostic {
+    /// Explanation metadata for IDE diagnostics.
+    pub fn lint_info(&self) -> Option<(&str, &str, &str)> {
+        self.lint
+            .as_ref()
+            .map(|lint| (lint.rule, lint.group, lint.help.as_str()))
+    }
+
     pub(crate) fn at_source(
         source: &Source,
         span: ByteSpan,
@@ -230,6 +246,7 @@ impl Diagnostic {
         Self {
             severity,
             code: "E000_COMPILER",
+            lint: None,
             tags: Vec::new(),
             uri: uri.into(),
             version,
@@ -301,6 +318,11 @@ impl Diagnostic {
             return true;
         }
         self.code = compiler_code(code);
+        self.lint = fret_compiler::find_lint_rule(code).map(|spec| LintMetadata {
+            rule: spec.name,
+            group: spec.group.as_str(),
+            help: format!("fret check --explain {}", spec.name),
+        });
         self.code != "E000_COMPILER"
     }
 

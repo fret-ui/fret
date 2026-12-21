@@ -22,7 +22,7 @@ use fret_tooling::{
         distinct_compiler_diagnostics, projection_diagnostics, projection_errors,
         source_diagnostics,
     },
-    project::ProjectCompilation,
+    project::{LintLevel, ProjectCompilation, with_check_lints},
     sandbox::SourceBudget,
     semantic::{DocumentIndex, Projection},
     sha256,
@@ -57,7 +57,7 @@ impl Format {
 #[derive(Debug, Default)]
 pub(super) struct Options {
     pub format: Format,
-    pub deny_warnings: bool,
+    pub lints: Vec<(String, LintLevel)>,
     pub schema_output: Option<Option<PathBuf>>,
     pub fix: bool,
     pub sandbox: bool,
@@ -66,6 +66,39 @@ pub(super) struct Options {
 }
 
 impl Options {
+    // Denying all warnings has historically affected the exit code while keeping
+    // warning severity in reports. A later rule or group can opt back into warnings.
+    fn successful(&self, report: &Report) -> bool {
+        !report.diagnostics.iter().any(|item| {
+            if item.severity == Severity::Error {
+                return true;
+            }
+            let matched = self.lints.iter().rev().find(|(name, _)| {
+                name == "warnings"
+                    || item
+                        .lint_info()
+                        .is_some_and(|(rule, group, _)| name == rule || name == group)
+            });
+            matched.is_some_and(|(_, level)| matches!(level, LintLevel::Deny | LintLevel::Forbid))
+        })
+    }
+
+    fn compiler_flags(&self) -> Vec<(String, LintLevel)> {
+        let mut flags = self.lints.clone();
+        let mut warnings = flags.iter().filter(|(name, _)| name == "warnings");
+        // Forbid must also be checked against subsequent overrides by the compiler.
+        if !warnings
+            .clone()
+            .any(|(_, level)| *level == LintLevel::Forbid)
+            && warnings
+                .next_back()
+                .is_some_and(|(_, level)| *level == LintLevel::Deny)
+        {
+            flags.retain(|(name, _)| name != "warnings");
+        }
+        flags
+    }
+
     fn policy(&self) -> Option<SandboxPolicy> {
         self.sandbox.then(|| {
             let mut policy = SandboxPolicy::default();
@@ -118,32 +151,34 @@ pub(super) fn run(
     let (uris, project) = files.project_uris(&path)?;
     let catalog = files.catalog();
     let mut provider = files.provider()?;
-    let report = if options.fix {
-        fix(
-            &files,
-            &mut *provider,
-            &uris,
-            project,
-            entry,
-            &options,
-            || {
-                let (mut fresh, path) = sources.resolve(input)?;
-                let (uris, project) = fresh.project_uris(&path)?;
-                Ok((fresh, uris, project))
-            },
-        )?
-    } else {
-        inspect(
-            &files,
-            &mut *provider,
-            &uris,
-            project,
-            entry,
-            options.schema_output.is_some(),
-            options.policy().as_ref(),
-        )?
-    };
-    let success = report.successful(options.deny_warnings);
+    let report = with_check_lints(&options.compiler_flags(), || {
+        if options.fix {
+            fix(
+                &files,
+                &mut *provider,
+                &uris,
+                project,
+                entry,
+                &options,
+                || {
+                    let (mut fresh, path) = sources.resolve(input)?;
+                    let (uris, project) = fresh.project_uris(&path)?;
+                    Ok((fresh, uris, project))
+                },
+            )
+        } else {
+            inspect(
+                &files,
+                &mut *provider,
+                &uris,
+                project,
+                entry,
+                options.schema_output.is_some(),
+                options.policy().as_ref(),
+            )
+        }
+    })?;
+    let success = options.successful(&report);
     let schema_stdout = success && matches!(options.schema_output, Some(None));
     write_diagnostics(options.format, &report.diagnostics, schema_stdout)?;
     if success && let (Some(file), Some(schema)) = (options.schema_output, report.schema) {
@@ -287,6 +322,7 @@ fn inspect_compilation(
     } else {
         inspect_sources_with_policy(provider, uris, project, catalog, entry, schema, policy)
     }?;
+    fret_tooling::project::apply_check_lints(&mut report.diagnostics, package.is_none());
     if let Some(error) = budget_error() {
         report.diagnostics.push(error);
         report.schema = None;
@@ -927,7 +963,7 @@ fn fix(
             changed = true;
         }
         if !changed {
-            if !report.successful(options.deny_warnings) {
+            if !options.successful(&report) {
                 // Every returned span and version must describe the files still on disk.
                 return Ok(original_report.unwrap_or(report));
             }

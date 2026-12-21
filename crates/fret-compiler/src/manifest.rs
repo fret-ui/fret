@@ -8,8 +8,7 @@ use fret_loader::BundleRole;
 use serde::Deserialize;
 
 use crate::diagnostics::{
-    CompilerDiagnostic, LintGroup, LintLevel, LintSetting, ResolvedLintConfig, find_lint_rule,
-    is_hard_error_code,
+    CompilerDiagnostic, LintGroup, LintLevel, LintSetting, ResolvedLintConfig,
 };
 
 /// Exact required manifest filename (`E601_MANIFEST_CASE_MISMATCH` on case variants).
@@ -17,10 +16,39 @@ pub const MANIFEST_FILENAME: &str = "fret.toml";
 /// Exact required lockfile filename (`E601_MANIFEST_CASE_MISMATCH` on case variants).
 pub const LOCKFILE_FILENAME: &str = "fret.lock";
 
+// Both the package linker and standalone document loader parse manifests synchronously.
+// Keep the command scope local to this thread and restore it on nested checks and unwinding.
+thread_local! {
+    static CHECK_LINTS: std::cell::RefCell<Vec<(String, LintLevel)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Run a synchronous source check with ordered lint overrides for the selected package.
+pub fn with_check_lints<T>(flags: &[(String, LintLevel)], check: impl FnOnce() -> T) -> T {
+    struct Restore(Vec<(String, LintLevel)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CHECK_LINTS.set(std::mem::take(&mut self.0));
+        }
+    }
+    let _restore = Restore(CHECK_LINTS.replace(flags.to_vec()));
+    check()
+}
+
+/// Read flags for diagnostics produced outside the package compiler.
+pub fn check_lints<T>(read: impl FnOnce(&[(String, LintLevel)]) -> T) -> T {
+    CHECK_LINTS.with_borrow(|flags| read(flags))
+}
+
 /// Hostless virtual filesystem seam for manifest discovery, source loading, and asset probing.
 ///
 /// Paths use forward-slash relative or root-anchored strings (e.g. `""`, `"src/app.fret"`, `"pkg_a"`).
 pub trait PackageFs {
+    /// Selected package for check overrides, relative to this filesystem.
+    /// Standalone source loaders mount their synthetic package at the root.
+    fn lint_root(&self) -> &str {
+        ""
+    }
+
     /// Lists exact on-disk entry names (basenames) directly inside `dir`, preserving exact case.
     fn list_dir(&self, dir: &str) -> Option<Vec<String>>;
 
@@ -612,33 +640,25 @@ fn convert_dep(dep: RawDependency) -> DependencySpec {
 fn parse_lint_entries(
     entries: &BTreeMap<String, RawLintEntry>,
     manifest_path: &str,
+    flags: &[(String, LintLevel)],
+    workspace: bool,
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) -> ResolvedLintConfig {
     let mut cfg = ResolvedLintConfig::default();
-    for (key, raw) in entries {
-        if is_hard_error_code(key) {
-            diagnostics.push(CompilerDiagnostic::error(
-                "E608",
-                manifest_path,
-                None,
-                format!("hard error code `{key}` cannot be configured or disabled in [lints]"),
-            ));
-            continue;
-        }
-        let setting = raw.to_setting();
-        if let Some(group) = LintGroup::from_name(key) {
-            cfg.set_group(group, setting);
-        } else if find_lint_rule(key).is_some() {
-            cfg.set_rule(key.clone(), setting);
-        } else {
-            diagnostics.push(CompilerDiagnostic::error(
-                "E608",
-                manifest_path,
-                None,
-                format!("unknown lint or lint group `{key}` in [lints]"),
-            ));
-        }
-    }
+    let mut settings: Vec<_> = entries
+        .iter()
+        .map(|(key, raw)| (key.as_str(), raw.to_setting()))
+        .collect();
+    settings.sort_by_key(|(key, setting)| {
+        let group = LintGroup::from_name(key).is_some();
+        // Check every exception to a forbidden group, even a lower-priority one.
+        (
+            !(group && setting.level == LintLevel::Forbid),
+            setting.priority,
+            !group,
+        )
+    });
+    diagnostics.extend(cfg.configure(settings, flags, manifest_path, workspace));
     cfg
 }
 
@@ -669,7 +689,9 @@ pub fn parse_manifest(
     };
 
     let parsed_ws = raw.workspace.map(|ws| {
-        let lints = parse_lint_entries(&ws.lints, &manifest_path, &mut diagnostics);
+        let lints = check_lints(|flags| {
+            parse_lint_entries(&ws.lints, &manifest_path, flags, true, &mut diagnostics)
+        });
         WorkspaceManifest {
             members: ws.members,
             dependencies: ws
@@ -851,28 +873,43 @@ pub fn parse_manifest(
     });
 
     let active_ws = workspace.or(parsed_ws.as_ref());
-    let lints = match raw.lints {
-        None => ResolvedLintConfig::default(),
-        Some(RawLints::Workspace(RawWorkspaceLints { workspace: true })) => {
-            if let Some(ws) = active_ws {
-                ws.lints.clone()
-            } else {
-                diagnostics.push(CompilerDiagnostic::error(
-                    "E608",
-                    &manifest_path,
-                    None,
-                    "`[lints] workspace = true` requires an enclosing `[workspace.lints]`",
-                ));
+    let lints = check_lints(|flags| {
+        let flags = if package_root == fs.lint_root() {
+            flags
+        } else {
+            &[]
+        };
+        let mut lints = match raw.lints {
+            None => ResolvedLintConfig::default(),
+            Some(RawLints::Workspace(RawWorkspaceLints { workspace: true })) => {
+                if let Some(ws) = active_ws {
+                    ws.lints.clone()
+                } else {
+                    diagnostics.push(CompilerDiagnostic::error(
+                        "E608",
+                        &manifest_path,
+                        None,
+                        "`[lints] workspace = true` requires an enclosing `[workspace.lints]`",
+                    ));
+                    ResolvedLintConfig::default()
+                }
+            }
+            Some(RawLints::Workspace(RawWorkspaceLints { workspace: false })) => {
                 ResolvedLintConfig::default()
             }
-        }
-        Some(RawLints::Workspace(RawWorkspaceLints { workspace: false })) => {
-            ResolvedLintConfig::default()
-        }
-        Some(RawLints::Entries(entries)) => {
-            parse_lint_entries(&entries, &manifest_path, &mut diagnostics)
-        }
-    };
+            Some(RawLints::Entries(entries)) => {
+                return parse_lint_entries(
+                    &entries,
+                    &manifest_path,
+                    flags,
+                    false,
+                    &mut diagnostics,
+                );
+            }
+        };
+        diagnostics.extend(lints.apply_overrides(flags, &manifest_path));
+        lints
+    });
 
     let dependencies = raw
         .dependencies

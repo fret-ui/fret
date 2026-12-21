@@ -723,16 +723,18 @@ fn semver_check_rejects_invalid_inherited_workspace_lints_before_saving() {
     let app = temp.path().join("app");
     let snapshot = temp.path().join("baseline.json");
     write_app(&app, SOURCE, "[lints]\nworkspace = true\n");
-    for (lint, message) in [
+    for (lint, code, message) in [
         (
-            "app_breaking_host_solt_removed = 'deny'",
+            "unknown_lint = 'deny'\napp_breaking_host_solt_removed = 'deny'",
+            "unknown_lint",
             "unknown lint or lint group `app_breaking_host_solt_removed`",
         ),
         (
             "app_breaking_host_slot_removed = 'warning'",
+            "E608",
             "app_breaking_host_slot_removed",
         ),
-        ("E410 = 'allow'", "hard error code `E410`"),
+        ("E410 = 'allow'", "E608", "hard error code `E410`"),
     ] {
         fs::write(
             &workspace_manifest,
@@ -750,7 +752,7 @@ fn semver_check_rejects_invalid_inherited_workspace_lints_before_saving() {
         let [item] = diagnostics.as_array().unwrap().as_slice() else {
             panic!("{diagnostics:#?}");
         };
-        assert_eq!(item["code"], "E608");
+        assert_eq!(item["code"], code);
         assert!(
             item["uri"].as_str().unwrap().ends_with(
                 &workspace_manifest
