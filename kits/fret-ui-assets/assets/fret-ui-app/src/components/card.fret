@@ -22,7 +22,7 @@ component FrameHeading(
         if title != "" {
             text(
                 title,
-                w: 100%,
+                w: clamp(0dp, .fit, 100%),
                 font_size: $AppTokens.font.size_lg,
                 font_weight: 600,
                 overflow_wrap: .anywhere,
@@ -32,7 +32,7 @@ component FrameHeading(
         if description != "" {
             text(
                 description,
-                w: 100%,
+                w: clamp(0dp, .fit, 100%),
                 color: $AppTokens.text.secondary,
                 overflow_wrap: .anywhere,
                 selectable: true,
