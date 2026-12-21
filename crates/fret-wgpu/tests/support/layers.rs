@@ -27,7 +27,7 @@ fn group(list: &mut DrawList, opacity: f32, blend_mode: BlendMode, bounds: Rect)
         opacity,
         blend_mode,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
 }
 
@@ -82,14 +82,16 @@ fn color_matrix_filters_the_composited_group_before_opacity_and_blending() {
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();
-    let color_matrix = list.push_color_matrix(ColorMatrix {
-        rows: [
-            [0.0, 0.0, 1.0, 0.0, 0.0],
-            [0.5, 0.0, 0.0, 0.0, 0.25],
-            [0.0; 5],
-            [0.0, 0.0, 0.0, 0.5, 0.125],
-        ],
-    });
+    let color_matrix = list.push_layer_effect(
+        fret_render::LayerEffect::default().with_color_matrix(ColorMatrix {
+            rows: [
+                [0.0, 0.0, 1.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0, 0.0, 0.25],
+                [0.0; 5],
+                [0.0, 0.0, 0.0, 0.5, 0.125],
+            ],
+        }),
+    );
     let clipped = Rect::new(8.0, 8.0, 32.0, 16.0);
     list.push(DrawCmd::PushClip(ClipShape::new(
         clipped,
@@ -99,7 +101,7 @@ fn color_matrix_filters_the_composited_group_before_opacity_and_blending() {
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
         bounds: clipped,
-        color_matrix: Some(color_matrix),
+        effect: Some(color_matrix),
     });
     list.push(quad(
         Rect::new(8.0, 8.0, 24.0, 16.0),
@@ -113,19 +115,21 @@ fn color_matrix_filters_the_composited_group_before_opacity_and_blending() {
     list.push(DrawCmd::PopClip);
     let multiply = Rect::new(48.0, 8.0, 16.0, 16.0);
     list.push(quad(multiply, Color::from_linear(0.5, 0.5, 0.5, 1.0)));
-    let color_matrix = list.push_color_matrix(ColorMatrix {
-        rows: [
-            [0.0; 5],
-            [1.0, 0.0, 0.0, 0.0, 0.0],
-            [0.0; 5],
-            ColorMatrix::IDENTITY.rows[3],
-        ],
-    });
+    let color_matrix = list.push_layer_effect(
+        fret_render::LayerEffect::default().with_color_matrix(ColorMatrix {
+            rows: [
+                [0.0; 5],
+                [1.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0; 5],
+                ColorMatrix::IDENTITY.rows[3],
+            ],
+        }),
+    );
     list.push(DrawCmd::PushLayer {
         opacity: 1.0,
         blend_mode: BlendMode::Multiply,
         bounds: multiply,
-        color_matrix: Some(color_matrix),
+        effect: Some(color_matrix),
     });
     list.push(quad(multiply, RED));
     list.push(DrawCmd::PopLayer);
@@ -150,28 +154,32 @@ fn nested_filtered_scene_layers_preserve_the_underlay_and_its_padding() {
     let mut list = DrawList::new();
     let bounds = Rect::new(24.0, 24.0, 32.0, 32.0);
     list.push(quad(Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32), BLUE));
-    let outer = list.push_color_matrix(ColorMatrix {
-        rows: [
-            [0.0; 5],
-            [1.0, 0.0, 0.0, 0.0, 0.0],
-            [0.0; 5],
-            ColorMatrix::IDENTITY.rows[3],
-        ],
-    });
-    let inner = list.push_color_matrix(ColorMatrix {
-        rows: [
-            [0.0, 0.0, 1.0, 0.0, 0.0],
-            [0.0; 5],
-            [0.0; 5],
-            [0.0, 0.0, 0.0, 0.5, 0.0],
-        ],
-    });
+    let outer = list.push_layer_effect(fret_render::LayerEffect::default().with_color_matrix(
+        ColorMatrix {
+            rows: [
+                [0.0; 5],
+                [1.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0; 5],
+                ColorMatrix::IDENTITY.rows[3],
+            ],
+        },
+    ));
+    let inner = list.push_layer_effect(fret_render::LayerEffect::default().with_color_matrix(
+        ColorMatrix {
+            rows: [
+                [0.0, 0.0, 1.0, 0.0, 0.0],
+                [0.0; 5],
+                [0.0; 5],
+                [0.0, 0.0, 0.0, 0.5, 0.0],
+            ],
+        },
+    ));
     for color_matrix in [outer, inner] {
         list.push(DrawCmd::PushLayer {
             opacity: 0.5,
             blend_mode: BlendMode::SrcOver,
             bounds,
-            color_matrix: Some(color_matrix),
+            effect: Some(color_matrix),
         });
     }
     list.push(blur(bounds, 4.0, 0.5));
@@ -1583,12 +1591,13 @@ fn dst_in_mask_inside_backdrop_layer_preserves_opaque_parent_scene() {
     list.push(quad(card_half, RED));
     let mut matrix = ColorMatrix::IDENTITY;
     matrix.rows[3][3] = 2.0;
-    let mask = list.push_color_matrix(matrix);
+    let mask =
+        list.push_layer_effect(fret_render::LayerEffect::default().with_color_matrix(matrix));
     list.push(DrawCmd::PushLayer {
         opacity: 1.0,
         blend_mode: BlendMode::DstIn,
         bounds: card_half,
-        color_matrix: Some(mask),
+        effect: Some(mask),
     });
     list.push(quad(
         Rect::new(68.0, 16.0, 20.0, 36.0),
@@ -1618,12 +1627,14 @@ fn software_srgb_color_matrix_scene_layer_preserves_backdrop_brightness() {
         Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32),
         Color::BLACK,
     ));
-    let grayscale = list.push_color_matrix(ColorMatrix::grayscale(1.0));
+    let grayscale = list.push_layer_effect(
+        fret_render::LayerEffect::default().with_color_matrix(ColorMatrix::grayscale(1.0)),
+    );
     list.push(DrawCmd::PushLayer {
         opacity: 1.0,
         blend_mode: BlendMode::SrcOver,
         bounds: rect,
-        color_matrix: Some(grayscale),
+        effect: Some(grayscale),
     });
     list.push(blur(rect, 2.0, 0.5));
     list.push(quad(rect, Color::from_linear(0.5, 0.5, 0.5, 0.5)));
@@ -1703,7 +1714,7 @@ fn enlarged_bucketed_layer_remains_opaque_at_its_content_edges() {
         opacity: 1.0,
         blend_mode: fret_render::BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     list.push(quad(bounds, GREEN));
     list.push(DrawCmd::PopLayer);
@@ -1760,7 +1771,7 @@ fn clipped_ui_and_backdrop_layers_preserve_engine_scissor_and_blend_state() {
         opacity: 0.5,
         blend_mode: fret_render::BlendMode::SrcOver,
         bounds: glass,
-        color_matrix: None,
+        effect: None,
     });
     list.push(DrawCmd::BackdropBlur {
         bounds: glass,

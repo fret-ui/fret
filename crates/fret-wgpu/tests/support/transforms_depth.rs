@@ -424,7 +424,7 @@ fn two_pass_blends_apply_depth_and_stencil_writes_on_the_source_draw() {
                 opacity: 1.0,
                 blend_mode: mode,
                 bounds,
-                color_matrix: None,
+                effect: None,
             });
             list.push(quad(bounds, Color::from_linear(0.5, 0.5, 0.5, 1.0)));
             list.push(DrawCmd::PopLayer);

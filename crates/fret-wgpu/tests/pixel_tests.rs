@@ -22,6 +22,8 @@ mod feathered_wires;
 mod glyph_effects;
 #[path = "support/glyph_weight.rs"]
 mod glyph_weight;
+#[path = "support/layer_effects.rs"]
+mod layer_effects;
 #[path = "support/layers.rs"]
 mod layers;
 #[path = "support/materials_particles.rs"]

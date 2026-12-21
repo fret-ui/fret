@@ -77,7 +77,7 @@ impl DrawList {
             decorations,
             box_shadows,
             gradient_stops,
-            color_matrices,
+            layer_effects,
             quad_paint,
             texture_paint,
             clip_polygons,
@@ -193,10 +193,10 @@ impl DrawList {
                     *id = self.store_replayed_transform(record)?;
                     depths[1] += 1;
                 }
-                DrawCmd::PushLayer { color_matrix, .. } => {
-                    if let Some(id) = color_matrix {
-                        let matrix = *source.color_matrix(*id).ok_or(InvalidReference)?;
-                        *id = self.push_color_matrix(matrix);
+                DrawCmd::PushLayer { effect, .. } => {
+                    if let Some(id) = effect {
+                        let effect = *source.layer_effect(*id).ok_or(InvalidReference)?;
+                        *id = self.push_layer_effect(effect);
                     }
                     layers.push(depths);
                 }

@@ -269,6 +269,7 @@ pub const BUILTIN_PROPERTY_KEYWORDS: &[(&str, &[&str])] = &[
     ("self_cross_align", SelfAlignKeyword::NAMES),
     ("anchor", AnchorKeyword::NAMES),
     ("blend_mode", BlendModeKeyword::NAMES),
+    ("mask", MaskKeyword::NAMES),
     ("isolation", IsolationKeyword::NAMES),
     ("text_align", TextAlignKeyword::NAMES),
     ("font_style", FontStyleKeyword::NAMES),

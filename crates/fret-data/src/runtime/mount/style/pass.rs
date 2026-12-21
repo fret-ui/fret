@@ -1967,15 +1967,28 @@ impl<'a> Projection<'a> {
                     },
                 );
             }
-            if binding.key == PropKey::Builtin(BuiltinProp::BackdropBlur) {
-                if let Some(radius) = self.pixels(value) {
+            if matches!(
+                binding.key,
+                PropKey::Builtin(BuiltinProp::BackdropBlur | BuiltinProp::FilterBlur)
+            ) {
+                let length = self.pixels(value);
+                let (radius_px, default) =
+                    if binding.key == PropKey::Builtin(BuiltinProp::FilterBlur) {
+                        (&mut self.style.filter_blur, node.defaults.style.filter_blur)
+                    } else {
+                        (
+                            &mut self.style.backdrop_blur,
+                            node.defaults.style.backdrop_blur,
+                        )
+                    };
+                if let Some(radius) = length {
                     let density = self.units.density.max(f32::MIN_POSITIVE);
                     let radius_dp = (radius / density).clamp(0.0, layer.summary.max_blur_radius_dp);
-                    self.style.backdrop_blur = radius_dp * density;
+                    *radius_px = radius_dp * density;
                     self.mod_usage.blur_radius_dp = self.mod_usage.blur_radius_dp.max(radius_dp);
                     self.mod_usage.resources.offscreen_layers += u32::from(radius_dp > 0.0);
                 } else if value.is_null() == Ok(true) {
-                    self.style.backdrop_blur = node.defaults.style.backdrop_blur;
+                    *radius_px = default;
                 }
                 return Ok(());
             }

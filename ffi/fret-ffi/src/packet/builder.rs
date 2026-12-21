@@ -298,17 +298,17 @@ impl PacketBuilder {
                 opacity,
                 blend_mode,
                 bounds,
-                color_matrix,
+                effect,
             } => {
-                if blend_mode != BlendMode::SrcOver {
+                let effect = effect
+                    .map(|id| list.layer_effect(id).ok_or(FRET_ERR_INVALID_ARGUMENT))
+                    .transpose()?;
+                if blend_mode != BlendMode::SrcOver
+                    || effect.is_some_and(|effect| effect.is_spatial())
+                {
                     return Err(FRET_ERR_UNSUPPORTED);
                 }
-                let matrix = color_matrix
-                    .map(|id| list.color_matrix(id).ok_or(FRET_ERR_INVALID_ARGUMENT))
-                    .transpose()?;
-                let matrix = if let Some(matrix) =
-                    matrix.filter(|matrix| **matrix != fret_render::ColorMatrix::IDENTITY)
-                {
+                let matrix = if let Some(matrix) = effect.and_then(|effect| effect.color_matrix) {
                     let mut record = [[0; 4]; 5];
                     for (i, row) in matrix.rows.into_iter().enumerate() {
                         let [r, g, b, a, bias] = finite(row)?;

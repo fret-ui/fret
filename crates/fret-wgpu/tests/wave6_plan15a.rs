@@ -170,7 +170,7 @@ fn layer(list: &mut DrawList, bounds: Rect) {
         bounds,
         opacity: 1.0,
         blend_mode: BlendMode::SrcOver,
-        color_matrix: None,
+        effect: None,
     });
 }
 
@@ -224,13 +224,14 @@ fn dst_in_alpha_bias_is_weighted_by_antialiased_clip_coverage() {
     quad(&mut list, rect, Color::WHITE);
     let mut matrix = ColorMatrix::IDENTITY;
     matrix.rows[3][4] = 0.5;
-    let matrix = list.push_color_matrix(matrix);
+    let matrix =
+        list.push_layer_effect(fret_render::LayerEffect::default().with_color_matrix(matrix));
     list.push_clip_polygon(ClipPolygon::new(&[[0.0, 0.0], [64.0, 0.0], [0.0, 64.0]]).unwrap());
     list.push(DrawCmd::PushLayer {
         opacity: 1.0,
         blend_mode: BlendMode::DstIn,
         bounds: rect,
-        color_matrix: Some(matrix),
+        effect: Some(matrix),
     });
     list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopClip]);
 

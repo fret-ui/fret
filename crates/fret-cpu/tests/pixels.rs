@@ -904,12 +904,14 @@ fn isolation_filters_and_fades_overlapping_draws_once_and_masks_the_destination(
     let mut list = DrawList::new();
     let bounds = Rect::new(0.0, 0.0, 16.0, 12.0);
     quad(&mut list, bounds, Color::BLACK);
-    let matrix = list.push_color_matrix(ColorMatrix::brightness(0.5));
+    let matrix = list.push_layer_effect(
+        fret_render::LayerEffect::default().with_color_matrix(ColorMatrix::brightness(0.5)),
+    );
     list.push(DrawCmd::PushLayer {
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: Some(matrix),
+        effect: Some(matrix),
     });
     quad(&mut list, Rect::new(0.0, 0.0, 8.0, 12.0), Color::WHITE);
     quad(&mut list, Rect::new(4.0, 0.0, 6.0, 12.0), Color::WHITE);
@@ -918,7 +920,7 @@ fn isolation_filters_and_fades_overlapping_draws_once_and_masks_the_destination(
         opacity: 1.0,
         blend_mode: BlendMode::DstIn,
         bounds: Rect::new(7.0, 0.0, 8.0, 12.0),
-        color_matrix: None,
+        effect: None,
     });
     quad(
         &mut list,
@@ -953,14 +955,14 @@ fn nested_destination_mask_clears_its_parent_outside_the_mask_bounds() {
         opacity: 1.0,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     quad(&mut list, bounds, Color::WHITE);
     list.push(DrawCmd::PushLayer {
         opacity: 1.0,
         blend_mode: BlendMode::DstIn,
         bounds: mask,
-        color_matrix: None,
+        effect: None,
     });
     quad(&mut list, mask, Color::WHITE);
     list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopLayer]);
@@ -1022,7 +1024,7 @@ fn backdrop_and_layer_replay_are_identical_in_dirty_tiles_and_native_bands() {
         opacity: 0.75,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     glass(&mut list, Rect::new(250.0, 20.0, 180.0, 320.0), 7.0);
     glass(&mut list, Rect::new(300.0, 30.0, 90.0, 250.0), 5.0);
@@ -1216,5 +1218,95 @@ fn missing_paint_rows_are_rejected_even_outside_the_target() {
             "{case}"
         );
         assert_eq!(pixels, [93; 16], "{case}");
+    }
+}
+
+#[test]
+fn porter_duff_layers_distinguish_zero_opacity_and_clipped_clear() {
+    let size = [16, 12];
+    let full = Rect::new(0.0, 0.0, 16.0, 12.0);
+    let clip = Rect::new(4.0, 4.0, 8.0, 4.0);
+    let mut renderer = CpuUiRenderer::new();
+    let mut pixels = blank(size);
+    for (mode, opacity, expected) in [
+        (BlendMode::DstOut, 0.0, 255),
+        (BlendMode::DstOut, 0.5, 128),
+        (BlendMode::DstIn, 0.0, 0),
+        (BlendMode::SrcIn, 0.0, 0),
+        (BlendMode::SrcIn, 0.5, 128),
+    ] {
+        let mut list = DrawList::new();
+        quad(&mut list, full, Color::WHITE);
+        list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
+        list.push(DrawCmd::PushLayer {
+            opacity,
+            blend_mode: mode,
+            bounds: full,
+            effect: None,
+        });
+        quad(&mut list, full, Color::WHITE);
+        list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopClip]);
+        render(&mut renderer, &list, &mut pixels, size, DamageRegion::FULL);
+        assert_eq!(
+            pixel(&pixels, size[0], 6, 6)[3],
+            expected,
+            "{mode:?}, {opacity}"
+        );
+        assert_eq!(pixel(&pixels, size[0], 3, 6), [255; 4]);
+    }
+}
+
+#[test]
+fn spatial_filter_partial_replay_matches_a_full_repaint_without_allocating() {
+    use fret_render::{DropShadow, LayerEffect};
+
+    let size = [36, 36];
+    let bounds = Rect::new(12.0, 10.0, 12.0, 12.0);
+    let mut list = DrawList::new();
+    let scene = |list: &mut DrawList, fill| {
+        list.clear();
+        let id = list.push_layer_effect(
+            LayerEffect::default()
+                .with_blur(5.5)
+                .with_drop_shadow(DropShadow::new([3.5, -1.5], 2.0, Color::BLACK)),
+        );
+        list.push(DrawCmd::PushLayer {
+            opacity: 0.75,
+            blend_mode: BlendMode::SrcOver,
+            bounds,
+            effect: Some(id),
+        });
+        list.push(DrawCmd::PushClip(ClipShape::new(bounds, Corners::all(6.0))));
+        quad(list, bounds, fill);
+        list.extend_commands([DrawCmd::PopClip, DrawCmd::PopLayer]);
+    };
+    let mut renderer = CpuUiRenderer::new();
+    let mut pixels = blank(size);
+    let mut full = blank(size);
+    let mut dirty = DamageRegion::EMPTY;
+    dirty.add(Rect::new(15.0, 3.0, 6.0, 30.0));
+    for policy in [
+        BackdropPolicy::Blur,
+        BackdropPolicy::TintedFallback { tint: BLUE },
+    ] {
+        renderer.set_backdrop_policy(policy);
+        scene(&mut list, RED);
+        render(&mut renderer, &list, &mut pixels, size, DamageRegion::FULL);
+        scene(&mut list, GREEN);
+        render(&mut renderer, &list, &mut full, size, DamageRegion::FULL);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let allocations = allocation_counter::measure(|| {
+                render(&mut renderer, &list, &mut pixels, size, dirty);
+            });
+            assert_eq!(allocations.count_total, 0, "{allocations:?}");
+        }
+        #[cfg(target_arch = "wasm32")]
+        render(&mut renderer, &list, &mut pixels, size, dirty);
+        for y in 3..33 {
+            for x in 15..21 {
+                assert_eq!(pixel(&pixels, size[0], x, y), pixel(&full, size[0], x, y));
+            }
+        }
     }
 }

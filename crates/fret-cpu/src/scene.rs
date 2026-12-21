@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use fret_render::{
-    Affine2d, BlendMode, ClipShape, Color, ColorMatrixId, DrawCmd, DrawList, FontResolver,
-    GlyphRunSource, PixelSnap, Rect, TextureId,
+    Affine2d, BlendMode, ClipShape, Color, DrawCmd, DrawList, FontResolver, GlyphRunSource,
+    LayerEffect, PixelSnap, Rect, TextureId,
 };
 use rustc_hash::FxHashMap;
 
@@ -57,7 +57,9 @@ pub(crate) struct Layer {
     pub bounds: PixelRect,
     pub opacity: f32,
     pub mode: BlendMode,
-    pub filter: Option<ColorMatrixId>,
+    pub effect: LayerEffect,
+    pub deferred_clip: bool,
+    clip_floor: usize,
     pub clip: Option<usize>,
     pub seeded: bool,
     pub visible: bool,
@@ -100,12 +102,12 @@ impl Scene {
         for (index, command) in setup.list.commands().iter().enumerate() {
             validate_paint(setup.list, command)?;
             let space = self.transforms.last().copied().flatten();
-            let (clip, ring_clip) = self
-                .clip_stack
+            let parent = self.layer_stack.last().copied();
+            let clip_floor = parent.map_or(0, |id| self.layers[id].clip_floor);
+            let (clip, ring_clip) = self.clip_stack[clip_floor..]
                 .last()
                 .map_or((None, None), |&(clip, ring)| (Some(clip), ring));
             let clip_bounds = clip.map_or(setup.extent, |id| self.clips[id].bounds);
-            let parent = self.layer_stack.last().copied();
             let visible = parent.is_none_or(|id| self.layers[id].active);
             let depths = [self.clip_stack.len(), self.transforms.len()];
             let layer_depths = parent.map_or([0, 1], |id| self.layers[id].depths);
@@ -199,17 +201,31 @@ impl Scene {
                     opacity,
                     blend_mode,
                     bounds,
-                    color_matrix,
+                    effect,
                 } => {
-                    if color_matrix.is_some_and(|id| setup.list.color_matrix(id).is_none()) {
-                        return Err(CpuRenderError::InvalidDrawList);
-                    }
+                    let effect = effect
+                        .map(|id| {
+                            setup
+                                .list
+                                .layer_effect(id)
+                                .copied()
+                                .ok_or(CpuRenderError::InvalidDrawList)
+                        })
+                        .transpose()?
+                        .unwrap_or_default();
                     let opacity = unit(opacity);
+                    let deferred_clip = blend_mode.clips_layer_composite() || effect.is_spatial();
                     let active = visible
                         && space.is_some()
-                        && (opacity > 0.0 || blend_mode == BlendMode::DstIn);
+                        && !clip_bounds.is_empty()
+                        && (opacity > 0.0 || blend_mode.clears_without_source());
                     let bounds = space.map_or(PixelRect::default(), |space| {
-                        space.bounds(bounds, clip_bounds, setup.scale, 0.0)
+                        let extent = if deferred_clip {
+                            setup.extent
+                        } else {
+                            clip_bounds
+                        };
+                        space.bounds(bounds, extent, setup.scale, 0.0)
                     });
                     self.ops.push(Op::Begin(self.layers.len()));
                     self.layer_stack.push(self.layers.len());
@@ -217,7 +233,9 @@ impl Scene {
                         bounds,
                         opacity,
                         mode: blend_mode,
-                        filter: color_matrix,
+                        effect,
+                        deferred_clip,
+                        clip_floor: if deferred_clip { depths[0] } else { clip_floor },
                         clip,
                         seeded: false,
                         visible: false,
@@ -234,11 +252,24 @@ impl Scene {
                     self.ops.push(Op::End(id));
                     let layer = &mut self.layers[id];
                     layer.end = self.ops.len();
-                    layer.visible =
-                        layer.active && (layer.has_content || layer.mode == BlendMode::DstIn);
-                    let (bounds, seeded) = (layer.bounds, layer.seeded);
+                    let alpha_bias = layer.opacity > 0.0
+                        && layer
+                            .effect
+                            .color_matrix
+                            .is_some_and(|matrix| matrix.rows[3][4] > 0.0);
+                    layer.visible = layer.active
+                        && (layer.has_content || layer.mode.clears_without_source() || alpha_bias);
+                    if layer.effect.is_spatial() {
+                        layer.bounds = layer.bounds.expand(
+                            blur_radius(layer.effect.outer_outset(), setup.scale, setup.extent),
+                            setup.extent,
+                        );
+                    }
+                    let clip_bounds = layer.clip.map_or(setup.extent, |id| self.clips[id].bounds);
+                    let (bounds, seeded) = (layer.bounds.intersection(clip_bounds), layer.seeded);
                     if layer.visible
-                        && layer.mode != BlendMode::DstIn
+                        && !layer.mode.is_destination_mask()
+                        && !layer.mode.clears_without_source()
                         && let Some(&parent) = self.layer_stack.last()
                     {
                         let parent = &mut self.layers[parent];
@@ -391,7 +422,7 @@ impl Scene {
                                 && (setup.intersects(pixels)
                                     || layer.is_some_and(|layer| {
                                         // Offscreen ink can activate a layer or extend its footprint.
-                                        (!layer.has_content && layer.mode != BlendMode::DstIn)
+                                        (!layer.has_content && !layer.mode.clears_without_source())
                                             || pixels.intersection(layer.bounds) != pixels
                                     }))
                         };
@@ -630,13 +661,25 @@ pub(crate) fn blur_radius(radius: f32, scale: f32, extent: PixelRect) -> usize {
     }
 }
 
-pub(crate) fn backdrop_halo(list: &DrawList, scale: f32, extent: PixelRect) -> usize {
+pub(crate) fn replay_halo(
+    list: &DrawList,
+    scale: f32,
+    extent: PixelRect,
+    backdrop: BackdropPolicy,
+) -> usize {
     // A pixel can sample through more than one earlier blur. Use the sum of the
     // kernel radii so any dirty tile matches a complete paint-order replay.
     list.commands().iter().fold(0_usize, |total, command| {
+        if matches!(*command, DrawCmd::PushLayer { effect: Some(id), opacity, .. }
+            if unit(opacity) > 0.0 && list.layer_effect(id).is_some_and(LayerEffect::is_spatial))
+        {
+            // Preserve the layer crop and the origin of its downsampling grid during replay.
+            return extent.x1.max(extent.y1);
+        }
         if let DrawCmd::BackdropBlur {
             radius, opacity, ..
         } = *command
+            && backdrop == BackdropPolicy::Blur
             && unit(opacity) > 0.0
         {
             total

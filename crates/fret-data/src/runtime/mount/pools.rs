@@ -568,7 +568,7 @@ pub(super) fn derive_mod_minimum(
     }
     for binding in groups().flat_map(|owner| &owner.bindings) {
         let property = bundle.string(binding.name).ok_or(INVALID)?;
-        if property == "backdrop_blur" {
+        if matches!(property, "backdrop_blur" | "filter_blur") {
             let radius = static_scalar(bundle, *binding)
                 .map_or(
                     Some(profile.max_mod_blur_radius_dp.min(64.0)),
@@ -588,7 +588,8 @@ pub(super) fn derive_mod_minimum(
         }
         let resting = match property {
             "isolation" => "auto",
-            "blend_mode" => "normal",
+            "blend_mode" => "src_over",
+            "mask" => "none",
             _ => continue,
         };
         if static_scalar(bundle, *binding)

@@ -50,7 +50,7 @@ impl UiTree {
 
     pub(crate) fn exit_alpha_factor(&self, node: NodeId) -> Option<f32> {
         let flags = self.styles.flags.get(node)?;
-        (flags.blend_mode == BlendMode::SrcOver && self.color_matrix(node).is_none())
+        (self.layer_blend_mode(node) == BlendMode::SrcOver && self.layer_effect(node).is_none())
             .then(|| flags.opacity.clamp(0.0, 1.0))
     }
 

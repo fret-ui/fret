@@ -634,3 +634,101 @@ export component App() {
         2
     );
 }
+
+#[test]
+fn layer_modes_and_shorthand_use_closed_keyword_domains() {
+    for keyword in [
+        "src_over",
+        "dst_in",
+        "dst_out",
+        "src_in",
+        "difference",
+        "exclusion",
+    ] {
+        let output = property("blend_mode", &format!(".{keyword}"));
+        assert!(constants(&output).contains(&(TY_U64_ID, blake3_64(keyword.as_bytes()))));
+    }
+    for keyword in ["none", "clip", "invert"] {
+        let output = property("mask", &format!(".{keyword}"));
+        assert!(constants(&output).contains(&(TY_U64_ID, blake3_64(keyword.as_bytes()))));
+    }
+    app("export component App() { frame(mask: .none, blend_mode: .difference) }");
+    for source in [
+        "export component App() { frame(mask: .invert, blend_mode: .src_over) }",
+        "export component App() { frame(mask: .clip) { when .hover { blend_mode: .screen } } }",
+        "export component App() { frame(blend_mode: .screen) { when .hover { mask: .clip } } }",
+        "skin A { when .hover { mask: .clip; blend_mode: .src_over; } }\nexport component App() { frame(skin: A) }",
+    ] {
+        reject(source, "E205", "mask conflicts with an explicit blend_mode");
+    }
+    reject(
+        "export component App() { frame(mask: .dst_out) }",
+        "E205",
+        "mask",
+    );
+}
+
+#[test]
+fn drop_shadow_is_a_nullable_canonical_record() {
+    let slots = composite_slot_constants(&property(
+        "drop_shadow",
+        "{ y: -4px, blur: 2px, color: #369 }",
+    ));
+    assert_eq!(slots.len(), 4);
+    assert_eq!(slots[text_shadow_record::BLUR_4], length(LEN_TAG_PX, 2.0));
+    assert_eq!(slots[text_shadow_record::COLOR_4].0, TY_COLOR_ID);
+    assert_eq!(slots[text_shadow_record::X_4], length(LEN_TAG_PX, 0.0));
+    assert_eq!(slots[text_shadow_record::Y_4], length(LEN_TAG_PX, -4.0));
+    property("drop_shadow", "null");
+    property("drop_shadow", "{}");
+    property("filter_blur", "4dp");
+    reject(
+        "export component App() { frame(drop_shadow: { spread: 4dp }) }",
+        "E205",
+        "unknown record field",
+    );
+    reject(
+        "export component App() { frame(drop_shadow: true) }",
+        "E205",
+        "expression type does not match its destination",
+    );
+}
+
+#[test]
+fn mod_layer_effects_enforce_capabilities_and_bounds() {
+    let mut fs = files(
+        "export component App() { col { frame as export part paint: Skin<Paint>; frame as export part composite: Skin<Composite> } }",
+    );
+    fs.insert_text("mod/fret.toml", "[package]\nname='shadow'\nversion='1.0.0'\nrole='mod'\nentry='src/mod.fret'\n[mod]\ntarget='ui'\ntarget_version='>=1.0, <2.0'\n");
+    for (part, style, bounds_error) in [
+        ("composite", "filter_blur: 64dp", false),
+        (
+            "composite",
+            "drop_shadow: { x: 32dp, y: -32dp, blur: 64dp }",
+            false,
+        ),
+        ("composite", "mask: .invert", false),
+        ("composite", "filter_blur: 65dp", true),
+        ("composite", "drop_shadow: { x: 33dp }", true),
+        ("composite", "drop_shadow: { y: -33dp }", true),
+        ("composite", "drop_shadow: { blur: 65dp }", true),
+        ("paint", "mask: .invert", false),
+        ("paint", "filter_blur: 1dp", false),
+        ("paint", "drop_shadow: { x: 1dp }", false),
+    ] {
+        fs.insert_text(
+            "mod/src/mod.fret",
+            format!("@fret(1)\n@mod override App {{ part {part} {{ {style}; }} }}"),
+        );
+        let output = compile_package(&fs, "mod", None, &Default::default());
+        assert_eq!(
+            output.fretb.is_some(),
+            part == "composite" && !bounds_error,
+            "{style}: {:#?}",
+            output.diagnostics
+        );
+        if bounds_error {
+            assert!(output.diagnostics.iter().any(|issue| issue.code == "E613"));
+        }
+    }
+}

@@ -40,6 +40,10 @@ impl ClipState {
         }
     }
 
+    pub(super) fn with_path_depth(self, path_depth: u32) -> Self {
+        Self { path_depth, ..self }
+    }
+
     #[inline]
     fn strictly_contains(self, bounds: Bounds) -> bool {
         self.safe.min[0] < bounds.min[0]

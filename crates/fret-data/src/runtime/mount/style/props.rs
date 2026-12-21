@@ -1134,7 +1134,7 @@ impl Projection<'_> {
                         .as_u64()
                         .and_then(K::from_hash)
                         .map_or(B::SrcOver, |mode| match mode {
-                            K::Normal => B::SrcOver,
+                            K::SrcOver => B::SrcOver,
                             K::Multiply => B::Multiply,
                             K::Screen => B::Screen,
                             K::Additive => B::Additive,
@@ -1142,6 +1142,10 @@ impl Projection<'_> {
                             K::Lighten => B::Lighten,
                             K::Subtract => B::Subtract,
                             K::DstIn => B::DstIn,
+                            K::DstOut => B::DstOut,
+                            K::SrcIn => B::SrcIn,
+                            K::Difference => B::Difference,
+                            K::Exclusion => B::Exclusion,
                         });
             }
             Isolation => {
@@ -1150,6 +1154,54 @@ impl Projection<'_> {
                 } else {
                     fret_render::Isolation::Auto
                 }
+            }
+            Mask => {
+                self.style.mask = value
+                    .as_u64()
+                    .and_then(fret_loader::schema::MaskKeyword::from_hash)
+                    .and_then(|keyword| match keyword {
+                        fret_loader::schema::MaskKeyword::None => None,
+                        fret_loader::schema::MaskKeyword::Clip => {
+                            Some(fret_render::BlendMode::DstIn)
+                        }
+                        fret_loader::schema::MaskKeyword::Invert => {
+                            Some(fret_render::BlendMode::DstOut)
+                        }
+                    });
+            }
+            FilterBlur => {
+                self.style.filter_blur =
+                    self.pixels(value).unwrap_or(defaults.filter_blur).max(0.0);
+            }
+            DropShadow => {
+                use fret_loader::schema::text_shadow_record as fields;
+                let shadow = (|| {
+                    let length = |slot| self.pixels(value.field(slot)?);
+                    Some(
+                        fret_render::DropShadow::new(
+                            [length(fields::X_4)?, length(fields::Y_4)?],
+                            length(fields::BLUR_4)?,
+                            value.field(fields::COLOR_4)?.as_color()?,
+                        )
+                        .sanitized(),
+                    )
+                })();
+                self.style.drop_shadow = if let (Some(mut shadow), Some(layer)) =
+                    (shadow, input.layer)
+                {
+                    let density = self.units.density.max(f32::MIN_POSITIVE);
+                    let radius =
+                        (shadow.blur / density).min(layer.summary.max_blur_radius_dp.min(64.0));
+                    shadow.blur = radius * density;
+                    shadow.offset = shadow
+                        .offset
+                        .map(|value| value.clamp(-32.0 * density, 32.0 * density));
+                    self.mod_usage.blur_radius_dp = self.mod_usage.blur_radius_dp.max(radius);
+                    self.mod_usage.resources.offscreen_layers += u32::from(shadow.color.a > 0.0);
+                    Some(shadow)
+                } else {
+                    shadow
+                };
             }
             BackdropBlur => {
                 self.style.backdrop_blur = self
@@ -1351,7 +1403,8 @@ pub(in crate::runtime::mount) fn validate_override(
             };
             if binding.taint != TAINT_PUBLIC
                 || prop.mod_caps() & !entry.caps != 0
-                || (prop == BuiltinProp::BackdropBlur && profile.max_mod_blur_radius_dp == 0.0)
+                || (matches!(prop, BuiltinProp::BackdropBlur | BuiltinProp::FilterBlur)
+                    && profile.max_mod_blur_radius_dp == 0.0)
             {
                 return Err(mount_error(
                     "W602",

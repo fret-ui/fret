@@ -152,6 +152,7 @@ struct Env {
     wrapped_root: Option<(u32, nodes::RootController)>,
     root_native_inputs: nodes::NativeInputs,
     node_properties: Option<nodes::NodeProperties>,
+    mask_blend: (bool, bool),
     secret_sink_node: Option<&'static str>,
     native_events: nodes::NativeEvents,
     catalog_control: Option<ControlId>,

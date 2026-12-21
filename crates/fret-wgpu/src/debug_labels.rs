@@ -110,6 +110,10 @@ gpu_labels! {
     /// Sampling view of an uploaded sprite.
     VIEW_SPRITE = "fret.wgpu.sprite.view";
     /// Isolated layer color attachment.
+    TEXTURE_LAYER_DESTINATION = "fret.wgpu.layer.destination";
+    /// View of a layer's previously painted destination crop.
+    VIEW_LAYER_DESTINATION = "fret.wgpu.layer.destination_view";
+    /// Isolated layer color attachment.
     TEXTURE_LAYER_COLOR = "fret.wgpu.layer.texture";
     /// Isolated layer color view.
     VIEW_LAYER_COLOR = "fret.wgpu.layer.view";
@@ -264,6 +268,12 @@ gpu_labels! {
     /// Filtered scene-backed layer coverage pipeline.
     PIPELINE_BACKDROP_SCENE_COVERAGE = "fret.wgpu.backdrop.scene_coverage_pipeline";
     /// Scene-backed destination-in mask pipeline.
+    PIPELINE_LAYER_RESOLVE = "fret.wgpu.layer.resolve";
+    /// Composites a contour shadow under the filtered foreground.
+    PIPELINE_LAYER_SHADOW = "fret.wgpu.layer.shadow";
+    /// Extracts isolated paint from a scene-backed layer before spatial filtering.
+    PIPELINE_LAYER_ISOLATE = "fret.wgpu.layer.isolate";
+    /// Attenuates the scene-backed destination for an alpha mask.
     PIPELINE_BACKDROP_DST_IN_MASK = "fret.wgpu.backdrop.dst_in_mask";
     /// Scene-backed destination-in underlay pipeline.
     PIPELINE_BACKDROP_DST_IN_UNDERLAY = "fret.wgpu.backdrop.dst_in_underlay";

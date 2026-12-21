@@ -38,6 +38,11 @@ impl Checker<'_> {
         let start = node.syntax().range().start;
         let controller = node_properties.controller;
         let custom = node_properties.custom.and_then(|id| self.catalogs.get(id));
+        let mask_blend = (
+            seen.get("mask")
+                .is_some_and(|expr| scalar(expr) != Some(blake3_64(b"none"))),
+            seen.contains_key("blend_mode"),
+        );
         if let Some(body) = node.body() {
             let mut events = BTreeSet::new();
             for handler in body.syntax().children().filter_map(ast::On::cast) {
@@ -54,6 +59,7 @@ impl Checker<'_> {
             }
             let mut env = env.clone();
             env.node_properties = Some(node_properties);
+            env.mask_blend = mask_blend;
             env.secret_sink_node = secret_sink_node;
             env.native_events = NativeEvents::default();
             env.catalog_control = node_properties.custom;
@@ -104,6 +110,8 @@ impl Checker<'_> {
                     self.on(site, &env, &handler);
                 }
             }
+        } else {
+            self.check_mask_blend(site, node.syntax(), mask_blend);
         }
         if attached_component.is_none()
             && let Some(control) = custom

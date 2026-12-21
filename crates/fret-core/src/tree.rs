@@ -2970,6 +2970,25 @@ impl UiTree {
         Ok(())
     }
 
+    /// Returns the effective filters for an isolated subtree, omitting identity effects.
+    pub fn layer_effect(&self, id: NodeId) -> Option<fret_render::LayerEffect> {
+        self.kind(id)?;
+        let mut effect = fret_render::LayerEffect::default();
+        effect.color_matrix = self.color_matrix(id).copied();
+        effect.blur = self.styles.filter_blur(id).copied().unwrap_or_default();
+        effect.drop_shadow = self.styles.drop_shadow(id).copied().flatten();
+        let effect = effect.sanitized();
+        (!effect.is_identity()).then_some(effect)
+    }
+
+    pub(crate) fn layer_blend_mode(&self, id: NodeId) -> fret_render::BlendMode {
+        self.styles
+            .mask(id)
+            .copied()
+            .flatten()
+            .unwrap_or(self.styles.flags[id].blend_mode)
+    }
+
     /// Filters the node's composited subtree in linear RGBA. Identity needs no isolated layer.
     pub fn set_color_matrix(
         &mut self,

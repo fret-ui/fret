@@ -1851,6 +1851,9 @@ fn quota_property(key: PropKey) -> bool {
             | PropKey::ScrimBlur
             | PropKey::Builtin(
                 BuiltinProp::BackdropBlur
+                    | BuiltinProp::FilterBlur
+                    | BuiltinProp::DropShadow
+                    | BuiltinProp::Mask
                     | BuiltinProp::Isolation
                     | BuiltinProp::BlendMode
                     | BuiltinProp::Opacity

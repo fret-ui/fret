@@ -1,4 +1,4 @@
-use fret_render::{DrawCmd, GlyphKey, PositionedGlyph, UiSurface};
+use fret_render::{DrawCmd, DrawList, GlyphKey, PositionedGlyph, UiSurface};
 
 use super::*;
 use crate::{GpuAdmissionLimits, GpuAdmissionResource};
@@ -34,7 +34,7 @@ fn layer(list: &mut DrawList, side: f32, children: impl FnOnce(&mut DrawList)) {
         opacity: 0.75,
         blend_mode: BlendMode::SrcOver,
         bounds,
-        color_matrix: None,
+        effect: None,
     });
     list.push_quad(
         bounds,
@@ -92,11 +92,16 @@ fn warmed_layer_preparation_and_submission_traversal_allocate_nothing() {
                     &state.geometry.layers.draws,
                     state.layers.as_mut().unwrap(),
                     target,
+                    (target.unwrap(), 1.0),
                 )
                 .unwrap();
             let mut passes = 0;
             renderer
-                .for_each_layer_pass(&state, |view, target, batches| {
+                .for_each_layer_pass(&mut state, |state, id, target, batches| {
+                    let view = &state.layers.as_ref().unwrap().textures[id]
+                        .as_ref()
+                        .unwrap()
+                        .view;
                     assert_eq!(
                         target.pixels.size,
                         if passes == 0 { [32; 2] } else { [96; 2] }
@@ -245,4 +250,85 @@ fn admitted_layer_replacement_retires_old_backing_before_allocating() {
             .width(),
         2048
     );
+}
+
+#[test]
+fn spatial_layer_scratch_and_draw_list_reuse_warmed_storage() {
+    let (mut renderer, queue, target) = renderer_for_layers();
+    let mut state = renderer.create_pass_state();
+    let effect =
+        LayerEffect::default()
+            .with_blur(5.0)
+            .with_drop_shadow(fret_render::DropShadow::new(
+                [6.0, 0.0],
+                3.0,
+                UiColor::BLACK,
+            ));
+    let mut list = DrawList::new();
+    let redraw = |list: &mut DrawList| {
+        let bounds = Rect::new(30.0, 0.0, 32.0, 2.0);
+        list.clear();
+        let id = list.push_layer_effect(effect);
+        list.push(DrawCmd::PushLayer {
+            opacity: 0.5,
+            blend_mode: BlendMode::SrcOver,
+            bounds,
+            effect: Some(id),
+        });
+        list.push_quad(
+            bounds,
+            UiColor::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.push(DrawCmd::PopLayer);
+    };
+    redraw(&mut list);
+    assert_eq!(
+        allocation_counter::measure(|| {
+            for _ in 0..16 {
+                redraw(&mut list);
+            }
+        })
+        .count_total,
+        0
+    );
+    let surface = UiSurface::Offscreen {
+        width: SIZE[0] as f32,
+        height: SIZE[1] as f32,
+        scale_factor: 1.0,
+    };
+    renderer
+        .prepare(&mut state, &queue, &list, target, surface)
+        .unwrap();
+    submit(&renderer, &mut state, &queue);
+    let layers = state.layers.as_mut().unwrap();
+    let backing = layers.textures[0].as_ref().unwrap().view.clone();
+    let output = layers.textures[0]
+        .as_ref()
+        .unwrap()
+        .filters
+        .as_ref()
+        .unwrap()
+        .view()
+        .clone();
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            renderer
+                .prepare_layer_textures(
+                    &state.geometry.layers.draws,
+                    layers,
+                    Some(target),
+                    (target, 1.0),
+                )
+                .unwrap();
+            let current = layers.textures[0].as_ref().unwrap();
+            assert_eq!(current.view, backing);
+            assert_eq!(current.filters.as_ref().unwrap().view(), &output);
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    submit(&renderer, &mut state, &queue);
+    assert_eq!(state.last_stats().filter_pass_count, 8);
 }

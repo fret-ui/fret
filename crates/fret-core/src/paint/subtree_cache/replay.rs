@@ -385,16 +385,16 @@ impl<'a> Replay<'a> {
                     opacity,
                     blend_mode,
                     bounds,
-                    color_matrix: Some(id),
+                    effect: Some(id),
                 } => {
-                    let color_matrix = source
-                        .color_matrix(id)
-                        .map(|&matrix| out.push_color_matrix(matrix));
+                    let effect = source
+                        .layer_effect(id)
+                        .map(|&effect| out.push_layer_effect(effect));
                     out.push(DrawCmd::PushLayer {
                         opacity,
                         blend_mode,
                         bounds,
-                        color_matrix,
+                        effect,
                     });
                 }
                 DrawCmd::CustomMaterial {
@@ -452,9 +452,7 @@ impl<'a> Replay<'a> {
                 | DrawCmd::PushClip(ClipShape::Box(_))
                 | DrawCmd::PopClip
                 | DrawCmd::PopTransform
-                | DrawCmd::PushLayer {
-                    color_matrix: None, ..
-                }
+                | DrawCmd::PushLayer { effect: None, .. }
                 | DrawCmd::PopLayer
                 | DrawCmd::BackdropBlur { .. }
                 | DrawCmd::RenderSlot { .. } => out.push(cmd.clone()),

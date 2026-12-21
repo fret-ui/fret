@@ -443,7 +443,7 @@ fn wave3c_indexed_batches_record_in_root_backdrop_and_layer_passes() {
         bounds: layer,
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
-        color_matrix: None,
+        effect: None,
     });
     list.push_gradient_quad(
         QUAD,

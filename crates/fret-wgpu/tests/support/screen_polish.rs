@@ -698,7 +698,7 @@ fn msaa_depth_hud_glass_reads_resolved_world_and_earlier_hud_before_a_crisp_mark
             bounds: band,
             opacity: 1.0,
             blend_mode: fret_render::BlendMode::Screen,
-            color_matrix: None,
+            effect: None,
         });
         hud.push(quad(band, RED));
         hud.push(DrawCmd::PopLayer);
@@ -714,7 +714,7 @@ fn msaa_depth_hud_glass_reads_resolved_world_and_earlier_hud_before_a_crisp_mark
             bounds: glass,
             opacity: 1.0,
             blend_mode: fret_render::BlendMode::SrcOver,
-            color_matrix: None,
+            effect: None,
         });
         hud.push(DrawCmd::BackdropBlur {
             bounds: glass,

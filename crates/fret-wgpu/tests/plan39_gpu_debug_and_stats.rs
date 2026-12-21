@@ -107,7 +107,7 @@ fn clipped_draws_and_compositing_report_repeatable_frame_costs() {
         bounds: layer,
         opacity: 0.75,
         blend_mode: BlendMode::SrcOver,
-        color_matrix: None,
+        effect: None,
     });
     list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
         6.0, 4.0, 6.0, 4.0,
@@ -385,7 +385,7 @@ fn sdr_intermediate_presentation_accounts_for_fullscreen_blit_traffic() {
         bounds: Rect::new(4.0, 4.0, 12.0, 8.0),
         opacity: 0.5,
         blend_mode: BlendMode::SrcOver,
-        color_matrix: None,
+        effect: None,
     });
     layered.push_quad(
         Rect::new(4.0, 4.0, 12.0, 8.0),

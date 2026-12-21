@@ -89,3 +89,188 @@ fn step(
         sum[i] = sum[i] - u64::from(leaving[i]) + u64::from(entering[i]);
     }
 }
+
+/// Scratch shared by all spatial layer effects in a replay band.
+#[derive(Debug, Default)]
+pub(crate) struct LayerFilters {
+    pass: [Vec<Pixel>; 2],
+    silhouette: Vec<Pixel>,
+}
+
+impl LayerFilters {
+    pub fn apply(
+        &mut self,
+        pixels: &mut [Pixel],
+        size: [usize; 2],
+        effect: fret_render::LayerEffect,
+        scale_factor: f32,
+    ) -> Result<(), crate::CpuRenderError> {
+        if let Some(plan) = fret_render::LayerBlur::new(effect.blur, scale_factor) {
+            let filtered = gaussian(&mut self.pass, pixels, size, plan, false)?;
+            for (index, pixel) in pixels.iter_mut().enumerate() {
+                *pixel = filtered.sample_reduced(center(index, size));
+            }
+        }
+        if let Some(shadow) = effect.drop_shadow {
+            crate::raster::reserve_vec(&mut self.silhouette, pixels.len())?;
+            self.silhouette.resize(pixels.len(), [0.0; 4]);
+            if let Some(plan) = fret_render::LayerBlur::new(shadow.blur, scale_factor) {
+                let filtered = gaussian(&mut self.pass, pixels, size, plan, true)?;
+                for (index, pixel) in self.silhouette.iter_mut().enumerate() {
+                    *pixel = filtered.sample_reduced(center(index, size));
+                }
+            } else {
+                self.silhouette.copy_from_slice(pixels);
+            }
+            let offset = shadow.offset.map(|value| value * scale_factor);
+            let tint = crate::pixel::premultiply(shadow.color);
+            for (index, pixel) in pixels.iter_mut().enumerate() {
+                let center = center(index, size);
+                let shifted = std::array::from_fn(|axis| center[axis] - offset[axis]);
+                if shifted
+                    .into_iter()
+                    .zip(size)
+                    .any(|(position, size)| position <= -0.5 || position >= size as f32 + 0.5)
+                {
+                    continue;
+                }
+                let alpha = bilinear(shifted, |point| load(&self.silhouette, size, point))[3];
+                *pixel = crate::pixel::src_over(*pixel, crate::pixel::scale(tint, alpha));
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Filtered<'a> {
+    pixels: &'a [Pixel],
+    size: [usize; 2],
+    stride: f32,
+}
+
+impl Filtered<'_> {
+    fn sample_reduced(&self, center: [f32; 2]) -> Pixel {
+        let point = std::array::from_fn(|axis| {
+            (center[axis] / self.stride).clamp(0.5, self.size[axis] as f32 - 0.5)
+        });
+        bilinear(point, |point| load(self.pixels, self.size, point))
+    }
+}
+
+fn center(index: usize, [width, _]: [usize; 2]) -> [f32; 2] {
+    [(index % width) as f32 + 0.5, (index / width) as f32 + 0.5]
+}
+
+fn load(pixels: &[Pixel], [width, height]: [usize; 2], [x, y]: [isize; 2]) -> Pixel {
+    if (x as usize) < width && (y as usize) < height {
+        pixels[y as usize * width + x as usize]
+    } else {
+        [0.0; 4]
+    }
+}
+
+fn bilinear([x, y]: [f32; 2], sample: impl Fn([isize; 2]) -> Pixel) -> Pixel {
+    use crate::pixel::lerp;
+    let [x, y] = [x - 0.5, y - 0.5];
+    let [left, top] = [x.floor() as isize, y.floor() as isize];
+    let [u, v] = [x - x.floor(), y - y.floor()];
+    lerp(
+        lerp(
+            sample([left, top]),
+            sample([left.saturating_add(1), top]),
+            u,
+        ),
+        lerp(
+            sample([left, top.saturating_add(1)]),
+            sample([left.saturating_add(1), top.saturating_add(1)]),
+            u,
+        ),
+        v,
+    )
+}
+
+fn karis([r, g, b, a]: Pixel, alpha_only: bool) -> f32 {
+    if alpha_only {
+        return 1.0;
+    }
+    let divisor = a.max(1e-6);
+    let luma = (0.2126 * (r / divisor) + 0.7152 * (g / divisor) + 0.0722 * (b / divisor)).max(0.0);
+    let t = unit(luma - 1.0);
+    1.0 + (1.0 / (1.0 + luma) - 1.0) * (t * t * (3.0 - 2.0 * t))
+}
+
+fn filter_pass(
+    out: &mut Vec<Pixel>,
+    [width, height]: [usize; 2],
+    mut sample: impl FnMut([isize; 2]) -> Pixel,
+) -> Result<(), crate::CpuRenderError> {
+    let area = width * height;
+    crate::raster::reserve_vec(out, area)?;
+    out.clear();
+    for y in 0..height {
+        for x in 0..width {
+            out.push(sample([x as isize, y as isize]));
+        }
+    }
+    Ok(())
+}
+
+fn gaussian<'a>(
+    pass: &'a mut [Vec<Pixel>; 2],
+    input: &[Pixel],
+    mut size: [usize; 2],
+    plan: fret_render::LayerBlur,
+    alpha_only: bool,
+) -> Result<Filtered<'a>, crate::CpuRenderError> {
+    use crate::pixel::scale;
+    let [mut first, mut second] = pass.each_mut();
+    let mut source = input;
+    for _ in 0..plan.reductions() {
+        let reduced = size.map(|side| side.div_ceil(2));
+        filter_pass(first, reduced, |[x, y]| {
+            let taps = [
+                [2 * x, 2 * y],
+                [2 * x + 1, 2 * y],
+                [2 * x, 2 * y + 1],
+                [2 * x + 1, 2 * y + 1],
+            ];
+            let mut sum = [0.0; 4];
+            let mut weights = 0.0;
+            for tap in taps {
+                let sample = load(source, size, tap);
+                let weight = karis(sample, alpha_only);
+                weights += weight;
+                for (total, channel) in sum.iter_mut().zip(sample) {
+                    *total += channel * weight;
+                }
+            }
+            scale(sum, weights.recip())
+        })?;
+        (first, second) = (second, first);
+        source = second;
+        size = reduced;
+    }
+    let sigma = plan.sigma();
+    let radius = (3.0 * sigma).ceil() as isize;
+    let kernel = |source: &[Pixel], [x, y]: [isize; 2], [dx, dy]: [isize; 2]| {
+        let mut sum = [0.0; 4];
+        let mut weights = 0.0;
+        for i in -radius..=radius {
+            let sample = load(source, size, [x + i * dx, y + i * dy]);
+            let n = i as f32 / sigma;
+            let weight = (-0.5 * n * n).exp() * karis(sample, alpha_only);
+            weights += weight;
+            for (total, channel) in sum.iter_mut().zip(sample) {
+                *total += channel * weight;
+            }
+        }
+        scale(sum, weights.recip())
+    };
+    filter_pass(first, size, |point| kernel(source, point, [1, 0]))?;
+    filter_pass(second, size, |point| kernel(first, point, [0, 1]))?;
+    Ok(Filtered {
+        pixels: second,
+        size,
+        stride: plan.stride() as f32,
+    })
+}

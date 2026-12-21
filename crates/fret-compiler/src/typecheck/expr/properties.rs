@@ -10,6 +10,7 @@ use super::*;
 enum RecordLayout {
     Insets,
     TextShadow,
+    DropShadow,
     SplitScope,
     Border,
 }
@@ -19,6 +20,7 @@ impl RecordLayout {
         Some(match property {
             "pad" | "padding" | "margin" | "inset" | "hit_slop" => Self::Insets,
             "text_shadow" => Self::TextShadow,
+            "drop_shadow" => Self::DropShadow,
             "split_scope" => Self::SplitScope,
             "border" | "border_start" | "border_end" | "border_top" | "border_bottom" => {
                 Self::Border
@@ -31,6 +33,7 @@ impl RecordLayout {
         match self {
             Self::Insets => insets_record::ALL_FIELDS,
             Self::TextShadow => text_shadow_record::FIELDS,
+            Self::DropShadow => text_shadow_record::FIELDS_4,
             Self::SplitScope => split_scope_record::FIELDS,
             Self::Border => border_edge_record::FIELDS,
         }
@@ -50,7 +53,7 @@ impl RecordLayout {
             (Self::Border, "color") => nullable(TY_COLOR_ID),
             (Self::Border, "style") => nullable(TY_U64_ID),
             (Self::Border, "width") => nullable(TY_LENGTH_ID),
-            (Self::TextShadow, "color") => TY_COLOR_ID,
+            (Self::TextShadow | Self::DropShadow, "color") => TY_COLOR_ID,
             (Self::SplitScope, "ratio") => TY_RATIO_ID,
             _ => TY_LENGTH_ID,
         })
@@ -88,6 +91,25 @@ impl Checker<'_> {
             let point = self.type_result(point, site, &node)?;
             let polygon = self.checked.types.list(point);
             Some(nullable(self.type_result(polygon, site, &node)?))
+        } else if n == "drop_shadow" {
+            let fields = text_shadow_record::FIELDS_4
+                .iter()
+                .map(|&name| {
+                    (
+                        name.to_owned(),
+                        if name == "color" {
+                            TY_COLOR_ID
+                        } else {
+                            TY_LENGTH_ID
+                        },
+                    )
+                })
+                .collect();
+            let record = self
+                .checked
+                .types
+                .anonymous(NominalTypeKind::Struct, fields);
+            Some(nullable(self.type_result(record, site, &node)?))
         } else if n == "view_box" {
             let rect = self.checked.types.tuple([TY_NUMBER_ID; 4]);
             Some(self.type_result(rect, site, &node)?)
@@ -162,7 +184,18 @@ impl Checker<'_> {
         if restrict && !self.public(site, &node, &value, n, true) {
             return None;
         }
-        let value = if n == "box_shadow" && value.ty != TY_NULL_LITERAL {
+        let value = if n == "drop_shadow" && value.ty != TY_NULL_LITERAL {
+            if base(value.ty) != base(hint?) {
+                self.error(
+                    site,
+                    &node,
+                    "E205",
+                    "drop_shadow expects a record with Length offsets and blur, and a Color",
+                );
+                return None;
+            }
+            value
+        } else if n == "box_shadow" && value.ty != TY_NULL_LITERAL {
             self.box_shadow(site, &node, value)?
         } else {
             value
@@ -353,8 +386,10 @@ impl Checker<'_> {
                 return None;
             }
         }
+        // The assembled shadow owns its offset bounds. Its fields are not node positions.
+        let style_fields = restrict && !matches!(layout, RecordLayout::DropShadow);
         let mut fields =
-            self.record_fields(site, env, record, restrict, |name| layout.hint(name))?;
+            self.record_fields(site, env, record, style_fields, |name| layout.hint(name))?;
         for (name, value) in &mut fields {
             let Some(ty) = layout.hint(name) else {
                 self.error(site, node, "E205", format!("unknown record field `{name}`"));
@@ -397,6 +432,18 @@ impl Checker<'_> {
                 slots[TOP] = ("top", fields.remove("top").or(y).unwrap_or_else(zero));
                 Vec::from(slots)
             }
+            RecordLayout::DropShadow => Vec::from([
+                ("blur", fields.remove("blur").unwrap_or_else(zero)),
+                (
+                    "color",
+                    fields.remove("color").unwrap_or_else(|| Expr {
+                        ty: TY_COLOR_ID,
+                        kind: ExprKind::Constant(Constant::Color([0, 0, 0, 1.0_f32.to_bits()])),
+                    }),
+                ),
+                ("x", fields.remove("x").unwrap_or_else(zero)),
+                ("y", fields.remove("y").unwrap_or_else(zero)),
+            ]),
             RecordLayout::TextShadow => {
                 use text_shadow_record::*;
                 let mut slots = [("", zero()), ("", zero()), ("", zero()), ("", zero())];
@@ -632,6 +679,7 @@ pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
         | "max"
         | "blur"
         | "backdrop_blur"
+        | "filter_blur"
         | "margin"
         | "margin_x"
         | "margin_y"

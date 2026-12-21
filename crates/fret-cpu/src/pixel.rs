@@ -41,6 +41,8 @@ pub(crate) fn blend(src: Pixel, dst: Pixel, mode: BlendMode) -> Pixel {
     match mode {
         BlendMode::SrcOver => return combined,
         BlendMode::DstIn => return scale(dst, src[3]),
+        BlendMode::DstOut => return scale(dst, 1.0 - src[3]),
+        BlendMode::SrcIn => return scale(src, dst[3]),
         BlendMode::Darken if src[3] == 0.0 => return dst,
         BlendMode::Subtract => combined[3] = dst[3],
         _ => {}
@@ -55,7 +57,11 @@ pub(crate) fn blend(src: Pixel, dst: Pixel, mode: BlendMode) -> Pixel {
             BlendMode::Darken => s.min(d),
             BlendMode::Lighten => s.max(d),
             BlendMode::Subtract => d - s,
-            BlendMode::SrcOver | BlendMode::DstIn => unreachable!(),
+            BlendMode::Difference => d + s - 2.0 * (src[3] * d).min(dst[3] * s),
+            BlendMode::Exclusion => d + s - 2.0 * s * d,
+            BlendMode::SrcOver | BlendMode::DstIn | BlendMode::DstOut | BlendMode::SrcIn => {
+                unreachable!()
+            }
         };
     }
     combined

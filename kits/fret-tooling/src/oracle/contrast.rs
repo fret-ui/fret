@@ -288,14 +288,14 @@ impl TextContrastPaint {
                 DrawCmd::PushLayer {
                     opacity,
                     blend_mode,
-                    color_matrix,
+                    effect,
                     ..
                 } => {
                     isolated.push(
                         complex_layer
                             || opacity != 1.0
                             || blend_mode != BlendMode::SrcOver
-                            || color_matrix.is_some(),
+                            || effect.is_some(),
                     );
                     continue;
                 }

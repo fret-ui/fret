@@ -21,8 +21,8 @@ mod texture;
 use std::fmt;
 
 use fret_render::{
-    Affine2d, BlendMode, Color, ColorTransfer, DamageRegion, DrawCmd, DrawList, FontResolver,
-    GlyphRunSource, MaterialId, Rect, SnapMode, TextureId, UiSurface,
+    Affine2d, Color, ColorTransfer, DamageRegion, DrawCmd, DrawList, FontResolver, GlyphRunSource,
+    MaterialId, Rect, SnapMode, TextureId, UiSurface,
     glyph::{DEFAULT_GLYPH_DISPLAY_TRANSFER, GammaParams},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -32,7 +32,7 @@ pub use texture::{CpuSampler, CpuTexture, CpuTextureAddress, CpuTextureFilter};
 
 use geometry::PixelRect;
 use raster::{Band, Frame, Scratch};
-use scene::{Scene, Setup, backdrop_halo};
+use scene::{Scene, Setup, replay_halo};
 
 const MAX_WORLD_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_WORLD_INTERMEDIATE_BYTES: u64 = 256 * 1024 * 1024;
@@ -336,11 +336,7 @@ impl CpuUiRenderer {
         if dirty.is_empty() {
             return Ok(CpuFrameStats::default());
         }
-        let halo = if self.backdrop == BackdropPolicy::Blur {
-            backdrop_halo(list, scale, extent)
-        } else {
-            0
-        };
+        let halo = replay_halo(list, scale, extent, self.backdrop);
         let mut replay = [PixelRect::default(); DamageRegion::MAX_RECTS];
         for (region, &dirty) in replay.iter_mut().zip(dirty) {
             *region = dirty.expand(halo, extent);
@@ -591,18 +587,23 @@ fn check_world_preflight_budget(
                 opacity,
                 blend_mode,
                 bounds,
-                ..
+                effect,
             } => {
+                let spatial = effect
+                    .and_then(|id| list.layer_effect(id))
+                    .copied()
+                    .unwrap_or_default();
                 let parent_pixels = stack.last().copied().unwrap_or(panel_pixels);
-                let visible = pixel::unit(opacity) > 0.0 || blend_mode == BlendMode::DstIn;
+                let visible = pixel::unit(opacity) > 0.0 || blend_mode.clears_without_source();
                 let layer_pixels = if !visible {
                     0
-                } else if (!stack.is_empty() && blend_mode == BlendMode::DstIn)
+                } else if (!stack.is_empty() && blend_mode.clears_without_source())
                     || transform_depth > 0
                 {
                     parent_pixels
                 } else {
-                    let covered = PixelRect::cover(bounds, extent, scale_factor, 0.0);
+                    let covered =
+                        PixelRect::cover(bounds, extent, scale_factor, spatial.outer_outset());
                     (covered.area() as u64).min(parent_pixels)
                 };
                 let depth = stack.len() + 1;
@@ -1176,7 +1177,7 @@ mod tests {
             opacity: 1.0,
             blend_mode: BlendMode::DstIn,
             bounds: Rect::new(8.0, 0.0, 2.0, 64.0),
-            color_matrix: None,
+            effect: None,
         });
         list.push_glyph_run(&[glyph(AHEM, 'A', 24.0, [80.0, 40.0])], Color::WHITE);
         list.push(DrawCmd::PopLayer);

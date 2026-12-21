@@ -786,7 +786,13 @@ impl Checker<'_> {
 pub(crate) fn mod_composite_property(name: &str) -> bool {
     matches!(
         name,
-        "backdrop_blur" | "box_shadow" | "isolation" | "blend_mode"
+        "backdrop_blur"
+            | "filter_blur"
+            | "drop_shadow"
+            | "box_shadow"
+            | "isolation"
+            | "blend_mode"
+            | "mask"
     )
 }
 
@@ -831,7 +837,15 @@ pub(crate) fn mod_property_cost(
         }),
         "scale" | "scale_x" | "scale_y" => number.is_some_and(|n| !(0.5..=1.5).contains(&n)),
         "rotate" => number.is_some_and(|r| r.to_degrees().abs() > 15.0),
-        "backdrop_blur" => bound(value, 0.0, profile.max_mod_blur_radius_dp.min(64.0)),
+        "backdrop_blur" | "filter_blur" => {
+            bound(value, 0.0, profile.max_mod_blur_radius_dp.min(64.0))
+        }
+        "drop_shadow" => {
+            field_bound("blur", 0.0, profile.max_mod_blur_radius_dp.min(64.0))
+                || ["x", "y"]
+                    .into_iter()
+                    .any(|key| field_bound(key, -32.0, 32.0))
+        }
         "cursor" => numeric == Some(crate::blake3_64(b"none")),
         "outline" => field_bound("width", 0.0, 8.0) || field_bound("offset", -8.0, 8.0),
         "box_shadow" => {
@@ -864,7 +878,7 @@ pub(crate) fn mod_property_cost(
     };
     let (mut offscreen, mut radius) = (false, 0.0);
     match name {
-        "backdrop_blur" => {
+        "backdrop_blur" | "filter_blur" => {
             radius = max_blur(Some(value), profile.max_mod_blur_radius_dp.min(64.0));
             offscreen = radius > 0.0;
         }
@@ -873,7 +887,12 @@ pub(crate) fn mod_property_cost(
             offscreen = radius > 0.0;
         }
         "isolation" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"auto")),
-        "blend_mode" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"normal")),
+        "blend_mode" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"src_over")),
+        "mask" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"none")),
+        "drop_shadow" if value.ty != TY_NULL_LITERAL => {
+            radius = max_blur(member("blur"), profile.max_mod_blur_radius_dp.min(64.0));
+            offscreen = true;
+        }
         _ => {}
     }
     Some((u16::from(offscreen), radius))
