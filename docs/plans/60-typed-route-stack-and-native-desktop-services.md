@@ -1,6 +1,6 @@
 # Plan 60: Typed Route Stack & Native Desktop Platform Services
 
-> **Status**: P60-W1A, P60-W1B, P60-W2A, and P60-W2B merged to `main`; Apple Silicon macOS headless Clippy and unit/integration verification passed; final adversarial audit and full CI-parity gate in progress.
+> **Status**: **Completed** (`P60-W1A`, `P60-W1B`, `P60-W2A`, `P60-W2B`, and independent adversarial audit round 1 closing all 8 P1 and 17 P2 findings merged to `main`; Apple Silicon macOS headless verification and Windows/WASM/Linux cross-checks passed).
 > **Scope**: Deliver Option A Typed Route Stack / Navigation (zero `@fret(1)` DSL syntax changes, zero `.fretb` ABI changes) with atomic `PreparedNavigation<R>` transactions, `DraftRevision` continuous-dirty invalidation, `reconcile_routes`, transactional `DataStore` projection rollback, hostless `RouteHost<R>` / `RouteBranches<K, R>` / `RouteLimits`, native Mouse Back/Forward & composable game `ActivatableStack::dispatch_cancel_with`, plus safe `#![forbid(unsafe_code)]` cross-platform desktop platform services (`NativeFileDialogProvider`, lazy Clipboard/Drag MIME negotiation, cross-monitor IME verification) closing real-world downstream pain points in Nara.
 
 ---
