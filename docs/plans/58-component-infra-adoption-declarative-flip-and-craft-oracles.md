@@ -1,7 +1,7 @@
 # Plan 58: Official Component Infrastructure Adoption, Declarative `@flip` & Craft Oracle Closure
 
 - **Priority**: P1
-- **Status**: In Progress (Queued directly after Plan 57)
+- **Status**: Completed (Merged to `main`)
 - **Execution Mode**: Tier A (`P58-W1` || `P58-W2`) -> Tier B (`P58-W3`) -> Independent Adversarial Audit & Closure -> Full CI-Parity Gates, strictly capped at `<= 2` concurrent Cargo builds
 - **Authoritative Specs**: [Component Craft Standards](../component-craft-standards.md), [Core Contracts](../contracts.md), [Language Spec](../fret-language-spec.md), [Package & Binary ABI Spec](../fret-pkg-abi-spec.md), [Design System](../design-system.md), [UI Semantics Matrix](../ui-semantics-matrix.md)
 

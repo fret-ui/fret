@@ -202,6 +202,7 @@ async fn authoring_schema_completions_compile_in_context() {
         ("stack @scroll_scope { frame(opacity: scroll.progress_|) }", "scroll.progress_", &["scroll.progress_x", "scroll.progress_y"]),
         ("stack @scroll_scope { frame(opacity: scroll.can_scroll_| ? 1.0 : 0.0) }", "scroll.can_scroll_", &["scroll.can_scroll_x", "scroll.can_scroll_y"]),
         ("stack(@scroll_s|, isolation: .isolate) { scroll_view() }", "@scroll_s", &["@scroll_scope"]),
+        ("frame(@fl|(duration: 160ms))", "@fl", &["@flip"]),
         ("frame @flip(duration: 160ms, curve: .|)", ".", &[".linear", ".ease", ".ease_in", ".ease_out", ".ease_in_out"]),
         ("frame @fl|(duration: 160ms)", "@fl", &["@flip"]),
         ("stack @scroll_s| { scroll_view() }", "@scroll_s", &["@scroll_scope"]),
