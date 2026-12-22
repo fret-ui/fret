@@ -155,7 +155,7 @@ impl<K: Ord + Clone, R> RouteBranches<K, R> {
             return false;
         }
         if key != &self.active {
-            self.active_mut().restore = None;
+            self.active_mut().cancel_restore();
             self.active = key.clone();
         }
         true
@@ -169,7 +169,7 @@ impl<K: Ord + Clone, R> RouteBranches<K, R> {
         &self.hosts[&self.active]
     }
     /// Selected host with headroom calculated against all other branches.
-    pub fn active_mut(&mut self) -> &mut RouteHost<R> {
+    pub fn active_mut(&mut self) -> RouteBranchMut<'_, R> {
         let total = self.total_entries();
         let host = self
             .hosts
@@ -182,15 +182,15 @@ impl<K: Ord + Clone, R> RouteBranches<K, R> {
         self.hosts.get(key)
     }
     /// Borrows one host exclusively, reserving other branches' existing entries.
-    pub fn branch_mut(&mut self, key: &K) -> Option<&mut RouteHost<R>> {
+    pub fn branch_mut(&mut self, key: &K) -> Option<RouteBranchMut<'_, R>> {
         let total = self.total_entries();
         Some(Self::bind(self.hosts.get_mut(key)?, total, self.limits))
     }
-    fn bind(host: &mut RouteHost<R>, total: usize, limits: RouteLimits) -> &mut RouteHost<R> {
+    fn bind(host: &mut RouteHost<R>, total: usize, limits: RouteLimits) -> RouteBranchMut<'_, R> {
         host.branch_cap = limits
             .max_total_entries
             .saturating_sub(total - host.view().len());
-        host
+        RouteBranchMut(host)
     }
     /// Sum including forward history and inactive stacks.
     pub fn total_entries(&self) -> usize {
@@ -222,5 +222,186 @@ impl<K: Ord + Clone, R> RouteBranches<K, R> {
                 true
             }
         });
+    }
+}
+
+/// Exclusive access to a branch. Shared inspection is unrestricted, but the
+/// budget-bearing host cannot be replaced or swapped through this handle.
+#[derive(Debug)]
+pub struct RouteBranchMut<'a, R>(&'a mut RouteHost<R>);
+impl<R> std::ops::Deref for RouteBranchMut<'_, R> {
+    type Target = RouteHost<R>;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+use fret_data::{BlueprintError, DataStore, patch::MountedBlueprint};
+impl<R> RouteBranchMut<'_, R> {
+    /// See [RouteHost::set_seat].
+    pub fn set_seat(&mut self, seat: SeatId) {
+        self.0.set_seat(seat)
+    }
+    /// See [RouteHost::set_restore].
+    pub fn set_restore(&mut self, policy: RestorePolicy) {
+        self.0.set_restore(policy)
+    }
+    /// See [RouteHost::begin_frame].
+    pub fn begin_frame(&mut self) {
+        self.0.begin_frame()
+    }
+    /// See [RouteHost::update_guard].
+    pub fn update_guard(&mut self, guard: LeaveGuard, revision: DraftRevision) {
+        self.0.update_guard(guard, revision)
+    }
+    /// See [RouteHost::update_guard_for].
+    pub fn update_guard_for(
+        &mut self,
+        id: NavigationEntryId,
+        guard: LeaveGuard,
+        revision: DraftRevision,
+    ) -> bool {
+        self.0.update_guard_for(id, guard, revision)
+    }
+    /// See [RouteHost::tighten_limits].
+    pub fn tighten_limits(&mut self, tighter: RouteLimits) {
+        self.0.tighten_limits(tighter)
+    }
+    /// See [RouteHost::prepare_request].
+    pub fn prepare_request(
+        &mut self,
+        intent: NavigationIntent<R>,
+        payload_bytes: usize,
+    ) -> NavigationPreparation<'_, R> {
+        self.0.prepare_request(intent, payload_bytes)
+    }
+    /// See [RouteHost::prepare_request_on].
+    pub fn prepare_request_on(
+        &mut self,
+        tree: &UiTree,
+        intent: NavigationIntent<R>,
+        payload_bytes: usize,
+    ) -> NavigationPreparation<'_, R> {
+        self.0.prepare_request_on(tree, intent, payload_bytes)
+    }
+    /// See [RouteHost::prepare_back].
+    pub fn prepare_back(&mut self) -> NavigationPreparation<'_, R> {
+        self.0.prepare_back()
+    }
+    /// See [RouteHost::prepare_forward].
+    pub fn prepare_forward(&mut self) -> NavigationPreparation<'_, R> {
+        self.0.prepare_forward()
+    }
+    /// See [RouteHost::try_back_disposition].
+    pub fn try_back_disposition(&mut self) -> BackDisposition {
+        self.0.try_back_disposition()
+    }
+    /// See [RouteHost::try_back_disposition_on].
+    pub fn try_back_disposition_on(&mut self, tree: &UiTree) -> BackDisposition {
+        self.0.try_back_disposition_on(tree)
+    }
+    /// See [RouteHost::cancel_pending].
+    pub fn cancel_pending(&mut self) -> bool {
+        self.0.cancel_pending()
+    }
+    /// See [RouteHost::reconcile_routes].
+    pub fn reconcile_routes<F, G>(
+        &mut self,
+        resolve: F,
+        policy: InvalidRoutePolicy,
+        fallback: G,
+    ) -> RouteReconcileOutcome
+    where
+        F: FnMut(&R) -> RouteValidity,
+        G: FnOnce() -> R,
+    {
+        self.0.reconcile_routes(resolve, policy, fallback)
+    }
+    /// See [RouteHost::capture_outgoing].
+    pub fn capture_outgoing(&mut self, tree: &UiTree, scope_root: NodeId) {
+        self.0.capture_outgoing(tree, scope_root)
+    }
+    /// See [RouteHost::queue_restore].
+    pub fn queue_restore(&mut self, tree: &UiTree, surface: NodeId, scope_root: NodeId) {
+        self.0.queue_restore(tree, surface, scope_root)
+    }
+    /// See [RouteHost::cancel_restore].
+    pub fn cancel_restore(&mut self) {
+        self.0.cancel_restore()
+    }
+    /// See [RouteHost::restore_after_layout].
+    pub fn restore_after_layout(
+        &mut self,
+        tree: &mut UiTree,
+        surface: NodeId,
+        scope_root: NodeId,
+    ) -> bool {
+        self.0.restore_after_layout(tree, surface, scope_root)
+    }
+    /// See [RouteHost::restore_after_settled_layout].
+    pub fn restore_after_settled_layout(
+        &mut self,
+        tree: &mut UiTree,
+        surface: NodeId,
+        scope_root: NodeId,
+    ) -> bool {
+        self.0
+            .restore_after_settled_layout(tree, surface, scope_root)
+    }
+    /// See [RouteHost::pending_receipt_mut].
+    pub fn pending_receipt_mut(&mut self) -> Option<&mut PendingLeaveReceipt> {
+        self.0.pending_receipt_mut()
+    }
+    /// See [RouteHost::bind_pending].
+    pub fn bind_pending(
+        &mut self,
+        tree: &UiTree,
+        surface: NodeId,
+    ) -> Option<&mut PendingLeaveReceipt> {
+        self.0.bind_pending(tree, surface)
+    }
+    /// See [RouteHost::confirm_with_receipt].
+    pub fn confirm_with_receipt(
+        &mut self,
+        tree: &UiTree,
+        receipt: PendingLeaveReceipt,
+        action_deliverable: bool,
+        event_route_preserved: bool,
+    ) -> NavigationPreparation<'_, R> {
+        self.0
+            .confirm_with_receipt(tree, receipt, action_deliverable, event_route_preserved)
+    }
+    /// See [RouteHost::request_and_publish].
+    pub fn request_and_publish<'m, M>(
+        &mut self,
+        outlet: RouteOutlet<'_, M>,
+        intent: NavigationIntent<R>,
+        payload_bytes: usize,
+        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
+    ) -> Result<NavigationOutcome<R>, BlueprintError>
+    where
+        M: IntoIterator<Item = &'m mut MountedBlueprint>,
+    {
+        self.0
+            .request_and_publish(outlet, intent, payload_bytes, project)
+    }
+    /// See [RouteHost::confirm_pending_and_publish].
+    pub fn confirm_pending_and_publish<'m, M>(
+        &mut self,
+        outlet: RouteOutlet<'_, M>,
+        receipt: PendingLeaveReceipt,
+        action_deliverable: bool,
+        event_route_preserved: bool,
+        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
+    ) -> Result<NavigationOutcome<R>, BlueprintError>
+    where
+        M: IntoIterator<Item = &'m mut MountedBlueprint>,
+    {
+        self.0.confirm_pending_and_publish(
+            outlet,
+            receipt,
+            action_deliverable,
+            event_route_preserved,
+            project,
+        )
     }
 }

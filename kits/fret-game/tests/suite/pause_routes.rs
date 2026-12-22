@@ -1,5 +1,5 @@
 use fret_base::{
-    BackDisposition, CONTROL_TAGS, RestorePolicy, RouteBranches, RouteHost, RouteOutlet,
+    BackDisposition, CONTROL_TAGS, RestorePolicy, RouteBranches, RouteLimits, RouteOutlet,
 };
 use fret_core::{
     ActiveInputDevice, DraftRevision, FocusMode, InputEvent, LeaveGuard, NavigationEntryId,
@@ -42,10 +42,9 @@ fn menu(seat: SeatId) -> Menu {
     tabs.register_branch(Tab::Map, Page::Map).unwrap();
     tabs.register_branch(Tab::Audio, Page::Audio).unwrap();
     for tab in [Tab::Inventory, Tab::Map, Tab::Audio] {
-        let host = tabs.branch_mut(&tab).unwrap();
-        *host = RouteHost::new(*host.view().route())
-            .with_seat(seat)
-            .with_restore(RestorePolicy::default().focus_by_key().scroll("items"));
+        let mut host = tabs.branch_mut(&tab).unwrap();
+        host.set_seat(seat);
+        host.set_restore(RestorePolicy::default().focus_by_key().scroll("items"));
     }
     tabs
 }
@@ -100,19 +99,28 @@ impl SplitPause {
 
     fn cancel(&mut self, seat: SeatId, expected: CancelOutcome) {
         let mut calls = 0;
+        let response = self.tree.dispatch(
+            self.hud,
+            InputEvent::Cancel {
+                seat,
+                device: ActiveInputDevice::Gamepad,
+            },
+            Default::default(),
+        );
         let (response, outcome) = self
             .stack
-            .dispatch_cancel_with(
+            .settle_cancel_response(
                 &mut self.tree,
-                seat,
-                ActiveInputDevice::Gamepad,
-                Default::default(),
-                |_, owner| {
+                response,
+                |tree, attempt| {
+                    assert!(tree.resolve_dismiss_attempt(attempt, true));
+                },
+                |tree, owner| {
                     assert_eq!(owner, seat);
                     calls += 1;
                     self.menus[owner.0 as usize]
                         .active_mut()
-                        .try_back_disposition()
+                        .try_back_disposition_on(tree)
                 },
             )
             .unwrap();
@@ -263,7 +271,7 @@ fn retired_seat_cannot_restore_or_confirm_for_reused_seat() {
         .unwrap();
     assert_ne!(tree.seat_stamp(P2), stamp);
     let mut retired = std::mem::replace(tabs, menu(P2));
-    let inventory = retired.branch_mut(&Tab::Inventory).unwrap();
+    let mut inventory = retired.branch_mut(&Tab::Inventory).unwrap();
     assert!(!inventory.restore_after_layout(tree, root, pause));
     inventory.queue_restore(tree, root, pause);
     assert!(!inventory.restore_after_layout(tree, root, pause));
@@ -273,12 +281,12 @@ fn retired_seat_cannot_restore_or_confirm_for_reused_seat() {
     tabs.active_mut()
         .update_guard(LeaveGuard::dirty("Discard mix?"), DraftRevision::new(1));
     assert_eq!(
-        tabs.active_mut().try_back_disposition(),
+        tabs.active_mut().try_back_disposition_on(tree),
         BackDisposition::AwaitingConfirmation
     );
     let fresh = *tabs.active_mut().bind_pending(tree, root).unwrap();
     assert_ne!(fresh, receipt);
-    for host in [retired.active_mut(), tabs.active_mut()] {
+    for mut host in [retired.active_mut(), tabs.active_mut()] {
         assert!(matches!(
             host.confirm_with_receipt(tree, receipt, true, true)
                 .finish(),
@@ -361,7 +369,11 @@ entry = "src/main.fret"
     UiBlueprint::from_package_files_with_tags("app", files, CONTROL_TAGS).unwrap()
 }
 
-fn project(store: &mut DataStore, entry: NavigationEntryId, page: &Page) {
+fn project(
+    store: &mut DataStore,
+    entry: NavigationEntryId,
+    page: &Page,
+) -> Result<(), fret_data::BlueprintError> {
     let route = match page {
         Page::Grid => 0,
         Page::Detail => 1,
@@ -369,7 +381,7 @@ fn project(store: &mut DataStore, entry: NavigationEntryId, page: &Page) {
     };
     let path = store.path("pause.nav");
     assert!(
-        store.set(
+        store.try_set(
             path,
             UiValue::Object(Arc::new(
                 [
@@ -379,8 +391,9 @@ fn project(store: &mut DataStore, entry: NavigationEntryId, page: &Page) {
                 ]
                 .into()
             ))
-        )
+        )?
     );
+    Ok(())
 }
 
 #[test]
@@ -388,9 +401,9 @@ fn inventory_hero_handoff_parks_and_pause_shell_only_dismisses_at_root() {
     let blueprint = inventory_blueprint();
     for reduced in [false, true] {
         let mut tabs = menu(P1);
-        let host = tabs.active_mut();
+        let mut host = tabs.active_mut();
         let mut store = DataStore::new();
-        project(&mut store, host.view().entry(), host.view().route());
+        project(&mut store, host.view().entry(), host.view().route()).unwrap();
         let mut ui = FretTester::mount_with_store(
             blueprint.clone(),
             "Pause",
@@ -411,10 +424,10 @@ fn inventory_hero_handoff_parks_and_pause_shell_only_dismisses_at_root() {
         let tile = ui.tree.find_unique_by_key(root, "sword").unwrap();
         let key = ui.tree.shared_element_key(tile).unwrap();
         let start = ui.tree.paint_bounds(tile).unwrap();
-        ui.with_mount(|tree, store, _, mount| {
+        ui.with_mount(|tree, store, controls, mount| {
             let result = host
                 .request_and_publish(
-                    RouteOutlet::new(tree, store, [mount], root, pause),
+                    RouteOutlet::new(tree, store, controls, [mount], root, pause),
                     NavigationIntent::Push(Page::Detail),
                     size_of::<Page>(),
                     project,
@@ -442,10 +455,10 @@ fn inventory_hero_handoff_parks_and_pause_shell_only_dismisses_at_root() {
         }
         assert_eq!(ui.tree.paint_bounds(detail), Some(end));
         assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
-        assert_idle(&mut ui, host);
+        assert_idle(&mut ui, &mut host);
 
         let outcome = ui
-            .with_mount(|tree, store, _, mount| {
+            .with_mount(|tree, store, controls, mount| {
                 stack
                     .dispatch_cancel_with(
                         tree,
@@ -455,7 +468,14 @@ fn inventory_hero_handoff_parks_and_pause_shell_only_dismisses_at_root() {
                         |tree, _| {
                             let result = host
                                 .request_and_publish(
-                                    RouteOutlet::new(tree, store, [&mut *mount], root, pause),
+                                    RouteOutlet::new(
+                                        tree,
+                                        store,
+                                        controls,
+                                        [&mut *mount],
+                                        root,
+                                        pause,
+                                    ),
                                     NavigationIntent::Pop,
                                     0,
                                     project,
@@ -473,14 +493,36 @@ fn inventory_hero_handoff_parks_and_pause_shell_only_dismisses_at_root() {
         ui.pump_until_settled().unwrap();
         assert_eq!(stack.active_node(), pause);
         assert!(ui.tree.layer_open_generation(pause).is_some());
-        let (_, outcome) = stack
-            .dispatch_cancel_with(
-                &mut ui.tree,
-                P1,
-                ActiveInputDevice::Keyboard,
-                Default::default(),
-                |_, _| panic!("shell already owns Escape"),
-            )
+        let (_, outcome) = ui
+            .with_mount(|tree, store, controls, _| {
+                let response = controls.dispatch(
+                    tree,
+                    store,
+                    root,
+                    fret_core::InputEvent::KeyDown {
+                        stroke: fret_core::KeyStroke::logical(
+                            fret_core::KeyCode::Escape,
+                            Default::default(),
+                        ),
+                        repeat: false,
+                    },
+                    Default::default(),
+                );
+                stack
+                    .settle_cancel_response(
+                        tree,
+                        response,
+                        |tree, attempt| {
+                            if controls.manages_dismissal(attempt.root) {
+                                controls.dismiss_attempt(tree, store, attempt);
+                            } else {
+                                assert!(tree.resolve_dismiss_attempt(attempt, true));
+                            }
+                        },
+                        |_, _| panic!("shell already owns Escape"),
+                    )
+                    .unwrap()
+            })
             .unwrap();
         assert_eq!(outcome, CancelOutcome::Dismissed { attempts: 1 });
         assert!(ui.tree.layer_open_generation(pause).is_none());
@@ -490,7 +532,7 @@ fn inventory_hero_handoff_parks_and_pause_shell_only_dismisses_at_root() {
 
 // A parked surface needs no layout or extraction. Sample the game clock, route and
 // wake producers on each simulation tick, including any leftover FLIP work.
-fn assert_idle(ui: &mut FretTester, host: &mut RouteHost<Page>) {
+fn assert_idle(ui: &mut FretTester, host: &mut fret_base::navigation::RouteBranchMut<'_, Page>) {
     let root = ui.root();
     let start = ui.tree.frame_monotonic_ns();
     let (_, allocations) = measure_allocations(|| {
@@ -507,4 +549,29 @@ fn assert_idle(ui: &mut FretTester, host: &mut RouteHost<Page>) {
         }
     });
     assert_eq!(allocations, 0);
+}
+
+#[test]
+fn exhausted_back_cannot_pop_dirty_mixer_or_pause() {
+    let mut game = SplitPause::new();
+    let tabs = &mut game.menus[0];
+    push(tabs, Tab::Audio, Page::Mixer);
+    tabs.tighten_limits(RouteLimits::default().with_max_requests_per_frame(1));
+    tabs.active_mut()
+        .update_guard(LeaveGuard::dirty("Discard mix?"), DraftRevision::new(1));
+    tabs.active_mut().begin_frame();
+    assert!(matches!(
+        tabs.active_mut()
+            .prepare_request(NavigationIntent::Reset(vec![]), 0)
+            .finish(),
+        NavigationOutcome::Rejected(_)
+    ));
+    game.cancel(P1, CancelOutcome::ChildRoute(BackDisposition::Blocked));
+    assert_eq!(game.stack.active_node(), game.pause[0]);
+    assert_eq!(game.menus[0].active().view().route(), &Page::Mixer);
+    game.menus[0].active_mut().begin_frame();
+    game.cancel(
+        P1,
+        CancelOutcome::ChildRoute(BackDisposition::AwaitingConfirmation),
+    );
 }

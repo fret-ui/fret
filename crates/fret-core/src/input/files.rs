@@ -21,10 +21,20 @@ impl ExternalDragOffer {
     pub fn new() -> Self {
         Self::default()
     }
-    /// Adds an advertised representation in host preference order.
+    /// Keeps the first 32 distinct valid representations of at most 255 bytes each.
     #[must_use]
-    pub fn with_mime(mut self, mime: impl Into<smol_str::SmolStr>) -> Self {
-        self.mime_types.push(mime.into());
+    pub fn with_mime(mut self, mime: impl AsRef<str>) -> Self {
+        let mime = mime.as_ref();
+        if self.mime_types.len() < 32
+            && mime.len() <= 255
+            && matches!(parse_mime_rule(mime), Some(MimeRule::Exact(..)))
+            && !self
+                .mime_types
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(mime.trim()))
+        {
+            self.mime_types.push(mime.trim().into());
+        }
         self
     }
     /// Records a known file count for early policy checks.
@@ -295,8 +305,19 @@ impl UiTree {
                 let Some(MimeRule::Exact(kind, subtype)) = parse_mime_rule(mime) else {
                     return false;
                 };
+                // A URI list identifies the transport. File rules apply on delivery.
+                if kind.eq_ignore_ascii_case("text") && subtype.eq_ignore_ascii_case("uri-list") {
+                    return true;
+                }
                 accept.is_none_or(|rules| {
                     rules.split(',').any(|rule| {
+                        let rule = rule.trim();
+                        if !rule.contains('/') {
+                            return matches_mime(
+                                MimeRule::Exact(kind, subtype),
+                                canonical_mime_for_extension(accept_extension(rule)),
+                            );
+                        }
                         parse_mime_rule(rule)
                             .is_some_and(|rule| matches_mime(rule, Some((kind, subtype))))
                     })
@@ -485,7 +506,21 @@ fn matches_mime(rule: MimeRule<'_>, mime: Option<(&str, &str)>) -> bool {
 }
 
 fn parse_mime_rule(rule: &str) -> Option<MimeRule<'_>> {
-    let essence = rule.split(';').next()?.trim();
+    if rule.bytes().any(|b| b.is_ascii_control()) {
+        return None;
+    }
+    let mut parts = rule.split(';');
+    let essence = parts.next()?.trim();
+    for parameter in parts {
+        let (key, value) = parameter.trim().split_once('=')?;
+        let quoted = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .is_some_and(|v| !v.contains(['"', '\\']));
+        if !is_valid_mime_name(key) || !(quoted || is_valid_mime_name(value)) {
+            return None;
+        }
+    }
     let (kind, subtype) = essence.split_once('/')?;
     if kind == "*" && subtype == "*" {
         return Some(MimeRule::Any);
@@ -601,6 +636,12 @@ fn file_mime(name: &str) -> Option<(&'static str, &'static str)> {
     canonical_mime_for_extension(ext)
 }
 
+fn accept_extension(rule: &str) -> &str {
+    rule.strip_prefix('*')
+        .unwrap_or(rule)
+        .trim_start_matches('.')
+}
+
 fn matches_accept_rule(name: &str, rule: &str) -> bool {
     if rule.is_empty() || rule.bytes().any(|b| b.is_ascii_control()) {
         return false;
@@ -611,10 +652,7 @@ fn matches_accept_rule(name: &str, rule: &str) -> bool {
         };
         return matches_mime(mime_rule, file_mime(name));
     }
-    let extension = rule
-        .strip_prefix('*')
-        .unwrap_or(rule)
-        .trim_start_matches('.');
+    let extension = accept_extension(rule);
     !extension.is_empty()
         && name.len() > extension.len() + 1
         && name
@@ -700,6 +738,29 @@ mod tests {
     use crate::{NodeKind, NodeStyle};
 
     #[test]
+    fn external_mime_metadata_is_validated_bounded_and_deduplicated() {
+        let mut offer = ExternalDragOffer::new()
+            .with_mime("IMAGE/png")
+            .with_mime("image/PNG")
+            .with_mime(format!("text/{}", "x".repeat(256)));
+        for bad in [
+            "image/png;",
+            "image/png;bad",
+            "image/png;=value",
+            "image/png;name=",
+            "image/png;name=a b",
+        ] {
+            assert!(parse_mime_rule(bad).is_none());
+            offer = offer.with_mime(bad);
+        }
+        assert_eq!(offer.mime_types().len(), 1);
+        for i in 0..64 {
+            offer = offer.with_mime(format!("text/x-{i}"));
+        }
+        assert_eq!(offer.mime_types().len(), 32);
+    }
+
+    #[test]
     fn file_probe_checks_the_live_receiver_without_publishing_input() {
         use crate::behaviors::{Layer, LayerKind, OpenPresentation};
         use crate::input::DropTarget;
@@ -714,6 +775,17 @@ mod tests {
         tree.set_bounds(zone, Rect::new(0.0, 0.0, 40.0, 40.0));
         tree.set_drop_target(zone, Some(DropTarget::new(DragKindId::EXTERNAL_FILES)));
         let channel = tree.intern_state_attr_channel("files");
+        tree.set_state_attr(zone, channel, "data-accept", Some(".png"));
+        for mime in ["image/png", "text/uri-list"] {
+            assert_eq!(
+                tree.accepts_external_mime(root, [5.; 2], &[mime]),
+                Some(zone)
+            );
+        }
+        assert_eq!(
+            tree.accepts_external_mime(root, [5.; 2], &["image/jpeg"]),
+            None
+        );
         tree.set_state_attr(zone, channel, "data-accept", Some("image/*, .fret"));
         tree.set_state_attr(zone, channel, "data-max-files", Some("1"));
         tree.set_state_attr(zone, channel, "data-max-file-size", Some("20"));

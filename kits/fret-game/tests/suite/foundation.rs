@@ -732,14 +732,19 @@ fn modal_escape_owns_hud_repeats_until_core_receives_the_release() {
         stack.dispatch_action(&mut tree, &escape(false)),
         Ok(ActionDispatchOutcome::Suppressed { by_layer: modal })
     );
-    assert!(
-        tree.dispatch(hud, escape(false), Default::default())
-            .consumed
-    );
-    assert_eq!(
-        stack.handle_cancel(&mut tree, seat),
-        Ok(CancelOutcome::Dismissed { attempts: 1 })
-    );
+    let response = tree.dispatch(hud, escape(false), Default::default());
+    assert!(response.consumed);
+    let (_, outcome) = stack
+        .settle_cancel_response(
+            &mut tree,
+            response,
+            |tree, attempt| {
+                assert!(tree.resolve_dismiss_attempt(attempt, true));
+            },
+            |_, _| panic!(),
+        )
+        .unwrap();
+    assert_eq!(outcome, CancelOutcome::Dismissed { attempts: 1 });
     assert_eq!(stack.active_node(), hud);
     let cancel = InputEvent::GamepadButton {
         seat,
@@ -1824,12 +1829,21 @@ fn managed_dropdown_resolves_before_the_inventory_route() {
     ))
     .unwrap();
     assert!(tree.set_focus_in(root, popup));
+    let response = tree.dispatch(
+        root,
+        InputEvent::Cancel {
+            seat: SeatId::PRIMARY,
+            device: ActiveInputDevice::Gamepad,
+        },
+        Default::default(),
+    );
     let (response, outcome) = stack
-        .dispatch_cancel_with(
+        .settle_cancel_response(
             &mut tree,
-            SeatId::PRIMARY,
-            ActiveInputDevice::Gamepad,
-            Default::default(),
+            response,
+            |tree, attempt| {
+                assert!(tree.resolve_dismiss_attempt(attempt, true));
+            },
             |_, _| routes.try_back_disposition(),
         )
         .unwrap();
@@ -1838,4 +1852,216 @@ fn managed_dropdown_resolves_before_the_inventory_route() {
     assert!(tree.layer_open_generation(popup).is_none());
     assert_eq!(*routes.view().route(), "Upgrade");
     assert_eq!(stack.active_node(), pause);
+}
+
+#[test]
+fn raw_escape_handoff_and_repeat_stay_with_ime() {
+    let (mut tree, mut stack, pause, _) = pause_inventory();
+    let root = tree.interaction_root(pause);
+    let editor = tree
+        .spawn_child(
+            pause,
+            NodeKind::Text("edit".into()),
+            NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    tree.set_text_input(editor, Some(fret_core::text::TextEditConfig::default()));
+    assert!(tree.set_focus_in(root, editor));
+    for text in ["draft", ""] {
+        let _ = tree.dispatch(
+            root,
+            InputEvent::ImePreedit {
+                text: text.into(),
+                selection_utf16: None,
+            },
+            Default::default(),
+        );
+    }
+    for repeat in [false, true] {
+        let stroke = KeyStroke {
+            key: KeyCode::Escape,
+            physical_key: Some(PhysicalKey(0x29)),
+            modifiers: Default::default(),
+        };
+        let (response, _) = stack
+            .dispatch_escape_with(
+                &mut tree,
+                SeatId::PRIMARY,
+                stroke,
+                repeat,
+                Default::default(),
+                |_, _| panic!(),
+            )
+            .unwrap();
+        assert!(response.ime_owned && response.cancel_claimed);
+        assert_eq!(stack.active_node(), pause);
+    }
+}
+
+#[test]
+fn declined_managed_popover_still_owns_cancel() {
+    let (mut tree, mut stack, pause, _) = pause_inventory();
+    let root = tree.interaction_root(pause);
+    let popup = node(&mut tree, Some(pause), Rect::new(10., 10., 40., 40.));
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover).with(|l| {
+            l.anchor = Some(pause);
+            l.dismiss_on_escape = true;
+            l.managed_dismissal = true;
+        }),
+    ))
+    .unwrap();
+    let opening = tree.opening_id(popup).unwrap();
+    assert!(tree.set_focus_in(root, popup));
+    let (response, _) = stack
+        .dispatch_cancel_with(
+            &mut tree,
+            SeatId::PRIMARY,
+            ActiveInputDevice::Gamepad,
+            Default::default(),
+            |_, _| panic!(),
+        )
+        .unwrap();
+    assert!(response.cancel_claimed);
+    let attempt = tree.queued_dismiss_attempts().next().unwrap();
+    assert!(tree.resolve_dismiss_attempt(attempt, false));
+    assert_eq!(tree.opening_id(popup), Some(opening));
+    assert_eq!(stack.active_node(), pause);
+}
+
+#[test]
+fn armed_rebind_claims_cancel_before_child_back() {
+    let mut tree = UiTree::new();
+    let mut store = fret_data::DataStore::new();
+    let mut base = fret_base::BaseRuntime::default();
+    let binding = store.path("binding");
+    assert!(store.set(binding, "Key(E)".into()));
+    let mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            fret_data::parse_blueprint(
+                r#"@fret(1)
+extern binding: String
+action capture_cancelled()
+export component Main() {
+    row { input_capture(key: "capture", value <=> binding) {
+        on cancel => emit capture_cancelled()
+        button(key: "trigger", w: 100px, h: 32px) as export part trigger
+    } }
+}"#,
+            )
+            .unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let trigger = tree.find_unique_by_key(root, "trigger").unwrap();
+    let id = base
+        .control(tree.find_unique_by_key(root, "capture").unwrap())
+        .unwrap();
+    let mut stack = ActivatableStack::new(&mut tree, root, InputRoutePolicy::UI_ONLY).unwrap();
+    assert!(tree.set_focus_in(root, trigger));
+    let seat = SeatId::PRIMARY;
+    let device = ActiveInputDevice::Gamepad;
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::Confirm { seat, device },
+        Default::default(),
+    );
+    assert!(base.input_capture_is_armed(id));
+    let response = base.dispatch(
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::Cancel { seat, device },
+        Default::default(),
+    );
+    assert!(response.cancel_claimed);
+    stack
+        .settle_cancel_response(&mut tree, response, |_, _| panic!(), |_, _| panic!())
+        .unwrap();
+    assert!(!base.input_capture_is_armed(id));
+}
+
+#[test]
+fn controlled_popover_rejection_preserves_opening_and_child_history() {
+    use fret_base::{WriteOutcome, WriteRejection};
+    let mut store = fret_data::DataStore::new();
+    let open = store.path("parent_open");
+    assert!(store.set(open, true.into()));
+    let mut ui = fret_test::FretTester::mount_with_store(
+        fret_data::parse_blueprint(
+            r#"@fret(1)
+extern parent_open: Bool = "parent_open"
+action request_close(Bool) = "request_close"
+export component Main() {
+    row {
+        popover(key: "parent", open: parent_open) {
+            on open_change(open) => emit request_close(open)
+            button(key: "anchor", w: 80px, h: 32px) as export part trigger
+            col(key: "parent-panel", w: 180px, h: 100px) as export part content { text("draft") }
+        }
+    }
+}"#,
+        )
+        .unwrap(),
+        "Main",
+        (320., 240.),
+        fret_base::CONTROL_TAGS,
+        store,
+    )
+    .unwrap();
+    ui.pump_until_settled().unwrap();
+    let root = ui.root();
+    let anchor = ui.tree.find_unique_by_key(root, "anchor").unwrap();
+    let panel = ui.tree.find_unique_by_key(root, "parent-panel").unwrap();
+    let opening = ui.tree.opening_id(panel).unwrap();
+    let mut stack = ActivatableStack::new(&mut ui.tree, root, InputRoutePolicy::UI_ONLY).unwrap();
+    let _ = ui.tree.set_focus_in(root, anchor);
+    ui.with_mount(|tree, store, base, _| {
+        let response = base.dispatch(
+            tree,
+            store,
+            root,
+            InputEvent::Cancel {
+                seat: SeatId::PRIMARY,
+                device: ActiveInputDevice::Gamepad,
+            },
+            Default::default(),
+        );
+        let (response, _) = stack
+            .settle_cancel_response(
+                tree,
+                response,
+                |tree, attempt| {
+                    assert!(base.dismiss_attempt(tree, store, attempt));
+                },
+                |_, _| panic!("overlay owns Back"),
+            )
+            .unwrap();
+        assert!(response.cancel_claimed);
+        let key = store
+            .publish_frame(tree, [])
+            .unwrap()
+            .into_actions()
+            .find_map(|action| base.edit_key_for_action(&action))
+            .unwrap();
+        assert!(base.acknowledge_write(
+            tree,
+            store,
+            key,
+            WriteOutcome::Rejected(WriteRejection {
+                code: "veto".into(),
+                message: "Keep draft".into()
+            })
+        ));
+        assert_eq!(tree.opening_id(panel), Some(opening));
+        assert_eq!(store.get(open), Some(&true.into()));
+    })
+    .unwrap();
 }

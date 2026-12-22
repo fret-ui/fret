@@ -1,4 +1,5 @@
 use super::*;
+use crate::{BaseRuntime, runtime::value_outputs::BasePublication};
 use fret_data::{BlueprintError, DataStore, patch::MountedBlueprint};
 
 /// Host-only authority for one displayed leave prompt. Keep a copy with the
@@ -43,6 +44,7 @@ impl PendingLeaveReceipt {
 pub struct RouteOutlet<'a, M> {
     tree: &'a mut UiTree,
     store: &'a mut DataStore,
+    controls: &'a mut BaseRuntime,
     mounts: M,
     surface: NodeId,
     scope_root: NodeId,
@@ -60,6 +62,7 @@ impl<'a, M> RouteOutlet<'a, M> {
     pub fn new(
         tree: &'a mut UiTree,
         store: &'a mut DataStore,
+        controls: &'a mut BaseRuntime,
         mounts: M,
         surface: NodeId,
         scope_root: NodeId,
@@ -67,11 +70,52 @@ impl<'a, M> RouteOutlet<'a, M> {
         Self {
             tree,
             store,
+            controls,
             mounts,
             surface,
             scope_root,
         }
     }
+}
+
+impl<'m, M: IntoIterator<Item = &'m mut MountedBlueprint>> RouteOutlet<'_, M> {
+    /// Publishes a prompt or another projection without changing history.
+    pub fn flush(
+        self,
+        stage: impl FnOnce(&mut DataStore) -> Result<(), BlueprintError>,
+    ) -> Result<(), BlueprintError> {
+        self.tree.defer_observer_invalidations(|tree| {
+            flush_projection(tree, self.store, self.controls, self.mounts, stage)
+        })?;
+        self.tree.flush_observer_invalidations();
+        Ok(())
+    }
+}
+
+fn flush_projection<'m>(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    controls: &mut BaseRuntime,
+    mounts: impl IntoIterator<Item = &'m mut MountedBlueprint>,
+    stage: impl FnOnce(&mut DataStore) -> Result<(), BlueprintError>,
+) -> Result<(), BlueprintError> {
+    controls.check_owner(tree, store)?;
+    let mut publication = BasePublication::new(controls);
+    let mut mounts: smallvec::SmallVec<[_; 4]> = mounts.into_iter().collect();
+    store.try_publish_projection_flush_with(
+        tree,
+        mounts.iter_mut().map(|mount| &mut **mount),
+        stage,
+        &mut publication,
+    )?;
+    publication.finish_flush(
+        tree,
+        store,
+        mounts.into_iter().map(|mount| &*mount),
+        true,
+        |_, _, _, _| {},
+    );
+    Ok(())
 }
 
 impl<R> RouteHost<R> {
@@ -85,12 +129,17 @@ impl<R> RouteHost<R> {
         self.pending_receipt()?;
         self.receipt.as_mut()
     }
-    /// Binds a low-level prepared prompt to its tree and input seat once.
+    /// Only tree-associated requests can authorize a prompt. A missing or stale
+    /// generation cancels consent. Use prepare_request_on or try_back_disposition_on.
     pub fn bind_pending(
         &mut self,
         tree: &UiTree,
         surface: NodeId,
     ) -> Option<&mut PendingLeaveReceipt> {
+        if self.origin != Some((tree.id(), tree.seat_stamp(self.seat))) {
+            self.cancel_pending();
+            return None;
+        }
         let pending = self.stack.pending()?;
         if self.pending_receipt().is_none() {
             self.receipt = Some(PendingLeaveReceipt {
@@ -184,7 +233,7 @@ impl<R> RouteHost<R> {
         outlet: RouteOutlet<'_, M>,
         intent: NavigationIntent<R>,
         payload_bytes: usize,
-        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R),
+        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError>
     where
         M: IntoIterator<Item = &'m mut MountedBlueprint>,
@@ -192,33 +241,43 @@ impl<R> RouteHost<R> {
         let RouteOutlet {
             tree,
             store,
+            controls,
             mounts,
             surface,
             scope_root,
         } = outlet;
-        if let Err(error) = self.admit_request(&intent, payload_bytes) {
-            return Ok(NavigationOutcome::Rejected(error));
-        }
-        let from = self.view().entry();
-        let snapshot = self.snapshot(tree, scope_root);
-        let result = Self::publish(self.stack.prepare(intent), tree, store, mounts, project)?;
-        if matches!(
-            result,
-            NavigationOutcome::Committed { .. } | NavigationOutcome::AwaitingConfirmation { .. }
-        ) {
-            if let Some(snapshot) = snapshot
-                && let Some(mut entry) = self.stack.entry_mut(from)
-            {
-                entry.replace_restorable(snapshot);
+        let result = tree.defer_observer_invalidations(|tree| {
+            let from = self.view().entry();
+            let snapshot = self.snapshot(tree, scope_root);
+            let result = Self::publish(
+                self.prepare_request_on(tree, intent, payload_bytes),
+                tree,
+                store,
+                controls,
+                mounts,
+                project,
+            )?;
+            if matches!(
+                result,
+                NavigationOutcome::Committed { .. }
+                    | NavigationOutcome::AwaitingConfirmation { .. }
+            ) {
+                if let Some(snapshot) = snapshot
+                    && let Some(mut entry) = self.stack.entry_mut(from)
+                {
+                    entry.replace_restorable(snapshot);
+                }
+                if self.view().pending() {
+                    self.restore = None;
+                    self.bind_pending(tree, surface);
+                } else {
+                    self.after_commit(tree, surface, scope_root);
+                }
             }
-            if self.view().pending() {
-                self.restore = None;
-                self.bind_pending(tree, surface);
-            } else {
-                self.after_commit(tree, surface, scope_root);
-            }
-        }
-        Ok(result)
+            Ok(result)
+        });
+        tree.flush_observer_invalidations();
+        result
     }
     /// Revalidates the original reply, retaining it for retry if publication
     /// fails. Never snapshots focus from an open confirmation dialog.
@@ -228,7 +287,7 @@ impl<R> RouteHost<R> {
         receipt: PendingLeaveReceipt,
         action_deliverable: bool,
         event_route_preserved: bool,
-        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R),
+        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError>
     where
         M: IntoIterator<Item = &'m mut MountedBlueprint>,
@@ -236,31 +295,37 @@ impl<R> RouteHost<R> {
         let RouteOutlet {
             tree,
             store,
+            controls,
             mounts,
             surface,
             scope_root,
         } = outlet;
-        let prepared = self.confirm_with_receipt(
-            tree,
-            receipt,
-            action_deliverable && surface == receipt.surface,
-            event_route_preserved,
-        );
-        let result = Self::publish(prepared, tree, store, mounts, project)?;
-        if matches!(result, NavigationOutcome::Committed { .. }) {
-            self.after_commit(tree, surface, scope_root);
-        }
-        Ok(result)
+        let result = tree.defer_observer_invalidations(|tree| {
+            let prepared = self.confirm_with_receipt(
+                tree,
+                receipt,
+                action_deliverable && surface == receipt.surface,
+                event_route_preserved,
+            );
+            let result = Self::publish(prepared, tree, store, controls, mounts, project)?;
+            if matches!(result, NavigationOutcome::Committed { .. }) {
+                self.after_commit(tree, surface, scope_root);
+            }
+            Ok(result)
+        });
+        tree.flush_observer_invalidations();
+        result
     }
     fn publish<'m>(
         prepared: NavigationPreparation<'_, R>,
         tree: &mut UiTree,
         store: &mut DataStore,
+        controls: &mut BaseRuntime,
         mounts: impl IntoIterator<Item = &'m mut MountedBlueprint>,
-        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R),
+        project: impl FnOnce(&mut DataStore, NavigationEntryId, &R) -> Result<(), BlueprintError>,
     ) -> Result<NavigationOutcome<R>, BlueprintError> {
         if let NavigationPreparation::Ready(tx) = &prepared {
-            store.try_publish_projection_flush(tree, mounts, |store| {
+            flush_projection(tree, store, controls, mounts, |store| {
                 project(store, tx.destination_id(), tx.destination())
             })?;
         }

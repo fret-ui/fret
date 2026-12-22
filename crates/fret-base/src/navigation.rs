@@ -10,7 +10,7 @@ use fret_core::{
 mod limits;
 mod publication;
 mod restore;
-pub use limits::{RouteBranches, RouteLimitError, RouteLimits};
+pub use limits::{RouteBranchMut, RouteBranches, RouteLimitError, RouteLimits};
 pub use publication::{PendingLeaveReceipt, RouteOutlet};
 use restore::DeferredRestore;
 pub use restore::{RestorePolicy, ScrollRestore};
@@ -69,6 +69,7 @@ pub struct RouteHost<R> {
     branch_cap: usize,
     requests: usize,
     seat: SeatId,
+    origin: Option<(TreeId, SeatStamp)>,
     receipt: Option<PendingLeaveReceipt>,
     restore: Option<DeferredRestore>,
 }
@@ -84,6 +85,7 @@ impl<R> RouteHost<R> {
             branch_cap: usize::MAX,
             requests: 0,
             seat: SeatId::PRIMARY,
+            origin: None,
             receipt: None,
             restore: None,
         }
@@ -116,8 +118,21 @@ impl<R> RouteHost<R> {
     }
     /// Binds input and restoration to a seat.
     pub fn with_seat(mut self, seat: SeatId) -> Self {
-        self.seat = seat;
+        self.set_seat(seat);
         self
+    }
+    /// Rebinding retires consent and restore work from the old seat.
+    pub fn set_seat(&mut self, seat: SeatId) {
+        if self.seat != seat {
+            self.cancel_pending();
+            self.restore = None;
+            self.seat = seat;
+        }
+    }
+    /// Changes restoration without replacing the stack or its limits.
+    pub fn set_restore(&mut self, policy: RestorePolicy) {
+        self.restore = None;
+        self.policy = policy;
     }
     /// Resets the request allowance.
     pub fn begin_frame(&mut self) {
@@ -222,6 +237,24 @@ impl<R> RouteHost<R> {
         if let Err(error) = self.admit_request(&intent, payload_bytes) {
             return NavigationPreparation::Rejected(error);
         }
+        if self.stack.pending().is_none() {
+            self.origin = None;
+        }
+        self.stack.prepare(intent)
+    }
+    /// Reserves a request with authority to bind a prompt on this tree and seat generation.
+    pub fn prepare_request_on(
+        &mut self,
+        tree: &UiTree,
+        intent: NavigationIntent<R>,
+        payload_bytes: usize,
+    ) -> NavigationPreparation<'_, R> {
+        if let Err(error) = self.admit_request(&intent, payload_bytes) {
+            return NavigationPreparation::Rejected(error);
+        }
+        if self.stack.pending().is_none() {
+            self.origin = Some((tree.id(), tree.seat_stamp(self.seat)));
+        }
         self.stack.prepare(intent)
     }
     fn admit_request(
@@ -264,10 +297,26 @@ impl<R> RouteHost<R> {
         if self.view().pending() {
             return BackDisposition::AwaitingConfirmation;
         }
-        match self.prepare_back().finish() {
+        Self::back_result(self.prepare_back().finish())
+    }
+    /// Handles Back and captures the seat generation before a prompt can be delayed.
+    pub fn try_back_disposition_on(&mut self, tree: &UiTree) -> BackDisposition {
+        if self.view().pending() {
+            return BackDisposition::AwaitingConfirmation;
+        }
+        let intent = if self.back == BackPolicy::History {
+            NavigationIntent::GoBack
+        } else {
+            NavigationIntent::Pop
+        };
+        Self::back_result(self.prepare_request_on(tree, intent, 0).finish())
+    }
+    fn back_result(result: NavigationOutcome<R>) -> BackDisposition {
+        match result {
             NavigationOutcome::Committed { .. } => BackDisposition::Handled,
             NavigationOutcome::AwaitingConfirmation { .. } => BackDisposition::AwaitingConfirmation,
-            _ => BackDisposition::Unhandled,
+            NavigationOutcome::NoOp => BackDisposition::Unhandled,
+            _ => BackDisposition::Blocked,
         }
     }
     /// Withdraws outstanding consent without discarding edits.

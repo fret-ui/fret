@@ -35,7 +35,14 @@ fn guarded(tree: &mut UiTree, root: NodeId, seat: SeatId) -> RouteHost<i32> {
     host.update_guard(LeaveGuard::dirty("edit"), DraftRevision::new(1));
     let result = host
         .request_and_publish(
-            RouteOutlet::new(tree, &mut DataStore::new(), [], root, root),
+            RouteOutlet::new(
+                tree,
+                &mut DataStore::new(),
+                &mut fret_base::BaseRuntime::default(),
+                [],
+                root,
+                root,
+            ),
             Replace(2),
             4,
             |_, _, _| panic!(),
@@ -454,7 +461,14 @@ export component Main() {
     host.update_guard(LeaveGuard::dirty("edit"), DraftRevision::new(2));
     let result = host
         .confirm_pending_and_publish(
-            RouteOutlet::new(&mut tree, &mut store, [&mut mount], root, root),
+            RouteOutlet::new(
+                &mut tree,
+                &mut store,
+                &mut fret_base::BaseRuntime::default(),
+                [&mut mount],
+                root,
+                root,
+            ),
             old,
             true,
             true,
@@ -473,12 +487,20 @@ export component Main() {
     ));
     let error = host
         .confirm_pending_and_publish(
-            RouteOutlet::new(&mut tree, &mut store, [&mut mount], root, root),
+            RouteOutlet::new(
+                &mut tree,
+                &mut store,
+                &mut fret_base::BaseRuntime::default(),
+                [&mut mount],
+                root,
+                root,
+            ),
             fresh,
             true,
             true,
             |store, _, _| {
                 assert!(store.set(rows, UiValue::from(vec![1_i64.into(), 2_i64.into()])));
+                Ok(())
             },
         )
         .unwrap_err();
@@ -489,13 +511,21 @@ export component Main() {
     assert_eq!(store.get(rows), Some(&initial));
     let mut projected = None;
     host.confirm_pending_and_publish(
-        RouteOutlet::new(&mut tree, &mut store, [&mut mount], root, root),
+        RouteOutlet::new(
+            &mut tree,
+            &mut store,
+            &mut fret_base::BaseRuntime::default(),
+            [&mut mount],
+            root,
+            root,
+        ),
         fresh,
         true,
         true,
         |store, id, route| {
             projected = Some(id);
             assert!(store.set(rows, UiValue::from(vec![i64::from(*route).into()])));
+            Ok(())
         },
     )
     .unwrap();
@@ -514,10 +544,10 @@ fn branch_confirmation_rechecks_headroom_consumed_by_a_peer() {
     let mut tabs =
         RouteBranches::new(1, 10).with_limits(RouteLimits::default().with_max_total_entries(3));
     tabs.register_branch(2, 20).unwrap();
-    let first = tabs.active_mut();
+    let mut first = tabs.active_mut();
     first.update_guard(LeaveGuard::dirty("unsaved"), DraftRevision::new(1));
     assert!(matches!(
-        first.prepare_request(Reset(vec![11, 12]), 0),
+        first.prepare_request_on(&tree, Reset(vec![11, 12]), 0),
         NavigationPreparation::AwaitingConfirmation { .. }
     ));
     let receipt = *first.bind_pending(&tree, root).unwrap();
@@ -568,10 +598,17 @@ fn atomic_history_restores_only_the_bound_seat_and_bounded_names() {
         );
     let from = host.view().entry();
     host.request_and_publish(
-        RouteOutlet::new(&mut tree, &mut store, [], root, root),
+        RouteOutlet::new(
+            &mut tree,
+            &mut store,
+            &mut fret_base::BaseRuntime::default(),
+            [],
+            root,
+            root,
+        ),
         Push(1),
         0,
-        |_, _, _| {},
+        |_, _, _| Ok(()),
     )
     .unwrap();
     let snapshot = host.stack().entry(from).unwrap().restorable();
@@ -580,10 +617,17 @@ fn atomic_history_restores_only_the_bound_seat_and_bounded_names() {
     assert!(snapshot.scroll_offsets().is_empty());
     tree.clear_focus_for_seat(seat);
     host.request_and_publish(
-        RouteOutlet::new(&mut tree, &mut store, [], root, root),
+        RouteOutlet::new(
+            &mut tree,
+            &mut store,
+            &mut fret_base::BaseRuntime::default(),
+            [],
+            root,
+            root,
+        ),
         GoBack,
         0,
-        |_, _, _| {},
+        |_, _, _| Ok(()),
     )
     .unwrap();
     assert!(host.restore_after_layout(&mut tree, root, root));
@@ -665,7 +709,7 @@ mod inspector {
         assert_eq!(host.view().entry(), ids[3]);
         host.update_guard(LeaveGuard::dirty("Texture import"), DraftRevision::new(2));
         assert!(matches!(
-            host.prepare_back(),
+            host.prepare_request_on(&tree, GoBack, 0),
             NavigationPreparation::AwaitingConfirmation { .. }
         ));
         let stale = *host.bind_pending(&tree, root).unwrap();
@@ -881,4 +925,268 @@ export component Main() {
     ));
     assert_eq!(host.view().route(), &1);
     assert!(host.view().pending());
+}
+
+#[test]
+fn delayed_binding_cannot_adopt_a_reused_seat() {
+    let (mut tree, root, editor) = page();
+    let seat = SeatId(1);
+    assert!(tree.set_focus_for_seat(root, seat, editor));
+    let mut host = RouteHost::new(0).with_seat(seat);
+    host.prepare_request(Push(1), 0).finish();
+    host.update_guard(LeaveGuard::dirty("draft"), DraftRevision::new(1));
+    assert_eq!(
+        host.try_back_disposition_on(&tree),
+        BackDisposition::AwaitingConfirmation
+    );
+    let stamp = tree.seat_stamp(seat);
+    tree.retire_input_seat(seat);
+    assert!(tree.set_focus_for_seat(root, seat, editor));
+    assert_ne!(tree.seat_stamp(seat), stamp);
+    assert!(host.bind_pending(&tree, root).is_none());
+    assert!(!host.view().pending());
+    assert_eq!(
+        host.try_back_disposition(),
+        BackDisposition::AwaitingConfirmation
+    );
+    assert!(host.bind_pending(&tree, root).is_none());
+}
+
+#[test]
+fn configuring_branch_preserves_tightened_limits_and_peer_headroom() {
+    let mut tabs = RouteBranches::new(1, 10);
+    tabs.register_branch(2, 20).unwrap();
+    let limits = RouteLimits::default()
+        .with_max_total_entries(2)
+        .with_max_route_payload_bytes(1);
+    tabs.tighten_limits(limits);
+    let mut host = tabs.branch_mut(&2).unwrap();
+    host.set_seat(SeatId(2));
+    host.set_restore(RestorePolicy::default().focus_by_key());
+    for bytes in [2, 1] {
+        assert!(matches!(
+            host.prepare_request(Push(21), bytes),
+            NavigationPreparation::Rejected(NavigationError::LimitExceeded(_))
+        ));
+    }
+    assert_eq!(tabs.branch(&2).unwrap().limits(), limits);
+    assert_eq!(tabs.total_entries(), 2);
+}
+
+#[test]
+fn deferred_focus_rejects_a_replacement_with_the_same_key() {
+    let (mut tree, root, editor) = page();
+    let mut host = RouteHost::new(0).with_restore(RestorePolicy::default().focus_by_key());
+    assert!(tree.set_focus_in(root, editor));
+    host.capture_outgoing(&tree, root);
+    tree.clear_focus_for_seat(SeatId::PRIMARY);
+    host.queue_restore(&tree, root, root);
+    assert!(tree.remove_subtree(editor));
+    let replacement = child(&mut tree, root, "edit");
+    assert!(!host.restore_after_layout(&mut tree, root, root));
+    assert_ne!(tree.focused(), Some(replacement));
+}
+
+#[test]
+fn checked_projection_rolls_back_earlier_paths_on_rejection() {
+    let (mut tree, root, _) = page();
+    let mut store = DataStore::new();
+    let entry = store.path("nav.entry");
+    let route = store.path("nav.route");
+    assert!(store.try_set(entry, 1_i64.into()).unwrap());
+    assert!(!store.try_set(entry, 1_i64.into()).unwrap());
+    let rev = store.value_revision();
+    let mut host = RouteHost::new(1);
+    host.request_and_publish(
+        RouteOutlet::new(
+            &mut tree,
+            &mut store,
+            &mut fret_base::BaseRuntime::default(),
+            [],
+            root,
+            root,
+        ),
+        Push(2),
+        0,
+        |store, _, _| {
+            assert!(store.try_set(entry, 2_i64.into())?);
+            store.try_set(route, f64::NAN.into())?;
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(store.get(entry), Some(&1_i64.into()));
+    assert_eq!(store.value_revision(), rev);
+    assert_eq!(host.view().route(), &1);
+    assert_eq!(host.view().len(), 1);
+}
+
+fn observer_panics_after_commit(confirm: bool) {
+    use fret_core::observe::{CoreFrameStats, UiObserver};
+    struct Panic;
+    impl UiObserver for Panic {
+        fn on_frame(&self, _: CoreFrameStats) {}
+        fn on_occupant_retired(&self, _: fret_core::OccupantId) {
+            panic!("observer");
+        }
+    }
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut controls = fret_base::BaseRuntime::default();
+    let path = store.path("rows");
+    let rows = |i: i64| UiValue::from(vec![i.into()]);
+    assert!(store.set(path, rows(1)));
+    let mut mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(
+                r#"@fret(1)
+extern readonly rows: List<Int>
+export component Main() { col { for item in rows key item { text("row") } } }"#,
+            )
+            .unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let mut host = if confirm {
+        guarded(&mut tree, root, SeatId::PRIMARY)
+    } else {
+        RouteHost::new(1)
+    };
+    tree.set_observer(Some(std::sync::Arc::new(Panic)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outlet = RouteOutlet::new(
+            &mut tree,
+            &mut store,
+            &mut controls,
+            [&mut mount],
+            root,
+            root,
+        );
+        let project = |store: &mut DataStore, _, _: &i32| store.try_set(path, rows(2)).map(|_| ());
+        if let Some(receipt) = host.pending_receipt().copied() {
+            host.confirm_pending_and_publish(outlet, receipt, true, true, project)
+        } else {
+            host.request_and_publish(outlet, Push(2), 0, project)
+        }
+    }));
+    assert!(result.is_err());
+    assert_eq!(store.get(path), Some(&rows(2)));
+    assert_eq!(host.view().route(), &2);
+    assert_eq!(host.view().len(), if confirm { 1 } else { 2 });
+    assert!(!host.view().pending());
+}
+#[test]
+fn push_is_complete_before_observer_panic() {
+    observer_panics_after_commit(false);
+}
+#[test]
+fn confirmation_is_complete_before_observer_panic() {
+    observer_panics_after_commit(true);
+}
+
+#[test]
+fn route_admission_rejects_tree_row_missing_item_export() {
+    const SCENE: &str = r#"
+@fret(1)
+tokens RowTokens as row_tokens { opacity: Number = 1.0 }
+action inscribe(key: String, label: String) = "inscribe"
+component Ledger() wraps headless::TreeView {
+    event rename(key: String, label: String)
+    event drop(sources: List<String>, target: String, zone: String)
+    event delete(List<String>)
+    event activate(String)
+    event expand(key: String, expanded: Bool)
+    event select(List<String>)
+    tree_view(key: "ledger", row_height: 20, w: 184px, h: 80px) { slot }
+}
+export component SeedLedger() {
+    Ledger &ledger {
+        on rename(key: row, label: label) => emit inscribe(key: row, label: label)
+        scroll_view &cabinet(key: "cabinet", w: 184px, h: 80px, axis: .y) {
+            host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content
+        }
+    }
+}
+"#;
+
+    const ROW_TEMPLATE: &str = r#"
+@fret(1)
+tokens RowTokens as row_tokens { opacity: Number = 1.0 }
+export component HerbariumSlip() {
+    state row_key: String = ""
+    state label: String = ""
+    row &leaf_mat(key: "leaf_mat", w: 184px, h: 20px, opacity: $row_tokens.opacity) as export part item {
+        row &hinge(key: "hinge", w: 16px, h: 20px) as export part trigger
+        row &paper(key: "paper", w: 140px, h: 20px) {
+            text &species(label, key: "species", w: 70px)
+            text &inscription("", key: "inscription", w: 70px, h: 20px) as export part input
+        }
+    }
+}
+"#;
+
+    let row = &ROW_TEMPLATE[ROW_TEMPLATE.find("export component").unwrap()..];
+    let source = SCENE
+        .replace("@fret(1)", "@fret(1)\nextern readonly skin: String")
+        .replace("row_height: 20", "row_height: 20, row_template: skin")
+        + row
+        + &row
+            .replace("HerbariumSlip", "BrokenSlip")
+            .replace("as export part item", "as export part other");
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let skin = store.path("skin");
+    assert!(store.set(skin, "HerbariumSlip".into()));
+    let mut controls = fret_base::BaseRuntime::default();
+    let mut mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(&source).unwrap(),
+            "SeedLedger",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let ledger = crate::fixture::find_by_key(&tree, &store, &mount, root, "ledger").unwrap();
+    let id = controls.control(ledger).unwrap();
+    let key = fret_core::behaviors::RowKey::from("row");
+    controls
+        .set_tree_view_rows(
+            &mut tree,
+            &mut store,
+            id,
+            [fret_base::TreeRow::new(key.clone(), "Chicory")],
+        )
+        .unwrap();
+    let row_node = controls.tree_view(id).unwrap().row_node(&key).unwrap();
+    let rev = store.value_revision();
+    let mut host = RouteHost::new(1);
+    let error = host
+        .request_and_publish(
+            RouteOutlet::new(
+                &mut tree,
+                &mut store,
+                &mut controls,
+                [&mut mount],
+                root,
+                root,
+            ),
+            Push(2),
+            0,
+            |store, _, _| store.try_set(skin, "BrokenSlip".into()).map(|_| ()),
+        )
+        .unwrap_err();
+    assert!(error.message.contains("item"), "{error}");
+    assert_eq!(host.view().route(), &1);
+    assert_eq!(store.value_revision(), rev);
+    assert_eq!(
+        controls.tree_view(id).unwrap().row_node(&key),
+        Some(row_node)
+    );
+    assert_eq!(store.get(skin), Some(&"HerbariumSlip".into()));
 }

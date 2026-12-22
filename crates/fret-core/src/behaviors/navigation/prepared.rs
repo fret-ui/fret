@@ -85,6 +85,11 @@ impl<'a, R> PreparedNavigation<'a, R> {
             }
             other => Change::Existing(other),
         };
+        if !matches!(change, Change::Reset { .. }) {
+            stack
+                .retired
+                .reserve(stack.entries.len() - plan.retained.len());
+        }
         NavigationPreparation::Ready(Self {
             stack,
             plan,
@@ -119,20 +124,35 @@ impl<'a, R> PreparedNavigation<'a, R> {
     /// Applies the reserved change without allocating or rechecking guards.
     pub fn commit(mut self) -> NavigationOutcome<R> {
         let previous = Some(self.from_entry());
-        self.rollback = None;
-        self.stack.pending = None;
+        // Keep every user-owned value alive until the new cursor is valid.
+        let _rollback = self.rollback.take();
+        let _pending = self.stack.pending.take();
         let change = self.take_change();
         let entries = &mut self.stack.entries;
-        match change {
-            Change::Push(entry) | Change::Replace(entry) => {
-                entries.truncate(self.plan.retained.end);
-                entries.drain(..self.plan.retained.start);
-                entries.push(entry);
-            }
-            Change::Reset { entries: new, .. } => *entries = new,
-            Change::Existing(_) => entries.truncate(self.plan.retained.end),
+        if !matches!(change, Change::Reset { .. }) {
+            self.stack
+                .retired
+                .extend(entries.drain(self.plan.retained.end..));
+            self.stack
+                .retired
+                .extend(entries.drain(..self.plan.retained.start));
         }
+        let _prefix = match change {
+            Change::Push(entry) | Change::Replace(entry) => {
+                entries.push(entry);
+                None
+            }
+            Change::Reset {
+                entries: new,
+                prefix,
+            } => {
+                self.stack.retired = mem::replace(entries, new);
+                Some(prefix)
+            }
+            Change::Existing(_) => None,
+        };
         self.stack.cursor = self.plan.cursor;
+        self.stack.retired.clear();
         NavigationOutcome::Committed {
             previous,
             current: self.stack.current().id(),

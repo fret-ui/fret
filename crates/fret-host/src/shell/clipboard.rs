@@ -99,6 +99,9 @@ impl ClipboardOffer {
         encoded: &'a mut Vec<u8>,
     ) -> Result<Vec<(&'a str, &'a [u8])>, ClipboardError> {
         let mut representations = Vec::new();
+        if let Some(text) = &self.text {
+            representations.push(("text/plain", text.as_bytes()));
+        }
         if let Some((mime, bytes)) = &self.binary {
             representations.push((mime.as_str(), bytes.as_slice()));
         }
@@ -114,9 +117,6 @@ impl ClipboardOffer {
         }
         if let Some(html) = &self.html {
             representations.push(("text/html", html.as_bytes()));
-        }
-        if let Some(text) = &self.text {
-            representations.push(("text/plain", text.as_bytes()));
         }
         Ok(representations)
     }
@@ -151,6 +151,7 @@ fn candidate(format: &str) -> Result<Cow<'_, str>, ClipboardError> {
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn probe_formats(candidates: &[&str], mut has: impl FnMut(&str) -> bool) -> Vec<String> {
     let mut found = Vec::new();
     for name in candidates.iter().filter_map(|name| candidate(name).ok()) {
@@ -159,6 +160,51 @@ fn probe_formats(candidates: &[&str], mut has: impl FnMut(&str) -> bool) -> Vec<
         }
     }
     found
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn snapshot_formats<T>(
+    candidates: &[&str],
+    snapshot: impl FnOnce() -> Result<T, ClipboardError>,
+    mut contains: impl FnMut(&T, &str) -> Result<bool, ClipboardError>,
+) -> Result<Vec<String>, ClipboardError> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = snapshot()?;
+    let mut seen = std::collections::HashSet::new();
+    let mut available = Vec::new();
+    for mime in candidates.iter().filter_map(|name| candidate(name).ok()) {
+        if !seen.insert(mime.clone()) {
+            continue;
+        }
+        let aliases: &[&str] = match mime.as_ref() {
+            "text/plain" => &[
+                "text/plain",
+                "text/plain;charset=utf-8",
+                "text/plain;charset=UTF-8",
+                "UTF8_STRING",
+                "STRING",
+                "TEXT",
+            ],
+            "image/*" => &["image/png"],
+            other => &[other],
+        };
+        for alias in aliases {
+            if contains(&names, alias)? {
+                available.push(mime.into_owned());
+                break;
+            }
+        }
+    }
+    Ok(available)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn wayland_plain_aliases(formats: &[(&str, &[u8])]) -> bool {
+    formats
+        .first()
+        .is_some_and(|(mime, _)| *mime == "text/plain")
 }
 
 fn limit_text(mut text: String, limit: usize) -> String {
@@ -276,7 +322,14 @@ impl fmt::Debug for ClipboardService {
 impl ClipboardService {
     /// Lists available types in preference order, skipping invalid or unavailable names.
     pub fn available_formats(&mut self, candidates: &[&str]) -> Vec<String> {
-        probe_formats(candidates, |mime| self.has_format(mime).unwrap_or(false))
+        #[cfg(target_os = "linux")]
+        {
+            self.mime.available(candidates).unwrap_or_default()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            probe_formats(candidates, |mime| self.has_format(mime).unwrap_or(false))
+        }
     }
 
     /// Probes native type metadata without requesting the clipboard payload.
@@ -284,7 +337,7 @@ impl ClipboardService {
         let mime = candidate(mime)?;
         #[cfg(target_os = "linux")]
         {
-            self.mime.has(&mime)
+            self.mime.available(&[&mime]).map(|names| !names.is_empty())
         }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
@@ -342,7 +395,7 @@ impl ClipboardService {
         negotiate(preferred, max_bytes, |mime, limit| match mime {
             "text/plain" => self.get_text().map(ClipboardPayload::Text),
             "text/html" => self.get_html().map(ClipboardPayload::Html),
-            "image/*" => self.get_image().map(ClipboardPayload::Image),
+            "image/*" => self.get_image_limited(limit).map(ClipboardPayload::Image),
             mime => self
                 .get_mime_limited(mime, limit)
                 .map(|bytes| ClipboardPayload::Binary {
@@ -375,13 +428,34 @@ impl ClipboardService {
 
     /// Offers HTML with an optional plain-text alternative in the same clipboard item.
     pub fn set_html(&mut self, html: &str, plain_text: Option<&str>) -> Result<(), ClipboardError> {
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut formats = Vec::new();
+            if let Some(text) = plain_text {
+                formats.push(("text/plain", text.as_bytes()));
+            }
+            formats.push(("text/html", html.as_bytes()));
+            return self.mime.set_all(&formats);
+        }
         self.standard()?
             .set_html(html, plain_text)
             .map_err(standard_error)
     }
 
     pub fn get_image(&mut self) -> Result<ClipboardImage, ClipboardError> {
+        self.get_image_limited(usize::MAX)
+    }
+
+    fn get_image_limited(&mut self, limit: usize) -> Result<ClipboardImage, ClipboardError> {
+        #[cfg(target_os = "macos")]
+        if let Some(image) = pasteboard_png(limit, |name| native_mime::get(name, usize::MAX))? {
+            return Ok(image);
+        }
+        // arboard reads public.tiff on macOS.
         let image = self.standard()?.get_image().map_err(standard_error)?;
+        if image.bytes.len() > limit {
+            return Err(ClipboardError::PayloadTooLarge);
+        }
         ClipboardImage::from_native(image)
     }
 
@@ -518,8 +592,63 @@ fn mime_name(value: &str) -> Result<Cow<'_, str>, ClipboardError> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+const IMAGE_TYPES: [&str; 2] = ["public.png", "public.tiff"];
+
+#[cfg(any(target_os = "macos", test))]
+fn pasteboard_png(
+    limit: usize,
+    read: impl FnOnce(&str) -> Result<Vec<u8>, ClipboardError>,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let [png, _tiff] = IMAGE_TYPES;
+    match read(png).and_then(|bytes| decode_png(&bytes, limit)) {
+        Ok(image) => Ok(Some(image)),
+        Err(ClipboardError::InvalidImage | ClipboardError::ContentUnavailable) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn decode_png(bytes: &[u8], limit: usize) -> Result<ClipboardImage, ClipboardError> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder
+        .read_info()
+        .map_err(|_| ClipboardError::InvalidImage)?;
+    let (width, height) = reader.info().size();
+    let len = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(ClipboardError::PayloadTooLarge)? as usize;
+    if len > limit {
+        return Err(ClipboardError::PayloadTooLarge);
+    }
+    let mut pixels = vec![0; len];
+    let frame = reader
+        .next_frame(&mut pixels)
+        .map_err(|_| ClipboardError::InvalidImage)?;
+    if (frame.width, frame.height) != (width, height) || frame.bit_depth != png::BitDepth::Eight {
+        return Err(ClipboardError::InvalidImage);
+    }
+    // Expand backwards in the same allocation so the RGBA budget also caps the output buffer.
+    let channels = frame.color_type.samples();
+    for i in (0..len / 4).rev() {
+        let pixel = &pixels[i * channels..][..channels];
+        let rgba = match pixel {
+            [gray] => [*gray, *gray, *gray, 255],
+            [gray, a] => [*gray, *gray, *gray, *a],
+            [r, g, b] => [*r, *g, *b, 255],
+            [_, _, _, _] => break,
+            _ => return Err(ClipboardError::InvalidImage),
+        };
+        pixels[i * 4..][..4].copy_from_slice(&rgba);
+    }
+    ClipboardImage::new(width, height, pixels)
+}
+
 #[cfg(target_os = "macos")]
 mod native_mime {
+    use super::IMAGE_TYPES;
     use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
     use objc2_app_kit::{NSPasteboard, NSPasteboardItem};
     use objc2_foundation::{NSArray, NSData, NSString};
@@ -551,7 +680,7 @@ mod native_mime {
             Ok(match mime {
                 "text/plain" => contains("public.utf8-plain-text"),
                 "text/html" => contains("public.html"),
-                "image/*" => contains("public.png") || contains("public.tiff"),
+                "image/*" => IMAGE_TYPES.into_iter().any(contains),
                 other => contains(other),
             })
         })
@@ -564,7 +693,7 @@ mod native_mime {
                 let name = match mime {
                     "text/plain" => "public.utf8-plain-text",
                     "text/html" => "public.html",
-                    "image/png" => "public.png",
+                    "image/png" => IMAGE_TYPES[0],
                     other => other,
                 };
                 let data = NSData::with_bytes(bytes);
@@ -592,7 +721,7 @@ mod windows_mime {
 
     use super::ClipboardError;
 
-    // A u64 and the MIME name, with room for native allocation padding.
+    // One custom label and optional PNG plus their lengths fit in 512 padded bytes.
     const LENGTH_RECORD_MAX: usize =
         (size_of::<u64>() + 2 * super::MIME_LABEL_MAX + 1).next_power_of_two();
     pub(super) const PAYLOAD_PADDING_MAX: usize = 4096;
@@ -606,7 +735,9 @@ mod windows_mime {
     }
 
     pub(super) fn length_record(mime: &str, len: usize) -> Vec<u8> {
-        let mut record = (len as u64).to_le_bytes().to_vec();
+        // Each representation carries a byte-counted MIME label and logical size.
+        let mut record = vec![mime.len() as u8];
+        record.extend_from_slice(&(len as u64).to_le_bytes());
         record.extend_from_slice(mime.as_bytes());
         record
     }
@@ -628,12 +759,23 @@ mod windows_mime {
     }
 
     fn logical_size(mime: &str, record: &[u8]) -> Option<usize> {
-        let (len, name) = record.split_first_chunk::<8>()?;
-        let padding = name.strip_prefix(mime.as_bytes())?;
-        if padding.iter().any(|&byte| byte != 0) {
-            return None;
+        let mut rest = record;
+        let mut found = None;
+        while let Some((&size, bytes)) = rest.split_first() {
+            if size == 0 {
+                return bytes.iter().all(|&b| b == 0).then_some(found).flatten();
+            }
+            let (len, labels) = bytes.split_first_chunk::<8>()?;
+            let (name, tail) = labels.split_at_checked(size as usize)?;
+            if name.eq_ignore_ascii_case(mime.as_bytes()) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(usize::try_from(u64::from_le_bytes(*len)).ok()?);
+            }
+            rest = tail;
         }
-        usize::try_from(u64::from_le_bytes(*len)).ok()
+        found
     }
 
     pub(super) fn read_payload(
@@ -673,7 +815,7 @@ mod native_mime {
 
     use super::{ClipboardError, native_error, windows_mime};
 
-    const LENGTH_FORMAT: &str = "Fret Clipboard MIME Length v1";
+    const LENGTH_FORMAT: &str = "Fret Clipboard MIME Length v2";
 
     fn format_id(name: &str) -> Result<u32, ClipboardError> {
         register_format(&windows_mime::registration_name(name))
@@ -731,6 +873,7 @@ mod native_mime {
         let owner = HWND::GetActiveWindow().map_or_else(std::ptr::null_mut, |owner| owner.ptr());
         let _opened = Clipboard::new_attempts_for(owner, 10).map_err(native_error)?;
         raw::empty().map_err(native_error)?;
+        let mut lengths = Vec::new();
         for &(mime, bytes) in formats {
             match mime {
                 "text/plain" if standard => {
@@ -749,13 +892,13 @@ mod native_mime {
                     if standard && mime == "image/png" {
                         raw::set_without_clear(format_id("PNG")?, payload).map_err(native_error)?;
                     }
-                    if formats.first().is_some_and(|first| first.0 == mime) {
-                        let record = windows_mime::length_record(mime, bytes.len());
-                        raw::set_without_clear(format_id(LENGTH_FORMAT)?, &record)
-                            .map_err(native_error)?;
-                    }
+                    lengths.extend(windows_mime::length_record(mime, bytes.len()));
                 }
             }
+        }
+        // The offer has at most one custom MIME label (255 bytes) plus image/png.
+        if !lengths.is_empty() {
+            raw::set_without_clear(format_id(LENGTH_FORMAT)?, &lengths).map_err(native_error)?;
         }
         Ok(())
     }
@@ -1233,65 +1376,66 @@ mod linux {
             self.set_all(&[(mime, bytes)])
         }
 
-        pub(super) fn has(&mut self, mime: &str) -> Result<bool, ClipboardError> {
-            let aliases: &[&str] = match mime {
-                "text/plain" => &[
-                    "text/plain",
-                    "text/plain;charset=utf-8",
-                    "text/plain;charset=UTF-8",
-                    "UTF8_STRING",
-                    "STRING",
-                    "TEXT",
-                ],
-                "image/*" => &["image/png"],
-                other => &[other],
-            };
+        pub(super) fn available(
+            &mut self,
+            candidates: &[&str],
+        ) -> Result<Vec<String>, ClipboardError> {
             match self.backend()? {
-                Backend::Wayland => match paste::get_mime_types(
-                    paste::ClipboardType::Regular,
-                    paste::Seat::Unspecified,
-                ) {
-                    Ok(names) => Ok(aliases.iter().any(|&name| names.contains(name))),
-                    Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => Ok(false),
-                    Err(error) => Err(native_error(error)),
-                },
-                Backend::X11(clipboard) => {
-                    let data = match read_x11(&clipboard.reader, "TARGETS", 64 * 1024) {
-                        Ok(data) => data,
-                        Err(ClipboardError::ContentUnavailable) => return Ok(false),
-                        Err(error) => return Err(error),
-                    };
-                    for name in aliases {
-                        let id = atom(&clipboard.reader.connection, true, name)?;
-                        if id != NONE && data.chunks_exact(4).any(|chunk| chunk == id.to_ne_bytes())
-                        {
-                            return Ok(true);
+                Backend::Wayland => super::snapshot_formats(
+                    candidates,
+                    || match paste::get_mime_types(
+                        paste::ClipboardType::Regular,
+                        paste::Seat::Unspecified,
+                    ) {
+                        Ok(names) => Ok(names),
+                        Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => {
+                            Ok(Default::default())
                         }
-                    }
-                    Ok(false)
-                }
+                        Err(error) => Err(native_error(error)),
+                    },
+                    |names, name| Ok(names.contains(name)),
+                ),
+                Backend::X11(clipboard) => super::snapshot_formats(
+                    candidates,
+                    || match read_x11(&clipboard.reader, "TARGETS", 64 * 1024) {
+                        Ok(data) => Ok(data
+                            .chunks_exact(4)
+                            .map(|chunk| u32::from_ne_bytes(chunk.try_into().unwrap()))
+                            .collect::<std::collections::HashSet<_>>()),
+                        Err(ClipboardError::ContentUnavailable) => Ok(Default::default()),
+                        Err(error) => Err(error),
+                    },
+                    |targets, name| {
+                        let id = atom(&clipboard.reader.connection, true, name)?;
+                        Ok(id != NONE && targets.contains(&id))
+                    },
+                ),
             }
         }
 
         pub(super) fn set_all(&mut self, formats: &[(&str, &[u8])]) -> Result<(), ClipboardError> {
             match self.backend()? {
                 Backend::X11(clipboard) => clipboard.write(formats),
-                Backend::Wayland => copy::Options::new()
-                    .copy_multi(
-                        formats
-                            .iter()
-                            .map(|&(name, bytes)| copy::MimeSource {
-                                source: copy::Source::Bytes(bytes.into()),
-                                mime_type: copy::MimeType::Specific(name.to_owned()),
-                            })
-                            .collect(),
-                    )
-                    .map_err(|error| match error {
-                        copy::Error::MissingProtocol { .. } => {
-                            ClipboardError::Unsupported("Wayland data control")
-                        }
-                        error => native_error(error),
-                    }),
+                Backend::Wayland => {
+                    let mut options = copy::Options::new();
+                    options.omit_additional_text_mime_types(!super::wayland_plain_aliases(formats));
+                    options
+                        .copy_multi(
+                            formats
+                                .iter()
+                                .map(|&(name, bytes)| copy::MimeSource {
+                                    source: copy::Source::Bytes(bytes.into()),
+                                    mime_type: copy::MimeType::Specific(name.to_owned()),
+                                })
+                                .collect(),
+                        )
+                        .map_err(|error| match error {
+                            copy::Error::MissingProtocol { .. } => {
+                                ClipboardError::Unsupported("Wayland data control")
+                            }
+                            error => native_error(error),
+                        })
+                }
             }
         }
     }
@@ -1816,11 +1960,110 @@ mod tests {
             .unwrap();
         let mut encoded = Vec::new();
         let formats = offer.representations(&mut encoded).unwrap();
-        assert_eq!(formats[0], ("application/x-color", &[0, 1, 0][..]));
-        assert_eq!(formats[1].0, "image/png");
-        assert!(formats[1].1.starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert_eq!(formats[2], ("text/html", b"<b>red</b>".as_slice()));
-        assert_eq!(formats[3], ("text/plain", b"red".as_slice()));
+        assert_eq!(formats[0], ("text/plain", b"red".as_slice()));
+        assert_eq!(formats[1], ("application/x-color", &[0, 1, 0][..]));
+        assert_eq!(formats[2].0, "image/png");
+        assert!(formats[2].1.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(formats[3], ("text/html", b"<b>red</b>".as_slice()));
+        assert_eq!(
+            decode_png(formats[2].1, 4).unwrap().rgba(),
+            &[255, 0, 0, 128]
+        );
+        assert!(matches!(
+            decode_png(formats[2].1, 3),
+            Err(ClipboardError::PayloadTooLarge)
+        ));
+    }
+
+    #[test]
+    fn pasteboard_png_precedes_tiff_and_obeys_the_decoded_budget() {
+        let image = ClipboardImage::new(1, 1, vec![42, 0, 10, 127]).unwrap();
+        let mixed = ClipboardOffer::new()
+            .with_image(image.clone())
+            .with_text("fallback");
+        let mut bytes = Vec::new();
+        mixed.representations(&mut bytes).unwrap();
+        let read = |name: &str| {
+            assert_eq!(name, "public.png");
+            Ok(bytes.clone())
+        };
+        assert_eq!(pasteboard_png(4, read).unwrap(), Some(image));
+        assert!(matches!(
+            pasteboard_png(3, read),
+            Err(ClipboardError::PayloadTooLarge)
+        ));
+        assert_eq!(
+            pasteboard_png(4, |_| Err(ClipboardError::ContentUnavailable)).unwrap(),
+            None
+        );
+        assert_eq!(pasteboard_png(4, |_| Ok(vec![0])).unwrap(), None);
+    }
+
+    #[test]
+    fn wayland_aliases_only_an_explicit_plain_fallback() {
+        let rich = ClipboardOffer::new()
+            .with_html("<b>red</b>")
+            .with_binary("application/json", b"{}".to_vec())
+            .unwrap();
+        let mut encoded = Vec::new();
+        assert!(!wayland_plain_aliases(
+            &rich.representations(&mut encoded).unwrap()
+        ));
+        let mixed = rich.with_text("red");
+        let formats = mixed.representations(&mut encoded).unwrap();
+        assert!(wayland_plain_aliases(&formats));
+        assert_eq!(formats[0], ("text/plain", b"red".as_slice()));
+    }
+
+    #[test]
+    fn one_targets_snapshot_even_on_failure_or_duplicate_candidates() {
+        let mut reads = 0;
+        let candidates = ["text/html", "text/html", "IMAGE/*", "text/plain", "image/*"];
+        let mut probes = 0;
+        let names = snapshot_formats(
+            &candidates,
+            || {
+                reads += 1;
+                Ok(["image/png", "UTF8_STRING"])
+            },
+            |names, name| {
+                if name == "text/html" {
+                    probes += 1;
+                }
+                Ok(names.contains(&name))
+            },
+        )
+        .unwrap();
+        assert_eq!(names, ["image/*", "text/plain"]);
+        assert_eq!((reads, probes), (1, 1));
+        assert!(
+            snapshot_formats::<()>(
+                &candidates,
+                || {
+                    reads += 1;
+                    Err(ClipboardError::ContentUnavailable)
+                },
+                |_, _| panic!()
+            )
+            .is_err()
+        );
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn windows_secondary_png_uses_its_own_exact_length() {
+        let mut record = windows_mime::length_record("application/x-color", 2);
+        record.extend(windows_mime::length_record("image/png", 3));
+        record.extend([0; 8]);
+        assert_eq!(
+            windows_read("application/x-color", &record, &[3, 0, 0, 0], 2).unwrap(),
+            [3, 0]
+        );
+        assert_eq!(
+            windows_read("image/png", &record, &[1, 2, 0, 0], 3).unwrap(),
+            [1, 2, 0]
+        );
+        assert!(windows_read("image/png", &record, &[1, 2, 0, 1], 3).is_err());
     }
 
     #[test]

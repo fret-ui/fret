@@ -248,7 +248,14 @@ impl App {
         self.ui
             .step(input, &mut self.text, [&mut self.mount])
             .unwrap();
-        self.settings.after_flush(&self.ui.tree, &self.mount);
+        self.settings
+            .after_flush(
+                &mut self.ui.tree,
+                &mut self.ui.store,
+                &mut self.ui.controls,
+                &mut self.mount,
+            )
+            .unwrap();
         self.settings
             .routes
             .restore_after_layout(&mut self.ui.tree, root, root);
@@ -459,4 +466,129 @@ fn repeated_profile_visits_get_distinct_entries_and_occupants() {
     assert!(!occupant.is_live_in(&app.ui.tree));
     app.activate("back");
     assert_eq!(app.settings.routes.view().entry(), first);
+}
+
+#[test]
+fn reload_retires_stale_consent_and_a_new_prompt_can_confirm() {
+    let mut app = App::new();
+    app.dirty_network();
+    app.activate("back");
+    let old = app.settings.prompt.unwrap();
+    let replacement = include_str!("../../ui/settings.fret")
+        .replace("button &discard(", "button &new_discard(")
+        .replace(
+            "on click => emit confirm_leave()",
+            "on click => emit cancel_leave()",
+        );
+    app.ui
+        .controls
+        .reload(
+            &mut app.ui.tree,
+            &mut app.ui.store,
+            &mut app.mount,
+            fret_data::parse_blueprint(&replacement).unwrap(),
+        )
+        .unwrap();
+    app.layout();
+    assert!(app.settings.prompt.is_none());
+    assert!(!app.settings.routes.view().pending());
+    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(true));
+    app.ui
+        .controls
+        .reload(
+            &mut app.ui.tree,
+            &mut app.ui.store,
+            &mut app.mount,
+            fret_data::parse_blueprint(include_str!("../../ui/settings.fret")).unwrap(),
+        )
+        .unwrap();
+    app.layout();
+    app.activate("back");
+    assert_ne!(app.settings.prompt.unwrap().receipt, old.receipt);
+    app.activate("discard");
+    assert_eq!(app.settings.routes.view().route(), &SettingsRoute::Home);
+}
+
+#[test]
+fn mouse_back_during_pointer_capture_does_not_queue_a_command() {
+    use fret_core::input::{CaptureRequest, PointerCapture, PointerPhase};
+    let mut app = App::new();
+    app.activate("profile");
+    let target = app.node("again");
+    assert!(
+        app.ui
+            .tree
+            .capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: PointerId::Mouse,
+                button: PointerButton::Primary,
+                target,
+                pointer_lock: false,
+                cancel_on_escape: true
+            }))
+    );
+    let event = PointerPhase::Down(PointerButton::Back).at(PointerId::Mouse, [10., 10.]);
+    assert!(app.settings.mouse_back(&mut app.ui, &event));
+    let batch = app
+        .ui
+        .publish_with_mount_deltas(&mut app.text, [&mut app.mount], |_, _, _, _| {})
+        .unwrap();
+    assert!(batch.actions.is_empty());
+}
+
+#[test]
+fn mouse_back_yields_to_preedit_and_managed_popovers() {
+    use fret_core::{
+        FocusMode, NodeKind, NodeStyle,
+        behaviors::{Layer, LayerKind, OpenPresentation},
+        input::PointerPhase,
+        text::TextEditConfig,
+    };
+    for composing in [true, false] {
+        let mut app = App::new();
+        app.activate("profile");
+        let root = app.ui.root;
+        let anchor = app.node("again");
+        let tree = &mut app.ui.tree;
+        let node = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("edit".into()),
+                NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        if composing {
+            tree.set_text_input(node, Some(TextEditConfig::default()));
+            assert!(tree.set_focus_in(root, node));
+            assert!(
+                tree.dispatch(
+                    root,
+                    InputEvent::ImePreedit {
+                        text: "draft".into(),
+                        selection_utf16: None
+                    },
+                    Default::default()
+                )
+                .consumed
+            );
+        } else {
+            tree.open_presentation(OpenPresentation::surface(
+                root,
+                Layer::new(node, LayerKind::Popover).with(|l| {
+                    l.anchor = Some(anchor);
+                    l.managed_dismissal = true;
+                    l.dismiss_on_escape = true;
+                }),
+            ))
+            .unwrap();
+        }
+        let pending = tree.pending_actions().len();
+        let event = PointerPhase::Down(PointerButton::Back).at(PointerId::Mouse, [10., 10.]);
+        assert!(app.settings.mouse_back(&mut app.ui, &event));
+        assert_eq!(app.ui.tree.pending_actions().len(), pending);
+        if composing {
+            assert!(app.ui.tree.marked_range_utf16(node).is_some());
+        } else {
+            assert!(app.ui.tree.opening_id(node).is_some());
+        }
+    }
 }

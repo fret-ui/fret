@@ -822,28 +822,27 @@ impl DataStore {
     /// Updates a source and reports whether its value changed. Rejects non-finite numeric values.
     #[must_use]
     pub fn set(&mut self, path: PathId, value: UiValue) -> bool = self.set_from(path, value, None);
-    fn set_from(&mut self, mut path: PathId, mut value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> bool = {
+    /// Writes a projection, distinguishing an accepted equal value from rejection.
+    pub fn try_set(&mut self, path: PathId, value: UiValue) -> Result<bool, crate::BlueprintError> = self.checked_set_from(path, value, None).ok_or_else(|| crate::BlueprintError::new(Default::default(), format!("rejected projection write to {path:?}")));
+    fn set_from(&mut self, path: PathId, value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> bool = self.checked_set_from(path, value, source).unwrap_or(false);
+    fn checked_set_from(&mut self, mut path: PathId, mut value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> Option<bool> = {
         self.reap_dropped_mounts();
         if let Some(lens) = self.value_lenses.get(&path) {
-            if !self.is_writable(path) { return false; }
-            let Some(merged) = self.public_value(lens.base)
-                .and_then(|base| ValueField::replace(&lens.fields, base.clone(), value)) else {
-                return false;
-            };
+            if !self.is_writable(path) { return None; }
+            let merged = self.public_value(lens.base)
+                .and_then(|base| ValueField::replace(&lens.fields, base.clone(), value))?;
             path = lens.base;
             value = merged;
         }
         while let Some((base, channel)) = self.vector_projection(path) {
-            if !self.writable_slot(path) { return false; }
-            let Some(merged) = self.get(base).and_then(|current| channel.merge(current, &value)) else {
-                return false;
-            };
-            if !self.writable_slot(base) { return false; }
+            if !self.writable_slot(path) { return None; }
+            let merged = self.get(base).and_then(|current| channel.merge(current, &value))?;
+            if !self.writable_slot(base) { return None; }
             path = base;
             value = merged;
         }
         if self.state.projections.contains_key(&path) { return self.set_row_field(path, value, source); }
-        let changed = self.set_source_from(path, value, source);
+        let changed = self.checked_set_source_from(path, value, source)?;
         if changed && !self.surface_env.is_empty() && self.state.interner.resolve(path).is_none()
             && let Some((&key, _)) = self.surface_env.iter().find(|(_, entry)| entry.paths.contains(&path))
         {
@@ -853,16 +852,17 @@ impl DataStore {
                 published.preferences_published = false;
             }
         }
-        changed
+        Some(changed)
     };
     fn set_source(&mut self, path: PathId, value: UiValue) -> bool = self.set_source_from(path, value, None);
-    fn set_source_from(&mut self, path: PathId, value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> bool = {
-        let Some(index) = self.state.interner.index(path) else { return false; };
+    fn set_source_from(&mut self, path: PathId, value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> bool = self.checked_set_source_from(path, value, source).unwrap_or(false);
+    fn checked_set_source_from(&mut self, path: PathId, value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> Option<bool> = {
+        let index = self.state.interner.index(path)?;
         let slot = &self.state.paths[index];
-        if path == PathId::LOCALE_REV || slot.computed.is_some() || slot.bundle_readback { return false; }
-        let Ok(value) = self.prepare_write_value(path, Cow::Owned(value)) else { return false; };
+        if path == PathId::LOCALE_REV || slot.computed.is_some() || slot.bundle_readback { return None; }
+        let value = self.prepare_write_value(path, Cow::Owned(value)).ok()?;
         let cause = self.source_write_attribution(path, source);
-        self.publish_source(path, index, value.into_owned(), cause)
+        Some(self.publish_source(path, index, value.into_owned(), cause))
     }; }
 
     fn source_write_attribution(

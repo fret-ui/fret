@@ -46,7 +46,9 @@ pub enum BackDisposition {
     Handled,
     /// A leave prompt is open.
     AwaitingConfirmation,
-    /// No movement accepted.
+    /// A refusal consumed Back. Outer navigation must stay put.
+    Blocked,
+    /// The stack is at its root.
     Unhandled,
 }
 /// Host verdict on a domain object.
@@ -609,6 +611,7 @@ struct NavigationPlan {
 /// be discarded always require confirmation during normal navigation.
 #[derive(Debug)]
 pub struct NavigationStack<R> {
+    retired: Vec<NavigationEntry<R>>,
     entries: Vec<NavigationEntry<R>>,
     cursor: usize,
     budget: NavigationBudget,
@@ -626,6 +629,7 @@ impl<R> NavigationStack<R> {
     pub fn with_budget(initial: R, budget: NavigationBudget) -> Self {
         Self {
             entries: vec![NavigationEntry::new(initial, budget)],
+            retired: Vec::new(),
             cursor: 0,
             budget,
             guard_on_push: false,
@@ -796,36 +800,42 @@ impl<R> NavigationStack<R> {
         let InvalidRoutePolicy::NearestLiveAncestor = policy;
         let previous_entry = self.current().id;
         let count = self.entries.len();
-        let mut index = 0;
-        let mut through_cursor = 0usize;
-        self.entries.retain(|entry| {
-            let keep = resolve(&entry.route) != RouteValidity::Invalid;
-            through_cursor += usize::from(keep && index <= self.cursor);
-            index += 1;
-            keep
+        // Finish user callbacks before touching history, including pending destinations.
+        let keep: Vec<_> = self
+            .entries
+            .iter()
+            .map(|entry| resolve(&entry.route) != RouteValidity::Invalid)
+            .collect();
+        let through_cursor = keep[..=self.cursor].iter().filter(|&&live| live).count();
+        let removed_entries = count - keep.iter().filter(|&&live| live).count();
+        let used_fallback = count == removed_entries;
+        let replacement = used_fallback.then(|| NavigationEntry::new(fallback(), self.budget));
+        let cancelled_pending = self.pending.as_ref().is_some_and(|pending| {
+            removed_entries != 0
+                || match &pending.intent {
+                    NavigationIntent::Push(r) | NavigationIntent::Replace(r) => {
+                        resolve(r) == RouteValidity::Invalid
+                    }
+                    NavigationIntent::Reset(path) => {
+                        path.iter().any(|r| resolve(r) == RouteValidity::Invalid)
+                    }
+                    _ => false,
+                }
         });
-        let removed_entries = count - self.entries.len();
-        let used_fallback = self.entries.is_empty();
-        if used_fallback {
+        let mut retired = Vec::with_capacity(removed_entries);
+        let mut decisions = keep.into_iter();
+        retired.extend(
             self.entries
-                .push(NavigationEntry::new(fallback(), self.budget));
+                .extract_if(.., |_| decisions.next() == Some(false)),
+        );
+        if let Some(entry) = replacement {
+            self.entries.push(entry);
         }
         self.cursor = through_cursor.saturating_sub(1);
-        let cancelled_pending = self
-            .pending
-            .take_if(|pending| {
-                removed_entries != 0
-                    || match &pending.intent {
-                        NavigationIntent::Push(r) | NavigationIntent::Replace(r) => {
-                            resolve(r) == RouteValidity::Invalid
-                        }
-                        NavigationIntent::Reset(path) => {
-                            path.iter().any(|r| resolve(r) == RouteValidity::Invalid)
-                        }
-                        _ => false,
-                    }
-            })
-            .is_some();
+        if cancelled_pending {
+            self.pending = None;
+        }
+        drop(retired);
         RouteReconcileOutcome {
             removed_entries,
             previous_entry,
@@ -1027,5 +1037,56 @@ impl<R> NavigationStack<R> {
             }
         };
         Ok(Some(NavigationPlan { retained, cursor }))
+    }
+}
+
+#[cfg(test)]
+mod unwind_tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn resolver_and_fallback_panics_leave_history_and_pending_untouched() {
+        let mut stack = NavigationStack::new(1);
+        stack.navigate(NavigationIntent::Push(2));
+        stack.navigate(NavigationIntent::Push(3));
+        stack.set_current_leave_guard_with_revision(
+            LeaveGuard::dirty("draft"),
+            DraftRevision::new(1),
+        );
+        stack.navigate(NavigationIntent::Pop);
+        let token = stack.pending().unwrap().token();
+        for panic_in_resolver in [true, false] {
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| stack.reconcile_routes(
+                    |&r| {
+                        assert!(!panic_in_resolver || r != 2);
+                        RouteValidity::Invalid
+                    },
+                    InvalidRoutePolicy::default(),
+                    || panic!("fallback")
+                )))
+                .is_err()
+            );
+            assert_eq!(stack.entries().len(), 3);
+            assert_eq!(*stack.current().route(), 3);
+            assert_eq!(stack.pending().unwrap().token(), token);
+        }
+    }
+
+    #[test]
+    fn retired_route_panics_only_after_pop_installs_valid_cursor() {
+        struct Route(bool);
+        impl Drop for Route {
+            fn drop(&mut self) {
+                assert!(!self.0, "retired");
+            }
+        }
+        let mut stack = NavigationStack::new(Route(false));
+        stack.navigate(NavigationIntent::Push(Route(true)));
+        assert!(catch_unwind(AssertUnwindSafe(|| stack.navigate(NavigationIntent::Pop))).is_err());
+        assert_eq!(stack.cursor(), 0);
+        assert!(!stack.current().route().0);
+        assert_eq!(stack.entries().len(), 1);
     }
 }

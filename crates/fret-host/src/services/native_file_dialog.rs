@@ -21,9 +21,25 @@ type Runner = Arc<dyn Fn(&Request, &Ticket) -> Outcome + Send + Sync>;
 #[derive(Default)]
 struct State {
     cancelled: bool,
+    wake: Arc<WakeGate>,
     outcome: Option<Outcome>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     waiter: Option<std::task::Waker>,
+}
+
+// Revocation and dispatch compete for one notification. Once claimed, a callback
+// is in flight and may reenter the provider without holding either ticket lock.
+#[derive(Default)]
+struct WakeGate(std::sync::atomic::AtomicBool);
+impl WakeGate {
+    fn revoke(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+    fn fire(&self, wake: &dyn Fn()) {
+        if !self.0.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            wake();
+        }
+    }
 }
 
 /// Opt-in native dialogs. Windows and Linux serialize requests on a bounded
@@ -78,14 +94,15 @@ impl NativeFileDialogProvider {
                             continue;
                         }
                         let outcome = runner(&request, &ticket);
-                        {
+                        let gate = {
                             let mut state = lock_recover(&ticket);
                             if state.cancelled {
                                 continue;
                             }
                             state.outcome = Some(outcome);
-                        }
-                        wake();
+                            state.wake.clone()
+                        };
+                        gate.fire(&*wake);
                     }
                 })
             else {
@@ -126,11 +143,15 @@ impl FileDialogProvider for NativeFileDialogProvider {
         self.tickets.insert(id, ticket);
         true
     }
+    fn wake_unavailable(&self) {
+        (self.wake)();
+    }
     fn cancel(&mut self, id: Id) {
         if let Some(ticket) = self.tickets.remove(&id) {
             let mut state = lock_recover(&ticket);
+            state.wake.revoke();
             state.cancelled = true;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", test))]
             if let Some(waiter) = state.waiter.take() {
                 drop(state);
                 waiter.wake();
@@ -140,7 +161,9 @@ impl FileDialogProvider for NativeFileDialogProvider {
     fn poll_completed(&mut self) -> Vec<(Id, Outcome)> {
         let mut results = Vec::new();
         self.tickets.retain(|&id, ticket| {
-            if let Some(outcome) = lock_recover(ticket).outcome.take() {
+            let mut state = lock_recover(ticket);
+            if let Some(outcome) = state.outcome.take() {
+                state.wake.revoke();
                 results.push((id, outcome));
                 false
             } else {
@@ -266,7 +289,22 @@ fn format_portal_filters(filters: &[FileFilter]) -> Vec<PortalFilter> {
                 filter
                     .extensions()
                     .iter()
-                    .map(|ext| (0, format!("*.{ext}")))
+                    .map(|ext| {
+                        let mut glob = String::from("*.");
+                        for c in ext.chars() {
+                            if c.is_ascii_alphabetic() {
+                                glob.extend([
+                                    '[',
+                                    c.to_ascii_lowercase(),
+                                    c.to_ascii_uppercase(),
+                                    ']',
+                                ]);
+                            } else {
+                                glob.push(c);
+                            }
+                        }
+                        (0, glob)
+                    })
                     .collect(),
             )
         })
@@ -275,11 +313,49 @@ fn format_portal_filters(filters: &[FileFilter]) -> Vec<PortalFilter> {
 
 #[cfg(any(target_os = "linux", test))]
 fn decode_uri(uri: &str) -> Result<std::path::PathBuf, &'static str> {
+    let invalid = "Expected a local file URI";
+    let (scheme, rest) = uri.split_once("://").ok_or(invalid)?;
+    let (authority, path) = rest.split_once('/').ok_or(invalid)?;
+    if !scheme.eq_ignore_ascii_case("file")
+        || !(authority.is_empty() || authority.eq_ignore_ascii_case("localhost"))
+        || path.contains(['?', '#', '\\'])
+        || path.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
+        return Err(invalid);
+    }
+    for encoded in path.split('%').skip(1) {
+        let pair = encoded.get(..2).ok_or(invalid)?;
+        if !pair.bytes().all(|b| b.is_ascii_hexdigit())
+            || pair.eq_ignore_ascii_case("2f")
+            || pair == "00"
+        {
+            return Err(invalid);
+        }
+    }
     url::Url::parse(uri)
         .ok()
         .filter(|url| url.scheme() == "file")
         .and_then(|url| url.to_file_path().ok())
         .ok_or("Expected a local file URI")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn portal_cancelled(ticket: &Ticket, cx: &std::task::Context<'_>) -> bool {
+    let mut state = lock_recover(ticket);
+    if state.cancelled {
+        return true;
+    }
+    state.waiter = Some(cx.waker().clone());
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn check_portal_owner(owner: &str, old: &str, new: &str) -> Result<(), &'static str> {
+    if old == owner && new != owner {
+        Err("File chooser portal owner disappeared or changed")
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -303,11 +379,42 @@ async fn portal(request: &Request, ticket: &Ticket) -> Result<Outcome, Box<dyn s
         .method_timeout(std::time::Duration::from_secs(10))
         .build()
         .await?;
+    const DBUS: &str = "org.freedesktop.DBus";
+    const DBUS_PATH: &str = "/org/freedesktop/DBus";
+    let watch = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(DBUS)
+        .interface(DBUS)
+        .member("NameOwnerChanged")
+        .arg(0, SERVICE)
+        .build()?;
+    let mut owners = MessageStream::for_match_rule(watch, &bus, None).await?;
+    // Activate before resolving the unique name. A replacement must never receive
+    // the old request's Close or supply a response for the old opening.
+    bus.call_method(
+        Some(DBUS),
+        DBUS_PATH,
+        Some(DBUS),
+        "StartServiceByName",
+        &(SERVICE, 0u32),
+    )
+    .await?;
+    let owner: String = bus
+        .call_method(
+            Some(DBUS),
+            DBUS_PATH,
+            Some(DBUS),
+            "GetNameOwner",
+            &(SERVICE,),
+        )
+        .await?
+        .body()
+        .deserialize()?;
     let token = format!("fret_{}", uuid::Uuid::new_v4().simple());
     // Subscribe before opening. A fast response can precede the method reply.
     let rule = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .sender(SERVICE)
+        .sender(owner.as_str())
         .interface(REQUEST)
         .member("Response")
         .build()?;
@@ -345,7 +452,7 @@ async fn portal(request: &Request, ticket: &Ticket) -> Result<Outcome, Box<dyn s
     }
     let result = bus
         .call_method(
-            Some(SERVICE),
+            Some(owner.as_str()),
             "/org/freedesktop/portal/desktop",
             Some("org.freedesktop.portal.FileChooser"),
             if save { "SaveFile" } else { "OpenFile" },
@@ -354,22 +461,35 @@ async fn portal(request: &Request, ticket: &Ticket) -> Result<Outcome, Box<dyn s
         .await?;
     let path: OwnedObjectPath = result.body().deserialize()?;
     loop {
-        let message = poll_fn(|cx| {
-            let mut state = lock_recover(ticket);
-            if state.cancelled {
+        let event = poll_fn(|cx| {
+            if portal_cancelled(ticket, cx) {
                 return Poll::Ready(None);
             }
-            state.waiter = Some(cx.waker().clone());
-            drop(state);
-            Pin::new(&mut responses).poll_next(cx).map(Some)
+            if let Poll::Ready(message) = Pin::new(&mut owners).poll_next(cx) {
+                return Poll::Ready(Some((true, message)));
+            }
+            Pin::new(&mut responses)
+                .poll_next(cx)
+                .map(|message| Some((false, message)))
         })
         .await;
-        let Some(message) = message else {
-            bus.call_method(Some(SERVICE), path.as_str(), Some(REQUEST), "Close", &())
-                .await?;
+        let Some((owner_event, message)) = event else {
+            bus.call_method(
+                Some(owner.as_str()),
+                path.as_str(),
+                Some(REQUEST),
+                "Close",
+                &(),
+            )
+            .await?;
             return Ok(Outcome::Cancelled);
         };
-        let message = message.ok_or("Portal response stream ended")??;
+        let message = message.ok_or("Portal bus disconnected")??;
+        if owner_event {
+            let (_, old, new): (String, String, String) = message.body().deserialize()?;
+            check_portal_owner(&owner, &old, &new)?;
+            continue;
+        }
         if message
             .header()
             .path()
@@ -481,7 +601,7 @@ mod tests {
             format_portal_filters(&filters),
             [(
                 "Pictures".into(),
-                vec![(0, "*.png".into()), (0, "*.jpg".into())]
+                vec![(0, "*.[pP][nN][gG]".into()), (0, "*.[jJ][pP][gG]".into())]
             )]
         );
         let path = std::env::current_dir().unwrap().join("a b#.png");
@@ -489,6 +609,104 @@ mod tests {
         assert!(uri.as_str().ends_with("a%20b%23.png"));
         assert_eq!(decode_uri(uri.as_str()).unwrap(), path);
         assert!(decode_uri("https://example.org/test").is_err());
+    }
+
+    #[test]
+    fn local_uris_preserve_octets_but_reject_ambiguous_paths() {
+        for uri in [
+            "file:///tmp/x%ZZ",
+            "file:///tmp/x%",
+            "file:///tmp/x#draft",
+            "file:///tmp/x?version=2",
+            "file:///tmp/a%2Fb",
+            "file:///tmp/a%2fb",
+            "file://server/tmp/x",
+        ] {
+            assert!(decode_uri(uri).is_err(), "{uri}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(
+                decode_uri("file://localhost/tmp/%FF%20%23")
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes(),
+                b"/tmp/\xff #"
+            );
+        }
+    }
+
+    #[test]
+    fn owner_loss_and_host_cancel_end_the_portal_wait() {
+        assert!(check_portal_owner(":1.2", "", ":1.2").is_ok());
+        for next in ["", ":1.3"] {
+            assert!(check_portal_owner(":1.2", ":1.2", next).is_err());
+        }
+        struct Wait(mpsc::Sender<()>);
+        impl std::task::Wake for Wait {
+            fn wake(self: Arc<Self>) {
+                self.0.send(()).unwrap();
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let waker = std::task::Waker::from(Arc::new(Wait(tx)));
+        let cx = std::task::Context::from_waker(&waker);
+        let mut provider = NativeFileDialogProvider::new();
+        let id = FileDialogService::default()
+            .open(&Request::open_file())
+            .unwrap();
+        let ticket = Ticket::default();
+        provider.tickets.insert(id, ticket.clone());
+        assert!(!portal_cancelled(&ticket, &cx));
+        provider.cancel(id);
+        rx.try_recv().unwrap();
+        assert!(portal_cancelled(&ticket, &cx));
+    }
+
+    #[test]
+    fn cancellation_between_publication_and_wake_revokes_notification() {
+        for dropping in [false, true] {
+            let mut provider = NativeFileDialogProvider::new();
+            let id = FileDialogService::default()
+                .open(&Request::save_file())
+                .unwrap();
+            let ticket = Ticket::default();
+            provider.tickets.insert(id, ticket.clone());
+            let (sent, gate) = mpsc::sync_channel(0);
+            let (resume, wait) = mpsc::sync_channel(0);
+            let worker = thread::spawn(move || {
+                let wake = {
+                    let mut state = lock_recover(&ticket);
+                    state.outcome = Some(Outcome::Cancelled);
+                    state.wake.clone()
+                };
+                sent.send(()).unwrap();
+                wait.recv().unwrap();
+                wake.fire(&|| panic!("stale wake"));
+            });
+            gate.recv().unwrap();
+            if dropping {
+                drop(provider);
+            } else {
+                provider.cancel(id);
+            }
+            resume.send(()).unwrap();
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn saturated_queue_wakes_for_registered_unavailable() {
+        let (tx, rx) = mpsc::channel();
+        let mut provider = NativeFileDialogProvider::with_wakeup(move || tx.send(()).unwrap());
+        provider.runner = Some(Arc::new(|_, _| unreachable!()));
+        let (full, _pending) = mpsc::sync_channel(0);
+        provider.sender = Some(full);
+        let mut service = FileDialogService::new(provider);
+        let id = service.open(&Request::open_file()).unwrap();
+        rx.try_recv().unwrap();
+        assert_eq!(service.poll_outcomes(), [(id, Outcome::Unavailable)]);
     }
 
     #[test]

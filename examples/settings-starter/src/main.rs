@@ -113,7 +113,12 @@ impl HostApp for SettingsApp {
             self.assets.retain_active(self.live.watched_uris());
         }
         runtime.flush([&mut self.mount])?;
-        self.settings.after_flush(runtime.frame.tree, &self.mount);
+        self.settings.after_flush(
+            runtime.frame.tree,
+            runtime.frame.store,
+            runtime.controls,
+            &mut self.mount,
+        )?;
         Ok(())
     }
 
@@ -169,14 +174,14 @@ impl SettingsRoute {
         entry: NavigationEntryId,
         can_back: bool,
         reason: Option<&str>,
-    ) {
+    ) -> Result<(), BlueprintError> {
         let route = match self {
             Self::Home => UiValue::U64(0),
             Self::Network => UiValue::U64(1),
             Self::Profile(id) => UiValue::List([UiValue::U64(2), UiValue::U64(id)].into()),
         };
         let path = store.path("settings.nav");
-        let _ = store.set(
+        store.try_set(
             path,
             UiValue::Object(Arc::new(
                 [
@@ -188,7 +193,8 @@ impl SettingsRoute {
                 ]
                 .into(),
             )),
-        );
+        )?;
+        Ok(())
     }
 }
 
@@ -224,7 +230,7 @@ fn mount_settings(
     };
     let _ = store.set_typed(settings.show_details, false);
     let _ = store.set_typed(settings.proxy, false);
-    SettingsRoute::Home.project(&mut store, settings.routes.view().entry(), false, None);
+    SettingsRoute::Home.project(&mut store, settings.routes.view().entry(), false, None)?;
     let mut tree = UiTree::new();
     let back = store.action_interner_mut().intern("settings.back");
     tree.commands_mut()
@@ -253,6 +259,7 @@ impl Settings {
                 let view = self.routes.view();
                 if view.can_back()
                     && !view.pending()
+                    && ui.tree.accepts_back_command(ui.root, SeatId::PRIMARY)
                     && let Some(context) =
                         ui.tree
                             .capture_command_context(ui.root, SeatId::PRIMARY, None)
@@ -314,10 +321,40 @@ impl Settings {
         }
     }
 
-    fn after_flush(&mut self, tree: &UiTree, mount: &MountedBlueprint) {
-        if self.routes.view().pending() && self.prompt.is_none() {
-            self.prompt = self.bind_prompt(tree, mount);
+    fn after_flush(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        controls: &mut BaseRuntime,
+        mount: &mut MountedBlueprint,
+    ) -> Result<(), BlueprintError> {
+        if !self.routes.view().pending() {
+            self.prompt = None;
+            return Ok(());
         }
+        if let Some(prompt) = self.prompt {
+            let preserved =
+                mount.event_route(tree, prompt.button, &EventKind::Click) == Some(prompt.route);
+            if self.routes.pending_receipt() == Some(&prompt.receipt)
+                && self.routes.validate_confirmation(tree, true, preserved)
+            {
+                return Ok(());
+            }
+        } else if let Some(prompt) = self.bind_prompt(tree, mount) {
+            self.prompt = Some(prompt);
+            return Ok(());
+        }
+        // Never reinterpret an old click as consent after a reload. Keep the draft.
+        let root = mount.root();
+        let view = self.routes.view();
+        RouteOutlet::new(tree, store, controls, [mount], root, root).flush(|store| {
+            view.route()
+                .project(store, view.entry(), view.can_back(), None)
+        })?;
+        self.routes.cancel_pending();
+        self.prompt = None;
+        self.routes.queue_restore(tree, root, root);
+        Ok(())
     }
 
     fn bind_prompt(&mut self, tree: &UiTree, mount: &MountedBlueprint) -> Option<Prompt> {
@@ -377,13 +414,21 @@ impl Settings {
                         && mount.event_route(&ui.tree, *source, &EventKind::Click)
                             == Some(prompt.route);
                     self.routes.confirm_pending_and_publish(
-                        RouteOutlet::new(&mut ui.tree, &mut ui.store, [&mut *mount], root, root),
+                        RouteOutlet::new(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            &mut ui.controls,
+                            [&mut *mount],
+                            root,
+                            root,
+                        ),
                         prompt.receipt,
                         live,
                         preserved,
                         |store, id, route| {
-                            route.project(store, id, can_back_after_pop, None);
-                            let _ = store.set_typed(self.proxy, false);
+                            route.project(store, id, can_back_after_pop, None)?;
+                            store.try_set(self.proxy.id(), false.into())?;
+                            Ok(())
                         },
                     )?
                 }
@@ -399,7 +444,14 @@ impl Settings {
                         _ => continue,
                     };
                     self.routes.request_and_publish(
-                        RouteOutlet::new(&mut ui.tree, &mut ui.store, [&mut *mount], root, root),
+                        RouteOutlet::new(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            &mut ui.controls,
+                            [&mut *mount],
+                            root,
+                            root,
+                        ),
                         intent,
                         size_of::<SettingsRoute>(),
                         |store, id, route| route.project(store, id, can_back, None),
@@ -436,12 +488,19 @@ impl Settings {
         reason: Option<&str>,
     ) -> Result<(), BlueprintError> {
         let view = self.routes.view();
-        ui.store
-            .try_publish_projection_flush(&mut ui.tree, [mount], |store| {
-                view.route()
-                    .project(store, view.entry(), view.can_back(), reason);
-            })?;
-        Ok(())
+        let root = ui.root;
+        RouteOutlet::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.controls,
+            [mount],
+            root,
+            root,
+        )
+        .flush(|store| {
+            view.route()
+                .project(store, view.entry(), view.can_back(), reason)
+        })
     }
 }
 
