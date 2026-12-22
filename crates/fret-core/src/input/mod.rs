@@ -8,7 +8,7 @@ mod control;
 mod drag;
 pub mod edge_scroll;
 mod files;
-pub use files::FileMetadata;
+pub use files::{ExternalDragOffer, FileMetadata};
 mod gamepad;
 mod gestures;
 mod hit;
@@ -512,6 +512,10 @@ records! {
         Secondary,
         /// Center button or wheel click.
         Middle,
+        /// First side button, conventionally assigned to Back.
+        Back,
+        /// Second side button, conventionally assigned to Forward.
+        Forward,
         /// Additional device-specific button number.
         Other(u16),
     }
@@ -617,6 +621,9 @@ records! {
         pub accepts_text: bool,
         /// An IME session claimed the key or text delivery.
         pub ime_owned: bool,
+        /// An interactive owner handled Cancel or Escape. Route policy, focus traps,
+        /// device feedback and cues alone do not claim a Back gesture.
+        pub cancel_claimed: bool,
         /// Routing filtered out the sample, for example after touch emulation.
         pub suppressed: bool,
         /// Node selected by routing, when one was identified.

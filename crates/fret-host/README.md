@@ -45,6 +45,22 @@ The Store view can edit writable public paths. Events and Perf show recent activ
 Batches control enables batch tracing on the GPU backend. Closing the panel restores the surface's
 previous observer.
 
+## Native desktop services
+
+`PlatformServices::default()` keeps file dialogs disabled. Call
+`install_native_file_dialogs` with a callback that wakes the host, submit a
+`FileDialogRequest` through `file_dialog().open(...)`, and collect results by
+request ID with `poll_outcomes()`. Windows and Linux serialize dialogs on a
+worker. On macOS, call from the main thread because AppKit runs a modal loop.
+Cancelling revokes the result on every platform and requests closure on Linux.
+
+Use `ClipboardService::available_formats` to check candidate types before calling
+`read_preferred`. A `ClipboardOffer` can carry plain text, HTML, an image, and one
+custom binary representation. Submit the offer in one `write_offer` call to keep
+fallbacks available to other applications. For external drops, probe
+`UiTree::accepts_external_mime` before reading the payload. File delivery still
+checks the live target, paths, and size policy.
+
 ## Software rendering
 
 Enable `fret-host` with `default-features = false` and `features = ["backend-cpu", "system-fonts"]`

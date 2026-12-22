@@ -132,3 +132,51 @@ fn external_file_hover_moves_and_clears_and_drop_rechecks_the_live_target() {
         }]
     );
 }
+
+#[test]
+fn external_mime_negotiation_observes_live_eligibility_without_hover() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let target = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let bounds = Rect::new(0.0, 0.0, 50.0, 50.0);
+    for id in [root, target] {
+        tree.node_mut(id).unwrap().set_bounds(bounds).unwrap();
+    }
+    tree.set_drop_target(
+        target,
+        Some(DropTarget {
+            accepts: [DragKindId::EXTERNAL_FILES].into_iter().collect(),
+            zones: Default::default(),
+            allow_ui_descendant: false,
+        }),
+    );
+    let channel = tree.intern_state_attr_channel("test");
+    tree.set_state_attr(
+        target,
+        channel,
+        "data-accept",
+        Some("text/PLAIN; charset=utf-8, image/*"),
+    );
+    let probe = |tree: &UiTree, types: &[&str]| tree.accepts_external_mime(root, [5.0; 2], types);
+    assert_eq!(probe(&tree, &["Text/plain; charset=UTF-8"]), Some(target));
+    assert_eq!(probe(&tree, &["audio/mpeg", "IMAGE/png"]), Some(target));
+    assert_eq!(probe(&tree, &["text/html", "image/*", "image/"]), None);
+    tree.set_state_attr(target, channel, "data-multiple", Some("false"));
+    let offer = fret_core::ExternalDragOffer::new()
+        .with_mime("image/png")
+        .with_file_count(2);
+    assert_eq!(tree.accepts_external_offer(root, [5.0; 2], &offer), None);
+    assert!(tree.pending_actions().is_empty());
+    assert!(!tree.pseudo_state(target).contains(PseudoState::DRAG_OVER));
+    tree.set_pseudo_state(target, PseudoState::DISABLED, true);
+    assert_eq!(probe(&tree, &["image/png"]), None);
+    tree.set_pseudo_state(target, PseudoState::DISABLED, false);
+    assert_eq!(probe(&tree, &["image/png"]), Some(target));
+    let cover = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.node_mut(cover).unwrap().set_bounds(bounds).unwrap();
+    assert_eq!(probe(&tree, &["image/png"]), None);
+}

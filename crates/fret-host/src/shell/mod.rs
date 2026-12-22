@@ -49,7 +49,9 @@ mod popup_bridge;
 mod window;
 
 pub use crate::HostBackend;
-pub use clipboard::{ClipboardError, ClipboardImage, ClipboardPayload, ClipboardService};
+pub use clipboard::{
+    ClipboardError, ClipboardImage, ClipboardOffer, ClipboardPayload, ClipboardService,
+};
 #[cfg(feature = "backend-cpu")]
 pub use cpu::SharedCpuContext;
 

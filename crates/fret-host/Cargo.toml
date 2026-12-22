@@ -110,6 +110,7 @@ fret-dockspace = { version = "0.1.0", path = "../../kits/fret-dockspace" }
 # Keep PNG bitmap-glyph decoding enabled on desktop for system emoji fonts (e.g. sbix/CBDT).
 fret-wgpu = { workspace = true, optional = true, features = ["raster-png"] }
 notify = { version = "9", default-features = false, features = ["macos_fsevent"], optional = true }
+png = { workspace = true }
 pollster = { workspace = true, optional = true }
 raw-window-handle = { workspace = true }
 serde = { workspace = true, optional = true }
@@ -140,8 +141,8 @@ wgpu = { workspace = true, features = ["std", "webgpu", "wgsl"], optional = true
 [target.'cfg(target_os = "macos")'.dependencies]
 kqueue = { version = "1.2.1", optional = true }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSEvent", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSString", "NSValue"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSEvent", "NSGraphics", "NSPanel", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSString", "NSURL", "NSValue"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = "0.9"
@@ -151,7 +152,7 @@ zbus = "6.8"
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-win = "5.5"
 windows-registry = "0.101"
-winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+winsafe = { version = "0.0.29", default-features = false, features = ["user", "shell"] }
 
 [dev-dependencies]
 font-test-data = { workspace = true }
@@ -180,7 +181,6 @@ fret-loader = { workspace = true }
 fret-syntax = { workspace = true }
 fret-table = { path = "../../kits/fret-table" }
 fret-tooling = { path = "../../kits/fret-tooling" }
-png = { workspace = true }
 tempfile.workspace = true
 wgpu = { workspace = true, features = ["default", "noop"] }
 

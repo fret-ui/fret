@@ -280,6 +280,17 @@ impl UiTree {
             let _ = self.cancel_preedit(root, id);
         }
         Some(InputResponse {
+            cancel_claimed: matches!(
+                event,
+                InputEvent::Cancel { .. }
+                    | InputEvent::KeyDown {
+                        stroke: KeyStroke {
+                            key: KeyCode::Escape,
+                            ..
+                        },
+                        ..
+                    }
+            ),
             ime_owned: true,
             ..InputResponse::routed(target, true)
         })
@@ -678,6 +689,7 @@ impl UiTree {
                 && editing.is_some_and(|id| self.text_commit_is_ime(id));
         let rejected_ime_text = ime_input && matches!(&event, TextCommit(text) if text.is_empty());
         let cleanup = matches!(event, WindowFocus(_)) || released_space == Some(None);
+        let mut cancel_claimed = false;
         let mut accepts_text = false;
         let consumed = match event {
             WindowFocus(false) => {
@@ -759,13 +771,19 @@ impl UiTree {
                     || !editor_overlay
                         && editing.is_some_and(|id| self.cancel_text_draft(root, id, source));
                 let dismiss = dismiss.filter(|_| !interrupted);
-                if !interrupted {
-                    if self.dismiss_visible_tooltip(root, branch_target, seat) {
-                        return (ControlDefault, InputResponse::routed(target, true));
-                    }
-                    if protected_child {
-                        return (ControlDefault, InputResponse::routed(target, true));
-                    }
+                let claimed = |handled| {
+                    (
+                        ControlDefault,
+                        InputResponse {
+                            cancel_claimed: handled,
+                            ..InputResponse::routed(target, handled)
+                        },
+                    )
+                };
+                if !interrupted
+                    && (self.dismiss_visible_tooltip(root, branch_target, seat) || protected_child)
+                {
+                    return claimed(true);
                 }
                 if let Some(layer) = dismiss.filter(|layer| layer.needs_dismiss_receipt()) {
                     let consumed = self.dismiss_layer(layer, DismissReason::Escape, source, seat);
@@ -775,14 +793,14 @@ impl UiTree {
                             self.input.dismiss_keys.push(key);
                         }
                     }
-                    return (ControlDefault, InputResponse::routed(target, consumed));
+                    return claimed(consumed);
                 }
                 let disengaged = self.gamepad_engaged_for_seat(seat);
                 self.set_gamepad_engaged_for_seat(seat, false);
                 let cue = target.is_some_and(|id| {
                     self.emit_cue(id, CueTrigger::Cancel, source, seat, self.center(id))
                 });
-                interrupted
+                cancel_claimed = interrupted
                     || dismiss.is_some_and(|layer| {
                         self.dismiss_layer(layer, DismissReason::Escape, source, seat)
                     })
@@ -793,9 +811,13 @@ impl UiTree {
                             && self.finish_text(id, None, source, super::ChangeReason::Escape)
                     })
                     || (target.is_some_and(|id| self.interactive_viewport(id))
-                        && self.focus_in(root, seat, None, crate::behaviors::FocusCause::Navigated))
-                    || cue
-                    || disengaged
+                        && self.focus_in(
+                            root,
+                            seat,
+                            None,
+                            crate::behaviors::FocusCause::Navigated,
+                        ));
+                cancel_claimed || cue || disengaged
             }
             KeyDown { .. } | KeyUp { .. } | Confirm { .. } | Navigate { .. } if composing => true,
             _ if path.is_empty() => false,
@@ -1025,6 +1047,7 @@ impl UiTree {
                 consumed: consumed
                     || route_policy == InputRoutePolicy::UiOnly && available && window_focused,
                 accepts_text,
+                cancel_claimed,
                 ime_owned: rejected_ime_text && consumed,
                 target: self
                     .focused_for_seat(seat)
