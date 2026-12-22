@@ -6,30 +6,45 @@
 
 Fret gives engines a retained UI layer in the vein of NoesisGUI, Unity UI Toolkit, and Unreal Slate. Author UI in `.fret` and supply state, time, input, and assets from your host. Record into an existing `wgpu::RenderPass`, rasterize into your own pixels with `fret-cpu`, or translate the C99 render packet in another engine. [C and C++ integration](ffi/fret-ffi/README.md) · [Bevy integration](bridges/fret-bevy/README.md)
 
-### Embed in your Rust frame loop
+### Quickstart in your Rust frame loop
 
-This frame uses an existing `MountedBundle`, text cache, renderer, and caller-owned render pass.
+Run `cargo add fret --features base,source`. Keep one `UiSession` and its mount
+handle across frames. The session attaches the bundle's controls when you mount it.
 
 ```rust
-use fret_base::UiSurfaceRuntime;
-use fret_core::layout::ViewportMetrics;
-use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
-use fret_wgpu::UiRenderPass;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use fret::data::{frame::SurfaceFrameInput, runtime::FretBundle};
+    use fret::{core::layout::ViewportMetrics, prelude::UiSession};
 
-let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
-let surface = input.render_surface();
-let frame = SurfaceFrame {
-    tree: &mut tree, store: &mut store, text: &mut text,
-    paint_cache: &mut paint, draw_list: &mut draw_list,
-};
-UiSurfaceRuntime::new(frame, &mut controls)
-    .step_with_bundles(input, [], [&mut mount], SurfaceFrameInput::layout)?;
-renderer.prepare_with_resolver(&mut state, &queue, &draw_list, target, surface, &text)?;
-let mut pass = UiRenderPass::new(&mut engine_pass, attachment_size);
-renderer.render_screen(&state, &mut pass)?;
+    let source = r##"@fret(1)
+tokens HudColors {
+    track: Color = #202938
+    bar: Color = #58d8bc
+}
+export component Hud() {
+    row(w: .fill, h: .fill, pad: 2dp, bg: $HudColors.track) {
+        frame(w: 72%, h: .fill, bg: $HudColors.bar)
+    }
+}
+"##;
+    let mut ui = UiSession::new();
+    let bundle = FretBundle::compile_single_module(source)?;
+    let mut hud = ui.mount_bundle(&bundle, "Hud", Default::default())?;
+    for dt in [1.0 / 60.0; 3] {
+        let input = SurfaceFrameInput::new(hud.root(), ViewportMetrics::new([160.0, 16.0]), 1.0, dt);
+        ui.step_bundle(&mut hud, input)?;
+        assert!(!ui.draw_list().commands().is_empty());
+    }
+    Ok(())
+}
 ```
 
-The [egui coexistence sample](examples/egui-coexistence/) records an egui inspector and a Fret HUD into one render pass. The [downstream integration receipt](docs/downstream-integration-receipt.md) records the work needed to embed, test, and upgrade a host integration.
+Use your engine's viewport, scale, and elapsed time in the loop. With `fret-wgpu`, pass
+`ui.draw_list()` and `ui.text()` to `prepare_with_resolver` and record into your active render pass.
+[egui coexistence sample](examples/egui-coexistence/) · [Downstream integration receipt](docs/downstream-integration-receipt.md)
+
+ECS and multi-window engines can borrow their existing state directly with the
+zero-overhead `SurfaceFrame` and `UiSurfaceRuntime` APIs. [Engine integration](docs/engine-integration.md)
 
 ### Commercial use and stability
 
@@ -173,63 +188,49 @@ export component SkillBar() {
 }
 ```
 
-**2. Build and bind the HUD.** Run `fret build src/hud.fret -o src/hud.fretb` and `fret bindgen src/hud.fret -o src/hud_ui.rs`. Add `mod hud_ui;` to your Rust app. With the host's `UiTree` and `DataStore` in place, bind and mount once.
+**2. Build and bind the HUD.** Run `fret build src/hud.fret -o src/hud.fretb` and
+`fret bindgen src/hud.fret -o src/hud_ui.rs`. Add `mod hud_ui;` to your Rust app.
+Enable `base` and `data` on `fret` and add `fret-data` for the generated module.
+Register your host's font bytes, bind the host paths, and mount once.
 
 ```rust
-use fret_base::{BaseRuntime, CONTROL_TAGS};
-use fret_data::runtime::{BundleMountOptions, FretBundle};
+use fret::data::runtime::{BundleMountOptions, FretBundle};
+use fret::prelude::UiSession;
 use hud_ui::{Bindings, Entries, HOST_ACTION_NAMES, HOST_SCHEMA_HASH, ViewModel};
 
+let mut ui = UiSession::new();
+ui.text_mut().register_font_bytes(font_bytes);
 let bundle = FretBundle::from_fretb(include_bytes!("hud.fretb"), &Default::default())?;
-let bindings = Bindings::bind(&bundle, &mut store)?;
-let mut view_model = ViewModel::bind(&bundle, &mut store)?;
+let bindings = Bindings::bind(&bundle, ui.store_mut())?;
+let mut view_model = ViewModel::bind(&bundle, ui.store_mut())?;
 view_model.set_player_mana(player.mana);
-view_model.sync_to_store(&mut store)?;
-debug_assert_eq!(
-    bindings.paths.writer(&mut store).get_player_mana(),
-    Some(player.mana),
-);
+view_model.sync_to_store(ui.store_mut())?;
 
-let mut base = BaseRuntime::default();
-let mut mount = bundle.mount(
+let mut mount = ui.mount_bundle(
+    &bundle,
     Entries::SKILLBAR,
-    &mut tree,
-    &mut store,
     BundleMountOptions::default()
-        .with_tags(CONTROL_TAGS)
         .with_extern_paths(&bindings.paths.extern_paths())
         .with_actions(HOST_ACTION_NAMES)
         .with(|options| options.host_schema_hash = Some(HOST_SCHEMA_HASH)),
 )?;
-base.attach_bundle(&mut tree, &mut store, &mount)?;
 ```
 
-**3. Update and draw one frame.** The generated `ViewModel` projects the host's `extern readonly` mana into the store. Keep a `TextLayoutCache`, `PaintCache`, and `DrawList` per surface. After dispatching input, step the production `MountedBundle` with the host's viewport, pixel scale, and elapsed seconds.
+**3. Update and draw one frame.** The generated `ViewModel` projects the host's `extern readonly` mana into the store. Send surface-local input through `ui.dispatch`, then step the bundle with the host's viewport, pixel scale, and elapsed seconds. Publish queued actions to get the committed effects for your game.
 
 ```rust
-use fret_base::UiSurfaceRuntime;
-use fret_core::layout::ViewportMetrics;
-use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+use fret::core::layout::ViewportMetrics;
+use fret::data::frame::SurfaceFrameInput;
 use hud_ui::Action;
 
 view_model.set_player_mana(player.mana);
-view_model.sync_to_store(&mut store)?;
+view_model.sync_to_store(ui.store_mut())?;
 
 let input =
     SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
-UiSurfaceRuntime::new(
-    SurfaceFrame {
-        tree: &mut tree,
-        store: &mut store,
-        text: &mut text,
-        paint_cache: &mut paint,
-        draw_list: &mut draw_list,
-    },
-    &mut base,
-)
-.step_with_bundles(input, [], [&mut mount], SurfaceFrameInput::layout)?;
+ui.step_bundle(&mut mount, input)?;
 
-let published = store.publish_frame_with_bundles(&mut tree, [], [&mut mount])?;
+let published = ui.runtime().publish_with_bundles([], [&mut mount], |_, _, _, _| {})?;
 for raw in published.into_actions() {
     if let Some(Action::HudCast(slot_id)) = bindings.decode_action(&raw) {
         game_world.try_cast(slot_id);
@@ -237,7 +238,7 @@ for raw in published.into_actions() {
 }
 ```
 
-With `fret-wgpu`, pass `draw_list` and `text` to `WgpuUiRenderer::prepare_with_resolver`. Wrap the host's active `wgpu::RenderPass` with `UiRenderPass::new` and record with `WgpuUiRenderer::render_screen`. [Renderer integration](crates/fret-wgpu/README.md)
+With `fret-wgpu`, prepare from `ui.draw_list()` and `ui.text()`. Wrap the host's active `wgpu::RenderPass` with `UiRenderPass::new` and record with `WgpuUiRenderer::render_screen`. [Renderer integration](crates/fret-wgpu/README.md)
 
 ---
 

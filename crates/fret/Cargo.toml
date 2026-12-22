@@ -14,6 +14,10 @@ keywords = ["ui", "retained-mode", "game", "wgpu"]
 categories = ["gui", "game-development"]
 description = "Feature-gated entry point for the Fret retained UI engine."
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints]
 workspace = true
 

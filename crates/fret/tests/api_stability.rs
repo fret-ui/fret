@@ -65,7 +65,7 @@ fn compile(args: &Path, lib: &Path, body: &str) -> Output {
 fn downstream_diagnostics() {
     let mut positive = String::new();
     let mut negative = Vec::new();
-    let mut lines = include_str!("../src/lib.rs").lines();
+    let mut lines = include_str!("../src/semver_doctests.rs").lines();
     while let Some(line) = lines.next() {
         let Some(mode) = line.strip_prefix("/// ```") else {
             continue;

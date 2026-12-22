@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-//! Headless control attachment, value transactions, and state projection for Fret.
+//! Headless controls and retained surface sessions for Fret.
+//!
+//! Use [`UiSession`] for one owned surface or [`UiSurfaceRuntime`] to drive
+//! a surface from state your application already owns.
 
 mod controls;
 mod fuzzy;
@@ -20,6 +23,7 @@ mod projector;
 mod registry;
 mod row_key;
 mod runtime;
+mod session;
 mod spec;
 mod step;
 mod surface;
@@ -72,6 +76,7 @@ pub use runtime::{
     BaseDelta, BaseRuntime, ControlEvent, ControlInput, ControlInputSnapshot, ControlState,
     ControlledPort, SemanticDispatch,
 };
+pub use session::UiSession;
 pub use spec::{
     AUTOCOMPLETE_OPTIONS_ADAPTER, COMBOBOX_OPTIONS_ADAPTER, COMMAND_PALETTE_OPTIONS_ADAPTER,
     ControlKind, ControlMetadata, ControlPartSpec, ControlPortSpec, ControlSpec,

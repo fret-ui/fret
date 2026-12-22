@@ -1,4 +1,111 @@
-//! Feature-gated re-exports of the Fret engine. See the [prelude] for common types.
+//! Fret is a hostless retained UI engine in pure Rust for game HUDs, 3D workbenches,
+//! and desktop tools. Author components in `.fret` and update retained UI from your
+//! application state. Your host supplies input, assets, and frame time. Present the
+//! same draw list in a caller-owned GPU pass or rasterize it into a CPU buffer.
+//!
+//! # Quickstart
+//!
+//! Add the `base` and `source` features to try this in a Rust application.
+//!
+//! ```toml
+//! [dependencies]
+//! fret = { version = "0.1", features = ["base", "source"] }
+//! ```
+//!
+//! This example compiles a small HUD, mounts it once, and steps three frames.
+//! In an application, supply the viewport, scale, and elapsed seconds from your
+//! frame loop. Send the session's draw list to your renderer after each step.
+//!
+//! ```
+//! # #[cfg(all(feature = "base", feature = "core", feature = "source"))]
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     use fret::data::{frame::SurfaceFrameInput, runtime::FretBundle};
+//!     use fret::{core::layout::ViewportMetrics, prelude::UiSession};
+//!
+//!     let source = r##"@fret(1)
+//! tokens HudColors {
+//!     track: Color = #202938
+//!     bar: Color = #58d8bc
+//! }
+//! export component Hud() {
+//!     row(w: .fill, h: .fill, pad: 2dp, bg: $HudColors.track) {
+//!         frame(w: 72%, h: .fill, bg: $HudColors.bar)
+//!     }
+//! }
+//! "##;
+//!     let mut ui = UiSession::new();
+//!     let bundle = FretBundle::compile_single_module(source)?;
+//!     let mut hud = ui.mount_bundle(&bundle, "Hud", Default::default())?;
+//!     for dt in [1.0 / 60.0; 3] {
+//!         let input = SurfaceFrameInput::new(hud.root(), ViewportMetrics::new([160.0, 16.0]), 1.0, dt);
+//!         ui.step_bundle(&mut hud, input)?;
+//!         assert!(!ui.draw_list().commands().is_empty());
+//!     }
+//!     Ok(())
+//! }
+//! # #[cfg(not(all(feature = "base", feature = "core", feature = "source")))]
+//! # fn main() {}
+//! ```
+//!
+//! For a shipped app, compile assets ahead of time and load the verified bytes
+//! with `FretBundle::from_fretb`. Keep one [`UiSession`] per independently laid-out
+//! surface. Engines that already own those resources can borrow them directly
+//! with [`SurfaceFrame`] and [`UiSurfaceRuntime`].
+//!
+//! # Architecture and crate map
+//!
+//! The compiler emits a `.fretb` bundle. The loader verifies it, the data layer
+//! mounts it into a retained tree, and a frame settles controls and bindings
+//! before layout and paint extraction.
+//!
+//! | Module or workspace | Responsibility |
+//! | --- | --- |
+//! | [`core`](https://docs.rs/fret-core) | Retained tree, layout, input, motion, text shaping, and semantics. |
+//! | [`data`](https://docs.rs/fret-data) | Reactive store, bundle mounts, bindings, and in-place reload. |
+//! | [`base`](https://docs.rs/fret-base) | Headless controls and the owning and split-borrow surface APIs. |
+//! | [`render`](https://docs.rs/fret-render) | Backend-independent draw commands, surface geometry, and damage. |
+//! | [`wgpu`](https://docs.rs/fret-wgpu) | Records UI into the host's GPU render pass. |
+//! | [`cpu`](https://docs.rs/fret-cpu) | Rasterizes UI into caller-owned pixel buffers. |
+//! | [`host`](https://docs.rs/fret-host) | Native windowing, event loop, and platform services. |
+//! | [`compiler`](https://docs.rs/fret-compiler) | Links, type-checks, and compiles `@fret(1)` packages. |
+//! | [`loader`](https://docs.rs/fret-loader) | Verifies compiled bundles and package archives. |
+//! | [`kits/`](https://github.com/fret-ui/fret/tree/main/kits) | Companion widgets, UI assets, CLI, language server, binding generator, and test tools. |
+//!
+//! # Feature flags
+//!
+//! Cargo enables `core` and `render` by default. Enable the modules your application
+//! imports, or set `default-features = false` and choose each module explicitly.
+//!
+//! | Feature | Enables |
+//! | --- | --- |
+//! | `core`, `render` | The default retained runtime and draw types. |
+//! | `base` | Headless controls, `UiSession`, and `UiSurfaceRuntime`. |
+//! | `data` | Data binding, frame inputs, and mounting with verified bundles. |
+//! | `source` | Parses and compiles source through `data`. |
+//! | `wgpu`, `cpu` | GPU and software rendering backends, respectively. |
+//! | `host` | The native `winit` shell. |
+//! | `vello` | Vector layers for the `wgpu` backend. |
+//! | `devtools` | Runtime inspection and diagnostics. |
+//! | `a11y` | AccessKit semantics projection. |
+//! | `canvas`, `inspector`, `driver` | Canvas interaction, property inspection, and automation. |
+//! | `syntax`, `compiler`, `loader` | Direct access to parsing, compilation, and binary verification. |
+//!
+//! # Guides
+//!
+//! - [Best practices](https://github.com/fret-ui/fret/blob/main/docs/best-practices.md)
+//! - [Language specification](https://github.com/fret-ui/fret/blob/main/docs/fret-language-spec.md)
+//! - [Engine integration](https://github.com/fret-ui/fret/blob/main/docs/engine-integration.md)
+//! - [Architecture](https://github.com/fret-ui/fret/blob/main/docs/architecture.md)
+//!
+//! [`UiSession`]: https://docs.rs/fret-base/latest/fret_base/struct.UiSession.html
+//! [`SurfaceFrame`]: https://docs.rs/fret-data/latest/fret_data/frame/struct.SurfaceFrame.html
+//! [`UiSurfaceRuntime`]: https://docs.rs/fret-base/latest/fret_base/struct.UiSurfaceRuntime.html
+
+#![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[doc(hidden)]
+mod semver_doctests;
 
 #[cfg(feature = "a11y")]
 pub use fret_a11y as a11y;
@@ -6,66 +113,8 @@ pub use fret_a11y as a11y;
 pub use fret_base as base;
 #[cfg(feature = "canvas")]
 pub use fret_canvas as canvas;
-/// Start from the owning crate's defaults when configuring CompileOptions.
-///
-/// ```
-/// let _ = fret::compiler::CompileOptions::default();
-/// ```
-///
-/// ```compile_fail,E0639
-/// let _ = fret::compiler::CompileOptions { ..Default::default() };
-/// ```
 #[cfg(feature = "compiler")]
 pub use fret_compiler as compiler;
-/// The public API exposes configuration defaults and read-only views.
-///
-/// ```
-/// use fret::core::{CommandProjection, CommandProjectionBuffers, DispatchOptions,
-///     KeymapBindingToken, KeymapOwnerId, NodeStyle, behaviors::{EditHistory, SaveTicket}};
-/// let _ = (NodeStyle::default(), DispatchOptions::default(), KeymapOwnerId::new());
-/// let _ = CommandProjectionBuffers::default();
-/// let mut history = EditHistory::<u32>::default();
-/// let ticket: SaveTicket = history.begin_save().unwrap();
-/// assert_eq!(ticket.revision(), history.revision());
-/// assert!(history.complete_save(ticket));
-/// fn label(row: &CommandProjection) -> &str { row.label() }
-/// fn retire(map: &mut fret::core::Keymap, token: KeymapBindingToken) { map.unbind(token); }
-/// let _ = (label, retire);
-/// ```
-///
-/// Downstream literals cannot assume a fixed set of configuration fields.
-///
-/// ```compile_fail,E0639
-/// let _ = fret::core::NodeStyle { ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0639
-/// let _ = fret::core::DispatchOptions { ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0451
-/// let _ = fret::core::behaviors::SaveTicket { request_id: 1, revision: 0 };
-/// ```
-///
-/// ```compile_fail,E0616
-/// fn forge(t: &mut fret::core::behaviors::SaveTicket) { t.revision = 0; }
-/// ```
-///
-/// ```compile_fail,E0423
-/// let _ = fret::core::KeymapBindingToken(0);
-/// ```
-///
-/// ```compile_fail,E0423
-/// let _ = fret::core::KeymapOwnerId(0);
-/// ```
-///
-/// ```compile_fail,E0616
-/// fn read(row: &fret::core::CommandProjection) { let _ = &row.action; }
-/// ```
-///
-/// ```compile_fail,E0616
-/// fn read(buf: &fret::core::CommandProjectionBuffers) { let _ = &buf.rows; }
-/// ```
 #[cfg(feature = "core")]
 pub use fret_core as core;
 #[cfg(feature = "cpu")]
@@ -76,76 +125,23 @@ pub use fret_data as data;
 pub use fret_devtools as devtools;
 #[cfg(feature = "driver")]
 pub use fret_driver as driver;
-/// Start from the owning crate's defaults when configuring HostConfig.
-///
-/// ```
-/// let _ = fret::host::HostConfig::default();
-/// ```
-///
-/// ```compile_fail,E0639
-/// let _ = fret::host::HostConfig { ..Default::default() };
-/// ```
 #[cfg(feature = "host")]
 pub use fret_host as host;
 #[cfg(feature = "inspector")]
 pub use fret_inspector as inspector;
-/// Start from the owning crate's defaults when configuring MountProfile.
-///
-/// ```
-/// let _ = fret::loader::MountProfile::default();
-/// ```
-///
-/// ```compile_fail,E0639
-/// let _ = fret::loader::MountProfile { ..Default::default() };
-/// ```
 #[cfg(feature = "loader")]
 pub use fret_loader as loader;
-/// Build decorations from defaults and keep a wildcard arm for future profiling events.
-///
-/// ```
-/// use fret::render::{ProfileEvent, ProfileSpan, QuadDecoration};
-/// let _ = QuadDecoration::default();
-/// let event = ProfileEvent::Enter(ProfileSpan::Layout);
-/// assert!(matches!(event, ProfileEvent::Enter(_)));
-/// ```
-///
-/// ```compile_fail,E0639
-/// let _ = fret::render::QuadDecoration { ..Default::default() };
-/// ```
-///
-/// ```compile_fail,E0004
-/// use fret::render::ProfileSpan::*;
-/// fn visit(span: fret::render::ProfileSpan) {
-///     match span { Flush | Layout | Extract | Prepare | Record | Custom(_) => {} }
-/// }
-/// ```
-///
-/// ```compile_fail,E0004
-/// use fret::render::ProfileEvent::*;
-/// fn visit(event: fret::render::ProfileEvent) {
-///     match event { Enter(_) | Exit(_) => {} }
-/// }
-/// ```
 #[cfg(feature = "render")]
 pub use fret_render as render;
 #[cfg(feature = "syntax")]
 pub use fret_syntax as syntax;
-/// Start from the owning crate's defaults when configuring TextureSamplerDesc.
-///
-/// ```
-/// let _ = fret::wgpu::TextureSamplerDesc::default();
-/// ```
-///
-/// ```compile_fail,E0639
-/// let _ = fret::wgpu::TextureSamplerDesc { ..Default::default() };
-/// ```
 #[cfg(feature = "wgpu")]
 pub use fret_wgpu as wgpu;
 
 /// Common types from explicitly enabled modules.
 pub mod prelude {
     #[cfg(feature = "base")]
-    pub use fret_base::BaseRuntime;
+    pub use fret_base::{BaseRuntime, UiSession};
     #[cfg(feature = "core")]
     pub use fret_core::{NodeId, SeatId, UiTree, UiValue};
     #[cfg(feature = "data")]
