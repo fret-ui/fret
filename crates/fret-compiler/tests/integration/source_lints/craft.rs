@@ -6,6 +6,77 @@ fn check_rule(rule: &str, source: &str, count: usize) {
 }
 
 #[test]
+fn resting_gradient_masks_state_color_on_inline_and_composed_surfaces() {
+    check_rule(
+        "border_color_masked_by_gradient",
+        r#"
+        skin Resting {
+            border_width: 2dp
+            border_gradient: linear_gradient(0deg, [(#fff, 0%), (#000, 100%)])
+        }
+        skin HiddenFeedback {
+            ...Resting
+            when .focus_visible { border_color: #333 }
+        }
+        export component App() {
+            row {
+                frame(skin: Resting) { when .hover { border_color: #333 } }
+                frame(skin: HiddenFeedback)
+                frame(border_width: 2dp, border_gradient: linear_gradient(0deg, [(#fff, 0%), (#000, 100%)])) {
+                    when .pressed { border_color: #333 }
+                }
+            }
+        }
+        "#,
+        3,
+    );
+}
+
+#[test]
+fn gradient_overrides_cover_the_entire_state_and_resting_null_stays_clean() {
+    check_rule(
+        "border_color_masked_by_gradient",
+        r#"
+        skin Resting {
+            border_width: 2dp
+            border_gradient: linear_gradient(0deg, [(#fff, 0%), (#000, 100%)])
+        }
+        skin Feedback {
+            ...Resting
+            when .hover { border_color: #333; border_gradient: null }
+            when .selected {
+                border_color: #aaa
+                border_gradient: linear_gradient(0deg, [(#aaa, 0%), (#fff, 100%)])
+            }
+        }
+        skin Selected {
+            when .selected { border_color: #aaa }
+        }
+        export component App() {
+            row {
+                frame(skin: Feedback)
+                frame(skin: Resting) {
+                    when .pressed { border_color: #fff }
+                    when .pressed && .hover { border_gradient: null }
+                    when .pressed && !.hover { border_gradient: null }
+                }
+                frame(border_width: 2dp, border_gradient: null) {
+                    when .hover { border_color: #333 }
+                }
+                frame(skin: [Selected, Resting]) {
+                    when .selected && !.pressed {
+                        border_color: #aaa
+                        border_gradient: linear_gradient(0deg, [(#aaa, 0%), (#fff, 100%)])
+                    }
+                }
+            }
+        }
+        "#,
+        0,
+    );
+}
+
+#[test]
 fn craft_checks_are_independent_opt_ins() {
     let source = r#"
 export component App(side: String, active: Bool) {

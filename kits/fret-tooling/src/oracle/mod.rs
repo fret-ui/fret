@@ -8,6 +8,7 @@ mod geometry;
 mod interactive;
 mod layout;
 mod renderer;
+mod table;
 mod text_scale;
 mod truncation;
 mod visual;
@@ -16,7 +17,7 @@ mod wake;
 pub use annotate::{OverlayMark, append_overlay, overlay_marks};
 pub use contrast::{TextContrastInput, TextContrastPaint, inspect_text_contrast};
 pub use descenders::{DescenderCheck, inspect_glyph_descenders};
-pub use geometry::inspect_geometry;
+pub use geometry::{inspect_bounded_carrier_center_drift, inspect_geometry};
 pub use interactive::{
     FormResetFrame, FormResetReplay, InteractiveOverlayReplay, MixedChannelScrubObservation,
     ModalExitProbe, OverlayOutsidePressReplay, PreferenceKind, PreferenceSnapshot,
@@ -34,6 +35,7 @@ pub use layout::{
     inspect_layout_with_file_uris,
 };
 pub use renderer::{RestingQuads, inspect_resting_quads, inspect_zero_ink, warmed_upload_finding};
+pub use table::inspect_static_table_column_alignment;
 pub use text_scale::{
     TextScaleSample, inspect_text_scale, inspect_text_scale_glyph_coverage,
     inspect_text_scale_overlay_tail_glyphs,

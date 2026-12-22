@@ -473,6 +473,125 @@ fn vacant_combat_feed_slots_leave_accesskit_without_losing_layout_or_occupancy()
 }
 
 #[test]
+fn resource_damage_paths_are_opt_in_and_publish_without_allocating() {
+    let mut store = DataStore::new();
+    let mut bar = ResourceBar::new(
+        1.0,
+        0.0,
+        TrailDecay::Linear {
+            units_per_second: 1.0,
+        },
+    );
+    bar.set_hit_flash_duration(0.25);
+    let legacy = ResourceBarPaths::bind(&mut store, "legacy").unwrap();
+    assert!(legacy.publish(&mut store, bar.project()));
+    assert!(store.find_path("legacy.hit_flash").is_none());
+    assert!(store.find_path("legacy.last_damage_span").is_none());
+
+    let paths = ResourceBarPaths::bind_with_damage(&mut store, "health").unwrap();
+    let flash = store.key::<f64>("health.hit_flash");
+    let span = store.key::<[f32; 2]>("health.last_damage_span");
+    assert!(paths.publish(&mut store, bar.project()));
+    assert_eq!(store.get_typed(flash), Some(0.0));
+    assert_eq!(store.get(span.id()), Some(&fret_core::UiValue::Null));
+    bar.set_current(0.75);
+    assert!(paths.publish(&mut store, bar.project()));
+    assert_eq!(store.get_typed(flash), Some(1.0));
+    assert_eq!(store.get_typed(span), Some([0.75, 1.0]));
+    bar.tick(0.5);
+    assert!(paths.publish(&mut store, bar.project()));
+    assert_eq!(store.get(span.id()), Some(&fret_core::UiValue::Null));
+
+    let (_, allocations) = measure_allocations(|| {
+        for _ in 0..120 {
+            bar.set_current(1.0);
+            bar.set_current(0.5);
+            assert!(paths.publish(&mut store, bar.project()));
+            bar.tick(0.125);
+            assert!(paths.publish(&mut store, bar.project()));
+            assert_eq!(store.get_typed(flash), Some(0.5));
+            assert_eq!(store.get_typed(span), Some([0.5, 1.0]));
+            bar.tick(0.375);
+            assert!(paths.publish(&mut store, bar.project()));
+            assert!(!paths.publish(&mut store, bar.project()));
+        }
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!(store.get(span.id()), Some(&fret_core::UiValue::Null));
+    assert_eq!(store.get_typed(flash), Some(0.0));
+}
+
+#[test]
+fn recipe_copy_is_installed_before_announcement_and_updates_a_held_cell() {
+    use fret_core::{ActiveInputDevice, InputEvent, SeatId};
+    use fret_game::slot_transfer::{SlotTransferCopy, install_recipe_copy};
+
+    let source = r#"@fret(1)
+extern readonly held: String
+component Bag() wraps headless::SlotTransfer {
+    row(key: "bag") {
+        frame(key: "transfer-picked", display: .none, a11y_label: "Gegenstand aufgenommen")
+        frame(key: "transfer-rejected", display: .none, a11y_label: "Ablegen abgelehnt")
+        frame(key: "transfer-cancelled", display: .none, a11y_label: "Transfer abgebrochen")
+        frame(key: "transfer-dropped", display: .none, a11y_label: "Gegenstand abgelegt")
+        frame(key: "transfer-held", display: .none, a11y_label: held)
+        frame(key: "slot", w: 48dp, h: 48dp, item_key: 1u64) as export part slot: Skin<Paint>
+    }
+}
+export component Scene() { Bag() }"#;
+    let mut store = DataStore::new();
+    let held = store.path("held");
+    assert!(store.set(held, "Aufgenommen".into()));
+    let mut ui = FretTester::mount_with_store(
+        fret_data::parse_blueprint(source).unwrap(),
+        "Scene",
+        (200.0, 100.0),
+        fret_base::CONTROL_TAGS,
+        store,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let surface = ui.root();
+    let slot = ui.tree.find_unique_by_key(surface, "slot").unwrap();
+    let root = ui.tree.find_unique_by_key(surface, "bag").unwrap();
+    assert!(
+        ui.base.control(root).is_some(),
+        "recipe has a mounted controller"
+    );
+    assert!(
+        SlotTransferCopy::from_recipe(&ui.tree, root).is_some(),
+        "recipe has five authored messages"
+    );
+    let mut cursor = ui.tree.subscribe_a11y_announcements(surface);
+    assert!(install_recipe_copy(&mut ui.base, &mut ui.tree, root));
+    assert!(ui.tree.set_focus_in(surface, slot));
+    assert!(
+        ui.dispatch(InputEvent::Confirm {
+            device: ActiveInputDevice::Gamepad,
+            seat: SeatId::PRIMARY
+        })
+        .consumed
+    );
+    let messages = cursor.pull(&ui.tree);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "Gegenstand aufgenommen");
+    assert_eq!(
+        ui.tree.semantic_node(slot).unwrap().description.as_deref(),
+        Some("Aufgenommen")
+    );
+
+    assert!(ui.store.set(held, "Pris".into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(install_recipe_copy(&mut ui.base, &mut ui.tree, root));
+    assert_eq!(
+        ui.tree.semantic_node(slot).unwrap().description.as_deref(),
+        Some("Pris")
+    );
+    assert!(!cursor.has_pending(&ui.tree));
+    assert!(!install_recipe_copy(&mut ui.base, &mut ui.tree, slot));
+}
+
+#[test]
 fn resource_bar_mirrors_all_four_physical_intervals_in_rtl() {
     let mut bar = ResourceBar::new(
         0.75,
@@ -854,7 +973,7 @@ fn single_tree_pie_preserves_lexical_themes_and_updates_live_accesskit() {
     ui.pump(Duration::ZERO).unwrap();
     let background = |ui: &FretTester, node| ui.tree.style(node).unwrap().background;
     let game_panel = Color::from_hex("#0B1420F5").unwrap();
-    assert_eq!(background(&ui, studio), Color::from_hex("#1B1B1B").unwrap());
+    assert_eq!(background(&ui, studio), Color::from_hex("#161619").unwrap());
     assert_eq!(background(&ui, banner), game_panel);
     let width = ui.tree.bounds(objective).unwrap().width;
 
@@ -901,7 +1020,7 @@ fn single_tree_pie_preserves_lexical_themes_and_updates_live_accesskit() {
     assert!(health.project_resource(&mut ui.tree, bar.project()));
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.tree.bounds(objective).unwrap().width, width * 1.5);
-    assert_eq!(background(&ui, studio), Color::from_hex("#DFDFE3").unwrap());
+    assert_eq!(background(&ui, studio), Color::from_hex("#F4F4F5").unwrap());
     assert_eq!(background(&ui, banner), game_panel);
     changes = Changes::default();
     for update in bridge.update(&ui.tree, root, &mut text, graft) {

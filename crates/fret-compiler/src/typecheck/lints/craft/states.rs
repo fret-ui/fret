@@ -9,11 +9,12 @@ use super::{
 
 const COLOR: &str = "border_color_without_border_width";
 const SHIFT: &str = "state_border_width_shift";
+const MASKED_COLOR: &str = "border_color_masked_by_gradient";
 const PRESS: &str = "pressed_shadowed_by_state";
 const DESYNC_BG_COLOR: &str = "desynced_bg_color_transition";
 
 pub(in super::super) fn check_composition(manifest: &PackageManifest) -> bool {
-    [COLOR, SHIFT, PRESS, DESYNC_BG_COLOR]
+    [COLOR, SHIFT, MASKED_COLOR, PRESS, DESYNC_BG_COLOR]
         .into_iter()
         .any(|rule| manifest.lints.effective_level(rule) != Some(LintLevel::Allow))
 }
@@ -59,6 +60,42 @@ fn border_field(rule: &Rule, field: &str) -> Option<(u8, Expr)> {
     };
     let side = edge.strip_prefix("border")?.trim_start_matches('_');
     Some((super::edge_mask(side), value))
+}
+
+fn definite_gradient(source: Source<'_>, value: Expr, depth: usize) -> bool {
+    if depth >= 16 {
+        return false;
+    }
+    match super::ungroup(value) {
+        Some(Expr::Call(call)) => call.name().map(name).is_some_and(|tag| {
+            matches!(
+                tag.as_str(),
+                "linear_gradient" | "radial_gradient" | "conic_gradient"
+            ) || source.resolve(&tag).is_some_and(|(_, decl)| {
+                ast::FnDecl::cast(decl.clone())
+                    .and_then(|function| function.return_type())
+                    .is_some_and(|ty| {
+                        !ty.is_nullable() && ty.name().map(name).as_deref() == Some("Gradient")
+                    })
+            })
+        }),
+        Some(Expr::Name(value)) => value
+            .name()
+            .map(name)
+            .and_then(|tag| source.resolve(&tag))
+            .is_some_and(|(origin, decl)| {
+                ast::ConstDecl::cast(decl.clone())
+                    .and_then(|constant| constant.value())
+                    .is_some_and(|value| definite_gradient(origin, value, depth + 1))
+            }),
+        Some(Expr::Ternary(choice)) => skins::Bindings::default()
+            .ternary_branches(&choice)
+            .all(|value| definite_gradient(source, value, depth + 1)),
+        Some(Expr::Match(choice)) => skins::Bindings::default()
+            .match_branches(&choice)
+            .all(|value| definite_gradient(source, value, depth + 1)),
+        _ => false,
+    }
 }
 
 struct Width<'a> {
@@ -210,7 +247,7 @@ impl Lints<'_, '_> {
         self.check_desynced_bg_color(host, stack, ColorStack::default(), true);
     }
 
-    fn report_at(
+    pub(in super::super) fn report_at(
         &mut self,
         code: &'static str,
         module: usize,
@@ -230,6 +267,69 @@ impl Lints<'_, '_> {
 
     fn report_state(&mut self, code: &'static str, rule: &Rule, host: &SyntaxNode, message: &str) {
         self.report_at(code, rule.module, &rule.site, host, message);
+    }
+
+    fn check_border_gradient(&mut self, host: &SyntaxNode, rules: &[&Rule]) {
+        let gradients: Vec<_> = rules
+            .iter()
+            .copied()
+            .filter(|rule| rule.key == "border_gradient")
+            .collect();
+        for (index, base) in gradients.iter().enumerate() {
+            if base.guard.response()
+                || !definite_gradient(
+                    Source {
+                        program: self.source.program,
+                        module: base.module,
+                    },
+                    base.value.clone(),
+                    0,
+                )
+            {
+                continue;
+            }
+            // A winning override satisfies the rule whether it clears the
+            // gradient or supplies the state's own gradient feedback.
+            let overrides: Vec<_> = gradients[index + 1..]
+                .iter()
+                .map(|rule| rule.guard.clone())
+                .collect();
+            for (i, rule) in rules
+                .iter()
+                .enumerate()
+                .filter(|(_, rule)| rule.guard.response())
+            {
+                let Some((edges, color)) = border_field(rule, "color") else {
+                    continue;
+                };
+                let Some(active) = rule.guard.and(&base.guard) else {
+                    continue;
+                };
+                if active.is_covered_by(&overrides) {
+                    continue;
+                }
+                // A selected treatment can deliberately yield to independent
+                // press feedback. Require its restatement to cover selection
+                // throughout the non-pressed region.
+                let non_pressed = active.difference(&[Guard::bit(PRESSED)]);
+                let selection_yields_to_press = rule.selection()
+                    && !non_pressed.is_empty()
+                    && rules[i + 1..].iter().any(|later| {
+                        non_pressed.is_covered_by(std::slice::from_ref(&later.guard))
+                            && later.guard.is_covered_by(&overrides)
+                            && border_field(later, "color").is_some_and(
+                                |(later_edges, later_color)| {
+                                    later_edges == edges
+                                        && later_color.syntax().text().trim()
+                                            == color.syntax().text().trim()
+                                },
+                            )
+                    });
+                if !selection_yields_to_press {
+                    self.report_state(MASKED_COLOR, rule, host, "the resting border_gradient takes precedence over this state border color. Clear it with border_gradient: null or supply a state gradient");
+                }
+            }
+        }
     }
 
     pub(super) fn check_desynced_bg_color(
@@ -343,6 +443,9 @@ impl Lints<'_, '_> {
         let mut ordered: Vec<_> = skin.unwrap_or_default().iter().chain(inline).collect();
         if skin.is_some() {
             ordered.sort_by_key(|rule| rule.guard.response());
+        }
+        if self.enabled(MASKED_COLOR) {
+            self.check_border_gradient(host, &ordered);
         }
         let rules = ordered.iter().copied();
         if self.enabled(PRESS) {

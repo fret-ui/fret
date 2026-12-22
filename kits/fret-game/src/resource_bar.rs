@@ -1,6 +1,7 @@
 //! Normalized resource layers advanced by the caller's frame delta.
 
 use crate::{seconds, unit};
+use fret_core::WakeDemand;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrailDecay {
@@ -26,9 +27,14 @@ pub struct ResourceBar {
     hold_secs: f64,
     decay: TrailDecay,
     trail: Trail,
+    flash_secs: f64,
+    flash_remaining: f64,
+    last_damage_span: Option<(f32, f32)>,
+    reduced_motion: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ResourceBarProjection {
     pub current: f32,
     pub ghost_trail: f32,
@@ -36,6 +42,8 @@ pub struct ResourceBarProjection {
     pub preview: f32,
     /// An independent overlay fraction, including when the resource is already full.
     pub shield: f32,
+    hit_flash: f32,
+    last_damage_span: Option<(f32, f32)>,
 }
 
 impl ResourceBarProjection {
@@ -45,6 +53,17 @@ impl ResourceBarProjection {
             self.current.min(self.preview),
             self.current.max(self.preview),
         ]
+    }
+
+    /// Normalized flash intensity, from one on impact to zero at rest.
+    pub fn hit_flash(self) -> f32 {
+        self.hit_flash
+    }
+
+    /// The lost interval as `(after, before)`. Consecutive hits expand this interval
+    /// until both the flash and the ghost trail settle.
+    pub fn last_damage_span(self) -> Option<(f32, f32)> {
+        self.last_damage_span
     }
 }
 
@@ -60,18 +79,46 @@ impl ResourceBar {
             hold_secs: f64::from(seconds(hold_secs)),
             decay,
             trail: Trail::Settled,
+            flash_secs: 0.2,
+            flash_remaining: 0.0,
+            last_damage_span: None,
+            reduced_motion: false,
+        }
+    }
+
+    /// Sets the linear flash duration in seconds, preserving any active flash intensity.
+    /// Zero or invalid duration disables the flash. The default is 200 ms.
+    pub fn set_hit_flash_duration(&mut self, duration_secs: f32) {
+        let intensity = self.hit_flash();
+        self.flash_secs = f64::from(seconds(duration_secs));
+        self.flash_remaining = self.flash_secs * f64::from(intensity);
+        self.clear_settled_damage();
+    }
+
+    /// Applies the host's motion preference. Enabling it immediately settles both tracks.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+        if reduced {
+            self.ghost_trail = f64::from(self.current);
+            self.trail = Trail::Settled;
+            self.flash_remaining = 0.0;
+            self.last_damage_span = None;
         }
     }
 
     pub fn set_current(&mut self, ratio: f32) {
         let next = unit(ratio);
-        if next < self.current {
-            self.trail = Trail::Holding(self.hold_secs);
-        } else if next > self.current {
+        if self.reduced_motion || next > self.current {
             self.ghost_trail = f64::from(next);
             self.trail = Trail::Settled;
+        } else if next < self.current {
+            self.trail = Trail::Holding(self.hold_secs);
+            self.flash_remaining = self.flash_secs;
+            let (after, before) = self.last_damage_span.unwrap_or((next, self.current));
+            self.last_damage_span = Some((after.min(next), before.max(self.current)));
         }
         self.current = next;
+        self.clear_settled_damage();
     }
 
     pub fn set_preview_delta(&mut self, delta: f32) {
@@ -87,7 +134,36 @@ impl ResourceBar {
     }
 
     pub fn tick(&mut self, dt: f32) {
-        let mut dt = f64::from(seconds(dt));
+        let dt = f64::from(seconds(dt));
+        self.flash_remaining = (self.flash_remaining - dt).max(0.0);
+        self.advance_trail(dt);
+        self.clear_settled_damage();
+    }
+
+    /// The host schedules frames while either finite damage track is active.
+    pub fn wake_demand(&self) -> WakeDemand {
+        if self.flash_remaining > 0.0 || self.trail != Trail::Settled {
+            WakeDemand::ContinuousFrame
+        } else {
+            WakeDemand::Parked
+        }
+    }
+
+    fn hit_flash(&self) -> f32 {
+        if self.flash_remaining == 0.0 {
+            0.0
+        } else {
+            (self.flash_remaining / self.flash_secs) as f32
+        }
+    }
+
+    fn clear_settled_damage(&mut self) {
+        if self.wake_demand() == WakeDemand::Parked {
+            self.last_damage_span = None;
+        }
+    }
+
+    fn advance_trail(&mut self, mut dt: f64) {
         match self.trail {
             Trail::Settled => return,
             Trail::Holding(remaining) if dt < remaining => {
@@ -123,6 +199,8 @@ impl ResourceBar {
             ghost_trail: self.ghost_trail as f32,
             preview: unit(self.current + self.preview_delta),
             shield: self.shield,
+            hit_flash: self.hit_flash(),
+            last_damage_span: self.last_damage_span,
         }
     }
 }

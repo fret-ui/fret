@@ -1,10 +1,27 @@
 //! Localized accessibility delivery for the InventoryTransfer recipe.
 //!
-//! Base publishes completed announcements without a control ID. Apply this adapter
-//! only to the transfer controller's output on a dedicated surface or during a
-//! transfer dispatch. Do not replay its output through UiTree::announce.
+//! Install recipe copy on the controller after mounting or flushing a locale change.
 
+use fret_base::{BaseRuntime, SlotTransferCopy as ControllerCopy};
 use fret_core::{NodeId, UiTree, semantics::LiveAnnouncement};
+
+/// Loads the recipe's current catalog values into its mounted transfer controller.
+/// Returns false if the root or a required copy node is missing.
+pub fn install_recipe_copy(runtime: &mut BaseRuntime, tree: &mut UiTree, root: NodeId) -> bool {
+    let Some(id) = runtime.control(root) else {
+        return false;
+    };
+    let Some(recipe) = SlotTransferCopy::from_recipe(tree, root) else {
+        return false;
+    };
+    let mut copy = ControllerCopy::default();
+    copy.picked = recipe.picked.into();
+    copy.dropped = recipe.dropped.into();
+    copy.cancelled = recipe.cancelled.into();
+    copy.rejected = recipe.rejected.into();
+    copy.held = recipe.held.into();
+    runtime.set_slot_transfer_copy(tree, id, copy)
+}
 
 /// Borrow the current catalog values after the locale update has been flushed.
 #[derive(Debug, Clone, Copy)]
@@ -35,27 +52,32 @@ impl<'a> SlotTransferCopy<'a> {
         })
     }
 
-    /// Translate in place after a cursor pull, preserving priority and order.
-    /// Hosts with their own copy can keep the original delivery path unchanged.
+    /// Compatibility adapter for a dedicated cursor that still receives the default copy.
+    /// Prefer [install_recipe_copy] for per-controller localization before delivery.
     pub fn localize(self, messages: &mut [LiveAnnouncement]) {
+        let english = ControllerCopy::default();
+        let replacements = [
+            (english.picked, self.picked),
+            (english.rejected, self.rejected),
+            (english.cancelled, self.cancelled),
+            (english.dropped, self.dropped),
+        ];
         for message in messages {
-            let text = match message.text.as_str() {
-                "Item picked up" => self.picked,
-                "Drop rejected" => self.rejected,
-                "Transfer cancelled" => self.cancelled,
-                "Item dropped" => self.dropped,
-                _ => continue,
-            };
-            message.text = text.into();
+            if let Some((_, text)) = replacements.iter().find(|(old, _)| *old == message.text) {
+                message.text = (*text).into();
+            }
         }
     }
 
-    /// Translate the picked cell's semantic description for the same adapter.
+    /// Compatibility adapter for a picked cell that still projects the default copy.
     pub fn description(self, description: &'a str) -> &'a str {
-        match description {
-            "Picked up" => self.held,
-            "Drop rejected" => self.rejected,
-            other => other,
+        let english = ControllerCopy::default();
+        if description == english.held.as_str() {
+            self.held
+        } else if description == english.rejected.as_str() {
+            self.rejected
+        } else {
+            description
         }
     }
 }
