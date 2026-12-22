@@ -12,9 +12,9 @@ use fret_base::{
     WriteOutcome,
 };
 use fret_core::{
-    CommandDescriptor, EditMode, EditPhase, EventKind, InputEvent, InputResponse, LeaveGuard,
-    NavigationEntryId, NavigationIntent, NavigationOutcome, NodeId, UiAction, UiTree, UiValue,
-    text::TextLayoutCache,
+    ChangeSource, CommandDescriptor, EditMode, EditPhase, EventKind, InputEvent, InputResponse,
+    LeaveGuard, NavigationEntryId, NavigationIntent, NavigationOutcome, NodeId, PointerButton,
+    PointerId, SeatId, UiAction, UiTree, UiValue, text::TextLayoutCache,
 };
 use fret_data::{
     BlueprintError, DataStore, PathKey,
@@ -115,6 +115,15 @@ impl HostApp for SettingsApp {
         runtime.flush([&mut self.mount])?;
         self.settings.after_flush(runtime.frame.tree, &self.mount);
         Ok(())
+    }
+
+    fn intercept_input(
+        &mut self,
+        _id: SurfaceId,
+        ui: &mut HostedSurface,
+        event: &InputEvent,
+    ) -> bool {
+        self.settings.mouse_back(ui, event)
     }
 
     fn on_actions(
@@ -233,6 +242,37 @@ fn mount_settings(
 }
 
 impl Settings {
+    fn mouse_back(&self, ui: &mut HostedSurface, event: &InputEvent) -> bool {
+        // Own both edges, but queue the same command as Alt+Left only on press.
+        match event {
+            InputEvent::PointerDown {
+                id: PointerId::Mouse,
+                button: PointerButton::Back,
+                ..
+            } => {
+                let view = self.routes.view();
+                if view.can_back()
+                    && !view.pending()
+                    && let Some(context) =
+                        ui.tree
+                            .capture_command_context(ui.root, SeatId::PRIMARY, None)
+                {
+                    let back = ui.store.action_interner_mut().intern("settings.back");
+                    let _ = ui
+                        .tree
+                        .execute_command(back, &context, None, ChangeSource::Mouse);
+                }
+                true
+            }
+            InputEvent::PointerUp {
+                id: PointerId::Mouse,
+                button: PointerButton::Back,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
     fn edit_proxy(&mut self, store: &mut DataStore, value: bool) {
         let _ = store.set_typed(self.proxy, value);
         let revision = self.routes.stack().current().draft_revision().next();

@@ -155,6 +155,18 @@ fn buttons_emit_once_for_keyboard_and_pointer() {
 }
 
 #[test]
+fn typed_route_recipe_emits_one_profile_push_per_activation() {
+    for keyboard in [true, false] {
+        let mut panel = Panel::new(RECIPES, "Pages");
+        let payload = UiValue::List([UiValue::U64(1), UiValue::U64(42)].into());
+        assert_eq!(
+            panel.activate("Open profile", keyboard),
+            [("nav.push".into(), Some(payload))]
+        );
+    }
+}
+
+#[test]
 fn toggle_changes_the_payload_of_the_next_save() {
     let mut panel = Panel::new(RECIPES, "SettingsScreen");
     for keyboard in [false, true] {

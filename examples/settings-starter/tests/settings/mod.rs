@@ -306,6 +306,62 @@ impl App {
 }
 
 #[test]
+fn mouse_back_pops_once_and_waits_for_consent_on_a_dirty_draft() {
+    use fret_core::input::PointerPhase;
+
+    let mut app = App::new();
+    let click_back = |app: &mut App, expected_actions: usize| {
+        for phase in [
+            PointerPhase::Down(PointerButton::Back),
+            PointerPhase::Up(PointerButton::Back),
+        ] {
+            let event = phase.at(PointerId::Mouse, [12., 12.]);
+            assert!(app.settings.mouse_back(&mut app.ui, &event));
+            let batch = app
+                .ui
+                .publish_with_mount_deltas(&mut app.text, [&mut app.mount], |_, _, _, _| {})
+                .unwrap();
+            let count = if matches!(phase, PointerPhase::Down(_)) {
+                expected_actions
+            } else {
+                0
+            };
+            assert_eq!(batch.actions.len(), count);
+            app.settings
+                .apply(&mut app.mount, &mut app.ui, batch.actions)
+                .unwrap();
+            app.layout();
+        }
+    };
+    let forward = PointerPhase::Down(PointerButton::Forward).at(PointerId::Mouse, [12., 12.]);
+    assert!(!app.settings.mouse_back(&mut app.ui, &forward));
+    app.activate("profile");
+    let first = app.settings.routes.view().entry();
+    app.activate("again");
+    click_back(&mut app, 1);
+    assert_eq!(app.settings.routes.view().entry(), first);
+    click_back(&mut app, 1);
+    assert_eq!(app.settings.routes.view().route(), &SettingsRoute::Home);
+
+    app.dirty_network();
+    let network = app.settings.routes.view().entry();
+    click_back(&mut app, 1);
+    let prompt = app.settings.prompt.unwrap();
+    assert_eq!(prompt.button, app.node("discard"));
+    assert_eq!(
+        app.settings.routes.stack().pending().unwrap().intent(),
+        &NavigationIntent::Pop
+    );
+    click_back(&mut app, 0);
+    assert_eq!(app.settings.prompt.unwrap().receipt, prompt.receipt);
+    assert_eq!(app.settings.routes.view().entry(), network);
+    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(true));
+    app.activate("discard");
+    assert_eq!(app.settings.routes.view().route(), &SettingsRoute::Home);
+    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(false));
+}
+
+#[test]
 fn alt_left_prompts_and_stay_preserves_the_network_draft() {
     let mut app = App::new();
     app.dirty_network();

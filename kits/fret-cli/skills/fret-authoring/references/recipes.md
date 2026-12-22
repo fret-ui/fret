@@ -211,6 +211,68 @@ export component ChargeHud() {
 }
 ```
 
+## 4. Typed route stack
+
+Mount `Pages` alone to preview Home. In a host-bound wrapper, declare
+`extern readonly current: Navigation = "app.nav"` at module scope and render
+`Pages(nav: current)`. Handle `nav.push` and `nav.back` in Rust. The entry key changes
+on push while the shared motion key stays constant.
+
+```fret
+@fret(1)
+export enum Route { Home, Profile(u64) }
+
+export struct Navigation {
+    entry: u64
+    route: Route
+    can_back: Bool
+}
+
+action push(Route) = "nav.push"
+
+action back() = "nav.back"
+
+tokens RouteTokens as rt {
+    panel: Color = #142235
+    ink: Color = #f5f9ff
+    control: Color = #29558c
+    focus: Color = #93c5fd
+    flight: Duration = 160ms
+}
+
+skin LinkButton {
+    pad: 12dp
+    bg: $rt.control
+    when .focus_visible { outline: { color: $rt.focus, width: 2px } }
+}
+
+export component Pages(nav: Navigation = { entry: 1u64, route: .Home, can_back: false }) {
+    col(gap: 8dp, pad: 16dp, bg: $rt.panel, color: $rt.ink) {
+        if nav.can_back {
+            button(a11y_label: "Back", skin: LinkButton) {
+                on click => emit back()
+                text("Back", selectable: false, hit: .none)
+            }
+        }
+        for page in [nav] key page.entry {
+            match page.route {
+                .Home => {
+                    button(a11y_label: "Open profile", skin: LinkButton) {
+                        on click => emit push(.Profile(42u64))
+                        text("Open profile", selectable: false, hit: .none)
+                            @flip(key: "profile", duration: $rt.flight)
+                    }
+                }
+                .Profile(id) => {
+                    text(f"Profile {id}", selectable: true)
+                        @flip(key: "profile", duration: $rt.flight)
+                }
+            }
+        }
+    }
+}
+```
+
 ## Verify a Module or Package
 
 ```sh
