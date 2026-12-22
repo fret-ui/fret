@@ -3,7 +3,7 @@ mod gpu;
 mod pond;
 mod window;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fret_base::{BaseRuntime, CONTROL_TAGS};
 use fret_core::{
@@ -41,6 +41,7 @@ struct Tracker {
     base: BaseRuntime,
     mount: MountedBlueprint,
     pond: Pond,
+    inertia: pond::WindowInertia,
     amount: PathId,
     progress: PathId,
     full: PathId,
@@ -100,6 +101,7 @@ impl Tracker {
             base,
             mount,
             pond,
+            inertia: Default::default(),
             amount,
             progress,
             full,
@@ -135,6 +137,12 @@ impl Tracker {
         let _ = self.store.set(self.empty, (count == 0).into());
         self.mount.flush(&mut self.tree, &mut self.store)?;
         Ok(())
+    }
+
+    fn on_window_moved(&mut self, position: [i32; 2], scale: f32, now: Instant) {
+        if let Some([dx, dy]) = self.inertia.sample(position, scale, now) {
+            self.pond.apply_window_impulse(dx, dy);
+        }
     }
 
     fn dispatch(&mut self, event: InputEvent) -> Result<InputResponse> {

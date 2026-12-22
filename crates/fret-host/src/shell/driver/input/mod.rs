@@ -26,6 +26,15 @@ use crate::session::input::{NativeScroll, PhysicalPress};
 use crate::session::window::{ImeSessionStamp, PlatformWindowSeam, live_window};
 use crate::session::{HostApp, HostError, NativeKey};
 
+pub(super) fn notify_window_moved(
+    app: &mut impl HostApp,
+    id: HostWindowId,
+    position: winit::dpi::PhysicalPosition<i32>,
+    coordinates: crate::session::SurfaceCoordinates,
+) {
+    app.on_window_moved(id, [position.x, position.y], coordinates.dpi() as f32);
+}
+
 #[cfg(test)]
 use self::{
     decode::{
@@ -418,6 +427,8 @@ impl<A: HostApp> Driver<A> {
                 self.route_file_event(event_loop, id, event, now);
             }
             WindowEvent::RedrawRequested => {
+                #[cfg(target_os = "windows")]
+                self.session.modal_redraw.schedule(&window.window, None);
                 self.dispatch_interrupted_by_redraw = true;
                 if let Err(error) = self.redraw(event_loop, id)
                     && !self.session.gpu_is_lost()
@@ -437,16 +448,31 @@ impl<A: HostApp> Driver<A> {
                     }
                     self.app.on_error(id, &error.to_string());
                 }
-            }
-            WindowEvent::Moved(_) => {
-                window.invalidate_display_refresh();
-                if window
-                    .popup
-                    .as_ref()
-                    .is_some_and(|popup| popup.is_transitioning())
+                // A deferred GPU paint or software simulation may have been
+                // scheduled inside the native move loop, before any wait hook.
+                #[cfg(target_os = "windows")]
+                if !self.session.gpu_is_lost()
+                    && let Some(window) = self.session.windows.get(&id)
                 {
-                    window.request_redraw();
+                    self.session
+                        .modal_redraw
+                        .schedule(&window.window, window.modal_deadline());
                 }
+            }
+            WindowEvent::Moved(position) => {
+                notify_window_moved(&mut self.app, id, position, window.coordinates);
+                let (timer_due, _) = super::redraw::window_control_timer(
+                    id,
+                    window.pending.or(window.active),
+                    self.session.dock.as_deref(),
+                    &self.session.surfaces,
+                    now,
+                );
+                window.redraw_on_move(now, timer_due);
+                #[cfg(target_os = "windows")]
+                self.session
+                    .modal_redraw
+                    .schedule(&window.window, window.modal_deadline());
                 self.session.record_dock_window_placement(id);
                 self.sync_popups(event_loop, id);
             }
@@ -454,6 +480,10 @@ impl<A: HostApp> Driver<A> {
                 let limit = self.session.max_surface_extent();
                 if let Some(window) = live_window(&mut self.session.windows, id) {
                     window.resize(size, limit);
+                    #[cfg(target_os = "windows")]
+                    self.session
+                        .modal_redraw
+                        .schedule(&window.window, window.modal_deadline());
                 }
                 if size.width != 0 && size.height != 0 {
                     self.session.record_dock_window_placement(id);
@@ -482,6 +512,14 @@ impl<A: HostApp> Driver<A> {
             WindowEvent::Occluded(occluded) => {
                 window.occluded = occluded && window.revealed;
                 if window.occluded {
+                    #[cfg(target_os = "windows")]
+                    self.session.modal_redraw.schedule(&window.window, None);
+                    #[cfg(feature = "backend-wgpu")]
+                    window.pacing.reset();
+                    #[cfg(feature = "backend-cpu")]
+                    {
+                        window.sim_frame_at = None;
+                    }
                     #[cfg(feature = "backend-cpu")]
                     if let Some(cpu) = &mut window.cpu {
                         cpu.invalidate();

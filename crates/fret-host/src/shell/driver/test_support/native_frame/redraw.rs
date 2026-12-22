@@ -17,6 +17,35 @@ use crate::driver_core::redraw_after_input;
 use crate::session::HostApp;
 use crate::session::{ClipboardService, HostedSurface, RedrawPolicy, driver::drain_actions};
 
+#[test]
+fn moved_reports_signed_outer_pixels_and_native_dpi_independent_of_zoom() {
+    use crate::{
+        HostWindowId,
+        session::{SurfaceCoordinates, driver::input::notify_window_moved},
+    };
+    use winit::{dpi::PhysicalPosition, event::WindowEvent};
+
+    #[derive(Default)]
+    struct App(Option<(HostWindowId, [i32; 2], f32)>);
+    impl crate::session::HostApp for App {
+        fn on_window_moved(&mut self, id: HostWindowId, position: [i32; 2], scale: f32) {
+            assert!(self.0.replace((id, position, scale)).is_none());
+        }
+    }
+    let mut app = App::default();
+    let event = WindowEvent::Moved(PhysicalPosition::new(-1927, 311));
+    let WindowEvent::Moved(position) = event else {
+        unreachable!()
+    };
+    notify_window_moved(
+        &mut app,
+        HostWindowId(9),
+        position,
+        SurfaceCoordinates::new([800, 600], 1.25, 2.0),
+    );
+    assert_eq!(app.0, Some((HostWindowId(9), [-1927, 311], 1.25)));
+}
+
 #[cfg(feature = "backend-wgpu")]
 #[test]
 fn static_gpu_redraw_publishes_recorded_stats_until_glyphs_settle() {

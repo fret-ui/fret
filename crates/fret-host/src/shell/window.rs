@@ -502,6 +502,56 @@ impl NativeWindow {
         self.window.redraw();
     }
 
+    #[cfg(target_os = "windows")]
+    pub(super) fn modal_deadline(&self) -> Option<Instant> {
+        if self.retiring || self.occluded || self.coordinates.pixels.contains(&0) {
+            return None;
+        }
+        #[cfg(feature = "backend-wgpu")]
+        if !self.has_cpu_presenter() {
+            return self.pacing.ready_deadline().filter(|_| {
+                !self.surface_schedule.configuration_rejected
+                    && self.surface_schedule.retry_at.is_none()
+                    && self.window.is_minimized() != Some(true)
+            });
+        }
+        #[cfg(feature = "backend-cpu")]
+        return self.sim_frame_at;
+        #[cfg(not(feature = "backend-cpu"))]
+        None
+    }
+
+    pub(super) fn redraw_on_move(&mut self, now: Instant, timer_due: bool) {
+        self.invalidate_display_refresh();
+        if self.occluded || self.coordinates.pixels.contains(&0) {
+            return;
+        }
+        #[cfg(feature = "backend-wgpu")]
+        if !self.has_cpu_presenter() {
+            if self.surface_schedule.configuration_rejected
+                || self.surface_schedule.retry_at.is_some()
+            {
+                return;
+            }
+            if self.pacing.promote_due(now) {
+                self.window.redraw();
+                return;
+            }
+        }
+        #[cfg(feature = "backend-cpu")]
+        let timer_due = self.sim_frame_at.take_if(|at| *at <= now).is_some() || timer_due;
+        #[cfg(not(any(feature = "backend-cpu", feature = "backend-wgpu")))]
+        let _ = now;
+        if timer_due
+            || self
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.is_transitioning())
+        {
+            self.request_redraw();
+        }
+    }
+
     pub(super) fn invalidate_display_refresh(&mut self) {
         #[cfg(any(
             feature = "backend-wgpu",
@@ -855,14 +905,29 @@ impl WindowPacing {
 
     fn request_deadline(&mut self) -> Option<Instant> {
         match self.request.get() {
-            RedrawRequest::Idle => return None,
+            RedrawRequest::Idle | RedrawRequest::Timer => return None,
             RedrawRequest::Requested(at) => {
                 self.pace
                     .await_frame_callback(at.saturating_duration_since(self.epoch));
             }
-            RedrawRequest::Ready | RedrawRequest::Timer => {}
+            RedrawRequest::Ready => {}
         }
         self.epoch.checked_add(self.pace.wake_deadline())
+    }
+
+    fn ready_deadline(&self) -> Option<Instant> {
+        if self.request.get() != RedrawRequest::Ready {
+            return None;
+        }
+        self.epoch.checked_add(self.pace.wake_deadline())
+    }
+
+    fn promote_due(&self, now: Instant) -> bool {
+        if self.ready_deadline().is_some_and(|at| at <= now) {
+            self.timer_redraw();
+            return true;
+        }
+        false
     }
 
     pub(super) fn timer_redraw(&self) {

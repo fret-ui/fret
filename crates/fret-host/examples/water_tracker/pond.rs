@@ -1,4 +1,7 @@
-use std::{f32::consts::PI, time::Duration};
+use std::{
+    f32::consts::PI,
+    time::{Duration, Instant},
+};
 
 pub const SIDE: usize = 80;
 pub const DOSES_AT_GOAL: usize = 8;
@@ -29,6 +32,47 @@ enum Action {
     Drain,
 }
 
+#[derive(Default)]
+pub(super) struct WindowInertia {
+    previous: Option<([f32; 2], f32, Instant)>,
+    velocity: [f32; 2],
+}
+
+impl WindowInertia {
+    // Return acceleration integrated over this sample (logical px/s). Applying
+    // delta-v once avoids multiplying the force by the native event rate.
+    pub(super) fn sample(
+        &mut self,
+        position: [i32; 2],
+        scale: f32,
+        now: Instant,
+    ) -> Option<[f32; 2]> {
+        if !scale.is_finite() || scale <= 0.0 {
+            *self = Self::default();
+            return None;
+        }
+        let point = position.map(|v| v as f32 / scale);
+        let (last, dpi, at) = self.previous.replace((point, scale, now))?;
+        let elapsed = now.saturating_duration_since(at);
+        let delta = [point[0] - last[0], point[1] - last[1]];
+        if scale != dpi
+            || elapsed > Duration::from_millis(120)
+            || delta.iter().any(|v| !v.is_finite() || v.abs() > 300.0)
+        {
+            self.velocity = [0.0; 2];
+            return None;
+        }
+        let dt = elapsed.as_secs_f32().clamp(1.0 / 240.0, 0.05);
+        let blend = dt / (0.028 + dt);
+        Some(std::array::from_fn(|axis| {
+            let velocity = &mut self.velocity[axis];
+            let change = ((delta[axis] / dt).clamp(-2800.0, 2800.0) - *velocity) * blend;
+            *velocity += change;
+            change
+        }))
+    }
+}
+
 pub struct Pond {
     pub doses: usize,
     pub pixels: Box<[u8]>,
@@ -43,6 +87,7 @@ pub struct Pond {
     time: f32,
     remainder: f32,
     wake: [f32; 3],
+    wall_foam: [f32; 2],
 }
 
 impl Pond {
@@ -65,6 +110,7 @@ impl Pond {
             time: 0.0,
             remainder: 0.0,
             wake: [0.0; 3],
+            wall_foam: [0.0; 2],
         }
     }
 
@@ -109,6 +155,29 @@ impl Pond {
         }
         self.impulse((x as usize + 8).min(SIDE - 1), -push);
         self.impulse(x as usize, lift);
+    }
+
+    pub(super) fn apply_window_impulse(&mut self, dvx: f32, dvy: f32) {
+        if self.fill < 0.002 {
+            return;
+        }
+        // Screen y grows down. Rightward acceleration lifts the left wall,
+        // where the first mode is positive. Vertical motion affects both walls.
+        let lateral = (dvx / 1100.0).clamp(-1.0, 1.0);
+        let vertical = (dvy / 1100.0).clamp(-1.0, 1.0);
+        if lateral != 0.0 {
+            self.slosh(-0.61 * lateral);
+        }
+        if vertical != 0.0 {
+            let damping = 1.0 + 0.32 * vertical.min(0.0);
+            for v in &mut self.velocity {
+                *v = (*v * damping - 0.13 * vertical).clamp(-0.8, 0.8);
+            }
+        }
+        for (foam, push) in self.wall_foam.iter_mut().zip([lateral, -lateral]) {
+            let strength = (push.max(0.0) + 0.6 * vertical.max(0.0) - 0.18) * 1.8;
+            *foam = foam.max(strength.min(1.0));
+        }
     }
 
     // Excite the first standing mode without changing the mean water level.
@@ -189,6 +258,9 @@ impl Pond {
             *h = (*h + v).clamp(-limit, limit);
         }
         self.wake[2] = (self.wake[2] - STEP * 2.6).max(0.0);
+        for foam in &mut self.wall_foam {
+            *foam = (*foam - STEP * 1.8).max(0.0);
+        }
         self.time = (self.time + STEP) % (200.0 * PI);
     }
 
@@ -246,6 +318,14 @@ impl Pond {
         }
         self.water();
         self.foreground.fill(0);
+        for (center, power) in [4, SIDE - 5].into_iter().zip(self.wall_foam) {
+            if power > 0.0 && self.fill >= 0.002 {
+                self.foam(center, power, 10);
+                if power > 0.35 {
+                    self.splash(center, (1.0 - power) * 0.55);
+                }
+            }
+        }
         if drain > 0.0 {
             self.foam(SPOUT, drain, 7);
             self.funnel_edges();

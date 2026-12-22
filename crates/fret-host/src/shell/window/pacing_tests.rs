@@ -52,6 +52,44 @@ fn native_callback_coalesces_redraws_and_admits_one_frame_per_edge() {
 }
 
 #[test]
+fn moving_promotes_only_a_due_deferred_paint_once() {
+    let start = Instant::now();
+    let mut pacing = pacing(start, false);
+    assert!(pacing.admit_at(Duration::ZERO));
+    assert_eq!(pacing.ready_deadline(), None);
+    pacing.request(start, || {});
+    assert!(!pacing.promote_due(start + Duration::from_secs(1)));
+    assert!(!pacing.admit_at(Duration::from_millis(1)));
+    let due = pacing.ready_deadline().unwrap();
+    assert_eq!(pacing.request_deadline(), Some(due));
+    assert!(!pacing.promote_due(due - Duration::from_nanos(1)));
+    assert!(pacing.promote_due(due));
+    assert!(!pacing.promote_due(due));
+    pacing.request(due, || panic!("duplicate native request"));
+    assert_eq!(pacing.ready_deadline(), None);
+    assert!(pacing.admit_at(due - start));
+    assert_eq!(pacing.request_deadline(), None);
+    assert!(!pacing.promote_due(due + Duration::from_secs(1)));
+}
+
+#[test]
+fn stationary_hold_accepts_a_late_native_paint_without_a_wait_hook() {
+    let start = Instant::now();
+    let mut pacing = pacing(start, false);
+    assert!(pacing.admit_at(Duration::ZERO));
+    let mut elapsed = Duration::ZERO;
+    for _ in 0..120 {
+        pacing.request(start + elapsed, || {});
+        assert!(!pacing.admit_at(elapsed));
+        let due = pacing.ready_deadline().unwrap();
+        elapsed = due - start + Duration::from_millis(2);
+        assert!(pacing.admit_at(elapsed));
+        assert_eq!(pacing.ready_deadline(), None);
+    }
+    assert_eq!(elapsed, Duration::from_micros(1_201_500));
+}
+
+#[test]
 fn missing_callbacks_escape_and_visibility_can_restart_pacing() {
     let start = Instant::now();
     let mut pacing = pacing(start, true);

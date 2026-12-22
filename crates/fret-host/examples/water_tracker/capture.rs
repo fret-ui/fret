@@ -1,4 +1,9 @@
-use std::{fs, io::BufWriter, path::Path, time::Duration};
+use std::{
+    fs,
+    io::BufWriter,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use fret_render::UiSurface;
 use fret_wgpu::{FrameStats, Rgba8Readback};
@@ -41,11 +46,18 @@ pub fn capture(dir: &Path) -> Result<()> {
         ("03-slosh-tilt.png", "03    Slosh", 59),
         ("04-goal-leap.png", "04    Goal reached", 84),
         ("05-undo-vortex.png", "05    Undo", 19),
+        ("06-window-shake.png", "06    Window shake", 11),
     ]
     .into_iter()
     .enumerate()
     {
-        if i == 4 {
+        if i == 5 {
+            let start = Instant::now();
+            tracker.on_window_moved([0, 0], 2.0, start);
+            tracker.on_window_moved([-32, 0], 2.0, start + STEP);
+            advance(&mut tracker, 1)?;
+            tracker.on_window_moved([68, 0], 2.0, start + STEP * 2);
+        } else if i == 4 {
             tracker.click("undo")?;
             advance(&mut tracker, 90)?;
             tracker.click("undo")?;
@@ -73,7 +85,7 @@ pub fn capture(dir: &Path) -> Result<()> {
         tracker.mount.flush(&mut tracker.tree, &mut tracker.store)?;
         tracker.frame(SURFACE, Duration::ZERO)?;
         let labeled = render(&mut gpu, &tracker)?.0;
-        let x = (i % 3) * w + (i / 3) * w / 2;
+        let x = (i % 3) * w;
         for (y, row) in labeled.chunks_exact(4 * w).enumerate() {
             let offset = 4 * ((i / 3 * h + y) * 3 * w + x);
             sheet[offset..offset + row.len()].copy_from_slice(row);

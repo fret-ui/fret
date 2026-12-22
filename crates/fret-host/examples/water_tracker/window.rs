@@ -10,7 +10,7 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
-use super::{Result, SIZE, Tracker, capture::STEP, gpu::Gpu};
+use super::{Result, SIZE, Tracker, gpu::Gpu};
 
 #[path = "../support/overlay_gpu.rs"]
 mod overlay_gpu;
@@ -58,25 +58,23 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(live) = self.live.as_mut().filter(|live| !live.occluded) else {
-            event_loop.set_control_flow(ControlFlow::Wait);
-            return;
-        };
-        let now = Instant::now();
-        if now >= live.next_redraw {
-            live.next_redraw = now + STEP;
-            live.window.request_redraw();
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(live.next_redraw));
+        let deadline = self.live.as_mut().and_then(|live| {
+            live.request_due(Instant::now());
+            live.next_redraw
+        });
+        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
 struct Live {
+    #[cfg(target_os = "windows")]
+    modal_redraw: fret_host::session::ModalRedraw,
     window: Arc<dyn Window>,
     graphics: OverlayGpu,
     tracker: Tracker,
     previous_frame: Instant,
-    next_redraw: Instant,
+    epoch: Instant,
+    next_redraw: Option<Instant>,
     cursor: Option<[f32; 2]>,
     modifiers: Modifiers,
     occluded: bool,
@@ -95,25 +93,62 @@ impl Live {
         );
         let graphics = OverlayGpu::create(&window, event_loop.create_proxy(), Gpu::new)?;
         let now = Instant::now();
+        window.request_redraw();
         Ok(Self {
+            #[cfg(target_os = "windows")]
+            modal_redraw: Default::default(),
             window,
             graphics,
             tracker: Tracker::new()?,
             previous_frame: now,
-            next_redraw: now,
+            epoch: now,
+            next_redraw: None,
             cursor: None,
             modifiers: Modifiers::default(),
             occluded: false,
         })
     }
 
+    fn schedule(&mut self, deadline: Option<Instant>) {
+        self.next_redraw = deadline;
+        #[cfg(target_os = "windows")]
+        self.modal_redraw.schedule(&self.window, deadline);
+    }
+
+    fn request_due(&mut self, now: Instant) {
+        if self.next_redraw.is_some_and(|at| at <= now) {
+            self.schedule(None);
+            self.window.request_redraw();
+        }
+    }
+
     fn event(&mut self, event: WindowEvent, event_loop: &dyn ActiveEventLoop) -> Result<()> {
         match event {
             WindowEvent::RedrawRequested => self.redraw(event_loop)?,
-            WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.window.request_redraw()
+            WindowEvent::Moved(position) => {
+                let now = Instant::now();
+                self.tracker.on_window_moved(
+                    [position.x, position.y],
+                    self.window.scale_factor() as f32,
+                    now,
+                );
+                self.request_due(now);
             }
-            WindowEvent::Occluded(occluded) => self.occluded = occluded,
+            WindowEvent::SurfaceResized(size) if size.width == 0 || size.height == 0 => {
+                self.schedule(None)
+            }
+            WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. }
+                if !self.occluded =>
+            {
+                self.window.request_redraw();
+            }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                self.schedule(None);
+                if !occluded {
+                    self.window.request_redraw();
+                }
+            }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
                 self.tracker.dispatch(InputEvent::WindowFocus(focused))?;
@@ -183,10 +218,19 @@ impl Live {
     }
 
     fn redraw(&mut self, event_loop: &dyn ActiveEventLoop) -> Result<()> {
+        self.schedule(None);
         let size = self.window.surface_size();
-        if self.occluded || size.width == 0 || size.height == 0 {
+        if self.occluded
+            || size.width == 0
+            || size.height == 0
+            || self.window.is_minimized() == Some(true)
+        {
             return Ok(());
         }
+        let started = Instant::now();
+        // Stay on the 60 Hz grid even when a modal wake arrives after its grace interval.
+        let next = self.epoch
+            + fret_host::driver_core::PollPace::default().next_wake_deadline(started - self.epoch);
         if self.graphics.errors.needs_recovery() {
             self.graphics = OverlayGpu::create(&self.window, event_loop.create_proxy(), Gpu::new)?;
         }
@@ -200,9 +244,17 @@ impl Live {
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.configure(physical);
+                self.schedule(Some(next));
                 return Ok(());
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                self.schedule(Some(next));
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                // A backend can report occlusion without a matching winit event.
+                // Retry on the outer loop only, with no modal animation wake.
+                self.next_redraw = Some(Instant::now() + std::time::Duration::from_millis(100));
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -223,6 +275,7 @@ impl Live {
         if suboptimal {
             self.configure(physical);
         }
+        self.schedule(Some(next));
         Ok(())
     }
 
