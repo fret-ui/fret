@@ -1,0 +1,776 @@
+#![forbid(unsafe_code)]
+
+use std::{path::Path, time::Duration};
+
+use fret_base::CONTROL_TAGS;
+use fret_core::{
+    InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId, WakeDemand,
+    input::{PointerPhase, ScrollPhase, ShortcutPlatform},
+    paint::{PaintCache, extract_draw_list_with_overlay},
+    semantics::SemanticsFlags,
+};
+use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+use fret_data::parse_blueprint;
+use fret_graph::{GraphPaint, jellyflow_adapter::JellyflowFretBridge};
+use fret_render::{BorderWidths, Color, DamageRegion, DrawCmd, DrawList, QuadPaint, Rect};
+use fret_test::{FretTester, golden::RgbaImage, measure_allocations};
+use jellyflow::{
+    ApplyOutcome, CanvasEffects, CanvasEngine, CanvasEvent, CanvasPoint, CanvasProfile, CanvasRect,
+    CanvasSize, ChangeBatch, DebugOverlayLayers, Edge, EdgeCrossingPolicy, EdgeMarkerKind,
+    EdgeRoute, Graph, GraphChange, GraphSource, GraphStore, MotionProfile, Node,
+    NodeId as GraphNodeId, NodeLayoutItem, NodeMeasurement, OffscreenIndicatorPolicy,
+    PortMeasurement, ViewportSettleAction,
+};
+
+const WIDTH: u32 = 680;
+const HEIGHT: u32 = 450;
+const FRAME_NS: u64 = 16_000_000;
+const PRIMARY: PointerButton = PointerButton::Primary;
+const MIDDLE: PointerButton = PointerButton::Middle;
+
+const UI: &str = r#"@fret(1)
+export component Main() {
+    col(pad: 16dp, gap: 4dp) {
+        stack(key: "pane", w: 640dp, h: 384dp, focusable: true, hit: .opaque, a11y_label: "Graph") {
+            frame(key: "card", w: 1dp, h: 1dp, hit: .none, a11y_label: "Card")
+        }
+        button(key: "other", w: 100dp, h: 26dp, a11y_label: "Other control")
+    }
+}
+"#;
+
+struct Fixture {
+    ui: FretTester,
+    bridge: JellyflowFretBridge<String>,
+    pane: NodeId,
+    bounds: Rect,
+    node: GraphNodeId,
+    now: u64,
+}
+
+impl Fixture {
+    fn new(profile: CanvasProfile) -> Self {
+        let mut graph = Graph::new();
+        graph.add_node(Node::container_frame(
+            "Frame",
+            CanvasRect::new(CanvasPoint::new(43.0, 52.0), CanvasSize::new(479.0, 218.0)),
+            "Pipeline".into(),
+        ));
+        let [a, b, c, d, _] = [
+            (70.0, 80.0, "Input"),
+            (400.0, 80.0, "Output"),
+            (250.0, 10.0, "Blend"),
+            (250.0, 224.0, "Preview"),
+            (1600.0, 160.0, "Offscreen"),
+        ]
+        .map(|(x, y, title)| {
+            graph.add_node(
+                Node::new("Operator", CanvasPoint::new(x, y), title.to_owned())
+                    .with_fixed_size(CanvasSize::new(90.0, 54.0)),
+            )
+        });
+        graph.add_edge(
+            Edge::between_nodes(a, b)
+                .with_id(jellyflow::EdgeId::from_u64(1))
+                .with_route(EdgeRoute::Straight)
+                .with_target_marker(EdgeMarkerKind::ArrowClosed),
+        );
+        graph.add_edge(
+            Edge::between_nodes(c, d)
+                .with_id(jellyflow::EdgeId::from_u64(2))
+                .with_route(EdgeRoute::Straight),
+        );
+        Self::with_graph(profile, graph, a)
+    }
+
+    fn with_graph(profile: CanvasProfile, graph: Graph<String>, node: GraphNodeId) -> Self {
+        let mut ui = FretTester::mount(
+            parse_blueprint(UI).unwrap(),
+            "Main",
+            (WIDTH as f32, HEIGHT as f32),
+            CONTROL_TAGS,
+        )
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        ui.tree.set_shortcut_platform(ShortcutPlatform::Control);
+        let pane = ui.tree.find_by_key(ui.root(), "pane").unwrap();
+        let bounds = ui.tree.visual_bounds(pane).unwrap();
+        assert_eq!(bounds, Rect::new(16.0, 16.0, 640.0, 384.0));
+        let bridge = ui
+            .with_mount(|tree, _, _, mounted| {
+                JellyflowFretBridge::mount(
+                    tree,
+                    mounted,
+                    pane,
+                    CanvasEngine::new(profile),
+                    GraphStore::new(graph),
+                )
+                .unwrap()
+                .with_node_title(String::as_str)
+            })
+            .unwrap();
+        let mut fixture = Self {
+            ui,
+            bridge,
+            pane,
+            bounds,
+            node,
+            now: 0,
+        };
+        fixture.frame();
+        fixture
+    }
+
+    fn frame(&mut self) {
+        self.bridge.update_frame(self.bounds, |_, _, _| {}).unwrap();
+    }
+
+    fn send(&mut self, event: InputEvent) -> CanvasEffects {
+        self.send_with_editor(event, false)
+    }
+
+    fn send_with_editor(&mut self, event: InputEvent, editing: bool) -> CanvasEffects {
+        self.now += FRAME_NS;
+        let root = self.ui.root();
+        let response = self.ui.dispatch_raw(event.clone());
+        self.bridge.handle_input(
+            &mut self.ui.tree,
+            root,
+            &event,
+            &response,
+            self.now,
+            editing,
+        )
+    }
+
+    fn serve(&mut self, now: u64) -> CanvasEffects {
+        self.now = now;
+        let result = self.bridge.advance(&mut self.ui.tree, now);
+        self.frame();
+        result
+    }
+
+    fn park(&mut self) {
+        for _ in 0..180 {
+            match self.bridge.wake_demand() {
+                WakeDemand::Parked => return,
+                WakeDemand::ContinuousFrame => self.serve(self.now + FRAME_NS),
+                WakeDemand::OneShotDeadline { deadline_ns } => {
+                    self.serve(self.now.max(deadline_ns))
+                }
+            };
+        }
+        panic!(
+            "canvas failed to park: {:?}",
+            self.bridge.engine().diagnostics()
+        );
+    }
+
+    fn origin(&self) -> CanvasPoint {
+        self.bridge.store().graph().nodes[&self.node].pos
+    }
+
+    fn item(&self) -> NodeLayoutItem {
+        *self
+            .bridge
+            .frame()
+            .unwrap()
+            .foreground_nodes
+            .iter()
+            .find(|item| item.id == self.node)
+            .unwrap()
+    }
+
+    fn surface_point(&self, point: [f32; 2]) -> [f32; 2] {
+        [self.bounds.x + point[0], self.bounds.y + point[1]]
+    }
+
+    fn node_center(&self) -> [f32; 2] {
+        let center = self.item().screen_rect().center().unwrap();
+        self.surface_point([center.x, center.y])
+    }
+
+    fn click(&mut self, point: [f32; 2]) -> CanvasEffects {
+        let mut effects = self.send(mouse(PointerPhase::Down(PRIMARY), point));
+        let up = self.send(mouse(PointerPhase::Up(PRIMARY), point));
+        effects.redraw |= up.redraw;
+        effects.consumed |= up.consumed;
+        effects.events.extend(up.events);
+        effects
+    }
+
+    fn apply_remote(&mut self, changes: Vec<GraphChange>) -> CanvasEffects {
+        let batch = ChangeBatch::new(changes).with_source_id(self.bridge.store().source_id());
+        self.now += FRAME_NS;
+        self.bridge
+            .apply_remote(&mut self.ui.tree, self.now, &batch)
+    }
+}
+
+fn instant() -> CanvasProfile {
+    CanvasProfile::workflow().with_motion(MotionProfile::instant())
+}
+
+fn mouse(phase: PointerPhase, point: [f32; 2]) -> InputEvent {
+    phase.at(PointerId::Mouse, point)
+}
+
+fn key(key: KeyCode, modifiers: Modifiers) -> InputEvent {
+    InputEvent::KeyDown {
+        stroke: KeyStroke::logical(key, modifiers),
+        repeat: false,
+    }
+}
+
+#[test]
+fn mount_measurements_flow_into_the_completed_plan_once_per_dirty_frame() {
+    let mut graph = Graph::new();
+    let node = graph.add_node(Node::new(
+        "Auto",
+        CanvasPoint::new(30.0, 40.0),
+        "Auto size".into(),
+    ));
+    let mut fixture = Fixture::with_graph(instant(), graph, node);
+    fixture.bridge.request_frame();
+    let frame = fixture
+        .bridge
+        .update_frame(fixture.bounds, |store, mount, measurements| {
+            assert_eq!(mount.document(), store.source_id());
+            assert_eq!(mount.foreground_nodes[0].id, node);
+            measurements.push(NodeMeasurement::new(
+                node,
+                CanvasSize::new(133.0, 56.0),
+                PortMeasurement::Unreported,
+            ));
+        })
+        .unwrap();
+    assert!(frame.geometry_measured);
+    assert_eq!(frame.foreground_nodes[0].screen_size.width, 133.0);
+    assert_eq!(frame.foreground_nodes[0].screen_size.height, 56.0);
+    let revision = frame.frame_rev;
+    let repeated = fixture
+        .bridge
+        .update_frame(fixture.bounds, |_, _, _| panic!("idle mount pass"))
+        .unwrap();
+    assert_eq!(repeated.frame_rev, revision);
+    assert_eq!(fixture.bridge.wake_demand(), WakeDemand::Parked);
+}
+
+#[test]
+fn retained_input_pans_zooms_and_commits_one_node_drag() {
+    let mut profile = instant();
+    profile.gestures.alignment_snap_px = None;
+    let mut fixture = Fixture::new(profile);
+    let before = fixture.item();
+    let point = fixture.surface_point([20.0, 24.0]);
+    let pan_end = [point[0] + 40.0, point[1] + 28.0];
+    assert!(
+        fixture
+            .send(mouse(PointerPhase::Down(MIDDLE), point))
+            .consumed
+    );
+    assert_eq!(
+        fixture
+            .ui
+            .tree
+            .pointer_capture(PointerId::Mouse)
+            .unwrap()
+            .target,
+        fixture.pane
+    );
+    fixture.send(mouse(PointerPhase::Move([40.0, 28.0]), pan_end));
+    fixture.send(mouse(PointerPhase::Up(MIDDLE), pan_end));
+    fixture.frame();
+    let panned = fixture.item();
+    assert_eq!(panned.screen_top_left.x - before.screen_top_left.x, 40.0);
+    assert_eq!(panned.screen_top_left.y - before.screen_top_left.y, 28.0);
+
+    let anchor = fixture.node_center();
+    assert!(
+        fixture
+            .send(mouse(
+                PointerPhase::Wheel([0.0, -40.0], Modifiers::default()),
+                anchor
+            ))
+            .consumed
+    );
+    fixture.frame();
+    let zoomed = fixture.item();
+    assert!(zoomed.screen_size.width > panned.screen_size.width);
+    let fixed = fixture.node_center();
+    assert!((fixed[0] - anchor[0]).abs() < 0.01 && (fixed[1] - anchor[1]).abs() < 0.01);
+
+    let zoom = fixture.bridge.engine().viewport().zoom;
+    let origin = fixture.origin();
+    let end = [fixed[0] + 40.0, fixed[1] + 32.0];
+    fixture.send(mouse(PointerPhase::Down(PRIMARY), fixed));
+    fixture.send(mouse(PointerPhase::Move([40.0, 32.0]), end));
+    fixture.frame();
+    assert_eq!(fixture.origin(), origin);
+    assert!((fixture.item().screen_top_left.x - zoomed.screen_top_left.x - 40.0).abs() < 0.05);
+    let effects = fixture.send(mouse(PointerPhase::Up(PRIMARY), end));
+    assert!(matches!(
+        effects.apply_outcome,
+        Some(ApplyOutcome::Applied(_))
+    ));
+    assert!(fixture.ui.tree.pointer_capture(PointerId::Mouse).is_none());
+    assert_eq!(fixture.bridge.store().undo_len(), 1);
+    let new = fixture.origin();
+    assert!((new.x - origin.x - 40.0 / zoom).abs() < 0.01);
+    assert!((new.y - origin.y - 32.0 / zoom).abs() < 0.01);
+    fixture.frame();
+    assert_eq!(fixture.item().canonical_pos, new);
+    assert_eq!(fixture.bridge.frame().unwrap().stats.routed_edges, 2);
+}
+
+#[test]
+fn capture_cancels_on_pointer_cancel_and_window_blur() {
+    let mut fixture = Fixture::new(instant());
+    let start = fixture.node_center();
+    let origin = fixture.origin();
+    for terminal in [
+        InputEvent::PointerCancel {
+            id: PointerId::Mouse,
+        },
+        InputEvent::WindowFocus(false),
+    ] {
+        fixture.send(mouse(PointerPhase::Down(PRIMARY), start));
+        fixture.send(mouse(
+            PointerPhase::Move([20.0, 12.0]),
+            [start[0] + 20.0, start[1] + 12.0],
+        ));
+        assert!(fixture.bridge.engine().has_active_gesture());
+        fixture.send(terminal);
+        assert!(!fixture.bridge.engine().has_active_gesture());
+        assert!(fixture.ui.tree.pointer_capture(PointerId::Mouse).is_none());
+        assert_eq!(fixture.origin(), origin);
+        assert_eq!(fixture.bridge.store().undo_len(), 0);
+        fixture.send(mouse(PointerPhase::Up(PRIMARY), start));
+        fixture.frame();
+    }
+}
+
+#[test]
+fn phase_aware_scroll_and_pinch_rearm_one_shots_and_park() {
+    let mut fixture = Fixture::new(instant());
+    let anchor = fixture.surface_point([300.0, 160.0]);
+    fixture.send(mouse(
+        PointerPhase::TrackpadScroll([10.0, 15.0], Modifiers::default(), ScrollPhase::Started),
+        anchor,
+    ));
+    fixture.frame();
+    assert_eq!(
+        fixture.bridge.engine().viewport().pan,
+        CanvasPoint::new(-10.0, -15.0)
+    );
+    let first = fixture.bridge.wake_demand().deadline_ns().unwrap();
+    fixture.send(mouse(
+        PointerPhase::TrackpadScroll([3.0, 7.0], Modifiers::default(), ScrollPhase::Ended),
+        anchor,
+    ));
+    fixture.frame();
+    let second = fixture.bridge.wake_demand().deadline_ns().unwrap();
+    assert!(second > first);
+    assert_eq!(fixture.bridge.engine().viewport().zoom, 1.0);
+    assert_eq!(
+        fixture.serve(first).viewport_settle,
+        ViewportSettleAction::None
+    );
+
+    assert!(
+        fixture
+            .send(mouse(
+                PointerPhase::Pinch(0.25, ScrollPhase::Started),
+                anchor
+            ))
+            .consumed
+    );
+    assert_eq!(fixture.bridge.engine().viewport().zoom, 1.25);
+    fixture.send(mouse(
+        PointerPhase::Pinch(0.8, ScrollPhase::Cancelled),
+        anchor,
+    ));
+    fixture.frame();
+    assert_eq!(fixture.bridge.engine().viewport().zoom, 1.25);
+    let pinch = fixture.bridge.wake_demand().deadline_ns().unwrap();
+    assert!(pinch > second);
+    assert!(matches!(
+        fixture.serve(pinch).viewport_settle,
+        ViewportSettleAction::Settled(_)
+    ));
+    assert_eq!(fixture.bridge.wake_demand(), WakeDemand::Parked);
+    let idle = fixture.serve(pinch + 10 * FRAME_NS);
+    assert_eq!(idle.viewport_settle, ViewportSettleAction::None);
+    assert!(!idle.redraw);
+}
+
+#[test]
+fn reduced_motion_finishes_camera_layout_and_exiting_ink() {
+    let mut fixture = Fixture::new(CanvasProfile::workflow().with_motion(MotionProfile::fluid()));
+    let point = fixture.node_center();
+    let deleted = fixture
+        .bridge
+        .frame()
+        .unwrap()
+        .foreground_nodes
+        .iter()
+        .find(|item| item.id != fixture.node)
+        .unwrap()
+        .id;
+    fixture.send(mouse(PointerPhase::Move([0.0; 2]), point));
+    let node = fixture.node;
+    fixture.apply_remote(vec![GraphChange::MoveNodes(vec![(
+        node,
+        CanvasPoint::new(99.0, 61.0),
+    )])]);
+    fixture.apply_remote(vec![GraphChange::Delete {
+        nodes: vec![deleted],
+        edges: vec![],
+    }]);
+    fixture.send(mouse(
+        PointerPhase::Wheel([0.0, -100.0], Modifiers::default()),
+        point,
+    ));
+    fixture.frame();
+    assert!(fixture.bridge.engine().is_layout_animating());
+    assert!(!fixture.bridge.frame().unwrap().exiting_nodes.is_empty());
+    let destination = fixture.bridge.engine().viewport_destination();
+    assert_ne!(fixture.bridge.engine().viewport(), destination);
+    assert_eq!(fixture.bridge.wake_demand(), WakeDemand::ContinuousFrame);
+
+    fixture.ui.tree.set_reduced_motion(true);
+    fixture.serve(fixture.now + FRAME_NS);
+    let frame = fixture.bridge.frame().unwrap();
+    assert_eq!(frame.viewport, destination);
+    assert_eq!(fixture.item().pos, fixture.origin());
+    assert!(frame.exiting_nodes.is_empty() && frame.exiting_edges.is_empty());
+    assert!(!fixture.bridge.engine().needs_visual_frame());
+    assert!(!fixture.bridge.engine().needs_tick());
+    assert_eq!(fixture.bridge.wake_demand(), WakeDemand::Parked);
+    fixture.send(mouse(
+        PointerPhase::Wheel([0.0, -30.0], Modifiers::default()),
+        point,
+    ));
+    assert_eq!(
+        fixture.bridge.engine().viewport(),
+        fixture.bridge.engine().viewport_destination()
+    );
+    fixture.park();
+}
+
+#[test]
+fn cached_minimap_reuses_cards_and_debug_overlay_is_opt_in() {
+    let mut profile = instant();
+    profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
+    let mut fixture = Fixture::new(profile);
+    let frame = fixture.bridge.frame().unwrap();
+    assert!(!frame.offscreen_indicators.is_empty());
+    assert!(fixture.bridge.debug_scene().is_none());
+    let minimap = fixture.bridge.minimap_scene().unwrap();
+    let cards = minimap.nodes.as_ptr();
+    let edges = minimap.edges.as_ptr();
+    let lens = minimap.viewport_rect;
+    let anchor = fixture.node_center();
+    fixture.send(mouse(
+        PointerPhase::Wheel([0.0, -40.0], Modifiers::default()),
+        anchor,
+    ));
+    fixture.frame();
+    let minimap = fixture.bridge.minimap_scene().unwrap();
+    assert_eq!(cards, minimap.nodes.as_ptr());
+    assert_eq!(edges, minimap.edges.as_ptr());
+    assert_ne!(lens, minimap.viewport_rect);
+
+    let mut layers = DebugOverlayLayers::default();
+    layers.spatial_bounds = true;
+    fixture.bridge.set_debug_overlay(Some(layers));
+    fixture.frame();
+    assert!(
+        !fixture
+            .bridge
+            .debug_scene()
+            .unwrap()
+            .spatial_bounds
+            .is_empty()
+    );
+    let mut draw = DrawList::new();
+    fixture.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    let debug_commands = draw.commands().len();
+    fixture.bridge.set_debug_overlay(None);
+    fixture.frame();
+    assert!(fixture.bridge.debug_scene().is_none());
+    draw.clear();
+    fixture.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    assert!(draw.commands().len() < debug_commands);
+}
+
+#[test]
+fn a11y_titles_selection_and_editor_fence_follow_the_retained_focus() {
+    let mut fixture = Fixture::new(instant());
+    let surface = fixture.ui.root();
+    let mut announcements = fixture.ui.tree.subscribe_a11y_announcements(surface);
+    let point = fixture.node_center();
+    assert!(
+        fixture
+            .click(point)
+            .events
+            .iter()
+            .any(|event| matches!(event, CanvasEvent::SelectionChanged { .. }))
+    );
+    fixture.frame();
+    assert_eq!(fixture.ui.tree.focused(), Some(fixture.pane));
+    let card = fixture.ui.tree.find_by_key(surface, "card").unwrap();
+    let item = fixture.item();
+    assert!(
+        fixture
+            .bridge
+            .project_card_semantics(&mut fixture.ui.tree, &item, card)
+    );
+    let semantics = fixture.ui.tree.semantics_projection().node(card).unwrap();
+    assert_eq!(
+        semantics.label.as_deref(),
+        Some("Input, Operator, selected")
+    );
+    assert!(semantics.flags.contains(SemanticsFlags::SELECTED));
+    let delivered = announcements.pull(&fixture.ui.tree);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].text.as_str(), "Input selected");
+
+    assert!(
+        !fixture
+            .send_with_editor(key(KeyCode::Delete, Modifiers::default()), true)
+            .consumed
+    );
+    assert!(
+        fixture
+            .bridge
+            .store()
+            .graph()
+            .nodes
+            .contains_key(&fixture.node)
+    );
+    let other = fixture.ui.tree.find_by_key(surface, "other").unwrap();
+    fixture.ui.tree.set_focus(Some(other));
+    assert_eq!(fixture.ui.tree.focused(), Some(other));
+    assert!(
+        !fixture
+            .send(key(KeyCode::Delete, Modifiers::default()))
+            .consumed
+    );
+    assert!(
+        fixture
+            .bridge
+            .store()
+            .graph()
+            .nodes
+            .contains_key(&fixture.node)
+    );
+    fixture.ui.tree.set_focus(Some(fixture.pane));
+    assert_eq!(fixture.ui.tree.focused(), Some(fixture.pane));
+    assert!(
+        fixture
+            .send(key(KeyCode::Delete, Modifiers::default()))
+            .consumed
+    );
+    assert!(
+        !fixture
+            .bridge
+            .store()
+            .graph()
+            .nodes
+            .contains_key(&fixture.node)
+    );
+}
+
+#[test]
+fn local_undo_respects_remote_receipts_and_active_drag_cancellation() {
+    let mut fixture = Fixture::new(instant());
+    let origin = fixture.origin();
+    let point = fixture.node_center();
+    let end = [point[0] + 36.0, point[1] + 12.0];
+    fixture.send(mouse(PointerPhase::Down(PRIMARY), point));
+    fixture.send(mouse(PointerPhase::Move([36.0, 12.0]), end));
+    fixture.send(mouse(PointerPhase::Up(PRIMARY), end));
+    fixture.frame();
+    assert_eq!(fixture.bridge.store().undo_len(), 1);
+    let moved = fixture.origin();
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    assert!(
+        fixture
+            .send(key(KeyCode::Character("z".into()), ctrl))
+            .consumed
+    );
+    assert_eq!(fixture.origin(), origin);
+    assert!(
+        fixture
+            .send(key(KeyCode::Character("y".into()), ctrl))
+            .consumed
+    );
+    assert_eq!(fixture.origin(), moved);
+    let remote = CanvasPoint::new(140.0, 160.0);
+    let node = fixture.node;
+    assert!(matches!(
+        fixture
+            .apply_remote(vec![GraphChange::MoveNodes(vec![(node, remote)])])
+            .apply_outcome,
+        Some(ApplyOutcome::Applied(_))
+    ));
+    assert_eq!(fixture.bridge.store().undo_len(), 1);
+    fixture.send(key(KeyCode::Character("z".into()), ctrl));
+    assert_eq!(fixture.origin(), origin);
+    assert_eq!(fixture.bridge.store().undo_len(), 0);
+    // Guarded redo restores the live remote position rather than the pre-remote local drag.
+    fixture.send(key(KeyCode::Character("y".into()), ctrl));
+    assert_eq!(fixture.origin(), remote);
+    fixture.frame();
+
+    let point = fixture.node_center();
+    fixture.send(mouse(PointerPhase::Down(PRIMARY), point));
+    fixture.send(mouse(
+        PointerPhase::Move([24.0, 0.0]),
+        [point[0] + 24.0, point[1]],
+    ));
+    assert!(fixture.bridge.engine().has_active_gesture());
+    fixture.apply_remote(vec![GraphChange::Delete {
+        nodes: vec![node],
+        edges: vec![],
+    }]);
+    assert!(!fixture.bridge.engine().has_active_gesture());
+    assert!(fixture.ui.tree.pointer_capture(PointerId::Mouse).is_none());
+    let stale = fixture.send(mouse(PointerPhase::Up(PRIMARY), point));
+    assert!(stale.apply_outcome.is_none());
+    assert!(!fixture.bridge.store().graph().nodes.contains_key(&node));
+}
+
+#[test]
+fn warmed_frame_projection_reuses_draw_storage_across_camera_changes() {
+    let mut profile = instant();
+    profile.scene.edge_crossings = EdgeCrossingPolicy::subtle();
+    let mut fixture = Fixture::new(profile);
+    let mut draw = DrawList::new();
+    let anchor = fixture.node_center();
+    for pass in 0..12 {
+        let gesture = if pass % 2 == 0 {
+            PointerPhase::Wheel([0.0, -12.0], Modifiers::default())
+        } else {
+            PointerPhase::TrackpadScroll([3.0, 5.0], Modifiers::default(), ScrollPhase::Ended)
+        };
+        assert!(fixture.send(mouse(gesture, anchor)).consumed);
+        fixture.frame();
+        let (_, allocations) = measure_allocations(|| {
+            draw.clear();
+            fixture.bridge.record_sandwich(&mut draw, |_, _, _| {});
+        });
+        if pass >= 4 {
+            assert_eq!(allocations, 0, "projection of changing frame {pass}");
+        }
+    }
+}
+
+#[test]
+fn raster_smoke_paints_the_crossing_gap_arrowhead_and_minimap_in_a_retained_pane() {
+    let mut profile = instant();
+    profile.scene.edge_crossings = EdgeCrossingPolicy::subtle();
+    let mut fixture = Fixture::new(profile);
+    fixture.bridge.set_paint(GraphPaint {
+        show_grid: false,
+        ..GraphPaint::default()
+    });
+    fixture.frame();
+    let frame = fixture.bridge.frame().unwrap();
+    assert_eq!(frame.edge_plan.resting_edges[0].crossing_gaps.len(), 1);
+    let minimap = frame.minimap_projection.unwrap().panel_rect;
+
+    let root = fixture.ui.root();
+    let (tree, text) = fixture.ui.tree_and_text_cache();
+    let mut draw = DrawList::new();
+    extract_draw_list_with_overlay(
+        tree,
+        root,
+        text,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw,
+        &mut fixture.bridge,
+    );
+    let mut bytes = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    let mut cpu = CpuUiRenderer::new();
+    cpu.set_threads(1);
+    cpu.render(
+        &draw,
+        CpuTarget {
+            pixels: &mut bytes,
+            width: WIDTH,
+            height: HEIGHT,
+            stride: WIDTH as usize * 4,
+            format: CpuPixelFormat::Rgba8Srgb,
+            scale_factor: 1.0,
+        },
+        DamageRegion::FULL,
+        text,
+    )
+    .unwrap();
+    let image = RgbaImage::from_rgba8([WIDTH, HEIGHT], bytes).unwrap();
+    let local = |x, y| image.pixel(x + 16, y + 16).unwrap();
+    assert_eq!(image.pixel(12, 12).unwrap(), [0; 4]);
+    assert_ne!(local(90, 105), local(65, 105));
+    assert_ne!(local(250, 106), local(250, 102));
+    assert_eq!(local(292, 106), local(292, 102));
+    assert_ne!(local(392, 109), local(392, 113));
+    let x = minimap.origin.x as u32;
+    let y = (minimap.origin.y + minimap.size.height * 0.5) as u32;
+    assert_ne!(local(x, y), local(x - 3, y));
+    if let Some(path) = std::env::var_os("FRET_JELLYFLOW_BRIDGE_PNG") {
+        image.save_png(Path::new(&path)).unwrap();
+    }
+}
+
+#[test]
+fn retained_widgets_paint_inside_the_sandwich_before_marquee_feedback() {
+    let mut fixture = Fixture::new(instant());
+    let point = fixture.surface_point([18.0, 24.0]);
+    fixture.send(mouse(PointerPhase::Down(PRIMARY), point));
+    fixture.send(mouse(
+        PointerPhase::Move([20.0, 28.0]),
+        [point[0] + 20.0, point[1] + 28.0],
+    ));
+    fixture.frame();
+    assert!(
+        fixture
+            .bridge
+            .frame()
+            .unwrap()
+            .presentation
+            .marquee_rect
+            .is_some()
+    );
+    let mut draw = DrawList::new();
+    let mut retained_start = 0;
+    fixture
+        .bridge
+        .record_sandwich(&mut draw, |out, frame, opacity| {
+            assert_eq!(opacity, 1.0);
+            assert!(!frame.foreground_nodes.is_empty());
+            retained_start = out.commands().len();
+            out.push_quad(
+                Rect::new(19.0, 25.0, 6.0, 8.0),
+                Color::WHITE,
+                BorderWidths::default(),
+                1.0,
+                QuadPaint::default(),
+            );
+        });
+    assert!(matches!(draw.commands()[0], DrawCmd::PushClip(_)));
+    assert!(matches!(
+        draw.commands()[retained_start],
+        DrawCmd::SdfQuad { .. }
+    ));
+    assert!(matches!(
+        draw.commands()[retained_start + 1],
+        DrawCmd::SdfQuad { .. }
+    ));
+    assert!(matches!(draw.commands().last(), Some(DrawCmd::PopClip)));
+}

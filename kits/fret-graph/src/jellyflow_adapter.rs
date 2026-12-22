@@ -1,0 +1,489 @@
+//! Mounts a Jellyflow canvas in a retained Fret pane with injected input, layout, and time.
+
+mod input;
+mod paint;
+mod semantics;
+
+use fret_core::{
+    InputDeviceId, NodeId, OccupantId, PointerId, SeatId, UiTree, WakeDemand,
+    input::PointerLease,
+    paint::{PaintOverlay, PaintOverlayContext},
+};
+use fret_data::patch::{InstanceId, MountDelta, MountedBlueprint};
+use fret_render::{DrawList, Rect};
+use jellyflow::{
+    ApplyOutcome, CanvasEffects, CanvasEngine, CanvasInput, ChangeBatch, DebugOverlayLayers,
+    DebugOverlayScene, FocusEffect, FrameHits, FramePlan, GraphStore, InputContext, MiniMapOptions,
+    MiniMapScene, MountPlan, NodeMeasurement, PointerCaptureEffect, ViewSize, ViewportSettleAction,
+    ViewportSettleWake,
+};
+
+use crate::GraphPaint;
+
+/// A Fret pane with one authoritative Jellyflow document and its canvas engine.
+///
+/// Forward Base/Core input responses to [`Self::handle_input`], service [`Self::wake_demand`]
+/// via [`Self::advance`], and call [`Self::update_frame`] after Fret resolves pane bounds.
+/// Use the bridge as a Core paint overlay or record a retained card pass with
+/// [`Self::record_sandwich`].
+pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
+    pane: OccupantId,
+    surface: NodeId,
+    mount: InstanceId,
+    retired: bool,
+    engine: CanvasEngine,
+    store: GraphStore<N, E, P>,
+    node_title: Option<fn(&N) -> &str>,
+    capture: Option<PointerLease>,
+    hover: Option<(InputDeviceId, PointerId)>,
+    focus: Option<SeatId>,
+    now_ns: u64,
+    last_tick_ns: Option<u64>,
+    settle: Option<(ViewportSettleWake, u64)>,
+    bounds: Rect,
+    dirty: bool,
+    frame: Option<FramePlan>,
+    measurements: Vec<NodeMeasurement>,
+    debug_layers: Option<DebugOverlayLayers>,
+    debug_scene: Option<DebugOverlayScene>,
+    paint: GraphPaint,
+    painter: paint::FramePainter,
+}
+
+impl<N, E, P> std::fmt::Debug for JellyflowFretBridge<N, E, P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JellyflowFretBridge")
+            .field("pane", &self.pane)
+            .field("retired", &self.retired)
+            .field("bounds", &self.bounds)
+            .field("dirty", &self.dirty)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
+    /// Binds the engine and store to a live pane in a mounted blueprint. The pane should be
+    /// focusable and admit pointer hits. Retained interactive children own their own input.
+    pub fn mount(
+        tree: &mut UiTree,
+        mounted: &MountedBlueprint,
+        pane: NodeId,
+        mut engine: CanvasEngine,
+        store: GraphStore<N, E, P>,
+    ) -> Option<Self> {
+        if mounted.tree_id() != tree.id() || !mounted.is_live_node(pane) {
+            return None;
+        }
+        let occupant = tree.occupant_id(pane)?;
+        input::claim_canvas_keys(tree, pane);
+        engine.sync(&store);
+        engine.set_reduce_motion_with_effects(tree.reduced_motion());
+        Some(Self {
+            pane: occupant,
+            surface: tree.interaction_root(pane),
+            mount: mounted.root_instance(),
+            retired: false,
+            engine,
+            store,
+            node_title: None,
+            capture: None,
+            hover: None,
+            focus: None,
+            now_ns: tree.frame_monotonic_ns(),
+            last_tick_ns: None,
+            settle: None,
+            bounds: Rect::default(),
+            dirty: true,
+            frame: None,
+            measurements: Vec::new(),
+            debug_layers: None,
+            debug_scene: None,
+            paint: GraphPaint::default(),
+            painter: paint::FramePainter::default(),
+        })
+    }
+
+    /// Derives accessible titles from the document's node payload.
+    #[must_use]
+    pub fn with_node_title(mut self, title: fn(&N) -> &str) -> Self {
+        self.node_title = Some(title);
+        self
+    }
+
+    /// Sets the palette used to record the pane.
+    pub fn set_paint(&mut self, paint: GraphPaint) {
+        if self.paint != paint {
+            self.paint = paint;
+            self.request_frame();
+        }
+    }
+
+    /// Queues a new mount and measurement pass after a retained content change.
+    pub fn request_frame(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Enables the given inspection layers. By default the bridge collects no debug scene.
+    pub fn set_debug_overlay(&mut self, layers: Option<DebugOverlayLayers>) {
+        if self.debug_layers != layers {
+            self.debug_layers = layers;
+            self.request_frame();
+        }
+    }
+
+    /// Reads the engine's current view and motion state.
+    pub fn engine(&self) -> &CanvasEngine {
+        &self.engine
+    }
+
+    /// Reads the authoritative document and its local history.
+    pub fn store(&self) -> &GraphStore<N, E, P> {
+        &self.store
+    }
+
+    /// Returns the current completed frame after measurement and hit publication.
+    pub fn frame(&self) -> Option<&FramePlan> {
+        self.frame.as_ref().filter(|_| !self.retired && !self.dirty)
+    }
+
+    /// Consumes mount deltas from `BaseRuntime::flush_with_mount_deltas`. A pane whose session
+    /// was reset or retired must be mounted again before it can receive input.
+    pub fn sync_mount(
+        &mut self,
+        tree: &mut UiTree,
+        mounted: &MountedBlueprint,
+        delta: &MountDelta,
+    ) -> CanvasEffects {
+        if mounted.tree_id() == tree.id()
+            && self.mount == mounted.root_instance()
+            && (delta.sessions_reset.contains(&self.pane.node)
+                || !mounted.is_live_node(self.pane.node)
+                || !self.is_live(tree))
+        {
+            return self.retire(tree);
+        }
+        CanvasEffects::default()
+    }
+
+    /// Releases this pane's lease and stops its wakes before the host discards the bridge.
+    pub fn retire(&mut self, tree: &mut UiTree) -> CanvasEffects {
+        if self.retired || self.pane.tree != tree.id() {
+            return CanvasEffects::default();
+        }
+        let effects = self.dispatch(tree, CanvasInput::WindowBlur, InputContext::default());
+        self.release_capture(tree);
+        if self.pane.is_live_in(tree) {
+            tree.set_control_keys(self.pane.node, Default::default());
+        }
+        self.retired = true;
+        self.frame = None;
+        self.debug_scene = None;
+        effects
+    }
+
+    /// Applies a guarded remote batch and reconciles its receipt against live Jellyflow gestures.
+    /// Local Undo continues to use the store's guarded history.
+    pub fn apply_remote(
+        &mut self,
+        tree: &mut UiTree,
+        now_ns: u64,
+        batch: &ChangeBatch,
+    ) -> CanvasEffects {
+        let Some(mut effects) = self.reconcile(tree, now_ns) else {
+            return CanvasEffects::default();
+        };
+        let outcome = self.store.apply_remote_batch(batch);
+        if let ApplyOutcome::Applied(receipt) = &outcome {
+            let remote = self
+                .engine
+                .sync_remote_receipt_animated(&self.store, receipt);
+            self.accept_effects(tree, &remote);
+            merge_effects(&mut effects, remote);
+        }
+        effects.apply_outcome = Some(outcome);
+        effects
+    }
+
+    /// Reports frame and timer work in the same monotonic nanosecond domain as input.
+    pub fn wake_demand(&self) -> WakeDemand {
+        if self.retired {
+            WakeDemand::Parked
+        } else if self.engine.needs_visual_frame() || self.engine.needs_tick() {
+            WakeDemand::ContinuousFrame
+        } else if self.dirty {
+            WakeDemand::OneShotDeadline {
+                deadline_ns: self.now_ns,
+            }
+        } else if let Some((_, deadline_ns)) = self.settle {
+            WakeDemand::OneShotDeadline { deadline_ns }
+        } else {
+            WakeDemand::Parked
+        }
+    }
+
+    /// Services motion, a due settle timer, and input retirement using the host clock.
+    /// Call on a requested wake or after a focus or reduced-motion preference change.
+    pub fn advance(&mut self, tree: &mut UiTree, now_ns: u64) -> CanvasEffects {
+        let Some(mut effects) = self.reconcile(tree, now_ns) else {
+            return CanvasEffects::default();
+        };
+        if self
+            .capture
+            .is_some_and(|lease| !lease.is_pointer_live(tree) || !lease.has_capture(tree))
+        {
+            self.cancel_pointer(tree, &mut effects);
+        }
+        if let Some(last_tick) = self.last_tick_ns
+            && last_tick < self.now_ns
+        {
+            self.last_tick_ns = Some(self.now_ns);
+            let dt_secs = (self.now_ns - last_tick) as f32 * 1e-9;
+            let tick = self.dispatch(tree, CanvasInput::Tick { dt_secs }, InputContext::default());
+            merge_effects(&mut effects, tick);
+        }
+        if let Some((wake, deadline)) = self.settle
+            && self.now_ns >= deadline
+        {
+            let settled = self
+                .engine
+                .on_viewport_settle_timer_elapsed_for(wake.generation);
+            self.accept_effects(tree, &settled);
+            merge_effects(&mut effects, settled);
+        }
+        effects
+    }
+
+    /// Runs the two-phase pipeline when dirty or resized. Use the mount plan to lay out retained
+    /// cards, including measure-only cards, and write world-space measurements to the supplied
+    /// scratch vector. A painter-only host can pass `|_, _, _| {}`.
+    pub fn update_frame(
+        &mut self,
+        bounds: Rect,
+        measure: impl FnOnce(&GraphStore<N, E, P>, &MountPlan, &mut Vec<NodeMeasurement>),
+    ) -> Option<&FramePlan> {
+        if self.retired {
+            return None;
+        }
+        if !paint::valid_bounds(bounds) {
+            self.bounds = Rect::default();
+            self.frame = None;
+            self.dirty = false;
+            return None;
+        }
+        let size = ViewSize::new(bounds.width, bounds.height);
+        self.bounds = bounds;
+        if self.dirty
+            || self
+                .frame
+                .as_ref()
+                .is_none_or(|frame| frame.viewport_size != size)
+        {
+            let mount = self.engine.begin_frame(&self.store, size);
+            self.measurements.clear();
+            measure(&self.store, &mount, &mut self.measurements);
+            let mut frame =
+                self.engine
+                    .finish_frame(&self.store, mount, self.measurements.drain(..));
+            self.engine
+                .publish_frame_hits(&mut frame, FrameHits::default());
+            self.debug_scene = self.debug_layers.map(|layers| {
+                self.engine
+                    .build_debug_overlay_scene(&self.store, &frame, layers, [])
+            });
+            self.frame = Some(frame);
+            self.dirty = false;
+            self.update_wakes();
+        }
+        self.frame()
+    }
+
+    /// Borrows the cached minimap. Camera-only changes reuse the arrays and update the lens.
+    pub fn minimap_scene(&mut self) -> Option<&MiniMapScene> {
+        let frame = self
+            .frame
+            .as_ref()
+            .filter(|_| !self.dirty && !self.retired)?;
+        let options = minimap_options(&self.engine);
+        Some(self.engine.build_minimap_scene_cached(
+            &self.store,
+            &frame.presentation,
+            frame.viewport_size,
+            frame.minimap_projection?,
+            options,
+        ))
+    }
+
+    /// Returns optional debug geometry and diagnostic text for the current frame.
+    pub fn debug_scene(&self) -> Option<&DebugOverlayScene> {
+        self.frame()?;
+        self.debug_scene.as_ref()
+    }
+
+    /// Records the underlay, retained cards, and editing feedback. The callback receives the
+    /// completed plan and folded opacity inside the pane clip in pane-local coordinates.
+    pub fn record_sandwich(
+        &mut self,
+        out: &mut DrawList,
+        retained: impl FnOnce(&mut DrawList, &FramePlan, f32),
+    ) {
+        self.record(out, self.bounds, 1.0, retained);
+    }
+
+    fn record(
+        &mut self,
+        out: &mut DrawList,
+        bounds: Rect,
+        opacity: f32,
+        retained: impl FnOnce(&mut DrawList, &FramePlan, f32),
+    ) {
+        let Some(frame) = self.frame.as_ref().filter(|_| !self.dirty && !self.retired) else {
+            return;
+        };
+        if !paint::valid_bounds(bounds)
+            || frame.viewport_size != ViewSize::new(bounds.width, bounds.height)
+        {
+            return;
+        }
+        let panel = paint::begin_pane(out, bounds);
+        let palette = paint::with_opacity(self.paint, opacity);
+        self.painter
+            .underlay(out, panel, palette, frame, self.engine.view());
+        retained(out, frame, opacity);
+        self.painter.feedback(out, palette, frame);
+        if let Some(projection) = frame.minimap_projection {
+            let options = minimap_options(&self.engine);
+            let scene = self.engine.build_minimap_scene_cached(
+                &self.store,
+                &frame.presentation,
+                frame.viewport_size,
+                projection,
+                options,
+            );
+            paint::minimap(out, palette, projection.panel_rect, scene);
+        }
+        if let Some(debug) = &self.debug_scene {
+            paint::debug_overlay(out, palette, debug);
+        }
+        paint::end_pane(out, bounds);
+    }
+
+    fn is_live(&self, tree: &UiTree) -> bool {
+        !self.retired
+            && self.pane.is_live_in(tree)
+            && tree.interaction_root(self.pane.node) == self.surface
+    }
+
+    fn reconcile(&mut self, tree: &mut UiTree, now_ns: u64) -> Option<CanvasEffects> {
+        if self.pane.tree != tree.id() || self.retired {
+            return None;
+        }
+        self.now_ns = self.now_ns.max(now_ns);
+        if !self.is_live(tree) {
+            self.retire(tree);
+            return None;
+        }
+        let mut effects = CanvasEffects::default();
+        if self.engine.reduce_motion() != tree.reduced_motion() {
+            effects = self
+                .engine
+                .set_reduce_motion_with_effects(tree.reduced_motion());
+            self.accept_effects(tree, &effects);
+        }
+        if self.focus.is_some_and(|seat| !self.has_focus(tree, seat)) {
+            let mut lost = self.dispatch(tree, CanvasInput::FocusLost, InputContext::default());
+            lost.consumed = false;
+            merge_effects(&mut effects, lost);
+            self.focus = None;
+        }
+        Some(effects)
+    }
+
+    fn has_focus(&self, tree: &UiTree, seat: SeatId) -> bool {
+        tree.window_has_focus(self.surface) && tree.focused_for_seat(seat) == Some(self.pane.node)
+    }
+
+    fn release_capture(&mut self, tree: &mut UiTree) {
+        if let Some(lease) = self.capture.take() {
+            lease.release(tree);
+        }
+    }
+
+    fn dispatch(
+        &mut self,
+        tree: &mut UiTree,
+        input: CanvasInput,
+        context: InputContext,
+    ) -> CanvasEffects {
+        let effects = self.engine.dispatch(&mut self.store, input, context);
+        self.accept_effects(tree, &effects);
+        effects
+    }
+
+    fn accept_effects(&mut self, tree: &mut UiTree, effects: &CanvasEffects) {
+        self.dirty |= effects.redraw;
+        if effects.capture == PointerCaptureEffect::Release {
+            self.release_capture(tree);
+        }
+        self.announce_selection(tree, &effects.events);
+        self.update_wakes();
+    }
+
+    fn update_wakes(&mut self) {
+        if self.engine.needs_tick() || self.engine.needs_visual_frame() {
+            self.last_tick_ns.get_or_insert(self.now_ns);
+        } else {
+            self.last_tick_ns = None;
+        }
+        let pending = self.engine.pending_viewport_settle_wake();
+        if pending != self.settle.map(|(wake, _)| wake) {
+            self.settle = pending.map(|wake| {
+                let delay_ns = (f64::from(wake.delay_secs) * 1e9).ceil() as u64;
+                (wake, self.now_ns.saturating_add(delay_ns))
+            });
+        }
+    }
+}
+
+impl<N: Clone, E: Clone + Default, P: Clone> PaintOverlay for JellyflowFretBridge<N, E, P> {
+    fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
+        (node == self.pane.node && self.frame().is_some()).then_some(bounds)
+    }
+
+    fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
+        if context.node == self.pane.node && self.is_live(tree) {
+            self.record(out, context.bounds, context.opacity, |_, _, _| {});
+        }
+    }
+}
+
+fn minimap_options(engine: &CanvasEngine) -> MiniMapOptions {
+    MiniMapOptions::default().with_safe_insets(engine.profile().camera.safe_insets)
+}
+
+fn merge_effects(result: &mut CanvasEffects, next: CanvasEffects) {
+    result.consumed |= next.consumed;
+    result.redraw |= next.redraw;
+    result.drop_handled |= next.drop_handled;
+    result.clear_text_selection |= next.clear_text_selection;
+    result.suppress_text_selection |= next.suppress_text_selection;
+    result.cursor = next.cursor;
+    result.needs_tick = next.needs_tick;
+    result.needs_visual_frame = next.needs_visual_frame;
+    if next.focus != FocusEffect::NoChange {
+        result.focus = next.focus;
+    }
+    if next.capture != PointerCaptureEffect::NoChange {
+        result.capture = next.capture;
+    }
+    if next.viewport_settle != ViewportSettleAction::None {
+        result.viewport_settle = next.viewport_settle;
+    }
+    if next.apply_outcome.is_some() {
+        result.apply_outcome = next.apply_outcome;
+    }
+    if result.events.is_empty() {
+        result.events = next.events;
+    } else {
+        result.events.extend(next.events);
+    }
+}

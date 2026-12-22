@@ -27,6 +27,7 @@ smol_str.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fret-cpu.workspace = true
 fret-data = { workspace = true, features = ["source"] }
 fret-game = { workspace = true }
 fret-test = { workspace = true, features = ["cpu-golden", "allocations"] }

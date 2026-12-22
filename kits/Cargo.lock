@@ -769,6 +769,7 @@ dependencies = [
  "fret-base",
  "fret-canvas",
  "fret-core",
+ "fret-cpu",
  "fret-data",
  "fret-game",
  "fret-render",
