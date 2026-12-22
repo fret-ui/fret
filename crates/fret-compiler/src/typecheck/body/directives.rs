@@ -44,11 +44,11 @@ fn valid_virtual_extent(value: &Expr) -> bool {
 
 impl Checker<'_> {
     pub(super) fn check_flip_conflicts(&mut self, site: Site, node: &ast::Node) {
-        use fret_syntax::BuiltinDirective::{Animation, Flip};
-        let mut roots = vec![node.clone()];
+        use fret_syntax::BuiltinDirective::Flip;
+        let mut roots = vec![(site.module, node.clone())];
         let mut module = site.module;
         let mut visited = BTreeSet::new();
-        while let Some(tag) = roots.last().and_then(ast::Node::name) {
+        while let Some(tag) = roots.last().and_then(|(_, node)| node.name()) {
             let Some(symbol) = self.program.resolve(module, &name(&tag)) else {
                 break;
             };
@@ -60,9 +60,12 @@ impl Checker<'_> {
                 break;
             };
             module = symbol.module;
-            roots.push(root.clone());
+            roots.push((module, root.clone()));
         }
-        let directives: Vec<_> = roots.iter().flat_map(structure::node_directives).collect();
+        let directives: Vec<_> = roots
+            .iter()
+            .flat_map(|(_, root)| structure::node_directives(root))
+            .collect();
         let mut flips = directives
             .iter()
             .filter(|directive| directive.builtin() == Some(Flip));
@@ -75,32 +78,42 @@ impl Checker<'_> {
                 "a node can have only one @flip attachment",
             );
         }
-        let conflict = roots.iter().any(|root| {
-            root.syntax()
-                .descendants()
-                .filter_map(ast::DirectiveAttachment::cast)
-                .any(|directive| {
-                    directive.builtin() == Some(Animation)
-                        && directive
-                            .syntax()
-                            .ancestors()
-                            .find(|item| item.kind() == K::Node)
-                            .is_some_and(|parent| parent.range() == root.syntax().range())
-                        && [
-                            ("phase", "enter"),
-                            ("phase", "exit"),
-                            ("reduced_motion", "keep"),
-                            ("iterations", "infinite"),
-                        ]
-                        .into_iter()
-                        .any(|(arg, keyword)| {
-                            structure::named_argument(&directive, arg)
-                                .as_ref()
-                                .and_then(structure::dot)
-                                .as_deref()
-                                == Some(keyword)
-                        })
+        let conflict = roots.iter().any(|(module, root)| {
+            let conflicts = |expr| {
+                let symbol = match structure::ungroup(expr)? {
+                    ast::Expr::Name(value) => value.name()?,
+                    ast::Expr::Call(value) => value.name()?,
+                    _ => return None,
+                };
+                let skin = self.program.resolve(*module, &name(&symbol))?;
+                Some(
+                    self.checked
+                        .structure
+                        .conflicting_skins
+                        .contains(&(skin.module, skin.node.range().start)),
+                )
+            };
+            structure::actual(root, "skin")
+                .and_then(structure::ungroup)
+                .is_some_and(|expr| match expr {
+                    ast::Expr::List(list) => list.items().any(|item| match item {
+                        ast::ListItem::Value(expr) => conflicts(expr) == Some(true),
+                        ast::ListItem::Spread(_) => false,
+                    }),
+                    expr => conflicts(expr) == Some(true),
                 })
+                || root
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::DirectiveAttachment::cast)
+                    .any(|directive| {
+                        structure::flip_conflict(&directive)
+                            && directive
+                                .syntax()
+                                .ancestors()
+                                .find(|item| item.kind() == K::Node)
+                                .is_some_and(|parent| parent.range() == root.syntax().range())
+                    })
         });
         if conflict {
             self.error(
@@ -110,7 +123,7 @@ impl Checker<'_> {
                 "@flip conflicts with enter, exit, keep, or infinite animation on this node",
             );
         }
-        let choreographed = roots.iter().any(|root| {
+        let choreographed = roots.iter().any(|(_, root)| {
             let Some(target) = root.reference().and_then(|reference| reference.name()) else {
                 return false;
             };
@@ -307,18 +320,36 @@ impl Checker<'_> {
                         Some(bits.map_or(value, |bits| constant(TY_DURATION_ID, bits)))
                     }
                 }
-                ("animation" | "transition" | "flip", "curve")
-                    if matches!(&ast, ast::Expr::DotEnum(curve)
-                        if curve.arguments().next().is_none()
-                            && curve.member().is_some_and(|name| matches!(name.text(), "steps" | "spring" | "cubic_bezier"))) =>
-                {
-                    self.error(
-                        site,
-                        a.syntax(),
-                        "E205",
-                        "this timing curve requires arguments",
-                    );
-                    None
+                ("animation" | "transition" | "flip", "curve") => {
+                    let syntax = ast.syntax().clone();
+                    let keyword = structure::dot(&ast).is_some();
+                    let mut value = self.property(site, env, &k, ast, None, true)?;
+                    let mut slots = Vec::new();
+                    let mut check = |part: &mut Expr| {
+                        let bits = self.static_values().scalar(part);
+                        if let Some(bits) = bits {
+                            *part = constant(part.ty, bits);
+                        }
+                        slots.push((part.ty, bits));
+                    };
+                    if let ExprKind::Composite { slots } = &mut value.kind {
+                        for (_, part) in slots {
+                            check(part);
+                        }
+                    } else {
+                        check(&mut value);
+                    }
+                    if keyword && valid_motion_curve(&slots) {
+                        Some(value)
+                    } else {
+                        self.error(
+                            site,
+                            &syntax,
+                            "E205",
+                            "invalid motion curve or curve arguments",
+                        );
+                        None
+                    }
                 }
                 (directive, key)
                     if let Some(argument) = schema

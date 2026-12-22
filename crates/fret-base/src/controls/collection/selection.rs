@@ -736,10 +736,18 @@ impl Collection {
         if self.free_text.as_deref() != accepted.as_str() {
             self.free_text = None;
         }
+        let chips = self.multi_combobox();
+        self.chip_order.clear();
         sync_selection_readback(
             &mut self.selection,
             &mut self.selection_delta,
-            row_keys(accepted).filter(|_| self.free_text.is_none()),
+            row_keys(accepted)
+                .filter(|_| self.free_text.is_none())
+                .inspect(|key| {
+                    if chips {
+                        self.chip_order.push(key.clone());
+                    }
+                }),
         );
         self.selection_stamp = Some(accepted.clone());
         self.repair_chip_cursor(tree);

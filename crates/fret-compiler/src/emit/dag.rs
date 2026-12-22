@@ -63,6 +63,9 @@ impl Expr {
                     receiver: value, ..
                 }
                 | VariantPayload { value, .. }
+                | Reorder {
+                    receiver: value, ..
+                }
                 | Wrap(value)
                 | RichList(value) => pending.push(value),
                 Binary { left, right, .. }
@@ -101,6 +104,9 @@ impl Expr {
                 receiver: value, ..
             }
             | VariantPayload { value, .. }
+            | Reorder {
+                receiver: value, ..
+            }
             | Wrap(value)
             | RichList(value) => visit(value),
             Binary { left, right, .. }
@@ -152,6 +158,11 @@ pub(crate) enum ExprKind {
         // uses arg_a for the key, supplied here or as a leading integer literal.
         mode: u16,
         args: Vec<Expr>,
+    },
+    /// Project a record in ABI order from one evaluated receiver.
+    Reorder {
+        receiver: Box<Expr>,
+        indices: Vec<u16>,
     },
     Field {
         receiver: Box<Expr>,
@@ -481,6 +492,32 @@ impl<'a> Builder<'a> {
                     |builder| builder.lower(yes, depth),
                     |builder| builder.lower(no, depth),
                 )
+            }
+            ExprKind::Reorder { receiver, indices } => {
+                let source = self.lower(receiver, depth)?;
+                let target = base(ty);
+                let project = |builder: &mut Self, record| {
+                    let mut result = Imm(target);
+                    for (slot, &index) in indices.iter().enumerate() {
+                        let slot = u16::try_from(slot).map_err(|_| INVALID)?;
+                        let field_ty = builder.types.child(target, slot).ok_or(INVALID)?;
+                        let field = builder.field(record, index, false, field_ty)?;
+                        result = Reg(builder.emit_composite(
+                            target,
+                            [result, Reg(field), Imm(slot)],
+                            false,
+                        )?);
+                    }
+                    match result {
+                        Reg(record) => Ok(record),
+                        _ => Err(INVALID),
+                    }
+                };
+                if is_nullable(source.ty) {
+                    self.optional_projection(source, target, ty, project)
+                } else {
+                    project(self, source)
+                }
             }
             ExprKind::Composite { slots } => self.composite(ty, slots, depth),
             ExprKind::Enum { variant, payload } => {

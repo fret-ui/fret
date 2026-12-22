@@ -501,3 +501,94 @@ export component Main() {
         );
     }
 }
+
+#[test]
+fn semantic_and_manual_geometry_changes_rebind_before_layout() {
+    use fret_core::semantics::{SemanticsFlags, SemanticsNode};
+    let mut ui = Surface::default();
+    let mut mount = app(r#"@fret(1)
+export component Main() {
+    stack(w: 100px, h: 100px) @scroll_scope {
+        stack &page(w: 100px, h: 100px) {
+            scroll_view &first(axis: .y, w: 100px, h: 100px) { frame(w: 100px, h: 300px) }
+        }
+        scroll_view &second(axis: .y, w: 100px, h: 100px) { frame(w: 100px, h: 100px) }
+        frame &indicator(opacity: scroll.can_scroll_y ? 0.25 + scroll.progress_y : 0.0)
+    }
+}
+"#)
+    .mount("Main", &mut ui.tree, &mut ui.store, Default::default())
+    .unwrap();
+    let [page, first, indicator] =
+        ["page", "first", "indicator"].map(|name| mount.named_node(name).unwrap());
+    ui.frame(&mut mount, 100.0);
+    ui.tree.track_layout_solves(true);
+    assert!(ui.tree.set_scroll_offset(first, [0.0, 50.0]));
+    let mut check = |tree: &mut UiTree, expected| {
+        mount.flush_scroll_progress(tree, &ui.store).unwrap();
+        assert_eq!(tree.style(indicator).unwrap().opacity, expected);
+        assert_eq!(tree.layout_solve_count(), 0);
+    };
+    check(&mut ui.tree, 0.5);
+    for hidden in [first, page] {
+        ui.tree
+            .node_mut(hidden)
+            .unwrap()
+            .set_semantics(Some(
+                SemanticsNode::default().with(|node| node.flags.insert(SemanticsFlags::HIDDEN)),
+            ))
+            .unwrap();
+        check(&mut ui.tree, 0.0);
+        ui.tree
+            .node_mut(hidden)
+            .unwrap()
+            .set_semantics(None)
+            .unwrap();
+        check(&mut ui.tree, 0.5);
+    }
+    let bounds = ui.tree.bounds(first).unwrap();
+    for (height, expected) in [(90.0, 0.0), (bounds.height, 0.5)] {
+        ui.tree
+            .node_mut(first)
+            .unwrap()
+            .set_bounds(fret_render::Rect { height, ..bounds })
+            .unwrap();
+        check(&mut ui.tree, expected);
+    }
+    ui.tree.park_layer(page).unwrap();
+    check(&mut ui.tree, 0.0);
+    ui.tree.unregister_layer(page);
+    check(&mut ui.tree, 0.5);
+}
+
+#[test]
+fn deep_scope_and_spilled_readers_reuse_storage_when_the_host_disappears() {
+    let source = format!(
+        "@fret(1)\nexport component Main() {{ stack(@scroll_scope, w: 100px, h: 100px) {{ {} scroll_view &host(axis: .y, w: 100px, h: 100px) {{ frame(w: 100px, h: 300px) }} {} {} }} }}",
+        "stack(w: 100px, h: 100px) { ".repeat(20),
+        " }".repeat(20),
+        "frame(w: 10px, h: 10px, opacity: scroll.can_scroll_y ? 1.0 : 0.0)\n".repeat(4)
+    );
+    let mut ui = Surface::default();
+    let mut mount = app(&source)
+        .mount("Main", &mut ui.tree, &mut ui.store, Default::default())
+        .unwrap();
+    let host = mount.named_node("host").unwrap();
+    ui.frame(&mut mount, 100.0);
+    assert!(ui.tree.can_scroll(host)[1]);
+    let mut cycle = || {
+        for hidden in [true, false] {
+            ui.tree.set_control_hidden(host, hidden);
+            mount
+                .flush_scroll_progress(&mut ui.tree, &ui.store)
+                .unwrap();
+        }
+    };
+    cycle();
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            cycle();
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}

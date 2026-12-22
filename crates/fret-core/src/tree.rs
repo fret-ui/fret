@@ -1239,6 +1239,9 @@ impl UiTree {
             let local = self.relative_bounds(id, rect);
             if self.write_local_bounds(id, local) {
                 self.publish_manual_geometry(id);
+                if self.node_scrolls(id) || self.scroll_progress_limits.contains_key(id) {
+                    self.publish_scroll_limit(id);
+                }
                 self.request_placement_refresh(id);
                 self.dirty_visuals = true;
                 self.layout.dirty_surface(id, &self.layers);

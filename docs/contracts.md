@@ -434,6 +434,8 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
   `enabled: true`, `resistance: 0.28`, `max_overscroll: 36px`,
   `response: 19.0`, and `damping: 1.0`. Omission, `null`, or removal during a
   reload or streaming reload restores that default and clears the sparse override.
+  Live rebound changes preserve the sampled position and velocity within the new
+  limit. Each rebound segment settles after at most 60 seconds of injected time.
 - Node-attached `@flip(key: "selection", duration: 160ms, curve: .ease_out, mode: .redraw)`
   registers a layout FLIP track in the existing 52 B motion record, with bits 10
   (FLIP) and 11 (scale, requiring FLIP). Duration is required, finite, and bounded
@@ -450,9 +452,13 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
   settled track returns the wake demand to `WakeDemand::Parked`. Playback performs
   no per-frame heap allocations after warm-up. Both reload paths preserve unchanged
   active flights when the directive remains; removal retires the track, key, and departure
-  snapshot. `Tabs` keeps measurement and
+  snapshot. A continuously visible sibling with the same key keeps its own layout
+  sample when another node arrives. `Tabs` keeps measurement and
   coordinate conversion in its controller and uses the same Core FLIP playback
-  for its indicator without stacking a second spring paint transform.
+  for its indicator without stacking a second spring paint transform. Live projected
+  size changes preserve the current rectangle and velocity. Duration changes
+  adjust the deadline relative to the start of the flight. Reduced motion takes
+  effect only after successful surface publication.
 - One snapped text origin drives glyphs, caret, selection, hits, baseline, and
   IME positioning. `ime_query` supplies current geometry. The Wayland surrounding
   text bridge uses a bounded UTF-8 excerpt and checks editor identity, session,

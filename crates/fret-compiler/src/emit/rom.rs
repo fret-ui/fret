@@ -1351,6 +1351,7 @@ fn motion(
     role: BundleRole,
 ) -> Result<Vec<Track>, LoadError> {
     let mut out = Vec::new();
+    let mut flip_nodes = rustc_hash::FxHashSet::default();
     for (record, child) in tree_nodes(node).enumerate() {
         let mut track = Track {
             record: count(record)?,
@@ -1368,6 +1369,16 @@ fn motion(
                 track.flags |= ROM_MOTION_TRANSITION;
             }
             if key == "flip" {
+                // Keep the attachment index in the wire record but enforce one track per node.
+                let parent = child.parent().ok_or(INVALID)?;
+                let owner = if parent.kind() == K::Actuals {
+                    parent.parent().ok_or(INVALID)?
+                } else {
+                    parent
+                };
+                if owner.kind() != K::Node || !flip_nodes.insert(node_site(owner)) {
+                    return Err(INVALID);
+                }
                 track.flags |= ROM_MOTION_FLIP;
             }
             if let Some(timing) = motion_timing(program, module, &directive) {

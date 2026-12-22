@@ -135,7 +135,7 @@ impl Checker<'_> {
                 })?;
                 self.finish_record(site, &node, None, None, fields)?
             }
-            ("scroll_bounce", ast::Expr::Record(record)) => {
+            ("scroll_bounce", ast) => {
                 let ty = self.checked.types.anonymous(
                     NominalTypeKind::Struct,
                     scroll_bounce_record::FIELDS
@@ -144,7 +144,7 @@ impl Checker<'_> {
                         .collect(),
                 );
                 let ty = self.type_result(ty, site, &node)?;
-                self.record(site, env, &record, Some(ty), restrict)?
+                self.contextual_expr(site, env, ast, Some(ExprHint::Type(ty)))?
             }
             (_, ast::Expr::Record(record)) => {
                 let value = self.record(site, env, &record, hint, restrict)?;
@@ -317,27 +317,27 @@ impl Checker<'_> {
             self.error(site, node, "E205", "scroll_bounce expects null or a record with enabled: Bool, resistance: Ratio, max_overscroll: Length, response: Number, and damping: Number");
             return None;
         }
-        let mut slots = Vec::with_capacity(FIELDS.len());
-        let present = if optional(value.ty) {
-            unary(base(value.ty), OP_UNWRAP_OPT, 0, value.clone())
-        } else {
-            value.clone()
-        };
+        let mut indices = Vec::with_capacity(FIELDS.len());
         for (name, ty, index) in fields.into_iter().flatten() {
-            let field = Expr {
-                ty,
-                kind: ExprKind::Field {
-                    receiver: Box::new(present.clone()),
-                    index,
-                    optional: false,
-                },
-            };
-            slots.push(field.clone());
+            indices.push(index);
             if ty == TY_BOOL_ID {
                 continue;
             }
-            if name == "max_overscroll" {
-                self.non_percent_length(site, node, &field)?;
+            if ty == TY_LENGTH_ID {
+                let analysis = self.static_values();
+                if analysis
+                    .projected_origins(&value, Some(index))
+                    .flatten()
+                    .any(|field| analysis.contains_percent_length(field))
+                {
+                    self.error(
+                        site,
+                        node,
+                        "E205",
+                        "NonPercentLength excludes percent lengths",
+                    );
+                    return None;
+                }
             }
             let range = match name {
                 "damping" => DAMPING,
@@ -346,20 +346,22 @@ impl Checker<'_> {
                 _ => MAX_OVERSCROLL,
             };
             let analysis = self.static_values();
-            let invalid = analysis.origins(&field).flatten().any(|origin| {
-                analysis.scalar_origin(origin).is_some_and(|bits| {
-                    if ty == TY_LENGTH_ID {
-                        let (unit, bits) = length_parts(bits);
-                        let magnitude = f64::from(f32::from_bits(bits));
-                        !magnitude.is_finite()
-                            || magnitude < 0.0
-                            || matches!(unit, LEN_TAG_PX | LEN_TAG_DP)
-                                && !range.contains(&magnitude)
-                    } else {
-                        !range.contains(&f64::from_bits(bits))
-                    }
-                })
-            });
+            let invalid = analysis
+                .projected_origins(&value, Some(index))
+                .flatten()
+                .any(|origin| {
+                    analysis.scalar_origin(origin).is_some_and(|bits| {
+                        if ty == TY_LENGTH_ID {
+                            let (unit, bits) = length_parts(bits);
+                            let magnitude = f64::from(f32::from_bits(bits));
+                            !magnitude.is_finite()
+                                || magnitude < 0.0
+                                || unit == LEN_TAG_PX && !range.contains(&magnitude)
+                        } else {
+                            !range.contains(&f64::from_bits(bits))
+                        }
+                    })
+                });
             if invalid {
                 self.error(
                     site,
@@ -374,6 +376,9 @@ impl Checker<'_> {
                 return None;
             }
         }
+        if indices.iter().copied().eq(0..FIELDS.len() as u16) {
+            return Some(value);
+        }
         let ty = self.checked.types.anonymous(
             NominalTypeKind::Struct,
             FIELDS
@@ -382,16 +387,12 @@ impl Checker<'_> {
                 .collect(),
         );
         let ty = self.type_result(ty, site, node)?;
-        let config = self.slotted(site, node, ty, slots)?;
-        Some(if optional(value.ty) {
-            branch(
-                nullable(ty),
-                unary(TY_BOOL_ID, OP_IS_NULL, 0, value),
-                constant(TY_NULL_LITERAL, 0),
-                config,
-            )
-        } else {
-            config
+        Some(Expr {
+            ty: if optional(value.ty) { nullable(ty) } else { ty },
+            kind: ExprKind::Reorder {
+                receiver: Box::new(value),
+                indices,
+            },
         })
     }
 

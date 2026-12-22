@@ -65,6 +65,7 @@ pub(crate) struct Structure {
     slot_constraints: BTreeMap<Site, Slots>,
     pub(super) slot_e410_refs: Vec<SlotE410Ref>,
     pub(crate) overrides: Vec<Override>,
+    pub(super) conflicting_skins: BTreeSet<Site>,
     pub(super) verified_roots: BTreeMap<Site, ast::Node>,
     pub(super) resolved_roots: BTreeMap<Site, ResolvedRoot>,
     pub(super) single_flow_roots: BTreeSet<Site>,
@@ -649,6 +650,7 @@ fn container_query(node: &SyntaxNode) -> bool {
 
 #[derive(Debug, Default)]
 struct Skin {
+    conflicts_with_flip: bool,
     root: CapRequest,
     parts: BTreeMap<String, CapRequest>,
 }
@@ -686,6 +688,24 @@ fn topological(dependencies: &BTreeMap<Site, BTreeSet<Site>>) -> (Vec<Site>, BTr
 
 fn source_at(program: &LinkedProgram, (module, _): Site) -> Source<'_> {
     Source { program, module }
+}
+
+pub(super) fn flip_conflict(directive: &ast::DirectiveAttachment) -> bool {
+    directive.builtin() == Some(BuiltinDirective::Animation)
+        && [
+            ("phase", "enter"),
+            ("phase", "exit"),
+            ("reduced_motion", "keep"),
+            ("iterations", "infinite"),
+        ]
+        .into_iter()
+        .any(|(arg, keyword)| {
+            named_argument(directive, arg)
+                .as_ref()
+                .and_then(dot)
+                .as_deref()
+                == Some(keyword)
+        })
 }
 
 fn collect_skins(
@@ -752,9 +772,23 @@ fn collect_skins(
         } else {
             StyleScope::Skin
         };
-        let mut summary = Skin::default();
+        let mut summary = Skin {
+            conflicts_with_flip: body
+                .syntax()
+                .descendants()
+                .filter_map(ast::DirectiveAttachment::cast)
+                .any(|directive| {
+                    flip_conflict(&directive)
+                        && !directive
+                            .syntax()
+                            .ancestors()
+                            .any(|parent| parent.kind() == K::PartSkin)
+                }),
+            ..Skin::default()
+        };
         for dep in graph.get(&site).into_iter().flatten() {
             if let Some(base) = summaries.get(dep) {
+                summary.conflicts_with_flip |= base.conflicts_with_flip;
                 summary.root.extend(&base.root);
                 for (part, caps) in &base.parts {
                     summary.parts.entry(part.clone()).or_default().extend(caps);
@@ -2039,6 +2073,10 @@ pub(crate) fn check_structure(
         slot_constraints,
         slot_e410_refs,
         overrides,
+        conflicting_skins: skins
+            .iter()
+            .filter_map(|(&site, skin)| skin.conflicts_with_flip.then_some(site))
+            .collect(),
         verified_roots,
         resolved_roots,
         single_flow_roots,

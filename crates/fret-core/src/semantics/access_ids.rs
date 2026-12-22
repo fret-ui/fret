@@ -133,6 +133,7 @@ impl UiTree {
         let new_epoch = self.occupants.advance(node);
         self.forget_declarative_portal(node);
         if self.parked_panels.remove(node).is_some() {
+            self.scroll_changes.topology_changed();
             self.invalidate_paint_order();
             self.mark_subtree_paint(node);
         }

@@ -109,7 +109,7 @@ extern readonly response: Number = "response"
 extern readonly clear: Bool = "clear"
 export component Main() {
     scroll_view &scroller(w: 100px, h: 100px, scroll_bounce: clear ? null : {
-        enabled: false, resistance: ratio(0.4), max_overscroll: limit, response: response, damping: 0.8
+        enabled: false, resistance: 0.4, max_overscroll: limit, response: response, damping: 0.8
     }) { frame(h: 300px) }
 }
 "#;
@@ -159,4 +159,29 @@ export component Main() {
     });
     assert_eq!(tree.layout_solve_count(), 0);
     assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+#[test]
+fn bounce_limit_is_checked_after_hud_scale_resolution() {
+    let config = CONFIG.replace("48px", "5000dp");
+    let bundle =
+        FretBundle::compile_single_module(&source(&format!(", scroll_bounce: {config}"))).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let id = mount.named_node("scroller").unwrap();
+    for (scale, config) in [
+        (0.5, expected().with_max_overscroll_ratio(2500.0)),
+        (1.0, ScrollBounceConfig::default()),
+    ] {
+        store.set_surface_environment(
+            &tree,
+            mount.root(),
+            fret_data::SurfaceEnvironment::new(ViewportMetrics::new([100.0; 2]), 1.0, 1.0)
+                .with_hud_scale(scale),
+        );
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.scroll_bounce_config(id), config);
+    }
 }

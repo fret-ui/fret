@@ -3222,6 +3222,59 @@ pub mod rich_span_fields {
     ];
 }
 
+/// Checks the closed timing-curve domain shared by source and Template ROM.
+/// Each slot carries its exact type and, for a known scalar, its ABI bits.
+/// Only numeric parameters may be deferred to a live binding.
+pub fn valid_motion_curve(slots: &[(u16, Option<u64>)]) -> bool {
+    use crate::{TY_DURATION_ID, TY_INT_ID, TY_NUMBER_ID, TY_U64_ID};
+    let Some((&(TY_U64_ID, Some(tag)), args)) = slots.split_first() else {
+        return false;
+    };
+    let named = |name: &str| tag == blake3_64(name.as_bytes());
+    let number = |&(ty, bits): &(u16, Option<u64>), positive: bool, unit: bool| {
+        matches!(ty, TY_INT_ID | TY_NUMBER_ID)
+            && bits.is_none_or(|bits| {
+                let n = if ty == TY_INT_ID {
+                    bits as i64 as f64
+                } else {
+                    f64::from_bits(bits)
+                };
+                (n as f32).is_finite()
+                    && (!positive || n as f32 > 0.0)
+                    && (!unit || (0.0..=1.0).contains(&n))
+            })
+    };
+    match args {
+        [] => ["linear", "ease", "ease_in", "ease_out", "ease_in_out"]
+            .into_iter()
+            .any(named),
+        [x1, y1, x2, y2] if named("cubic_bezier") => {
+            number(x1, false, true)
+                && number(x2, false, true)
+                && number(y1, false, false)
+                && number(y2, false, false)
+        }
+        [response, damping] if named("spring") => {
+            let valid_response = if response.0 == TY_DURATION_ID {
+                response.1.is_none_or(|bits| {
+                    let seconds = f64::from_bits(bits) as f32 / 1000.0;
+                    seconds.is_finite() && seconds > 0.0
+                })
+            } else {
+                number(response, true, false)
+            };
+            valid_response && number(damping, true, false)
+        }
+        [(TY_INT_ID, count), (TY_U64_ID, Some(edge))] if named("steps") => {
+            count.is_none_or(|count| (1..=u64::from(u16::MAX)).contains(&count))
+                && ["start", "end"]
+                    .iter()
+                    .any(|name| *edge == blake3_64(name.as_bytes()))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

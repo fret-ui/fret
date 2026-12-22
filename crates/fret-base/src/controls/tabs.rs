@@ -1037,6 +1037,8 @@ pub(crate) fn sync_panel_focus(tree: &mut UiTree, panel: NodeId) {
 #[derive(Debug, Default)]
 pub(crate) struct Indicator {
     flight: PaintFlip,
+    elapsed: Duration,
+    deadline: Duration,
     anchor: Option<IndicatorAnchor>,
     duration: Duration,
     transformed: bool,
@@ -1067,6 +1069,7 @@ impl Indicator {
             tree.set_paint_transform(marker.node, None);
         }
         self.flight = PaintFlip::default();
+        self.elapsed = Duration::ZERO;
         self.anchor = None;
         self.revealed = false;
     }
@@ -1097,6 +1100,7 @@ impl Indicator {
             self.flight = PaintFlip::default();
         }
         if anchor_changed {
+            self.elapsed = Duration::ZERO;
             self.anchor = Some(IndicatorAnchor {
                 header: header_id,
                 layout,
@@ -1105,14 +1109,16 @@ impl Indicator {
         }
         self.revealed = tree.is_painted(node);
         self.axis = axis;
+        let retime = self.flight.running() && self.deadline != self.duration;
+        self.deadline = self.duration;
         self.flight.update(
             indicator_box(axis, target),
-            anchor_changed.then_some(TransitionSpec {
-                duration: self.duration.as_secs_f32(),
+            (anchor_changed || retime).then_some(TransitionSpec {
+                duration: self.deadline.saturating_sub(self.elapsed).as_secs_f32(),
                 curve: Curve::CubicBezier(0.42, 0.0, 0.58, 1.0),
             }),
         );
-        if self.duration.is_zero() || tree.reduced_motion() {
+        if self.elapsed >= self.deadline || tree.reduced_motion() {
             self.settle();
         }
         self.position_marker(tree, node)?;
@@ -1179,7 +1185,12 @@ impl Indicator {
     }
 
     pub fn advance(&mut self, elapsed: Duration) {
-        self.flight.advance(elapsed);
+        self.elapsed = self.elapsed.saturating_add(elapsed);
+        if self.elapsed >= self.deadline {
+            self.settle();
+        } else {
+            self.flight.advance(elapsed);
+        }
     }
 
     pub fn settle(&mut self) {

@@ -172,12 +172,30 @@ fn scroll_bounce_records_are_typed_and_bounded() {
 }
 
 #[test]
+fn bounce_context_and_large_record_fit_the_dag_budget() {
+    let sum = ["n"; 27].join(" + ");
+    let record = format!(
+        "{{ enabled: true, resistance: 0.4, max_overscroll: 5000dp, response: {sum}, damping: 1.0 }}"
+    );
+    for expr in [
+        format!("clear ? null : {record}"),
+        format!("match clear {{ true => null, false => {record} }}"),
+        record,
+    ] {
+        app(&format!(
+            "component Area(clear: Bool, n: Number) {{ scroll_view(scroll_bounce: {expr}) }} export component Main() {{ Area(clear: false, n: 1.0) }}"
+        ));
+    }
+}
+
+#[test]
 fn flip_accepts_only_node_attachments_with_public_constant_keys() {
     app(r#"
         const selection_key: String = "selection"
         extern readonly duration: Duration = "duration"
         export component Main() {
             col {
+                frame(w: 100px, @flip(duration: 160ms))
                 frame @flip(duration: 160ms)
                 frame @flip(key: selection_key, duration: duration, curve: .linear, mode: .scale)
                 frame @flip(key: "selection", duration: 0ms, curve: .ease_out, mode: .redraw)
@@ -203,6 +221,7 @@ fn flip_accepts_only_node_attachments_with_public_constant_keys() {
         );
     }
     for source in [
+        "export component Main() { frame(@flip(duration: 100ms)) @flip(duration: 200ms) }",
         "export component Main() { frame @flip() }",
         "export component Main() { frame @flip(duration: 160ms, mode: .unknown) }",
         "export component Main() { frame @flip(duration: 160ms, duration: 200ms) }",
@@ -219,6 +238,32 @@ fn flip_accepts_only_node_attachments_with_public_constant_keys() {
 }
 
 #[test]
+fn flip_curves_require_closed_names_arity_types_and_ranges() {
+    for curve in [
+        ".unknown",
+        "true",
+        ".ease(1)",
+        ".cubic_bezier(0.2,1,1)",
+        ".cubic_bezier(0,1,1.1,0)",
+        ".cubic_bezier(0,true,1,0)",
+        ".spring(0ms,1)",
+        ".spring(1s,0)",
+        ".spring(1px,1)",
+        ".spring(1)",
+        ".steps(0,.end)",
+        ".steps(65536,.end)",
+        ".steps(2.5,.start)",
+        ".steps(4,.other)",
+    ] {
+        reject(
+            &format!("export component Main() {{ frame(@flip(duration: 100ms, curve: {curve})) }}"),
+            "E205",
+            "curve",
+        );
+    }
+}
+
+#[test]
 fn flip_rejects_conflicting_animation_lifecycles() {
     for option in [
         "phase: .enter",
@@ -226,6 +271,24 @@ fn flip_rejects_conflicting_animation_lifecycles() {
         "iterations: .infinite",
         "reduced_motion: .keep",
     ] {
+        for body in [
+            "export component Main() { frame(skin: Arrival) @flip(duration: 160ms) }",
+            "export component Main() { frame(skin: [Composed]) @flip(duration: 160ms) }",
+            "export component Main() { frame(skin: Composed, @flip(duration: 160ms)) }",
+            "component Marker() { frame(skin: Composed) } export component Main() { Marker @flip(duration: 160ms) }",
+            "component Marker() { frame @flip(duration: 160ms) } export component Main() { Marker(skin: Arrival) }",
+        ] {
+            reject(
+                &format!(
+                    r#"keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}
+skin Arrival {{ @animation(track: "fade", frames: fade, duration: 160ms, {option}) }}
+skin Composed {{ ...Arrival }}
+{body}"#
+                ),
+                "E212",
+                "@flip conflicts",
+            );
+        }
         reject(
             &format!(
                 r#"

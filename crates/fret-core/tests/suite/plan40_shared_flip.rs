@@ -1036,3 +1036,25 @@ fn batch_remove_children_handles_many_shared_elements_deterministically() {
     }
     assert_eq!(matched, 256);
 }
+
+#[test]
+fn continuously_visible_sibling_cannot_take_a_deeper_arrivals_snapshot() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let rect = |x| Rect::new(x, 10.0, 20.0, 10.0);
+    let a = box_at(&mut tree, root, rect(10.0));
+    let b = box_at(&mut tree, root, rect(100.0));
+    let parent = box_at(&mut tree, root, Rect::new(200.0, 0.0, 100.0, 100.0));
+    let c = box_at(&mut tree, parent, rect(20.0));
+    set_display(&mut tree, c, Display::None);
+    for id in [a, b, c] {
+        tree.set_shared_element_transition(id, TAB_PILL, LINEAR, FlipMode::Redraw);
+    }
+    tree.layout(pass());
+    set_display(&mut tree, a, Display::None);
+    place(&mut tree, b, rect(150.0));
+    set_display(&mut tree, c, Display::Flex);
+    tree.layout(pass());
+    assert_rect(tree.paint_bounds(c).unwrap(), rect(10.0));
+    assert_rect(tree.paint_bounds(b).unwrap(), rect(100.0));
+}

@@ -1148,6 +1148,12 @@ fn expression_digest(value: &Expr, checker: &Checker<'_>, env: &Env) -> Option<C
                     hash.update(&index.to_le_bytes());
                 }
             }
+            ExprKind::Reorder { indices, .. } => {
+                hash.update(b"reorder");
+                for index in indices {
+                    hash.update(&index.to_le_bytes());
+                }
+            }
             ExprKind::Index { optional, .. } => {
                 hash.update(b"index");
                 hash.update(&[u8::from(*optional)]);

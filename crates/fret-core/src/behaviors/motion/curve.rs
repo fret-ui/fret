@@ -210,6 +210,16 @@ impl CurveTrack {
         }
     }
 
+    pub(super) fn remaining_tween(&self) -> Option<TransitionSpec> {
+        let AnalyticCurve::Timed { easing, .. } = self.curve else {
+            return None;
+        };
+        Some(TransitionSpec {
+            duration: (self.end - self.elapsed) as f32,
+            curve: easing,
+        })
+    }
+
     pub(super) fn advance(&mut self, dt: f32) -> bool {
         self.elapsed += f64::from(dt);
         self.sample = self.sample_seconds(self.elapsed);

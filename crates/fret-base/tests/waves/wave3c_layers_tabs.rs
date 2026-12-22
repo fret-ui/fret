@@ -1235,3 +1235,69 @@ fn disclosure_requests_open_and_atomic_two_way_writes_validate_the_trigger_occup
     assert!(two_way.acknowledge(current, opened()));
     assert_eq!(two_way.value(fold), &UiValue::Bool(true));
 }
+
+#[test]
+fn transformed_indicator_retargets_live_scale_on_both_axes() {
+    for vertical in [false, true] {
+        let mut source = INDICATOR
+            .replace("66px, h: 42px", "40px, h: 40px")
+            .replace("82px, h: 52px", "200px, h: 200px")
+            .replace("260px, h: 210px", "340px, h: 340px");
+        if vertical {
+            source = source
+                .replace("horizontal", "vertical")
+                .replace(r#"row(key: "strip""#, r#"col(key: "strip""#);
+        }
+        let mut scene = Scene::new(&source);
+        let marker = scene.node("marker");
+        let target = scene.node("b");
+        let measure = |scene: &Scene| {
+            let r = scene.tree.paint_bounds(marker).unwrap();
+            if vertical {
+                [r.y, r.height]
+            } else {
+                [r.x, r.width]
+            }
+        };
+        scene.activate("b");
+        scene.layout();
+        scene.base.advance(
+            &mut scene.tree,
+            &mut scene.store,
+            1,
+            std::time::Duration::from_millis(10),
+        );
+        let before = measure(&scene);
+        assert!(before[1] >= 40.0 && before[1] < 50.0);
+        scene
+            .tree
+            .node_mut(target)
+            .unwrap()
+            .set_transform(Transform2d {
+                scale: [0.5; 2],
+                ..Default::default()
+            })
+            .unwrap();
+        scene.base.sync_layout(&mut scene.tree);
+        for (a, b) in before.into_iter().zip(measure(&scene)) {
+            assert!((a - b).abs() < 0.001);
+        }
+        scene.base.advance(
+            &mut scene.tree,
+            &mut scene.store,
+            2,
+            std::time::Duration::from_millis(150),
+        );
+        assert!((measure(&scene)[1] - 100.0).abs() < 0.001);
+        assert_eq!(scene.wake(0), WakeDemand::Parked);
+        scene
+            .tree
+            .node_mut(target)
+            .unwrap()
+            .set_transform(Transform2d::default())
+            .unwrap();
+        scene.base.sync_layout(&mut scene.tree);
+        assert!((measure(&scene)[1] - 200.0).abs() < 0.001);
+        assert_eq!(scene.wake(0), WakeDemand::Parked);
+    }
+}

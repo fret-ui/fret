@@ -1216,13 +1216,17 @@ impl BaseRuntime {
         self.sync_paused_toasts(tree);
     }
 
-    pub(super) fn advance_tabs(
-        &mut self,
-        tree: &mut UiTree,
-        id: ControlId,
-        elapsed: Duration,
-        reduced_motion: bool,
-    ) {
+    pub(super) fn refresh_tab_motion(&mut self, tree: &mut UiTree) {
+        if tree.reduced_motion() {
+            for &id in &self.indicators {
+                if self.timed.contains(&id) {
+                    sync_indicator(&mut self.controls, &mut self.timed, tree, id);
+                }
+            }
+        }
+    }
+
+    pub(super) fn advance_tabs(&mut self, tree: &mut UiTree, id: ControlId, elapsed: Duration) {
         let control = &mut self.controls[id];
         let node = control.part(INDICATOR);
         let Behavior::Tabs(tabs) = &mut control.behavior else {
@@ -1235,7 +1239,8 @@ impl BaseRuntime {
             self.timed.remove(&id);
             return;
         };
-        if reduced_motion || tree.reduced_motion() {
+        // Only committed preferences may retire a live indicator.
+        if tree.reduced_motion() {
             tabs.indicator.settle();
         } else {
             tabs.indicator.advance(elapsed);

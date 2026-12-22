@@ -372,6 +372,8 @@ fn both_reload_paths_preserve_flights_and_clear_removed_directives() {
 #[test]
 fn node_and_component_root_attachments_install_before_geometry_changes() {
     for directive in [
+        r#"frame &marker(w: width, h: 20px, bg: #f00, @flip(duration: 160ms, curve: .linear))"#,
+        r#"Marker &marker(w: width, @flip(duration: 160ms, curve: .linear))"#,
         r#"frame &marker(w: width, h: 20px, bg: #f00) @flip(duration: 160ms, curve: .linear, mode: .redraw)"#,
         r#"Marker &marker(w: width) @flip(duration: 160ms, curve: .linear)"#,
     ] {
@@ -503,5 +505,43 @@ fn component_instances_created_by_an_outer_loop_still_have_distinct_keys() {
     for node in scene.keyed(scene.mount.root()) {
         assert!(scene.tree.flip_state(node).is_some());
         assert!(scene.tree.paint_bounds(node).unwrap().x.abs() < 0.01);
+    }
+}
+
+#[test]
+fn dynamic_skin_lifecycles_yield_to_the_nodes_flip() {
+    for option in [
+        "phase: .enter",
+        "phase: .exit",
+        "iterations: .infinite",
+        "reduced_motion: .keep",
+    ] {
+        let source = format!(
+            r#"@fret(1)
+extern readonly flag: Bool = "flag"
+extern readonly width: Length = "width"
+keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}
+skin Arrival {{ @animation(track: "fade", frames: fade, duration: 400ms, {option}) }}
+skin Plain {{ opacity: 1 }}
+export component Main() {{ stack {{ frame &marker(skin: flag ? Arrival : Plain, w: width, h: 20px) @flip(duration: 100ms) }} }}
+"#
+        );
+        let mut scene = Scene::new(
+            &source,
+            &[
+                ("flag", UiValue::Bool(false)),
+                ("width", UiValue::Length(Length::Px(20.0))),
+            ],
+        );
+        scene.frame(0.0);
+        let marker = scene.node("marker");
+        scene.set("flag", true);
+        scene.set("width", Length::Px(100.0));
+        scene.frame(0.0);
+        assert!(scene.tree.flip_state(marker).is_some());
+        assert!(!scene.tree.animation_running(marker));
+        scene.frame(0.15);
+        assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked, "{option}");
+        assert!(!scene.tree.can_retain_exit(marker));
     }
 }

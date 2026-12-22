@@ -156,7 +156,7 @@ impl<'a> Parser<'a> {
         self.node(K::Actuals, |p| {
             let mut first = true;
             p.args(K::LParen, K::RParen, true, |p| {
-                if p.kind() == K::At && p.text(p.peek(1)) == "scroll_scope" {
+                if p.kind() == K::At && matches!(p.text(p.peek(1)), "scroll_scope" | "flip") {
                     p.suffix(Owner::Node);
                     return;
                 }
