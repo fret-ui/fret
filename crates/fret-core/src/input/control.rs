@@ -52,6 +52,10 @@ bitflags! {
         const PAGE_DOWN = 1 << 19;
         /// Claims Backspace without Shift.
         const BACKSPACE = 1 << 20;
+        /// Restricts the claim to the focused node itself, excluding its descendants.
+        const SELF_ONLY = 1 << 21;
+        /// Claims Tab and Shift+Tab before default focus traversal.
+        const TAB = 1 << 22;
     }
 }
 
@@ -92,6 +96,7 @@ impl ControlKeys {
             PageUp => return self.intersects(Self::PAGE | Self::PAGE_UP),
             PageDown => return self.intersects(Self::PAGE | Self::PAGE_DOWN),
             Space => Self::SPACE,
+            KeyCode::Tab => Self::TAB,
             Function(2) if !modifiers.shift => Self::F2,
             Character(text) if text == "*" && self.contains(Self::ASTERISK) => Self::ASTERISK,
             Character(text) if !text.is_empty() && text.chars().all(|ch| !ch.is_control()) => {
@@ -172,7 +177,8 @@ impl UiTree {
         self.input.control_key = None;
         for &id in path {
             if self.input.nodes.get(id).is_some_and(|node| {
-                (keyboard || !node.control_keys.contains(ControlKeys::KEYBOARD_ONLY))
+                (!node.control_keys.contains(ControlKeys::SELF_ONLY) || path.first() == Some(&id))
+                    && (keyboard || !node.control_keys.contains(ControlKeys::KEYBOARD_ONLY))
                     && (!editing || node.control_keys.contains(ControlKeys::EDITING))
                     && !(stroke.modifiers.shift
                         && node.control_keys.contains(ControlKeys::PRESERVE_SHIFT))

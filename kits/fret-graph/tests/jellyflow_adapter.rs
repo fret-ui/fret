@@ -50,6 +50,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(profile: CanvasProfile) -> Self {
+        Self::with_ui(profile, UI)
+    }
+
+    fn with_ui(profile: CanvasProfile, source: &str) -> Self {
         let mut graph = Graph::new();
         graph.add_node(Node::container_frame(
             "Frame",
@@ -80,12 +84,21 @@ impl Fixture {
                 .with_id(jellyflow::EdgeId::from_u64(2))
                 .with_route(EdgeRoute::Straight),
         );
-        Self::with_graph(profile, graph, a)
+        Self::mount(profile, graph, a, source)
     }
 
     fn with_graph(profile: CanvasProfile, graph: Graph<String>, node: GraphNodeId) -> Self {
+        Self::mount(profile, graph, node, UI)
+    }
+
+    fn mount(
+        profile: CanvasProfile,
+        graph: Graph<String>,
+        node: GraphNodeId,
+        source: &str,
+    ) -> Self {
         let mut ui = FretTester::mount(
-            parse_blueprint(UI).unwrap(),
+            parse_blueprint(source).unwrap(),
             "Main",
             (WIDTH as f32, HEIGHT as f32),
             CONTROL_TAGS,
@@ -646,7 +659,7 @@ fn local_undo_respects_remote_receipts_and_active_drag_cancellation() {
 }
 
 #[test]
-fn warmed_frame_projection_reuses_draw_storage_across_camera_changes() {
+fn idle_update_and_draw_have_separate_allocation_budgets() {
     let mut profile = instant();
     profile.scene.edge_crossings = EdgeCrossingPolicy::subtle();
     let mut fixture = Fixture::new(profile);
@@ -659,7 +672,21 @@ fn warmed_frame_projection_reuses_draw_storage_across_camera_changes() {
             PointerPhase::TrackpadScroll([3.0, 5.0], Modifiers::default(), ScrollPhase::Ended)
         };
         assert!(fixture.send(mouse(gesture, anchor)).consumed);
-        fixture.frame();
+        let (_, update) = measure_allocations(|| fixture.frame());
+        let (_, idle) = measure_allocations(|| {
+            let effects = fixture.bridge.advance(&mut fixture.ui.tree, fixture.now);
+            assert!(!effects.redraw);
+            fixture.frame();
+        });
+        assert_eq!(idle, 0);
+        // Jellyflow 0.17 owns the mount token, scene vectors and hit plan.
+        // Six nodes and two crossing edges use 17 allocations on camera changes.
+        // Leave three for allocator/platform variation. Idle and draw get none.
+        const CAMERA_UPDATE_BUDGET: u64 = 20;
+        assert!(
+            update <= CAMERA_UPDATE_BUDGET,
+            "camera update {pass} allocated {update} times"
+        );
         let (_, allocations) = measure_allocations(|| {
             draw.clear();
             fixture.bridge.record_sandwich(&mut draw, |_, _, _| {});
@@ -773,4 +800,288 @@ fn retained_widgets_paint_inside_the_sandwich_before_marquee_feedback() {
         DrawCmd::SdfQuad { .. }
     ));
     assert!(matches!(draw.commands().last(), Some(DrawCmd::PopClip)));
+}
+
+#[test]
+fn canvas_key_claims_never_capture_retained_descendants() {
+    use fret_core::{ActionId, NavDirection, SeatId};
+    use jellyflow::EndEditFocusPolicy;
+    let source = UI.replace(
+        "            frame(",
+        r#"
+            button(key: "child", w: 80dp, h: 26dp, a11y_label: "Run")
+            text_input(key: "editor", w: 120dp, h: 26dp, a11y_label: "Name")
+            frame("#,
+    );
+    let mut f = Fixture::with_ui(instant(), &source);
+    let root = f.ui.root();
+    let child = f.ui.tree.find_by_key(root, "child").unwrap();
+    let editor = f.ui.tree.find_by_key(root, "editor").unwrap();
+    f.ui.tree.set_click_action(child, Some(ActionId(88)));
+    for code in [KeyCode::Enter, KeyCode::Space] {
+        f.ui.tree.set_focus(Some(f.pane));
+        f.send(key(
+            KeyCode::Arrow(NavDirection::Right),
+            Modifiers::default(),
+        ));
+        assert_eq!(f.ui.tree.input_control_key(), Some(f.pane));
+        f.ui.tree.set_focus(Some(child));
+        assert!(!f.send(key(code.clone(), Modifiers::default())).consumed);
+        let activated = f.ui.tree.input_activation() == Some(child);
+        f.send(InputEvent::KeyUp {
+            stroke: KeyStroke::logical(code, Modifiers::default()),
+        });
+        assert!(activated || f.ui.tree.input_activation() == Some(child));
+        assert_eq!(f.ui.tree.drain_actions().count(), 1);
+    }
+    f.ui.tree.set_focus(Some(editor));
+    f.ui.tree.set_text_editing(editor, true);
+    assert!(f.ui.tree.set_semantic_text_value(root, editor, "abc"));
+    assert!(f.ui.tree.set_text_selection_utf16(editor, [2, 2]));
+    assert!(
+        !f.send(key(
+            KeyCode::Arrow(NavDirection::Left),
+            Modifiers::default()
+        ))
+        .consumed
+    );
+    assert_eq!(f.ui.tree.text_edit(editor).unwrap().caret(), 1);
+    assert!(!f.send(key(KeyCode::Space, Modifiers::default())).consumed);
+    assert_ne!(f.ui.tree.input_control_key(), Some(f.pane));
+    f.bridge.end_edit_with_policy(
+        &mut f.ui.tree,
+        SeatId::PRIMARY,
+        editor,
+        EndEditFocusPolicy::Preserve,
+    );
+    assert_eq!(f.ui.tree.focused(), Some(editor));
+    f.send_with_editor(key(KeyCode::Enter, Modifiers::default()), true);
+    f.bridge.end_edit_with_policy(
+        &mut f.ui.tree,
+        SeatId::PRIMARY,
+        editor,
+        EndEditFocusPolicy::RestoreIfOwned,
+    );
+    assert_eq!(f.ui.tree.focused(), Some(f.pane));
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Space,
+        KeyCode::Arrow(NavDirection::Down),
+    ] {
+        f.send(key(code, Modifiers::default()));
+        assert_eq!(f.ui.tree.input_control_key(), Some(f.pane));
+    }
+}
+
+#[test]
+fn tab_cycles_exits_or_delegates_to_the_host() {
+    use jellyflow::TabNavigationPolicy::*;
+    for policy in [CycleNodes, ExitAtBoundary, Host] {
+        let mut profile = instant();
+        profile.bindings.tab_navigation = policy;
+        let mut f = Fixture::new(profile);
+        f.ui.tree.set_focus(Some(f.pane));
+        let other = f.ui.tree.find_by_key(f.ui.root(), "other").unwrap();
+        for index in 0..10 {
+            f.send(key(KeyCode::Tab, Modifiers::default()));
+            if f.ui.tree.focused() != Some(f.pane) {
+                assert_eq!(f.ui.tree.focused(), Some(other));
+                assert_eq!(index == 0, policy == Host);
+                break;
+            }
+        }
+        assert_eq!(f.ui.tree.focused() == Some(f.pane), policy == CycleNodes);
+    }
+}
+
+#[test]
+fn pinch_respects_listener_capture_and_consumed_terminal_samples() {
+    use fret_core::{ActionId, CaptureIntercept, CaptureRule, EventKind};
+    let mut f = Fixture::new(instant());
+    let anchor = f.node_center();
+    let pinch = |phase| mouse(PointerPhase::Pinch(0.25, phase), anchor);
+    let listener = [(EventKind::Pinch, ActionId(77))];
+    f.ui.tree.set_event_actions(f.pane, &listener);
+    f.send(pinch(ScrollPhase::Started));
+    f.send(pinch(ScrollPhase::Moved));
+    f.send(pinch(ScrollPhase::Ended));
+    assert_eq!(f.ui.tree.drain_actions().count(), 3);
+    assert_eq!(f.bridge.engine().viewport().zoom, 1.);
+    f.ui.tree.set_event_actions(f.pane, &[]);
+    // Opaque hits truncate even the capture path. Allow the parent to participate.
+    f.ui.tree
+        .node_mut(f.pane)
+        .unwrap()
+        .edit_style(|style| style.pointer_filter = fret_core::PointerFilter::Pass)
+        .unwrap();
+    let parent = f.ui.tree.parent(f.pane).unwrap();
+    f.ui.tree.set_capture_rules(
+        parent,
+        &[CaptureRule {
+            events: CaptureIntercept::POINTER,
+            action: Some(ActionId(78)),
+            stop: true,
+        }],
+    );
+    f.send(pinch(ScrollPhase::Started));
+    f.send(pinch(ScrollPhase::Ended));
+    assert_eq!(f.bridge.engine().viewport().zoom, 1.);
+    assert_eq!(f.ui.tree.drain_actions().count(), 2);
+    f.ui.tree.set_capture_rules(parent, &[]);
+    f.ui.tree
+        .node_mut(f.pane)
+        .unwrap()
+        .edit_style(|style| style.pointer_filter = fret_core::PointerFilter::Stop)
+        .unwrap();
+    for phase in [ScrollPhase::Ended, ScrollPhase::Cancelled] {
+        let before = f.bridge.engine().viewport().zoom;
+        assert!(f.send(pinch(ScrollPhase::Started)).consumed);
+        f.ui.tree.set_event_actions(f.pane, &listener);
+        f.send(pinch(ScrollPhase::Moved));
+        f.send(pinch(phase));
+        f.ui.tree.set_event_actions(f.pane, &[]);
+        f.send(pinch(ScrollPhase::Ended));
+        assert_eq!(f.bridge.engine().viewport().zoom, before * 1.25);
+    }
+}
+
+#[test]
+fn formatter_names_cards_announcements_and_the_visible_minimap_group() {
+    use jellyflow::{
+        CanvasA11yFormatter, MiniMapA11ySummary, NodeA11yContext, SelectionA11yContext,
+    };
+    struct Labels;
+    impl CanvasA11yFormatter for Labels {
+        fn node_label(&self, ctx: NodeA11yContext<'_>) -> String {
+            format!("Card {}", ctx.title.unwrap())
+        }
+        fn selection_announcement(&self, ctx: SelectionA11yContext<'_>) -> String {
+            format!("Selected {}", ctx.focused_title.unwrap())
+        }
+        fn minimap_label(&self, summary: MiniMapA11ySummary) -> String {
+            format!("Overview of {}", summary.total_nodes)
+        }
+    }
+    let mut f = Fixture::new(instant());
+    f.bridge = f.bridge.with_a11y_formatter(std::rc::Rc::new(Labels));
+    let root = f.ui.root();
+    let mut announcements = f.ui.tree.subscribe_a11y_announcements(root);
+    f.click(f.node_center());
+    f.frame();
+    assert_eq!(
+        announcements.pull(&f.ui.tree)[0].text.as_str(),
+        "Selected Input"
+    );
+    let card = f.ui.tree.find_by_key(root, "card").unwrap();
+    let item = f.item();
+    assert!(f.bridge.project_card_semantics(&mut f.ui.tree, &item, card));
+    assert_eq!(
+        f.ui.tree.authored_semantics(card).unwrap().label.as_deref(),
+        Some("Card Input")
+    );
+    assert!(f.bridge.project_minimap_semantics(&mut f.ui.tree, card));
+    let group = f.ui.tree.authored_semantics(card).unwrap();
+    assert_eq!(group.role, fret_core::semantics::SemanticsRole::Group);
+    assert_eq!(group.label.as_deref(), Some("Overview of 6"));
+}
+
+#[test]
+fn indicator_hit_frames_its_representative_and_focus_can_use_a_safe_anchor() {
+    let mut profile = instant();
+    profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
+    let mut f = Fixture::new(profile);
+    let indicator = &f.bridge.frame().unwrap().offscreen_indicators[0];
+    let id = indicator.representative;
+    let center = indicator.screen_rect.center().unwrap();
+    let effects = f.click(f.surface_point([center.x, center.y]));
+    assert!(effects.events.iter().any(|event| matches!(event, CanvasEvent::OffscreenIndicatorClicked {representative, ..} if *representative == id)));
+    f.frame();
+    assert!(
+        f.bridge
+            .frame()
+            .unwrap()
+            .foreground_nodes
+            .iter()
+            .any(|item| item.id == id)
+    );
+    let options = jellyflow::FocusOptions::default()
+        .with_viewport_anchor(jellyflow::ViewportAnchor::new(0.25, 0.5))
+        .with_select(true);
+    f.bridge.focus_node(&mut f.ui.tree, f.node, options);
+    f.frame();
+    assert!(f.item().selected);
+    let point = f.item().screen_rect().center().unwrap();
+    assert!(
+        (point.x - 160.).abs() < 0.1 && (point.y - 192.).abs() < 0.1,
+        "{point:?}"
+    );
+}
+
+#[test]
+fn motion_preferences_are_independent_and_blur_and_retire_finish_wakes() {
+    let mut f = Fixture::new(CanvasProfile::workflow().with_motion(MotionProfile::fluid()));
+    f.bridge.set_host_reduce_motion(&mut f.ui.tree, true);
+    f.serve(FRAME_NS);
+    assert!(f.bridge.engine().host_reduce_motion());
+    assert!(!f.bridge.engine().system_reduce_motion());
+    f.ui.tree.set_reduced_motion(true);
+    f.bridge.set_host_reduce_motion(&mut f.ui.tree, false);
+    assert!(f.bridge.engine().system_reduce_motion());
+    assert!(f.bridge.engine().is_motion_disabled());
+    f.ui.tree.set_reduced_motion(false);
+    f.serve(2 * FRAME_NS);
+    assert!(!f.bridge.engine().is_motion_disabled());
+    for retire in [false, true] {
+        let anchor = f.node_center();
+        f.send(mouse(
+            PointerPhase::Wheel([0., -40.], Modifiers::default()),
+            anchor,
+        ));
+        assert!(f.bridge.engine().is_camera_active());
+        if retire {
+            f.bridge.retire(&mut f.ui.tree);
+        } else {
+            f.send(InputEvent::WindowFocus(false));
+            f.frame();
+        }
+        assert!(!f.bridge.engine().needs_visual_frame());
+        assert!(f.bridge.engine().pending_viewport_settle_wake().is_none());
+        assert_eq!(f.bridge.wake_demand(), WakeDemand::Parked);
+        if !retire {
+            f.send(InputEvent::WindowFocus(true));
+            f.frame();
+        }
+    }
+}
+
+#[test]
+fn undo_reports_skipped_history_after_remote_deletion() {
+    let mut f = Fixture::new(instant());
+    let point = f.node_center();
+    let end = [point[0] + 40., point[1]];
+    f.send(mouse(PointerPhase::Down(PRIMARY), point));
+    f.send(mouse(PointerPhase::Move([40., 0.]), end));
+    f.send(mouse(PointerPhase::Up(PRIMARY), end));
+    assert_eq!(f.bridge.store().undo_len(), 1);
+    f.apply_remote(vec![GraphChange::Delete {
+        nodes: vec![f.node],
+        edges: vec![],
+    }]);
+    let effects = f.send(key(
+        KeyCode::Character("z".into()),
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    ));
+    assert!(
+        effects.events.iter().any(|event| matches!(
+            event,
+            CanvasEvent::UndoConflict {
+                skipped_conflicted: 1,
+                ..
+            }
+        )),
+        "{effects:?}"
+    );
 }

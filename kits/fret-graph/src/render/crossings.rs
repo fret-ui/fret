@@ -115,14 +115,14 @@ impl Crossings {
             if gap.start > cursor {
                 drawn |= emit(subcurve(
                     cubic,
-                    parameter(chords, cursor),
-                    parameter(chords, gap.start),
+                    parameter(cubic, chords, cursor),
+                    parameter(cubic, chords, gap.start),
                 ));
             }
             cursor = cursor.max(gap.end);
         }
         if cursor < total {
-            drawn |= emit(subcurve(cubic, parameter(chords, cursor), 1.0));
+            drawn |= emit(subcurve(cubic, parameter(cubic, chords, cursor), 1.0));
         }
         drawn
     }
@@ -206,26 +206,48 @@ fn transverse_crossing(
     if !(0.0..1.0).contains(&t) || !(0.0..1.0).contains(&u) {
         return None;
     }
-    let tangent = |cubic, [start, end]: [f32; 2], p| {
-        sample_cubic_at_t(cubic, (end - start).mul_add(p, start))
+    let tangent = |cubic, chord, ratio| {
+        sample_cubic_at_t(cubic, chord_parameter(cubic, chord, ratio))
             .tangent
             .map(f64::from)
     };
-    (cross(
-        tangent(first, a.t, t as f32),
-        tangent(second, b.t, u as f32),
-    )
-    .abs()
-        > 0.05)
-        .then_some((t, u))
+    (cross(tangent(first, a, t), tangent(second, b, u)).abs() > 0.05).then_some((t, u))
 }
 
-fn parameter(chords: &[FlattenedEdge], distance: f64) -> f32 {
+// Even a perfectly flat cubic can have nonuniform speed. Invert its projection
+// along this chord, keeping the root bracketed inside the flattened interval.
+fn chord_parameter(cubic: [GraphPoint; 4], chord: &FlattenedEdge, ratio: f64) -> f32 {
+    let [mut lo, mut hi] = chord.t;
+    if ratio <= 0.0 {
+        return lo;
+    }
+    if ratio >= 1.0 {
+        return hi;
+    }
+    let [a, b] = chord.points.map(|p| p.map(f64::from));
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let target = ratio * (dx * dx + dy * dy);
+    let [p, q, r, s] = cubic.map(|[x, y]| (f64::from(x) - a[0]) * dx + (f64::from(y) - a[1]) * dy);
+    for _ in 0..24 {
+        let mid = lo.midpoint(hi);
+        let t = f64::from(mid);
+        let u = 1.0 - t;
+        let projection = u * u * (u * p + 3.0 * t * q) + t * t * (3.0 * u * r + t * s);
+        if projection < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo.midpoint(hi)
+}
+
+fn parameter(cubic: [GraphPoint; 4], chords: &[FlattenedEdge], distance: f64) -> f32 {
     let i = chords.partition_point(|edge| edge.arc_length[1] <= distance);
     chords.get(i).map_or(1.0, |chord| {
         let [start, end] = chord.arc_length;
-        let t = ((distance - start) / (end - start)) as f32;
-        (chord.t[1] - chord.t[0]).mul_add(t, chord.t[0])
+        chord_parameter(cubic, chord, (distance - start) / (end - start))
     })
 }
 

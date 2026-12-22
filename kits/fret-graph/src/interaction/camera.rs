@@ -137,7 +137,7 @@ impl GraphController {
         let zoom =
             (f64::from(base.zoom) * factor).clamp(self.config.min_zoom, self.config.max_zoom);
         let Some(target) = zoom_viewport(
-            base,
+            from,
             anchor,
             zoom as f32,
             range.min(),

@@ -263,6 +263,69 @@ impl GraphGeometry {
         geometry
     }
 
+    /// Sample each side independently so a dense cluster cannot exhaust the
+    /// other sides' visit budgets. Visit nearer subtrees first, pruning boxes
+    /// wholly inside the corresponding viewport edge. Edges and groups share
+    /// this index and count toward the work limit too.
+    pub(crate) fn offscreen_nodes(
+        &self,
+        view: WorldBounds,
+        limit: usize,
+        mut visit: impl FnMut(GraphNodeId),
+    ) {
+        let index = &self.areas;
+        if limit == 0 || index.keys.is_empty() {
+            return;
+        }
+        let center = [0, 1].map(|i| view[0][i].midpoint(view[1][i]));
+        let distance = |bounds: WorldBounds| {
+            let [dx, dy] = [0, 1].map(|i| {
+                (bounds[0][i] - center[i])
+                    .max(center[i] - bounds[1][i])
+                    .max(0.0)
+            });
+            dx * dx + dy * dy
+        };
+        for axis in 0..2 {
+            for (side, boundary) in view.iter().enumerate() {
+                let mut pending = SmallVec::<[usize; 32]>::new();
+                pending.push(1);
+                let mut remaining = limit;
+                for _ in 0..limit.saturating_mul(16).saturating_add(64) {
+                    let Some(slot) = pending.pop() else { break };
+                    let bounds = index.bounds[slot];
+                    let outside = |edge: usize| {
+                        if side == 0 {
+                            bounds[edge][axis] < boundary[axis]
+                        } else {
+                            bounds[edge][axis] > boundary[axis]
+                        }
+                    };
+                    if !outside(side) {
+                        continue;
+                    }
+                    if slot < index.keys.len() {
+                        let left = slot * 2;
+                        let right = left + 1;
+                        if distance(index.bounds[left]) <= distance(index.bounds[right]) {
+                            pending.extend([right, left]);
+                        } else {
+                            pending.extend([left, right]);
+                        }
+                    } else if outside(1 - side)
+                        && let GraphSelectId::Node(id) = index.keys[slot - index.keys.len()]
+                    {
+                        visit(id);
+                        remaining -= 1;
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn area_candidates(
         &self,
         bounds: WorldBounds,
