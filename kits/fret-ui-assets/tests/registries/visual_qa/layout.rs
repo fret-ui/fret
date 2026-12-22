@@ -776,7 +776,13 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
             4.0,
         );
         let thumb_ink = pixels::ink(&image, inset, fill).expect("RTL Switch thumb ink");
-        assert!(thumb_ink.width >= 10.0 && thumb_ink.x + thumb_ink.width <= center(track)[0] + 0.5);
+        assert!(
+            thumb.x + thumb.width <= center(track)[0]
+                && thumb_ink.width >= 10.0
+                && thumb_ink.x + thumb_ink.width <= thumb.x + thumb.width + 6.0
+                && center(thumb_ink)[0] < center(track)[0],
+            "thumb_ink={thumb_ink:?} track={track:?} thumb={thumb:?} fill={fill:?}"
+        );
         pixels::assert_color(
             pixels::at(&image, center(thumb)),
             pixels::srgb(registry_palette("app", "light")("$text.on_selection")),

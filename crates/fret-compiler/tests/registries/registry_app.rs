@@ -107,9 +107,22 @@ entry = "src/main.fret"
 "@fret_ui/app" = { path = "../registries/fret-ui-app" }
 "#;
 
+const APP_LINKED_MANIFEST: &str = r#"
+[package]
+name = "registry_app"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+
+[dependencies]
+"@fret_ui/app" = { path = "../registries/fret-ui-app" }
+"@fret_ui/icons" = { path = "../registries/fret-ui-icons" }
+"#;
+
 const APP_SOURCE: &str = r#"@fret(1)
 import "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
+import { Icons } from "@fret_ui/icons"
 
 extern password: Secret<String> = "registry.password"
 extern readonly choice_window: VirtualAdapter<ChoiceItem> = "registry.choices"
@@ -173,6 +186,7 @@ export component RegistryApp(contrast: Bool = false) {
                 ButtonGroup() {
                     Button(label: "Apply", variant: .Solid) { override part trigger { when .focus_visible { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } } } }
                     HoldButton(label: "Confirm", hold_ms: 600)
+                    IconButton(icon: $Icons.settings, a11y_label: "Settings")
                 }
                 Toolbar() {
                     Button(label: "New", variant: .Ghost) as part item = trigger
@@ -422,8 +436,12 @@ fn app_library_compiles_cleanly() {
 }
 
 fn compile_app(source: &str) -> CompileOutput {
+    compile_app_with_manifest(APP_MANIFEST, source)
+}
+
+fn compile_app_with_manifest(manifest: &str, source: &str) -> CompileOutput {
     let mut package_fs = registry_fs();
-    package_fs.insert_text("registry_app/fret.toml", APP_MANIFEST);
+    package_fs.insert_text("registry_app/fret.toml", manifest);
     package_fs.insert_text("registry_app/src/main.fret", source);
     let app = compile(&package_fs, "registry_app", None);
     assert!(app.diagnostics.is_empty(), "{:#?}", app.diagnostics);
@@ -501,7 +519,7 @@ export component RegistryApp() { row() }
 
 #[test]
 fn linked_app_compiles_all_exports_and_preserves_secret_binding() {
-    let app = compile_app(APP_SOURCE);
+    let app = compile_app_with_manifest(APP_LINKED_MANIFEST, APP_SOURCE);
     let bundle = verify_app(&app);
     let bus = bundle.host_bus();
     let password = (0..bus.header.extern_count as usize)

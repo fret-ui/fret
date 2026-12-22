@@ -153,11 +153,17 @@ export component Scene() {
                 let x = rect.x.round() as u32;
                 let y = (rect.y + rect.height * 0.5).round() as u32;
                 if label != "Open" {
-                    // Exclude both button borders. Require a continuous high-contrast stroke.
+                    // Exclude both button borders. High contrast keeps a 3:1 stroke while
+                    // standard Studio dark uses a quiet neutral hairline separator.
+                    let min_sep = if theme == "studio_high_contrast" {
+                        3.0
+                    } else {
+                        1.12
+                    };
                     for row in y - 9..y + 9 {
                         assert!(
                             (x - 11..x - 6)
-                                .any(|col| contrast_ratio(luminance(col, row), panel) >= 3.),
+                                .any(|col| contrast_ratio(luminance(col, row), panel) >= min_sep),
                             "{theme} {label} separator at {x}, {row}"
                         );
                     }

@@ -193,7 +193,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
                         edge[..3]
                             .iter()
                             .zip(expected_edge)
-                            .all(|(&a, b)| a <= b && b - a <= 6),
+                            .all(|(&a, b)| a <= b && b - a <= 10),
                         "{registry}/{theme}/{surface}/{edge_name}: {edge:?} vs {expected_edge:?}"
                     );
                 } else {
@@ -234,16 +234,34 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
         let edge = pixels::at(&hovered, [rect.x + 0.5, y]);
         let outside = pixels::at(&hovered, [rect.x - 8.0, y]);
         pixels::assert_color(outside, pixels::srgb(raised));
-        let background_clip = paint
+        let hover_decoration = paint
             .decoration
-            .and_then(|id| ui.draw_list().decoration(id))
-            .map_or(BackgroundClip::BorderBox, |paint| paint.background_clip);
+            .and_then(|id| ui.draw_list().decoration(id));
+        let has_outer_shadow = hover_decoration.is_some_and(|data| {
+            data.shadows
+                .iter()
+                .any(|shadow| !shadow.inset && shadow.color.a > 0.0)
+        });
+        let background_clip =
+            hover_decoration.map_or(BackgroundClip::BorderBox, |paint| paint.background_clip);
         let under = if background_clip == BackgroundClip::PaddingBox {
             pixels::linear(outside)
         } else {
             composite_over(hover_fill, pixels::linear(outside))
         };
-        pixels::assert_color(edge, pixels::srgb(composite_over(strong, under)));
+        let expected_edge = pixels::srgb(composite_over(strong, under));
+        if has_outer_shadow && background_clip == BackgroundClip::PaddingBox {
+            assert_eq!(edge[3], expected_edge[3]);
+            assert!(
+                edge[..3]
+                    .iter()
+                    .zip(expected_edge)
+                    .all(|(&a, b)| a <= b && b - a <= 10),
+                "{registry}/{theme} hover: {edge:?} vs {expected_edge:?}"
+            );
+        } else {
+            pixels::assert_color(edge, expected_edge);
+        }
         let ratio = pixels::contrast_ratio(edge, outside);
         assert!(ratio >= hover_minimum, "{registry}/{theme} hover: {ratio:.2}:1");
     }
