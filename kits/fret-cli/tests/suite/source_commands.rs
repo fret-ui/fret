@@ -668,7 +668,17 @@ fn exports_coexisting_token_schemas_and_their_reexported_themes() {
         "$app.radius.md == 0dp ? 0dp : 50vmax"
     );
     assert_eq!(app["radius"]["pill"]["$value"], "{app.radius.full}");
+    assert_eq!(app["radius"]["smoothing"]["$type"], "string");
+    assert_eq!(
+        app["radius"]["smoothing"]["$value"],
+        "$app.radius.md == 0dp ? 0.0 : 0.6"
+    );
     let studio = &tokens["studio"];
+    assert_eq!(studio["radius"]["smoothing"]["$type"], "string");
+    assert_eq!(
+        studio["radius"]["smoothing"]["$value"],
+        "$studio.radius.md == 0dp ? 0.0 : 0.6"
+    );
     assert_eq!(studio["scrub"]["fill"]["$value"]["hex"], "#252f3e");
     assert_eq!(studio["axis"]["x"]["base"]["$value"]["hex"], "#ef7676");
     assert_eq!(studio["axis"]["x"]["ink"]["$value"]["hex"], "#fe8786");

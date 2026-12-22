@@ -22,11 +22,12 @@ export struct ScrollBounce {
     damping: Number
 }
 
-component ChatScrollEdgeFade(contrast: Bool) {
+component ChatScrollEdgeFade(contrast: Bool, ...root: Props<Layout>) {
     let ink = with_alpha($GameTokens.ink, 1.0)
     frame(
         size: 100%,
         anchor: .center,
+        ...root,
         hit: .none,
         a11y: .decorative,
         mask: !contrast && scroll.can_scroll_y ? .clip : .none,
@@ -40,7 +41,12 @@ component ChatScrollEdgeFade(contrast: Bool) {
                 (mix_color(ink, #00000000, clamp(0.0, (1.0 - scroll.progress_y) * 8.0, 1.0)), 100%),
             ],
         ),
-    )
+    ) {
+        when .focus_visible {
+            mask: .none
+            opacity: 0.0
+        }
+    }
 }
 
 skin ChatInputSkin {
@@ -120,7 +126,7 @@ export component ChatOverlay(
         }
         if len(messages) > 0 {
             stack(key: "hud-chat-viewport", w: .fill, h: .fit) {
-                stack(w: 100%, h: 100%, isolation: .isolate) @scroll_scope {
+                stack(w: 100%, h: .fit, isolation: .isolate) @scroll_scope {
                     scroll_view &log(
                         key: "hud-chat-log",
                         axis: .y,
@@ -159,13 +165,9 @@ export component ChatOverlay(
                             }
                         }
                     }
-                    frame(size: 100%, anchor: .center, hit: .none)
-                        @visual_from(&log, .focus_visible) {
-                        when .focus_visible { display: .none }
-                        ChatScrollEdgeFade(
-                            contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
-                        )
-                    }
+                    ChatScrollEdgeFade(
+                        contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
+                    ) @visual_from(&log, .focus_visible)
                 }
                 frame(key: "hud-chat-focus", size: 100%, hit: .none, a11y: .decorative)
                     @visual_from(&log, .focus_visible) {

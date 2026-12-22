@@ -182,7 +182,17 @@ export component Scene() {
             .pseudo_state(log)
             .contains(PseudoState::FOCUS_VISIBLE)
     );
-    assert!(ui.tree.style(log).unwrap().decoration.unwrap().ring_width > 0.0);
+    let log_focus = node(&ui, "hud-chat-focus");
+    assert!(
+        ui.tree
+            .style(log_focus)
+            .unwrap()
+            .decoration
+            .unwrap()
+            .ring_width
+            > 0.0
+    );
+    assert_eq!(ui.tree.bounds(log_focus), ui.tree.bounds(log));
     let bottom = ui.tree.scroll_limit(log)[1];
     assert!(bottom > 0.0);
     assert_eq!(ui.tree.scroll_offset(log)[1], bottom);

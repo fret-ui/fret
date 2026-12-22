@@ -14,7 +14,7 @@ use fret_tooling::syntax::{
 
 use super::json::{self, Number, Value};
 use super::reference::{MAX_REFERENCE_DEPTH, Reference, ResolvedToken};
-use super::source::{Module, color_probe, length_probe, position};
+use super::source::{Module, color_probe, length_probe, position, ratio_probe};
 use super::value::{self, Kind, Projection};
 use super::{ColorLayer, ColorSlot, Document, Error, Object, Token, invalid, join, validate_path};
 
@@ -947,6 +947,22 @@ impl Interchange {
         }
     }
 
+    fn ratio_validator<'a>(
+        &'a self,
+        modules: &'a BTreeMap<AssetUri, Module>,
+    ) -> impl Fn(usize, &str, Option<usize>) -> bool + 'a {
+        let cache = RefCell::new(BTreeMap::new());
+        move |schema, path, theme| {
+            let key = (schema, path.to_owned(), theme);
+            *cache.borrow_mut().entry(key).or_insert_with(|| {
+                let Some((uri, query, theme)) = self.slot_query(schema, path, theme) else {
+                    return false;
+                };
+                ratio_probe(modules, uri, &query, theme)
+            })
+        }
+    }
+
     pub(super) fn read(
         &self,
         theme: Option<&str>,
@@ -1009,11 +1025,13 @@ impl Interchange {
         }
         let probe = self.probe(modules);
         let valid_length = self.length_validator(modules);
+        let valid_ratio = self.ratio_validator(modules);
         for (path, (schema, layer, local)) in &active {
             let theme = themes.last().copied().filter(|_| selected == Some(*schema));
             let probes = TokenProbes {
                 color: || probe(*schema, local, theme),
                 valid_length: || valid_length(*schema, local, theme),
+                valid_ratio: || valid_ratio(*schema, local, theme),
             };
             let token = self.read_token(&document, path, *schema, *layer, local, probes)?;
             document.tokens.insert(path.clone(), token);
@@ -1058,18 +1076,19 @@ impl Interchange {
         Ok(())
     }
 
-    fn read_token<C, L>(
+    fn read_token<C, L, R>(
         &self,
         document: &Document,
         path: &str,
         schema: usize,
         id: usize,
         local: &str,
-        probes: TokenProbes<C, L>,
+        probes: TokenProbes<C, L, R>,
     ) -> Result<Token, Error>
     where
         C: FnOnce() -> Option<Color>,
         L: FnOnce() -> bool,
+        R: FnOnce() -> bool,
     {
         let base = &self.layers[schema];
         let layer = &self.layers[id];
@@ -1301,27 +1320,30 @@ fn literal_string(expr: &ast::Expr) -> Option<String> {
     decode_string_literal(literal.value()?.text())
 }
 
-struct TokenProbes<C, L> {
+struct TokenProbes<C, L, R> {
     color: C,
     valid_length: L,
+    valid_ratio: R,
 }
 
-fn read_literal<C, L>(
+fn read_literal<C, L, R>(
     ty: &str,
     expr: &ast::Expr,
     expected: Option<Kind>,
     original: Option<&Value>,
     preview: Option<&Value>,
     path: &str,
-    probes: TokenProbes<C, L>,
+    probes: TokenProbes<C, L, R>,
 ) -> Result<(Kind, Value), Error>
 where
     C: FnOnce() -> Option<Color>,
     L: FnOnce() -> bool,
+    R: FnOnce() -> bool,
 {
     let TokenProbes {
         color: resolve_color,
         valid_length,
+        valid_ratio,
     } = probes;
     let raw = expr.syntax().text().trim();
     let invalid_value = || invalid(path, "expected a typed literal or a bare token reference");
@@ -1377,22 +1399,36 @@ where
                 .ok_or_else(|| invalid(path, "duration unit must be ms or s"))?,
         ),
         "Int" | "u64" | "Number" | "Ratio" | "RatioScale" => {
-            let raw = match ty {
+            let raw_number = match ty {
                 "RatioScale" => raw.strip_suffix('x').ok_or_else(invalid_value)?,
                 "u64" => raw.strip_suffix("u64").unwrap_or(raw),
                 _ => raw,
             };
-            let number = read_number(raw).ok_or_else(invalid_value)?;
-            if expected == Some(Kind::FontWeight) {
-                let value = match original {
-                    Some(original) if matches!(value::weight(original, ""), Ok(weight) if weight.as_f64() == number.as_f64()) => {
-                        original.clone()
+            match read_number(raw_number) {
+                Some(number) => {
+                    if expected == Some(Kind::FontWeight) {
+                        let value = match original {
+                            Some(original) if matches!(value::weight(original, ""), Ok(weight) if weight.as_f64() == number.as_f64()) => {
+                                original.clone()
+                            }
+                            _ => Value::Number(number),
+                        };
+                        (Kind::FontWeight, value)
+                    } else {
+                        (Kind::Number, Value::Number(number))
                     }
-                    _ => Value::Number(number),
-                };
-                (Kind::FontWeight, value)
-            } else {
-                (Kind::Number, Value::Number(number))
+                }
+                // DTCG has no portable representation for derived ratio expressions.
+                None if ty == "Ratio"
+                    && matches!(
+                        expr,
+                        ast::Expr::Ternary(_) | ast::Expr::Binary(_) | ast::Expr::Call(_)
+                    )
+                    && valid_ratio() =>
+                {
+                    (Kind::String, Value::from(raw))
+                }
+                None => return Err(invalid_value()),
             }
         }
         "String" => {
@@ -1421,9 +1457,12 @@ where
         ),
         _ => return Err(invalid_value()),
     };
-    let length_fallback =
-        ty == "Length" && expected == Some(Kind::Dimension) && kind == Kind::String;
-    if expected.is_some_and(|expected| expected != kind) && !length_fallback {
+    let expr_fallback = matches!(
+        (ty, expected, kind),
+        ("Length", Some(Kind::Dimension), Kind::String)
+            | ("Ratio", Some(Kind::Number), Kind::String)
+    );
+    if expected.is_some_and(|expected| expected != kind) && !expr_fallback {
         return Err(invalid(path, "token value does not match its DTCG type"));
     }
     Ok((kind, value))

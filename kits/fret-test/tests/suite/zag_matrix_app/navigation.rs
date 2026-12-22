@@ -653,15 +653,15 @@ extern picked: RowKey?
             env.high_contrast = theme == "high_contrast";
             if tag == "tabs" {
                 let marker = part(&ui, tag, "indicator");
-                assert_eq!(ui.tree.style(marker).unwrap().background.a, 0.);
-                assert_eq!(ui.tree.bounds(marker).unwrap().height, 0.);
+                assert_eq!(ui.tree.style(marker).unwrap().background.a, 1.);
+                assert_eq!(ui.tree.bounds(marker).unwrap().height, 2.);
             }
             ui.set_environment(env);
             frame(&mut ui);
             if tag == "tabs" {
                 let marker = part(&ui, tag, "indicator");
-                assert_eq!(ui.tree.style(marker).unwrap().background.a, 0.);
-                assert_eq!(ui.tree.bounds(marker).unwrap().height, 0.);
+                assert_eq!(ui.tree.style(marker).unwrap().background.a, 1.);
+                assert_eq!(ui.tree.bounds(marker).unwrap().height, 4.);
             }
             ui
         };

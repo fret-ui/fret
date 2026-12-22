@@ -228,6 +228,28 @@ pub(super) fn length_probe(
     })
 }
 
+pub(super) fn ratio_probe(
+    modules: &BTreeMap<AssetUri, Module>,
+    entry: &AssetUri,
+    query: &str,
+    theme: Option<&str>,
+) -> bool {
+    probe_project(
+        modules,
+        entry,
+        theme,
+        "DtcgRatioProbe",
+        &format!("frame(corner_smoothing: {query})"),
+    )
+    .is_some_and(|project| {
+        project.bundle().is_some()
+            || project.diagnostics.iter().all(|diag| {
+                diag.severity != fret_tooling::Severity::Error
+                    || matches!(diag.code, "E604" | "E605" | "E606")
+            })
+    })
+}
+
 struct Loader<'a, Manifest> {
     provider: &'a mut dyn AssetProvider,
     modules: BTreeMap<AssetUri, Module>,

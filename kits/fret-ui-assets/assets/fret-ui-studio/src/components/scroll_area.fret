@@ -48,6 +48,10 @@ component StudioScrollEdgeFade(
         ),
     ) {
         when !vertical && .rtl { transform: { scale_x: -1.0 } }
+        when .focus_visible {
+            mask: .none
+            opacity: 0.0
+        }
     }
 }
 
@@ -129,18 +133,15 @@ export component StudioScrollArea(
                 }
             }
         }
-        stack(size: 100%, anchor: .center, hit: .none) @visual_from(&viewport, .focus_visible) {
-            when .focus_visible { display: .none }
-            StudioScrollEdgeFade(
-                key: "studio_scroll_area_fade_y",
-                contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
-            )
-            StudioScrollEdgeFade(
-                key: "studio_scroll_area_fade_x",
-                vertical: false,
-                contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
-            )
-        }
+        StudioScrollEdgeFade(
+            key: "studio_scroll_area_fade_y",
+            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
+        ) @visual_from(&viewport, .focus_visible)
+        StudioScrollEdgeFade(
+            key: "studio_scroll_area_fade_x",
+            vertical: false,
+            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
+        ) @visual_from(&viewport, .focus_visible)
         slot empty(part: empty) {
             col(display: .none)
         }

@@ -263,10 +263,8 @@ export component Tabs(
                     ) as export part indicator: Skin<Paint>
                 }
             }
-            frame(size: 100%, anchor: .center, hit: .none) @visual_from(&strip, .focus_visible) {
-                when .focus_visible { display: .none }
-                ScrollEdgeFade(key: "tabs_fade", vertical: vertical, contrast: contrast)
-            }
+            ScrollEdgeFade(key: "tabs_fade", vertical: vertical, contrast: contrast)
+                @visual_from(&strip, .focus_visible)
         }
         for tab in items key tab.id {
             col(
