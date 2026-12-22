@@ -24,12 +24,14 @@ pub mod observe;
 mod extraction {
     pub mod paint;
 }
+mod debug_origin;
 #[path = "paint/api.rs"]
 pub mod paint;
 mod removals;
 mod resource;
 pub mod runtime;
 pub mod semantics;
+pub use debug_origin::{NodeDebugOrigin, NodeSourceMap};
 mod spatial;
 mod state;
 pub mod surface;

@@ -1084,13 +1084,25 @@ impl WgpuUiRenderer {
         if state.layers.is_some() {
             let mut encoder = EncoderDebugGroup::new(encoder, debug_labels::GROUP_WGPU_LAYERS);
             self.for_each_layer_pass(state, |state, id, target, batches| {
+                let mut group;
+                let encoder = if let Some(label) = state
+                    .geometry
+                    .labels
+                    .as_ref()
+                    .and_then(|labels| labels.layers.label(id as u32))
+                {
+                    group = EncoderDebugGroup::new(&mut encoder, label);
+                    &mut *group
+                } else {
+                    &mut *encoder
+                };
                 let view = &state.layers.as_ref().expect("layer state").textures[id]
                     .as_ref()
                     .expect("allocated isolated layer")
                     .view;
                 self.record_capture_pass(
                     state,
-                    &mut encoder,
+                    encoder,
                     view,
                     (target, LoadOp::Clear(Color::TRANSPARENT)),
                     batches,
@@ -1098,7 +1110,7 @@ impl WgpuUiRenderer {
                 )?;
                 state.last_stats.layer_pass_count += 1;
                 state.last_stats.add_pass_pixels(target.pass_pixels());
-                self.filter_layer(state, &mut encoder, uploads, id)
+                self.filter_layer(state, encoder, uploads, id)
             })?;
         }
         if state.backdrop.is_some() {
@@ -1342,6 +1354,18 @@ impl WgpuUiRenderer {
                     break;
                 };
                 let end = scope.end;
+                let mut group;
+                let encoder = if let Some(label) = state
+                    .geometry
+                    .labels
+                    .as_ref()
+                    .and_then(|labels| labels.layers.label(id as u32))
+                {
+                    group = EncoderDebugGroup::new(encoder, label);
+                    &mut *group
+                } else {
+                    &mut *encoder
+                };
                 self.record_scope_prefix(state, encoder, &mut scope, end, &mut slots)?;
                 self.record_scene_coverage(state, encoder, &mut scope, id, end)?;
                 self.filter_layer(state, encoder, uploads, id)?;
@@ -1362,7 +1386,14 @@ impl WgpuUiRenderer {
                             encoder,
                             (scope.view().texture(), uploads),
                             id,
-                            state.geometry.backdrops[id],
+                            (
+                                state.geometry.backdrops[id],
+                                state
+                                    .geometry
+                                    .labels
+                                    .as_ref()
+                                    .and_then(|labels| labels.backdrops.label(id as u32)),
+                            ),
                             (scope.target, scale, max_dimension),
                         )?;
                     state.last_stats.backdrop_copy(scope.view().texture(), size);

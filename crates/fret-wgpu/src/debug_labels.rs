@@ -355,7 +355,7 @@ pub struct EncoderDebugGroup<'a>(&'a mut wgpu::CommandEncoder);
 
 impl<'a> EncoderDebugGroup<'a> {
     /// Pushes a debug group and borrows the encoder for its duration.
-    pub fn new(encoder: &'a mut wgpu::CommandEncoder, label: &'static str) -> Self {
+    pub fn new(encoder: &'a mut wgpu::CommandEncoder, label: &str) -> Self {
         encoder.push_debug_group(label);
         Self(encoder)
     }
@@ -387,7 +387,7 @@ pub struct RenderPassDebugGroup<'a, 'b>(&'a mut wgpu::RenderPass<'b>);
 
 impl<'a, 'b> RenderPassDebugGroup<'a, 'b> {
     /// Pushes a debug group and borrows the pass for its duration.
-    pub fn new(pass: &'a mut wgpu::RenderPass<'b>, label: &'static str) -> Self {
+    pub fn new(pass: &'a mut wgpu::RenderPass<'b>, label: &str) -> Self {
         pass.push_debug_group(label);
         Self(pass)
     }

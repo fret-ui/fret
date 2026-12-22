@@ -51,7 +51,7 @@ use self::{
     pixels::CpuReport,
 };
 
-pub(super) const USAGE: &str = "Usage: fret preview <source.fret> [--entry <component>] [--check] \
+pub(super) const USAGE: &str = "Usage: fret preview <source.fret> [--entry <component>] [--inspect] [--check] \
 [-o|--output|--out <preview.png>] [--format human|json] [--theme light|dark|high-contrast] \
 [--size <width>x<height>] [--scale <dpi-scale>] [--rtl] [--pseudo-l10n] [--data <mock.json>] \
 [--text-scale <factor>] [--input-role <role=seat>]... [--focus <key>] [--resting-border <key>] \
@@ -1778,6 +1778,7 @@ pub(super) fn run_with_defaults(
     let mut output = None;
     let mut data = None;
     let mut check = skin_check;
+    let mut inspect = false;
     let mut json = false;
     let mut suite = None;
     while let Some(arg) = args.next() {
@@ -1807,6 +1808,7 @@ pub(super) fn run_with_defaults(
             Some("--data") => set_once(&mut data, PathBuf::from(value()?), "--data")?,
             Some("--input-role") => seats::insert(&mut options.input_roles, &utf8(value()?)?)?,
             Some("--check") => check = true,
+            Some("--inspect") if !skin_check => inspect = true,
             Some("--suite") if skin_check => {
                 let name = utf8(value()?)?;
                 if name != "l1-l2" {
@@ -1910,6 +1912,11 @@ pub(super) fn run_with_defaults(
         writeln!(stdout)?;
     } else {
         report.write_text(&mut stdout)?;
+        if inspect {
+            for node in report.layout.values() {
+                writeln!(stdout, "{}", node.location)?;
+            }
+        }
     }
     let passed = if check {
         !report.has_failures()

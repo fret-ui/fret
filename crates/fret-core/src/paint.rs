@@ -596,7 +596,11 @@ pub fn extract_scroll_draw_list<'a>(
         layout: tree.settled_layout_revision(),
     };
     let rebuild = scroll.rebuild_reason(update, signature(out), text_cache.font_scope());
-    if rebuild.is_none() && paint_cache.damage.is_none() && scroll.update_offsets(tree, scale) {
+    if !out.debug_labels_enabled()
+        && rebuild.is_none()
+        && paint_cache.damage.is_none()
+        && scroll.update_offsets(tree, scale)
+    {
         paint_cache.last_stats.scroll = ScrollPaintPath::Hit;
         #[cfg(any(test, feature = "test-support"))]
         paint_cache.verify_scroll(tree, root, text_cache, surface, out, &scroll);
@@ -861,6 +865,8 @@ fn extract_impl<const PUBLIC: bool>(
     let subtree_block = if hooks_active {
         Some(SubtreeMissReason::OverlayOrPreviewActive)
     } else if PUBLIC
+        // Replayed subtrees contain paint payloads without their source nodes.
+        || out.debug_labels_enabled()
         || scroll_paint.is_some()
         || track_focus_clips
         || !scrims.is_empty()
@@ -1397,6 +1403,7 @@ fn extract_impl<const PUBLIC: bool>(
         }
         let opacity = if isolated {
             let effect = effect.map(|effect| out.push_layer_effect(effect));
+            label_boundary(tree, id, "layer", out);
             out.push(PushLayer {
                 opacity,
                 blend_mode,
@@ -1731,6 +1738,7 @@ fn paint_modal_scrim(tree: &UiTree, stack: &[ModalScrim], out: &mut DrawList) ->
             out.push(PopTransform);
         }
         if blur {
+            label_boundary(tree, scrim.layer.root, "backdrop", out);
             out.push(DrawCmd::BackdropBlur {
                 bounds: region.bounds,
                 corners: Default::default(),
@@ -2058,6 +2066,7 @@ fn paint_node(
                 ClipBox::new(bounds, style.corners).with_corner_smoothing(style.corner_smoothing),
             )));
         }
+        label_boundary(tree, id, "backdrop", out);
         out.push(DrawCmd::BackdropBlur {
             bounds,
             corners: if smoothed {
@@ -2214,6 +2223,7 @@ fn paint_node(
         NodeKind::Viewport { texture, uv, .. } => {
             if let Some(texture) = tree.texture_for_paint(id, texture) {
                 if let Some((visible, uv)) = tree.viewport_paint_geometry(id, bounds, uv) {
+                    label_boundary(tree, id, "viewport", out);
                     out.push_external_texture_paint(
                         visible,
                         texture,
@@ -2230,7 +2240,10 @@ fn paint_node(
                 paint_fallback(out);
             }
         }
-        NodeKind::RenderSlot { id } if visible => out.push(DrawCmd::RenderSlot { id, bounds }),
+        NodeKind::RenderSlot { id: slot } if visible => {
+            label_boundary(tree, id, "render-slot", out);
+            out.push(DrawCmd::RenderSlot { id: slot, bounds });
+        }
         NodeKind::Custom {
             material,
             vertex_count,
@@ -2244,9 +2257,28 @@ fn paint_node(
                 .material_parameters
                 .get(id)
                 .map_or(&[][..], |p| &p.bytes[..usize::from(p.len)]);
+            label_boundary(tree, id, "custom-material", out);
             out.push_material(bounds, material, payload, opacity, vertex_count);
         }
         NodeKind::RenderSlot { .. } | NodeKind::Custom { .. } => {}
+    }
+}
+
+fn label_boundary(tree: &UiTree, id: NodeId, kind: &str, out: &mut DrawList) {
+    if !out.debug_labels_enabled() {
+        return;
+    }
+    let index = out.commands().len() as u32;
+    if let Some(label) = tree.node_debug_label(id) {
+        out.record_debug_label(index, label);
+    } else if let Some(key) = tree.key(id).filter(|_| {
+        !tree
+            .semantic_flags(id)
+            .contains(crate::semantics::SemanticsFlags::SECRET)
+    }) {
+        out.record_debug_label_fmt(index, format_args!("{kind} #{key}"));
+    } else {
+        out.record_debug_label_fmt(index, format_args!("{kind} #{}", id.semantics_id()));
     }
 }
 

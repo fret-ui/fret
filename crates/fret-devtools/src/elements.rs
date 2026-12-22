@@ -33,6 +33,15 @@ pub struct ElementRow {
 }
 
 impl ElementRow {
+    /// Resolve the current source revision only while this row's occupant is live.
+    pub fn source_origin(&self, tree: &UiTree) -> Option<SmolStr> {
+        if !self.occupant.is_live_in(tree) {
+            return None;
+        }
+        let origin = tree.node_debug_origin(self.node)?;
+        Some(smol_str::format_smolstr!("{origin}"))
+    }
+
     fn values(&self) -> [UiValue; ROW_FIELDS.len()] {
         [
             self.label.clone().into(),
@@ -56,36 +65,45 @@ struct HierarchyRow<'a> {
     depth: usize,
     kind: &'static str,
     key: Option<&'a str>,
+    origin: Option<fret_core::NodeDebugOrigin<'a>>,
     branch: bool,
     expanded: bool,
 }
 
 impl HierarchyRow<'_> {
     fn matches(&self, row: &ElementRow) -> bool {
+        let label = if self.origin.is_some() {
+            row.label
+                .rsplit_once(" · ")
+                .map_or(row.label.as_str(), |(label, _)| label)
+        } else {
+            row.label.as_str()
+        };
         self.occupant == row.occupant
             && self.depth == row.depth
             && self.branch == row.branch
             && self.expanded == row.expanded
             && match self.key {
                 Some(key) => {
-                    row.label
+                    label
                         .strip_prefix(self.kind)
                         .and_then(|suffix| suffix.strip_prefix(" #"))
                         == Some(key)
                 }
-                None => row.label == self.kind,
+                None => label == self.kind,
             }
     }
 
     fn into_element(self, selected: Option<OccupantId>) -> ElementRow {
+        let mut label = element_label(self.kind, self.key);
+        if let Some(origin) = self.origin {
+            label = smol_str::format_smolstr!("{label} · {origin}");
+        }
         ElementRow {
             node: self.occupant.node,
             occupant: self.occupant,
             depth: self.depth,
-            label: self.key.map_or_else(
-                || self.kind.into(),
-                |key| smol_str::format_smolstr!("{} #{key}", self.kind),
-            ),
+            label,
             branch: self.branch,
             expanded: self.expanded,
             selected: selected == Some(self.occupant),
@@ -100,6 +118,7 @@ pub(crate) struct Elements {
     pending: Vec<PendingNode>,
     query: SmolStr,
     revision: Option<u64>,
+    source_revision: u64,
 }
 
 impl Elements {
@@ -167,11 +186,15 @@ impl Elements {
         query: &str,
         collapsed: &HashSet<OccupantId>,
     ) -> bool {
-        if self.revision == Some(revision) && self.query == query {
+        if self.revision == Some(revision)
+            && self.query == query
+            && self.source_revision == tree.node_source_revision()
+        {
             return false;
         }
         let query_changed = self.query != query;
         self.revision = Some(revision);
+        self.source_revision = tree.node_source_revision();
         self.query = query.into();
         let query = query.trim().to_lowercase();
         let searching = !query.is_empty();
@@ -252,9 +275,8 @@ fn hierarchy_rows<'a>(
                     occupant,
                     depth,
                     kind: kind_label(kind),
-                    key: tree
-                        .key(node)
-                        .filter(|_| !tree.semantic_flags(node).contains(SemanticsFlags::SECRET)),
+                    origin: tree.node_debug_origin(node),
+                    key: public_key(tree, node),
                     branch,
                     expanded: branch && expanded,
                 },
@@ -281,6 +303,25 @@ pub(crate) fn is_subject(tree: &UiTree, surface: NodeId, node: NodeId) -> bool {
 
 pub(crate) fn node_label(node: NodeId) -> String {
     format!("{node:?}")
+}
+
+fn public_key(tree: &UiTree, node: NodeId) -> Option<&str> {
+    tree.key(node)
+        .filter(|_| !tree.semantic_flags(node).contains(SemanticsFlags::SECRET))
+}
+
+fn element_label(kind: &str, key: Option<&str>) -> SmolStr {
+    key.map_or_else(
+        || kind.into(),
+        |key| smol_str::format_smolstr!("{kind} #{key}"),
+    )
+}
+
+pub(crate) fn fallback_label(tree: &UiTree, node: NodeId) -> Option<SmolStr> {
+    Some(element_label(
+        kind_label(tree.kind(node)?),
+        public_key(tree, node),
+    ))
 }
 
 fn kind_label(kind: &NodeKind) -> &'static str {
@@ -567,4 +608,46 @@ impl ElementRows {
         }
         let _ = tree.remove_subtree(self.canvas);
     }
+}
+
+#[test]
+fn source_rows_and_inspector_resolve_the_live_occupant() {
+    use crate::workbench::inspector::InspectorSnapshot;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let module =
+        fret_data::parse_blueprint("@fret(1)\nexport component Main() {\n  frame &tank {}\n}")
+            .unwrap();
+    let module = module.compile(&[]).unwrap();
+    let bundle = module.bundle().unwrap();
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let id = mount.named_node("tank").unwrap();
+    let mut elements = Elements::default();
+    elements.sync(&tree, mount.root(), None, 0, "", &HashSet::new());
+    let row = elements.rows().iter().find(|row| row.node == id).unwrap();
+    let expected = "Main(&tank) @ src/blueprint.fret:3:3";
+    assert_eq!(row.source_origin(&tree).as_deref(), Some(expected));
+    assert!(row.label.contains(expected));
+    let mut snapshot = InspectorSnapshot::new(0, Default::default());
+    snapshot.inspect_node(&tree, id);
+    assert_eq!(snapshot.source_origin(), Some(expected));
+    let bare = fret_data::runtime::FretBundle::from_fretb(
+        module.fretb_bytes().unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    mount
+        .reload(&bare, "Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    assert_eq!(mount.named_node("tank"), Some(id));
+    assert!(mount.node_debug_origin(id).is_none());
+    assert!(tree.node_source_span(id).is_none());
+    assert!(row.source_origin(&tree).is_none());
+    snapshot.inspect_node(&tree, id);
+    assert!(snapshot.source_origin().is_none());
+    elements.sync(&tree, mount.root(), None, 0, "", &HashSet::new());
+    let row = elements.rows().iter().find(|row| row.node == id).unwrap();
+    assert_eq!(snapshot.node_label(), Some(row.label.as_str()));
+    assert!(!row.label.contains(" @ "));
 }

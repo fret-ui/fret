@@ -561,6 +561,10 @@ impl Batcher {
         self.breaks = BatchBreakCounts::default();
     }
 
+    pub(crate) fn item_count(&self) -> usize {
+        self.len
+    }
+
     pub fn begin(&mut self) {
         self.len = 0;
         self.changed = false;

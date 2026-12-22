@@ -64,6 +64,8 @@ fn bundle_frame_settles_dormant_children_before_publication() {
         .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
         .unwrap();
     let gate = mount.named_node("gate").unwrap();
+    assert!(mount.node_debug_origin(gate).is_none());
+    assert!(tree.node_debug_label(gate).is_none());
     let detail = mount.named_node("detail").unwrap();
     assert_eq!(tree.parent(detail), Some(gate));
     let mut controller = Controller {

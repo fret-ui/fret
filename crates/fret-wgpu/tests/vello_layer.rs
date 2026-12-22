@@ -39,6 +39,8 @@ fn vello_layer_composites_and_tracks_submitted_revisions() {
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
     let mut list = DrawList::new();
+    list.set_debug_labels_enabled(true);
+    list.record_debug_label(0, "Canvas::&triangle");
     list.push_external_texture(
         Rect::new(0.0, 0.0, SIZE, SIZE),
         TEXTURE,
@@ -60,7 +62,14 @@ fn vello_layer_composites_and_tracks_submitted_revisions() {
     let mut prepass = layers.begin_prepass();
     assert!(
         prepass
-            .render(&mut encoder, ID, 1, &scene, &bindings, Default::default())
+            .render_with_label(
+                &mut encoder,
+                (ID, 1),
+                &scene,
+                &bindings,
+                Default::default(),
+                list.debug_label(0)
+            )
             .unwrap()
     );
     let desc = prepass.external_texture(ID).unwrap();

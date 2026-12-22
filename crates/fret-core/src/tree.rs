@@ -759,6 +759,7 @@ tree_columns! {
         pub(crate) texture_resources: SparseSecondaryMap<NodeId, crate::TextureResource>,
         pub(crate) atlas_regions: SparseSecondaryMap<NodeId, crate::resource::SpriteAtlasBinding>,
         pub(crate) semantics: SparseSecondaryMap<NodeId, SemanticsNode>,
+        pub(crate) debug_origins: SparseSecondaryMap<NodeId, crate::debug_origin::Binding>,
         pub(crate) inline_text_alt: SparseSecondaryMap<NodeId, SmolStr>,
         pub(crate) control_semantics: SparseSecondaryMap<NodeId, crate::semantics::ControlSemantics>,
         pub(crate) control_semantic_feedback: SparseSecondaryMap<NodeId, crate::semantics::SemanticFeedback>,
@@ -770,6 +771,7 @@ tree_columns! {
     }
     sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, anim_frame_requests, }
     fields {
+        pub(crate) source_revision: u64,
         pub(crate) document_selections: Vec<crate::text::ActiveDocument>,
         pub(crate) scroll_changes: crate::layout::scroll::ScrollChanges,
         pub(crate) links: SlotMap<NodeId, NodeLinks>,

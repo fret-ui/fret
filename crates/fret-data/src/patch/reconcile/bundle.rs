@@ -731,6 +731,11 @@ impl MountedBlueprint {
         self.bundle_projection_error.as_ref()
     }
 
+    /// Resolve a live node against the current source revision, when available.
+    pub fn node_debug_origin(&self, node: NodeId) -> Option<crate::NodeDebugOrigin<'_>> {
+        self.mounted_bundle()?.node_debug_origin(node)
+    }
+
     /// The retained binary mount for runtime inspection, if still live.
     pub fn mounted_bundle(&self) -> Option<&MountedBundle> {
         self.mounted_bundle.as_deref()
@@ -847,7 +852,7 @@ impl MountedBlueprint {
         mount.publish_sandbox_surface(store, tree, surface);
         if let Some(program) = replacement {
             if let Some(bundle) = program.bundle() {
-                mount.refresh_source_metadata(bundle);
+                mount.refresh_source_metadata(bundle, tree);
             }
             self.program = program;
         }

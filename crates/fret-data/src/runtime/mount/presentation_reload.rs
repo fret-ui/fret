@@ -797,6 +797,8 @@ impl MountedBundle {
             dags,
         });
         self.bundle = bundle;
+        #[cfg(feature = "source")]
+        self.refresh_node_sources(tree);
         self.refresh_event_source_metadata();
         if let Some(pools) = pools {
             self.pools = pools;

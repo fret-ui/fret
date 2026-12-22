@@ -157,6 +157,15 @@ which mount and tooling paths have adopted those APIs.
    nonempty lowercase ASCII segments from `[a-z0-9_]`. The `wgpu`, `host`, and
    `bevy` namespaces identify the code recording the work. Use the static names
    throughout encoding to keep `format!` allocations out of GPU capture labels.
+   - Hosts can enable source groups before extraction with
+     `DrawList::set_debug_labels_enabled(true)`. The shell also accepts
+     `FRET_GPU_DEBUG_LABELS=1` at construction. A reusable side table carries
+     component and handle names or public keys at layer, backdrop, external
+     vector texture, material and render slot boundaries. A merged draw uses
+     its first labelled instance. Labels never participate in batch keys.
+     Capture extraction bypasses subtree and scroll replay to resolve live
+     nodes. Pass the matching command label to `VelloPrepass::render_with_label`
+     when encoding the vector producer separately.
    - Give every production `wgpu` command encoder, render pass, buffer, texture,
      texture view, sampler, bind group, bind group layout, pipeline layout,
      render pipeline, and shader module descriptor an explicit label.
@@ -199,6 +208,12 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
    specification defines lockfile-pinned selection.
    Libraries link statically. Apps and Mods produce deterministic ABI v1 `.fretb`
    bundles, and a Mod can pack assets in a flat `.fretpak`.
+   Source compilation also produces a separate index keyed by template owner
+   and preorder record. `MountedBlueprint::node_debug_origin` and the matching
+   bundle and tree accessors expose the module path, declaration, optional
+   handle, byte span, and one-based line and Unicode scalar column. Reload
+   updates this index even for byte-identical images. A mount created from
+   bare `.fretb` bytes returns `None`.
 2. **Binary verification.** `fret-loader` enforces `#![forbid(unsafe_code)]` and
    accepts supplied bytes, binding expectations, and profile limits.
    `verify_fretb_envelope` checks the 64 B header, ascending section directory,

@@ -13,6 +13,7 @@ pub mod asset;
 #[cfg(feature = "atlas")]
 pub mod atlas;
 pub mod blueprint;
+pub use fret_core::NodeDebugOrigin;
 mod environment;
 pub mod expr;
 pub mod frame;

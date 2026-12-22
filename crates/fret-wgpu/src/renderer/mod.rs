@@ -518,7 +518,15 @@ struct ResourceRevisions {
 }
 
 #[derive(Debug, Default)]
+struct CaptureLabels {
+    layers: fret_render::draw_list::DrawDebugMarkers,
+    backdrops: fret_render::draw_list::DrawDebugMarkers,
+    items: fret_render::draw_list::DrawDebugMarkers,
+}
+
+#[derive(Debug, Default)]
 struct Geometry {
+    labels: Option<Box<CaptureLabels>>,
     clips: Vec<(ClipState, ClipState)>,
     clip_records: Vec<clip::ClipRecord>,
     polygon_planes: Vec<clip::GpuClip>,

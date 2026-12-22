@@ -335,7 +335,15 @@ impl InspectorSession {
                 },
             )
         });
-        let status = format!("Frame {frame} · {count} marks{tail}");
+        let mut status = format!("Frame {frame} · {count} marks{tail}");
+        if let Some(label) = self
+            .snapshot
+            .as_ref()
+            .and_then(InspectorSnapshot::node_label)
+        {
+            status.push_str(" · ");
+            status.push_str(label);
+        }
         for (name, value) in [
             (OPEN, UiValue::Bool(self.open)),
             (STATUS, UiValue::from(status.as_str())),

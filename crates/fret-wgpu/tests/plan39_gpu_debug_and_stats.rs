@@ -185,6 +185,28 @@ fn clipped_draws_and_compositing_report_repeatable_frame_costs() {
     );
     assert_eq!(replay_record, record);
     assert_eq!(replay_pixels, pixels);
+    for enabled in [true, false] {
+        list.set_debug_labels_enabled(enabled);
+        for i in 0..list.commands().len() {
+            match list.commands()[i] {
+                DrawCmd::PushLayer { .. } => list.record_debug_label(i as u32, "WaterCard::&tank"),
+                DrawCmd::BackdropBlur { .. } => {
+                    list.record_debug_label(i as u32, "WaterCard::&glass")
+                }
+                _ => (),
+            }
+        }
+        renderer
+            .prepare(&mut state, queue, &list, KEY, SURFACE)
+            .unwrap();
+        let (stats, draws, captured) = record_frame(&gpu, &renderer, &mut state);
+        assert_eq!(stats.draw_calls, first.draw_calls);
+        assert_eq!(draws, record);
+        if enabled {
+            capture_artifact("plan39-capture-enabled.png", SIZE, &captured);
+        }
+        assert_eq!(captured, pixels);
+    }
 }
 
 #[test]

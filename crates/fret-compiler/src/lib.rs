@@ -387,8 +387,15 @@ pub struct RowTemplateEntry {
 }
 
 /// The authored location of an App template's retained node record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NodeSource {
+    /// One-based physical line and Unicode scalar column of the span start.
+    pub position: (u32, u32),
+    /// Authored component declaration name, before ROM name qualification.
+    pub component: String,
+    /// Declared handle, without the leading ampersand.
+    pub handle: Option<String>,
     /// Template owner ID in section `0x0B`.
     pub owner: u16,
     /// Preorder record index within the owner.

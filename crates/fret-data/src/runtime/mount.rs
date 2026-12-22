@@ -2299,11 +2299,53 @@ impl MountedBundle {
 
     /// Returns the template owner ID and preorder ROM record of a live authored node.
     pub fn node_source_key(&self, node: NodeId) -> Option<(u16, u32)> {
+        if node == self.root {
+            return Some((self.instances.first()?.owner, 0));
+        }
         let retained = &self.nodes[self.node_index(node)?];
         Some((
             self.instances.get(retained.instance)?.owner,
             retained.record,
         ))
+    }
+
+    /// Resolve a live node against the current source revision, when available.
+    pub fn node_debug_origin(&self, node: NodeId) -> Option<crate::NodeDebugOrigin<'_>> {
+        #[cfg(feature = "source")]
+        {
+            use fret_core::NodeSourceMap;
+            let (owner, record) = self.node_source_key(node)?;
+            self.bundle.node_sources()?.origin(owner, record)
+        }
+        #[cfg(not(feature = "source"))]
+        {
+            let _ = node;
+            None
+        }
+    }
+
+    #[cfg(feature = "source")]
+    fn bind_source(&self, tree: &mut UiTree, id: NodeId, owner: u16, record: u32) {
+        let Some(map) = self.bundle.node_sources() else {
+            tree.clear_node_source(id);
+            return;
+        };
+        tree.set_node_source(id, map.clone(), owner, record);
+    }
+
+    #[cfg(feature = "source")]
+    fn refresh_node_sources(&self, tree: &mut UiTree) {
+        if let Some((owner, record)) = self.entry_source_key() {
+            self.bind_source(tree, self.root, owner, record);
+        }
+        for node in &self.nodes {
+            self.bind_source(
+                tree,
+                node.node,
+                self.instances[node.instance].owner,
+                node.record,
+            );
+        }
     }
 
     #[cfg(feature = "source")]
@@ -2379,8 +2421,20 @@ impl MountedBundle {
         })
     }
 
-    pub(crate) fn refresh_source_metadata(&mut self, bundle: &FretBundle) {
+    pub(crate) fn refresh_source_metadata(&mut self, bundle: &FretBundle, tree: &mut UiTree) {
+        #[cfg(feature = "source")]
+        let changed = match (self.bundle.node_sources(), bundle.node_sources()) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
         self.bundle.refresh_source_metadata(bundle);
+        #[cfg(feature = "source")]
+        if changed {
+            self.refresh_node_sources(tree);
+        }
+        #[cfg(not(feature = "source"))]
+        let _ = tree;
         self.refresh_event_source_metadata();
     }
 

@@ -409,7 +409,13 @@ impl HostedSurface {
                 frame_stats: FrameStats::default(),
                 paint_cache: PaintCache::new(),
                 pane: Default::default(),
-                list: DrawList::with_capacity(256, 1024),
+                list: {
+                    let mut list = DrawList::with_capacity(256, 1024);
+                    list.set_debug_labels_enabled(
+                        std::env::var_os("FRET_GPU_DEBUG_LABELS").is_some_and(|value| value == "1"),
+                    );
+                    list
+                },
                 focused: None, tree_id: TreeId(uuid::Uuid::new_v4()),
                 #[cfg(feature = "devtools")]
                 inspector: HostInspector::default(),
@@ -776,6 +782,11 @@ impl HostedSurface {
             AppLayout::solve,
             AppLayout::feedback,
         )
+    }
+
+    /// Enable coarse source annotations on subsequent GPU captures.
+    pub fn set_capture_debug_labels(&mut self, enabled: bool) {
+        self.list.set_debug_labels_enabled(enabled);
     }
 
     pub fn draw_list(&self) -> &DrawList {

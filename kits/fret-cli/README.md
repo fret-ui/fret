@@ -28,6 +28,7 @@ fret check ui/settings.fret --builtin --format=compact --fix --deny-warnings
 fret check ui/settings.fret --builtin --schema-json schema.json
 fret fmt ui --check
 fret preview ui/settings.fret --check --builtin --data mock.json --out preview.png
+fret preview ui/settings.fret --inspect --json
 ```
 
 `check` validates a single entry and its imports or walks a directory. It reports errors and
@@ -39,6 +40,11 @@ sandbox limits. Override the node and blur ceilings with `--max-nodes` and `--ma
 `docs` reads that same schema for controls, props, expressions, tokens, and entry contracts.
 With `--entry`, it also looks up exported enums, structs, themes, and keyframes by name,
 including names qualified by an import alias.
+`preview --inspect` lists each node's path, bounds, and authored origin when
+available. The JSON layout report includes `source_origin` for source-backed
+nodes, for example `Settings(&save) @ ui/settings.fret:12:5`. Line and column
+numbers start at one.
+
 Save a control's minimal skin snippet to a `.fret` file and preview it with `--entry MinimalSkin`.
 `fmt` edits Native sources in place and preserves comments. `--check` lists sources
 that need formatting.

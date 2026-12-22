@@ -55,10 +55,16 @@ const EMPTY_MARK: FrameOverlay = FrameOverlay {
     kind: FrameOverlayKind::Damage,
 };
 
+enum SubjectLabel {
+    Source(smol_str::SmolStr),
+    Fallback(smol_str::SmolStr),
+}
+
 /// Fixed-capacity, owned post-Phase-B values in the subject's logical surface coordinates.
 /// The producer copies visible regions after layout/paint or after collecting renderer batches.
 #[repr(C)]
 pub struct InspectorSnapshot {
+    subject: Option<SubjectLabel>,
     frame: u64,
     viewport: Rect,
     len: u32,
@@ -83,11 +89,33 @@ impl InspectorSnapshot {
 
     pub fn new(frame: u64, viewport: Rect) -> Self {
         Self {
+            subject: None,
             frame,
             viewport,
             len: 0,
             truncated: false,
             marks: [EMPTY_MARK; Self::CAPACITY],
+        }
+    }
+
+    /// Copy the selected node's source into the isolated inspector frame.
+    pub fn inspect_node(&mut self, tree: &fret_core::UiTree, node: fret_core::NodeId) {
+        self.subject = match tree.node_debug_origin(node) {
+            Some(origin) => Some(SubjectLabel::Source(smol_str::format_smolstr!("{origin}"))),
+            None => crate::elements::fallback_label(tree, node).map(SubjectLabel::Fallback),
+        };
+    }
+    /// The selected node's authored location, if source metadata was supplied.
+    pub fn source_origin(&self) -> Option<&str> {
+        match self.subject.as_ref()? {
+            SubjectLabel::Source(origin) => Some(origin),
+            SubjectLabel::Fallback(_) => None,
+        }
+    }
+    /// Label for the panel, including a redacted kind and key fallback.
+    pub fn node_label(&self) -> Option<&str> {
+        match self.subject.as_ref()? {
+            SubjectLabel::Source(label) | SubjectLabel::Fallback(label) => Some(label),
         }
     }
 

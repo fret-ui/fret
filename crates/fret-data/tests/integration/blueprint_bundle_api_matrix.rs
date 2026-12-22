@@ -635,6 +635,10 @@ export component Right() {{ text(f"{{label}}") }}
     assert_eq!(store.get(left_label), Some(&40_i64.into()));
     assert_eq!(store.get(right_label), Some(&16_i64.into()));
     let left_span = view.source_span(left).unwrap();
+    let left_origin = view.node_debug_origin(left).unwrap();
+    assert_eq!(left_origin.component(), "Left");
+    assert_eq!(left_origin.module_path(), "src/left.fret");
+    assert_eq!(tree.node_source_span(left), Some(left_span));
     let equivalent = package(7, true);
     assert_eq!(
         view.module().fretb_bytes(),
@@ -642,6 +646,8 @@ export component Right() {{ text(f"{{label}}") }}
     );
     patch_blueprint(&mut tree, &mut store, &mut view, equivalent).unwrap();
     assert_ne!(view.source_span(left).unwrap().file_id, left_span.file_id);
+    assert_eq!(tree.node_source_span(left), view.source_span(left));
+    assert_eq!(tree.node_debug_origin(left), view.node_debug_origin(left));
     for (node, count, label, observed, next) in [
         (left, left_count, left_label, 4_i64, 12_i64),
         (right, right_count, right_label, 8, 13),
@@ -824,4 +830,53 @@ export component Main() {
         view.input_seat(&tree, &store, tree.children(scope)[0]),
         Some(second)
     );
+}
+
+#[test]
+fn source_origin_tracks_revisions_and_retires_with_the_mount() {
+    let source = r#"@fret(1)
+export component Main() {
+    frame &tank(w: 32px) {}
+}"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut view = parse_blueprint(source)
+        .unwrap()
+        .compile(&[])
+        .unwrap()
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let id = view.named_node("tank").unwrap();
+    let origin = view.node_debug_origin(id).unwrap();
+    assert_eq!(origin.component(), "Main");
+    assert_eq!(origin.handle(), Some("tank"));
+    assert_eq!(origin.module_path(), "src/blueprint.fret");
+    assert_eq!((origin.line(), origin.column()), (3, 5));
+    assert_eq!(origin.byte_span().start, source.find("frame").unwrap());
+    assert_eq!(
+        tree.authored_semantics(id).unwrap().source_span,
+        Some(origin.byte_span())
+    );
+    assert_eq!(tree.node_debug_origin(id), Some(origin));
+    assert_eq!(tree.node_debug_label(id), Some("Main::&tank"));
+    assert_eq!(tree.node_debug_label(view.root()), Some("Main"));
+    let next = source.replace("    frame", "\n /*é*/ frame");
+    patch_blueprint(
+        &mut tree,
+        &mut store,
+        &mut view,
+        parse_blueprint(&next).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(view.named_node("tank"), Some(id));
+    let updated = view.node_debug_origin(id).unwrap();
+    assert_eq!(updated.to_string(), "Main(&tank) @ src/blueprint.fret:4:8");
+    assert_eq!(tree.node_debug_origin(id), Some(updated));
+    assert_eq!(
+        tree.authored_semantics(id).unwrap().source_span,
+        Some(updated.byte_span())
+    );
+    view.unmount(&mut tree, &mut store);
+    assert!(view.node_debug_origin(id).is_none());
+    assert!(tree.node_debug_label(id).is_none());
+    assert!(tree.node_debug_origin(id).is_none());
 }

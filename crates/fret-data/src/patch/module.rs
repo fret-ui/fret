@@ -201,6 +201,7 @@ impl CompiledModule {
                 .map_err(|error| invalid(Span::default(), error.to_string()))?
                 .with_source_metadata(
                     compilation.global_sources.clone(),
+                    Arc::clone(&compilation.node_sources),
                     compilation.standalone_file.is_some(),
                     Arc::clone(&compilation.emit_spans),
                 );

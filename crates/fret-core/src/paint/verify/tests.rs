@@ -1719,3 +1719,78 @@ fn deep_chain_batch_paint_mutations_coalesce_within_one_epoch() {
         DrawCmd::SdfQuad { fill, .. } if *fill == Color::BLACK
     )));
 }
+
+#[test]
+fn coarse_capture_reuses_storage_and_preserves_every_command() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    place(&mut tree, root, Rect::new(0., 0., 300., 200.));
+    color(&mut tree, root, Color::WHITE);
+    for (i, kind) in [
+        NodeKind::Box,
+        NodeKind::Box,
+        NodeKind::custom(MaterialId(12)),
+        NodeKind::RenderSlot { id: 7 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let node = tree
+            .spawn_child(
+                root,
+                kind,
+                NodeStyle::default().with(|style| match i {
+                    0 => style.isolation = Isolation::Isolate,
+                    1 => style.backdrop_blur = 3.,
+                    _ => (),
+                }),
+            )
+            .unwrap();
+        place(&mut tree, node, Rect::new(40. * i as f32, 0., 32., 32.));
+        color(&mut tree, node, Color::BLACK);
+        tree.node_mut(node)
+            .unwrap()
+            .set_key(format!("capture-boundary-with-a-long-label-{i}"))
+            .unwrap();
+    }
+    let (mut cache, mut text, mut out) =
+        (PaintCache::new(), TextLayoutCache::new(), DrawList::new());
+    let mut frame = |out: &mut DrawList| {
+        crate::paint::extract_draw_list(&tree, root, &mut text, &mut cache, 1., out)
+    };
+    frame(&mut out);
+    let expected = out.commands().to_vec();
+    for enabled in [false, true, false] {
+        out.set_debug_labels_enabled(enabled);
+        for _ in 0..4 {
+            frame(&mut out);
+        }
+        let allocations = measure(|| {
+            for _ in 0..16 {
+                frame(&mut out);
+                assert_eq!(out.commands(), expected);
+            }
+        });
+        assert_eq!((allocations.count_total, allocations.bytes_total), (0, 0));
+        let mut seen = [false; 4];
+        for (index, cmd) in out.commands().iter().enumerate() {
+            let label = out.debug_label(index as u32);
+            let slot = match cmd {
+                DrawCmd::PushLayer { .. } => 0,
+                DrawCmd::BackdropBlur { .. } => 1,
+                DrawCmd::CustomMaterial { .. } => 2,
+                DrawCmd::RenderSlot { .. } => 3,
+                _ => {
+                    assert!(label.is_none());
+                    continue;
+                }
+            };
+            seen[slot] = true;
+            assert_eq!(label.is_some(), enabled);
+            if let Some(label) = label {
+                assert!(label.ends_with(&format!("#capture-boundary-with-a-long-label-{slot}")));
+            }
+        }
+        assert_eq!(seen, [true; 4]);
+    }
+}

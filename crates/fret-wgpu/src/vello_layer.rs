@@ -259,6 +259,27 @@ impl<'a> VelloPrepass<'a> {
         texture_bindings: &vello_gpu::TextureBindings,
         options: VelloLayerOptions,
     ) -> Result<bool, VelloLayerError> {
+        self.render_with_label(
+            encoder,
+            (id, revision),
+            scene,
+            texture_bindings,
+            options,
+            None,
+        )
+    }
+
+    /// Like [Self::render], with an optional capture scope from the corresponding
+    /// [fret_render::DrawList::debug_label]. Clean layers encode no group.
+    pub fn render_with_label(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        (id, revision): (VelloLayerId, u64),
+        scene: &vello_gpu::Scene,
+        texture_bindings: &vello_gpu::TextureBindings,
+        options: VelloLayerOptions,
+        label: Option<&str>,
+    ) -> Result<bool, VelloLayerError> {
         if self.aborted {
             return Err(VelloLayerError::Aborted);
         }
@@ -320,6 +341,13 @@ impl<'a> VelloPrepass<'a> {
         }
         backend.needs_reset = true;
         self.used_backend = true;
+        let mut group;
+        let encoder = if let Some(label) = label {
+            group = crate::debug_labels::EncoderDebugGroup::new(encoder, label);
+            &mut *group
+        } else {
+            encoder
+        };
         if let Err(error) = backend.renderer.render(
             scene,
             &mut backend.resources,

@@ -172,8 +172,17 @@ impl<'a> DrawCommands<'a, '_> {
         self.stats.scissor_updates += 1;
     }
 
-    fn draw(&mut self, vertices: std::ops::Range<u32>, instances: std::ops::Range<u32>) {
-        self.pass.draw(vertices, instances);
+    fn draw(
+        &mut self,
+        label: Option<&str>,
+        vertices: std::ops::Range<u32>,
+        instances: std::ops::Range<u32>,
+    ) {
+        if let Some(label) = label {
+            RenderPassDebugGroup::new(self.pass, label).draw(vertices, instances);
+        } else {
+            self.pass.draw(vertices, instances);
+        }
         self.stats.draw_calls += 1;
     }
 }
@@ -783,6 +792,23 @@ impl WgpuUiRenderer {
             if matches!(resources, BatchResources::Inactive) {
                 continue;
             }
+            let label =
+                state
+                    .geometry
+                    .labels
+                    .as_ref()
+                    .and_then(|labels| match batch.key.pipeline {
+                        Pipeline::Layer(id) => labels.layers.label(id),
+                        Pipeline::Backdrop(id) => labels.backdrops.label(id),
+                        Pipeline::Custom(_) | Pipeline::External(_) | Pipeline::RenderSlot(_) => {
+                            // A merged draw is represented by its first labelled instance.
+                            state.geometry.batcher.permutation
+                                [batch.start as usize..batch.end as usize]
+                                .iter()
+                                .find_map(|&item| labels.items.label(item))
+                        }
+                        _ => None,
+                    });
             if let BatchResources::RenderSlot(id) = *resources {
                 let Some(callback) = callback.as_deref_mut() else {
                     continue;
@@ -799,16 +825,25 @@ impl WgpuUiRenderer {
                     let [x, y, width, height] = scissor;
                     pass.set_scissor_rect(x, y, width, height);
                 }
-                callback(
-                    RenderSlotCall {
-                        id: entry.id,
-                        bounds: entry.bounds,
-                        scissor_px: scissor,
-                        target: target.key,
-                        backdrop_prefix: target.backdrop_prefix,
-                    },
-                    pass.pass,
-                );
+                {
+                    let mut group;
+                    let slot_pass = if let Some(label) = label {
+                        group = RenderPassDebugGroup::new(pass.pass, label);
+                        &mut *group
+                    } else {
+                        &mut *pass.pass
+                    };
+                    callback(
+                        RenderSlotCall {
+                            id: entry.id,
+                            bounds: entry.bounds,
+                            scissor_px: scissor,
+                            target: target.key,
+                            backdrop_prefix: target.backdrop_prefix,
+                        },
+                        slot_pass,
+                    );
+                }
                 let [x, y, width, height, min_depth, max_depth] = viewport;
                 pass.pass
                     .set_viewport(x, y, width, height, min_depth, max_depth);
@@ -1043,6 +1078,7 @@ impl WgpuUiRenderer {
                 active_pipeline = Some(pipeline);
             }
             pass.draw(
+                label,
                 0..vertex_count,
                 state
                     .geometry
@@ -1053,6 +1089,7 @@ impl WgpuUiRenderer {
                 pass.set_pipeline(second);
                 active_pipeline = None;
                 pass.draw(
+                    label,
                     0..vertex_count,
                     state
                         .geometry

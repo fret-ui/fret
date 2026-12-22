@@ -384,6 +384,45 @@ pub enum DrawCmd {
 
 const _: () = assert!(size_of::<DrawCmd>() <= 64);
 
+/// Sparse, reusable capture annotations. Offsets refer to one UTF-8 arena.
+#[derive(Clone, Debug, Default)]
+pub struct DrawDebugMarkers {
+    entries: Vec<(u32, std::ops::Range<usize>)>,
+    text: String,
+}
+impl DrawDebugMarkers {
+    /// Forget annotations, retaining storage for the next frame.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.text.clear();
+    }
+    /// Resolve an annotation by command or prepared item index.
+    pub fn label(&self, index: u32) -> Option<&str> {
+        let pos = self.entries.binary_search_by_key(&index, |e| e.0).ok()?;
+        self.text.get(self.entries[pos].1.clone())
+    }
+    /// Copy a label directly into reusable storage.
+    pub fn record(&mut self, index: u32, label: &str) {
+        self.write(index, format_args!("{label}"));
+    }
+    fn write(&mut self, index: u32, args: std::fmt::Arguments<'_>) {
+        use std::fmt::Write;
+        let start = self.text.len();
+        self.text
+            .write_fmt(args)
+            .expect("writing a capture label to a string");
+        let entry = (index, start..self.text.len());
+        if self.entries.last().is_none_or(|e| e.0 < index) {
+            self.entries.push(entry);
+        } else {
+            match self.entries.binary_search_by_key(&index, |e| e.0) {
+                Ok(i) => self.entries[i] = entry,
+                Err(i) => self.entries.insert(i, entry),
+            }
+        }
+    }
+}
+
 /// Flat, reusable frame draw list. Calling [`DrawList::clear`] preserves heap capacity
 /// so steady-state frames incur zero heap allocations.
 #[derive(Debug)]
@@ -403,6 +442,7 @@ pub struct DrawList {
     material_bytes: Vec<u8>,
     transforms: Vec<TransformRecord>,
     themed_paint: Option<Box<ThemedPaint>>,
+    debug_markers: Option<Box<DrawDebugMarkers>>,
     id: u64,
     revision_base: u64,
     font_scope: FontScope,
@@ -473,6 +513,7 @@ impl Clone for DrawList {
             material_bytes: self.material_bytes.clone(),
             transforms: self.transforms.clone(),
             themed_paint: self.themed_paint.clone(),
+            debug_markers: self.debug_markers.clone(),
             id: next_id(&DRAW_LIST_IDS),
             revision_base: self.revision_base,
             font_scope: self.font_scope,
@@ -508,6 +549,7 @@ impl DrawList {
             material_bytes: Vec::new(),
             transforms: Vec::new(),
             themed_paint: None,
+            debug_markers: None,
             id: next_id(&DRAW_LIST_IDS),
             revision_base: 0,
             font_scope: FontScope::new(next_font_namespace(), 0),
@@ -1111,11 +1153,41 @@ impl DrawList {
         self.pixel_origin
     }
 
+    /// Opt into coarse GPU capture annotations before extraction. Disabled by default.
+    pub fn set_debug_labels_enabled(&mut self, enabled: bool) {
+        if enabled != self.debug_labels_enabled() {
+            self.debug_markers = enabled.then(Box::default);
+            self.bump_revision();
+        }
+    }
+    /// Whether capture annotations are being collected.
+    pub fn debug_labels_enabled(&self) -> bool {
+        self.debug_markers.is_some()
+    }
+    /// Annotate a command without changing its payload or batch key.
+    pub fn record_debug_label(&mut self, cmd_index: u32, label: &str) {
+        self.record_debug_label_fmt(cmd_index, format_args!("{label}"));
+    }
+    /// Format directly into the capture arena without an intermediate string.
+    pub fn record_debug_label_fmt(&mut self, cmd_index: u32, label: std::fmt::Arguments<'_>) {
+        if let Some(markers) = &mut self.debug_markers {
+            markers.write(cmd_index, label);
+            self.bump_revision();
+        }
+    }
+    /// Return the capture annotation on a command, if present.
+    pub fn debug_label(&self, cmd_index: u32) -> Option<&str> {
+        self.debug_markers.as_ref()?.label(cmd_index)
+    }
+
     /// Clears the frame payload while retaining its capacities and font scope.
     pub fn clear(&mut self) {
         self.revision_base = self.revision();
         self.bump_revision();
         self.commands.clear();
+        if let Some(markers) = &mut self.debug_markers {
+            markers.clear();
+        }
         self.glyphs.clear();
         self.glyph_modulations.clear();
         self.icons.clear();
@@ -2145,6 +2217,28 @@ mod tests {
             assert!(list.is_balanced());
             assert!(fingerprints.insert(list.fingerprint()));
         }
+    }
+
+    #[test]
+    fn debug_labels_are_sparse_and_retain_capacity_until_disabled() {
+        let mut list = DrawList::new();
+        list.record_debug_label(9, "ignored");
+        assert!(list.debug_markers.is_none());
+        list.set_debug_labels_enabled(true);
+        list.record_debug_label(9, "Tank::&water");
+        list.record_debug_label(1, "Card");
+        let cloned = list.clone();
+        let capacities = |list: &DrawList| {
+            let m = list.debug_markers.as_ref().unwrap();
+            (m.text.capacity(), m.entries.capacity())
+        };
+        let before = capacities(&list);
+        list.clear();
+        assert_eq!(capacities(&list), before);
+        assert_eq!(list.debug_label(9), None);
+        assert_eq!(cloned.debug_label(9), Some("Tank::&water"));
+        list.set_debug_labels_enabled(false);
+        assert!(list.debug_markers.is_none());
     }
 
     #[test]

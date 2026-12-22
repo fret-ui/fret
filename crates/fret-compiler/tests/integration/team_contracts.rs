@@ -504,3 +504,26 @@ export component Panel(flag: Bool = false) {
     );
     assert_eq!(slot, editor_slot(&reverse));
 }
+
+#[test]
+fn source_names_and_offsets_are_outside_the_binary_image() {
+    let source = r#"@fret(1)
+export component Main() {
+    frame &tank(w: 32px) {}
+}"#;
+    let library = "@fret(1)\nexport component Card() { frame {} }";
+    let mut first = app(source, library);
+    let tank = first
+        .node_sources
+        .iter()
+        .find(|n| n.handle.as_deref() == Some("tank"))
+        .unwrap();
+    assert_eq!(tank.position, (3, 5));
+    assert_eq!(tank.component, "Main");
+    assert_eq!(tank.path, "app/main.fret");
+    assert_eq!(tank.span.0 as usize, source.find("frame").unwrap());
+    let shifted = app(&source.replace("    frame", "        frame"), library);
+    assert_ne!(first.node_sources, shifted.node_sources);
+    first.node_sources.clear();
+    assert_eq!(first.fretb.unwrap(), shifted.fretb.unwrap());
+}

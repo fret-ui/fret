@@ -89,6 +89,7 @@ pub(super) fn node_sources(
     checked: &Checked,
 ) -> Result<Vec<crate::NodeSource>, LoadError> {
     let mut sources = Vec::new();
+    let mut positions = FxHashMap::<usize, Vec<(u32, usize)>>::default();
     for (id, owner) in checked.owners.iter().enumerate().filter(|(_, owner)| {
         owner.kind == DagOwnerKind::AppComponent && owner.node.kind() == K::Component
     }) {
@@ -97,13 +98,48 @@ pub(super) fn node_sources(
         for (record, node) in tree_nodes(&owner.node).enumerate() {
             if matches!(node.kind(), K::Node | K::Component) {
                 let range = node.range();
+                positions
+                    .entry(owner.module)
+                    .or_default()
+                    .push((range.start, sources.len()));
                 sources.push(crate::NodeSource {
+                    position: (1, 1),
+                    component: owner.name.clone(),
+                    handle: ast::child::<ast::Ref>(&node)
+                        .and_then(|r| r.name())
+                        .map(|name| name.text().to_owned()),
                     owner: id,
                     record: count(record)?,
                     path: module.path.clone(),
                     span: (range.start, range.end),
                 });
             }
+        }
+    }
+    // ROM owner order may differ from source order. Walk each original module
+    // once, including trivia, without re-reading the provider or retaining text.
+    for (module, mut sites) in positions {
+        let text = program
+            .modules
+            .get(module)
+            .ok_or(INVALID)?
+            .ast
+            .syntax()
+            .text();
+        sites.sort_unstable();
+        let (mut cursor, mut line, mut column) = (0, 1, 1);
+        for (start, index) in sites {
+            let start = start as usize;
+            for ch in text.get(cursor..start).ok_or(INVALID)?.chars() {
+                if ch == '\n' {
+                    line += 1;
+                    column = 1;
+                } else {
+                    column += 1;
+                }
+            }
+            sources.get_mut(index).ok_or(INVALID)?.position = (line, column);
+            cursor = start;
         }
     }
     Ok(sources)

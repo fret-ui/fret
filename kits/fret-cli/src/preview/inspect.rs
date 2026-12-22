@@ -28,6 +28,8 @@ pub(super) use accessibility::{NameBindings, SemanticNode, collect_accessibility
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct NodeLocation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_origin: Option<String>,
     path: String,
     key: Option<String>,
     rect: Option<Rect>,
@@ -48,6 +50,9 @@ impl fmt::Display for NodeLocation {
         {
             write!(f, " rect=[{x}, {y}, {width}, {height}]")?;
         }
+        if let Some(origin) = &self.source_origin {
+            write!(f, " {origin}")?;
+        }
         Ok(())
     }
 }
@@ -55,7 +60,7 @@ impl fmt::Display for NodeLocation {
 #[derive(Debug, PartialEq, Serialize)]
 pub(super) struct LayoutNode {
     #[serde(flatten)]
-    location: NodeLocation,
+    pub(super) location: NodeLocation,
     tag: Option<String>,
 }
 
@@ -160,6 +165,9 @@ pub(super) fn collect_layout(
             paths.insert(child, path);
         }
         let location = NodeLocation {
+            source_origin: mounted
+                .node_debug_origin(node)
+                .map(|origin| origin.to_string()),
             path,
             key: public_key(tree, node).map(str::to_owned),
             rect: inspected.bounds,
@@ -373,4 +381,17 @@ fn texture_limit(
             Some(location.clone()),
         );
     }
+}
+
+#[test]
+fn stripped_location_omits_source_origin() {
+    let location = NodeLocation {
+        source_origin: None,
+        path: "/index/0".into(),
+        key: None,
+        rect: None,
+    };
+    let json = serde_json::to_value(&location).unwrap();
+    assert!(json.get("source_origin").is_none());
+    assert_eq!(location.to_string(), r#"path="/index/0""#);
 }

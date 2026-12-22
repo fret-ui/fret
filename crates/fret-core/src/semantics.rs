@@ -1183,6 +1183,12 @@ impl UiTree {
             self.trigger(id, &EventKind::Click, ChangeSource::Programmatic)
         };
         pub(crate) fn set_semantics(&mut self, id: NodeId, semantics: Option<SemanticsNode>) -> () = {
+            let mut semantics = semantics;
+            if let Some(next) = &mut semantics
+                && let Some(origin) = self.node_debug_origin(id)
+            {
+                next.source_span = Some(origin.byte_span());
+            }
             let current = self.authored_semantics(id);
             if self.kind(id).is_none() || current == semantics.as_ref() { return; }
             let flags = |node: Option<&SemanticsNode>| node.map_or(F::empty(), |n| n.flags);

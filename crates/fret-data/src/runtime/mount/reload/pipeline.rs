@@ -109,8 +109,19 @@ impl MountCommitPipeline {
         tree: &mut UiTree,
         indices: impl IntoIterator<Item = usize>,
     ) {
+        #[cfg(feature = "source")]
+        if let Some((owner, record)) = mount.entry_source_key() {
+            mount.bind_source(tree, mount.root, owner, record);
+        }
         for index in indices {
             let node = &mount.nodes[index];
+            #[cfg(feature = "source")]
+            mount.bind_source(
+                tree,
+                node.node,
+                mount.instances[node.instance].owner,
+                node.record,
+            );
             if !node.captures_control_properties() {
                 mount.tables.control_properties.remove(&node.node);
             }

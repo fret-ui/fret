@@ -141,6 +141,14 @@ impl WgpuUiRenderer {
         geometry.shading_extent = pass.pixel_extent;
         geometry.shaded_pixels = 0;
         geometry.batcher.begin();
+        if list.debug_labels_enabled() {
+            let labels = geometry.labels.get_or_insert_with(Box::default);
+            labels.layers.clear();
+            labels.backdrops.clear();
+            labels.items.clear();
+        } else {
+            geometry.labels = None;
+        }
         geometry.instances.clear();
         geometry.gpu_clips.clear();
         geometry.clips.clear();
@@ -186,7 +194,7 @@ impl WgpuUiRenderer {
         };
         let mut snap = scope_snap(IDENTITY, snap_mode);
         let mut glyph_position = 0;
-        for cmd in list.commands() {
+        for (cmd_index, cmd) in list.commands().iter().enumerate() {
             geometry.check_sandbox_flux(pass)?;
             let hidden = geometry.layers.is_hidden();
             // Hidden scopes still validate clip and transform nesting.
@@ -205,6 +213,7 @@ impl WgpuUiRenderer {
             {
                 continue;
             }
+            let before = geometry.batcher.item_count();
             match *cmd {
                 DrawCmd::SdfQuad {
                     mut bounds,
@@ -347,6 +356,13 @@ impl WgpuUiRenderer {
                                 Pipeline::Backdrop(geometry.backdrops.len() as u32),
                                 transform,
                             );
+                            if let Some(labels) = &mut geometry.labels
+                                && let Some(label) = list.debug_label(cmd_index as u32)
+                            {
+                                labels
+                                    .backdrops
+                                    .record(geometry.backdrops.len() as u32, label);
+                            }
                             geometry.backdrops.push(draw);
                             geometry.layers.include_backdrop(draw.sample_bounds);
                             geometry.push_visible(key, clip, visible, None, |_, clip| {
@@ -827,6 +843,14 @@ impl WgpuUiRenderer {
                         transform,
                         effect,
                     );
+                    if !geometry.layers.is_hidden()
+                        && let Some(labels) = &mut geometry.labels
+                        && let Some(label) = list.debug_label(cmd_index as u32)
+                    {
+                        labels
+                            .layers
+                            .record((geometry.layers.count() - 1) as u32, label);
+                    }
                     if let Some(source_clip) = geometry.defer_layer_clip((clip, host_clip)) {
                         let path_depth = clip.path_depth;
                         clip = source_clip.with_path_depth(path_depth);
@@ -847,6 +871,22 @@ impl WgpuUiRenderer {
                     geometry.push_render_slot(id, bounds, clip, transform)?;
                 }
                 _ => return Err(RenderError::UnsupportedDrawCommand),
+            }
+            // Deferred composites can precede the item emitted by this command.
+            // Keep annotations out of BatchKey and follow the final permutation.
+            if let Some(labels) = &mut geometry.labels
+                && matches!(
+                    cmd,
+                    DrawCmd::CustomMaterial { .. }
+                        | DrawCmd::ExternalTexture { .. }
+                        | DrawCmd::RenderSlot { .. }
+                )
+                && geometry.batcher.item_count() > before
+                && let Some(label) = list.debug_label(cmd_index as u32)
+            {
+                labels
+                    .items
+                    .record((geometry.batcher.item_count() - 1) as u32, label);
             }
         }
         if !geometry.clips.is_empty()

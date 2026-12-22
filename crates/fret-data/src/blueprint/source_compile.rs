@@ -23,7 +23,7 @@ pub(crate) struct SourceCompilation {
     pub(crate) declarations: Arc<[BlueprintNode]>,
     pub(crate) host_types: fret_compiler::HostTypes,
     pub(crate) material_shaders: Arc<[fret_compiler::MaterialShaderRef]>,
-    pub(crate) node_sources: NodeSources,
+    pub(crate) node_sources: Arc<NodeSources>,
     pub(crate) emit_spans: Arc<[(u32, SourceSpan)]>,
     pub(crate) global_sources: BTreeMap<u16, SmolStr>,
     pub(crate) projected_sources: Arc<[(u32, (u32, u32))]>,
@@ -41,28 +41,59 @@ impl std::fmt::Debug for SourceCompilation {
     }
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct NodeSources(BTreeMap<u16, SourceLocations>);
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct SourceLocations {
+    component: SmolStr,
+    labels: BTreeMap<u32, NamedNode>,
     file_id: u32,
     module: SmolStr,
     checkpoints: Vec<SourceCheckpoint>,
     deltas: Vec<u8>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
+struct NamedNode {
+    handle: SmolStr,
+    label: SmolStr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct SourceCheckpoint {
     record: u32,
     start: u32,
     offset: usize,
 }
 
+impl fret_core::NodeSourceMap for NodeSources {
+    fn origin(&self, owner: u16, record: u32) -> Option<crate::NodeDebugOrigin<'_>> {
+        let (span, position) = self.location((owner, record))?;
+        let file = self.0.get(&owner)?;
+        let handle = file.labels.get(&record).map(|node| node.handle.as_str());
+        Some(crate::NodeDebugOrigin::new(
+            &file.module,
+            span,
+            position,
+            &file.component,
+            handle,
+        ))
+    }
+    fn label(&self, owner: u16, record: u32) -> Option<&str> {
+        let file = self.0.get(&owner)?;
+        Some(
+            file.labels
+                .get(&record)
+                .map_or(&file.component, |node| &node.label),
+        )
+    }
+}
+
 impl NodeSources {
-    fn new<'a>(
+    pub(crate) fn new(
         sources: &[fret_compiler::NodeSource],
-        snapshot: impl Fn(&str) -> Option<(u32, &'a Arc<SourceSnapshot>)>,
+        file_id: impl Fn(&str) -> Option<u32>,
     ) -> Self {
         // Within one owner, ROM records and source starts share preorder. Delta
         // encoding keeps the optional debug map small, with bounded lookup work.
@@ -71,7 +102,7 @@ impl NodeSources {
                 .chunk_by(|a, b| a.owner == b.owner)
                 .filter_map(|nodes| {
                     let first = nodes.first()?;
-                    let (file_id, _) = snapshot(&first.path)?;
+                    let file_id = file_id(&first.path)?;
                     let mut checkpoints = Vec::with_capacity(nodes.len().div_ceil(64));
                     let mut deltas = Vec::new();
                     for chunk in nodes.chunks(64) {
@@ -87,6 +118,8 @@ impl NodeSources {
                             write_delta(&mut deltas, node.record.checked_sub(record)?);
                             write_delta(&mut deltas, lo.checked_sub(start)?);
                             write_delta(&mut deltas, hi.checked_sub(lo)?);
+                            write_delta(&mut deltas, node.position.0);
+                            write_delta(&mut deltas, node.position.1);
                             (record, start) = (node.record, lo);
                         }
                     }
@@ -94,6 +127,23 @@ impl NodeSources {
                     Some((
                         first.owner,
                         SourceLocations {
+                            component: first.component.as_str().into(),
+                            labels: nodes
+                                .iter()
+                                .filter_map(|node| {
+                                    let handle = node.handle.as_ref()?;
+                                    Some((
+                                        node.record,
+                                        NamedNode {
+                                            handle: handle.as_str().into(),
+                                            label: smol_str::format_smolstr!(
+                                                "{}::&{handle}",
+                                                node.component
+                                            ),
+                                        },
+                                    ))
+                                })
+                                .collect(),
                             file_id,
                             module: SmolStr::new(&first.path),
                             checkpoints,
@@ -110,7 +160,11 @@ impl NodeSources {
         Some(self.0.get(&key.0)?.module.as_str())
     }
 
-    pub(crate) fn get(&self, (owner, target): (u16, u32)) -> Option<SourceSpan> {
+    pub(crate) fn get(&self, key: (u16, u32)) -> Option<SourceSpan> {
+        Some(self.location(key)?.0)
+    }
+
+    fn location(&self, (owner, target): (u16, u32)) -> Option<(SourceSpan, (usize, usize))> {
         let locations = self.0.get(&owner)?;
         let checkpoints = &locations.checkpoints;
         let next = checkpoints.partition_point(|checkpoint| checkpoint.record <= target);
@@ -127,9 +181,15 @@ impl NodeSources {
             record = record.checked_add(read_delta(&mut deltas)?)?;
             start = start.checked_add(read_delta(&mut deltas)?)?;
             let len = read_delta(&mut deltas)?;
+            let line = read_delta(&mut deltas)?;
+            let column = read_delta(&mut deltas)?;
             if record >= target {
-                return (record == target)
-                    .then(|| source_span(locations.file_id, start as usize, len as usize));
+                return (record == target).then(|| {
+                    (
+                        source_span(locations.file_id, start as usize, len as usize),
+                        (line as usize, column as usize),
+                    )
+                });
             }
         }
         None
@@ -367,7 +427,9 @@ pub(crate) fn finish_compilation<'a>(
         declarations: Arc::default(),
         host_types: output.host_types.clone(),
         material_shaders,
-        node_sources: NodeSources::new(&output.node_sources, &snapshot),
+        node_sources: Arc::new(NodeSources::new(&output.node_sources, |path| {
+            Some(snapshot(path)?.0)
+        })),
         emit_spans: output
             .emit_sources
             .iter()

@@ -245,6 +245,8 @@ struct OwnedBundle {
 }
 
 struct SourceMetadata {
+    #[cfg(feature = "source")]
+    nodes: Arc<crate::blueprint::source_compile::NodeSources>,
     globals: rustc_hash::FxHashMap<u16, smol_str::SmolStr>,
     standalone: bool,
     emit_spans: Arc<[(u32, fret_core::semantics::SourceSpan)]>,
@@ -255,15 +257,24 @@ impl FretBundle {
     pub(crate) fn with_source_metadata(
         mut self,
         modules: std::collections::BTreeMap<u16, smol_str::SmolStr>,
+        nodes: Arc<crate::blueprint::source_compile::NodeSources>,
         standalone: bool,
         emit_spans: Arc<[(u32, fret_core::semantics::SourceSpan)]>,
     ) -> Self {
         self.1 = Some(Arc::new(SourceMetadata {
             globals: modules.into_iter().collect(),
+            nodes,
             standalone,
             emit_spans,
         }));
         self
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn node_sources(
+        &self,
+    ) -> Option<&Arc<crate::blueprint::source_compile::NodeSources>> {
+        Some(&self.1.as_ref()?.nodes)
     }
 
     pub(super) fn refresh_source_metadata(&mut self, source: &Self) {
@@ -873,7 +884,10 @@ impl FretBundle {
             .fretb
             .ok_or(BundleError::Compile(output.diagnostics))?;
         let verified = VerifiedBundle::decode(&bytes, &options.mount_profile, None, |_, _| false)?;
-        let sources = if output.emit_sources.is_empty() && output.global_sources.is_empty() {
+        let sources = if output.emit_sources.is_empty()
+            && output.global_sources.is_empty()
+            && output.node_sources.is_empty()
+        {
             None
         } else {
             use std::collections::{BTreeMap, BTreeSet};
@@ -883,6 +897,12 @@ impl FretBundle {
                 .emit_sources
                 .iter()
                 .map(|source| source.path.as_str())
+                .chain(
+                    output
+                        .node_sources
+                        .iter()
+                        .map(|source| source.path.as_str()),
+                )
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .zip(0_u32..)
@@ -903,7 +923,12 @@ impl FretBundle {
                     ))
                 })
                 .collect();
+            let nodes =
+                crate::blueprint::source_compile::NodeSources::new(&output.node_sources, |path| {
+                    files.get(path).copied()
+                });
             Some(Arc::new(SourceMetadata {
+                nodes: Arc::new(nodes),
                 globals: output
                     .global_sources
                     .into_iter()

@@ -1001,9 +1001,16 @@ impl BackdropState {
         encoder: &mut wgpu::CommandEncoder,
         source: (&wgpu::Texture, &mut CaptureUploads<'_>),
         id: usize,
-        draw: BackdropDraw,
+        (draw, label): (BackdropDraw, Option<&str>),
         (target, scale, max_dimension): (RecordTarget, f32, u32),
     ) -> Result<([u32; 2], u32, u64), RenderError> {
+        let mut group;
+        let encoder = if let Some(label) = label {
+            group = EncoderDebugGroup::new(encoder, label);
+            &mut *group
+        } else {
+            encoder
+        };
         let key = draw.capture(target, scale);
         let bucket = capture_extent(key.region.size, Some(self), id, max_dimension);
         let slot = &mut self.captures[id];

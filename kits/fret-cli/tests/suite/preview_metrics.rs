@@ -354,3 +354,28 @@ fn gpu_reports_uploads_from_both_submitted_frames() {
     );
     assert_eq!(skin["metrics"]["warmed_upload_bytes"], 0);
 }
+
+#[test]
+fn inspect_reports_authored_node_origins() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("quads.fret"),
+        QUADS.replace("col {", "col &tank {"),
+    )
+    .unwrap();
+    let preview = report(
+        dir.path(),
+        &["preview", "quads.fret", "--inspect", "--json"],
+        true,
+    );
+    assert!(
+        preview["layout"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|node| node["source_origin"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Main(&tank) @ ") && s.ends_with(".fret:3:5"))),
+        "{preview}"
+    );
+}
