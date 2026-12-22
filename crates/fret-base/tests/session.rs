@@ -1,0 +1,125 @@
+use fret_base::UiSession;
+use fret_core::{
+    PointerButton, PointerId, input::PointerPhase, layout::ViewportMetrics, text::TextLayoutCache,
+};
+use fret_data::{
+    frame::SurfaceFrameInput,
+    parse_blueprint,
+    runtime::{BundleError, BundleMountOptions, FretBundle},
+};
+
+const PANEL: &str = r##"@fret(1)
+export component Panel() {
+    toggle &sound {
+        row(w: 80dp, h: 32dp, bg: #17314d) as export part trigger {
+            text("Sound", selectable: false)
+        }
+    }
+}
+"##;
+
+#[test]
+fn warmed_bundle_frames_allocate_nothing() {
+    let mut text = TextLayoutCache::new();
+    assert!(text.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
+    let mut ui = UiSession::with_text(text);
+    let bundle = FretBundle::compile_single_module(PANEL).unwrap();
+    let mut mount = ui
+        .mount_bundle(&bundle, "Panel", Default::default())
+        .unwrap();
+    assert!(
+        ui.controls()
+            .control(mount.named_node("sound").unwrap())
+            .is_some()
+    );
+
+    let mut input = SurfaceFrameInput::new(
+        mount.root(),
+        ViewportMetrics::new([160.0, 80.0]),
+        1.0,
+        0.016,
+    );
+    input.force_extract = true;
+    for _ in 0..8 {
+        assert!(ui.step_bundle(&mut mount, input).unwrap().repainted);
+    }
+    assert!(!ui.draw_list().commands().is_empty());
+
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            assert!(ui.step_bundle(&mut mount, input).unwrap().repainted);
+        }
+    });
+    assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+#[test]
+fn blueprint_mount_attaches_controls_and_routes_input() {
+    let mut ui = UiSession::default();
+    let mut mount = ui
+        .mount_blueprint(parse_blueprint(PANEL).unwrap(), "Panel", Default::default())
+        .unwrap();
+    let sound = mount.named_node("sound").unwrap();
+    assert!(ui.controls().control(sound).is_some());
+
+    let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new([160.0, 80.0]), 1.0, 0.0);
+    assert!(ui.step_blueprint(&mut mount, input).unwrap().repainted);
+    let down = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, [8.0, 8.0]);
+    let up = PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [8.0, 8.0]);
+    ui.dispatch(mount.root(), down, Default::default());
+    assert!(ui.dispatch(mount.root(), up, Default::default()).consumed);
+}
+
+#[test]
+fn steps_bundle_mounts_together_under_one_presenting_root() {
+    let mut ui = UiSession::new();
+    let alpha = ui.store_mut().path("alpha");
+    assert!(ui.store_mut().set(alpha, 1.0.into()));
+    let app = FretBundle::compile_single_module(
+        r##"@fret(1)
+extern readonly alpha: Number
+export component Parent() { col(w: .fill, h: .fill) }
+export component Child() { frame &card(w: 40dp, h: 20dp, bg: #17314d, opacity: alpha) }
+"##,
+    )
+    .unwrap();
+    let paths = [alpha];
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut parent = ui.mount_bundle(&app, "Parent", options).unwrap();
+    let mut child = ui
+        .mount_bundle(
+            &app,
+            "Child",
+            options.with(|options| options.parent = Some(parent.root())),
+        )
+        .unwrap();
+    let card = child.named_node("card").unwrap();
+    assert!(ui.store_mut().set(alpha, 0.5.into()));
+
+    let input =
+        SurfaceFrameInput::new(parent.root(), ViewportMetrics::new([160.0, 80.0]), 1.0, 0.0);
+    assert!(
+        ui.step_bundles([&mut parent, &mut child], input)
+            .unwrap()
+            .repainted
+    );
+    assert_eq!(ui.tree().style(card).unwrap().opacity, 0.5);
+    assert!(!ui.draw_list().commands().is_empty());
+}
+
+#[test]
+fn rejected_control_attachment_removes_the_new_bundle() {
+    let mut ui = UiSession::new();
+    let bundle = FretBundle::compile_single_module(PANEL).unwrap();
+    let _mount = ui
+        .mount_bundle(&bundle, "Panel", Default::default())
+        .unwrap();
+    *ui.tree_mut() = Default::default();
+
+    assert!(matches!(
+        ui.mount_bundle(&bundle, "Panel", Default::default()),
+        Err(BundleError::Mount { code: "E609", .. })
+    ));
+    assert!(ui.tree().is_empty());
+}

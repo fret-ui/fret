@@ -47,19 +47,43 @@ capability masks with `fret semver-check` before updating consumers of a skin.
 
 ## 3. Retain the mounted runtime
 
-1. **Mount once.** Allocate `UiTree`, `DataStore`, `BaseRuntime`, text and paint caches
-   and `DrawList` for the surface. Seed paths and services before mount. For source,
-   compile with `CONTROL_TAGS`, enable `MountOptions::track_changes` and call `attach`.
-   For verified binary UI use `FretBundle::mount` with `BundleMountOptions` and
-   `BaseRuntime::attach_bundle`. Flush before the first layout.
+Use one `UiSession` per independently laid-out surface. In the following example,
+`hud.fretb` contains an entry named `Hud` with no required host bindings. Enable
+the `base` and `data` features on `fret`. Retain the session and mount between frames.
+[Quickstart source](../README.md#quickstart-in-your-rust-frame-loop)
+
+```rust
+use fret::core::layout::ViewportMetrics;
+use fret::data::{frame::SurfaceFrameInput, runtime::FretBundle};
+use fret::prelude::UiSession;
+
+let mut ui = UiSession::new();
+let bundle = FretBundle::from_fretb(include_bytes!("hud.fretb"), &Default::default())?;
+let mut hud = ui.mount_bundle(&bundle, "Hud", Default::default())?;
+
+// Repeat with the current host metrics and elapsed seconds.
+let input = SurfaceFrameInput::new(hud.root(), ViewportMetrics::new(size), scale, dt);
+let frame = ui.step_bundle(&mut hud, input)?;
+// The renderer reads ui.draw_list() and ui.text(). Use frame.wake to schedule updates.
+```
+
+Engines that already own the tree, store, caches, and controllers can borrow those
+resources directly through `SurfaceFrame` and `UiSurfaceRuntime`. For custom measurement
+or staged publication within a session, borrow the same API with `ui.runtime()`.
+[Engine integration](engine-integration.md) · [UiSession API](../crates/fret-base/src/session.rs)
+
+1. **Mount once.** Seed host paths and services through `ui.store_mut()` and register fonts
+   through `ui.text_mut()`. `mount_bundle` attaches the verified entry and its controls.
+   For source tooling, parse with `fret::data::parse_blueprint` under the `source` feature,
+   then use `mount_blueprint` to mount a change-tracked, controller-attached blueprint.
 2. **Dispatch in order.** Feed events with the correct root, device, seat and pointer ID
-   to `BaseRuntime::dispatch`. Honor capture and consumption. Forward focus loss even
-   when the window stops rendering. Release held game keys when `wants_keyboard` changes.
-3. **Publish a coherent frame.** Prefer [`UiSurfaceRuntime`](../crates/fret-base/src/surface.rs)
-   for coupled publication and frame work. When driving the lower level APIs, submit
-   affected source mounts together to `DataStore::publish_frame`. For mixed or binary
-   mounts use `publish_frame_with_bundles`. Flush controller projections with `flush`
-   or `flush_bundle` and settle receipts before reading layout, semantics and paint.
+   through `ui.dispatch` or borrow the runtime to use `BaseRuntime::dispatch_for_pointer`
+   with explicit device and press credentials. Honor capture and consumption. Forward focus loss
+   even when the window stops rendering. Release held game keys when `wants_keyboard` changes.
+3. **Publish a coherent frame.** Use `step_bundles` to settle several bundle mounts in one
+   surface frame. For mixed mounts or to receive actions and settlements, use the
+   publication and frame methods on `UiSurfaceRuntime`. Settle receipts before reading
+   layout, semantics and paint.
    Consume each published action once. A rejected publication retains ingress for retry.
 4. **Reload in place.** Validate the candidate before `reload` or `reload_bundle`.
    Keep named handles and loop keys stable. The [Survivor Map](adr/0005-keyed-reconciliation.md)

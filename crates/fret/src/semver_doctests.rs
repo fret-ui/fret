@@ -1,0 +1,130 @@
+//! Downstream API contracts checked by rustdoc and the API stability test.
+
+#[cfg(feature = "compiler")]
+/// Start from the owning crate's defaults when configuring CompileOptions.
+///
+/// ```
+/// let _ = fret::compiler::CompileOptions::default();
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::compiler::CompileOptions { ..Default::default() };
+/// ```
+mod compiler {}
+
+#[cfg(feature = "core")]
+/// The public API exposes configuration defaults and read-only views.
+///
+/// ```
+/// use fret::core::{CommandProjection, CommandProjectionBuffers, DispatchOptions,
+///     KeymapBindingToken, KeymapOwnerId, NodeStyle, behaviors::{EditHistory, SaveTicket}};
+/// let _ = (NodeStyle::default(), DispatchOptions::default(), KeymapOwnerId::new());
+/// let _ = CommandProjectionBuffers::default();
+/// let mut history = EditHistory::<u32>::default();
+/// let ticket: SaveTicket = history.begin_save().unwrap();
+/// assert_eq!(ticket.revision(), history.revision());
+/// assert!(history.complete_save(ticket));
+/// fn label(row: &CommandProjection) -> &str { row.label() }
+/// fn retire(map: &mut fret::core::Keymap, token: KeymapBindingToken) { map.unbind(token); }
+/// let _ = (label, retire);
+/// ```
+///
+/// Downstream literals cannot assume a fixed set of configuration fields.
+///
+/// ```compile_fail,E0639
+/// let _ = fret::core::NodeStyle { ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::core::DispatchOptions { ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0451
+/// let _ = fret::core::behaviors::SaveTicket { request_id: 1, revision: 0 };
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn forge(t: &mut fret::core::behaviors::SaveTicket) { t.revision = 0; }
+/// ```
+///
+/// ```compile_fail,E0423
+/// let _ = fret::core::KeymapBindingToken(0);
+/// ```
+///
+/// ```compile_fail,E0423
+/// let _ = fret::core::KeymapOwnerId(0);
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(row: &fret::core::CommandProjection) { let _ = &row.action; }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(buf: &fret::core::CommandProjectionBuffers) { let _ = &buf.rows; }
+/// ```
+mod core {}
+
+#[cfg(feature = "host")]
+/// Start from the owning crate's defaults when configuring HostConfig.
+///
+/// ```
+/// let _ = fret::host::HostConfig::default();
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::host::HostConfig { ..Default::default() };
+/// ```
+mod host {}
+
+#[cfg(feature = "loader")]
+/// Start from the owning crate's defaults when configuring MountProfile.
+///
+/// ```
+/// let _ = fret::loader::MountProfile::default();
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::loader::MountProfile { ..Default::default() };
+/// ```
+mod loader {}
+
+#[cfg(feature = "render")]
+/// Build decorations from defaults and keep a wildcard arm for future profiling events.
+///
+/// ```
+/// use fret::render::{ProfileEvent, ProfileSpan, QuadDecoration};
+/// let _ = QuadDecoration::default();
+/// let event = ProfileEvent::Enter(ProfileSpan::Layout);
+/// assert!(matches!(event, ProfileEvent::Enter(_)));
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::render::QuadDecoration { ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0004
+/// use fret::render::ProfileSpan::*;
+/// fn visit(span: fret::render::ProfileSpan) {
+///     match span { Flush | Layout | Extract | Prepare | Record | Custom(_) => {} }
+/// }
+/// ```
+///
+/// ```compile_fail,E0004
+/// use fret::render::ProfileEvent::*;
+/// fn visit(event: fret::render::ProfileEvent) {
+///     match event { Enter(_) | Exit(_) => {} }
+/// }
+/// ```
+mod render {}
+
+#[cfg(feature = "wgpu")]
+/// Start from the owning crate's defaults when configuring TextureSamplerDesc.
+///
+/// ```
+/// let _ = fret::wgpu::TextureSamplerDesc::default();
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::wgpu::TextureSamplerDesc { ..Default::default() };
+/// ```
+mod wgpu {}
