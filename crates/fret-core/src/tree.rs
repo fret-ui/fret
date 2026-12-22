@@ -1308,6 +1308,18 @@ impl UiTree {
         Ok(self.insert_node(Some(parent), kind, style))
     }
 
+    /// Resolves a key only when exactly one live node in this lexical subtree matches.
+    pub fn find_unique_by_key(&self, root: NodeId, key: &str) -> Option<NodeId> {
+        let mut matches = self
+            .keyed_nodes
+            .get(key)?
+            .iter()
+            .copied()
+            .filter(|&id| self.is_lexically_within(id, root) && !self.is_exiting_subtree(id));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
     /// Finds the first keyed node in subtree order starting at `root`.
     pub fn find_by_key(&self, root: NodeId, key: &str) -> Option<NodeId> {
         if self.key(root) == Some(key) {

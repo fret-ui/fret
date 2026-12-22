@@ -8,6 +8,97 @@ use std::{
 };
 
 use thiserror::Error;
+mod prepared;
+pub use prepared::{NavigationPreparation, PreparedNavigation};
+
+/// Host edit generation, independent of the guard text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DraftRevision(u64);
+impl DraftRevision {
+    /// Wraps an edit generation.
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+    /// Returns the generation.
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+    /// Advances one generation with wraparound.
+    pub const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+/// How a back request changes history.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackPolicy {
+    /// Discard current and forward entries.
+    #[default]
+    Pop,
+    /// Preserve forward history.
+    History,
+}
+/// Consumption of a back request.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackDisposition {
+    /// Navigation committed.
+    Handled,
+    /// A leave prompt is open.
+    AwaitingConfirmation,
+    /// No movement accepted.
+    Unhandled,
+}
+/// Host verdict on a domain object.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteValidity {
+    /// The object exists.
+    Valid,
+    /// Keep the session until the object is accessible again.
+    TemporarilyUnavailable,
+    /// Delete the session.
+    Invalid,
+}
+/// Selection after domain invalidation.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InvalidRoutePolicy {
+    /// Prefer the nearest earlier survivor, then the first later one.
+    #[default]
+    NearestLiveAncestor,
+}
+/// Summary of a domain reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteReconcileOutcome {
+    removed_entries: usize,
+    previous_entry: NavigationEntryId,
+    current_entry: NavigationEntryId,
+    cancelled_pending: bool,
+    used_fallback: bool,
+}
+impl RouteReconcileOutcome {
+    /// Number of removed sessions.
+    pub const fn removed_entries(&self) -> usize {
+        self.removed_entries
+    }
+    /// Active session before reconciliation.
+    pub const fn previous_entry(&self) -> NavigationEntryId {
+        self.previous_entry
+    }
+    /// Active session after reconciliation.
+    pub const fn current_entry(&self) -> NavigationEntryId {
+        self.current_entry
+    }
+    /// Whether a deferred plan was retired.
+    pub const fn cancelled_pending(&self) -> bool {
+        self.cancelled_pending
+    }
+    /// Whether no entries survived.
+    pub const fn used_fallback(&self) -> bool {
+        self.used_fallback
+    }
+}
 
 use crate::{NodeId, UiTree, tree::next_identity};
 
@@ -136,6 +227,7 @@ impl LeaveGuard {
 /// The host resolves saved keys and IDs against the newly mounted page.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NavigationRestorableState {
+    owner: Option<(crate::TreeId, crate::SeatStamp)>,
     focused_key: Option<String>,
     focused_id: Option<String>,
     scroll_offsets: Vec<(String, [f32; 2])>,
@@ -143,6 +235,19 @@ pub struct NavigationRestorableState {
 }
 
 impl NavigationRestorableState {
+    /// Creates an empty snapshot bound to one live tree and seat generation.
+    pub fn for_seat(tree: &UiTree, seat: crate::SeatId, budget: NavigationBudget) -> Self {
+        let mut state = Self {
+            owner: Some((tree.id(), tree.seat_stamp(seat))),
+            ..Self::default()
+        };
+        state.apply_scroll_limit(budget.max_scroll_snapshots_per_entry());
+        state
+    }
+    /// Checks the originating tree and seat generation of a bound snapshot.
+    pub fn belongs_to(&self, tree: &UiTree, seat: crate::SeatId) -> bool {
+        self.owner == Some((tree.id(), tree.seat_stamp(seat)))
+    }
     /// Returns the logical focus key, if captured.
     pub fn focused_key(&self) -> Option<&str> {
         self.focused_key.as_deref()
@@ -264,6 +369,7 @@ pub struct NavigationEntry<R> {
     route: R,
     guard: LeaveGuard,
     guard_revision: u64,
+    draft_revision: DraftRevision,
     restorable: NavigationRestorableState,
 }
 
@@ -276,6 +382,7 @@ impl<R> NavigationEntry<R> {
             route,
             guard: LeaveGuard::clean(),
             guard_revision: 0,
+            draft_revision: DraftRevision::default(),
             restorable,
         }
     }
@@ -289,10 +396,20 @@ impl<R> NavigationEntry<R> {
     }
 
     fn set_guard(&mut self, guard: LeaveGuard) {
-        if self.guard != guard {
+        self.set_guard_with_revision(guard, self.draft_revision);
+    }
+    fn set_guard_with_revision(&mut self, guard: LeaveGuard, revision: DraftRevision) {
+        let edited = guard.is_dirty() && revision != self.draft_revision;
+        self.draft_revision = revision;
+        if self.guard != guard || edited {
             self.guard = guard;
             self.guard_revision = self.guard_revision.wrapping_add(1);
         }
+    }
+
+    /// Most recently reported draft revision.
+    pub const fn draft_revision(&self) -> DraftRevision {
+        self.draft_revision
     }
 
     /// Returns this entry's stable identity.
@@ -347,6 +464,17 @@ impl<R> NavigationEntryMut<'_, R> {
     /// Mutably borrows the typed route.
     pub fn route_mut(&mut self) -> &mut R {
         self.0.route_mut()
+    }
+
+    /// Installs an admitted snapshot subject to this entry's scroll limit.
+    pub fn replace_restorable(&mut self, mut state: NavigationRestorableState) {
+        state.apply_scroll_limit(
+            self.0
+                .restorable
+                .scroll_limit
+                .unwrap_or(DEFAULT_SCROLL_SNAPSHOTS),
+        );
+        self.0.restorable = state;
     }
 
     /// Edits the entry's focus and scroll snapshots with its current budget.
@@ -448,6 +576,12 @@ pub enum NavigationOutcome<R> {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum NavigationError {
+    /// A host route admission limit was reached.
+    #[error("navigation request exceeds the {0} limit")]
+    LimitExceeded(&'static str),
+    /// A reply belongs to an expired seat, surface or opening.
+    #[error("stale navigation confirmation")]
+    StaleConfirmation,
     /// A reset needs at least one route.
     #[error("navigation reset requires at least one route")]
     EmptyReset,
@@ -462,7 +596,7 @@ pub enum NavigationError {
     PendingConfirmationActive(NavigationGuardToken),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct NavigationPlan {
     retained: Range<usize>,
     cursor: usize,
@@ -626,33 +760,119 @@ impl<R> NavigationStack<R> {
         self.entries[self.cursor].set_guard(guard);
     }
 
+    /// Updates a retained guard and edit generation.
+    pub fn set_leave_guard_with_revision(
+        &mut self,
+        id: NavigationEntryId,
+        guard: LeaveGuard,
+        revision: DraftRevision,
+    ) -> bool {
+        let Some(entry) = self.entry_mut(id) else {
+            return false;
+        };
+        entry.0.set_guard_with_revision(guard, revision);
+        true
+    }
+    /// Updates the active guard, invalidating consent on every dirty edit.
+    pub fn set_current_leave_guard_with_revision(
+        &mut self,
+        guard: LeaveGuard,
+        revision: DraftRevision,
+    ) {
+        self.entries[self.cursor].set_guard_with_revision(guard, revision);
+    }
+    /// Removes deleted targets in place. Any removal retires the index-based
+    /// plan. A deleted pending destination also revokes consent.
+    pub fn reconcile_routes<F, G>(
+        &mut self,
+        mut resolve: F,
+        policy: InvalidRoutePolicy,
+        fallback: G,
+    ) -> RouteReconcileOutcome
+    where
+        F: FnMut(&R) -> RouteValidity,
+        G: FnOnce() -> R,
+    {
+        let InvalidRoutePolicy::NearestLiveAncestor = policy;
+        let previous_entry = self.current().id;
+        let count = self.entries.len();
+        let mut index = 0;
+        let mut through_cursor = 0usize;
+        self.entries.retain(|entry| {
+            let keep = resolve(&entry.route) != RouteValidity::Invalid;
+            through_cursor += usize::from(keep && index <= self.cursor);
+            index += 1;
+            keep
+        });
+        let removed_entries = count - self.entries.len();
+        let used_fallback = self.entries.is_empty();
+        if used_fallback {
+            self.entries
+                .push(NavigationEntry::new(fallback(), self.budget));
+        }
+        self.cursor = through_cursor.saturating_sub(1);
+        let cancelled_pending = self
+            .pending
+            .take_if(|pending| {
+                removed_entries != 0
+                    || match &pending.intent {
+                        NavigationIntent::Push(r) | NavigationIntent::Replace(r) => {
+                            resolve(r) == RouteValidity::Invalid
+                        }
+                        NavigationIntent::Reset(path) => {
+                            path.iter().any(|r| resolve(r) == RouteValidity::Invalid)
+                        }
+                        _ => false,
+                    }
+            })
+            .is_some();
+        RouteReconcileOutcome {
+            removed_entries,
+            previous_entry,
+            current_entry: self.current().id,
+            cancelled_pending,
+            used_fallback,
+        }
+    }
+    /// Prepares and immediately commits a permitted intent.
+    pub fn navigate(&mut self, intent: NavigationIntent<R>) -> NavigationOutcome<R> {
+        self.prepare(intent).finish()
+    }
+    /// Clears outstanding consent and bypasses leave guards.
+    pub fn force_navigate(&mut self, intent: NavigationIntent<R>) -> NavigationOutcome<R> {
+        self.prepare_force(intent).finish()
+    }
+    /// Confirms a deferred request, reissuing consent if its guards changed.
+    pub fn confirm_pending(&mut self, token: NavigationGuardToken) -> NavigationOutcome<R> {
+        self.prepare_confirm(token).finish()
+    }
+
     /// Requests navigation, deferring any change that requires confirmation.
     /// Requests made while confirmation is pending are rejected with its active token.
-    pub fn navigate(&mut self, intent: NavigationIntent<R>) -> NavigationOutcome<R> {
+    pub fn prepare(&mut self, intent: NavigationIntent<R>) -> NavigationPreparation<'_, R> {
         if let Some(pending) = &self.pending {
-            return NavigationOutcome::Rejected(NavigationError::PendingConfirmationActive(
+            return NavigationPreparation::Rejected(NavigationError::PendingConfirmationActive(
                 pending.token,
             ));
         }
         self.execute(intent, true)
     }
 
-    /// Clears any pending request and immediately applies a valid intent without leave guards.
-    pub fn force_navigate(&mut self, intent: NavigationIntent<R>) -> NavigationOutcome<R> {
-        self.pending = None;
+    /// Bypasses guards. A ready transaction clears pending on commit. Invalid or empty forced requests clear it immediately.
+    pub fn prepare_force(&mut self, intent: NavigationIntent<R>) -> NavigationPreparation<'_, R> {
         self.execute(intent, false)
     }
 
-    /// Confirms and applies the exact deferred intent. Surviving entries retain their dirty state.
+    /// Prepares to apply the exact deferred intent. Surviving entries retain their dirty state.
     /// A mismatched token leaves the pending request and history intact.
     ///
     /// If any newly dirtied entry or modified leave guard would now be exited or discarded by
     /// this intent, the old token is invalidated and a fresh confirmation request is issued
     /// instead of silently dropping unconfirmed edits.
-    pub fn confirm_pending(&mut self, token: NavigationGuardToken) -> NavigationOutcome<R> {
+    pub fn prepare_confirm(&mut self, token: NavigationGuardToken) -> NavigationPreparation<'_, R> {
         let pending = match self.take_pending(token) {
             Ok(pending) => pending,
-            Err(error) => return NavigationOutcome::Rejected(error),
+            Err(error) => return NavigationPreparation::Rejected(error),
         };
         let (blocked_entries, blocked_revisions, reason) =
             self.collect_blocked(&pending.intent, &pending.plan);
@@ -671,12 +891,14 @@ impl<R> NavigationStack<R> {
                 reason,
                 plan: pending.plan,
             });
-            return NavigationOutcome::AwaitingConfirmation {
+            return NavigationPreparation::AwaitingConfirmation {
                 token: new_token,
                 from,
             };
         }
-        self.commit(pending.intent, pending.plan)
+        let mut pending = pending;
+        let intent = mem::replace(&mut pending.intent, NavigationIntent::Pop);
+        PreparedNavigation::ready(self, intent, pending.plan.clone(), Some(pending))
     }
 
     /// Cancels the matching request while preserving history and every entry's dirty state.
@@ -731,11 +953,22 @@ impl<R> NavigationStack<R> {
         (blocked_entries, blocked_revisions, reason)
     }
 
-    fn execute(&mut self, intent: NavigationIntent<R>, guarded: bool) -> NavigationOutcome<R> {
+    fn execute(
+        &mut self,
+        intent: NavigationIntent<R>,
+        guarded: bool,
+    ) -> NavigationPreparation<'_, R> {
         let plan = match self.plan(&intent) {
             Ok(Some(plan)) => plan,
-            Ok(None) => return NavigationOutcome::NoOp,
-            Err(error) => return NavigationOutcome::Rejected(error),
+            other => {
+                if !guarded {
+                    self.pending = None;
+                }
+                return match other {
+                    Err(error) => NavigationPreparation::Rejected(error),
+                    Ok(_) => NavigationPreparation::NoOp,
+                };
+            }
         };
         if guarded {
             let (blocked_entries, blocked_revisions, reason) = self.collect_blocked(&intent, &plan);
@@ -751,10 +984,10 @@ impl<R> NavigationStack<R> {
                     reason,
                     plan,
                 });
-                return NavigationOutcome::AwaitingConfirmation { token, from };
+                return NavigationPreparation::AwaitingConfirmation { token, from };
             }
         }
-        self.commit(intent, plan)
+        PreparedNavigation::ready(self, intent, plan, None)
     }
 
     fn plan(
@@ -794,54 +1027,5 @@ impl<R> NavigationStack<R> {
             }
         };
         Ok(Some(NavigationPlan { retained, cursor }))
-    }
-
-    fn commit(
-        &mut self,
-        intent: NavigationIntent<R>,
-        plan: NavigationPlan,
-    ) -> NavigationOutcome<R> {
-        let previous = Some(self.current().id);
-        let NavigationPlan { retained, cursor } = plan;
-        match intent {
-            NavigationIntent::Push(route) => {
-                let entry = NavigationEntry::new(route, self.budget);
-                self.entries.truncate(retained.end);
-                let oldest = (retained.start != 0).then(|| self.entries.remove(0));
-                self.entries.push(entry);
-                self.cursor = cursor;
-                drop(oldest);
-            }
-            NavigationIntent::Pop => {
-                self.cursor = cursor;
-                self.entries.truncate(retained.end);
-            }
-            NavigationIntent::Replace(route) => {
-                let entry = NavigationEntry::new(route, self.budget);
-                let previous = mem::replace(&mut self.entries[cursor], entry);
-                self.entries.truncate(cursor + 1);
-                drop(previous);
-            }
-            NavigationIntent::Reset(routes) => {
-                let skip = routes.len() - (cursor + 1);
-                let entries = routes
-                    .into_iter()
-                    .skip(skip)
-                    .map(|route| NavigationEntry::new(route, self.budget))
-                    .collect();
-                let previous = mem::replace(&mut self.entries, entries);
-                self.cursor = cursor;
-                drop(previous);
-            }
-            NavigationIntent::GoBack
-            | NavigationIntent::GoForward
-            | NavigationIntent::JumpTo(_) => {
-                self.cursor = cursor;
-            }
-        }
-        NavigationOutcome::Committed {
-            previous,
-            current: self.current().id,
-        }
     }
 }

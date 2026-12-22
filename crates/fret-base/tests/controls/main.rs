@@ -33,6 +33,7 @@ mod overlay_settlement;
 mod pin_input;
 mod radial_and_tree_gestures;
 mod ranges;
+mod route_host;
 mod scrub_group;
 mod selection_commands;
 mod send_sync;

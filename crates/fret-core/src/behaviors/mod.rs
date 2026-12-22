@@ -37,9 +37,11 @@ pub use motion::{
     SpringState, TransitionSpec, rubber_band,
 };
 pub use navigation::{
-    LeaveGuard, NavigationBudget, NavigationEntry, NavigationEntryId, NavigationEntryMut,
-    NavigationError, NavigationGuardToken, NavigationIntent, NavigationOutcome,
-    NavigationRestorableState, NavigationRestorableStateMut, NavigationStack, PendingNavigation,
+    BackDisposition, BackPolicy, DraftRevision, InvalidRoutePolicy, LeaveGuard, NavigationBudget,
+    NavigationEntry, NavigationEntryId, NavigationEntryMut, NavigationError, NavigationGuardToken,
+    NavigationIntent, NavigationOutcome, NavigationPreparation, NavigationRestorableState,
+    NavigationRestorableStateMut, NavigationStack, PendingNavigation, PreparedNavigation,
+    RouteReconcileOutcome, RouteValidity,
 };
 pub use placement::{
     BehindPolicy, CollisionPolicy, FallbackStrategy, FitPlan, FitStatus, FloatingEngine,
