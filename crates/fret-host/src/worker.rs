@@ -4,7 +4,12 @@ use std::time::{Duration, Instant};
 
 pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
-#[cfg(any(target_os = "linux", feature = "external-driver", test))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "windows",
+    feature = "external-driver",
+    test
+))]
 pub(crate) fn lock_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()

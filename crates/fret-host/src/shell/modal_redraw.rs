@@ -28,7 +28,7 @@ impl ModalRedraw {
         }
         let worker = self.worker.get_or_insert_with(Worker::start);
         let (lock, changed) = &*worker.shared;
-        let mut state = lock.lock().unwrap();
+        let mut state = crate::worker::lock_recover(lock);
         state.schedule(window, deadline);
         if state.update_timer(
             |at| arm_timer(at, &worker.shared),
@@ -162,7 +162,7 @@ impl Worker {
         let waiter = shared.clone();
         let thread = thread::spawn(move || {
             let (lock, changed) = &*waiter;
-            let mut state = lock.lock().unwrap();
+            let mut state = crate::worker::lock_recover(lock);
             while !state.stopped {
                 let now = Instant::now();
                 if let Some(target) = state.take_due(now) {
@@ -170,7 +170,7 @@ impl Worker {
                     if let Some(window) = target.upgrade() {
                         window.request_redraw();
                     }
-                    state = lock.lock().unwrap();
+                    state = crate::worker::lock_recover(lock);
                     continue;
                 }
                 state.sleeping_until = if state.timer.is_none() {
@@ -179,8 +179,15 @@ impl Worker {
                     None
                 };
                 state = match state.sleeping_until {
-                    Some(at) => changed.wait_timeout(state, at - now).unwrap().0,
-                    None => changed.wait(state).unwrap(),
+                    Some(at) => {
+                        changed
+                            .wait_timeout(state, at - now)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .0
+                    }
+                    None => changed
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
                 };
             }
         });
@@ -192,14 +199,14 @@ impl Drop for ModalRedraw {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
             let (lock, changed) = &*worker.shared;
-            let mut state = lock.lock().unwrap();
+            let mut state = crate::worker::lock_recover(lock);
             if let Some((id, _)) = state.timer.take() {
                 cancel_timer(id);
             }
             state.stopped = true;
             drop(state);
             changed.notify_one();
-            let _ = worker.thread.join();
+            crate::worker::join_worker(worker.thread);
         }
     }
 }

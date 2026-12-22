@@ -33,6 +33,7 @@ pub mod services;
     not(target_arch = "wasm32"),
     any(
         target_os = "linux",
+        target_os = "windows",
         feature = "hot-reload",
         feature = "external-driver",
         test
