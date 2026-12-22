@@ -1,4 +1,4 @@
-import {companions, highlight, storyFile} from '../../assets/stories.js';
+import {companions, storyManifest} from '../../assets/stories.js';
 
 const source = document.querySelector('#source');
 const color = document.querySelector('#syntax-color');
@@ -11,7 +11,6 @@ const drawer = document.querySelector('#drawer-toggle');
 const body = document.querySelector('#drawer-body');
 const panels = [...document.querySelectorAll('.drawer-tabs button')];
 const summary = document.querySelector('#summary');
-let companionText = '';
 let current = 0;
 
 function scrollEditor() {
@@ -22,7 +21,7 @@ source.addEventListener('scroll', scrollEditor);
 new ResizeObserver(() => {
   // Match the native textarea's text viewport even with non-overlay scrollbars.
   color.style.width = source.clientWidth + 'px';
-  color.style.height = source.clientHeight + 'px';
+  color.style.height = gutter.style.height = source.clientHeight + 'px';
   scrollEditor();
 }).observe(source);
 
@@ -39,10 +38,10 @@ function selectFile(index) {
   }
   copy.disabled = true;
   viewer.textContent = 'Loading…';
-  storyFile(companions[index - 1]).then((text) => {
+  storyManifest().then(({highlighted}) => {
     if (index !== current) return;
-    companionText = text;
-    highlight(viewer, text);
+    viewer.innerHTML = highlighted[companions[index - 1]];
+    viewer.scrollTo(0, 0);
     copy.disabled = false;
   }).catch((error) => {
     if (index === current) viewer.textContent = error.message;
@@ -51,7 +50,7 @@ function selectFile(index) {
 files.forEach((button, i) => button.addEventListener('click', () => selectFile(i)));
 copy.addEventListener('click', async () => {
   try {
-    await navigator.clipboard.writeText(current ? companionText : source.value);
+    await navigator.clipboard.writeText(current ? viewer.textContent : source.value);
     copy.textContent = 'Copied';
   } catch {
     if (current) window.getSelection().selectAllChildren(viewer);

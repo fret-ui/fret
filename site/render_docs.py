@@ -4,10 +4,18 @@ from __future__ import annotations
 import posixpath
 import re
 from html import escape, unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from highlight import highlight
+
 GITHUB = 'https://github.com/fret-ui/fret'
+PRIMARY_LINKS = (
+    ('Overview', ''), ('Demos', 'demos/'), ('Gallery', 'demos/gallery/'),
+    ('Playground', 'demos/playground/'), ('Docs', 'docs/'),
+    ('API Docs', 'https://docs.rs/fret'), ('GitHub', GITHUB),
+)
 INLINE = re.compile(
     r'(?P<code>`+)(?P<literal>.+?)(?P=code)|(?P<image>!?)\[(?P<label>(?:[^\]`]|`[^`]*`)+)\]\((?P<url>[^)\s]+)\)'
     r'|\*\*(?P<strong>.+?)\*\*|(?<!\w)\*(?P<em>[^*\s](?:[^*]*?[^*\s])?)\*(?!\w)|<(?P<auto>https?://[^>]+)>'
@@ -17,27 +25,10 @@ ITEM = re.compile(r'^( *)([-*+]|\d+\.) +(.*)')
 DIVIDER = re.compile(r'^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$')
 FENCE = re.compile(r'^ *(`{3,}|~{3,})(.*)')
 ANCHOR = re.compile(r'<a id="([\w-]+)"></a>')
-TOKEN = re.compile(
-    r'(?P<string>"(?:\\.|[^"\\])*"|\'[^\'\n]*\')|(?P<comment>//[^\n]*)|(?P<number>#[a-fA-F\d]{3,8}\b|'
-    r'\b\d+(?:\.\d+)?(?:dp|px|ms|rem|fr|%)?)|(?P<name>[@$][.\w]+|\b[A-Z]\w*|\b[\w-]+(?=\s*[:=(]))|'
-    r'(?P<keyword>\b(?:export|component|extern|readonly|skin|tokens|theme|for|when|as|part|wraps|state|'
-    r'event|on|set|let|mut|use|fn|pub|impl|if|else|true|false|return|const|struct|enum|match|mod|'
-    r'cargo|rustup|git|cd|python3?|fret|test|run|build)\b|--[\w-]+)'
-)
-SHELL_TOKEN = re.compile(TOKEN.pattern.replace('//', '#'))
-
-
 def code_block(info: str, text: str) -> str:
     lang = re.split(r'[,\s]', info.strip())[0] or 'text'
-    pattern = SHELL_TOKEN if lang in ('sh', 'bash', 'toml', 'python') else TOKEN
-    chunks, last = [], 0
-    for token in pattern.finditer(text):
-        chunks.append(escape(text[last:token.start()]))
-        chunks.append(f'<span class="tok-{token.lastgroup}">{escape(token[0])}</span>')
-        last = token.end()
-    chunks.append(escape(text[last:]))
     return (f'<div class="example"><div>{escape(lang)}<button type="button">Copy</button></div>'
-            f'<pre tabindex="0"><code class="language-{escape(lang)}">{"".join(chunks)}</code></pre></div>')
+            f'<pre tabindex="0"><code class="language-{escape(lang)}">{highlight(text, lang)}</code></pre></div>')
 
 
 def cells(line: str) -> list[str]:
@@ -190,17 +181,55 @@ class Document:
         return '\n'.join(result)
 
 
+class SearchText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_endtag(self, tag):
+        if tag in ('p', 'li', 'td', 'th', 'pre', 'summary', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'):
+            self.parts.append(' ')
+
+    def handle_data(self, text):
+        self.parts.append(text)
+
+
+def search_entry(name, title, section, headings, body):
+    text = SearchText()
+    text.feed(body)
+    excerpt = ' '.join(''.join(text.parts).split())
+    if len(excerpt) > 520:
+        excerpt = excerpt[:520].rsplit(' ', 1)[0] + '…'
+    return dict(title=title, section=section, path=name,
+                headings=[['#' + slug, label] for _, slug, label in headings], excerpt=excerpt)
+
+
+def primary_nav(root, current):
+    links = []
+    for label, path in PRIMARY_LINKS:
+        active = ' aria-current="page"' if label == current else ''
+        href = path if path.startswith('https://') else root + path
+        links.append(f'<a{active} href="{href}">{label}</a>')
+    return '<nav class="nav-links" aria-label="Primary">' + ''.join(links) + '</nav>'
+
+
+def doc_section(name, sections):
+    for section, entries in sections:
+        for _, path in entries:
+            if path == name or (path.endswith('/README.md') and name.startswith(path.rsplit('/', 1)[0] + '/')):
+                return section
+    return 'Documentation'
+
+
 def layout(name, title, body, headings, sections, origin=None):
     prefix = '../' * name.count('/')
     root = prefix + '../'
-    group = 'Documentation'
+    group = doc_section(name, sections)
     nav = []
     for section, entries in sections:
         nav.append(f'<h2>{escape(section)}</h2>')
         for label, path in entries:
             active = path == name or (path in ('adr/README.md', 'plans/README.md') and name.startswith(path.split('/')[0] + '/'))
-            if active:
-                group = section
             current = ' aria-current="page"' if path == name else ' aria-current="location"' if active else ''
             nav.append(f'<a{current} href="{prefix}{path[:-3]}.html">{escape(label)}</a>')
     toc = ''.join(f'<a class="level-{level}" href="#{key}">{escape(label)}</a>'
@@ -223,10 +252,9 @@ def layout(name, title, body, headings, sections, origin=None):
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header"><div class="nav-bar wrap">
     <a class="brand" href="{root}"><img src="{root}assets/fret-icon.svg" alt="">Fret</a>
-    <nav class="nav-links" aria-label="Primary">
-      <a class="active" href="{prefix}index.html">Docs</a><a href="{root}demos/">Demos</a>
-      <a href="{root}demos/playground/">Playground</a><a class="hide-sm" href="{GITHUB}">GitHub ↗</a>
-    </nav>
+    {primary_nav(root, 'Docs')}
+    <button class="search-trigger" type="button" aria-haspopup="dialog" aria-controls="docs-search"
+      aria-keyshortcuts="Control+k Meta+k /" hidden>Search docs… <kbd aria-hidden="true">Ctrl K</kbd></button>
   </div></header>
   <div class="docs-layout wrap">
     <details class="sidebar" open><summary>Browse docs</summary>
@@ -235,6 +263,16 @@ def layout(name, title, body, headings, sections, origin=None):
     <main id="main"><div class="doc-meta"><span>{escape(group)}</span>{tools}</div>{body}</main>
     <details class="outline" open><summary>On This Page</summary><nav aria-label="On This Page">{toc}</nav></details>
   </div>
+  <dialog class="docs-search" id="docs-search" aria-labelledby="search-title" data-index="{prefix}search-index.json">
+    <div class="search-bar">
+      <label for="search-input" id="search-title" class="visually-hidden">Search documentation</label>
+      <input id="search-input" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false"
+        aria-controls="search-results" placeholder="Search docs…" autocomplete="off" autofocus>
+      <button class="search-close" type="button" aria-label="Close search">Esc</button>
+    </div>
+    <p class="search-status" role="status"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="Results"></ul>
+  </dialog>
 </body>
 </html>
 '''
@@ -246,23 +284,28 @@ def render_page(root, docs, origin, name, published, sections):
     if not lines[0].startswith('# '):
         lines.insert(0, '# ' + (Path(name).parent.name if name.endswith('/prompt.md') else Path(name).stem))
     body = doc.blocks(lines)
-    page = layout(name, doc.headings[0][2], body, doc.headings, sections, origin)
-    (docs / name).with_suffix('.html').write_text(page, encoding='utf-8')
+    title = doc.headings[0][2]
+    path = name[:-3] + '.html'
+    page = layout(name, title, body, doc.headings, sections, origin)
+    (docs / path).write_text(page, encoding='utf-8')
+    return search_entry(path, title, doc_section(name, sections), doc.headings, body)
 
 
 def render_index(docs, sections):
-    body = ['''<h1>Fret for Rust developers</h1>
+    body = ['''<h1 id="fret-for-rust-developers">Fret for Rust developers</h1>
 <p>Build a game HUD, a studio tool or a desktop app with Fret’s retained UI engine.
 Write your first component in the browser or embed the renderer in your own frame loop.</p>
 <div class="quick"><a class="btn btn-primary" href="why-fret.html">Start with Fret →</a>
 <a class="btn" href="../demos/playground/">Open playground ↗</a></div><div class="pillars">''']
-    headings = []
-    for i, (title, entries) in enumerate(sections, 1):
+    headings = [(1, 'fret-for-rust-developers', 'Fret for Rust developers')]
+    for title, entries in sections:
         key = re.sub('[^a-z]+', '-', title.lower())
         headings.append((2, key, title))
-        body.append(f'<section><small>0{i}</small><h2 id="{key}">{escape(title)}</h2>')
+        body.append(f'<section><h2 id="{key}">{escape(title)}</h2>')
         body.extend(f'<a href="{path[:-3]}.html">{escape(label)}</a>' for label, path in entries)
         body.append('</section>')
     body.append('</div>')
-    page = layout('index.html', 'Documentation', ''.join(body), headings, sections)
+    body = ''.join(body)
+    page = layout('index.html', 'Documentation', body, headings, sections)
     (docs / 'index.html').write_text(page, encoding='utf-8')
+    return search_entry('index.html', 'Fret for Rust developers', 'Documentation', headings, body)

@@ -1,7 +1,7 @@
 .flagship {
-  --demo-ink: #0b0e17;
-  --demo-panel: #141a29;
-  --demo-accent: #ff976e;
+  --demo-ink: var(--bg-code);
+  --demo-panel: var(--bg-card);
+  --demo-accent: var(--accent);
   padding-block: clamp(24px, 4vw, 48px) 48px;
 }
 .flagship-head { margin-bottom: 20px; }

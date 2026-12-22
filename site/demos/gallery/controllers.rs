@@ -2,7 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 mod host;
 
-use fret_base::CONTROL_TAGS;
+use fret_base::{CONTROL_TAGS, UiSession};
 use fret_tooling::{
     DocumentIndex,
     catalog::{ProjectCatalog, TagScope},
@@ -32,13 +32,7 @@ fn browser_controllers() {
             }
             let result = if directory == "gallery/stories" {
                 // The viewer's Rust excerpt doubles as the real mount probe.
-                host::mount_story(
-                    &source,
-                    &mut Default::default(),
-                    &mut fret_core::UiTree::new(),
-                    &mut fret_data::DataStore::new(),
-                )
-                .map(|_| ())
+                host::mount_story(&source, &mut UiSession::new()).map(|_| ())
             } else {
                 fret_data::blueprint::parse_blueprint_with_tags(&source, CONTROL_TAGS).map(|_| ())
             };

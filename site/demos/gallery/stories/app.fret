@@ -4,14 +4,14 @@
 // Gallery: App | Project settings | Edit the project name, switch guides and drag the sample range.
 
 export tokens SettingsTokens as app {
-    surface: Color = #182437
-    field: Color = #233450
-    hover: Color = #304768
-    border: Color = #6e85a5
-    ink: Color = #eef5ff
-    muted: Color = #b0c3df
-    focus: Color = #a5caff
-    accent: Color = #7db8fd
+    surface: Color = #18181b
+    field: Color = #111114
+    hover: Color = #27272a
+    border: Color = #71717a
+    ink: Color = #fafafa
+    muted: Color = #a1a1aa
+    focus: Color = #a5b4fc
+    accent: Color = #818cf8
     radius_xs: Length = 2dp
     radius_sm: Length = 4dp
     radius_dot: Length = 5dp
@@ -20,14 +20,14 @@ export tokens SettingsTokens as app {
 }
 
 export theme light for SettingsTokens {
-    surface = #edf3fb
+    surface = #fafafa
     field = #fff
-    hover = #ddeafa
-    border = #647b98
-    ink = #152942
-    muted = #3c536e
-    focus = #1d5da2
-    accent = #2466ad
+    hover = #e4e4e7
+    border = #71717a
+    ink = #18181b
+    muted = #52525b
+    focus = #4338ca
+    accent = #4f46e5
 }
 
 export theme high_contrast for SettingsTokens {

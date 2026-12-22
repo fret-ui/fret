@@ -2,7 +2,7 @@
 (doc_comment) @comment.documentation
 (block_comment) @comment
 
-(revision_header) @keyword
+(revision_header) @attribute
 (directive "@" @attribute name: _ @attribute)
 (directive_attachment "@" @attribute name: _ @attribute)
 (deprecation "@" @attribute "deprecated" @attribute)
@@ -16,7 +16,7 @@
   "keyframes" "to" "choreography" "handoff" "cue" "at" "play" "transition" "keymap" "command_context" "mask"
 ] @keyword
 
-["<=>" "<=>?" "=>" "->" "=" "?" "?." "..." "|"] @operator
+["<=>" "<=>?" "=>" "->" "=" "?" "?." "..." "|" "!"] @operator
 (binary_expression operator: _ @operator)
 (unary_expression operator: _ @operator)
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
@@ -30,24 +30,38 @@
 (escape_sequence) @string.escape
 (interpolation "{" @punctuation.special "}" @punctuation.special)
 [(number) (dimension) (percentage) (format_precision)] @number
-(color) @constant
+(color) @number.color
 [(boolean) (null)] @constant.builtin
 (slot_parameter "true" @constant.builtin)
 (fill_argument "true" @constant.builtin)
 
 ((node tag: (path (identifier) @tag.builtin .))
- (#any-of? @tag.builtin "row" "col" "flow" "grid" "stack" "frame"))
+ (#any-of? @tag.builtin "box" "row" "col" "flow" "grid" "grid_lanes" "stack" "frame"
+                        "spacer" "text" "rich_text" "rich" "text_input" "text_area" "button"
+                        "sprite" "nine_slice" "icon" "image" "scroll_view" "scroll" "viewport"
+                        "host_slot" "render_slot" "canvas" "custom"))
+((node tag: (path (type_identifier) @tag.builtin .))
+ (#any-of? @tag.builtin "TextInput" "TextArea"))
 (node tag: (path [(identifier) (type_identifier)] @tag .))
-(node tag: (path [(identifier) (type_identifier)] @namespace "::"))
+(component_declaration name: _ @tag)
+(wraps_clause controller: (path [(identifier) (type_identifier)] @tag .))
+(path [(identifier) (type_identifier)] @namespace . "::" . [(identifier) (type_identifier)])
+(name [(identifier) (type_identifier)] @namespace . "::")
 
-((named_type (name (type_identifier) @type.builtin .))
- (#eq? @type.builtin "Secret"))
+((name [(identifier) (type_identifier)] @type.builtin .)
+ (#any-of? @type.builtin "Secret" "Props" "Skin" "Bool" "Int" "u64" "Number" "Ratio" "RatioScale"
+                         "Length" "NonPercentLength" "Angle" "Duration" "Color" "Gradient" "String"
+                         "RichSpan" "RichText" "Size" "TrackSize" "List" "RowKey"))
 (root_parameter name: _ @variable.parameter "Props" @type.builtin)
 (part_capabilities "Skin" @type.builtin)
-(named_type (name (identifier) @type .))
-(discrete_type (name (identifier) @type .))
+(named_type (name [(identifier) (type_identifier)] @type .))
+(discrete_type (name [(identifier) (type_identifier)] @type .))
+(theme_declaration name: _ @type schema: (path [(identifier) (type_identifier)] @type .))
+(theme_declaration base: (path [(identifier) (type_identifier)] @type .))
 (enum_case name: _ @constant)
 (dot_variant name: _ @constant)
+(dot_variant "." @constant)
+(variant_pattern "." @constant)
 (qualified_variant (type_identifier) @constant .)
 (variant_pattern name: (identifier) @constant)
 (commit_trigger ["change" "blur" "enter"] @constant)
@@ -61,13 +75,15 @@
 (event_declaration name: _ @function)
 (const_declaration name: _ @constant)
 
-(handle "&" @punctuation.special name: _ @variable.special)
-(token_query "$" @punctuation.special)
+(handle "&" @label name: _ @label)
+(token_query "$" @variable.special)
 (token_path namespace: _ @namespace)
-(token_path schema: _ @constant)
-(token_path key: (identifier) @constant)
+(token_path schema: _ @namespace ["." "["])
+(token_path schema: _ @variable.special)
+(token_path key: _ @variable.special)
+(token_path ["." "::" "[" "]"] @variable.special)
 (import_declaration alias: _ @namespace)
-(import_item alias: (identifier) @namespace)
+(import_item alias: _ @namespace)
 (tokens_declaration alias: _ @namespace)
 
 (property name: _ @property)
