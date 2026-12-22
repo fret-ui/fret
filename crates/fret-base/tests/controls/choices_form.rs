@@ -817,11 +817,27 @@ fn settings_switch_writes_back_and_survives_reload() {
     let mut store = DataStore::new();
     let show_details = store.key::<bool>("settings.show_details");
     assert!(store.set_typed(show_details, false));
+    let nav_path = store.path("settings.nav");
+    assert!(
+        store.set(
+            nav_path,
+            UiValue::Object(std::sync::Arc::new(
+                [
+                    ("entry".into(), UiValue::U64(1)),
+                    ("route".into(), UiValue::U64(0)),
+                    ("can_back".into(), false.into()),
+                    ("pending".into(), false.into()),
+                    ("pending_reason".into(), "".into()),
+                ]
+                .into(),
+            )),
+        )
+    );
     let (mut runtime, mut tree, mut store, mut mount) =
         crate::common::mount(source, "Settings", store);
     let surface = mount.root();
-    let switch = mount.named_node("details").unwrap();
     let toggle = tree.find_by_key(surface, "details-toggle").unwrap();
+    let switch = tree.parent(toggle).unwrap();
     let status = tree.find_by_key(surface, "details-status").unwrap();
     let heading = tree.find_by_key(surface, "settings-heading").unwrap();
     let layout = || LayoutPass::new(ViewportMetrics::new([420.0, 260.0]));
