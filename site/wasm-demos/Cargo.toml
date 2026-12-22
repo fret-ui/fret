@@ -23,8 +23,17 @@ path = "src/kingdoms/main.rs"
 name = "studio_web"
 path = "src/studio/main.rs"
 
+[[bin]]
+name = "water_tracker_web"
+path = "src/water_tracker/main.rs"
+
+[[bin]]
+name = "streaming_ui_web"
+path = "src/streaming_ui/main.rs"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bytemuck = { version = "1", features = ["derive"] }
+fret-compiler = { path = "../../crates/fret-compiler" }
 fret-syntax = { path = "../../crates/fret-syntax" }
 fret-render = { path = "../../crates/fret-render" }
 fret-core = { path = "../../crates/fret-core" }
@@ -46,8 +55,12 @@ web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "HtmlCanvas
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "webgpu", "wgsl"] }
 
 [dev-dependencies]
+fret-base = { path = "../../crates/fret-base" }
+fret-compiler = { path = "../../crates/fret-compiler" }
+fret-render = { path = "../../crates/fret-render" }
+fret-syntax = { path = "../../crates/fret-syntax" }
 fret-core = { path = "../../crates/fret-core" }
-fret-data = { path = "../../crates/fret-data", default-features = false }
+fret-data = { path = "../../crates/fret-data", default-features = false, features = ["source"] }
 serde = "1"
 
 # Keep dependency optimization aligned with the root workspace.

@@ -28,7 +28,7 @@
   <main id="main" class="wrap showcase" tabindex="-1">
     <div class="showcase-head">
       <h1>Demos &amp; examples</h1>
-      <p>Explore six browser demos or run the two native showcases from a Rust checkout.</p>
+      <p>Try all 8 live, interactive demos in your browser. Filter by renderer to see what runs on your device.</p>
     </div>
     <div class="filter-bar" id="demo-filter" hidden>
       <div class="filter-options">
@@ -37,40 +37,39 @@
           <button class="pill" type="button" data-filter="all" aria-pressed="true" aria-controls="demo-grid">All</button>
           <button class="pill" type="button" data-filter="canvas2d" aria-pressed="false" aria-controls="demo-grid">Canvas2D</button>
           <button class="pill" type="button" data-filter="webgpu" aria-pressed="false" aria-controls="demo-grid">WebGPU</button>
-          <button class="pill" type="button" data-filter="native" aria-pressed="false" aria-controls="demo-grid">Native</button>
         </div>
       </div>
       <p class="filter-count" id="filter-count" role="status">8 demos</p>
     </div>
 
     <div class="grid-3" id="demo-grid">
-      <article class="demo-card native-card" id="water_tracker" data-backend="native">
-        <a class="native-preview" href="../media/water_tracker_showcase.png">
+      <article class="demo-card native-card" id="water_tracker" data-backend="both">
+        <a class="native-preview" href="./water-tracker/">
           <img src="../media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
         </a>
         <div class="demo-body">
-          <div class="demo-meta"><span class="badge badge-cyan">Native · Rust</span></div>
+          <div class="demo-meta"><span class="badge badge-cyan">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
           <h2>Pixel Art Water Tracker</h2>
-          <p>Add a glass, shake the window and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
+          <p>Add a glass, shake the tank and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
           <code>cargo run -p fret-host --example water_tracker</code>
           <div class="demo-foot">
+            <a class="btn btn-primary btn-sm" href="./water-tracker/">Open Water Tracker →</a>
             <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source ↗</a>
-            <a href="../media/water_tracker_showcase.png">Full capture ↗</a>
           </div>
         </div>
       </article>
-      <article class="demo-card native-card" id="streaming_ui" data-backend="native">
-        <a class="native-preview" href="../media/streaming_ui_showcase.png">
-          <img src="../media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming Native UI GPU capture" loading="lazy">
+      <article class="demo-card native-card" id="streaming_ui" data-backend="both">
+        <a class="native-preview" href="./streaming-ui/">
+          <img src="../media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
         </a>
         <div class="demo-body">
-          <div class="demo-meta"><span class="badge badge-cyan">Native · Rust</span></div>
-          <h2>Move Planner — Streaming Native UI</h2>
+          <div class="demo-meta"><span class="badge badge-cyan">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
+          <h2>Move Planner — Streaming UI</h2>
           <p>Drag the budget slider while the rest of the mortgage calculator streams in. Inspired by <a href="https://openai.com/index/how-we-built-intelligent-ui/">OpenAI Engineering</a>.</p>
           <code>cargo run -p fret-host --example streaming_ui</code>
           <div class="demo-foot">
+            <a class="btn btn-primary btn-sm" href="./streaming-ui/">Open Streaming UI →</a>
             <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source ↗</a>
-            <a href="../media/streaming_ui_showcase.png">Full capture ↗</a>
           </div>
         </div>
       </article>
@@ -223,7 +222,7 @@
         let visible = 0;
         for (const card of cards) {
           const supported = card.dataset.backend;
-          const matches = backend === 'all' || (backend !== 'native' && supported === 'both') || supported === backend;
+          const matches = backend === 'all' || supported === 'both' || supported === backend;
           card.hidden = !matches;
           visible += Number(matches);
         }

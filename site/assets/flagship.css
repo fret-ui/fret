@@ -64,6 +64,33 @@
   border-radius: var(--radius-sm);
   color-scheme: dark;
 }
+.live-example {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(0, var(--example-width));
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  gap: 20px clamp(24px, 4vw, 56px);
+}
+.water-tracker { --example-width: 528px; --demo-ratio: 1; --demo-accent: #ffdc58; }
+.streaming-ui { --example-width: 680px; --demo-ratio: 820 / 1220; --demo-accent: #74deb5; }
+.streaming-ui .flagship-canvas { touch-action: pan-y pinch-zoom; }
+.live-example .flagship-frame { grid-column: 2; grid-row: 1 / span 2; }
+.site-page .live-example > .example-panel { padding: 0; border: 0; }
+.live-example h1 { font-size: clamp(2rem, 4.2vw, 3.4rem); }
+.live-example .flagship-status { border-radius: var(--radius) var(--radius) 0 0; }
+.live-example .flagship-toolbar { padding-block: 14px; border-top: 0; }
+.live-example .control-group { gap: 8px; }
+.live-example .btn { padding: 8px 12px; }
+.live-example .flagship-hint { background: var(--demo-panel); border-radius: 0 0 var(--radius) var(--radius); }
+.live-example output, #telemetry { margin: 0; font: .81rem/1.5 var(--font-mono); color: var(--text); }
+.example-source { color: var(--site-text-muted); font-size: .9rem; overflow-wrap: anywhere; }
+.example-source p { margin: 0 0 6px; }
+.example-source code { display: inline-block; margin-top: 6px; }
+@media (max-width: 800px) {
+  .live-example { grid-template-columns: minmax(0, 1fr); max-width: var(--example-width); }
+  .live-example .flagship-frame { grid-column: auto; grid-row: auto; }
+}
+
 .flagship-phantom { --demo-ratio: 1152 / 704; --demo-accent: #ffc75b; }
 .flagship-phantom .flagship-frame { max-width: 1152px; }
 .flagship-kingdoms { --demo-ratio: 16 / 9; --demo-accent: #ffd275; }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Streaming UI · Fret</title>
+  <meta name="description" content="Drag a mortgage slider as soon as it appears. Keep holding it while the city comparisons arrive.">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <script type="module" src="./streaming-ui.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../">Demos</a>
+        <a href="./" aria-current="page">Streaming UI</a>
+        <a class="hide-sm" href="./relocation.fret">relocation.fret</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap flagship live-example streaming-ui" id="main" tabindex="-1">
+    <section class="example-panel" aria-labelledby="title">
+      <header class="flagship-head">
+        <h1 id="title">Streaming UI</h1>
+        <p>Drag a mortgage slider as soon as it appears. Keep holding it while the city comparisons arrive.</p>
+      </header>
+      <div class="flagship-status" role="status">
+        <span id="capability" class="badge badge-amber">Preview</span>
+        <span id="status">Live controls require JavaScript and WebAssembly.</span>
+      </div>
+      <div class="flagship-toolbar" id="controls" hidden>
+        <div class="control-group" role="group" aria-label="Streaming UI controls">
+          <button class="btn btn-primary" type="button" id="pause" data-command="replay.toggle">Pause</button>
+          <button class="btn" type="button" id="restart" data-command="replay.restart">Restart stream</button>
+          <label for="speed">Speed</label>
+          <select id="speed">
+            <option value="18">18 tok/s</option>
+            <option value="36" selected>36 tok/s</option>
+            <option value="60">60 tok/s</option>
+          </select>
+          <button class="btn" type="button" id="backend-toggle">Switch renderer</button>
+        </div>
+        <span id="telemetry"></span>
+        <span class="badge badge-green" id="drag" hidden></span>
+      </div>
+      <p class="flagship-hint" id="keys" hidden>Drag Budget, Interest rate or Down payment. Use <kbd>Tab</kbd> to focus a control, arrow keys to adjust a slider and <kbd>Esc</kbd> to return to the toolbar.</p>
+    </section>
+    <div class="flagship-frame">
+      <figure class="flagship-capture" id="fallback">
+        <img src="../../media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner with three mortgage sliders and a city comparison">
+        <figcaption>Move Planner · Native GPU capture</figcaption>
+      </figure>
+      <div class="flagship-canvas" id="surface" tabindex="0" role="application" aria-label="Move Planner mortgage calculator" aria-describedby="keys" hidden></div>
+    </div>
+    <footer class="example-source">
+      <p>Inspired by <a href="https://openai.com/index/how-we-built-intelligent-ui/">OpenAI Engineering</a>.</p>
+      <p><a href="./relocation.fret">relocation.fret</a> · <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source ↗</a></p>
+      <code>cargo run -p fret-host --example streaming_ui</code>
+    </footer>
+  </main>
+</body>
+</html>

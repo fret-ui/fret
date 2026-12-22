@@ -41,6 +41,16 @@ REQUIRED_FILES = (
     "demos/phantom-hud/index.html",
     "demos/three-kingdoms/index.html",
     "demos/studio/index.html",
+    "demos/water-tracker/index.html",
+    "demos/water-tracker/water-tracker.js",
+    "demos/water-tracker/scene.fret",
+    "demos/streaming-ui/index.html",
+    "demos/streaming-ui/streaming-ui.js",
+    "demos/streaming-ui/compiler.js",
+    "demos/streaming-ui/relocation.fret",
+    "assets/flagship.css",
+    "assets/flagship.js",
+    "assets/showcase.js",
     "assets/style.css",
     "assets/fret-icon.svg",
     "assets/fret-mono.svg",
@@ -99,6 +109,9 @@ WASM_BUNDLES = {
     "demos/phantom-hud/pkg/phantom_hud_web": 5_000_000,
     "demos/three-kingdoms/pkg/three_kingdoms_web": 5_050_000,
     "demos/studio/pkg/studio_web": 480_000,
+    # Release + wasm-bindgen gzip before wasm-opt: 5,457,049 and 5,659,140 bytes.
+    "demos/water-tracker/pkg/water_tracker_web": 6_000_000,
+    "demos/streaming-ui/pkg/streaming_ui_web": 6_230_000,
 }
 BUILD_FLAG = {b"export const hasWasm = false;\n": False, b"export const hasWasm = true;\n": True}
 WASM_HEADER = b"\0asm\x01\x00\x00\x00"
@@ -112,11 +125,25 @@ class Page(HTMLParser):
         self.anchors: set[str] = set()
         self.images: list[str] = []
         self.links: list[tuple[int, str]] = []
+        self.showcase: str | None = None
+        self.card_links: dict[str, set[str]] = {}
+        self.card_images: dict[str, set[str]] = {}
+        self.primary: dict[str, str] = {}
         self.fret_snippets: list[tuple[str, list[str]]] = []
         self.in_fret_snippet = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         line, _ = self.getpos()
+        attributes = dict(attrs)
+        if tag == "article" and attributes.get("id") in SHOWCASES and attributes.get("data-backend") == "both":
+            self.showcase = attributes["id"]
+        if self.showcase:
+            if tag == "a" and (href := attributes.get("href")):
+                self.card_links.setdefault(self.showcase, set()).add(href)
+                if "btn-primary" in (attributes.get("class") or "").split():
+                    self.primary[self.showcase] = href
+            if tag == "img" and (src := attributes.get("src")):
+                self.card_images.setdefault(self.showcase, set()).add(src)
         for attr, value in attrs:
             if value is None:
                 continue
@@ -142,6 +169,8 @@ class Page(HTMLParser):
                         remaining = remaining.partition(",")[2]
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "article":
+            self.showcase = None
         if tag == "code":
             self.in_fret_snippet = False
 
@@ -282,6 +311,10 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "demos/playground/index.html": {"preset", "gallery-presets", "source", "apply", "diagnostics"},
         "demos/index.html": {"demo-grid", *SHOWCASES},
         "index.html": {"showcases", *SHOWCASES},
+        "demos/water-tracker/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
+                                           "add", "undo", "reset", "shake", "motion", "volume"},
+        "demos/streaming-ui/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
+                                         "pause", "restart", "speed", "telemetry", "drag"},
     }
     for name, required in anchors.items():
         if page := pages.get(name):
@@ -301,12 +334,22 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         if path := files.get(media):
             if path.stat().st_size > 350_000 or not path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
                 errors.append(f"Invalid or oversized PNG {media}")
-        for name, prefix in (("index.html", "./"), ("demos/index.html", "../")):
+        slug = key.replace("_", "-")
+        repo = f"https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/{key}"
+        source = "scene.fret" if key == "water_tracker" else "relocation.fret"
+        if path := files.get(f"demos/{slug}/{source}"):
+            if path.read_bytes() != (README.parent / "crates/fret-host/examples" / key / source).read_bytes():
+                errors.append(f"Source mismatch for {slug}/{source}")
+        demo = f"demos/{slug}/index.html"
+        if page := pages.get(demo):
+            targets = {url for _, url in page.links}
+            if "../../" + media not in page.images or not {repo, credit, f"./{source}", f"./{slug}.js"} <= targets:
+                errors.append(f"Missing preview, player, source or attribution in {demo}")
+        for name, prefix, link in (("index.html", "./", f"./demos/{slug}/"), ("demos/index.html", "../", f"./{slug}/")):
             if page := pages.get(name):
-                targets = {url for _, url in page.links}
-                repo = f"https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/{key}"
-                if prefix + media not in page.images or not {repo, credit} <= targets:
-                    errors.append(f"Missing {key} capture, source or attribution in {name}")
+                if (page.primary.get(key) != link or prefix + media not in page.card_images.get(key, set())
+                        or not {repo, credit} <= page.card_links.get(key, set())):
+                    errors.append(f"Missing {key} live link, capture, source or attribution in {name}")
     for name in ("best-practices.md", "recipes.md"):
         if path := files.get("docs/authoring/" + name):
             if "Fret Best Practices" in path.read_text(encoding="utf-8").splitlines()[:3]:

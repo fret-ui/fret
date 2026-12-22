@@ -375,6 +375,7 @@ dependencies = [
  "bytemuck",
  "fret-base",
  "fret-canvas",
+ "fret-compiler",
  "fret-core",
  "fret-cpu",
  "fret-data",

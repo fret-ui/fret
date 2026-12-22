@@ -67,6 +67,8 @@ DOC_SECTIONS = (
 )
 DEMOS = (
     ("Live WASM demos", "demos/"),
+    ("Pixel Art Water Tracker", "demos/water-tracker/"),
+    ("Move Planner — Streaming UI", "demos/streaming-ui/"),
     ("Hot-reload playground", "demos/playground/"),
     ("Interactive component gallery", "demos/gallery/"),
     ("3D embedded sandbox", "demos/sandbox/"),
@@ -75,6 +77,8 @@ DEMOS = (
     ("Studio workbench", "demos/studio/"),
 )
 PLAYER_BUNDLES = (
+    ("water-tracker", "water_tracker_web"),
+    ("streaming-ui", "streaming_ui_web"),
     ("playground", "fret_web_player"),
     ("phantom-hud", "phantom_hud_web"),
     ("three-kingdoms", "three_kingdoms_web"),
@@ -116,6 +120,9 @@ def copy_assets(out_dir: Path) -> None:
         copy_file(ROOT / "examples" / name, out_dir / "demos/sandbox" / name)
     for demo, name in (("phantom-hud", "phantom_hud.fret"), ("three-kingdoms", "three_kingdoms_menu.fret")):
         copy_file(ROOT / "examples" / name, out_dir / "demos" / demo / name)
+    for example, name in (("water_tracker", "scene.fret"), ("streaming_ui", "relocation.fret")):
+        copy_file(ROOT / "crates/fret-host/examples" / example / name,
+                  out_dir / "demos" / example.replace("_", "-") / name)
 
 
 def build_kingdoms_sprites(out_dir: Path) -> None:

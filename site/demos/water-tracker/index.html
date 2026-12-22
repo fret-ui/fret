@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Water Tracker · Fret</title>
+  <meta name="description" content="Stir the pond or shake the tank. Watch the digits tilt and change color where the waterline crosses them.">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <script type="module" src="./water-tracker.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../">Demos</a>
+        <a href="./" aria-current="page">Water Tracker</a>
+        <a class="hide-sm" href="./scene.fret">scene.fret</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap flagship live-example water-tracker" id="main" tabindex="-1">
+    <section class="example-panel" aria-labelledby="title">
+      <header class="flagship-head">
+        <h1 id="title">Water Tracker</h1>
+        <p>Stir the pond or shake the tank. Watch the digits tilt and change color where the waterline crosses them.</p>
+      </header>
+      <div class="flagship-status" role="status">
+        <span id="capability" class="badge badge-amber">Preview</span>
+        <span id="status">Live controls require JavaScript and WebAssembly.</span>
+      </div>
+      <div class="flagship-toolbar" id="controls" hidden>
+        <div class="control-group" role="group" aria-label="Water Tracker controls">
+          <button class="btn btn-primary" type="button" id="shake" data-command="shake">Shake tank</button>
+          <button class="btn" type="button" id="add" data-command="add">+ 250 ml</button>
+          <button class="btn" type="button" id="undo" data-command="undo">Undo</button>
+          <button class="btn" type="button" id="reset" data-command="reset">Reset</button>
+          <button class="btn" type="button" id="motion" data-command="motion" aria-pressed="false">Reduced motion</button>
+          <button class="btn" type="button" id="backend-toggle">Switch renderer</button>
+        </div>
+        <output id="volume" aria-label="Water logged"></output>
+      </div>
+      <p class="flagship-hint" id="keys" hidden>Move over the water to stir. Right-drag or hold <kbd>Shift</kbd> and drag to tilt. With the tank focused, press <kbd>Space</kbd> or <kbd>Enter</kbd> to pour, <kbd>Backspace</kbd> to undo and <kbd>R</kbd> to reset.</p>
+    </section>
+    <div class="flagship-frame">
+      <figure class="flagship-capture" id="fallback">
+        <img src="../../media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel art tank with a two-tone water counter">
+        <figcaption>Water Tracker · Native GPU capture</figcaption>
+      </figure>
+      <div class="flagship-canvas" id="surface" tabindex="0" role="application" aria-label="Interactive water tank" aria-describedby="keys" hidden></div>
+    </div>
+    <footer class="example-source">
+      <p>Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
+      <p><a href="./scene.fret">scene.fret</a> · <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source ↗</a></p>
+      <code>cargo run -p fret-host --example water_tracker</code>
+    </footer>
+  </main>
+</body>
+</html>

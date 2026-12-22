@@ -210,13 +210,129 @@ fn studio_scene() -> String {
     source.source
 }
 
+// Keep the native mount, input, masked odometers and volume bindings. Browser gestures
+// supply impulses directly, so neither the OS window nor its Instant samples are needed.
+fn water_tracker(out: &Path) {
+    let mut tracker = Example::read("water_tracker/mod.rs");
+    tracker.take_before("mod capture;", "use std::time");
+    tracker.replace("{Duration, Instant}", "Duration");
+    tracker.take_before("pub use capture::capture;", "pub type Result");
+    tracker.replace("    inertia: pond::WindowInertia,", "");
+    tracker.replace("            inertia: Default::default(),", "");
+    tracker.take_before("    fn on_window_moved(", "    fn dispatch(");
+    tracker.take_before("    fn new()", "        let source =");
+    tracker.replace(
+        "        let source =",
+        "    fn new(text: TextLayoutCache) -> Result<Self> {\n        let source =",
+    );
+    tracker.take_before("        let mut text =", "        let mut tracker =");
+    tracker.replace("            pond,", "            pond: Pond::new(),");
+    tracker.replace("include_str!(\"scene.fret\")", "SCENE");
+    tracker.truncate_before("#[cfg(test)]");
+    fs::write(out.join("tracker.rs"), tracker.source).unwrap();
+}
+
+fn streaming_ui(out: &Path) {
+    let mut planner = Example::read("streaming_ui/mod.rs");
+    planner.take_before("mod capture;", "use std::");
+    planner.take_before("    InputEvent,", "NodeId, PathId");
+    planner.replace("UiAction, ", "");
+    planner.take_before("    frame::SurfaceFrameInput,", "    runtime::");
+    planner.take_before("use fret_host::", "use fret_syntax::");
+    planner.replace("pub use capture::capture;", "");
+    planner.replace("include_str!(\"relocation.fret\")", "RELOCATION");
+    planner.truncate_before("    fn fail(");
+    planner.source.push_str("}\n");
+    // The native compiler thread becomes a module worker. The UI still owns the
+    // token clock, mount options, reconciliation and action handling.
+    planner.take_before("    compiler: StreamingCompiler", "    boundaries: Vec");
+    planner.take_before(
+        "            compiler: compiler()?",
+        "            boundaries:",
+    );
+    planner.take_before("        let mut text =", "        let mut planner =");
+    planner.replace("fn new()", "fn new(text: TextLayoutCache)");
+    planner.replace("output: &CompileOutput", "bytes: &[u8]");
+    planner.take_before("        if !output", "            &Default::default(),");
+    planner.replace(
+        "            &Default::default(),",
+        "        let bundle = FretBundle::from_fretb(bytes, &Default::default(),",
+    );
+    planner.take_before("    fn push_next(", "    fn status(");
+    planner.take_before(
+        "        if self.error.is_none()",
+        "        if self.playing &&",
+    );
+    planner.replace(
+        "changed |= self.push_next(ui)?;",
+        "self.cursor += 1; changed = true;",
+    );
+    planner.take_before(
+        "                self.compiler = compiler()?",
+        "                self.cursor = 0;",
+    );
+    planner.replace("Complete · native UI", "Complete");
+    // The web toolbar has three speeds. Keep the authored replay button in sync.
+    planner.replace("fast: bool,", "speed: u32,");
+    planner.replace("fast: false,", "speed: 36,");
+    planner.replace("if self.fast { 60 } else { 30 }", "self.speed");
+    planner.replace(
+        "self.fast.into()",
+        "format!(\"{} tokens/s\", self.speed).into()",
+    );
+    planner.replace(
+        "self.fast = !self.fast",
+        "self.speed = match self.speed { 18 => 36, 36 => 60, _ => 18 }",
+    );
+    fs::write(out.join("planner.rs"), planner.source).unwrap();
+    let mut chrome = Example::read("streaming_ui/chrome.fret");
+    chrome.replace("fast: Bool", "speed_label: String");
+    chrome.replace("fast ? \"60 tokens/s\" : \"30 tokens/s\"", "speed_label");
+    fs::write(out.join("chrome.fret"), chrome.source).unwrap();
+
+    let mut stream = Example::read("streaming_ui/stream.rs");
+    stream.take_before("use std::{", "pub struct Snapshot");
+    stream.take_before("pub struct NativeStream", "pub fn snapshot(");
+    stream.truncate_before("fn compile(");
+    fs::write(out.join("snapshot.rs"), stream.source).unwrap();
+
+    // Package the same registry snapshot for host tests and WASM. Inter comes from
+    // the shared site font so it is cached independently of the module.
+    let mut files = Vec::new();
+    for name in ["fret-ui-app", "fret-ui-icons"] {
+        let root = format!("registries/{name}");
+        println!("cargo:rerun-if-changed=../../{root}");
+        registry_files(&root, &mut files);
+    }
+    files.sort_unstable();
+    fs::write(out.join("registry.rs"), format!("&[{}]", files.join(",\n"))).unwrap();
+}
+
+fn registry_files(directory: &str, files: &mut Vec<String>) {
+    for entry in fs::read_dir(Path::new("../..").join(directory)).unwrap() {
+        let entry = entry.unwrap();
+        let path = format!("{directory}/{}", entry.file_name().to_str().unwrap());
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            registry_files(&path, files);
+        } else if kind.is_file()
+            && !path.ends_with("/InterVariable.ttf")
+            && !path.ends_with(".lock")
+        {
+            files.push(format!(r#"({path:?}, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", {path:?})))"#));
+        }
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    let out = env::var_os("OUT_DIR").expect("Cargo output directory");
+    let out = Path::new(&out);
+    water_tracker(out);
+    streaming_ui(out);
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
         return;
     }
-    let out = env::var_os("OUT_DIR").expect("Cargo output directory");
-    let out = Path::new(&out);
 
     let mut phantom = game_state(
         "phantom_hud/hud.rs",
