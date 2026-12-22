@@ -228,6 +228,7 @@ impl Session {
             policy
                 .allow_read(SHIELD_PATH)
                 .allow_read(PRIVATE_PATH)
+                .allow_read(TRACE_ADAPTER)
                 .allow_read(TRACE_TOP_PATH);
             grant_assets(&mut policy);
             policy

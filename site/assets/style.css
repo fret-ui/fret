@@ -1,5 +1,8 @@
 /* Fret Official Site — Precision Studio Dark Theme (aligned with assets/fret-icon.svg) */
+@font-face { font-family: Inter; src: url('./fonts/InterVariable.ttf') format('truetype'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'JetBrains Mono'; src: url('./fonts/JetBrainsMonoVariable.ttf') format('truetype'); font-weight: 100 800; font-display: swap; }
 :root {
+  color-scheme: dark;
   --bg: #0b0d14;
   --bg-elevated: #121622;
   --bg-card: #161b29;
@@ -29,6 +32,17 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+* { scrollbar-width: thin; scrollbar-color: #46526b #10141f; }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #10141f; }
+::-webkit-scrollbar-thumb { background: #46526b; border-radius: 6px; border: 2px solid #10141f; }
+::-webkit-scrollbar-thumb:hover { background: #667797; }
+.docs, .workbench {
+  --font-sans: Inter, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  --cyan: #69deed;
+  font-family: var(--font-sans);
+}
 [hidden] { display: none !important; }
 
 html {

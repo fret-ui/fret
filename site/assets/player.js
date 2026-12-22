@@ -270,13 +270,18 @@ export class PlayerView {
   bindInput() {
     const surface = this.surface;
     const ime = this.ime;
+    // Fixed viewports can shrink to fit a narrow pane. Input uses logical pixels.
+    const coordinates = (event) => {
+      const rect = surface.getBoundingClientRect();
+      return [(event.clientX - rect.left) * surface.clientWidth / rect.width,
+        (event.clientY - rect.top) * surface.clientHeight / rect.height];
+    };
     const pointer = (event, phase, xy = [], delta = [], button = event.button) =>
       this.player.pointer(event.pointerType, event.pointerId, phase, button, xy, delta);
     for (const phase of ['pointerdown', 'pointermove', 'pointerup']) {
       surface.addEventListener(phase, (event) => {
         if (!this.active) return;
-        const rect = surface.getBoundingClientRect();
-        const xy = [event.clientX - rect.left, event.clientY - rect.top];
+        const xy = coordinates(event);
         const prior = this.pointers.get(event.pointerId);
         const delta = prior ? xy.map((value, axis) => value - prior.xy[axis]) : [0, 0];
         if (phase === 'pointerdown' && !surface.contains(document.activeElement)) surface.focus({preventScroll: true});
@@ -309,9 +314,8 @@ export class PlayerView {
     }
     surface.addEventListener('wheel', (event) => {
       if (!this.active) return;
-      const rect = surface.getBoundingClientRect();
-      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-      if (this.player.wheel(event.clientX - rect.left, event.clientY - rect.top,
+      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? surface.clientHeight : 1;
+      if (this.player.wheel(...coordinates(event),
         event.deltaX * units, event.deltaY * units, modifiers(event))) event.preventDefault();
     }, {passive: false});
     surface.addEventListener('contextmenu', (event) => event.preventDefault());
