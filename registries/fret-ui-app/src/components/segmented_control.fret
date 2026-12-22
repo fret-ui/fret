@@ -38,8 +38,8 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
     }
     when .checked && !.pressed && !.disabled {
         bg: $AppTokens.surface.raised
-        color: $AppTokens.accent.primary
-        border_color: $AppTokens.border.strong
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.border.subtle
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
         when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.75) }
         when $AppTokens.contrast.high || .high_contrast {
@@ -73,30 +73,29 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
         when !.checked { bg: $AppTokens.surface.elevated }
         when $AppTokens.contrast.high || .high_contrast {
             border_style: .dashed
-            border_color: $AppTokens.border.strong
+            border_color: $AppTokens.text.primary
         }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     ...FocusSkin(invalid: invalid)
     when .focus_visible && !.disabled && !.pressed { box_shadow: null }
     when .focus_visible && .checked && !.disabled && !.pressed {
-        box_shadow: { color: $AppTokens.border.strong, spread: 2px, inset: true }
+        box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         when $AppTokens.contrast.high || .high_contrast {
             box_shadow: { color: $AppTokens.text.on_accent, spread: 2px, inset: true }
         }
     }
 }
 
+// Move the pill's inset highlight with the selection without adding an underline.
 skin SelectionMark {
-    w: 100%
-    h: 2dp
-    anchor: .bottom_center
-    margin_bottom: min(0dp, 1dp - $AppDensityTokens.control.pad_y)
+    size: 100%
+    anchor: .center
     display: .none
     hit: .none
     a11y: .decorative
-    bg: $AppTokens.accent.primary
-    radius: $AppTokens.radius.pill
+    radius: $AppTokens.radius.xs
+    box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.rim.highlight }
     when .checked && !.disabled { display: .auto }
 }
 
@@ -151,7 +150,7 @@ export component SegmentedControl(
                     if $AppTokens.contrast.high || $env.prefers_high_contrast {
                         frame(key: "segment_selection", skin: SelectionMark)
                             @visual_from(&seg, .checked, .disabled, .pressed) {
-                            when !.pressed { bg: $AppTokens.text.on_accent }
+                            when .checked { box_shadow: null }
                         }
                     } else {
                         frame(key: "segment_selection", skin: SelectionMark)

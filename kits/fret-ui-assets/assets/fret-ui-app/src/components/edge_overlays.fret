@@ -1,7 +1,9 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, AppControl } from "./button.fret"
+import { Icons } from "@fret_ui/icons"
+
+import { AppTextSkin, AppControl, CloseButtonSkin } from "./button.fret"
 
 import {
     modal_scrim,
@@ -177,7 +179,13 @@ component EdgePanel(
             gap: $AppTokens.space.md,
             display: side_swipe ? .auto : .contents,
         ) {
-            text &edge_title(title, skin: OverlayTitleSkin, selectable: false)
+            row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
+                text &edge_title(title, w: 1fr, skin: OverlayTitleSkin, selectable: false)
+                row(skin: CloseButtonSkin(coarse: $env.pointer_coarse), a11y_label: close_label)
+                    as export part close: Skin<Paint, Typography> {
+                    icon($Icons.close, size: 14dp, a11y: .decorative)
+                }
+            }
             scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain)
                 as export part body: Skin<Paint> {
                 if description != "" && description != title {
@@ -189,10 +197,6 @@ component EdgePanel(
                     )
                 }
                 slot
-            }
-            row(skin: AppControl(coarse: $env.pointer_coarse), a11y_label: close_label)
-                as export part close: Skin<Paint, Typography> {
-                text(close_label, selectable: false)
             }
         }
         if side_swipe && !handle_start {

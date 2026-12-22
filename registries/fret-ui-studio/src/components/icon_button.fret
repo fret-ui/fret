@@ -23,9 +23,9 @@ export(package) skin StudioButtonSkin {
     pad_start: $StudioTokens.space.lg
     pad_end: $StudioTokens.space.lg
     gap: $StudioTokens.space.sm
-    radius: $StudioTokens.radius.sm
+    radius: $StudioTokens.radius.md
     corner_smoothing: $StudioTokens.radius.smoothing
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.default }
     bg: $StudioTokens.surface.control
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
@@ -103,6 +103,7 @@ export component IconButton(
 
 export(package) component StudioAction(
     label: String,
+    selected: Bool = false,
     icon: AssetRef<Icon>? = null,
     icon_name: String? = null,
     disabled: Bool = false,
@@ -132,7 +133,9 @@ export(package) component StudioAction(
         text(
             label,
             truncate: true,
-            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            color: disabled ? $StudioTokens.text.disabled : (
+                selected ? $StudioTokens.accent.text : $StudioTokens.text.primary
+            ),
             selectable: false,
         )
     }

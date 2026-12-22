@@ -43,7 +43,9 @@ export skin FieldSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
-    when .hover && !.disabled && !.focused { border_color: $AppTokens.border.focus }
+    box_shadow: { offset_y: 1dp, blur: 2dp, color: with_alpha($AppTokens.shadow.overlay, 0.08) }
+    when $AppTokens.contrast.high || .high_contrast { box_shadow: null }
+    when .hover && !.disabled && !.focused { border_color: $AppTokens.border.strong }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
     when .focused && !.disabled {

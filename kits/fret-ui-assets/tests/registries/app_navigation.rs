@@ -744,7 +744,11 @@ export component Fixture() {{
             assert_eq!(unsel_style.border_width, 1.0, "{theme_name}/{name}");
             assert_eq!(
                 sel_style.border_color,
-                palette("$border.strong"),
+                palette(if high_contrast {
+                    "$border.strong"
+                } else {
+                    "$border.subtle"
+                }),
                 "{theme_name}/{name}"
             );
 
@@ -782,7 +786,7 @@ export component Fixture() {{
                 );
                 assert_eq!(
                     sel_style.text_color,
-                    palette("$accent.primary"),
+                    palette("$text.primary"),
                     "{theme_name}/{name}"
                 );
                 // Static unfocused checked card must not carry a heavy 2px inset double border.

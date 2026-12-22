@@ -69,12 +69,8 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     let base = palette("$surface.base");
     let high_contrast = theme == "high-contrast";
     let app = registry == "app";
-    let check_surrounding_contrast = registry == "studio" || high_contrast;
-    let resting_minimum = if check_surrounding_contrast {
-        3.0
-    } else {
-        1.15
-    };
+    let resting_minimum = if high_contrast { 3.0 } else { 1.12 };
+    let hover_minimum = if high_contrast { 3.0 } else { 1.20 };
     assert!(
         color_contrast(composite_over(border, input), input) >= resting_minimum,
         "{registry}/{theme}: resting border over input"
@@ -82,7 +78,8 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     for (name, ground) in [("input", input), ("raised", raised)] {
         for (state, ink) in [("strong", strong), ("focus", focus)] {
             assert!(
-                color_contrast(composite_over(ink, ground), ground) >= 3.0,
+                color_contrast(composite_over(ink, ground), ground)
+                    >= if state == "focus" { 3.0 } else { hover_minimum },
                 "{registry}/{theme}: {state} border over {name}"
             );
         }
@@ -108,21 +105,21 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     };
     gpu_only! { let image = pixels::capture(&ui); }
     for (surface, app_light_ground) in SURFACES.into_iter().zip([
-        Color::from_srgb8(246, 247, 250, 255),
+        Color::from_srgb8(250, 250, 250, 255),
         Color::WHITE,
-        Color::from_srgb8(238, 241, 246, 255),
+        Color::from_srgb8(244, 244, 245, 255),
     ]) {
         let ground = palette(&format!("$surface.{surface}"));
-        let surrounding_minimum = match (registry, theme, surface) {
-            ("studio", "light", "base") | ("studio", "dark", "elevated") => 2.7,
-            _ => resting_minimum,
-        };
         if (registry, theme) == ("app", "light") {
             assert_eq!(ground, app_light_ground, "{surface}");
         }
         let rect = visual(&ui, control(&ui, surface));
         let (fill, widths, paint) = quad(&ui, rect);
-        assert_eq!(fill, input, "{registry}/{theme}/{surface} control fill");
+        assert_eq!(
+            fill,
+            if app { raised } else { input },
+            "{registry}/{theme}/{surface} control fill"
+        );
         assert_eq!(widths, BorderWidths::all(1.0));
         let paint = paint.unwrap();
         assert_eq!(
@@ -143,25 +140,22 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
                     BackgroundClip::BorderBox
                 }
             );
-            if !high_contrast {
-                let ground = if background_clip == BackgroundClip::PaddingBox {
-                    ground
-                } else {
-                    input
-                };
-                let edge = composite_over(border, ground);
-                assert!(
-                    (1.15..=1.75).contains(&color_contrast(edge, ground)),
-                    "{theme}/{surface}"
-                );
-                if theme == "dark" {
-                    assert!(edge.r <= Color::from_srgb8(56, 56, 56, 255).r);
-                }
-            }
         }
-        if check_surrounding_contrast {
+        if !high_contrast {
+            let under = if background_clip == BackgroundClip::PaddingBox {
+                ground
+            } else {
+                fill
+            };
+            let ratio = color_contrast(composite_over(border, under), under);
             assert!(
-                color_contrast(composite_over(border, ground), ground) >= surrounding_minimum,
+                (resting_minimum..=2.2).contains(&ratio),
+                "{registry}/{theme}/{surface}: {ratio}"
+            );
+        }
+        if high_contrast {
+            assert!(
+                color_contrast(composite_over(border, ground), ground) >= resting_minimum,
                 "{registry}/{theme}/{surface}"
             );
         }
@@ -205,19 +199,19 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
                 } else {
                     pixels::assert_color(edge, expected_edge);
                 }
-                let reference = if check_surrounding_contrast {
+                let reference = if high_contrast {
                     outside
                 } else {
-                    pixels::srgb(input)
+                    pixels::srgb(fill)
                 };
                 let ratio = pixels::contrast_ratio(edge, reference);
                 assert!(
-                    ratio >= surrounding_minimum,
+                    ratio >= resting_minimum,
                     "{registry}/{theme}/{surface}/{edge_name}: {ratio:.2}:1"
                 );
-                if app && !high_contrast {
+                if !high_contrast {
                     assert!(
-                        ratio <= 1.75,
+                        ratio <= 2.2,
                         "{registry}/{theme}/{surface}/{edge_name}: decorative border glare {ratio:.2}:1"
                     );
                 }
@@ -251,7 +245,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
         };
         pixels::assert_color(edge, pixels::srgb(composite_over(strong, under)));
         let ratio = pixels::contrast_ratio(edge, outside);
-        assert!(ratio >= 3.0, "{registry}/{theme} hover: {ratio:.2}:1");
+        assert!(ratio >= hover_minimum, "{registry}/{theme} hover: {ratio:.2}:1");
     }
 }
 

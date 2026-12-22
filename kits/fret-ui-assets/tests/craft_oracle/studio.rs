@@ -962,7 +962,7 @@ export component Scene() {
 }
 
 #[test]
-fn studio_checked_toggle_edges_contrast_on_hover() {
+fn studio_checked_toggle_icons_contrast_on_hover() {
     let source = r#"@fret(1)
 import { DevTools, ToggleButton, PALETTE } from "@fret_ui/studio"
 import { Icons } from "@fret_ui/icons"
@@ -993,8 +993,12 @@ export component Scene() {
                     .contains(PseudoState::CHECKED | PseudoState::HOVERED)
             );
             let style = ui.tree.style(node).unwrap();
-            let ratio = craft_harness::contrast_over(style.border_color, style.background);
+            let icon = ui.tree.children(node)[0];
+            let ratio = craft_harness::contrast_over(ui.tree.node_foreground(icon), style.background);
             assert!(ratio >= 3.0, "{palette} {label} {ratio}");
+            if palette == "studio_high_contrast" {
+                assert!(craft_harness::contrast_over(style.border_color, style.background) >= 3.);
+            } else if label == "Pinned" { assert_eq!(style.border_color.a, 0.); } else { assert!(craft_harness::contrast_over(style.border_color, style.background) >= 3.); }
         }
     }
 }

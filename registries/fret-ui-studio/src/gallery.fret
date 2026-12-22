@@ -246,15 +246,19 @@ export component GalleryDensityPicker(inout density: GalleryDensity = .Standard)
     flow(
         wrap: true,
         gap: $StudioTokens.space.xs,
+        pad: 2dp,
+        bg: $StudioTokens.surface.track,
+        radius: $StudioTokens.radius.md,
         role: .group,
         a11y_label: t("fret-ui-studio-gallery-density"),
     ) {
         for choice in densities key choice.id {
             StudioAction(
                 label: choice.label,
+                selected: density == choice.id,
                 bg: density == choice.id ? $StudioTokens.accent.subtle : #0000,
                 border_width: 1px,
-                border_color: density == choice.id ? $StudioTokens.border.control : #0000,
+                border_color: $StudioTokens.high_contrast && density == choice.id ? $StudioTokens.border.strong : #0000,
             ) {
                 on activate => set density = choice.id
             }
@@ -337,15 +341,19 @@ export component Gallery(
             flow(
                 wrap: true,
                 gap: $StudioTokens.space.xs,
+                pad: 2dp,
+                bg: $StudioTokens.surface.track,
+                radius: $StudioTokens.radius.md,
                 role: .group,
                 a11y_label: t("fret-ui-studio-gallery-theme"),
             ) {
                 for choice in palettes key choice.id {
                     StudioAction(
                         label: choice.label,
+                        selected: palette == choice.id,
                         bg: palette == choice.id ? $StudioTokens.accent.subtle : #0000,
                         border_width: 1px,
-                        border_color: palette == choice.id ? $StudioTokens.border.control : #0000,
+                        border_color: $StudioTokens.high_contrast && palette == choice.id ? $StudioTokens.border.strong : #0000,
                     ) {
                         on activate => set palette = choice.id
                     }

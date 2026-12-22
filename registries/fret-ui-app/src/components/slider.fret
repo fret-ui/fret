@@ -11,31 +11,41 @@ import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
     let contrast = $AppTokens.contrast.high
-    bg: $AppTokens.surface.raised
-    border: { width: 1px, color: $AppTokens.border.strong }
+    bg: $AppTokens.text.on_selection
+    border: { width: 1px, color: with_alpha($AppTokens.text.on_track, 0.14) }
+    box_shadow: { offset_y: 1dp, blur: 3dp, color: with_alpha($AppTokens.shadow.overlay, 0.22) }
+    when contrast || .high_contrast {
+        bg: $AppTokens.surface.raised
+        border_color: $AppTokens.border.strong
+        box_shadow: null
+    }
     radius: $AppTokens.radius.md == 0dp ? 0dp : min(
         $AppTokens.radius.pill,
         $AppTokens.radius.slider_thumb,
     )
     cursor: .default
     ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled { bg: $AppTokens.accent.subtle }
+    when .hover && !.disabled { border_color: $AppTokens.border.strong }
     when (.pressed || .active) && !.disabled {
         bg: $AppTokens.accent.primary
-        border_color: $AppTokens.accent.primary
+        border_color: $AppTokens.accent.selection
         when contrast || .high_contrast {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }
         when .active { @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear) }
     }
-    when invalid || .invalid { border_color: $AppTokens.status.danger }
+    when invalid || .invalid {
+        bg: $AppTokens.surface.input;
+        border_color: $AppTokens.status.danger
+    }
     when .disabled {
         bg: $AppTokens.surface.elevated
         border_color: $AppTokens.border.default
         cursor: .auto
     }
     ...FocusSkin(invalid: invalid)
+    when .focus_visible { box_shadow: null }
 }
 
 export component Slider<T>(
@@ -60,7 +70,7 @@ export component Slider<T>(
     let vertical = orientation == .Vertical
     let coarse = $env.pointer_coarse
     let cross_size = app_target(coarse, $AppDensityTokens.control.height)
-    let track_thickness = 5dp
+    let track_thickness = 4dp
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -135,8 +145,8 @@ export component Slider<T>(
                 }
                 frame(
                     key: "slider_thumb",
-                    w: 18dp,
-                    h: 18dp,
+                    w: 16dp,
+                    h: 16dp,
                     skin: SliderThumbSkin(invalid: aria_invalid),
                     hit: .opaque,
                     anchor: .center,
@@ -146,8 +156,8 @@ export component Slider<T>(
                 if range {
                     frame(
                         key: "slider_upper_thumb",
-                        w: 18dp,
-                        h: 18dp,
+                        w: 16dp,
+                        h: 16dp,
                         skin: SliderThumbSkin(invalid: aria_invalid),
                         hit: .opaque,
                         anchor: .center,

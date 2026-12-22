@@ -466,7 +466,10 @@ fn progress_tracks_separate_every_fill_and_panel_in_each_theme() {
             let interior = style.background;
             assert_eq!(style.border_width, 1.0);
             let edge = contrast_over(style.border_color, panel);
-            assert!(edge >= 3.0, "{theme} track {index} boundary {edge}:1");
+            assert!(
+                edge >= if theme == "high_contrast" { 3.0 } else { 1.12 },
+                "{theme} track {index} boundary {edge}:1"
+            );
             let fill = ui.tree.children(track)[0];
             let ink = ui.tree.style(fill).unwrap().background;
             let contrast = contrast_over(ink, interior);

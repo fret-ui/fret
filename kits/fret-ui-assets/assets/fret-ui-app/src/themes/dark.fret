@@ -3,87 +3,88 @@ import { AppTokens } from "./light.fret"
 
 export theme dark for AppTokens {
     surface {
-        track = #2A2F3E
-        placeholder = #8792A8
-        base = #12141B
-        raised = #1C1F29
-        elevated = #242836
-        overlay = #242836
-        input = #161922
-        hover = #282D3D
-        pressed = #31374A
+        track = #27272A
+        placeholder = #8C8C96
+        base = #09090B
+        raised = #111113
+        elevated = #18181B
+        overlay = #141417
+        input = #0D0D10
+        hover = #222226
+        pressed = #2C2C32
         clip = .BorderBox
     }
     slider {
-        track = #68768F
-        fill = #E4DFFF
+        track = #27272A
+        fill = #FAFAFA
     }
     text {
-        primary = #F9FAFF
-        secondary = #CCD2E4
-        muted = #ACB6CD
-        disabled = #929BB0
-        on_accent = #15132E
-        selection = #5E6DBC
-        on_selection = $AppTokens.text.on_accent
+        primary = #FAFAFA
+        secondary = #A1A1AA
+        muted = #8E8E98
+        disabled = #878790
+        on_accent = #09090B
+        selection = #5B5BD6
+        on_selection = #FFFFFF
     }
     accent {
-        primary = #B3AEFF
-        hover = #C8C4FF
-        active = #B9AEFF
-        subtle = #302F4D
-        selection = #B3AEFF
-        selection_hover = #C8C4FF
-        selection_active = #A39BF9
-        selection_subtle = #34305C
-        selection_mark = $AppTokens.accent.selection
-        selection_on_solid = #6059A4
+        primary = #FAFAFA
+        hover = #E4E4E7
+        active = #D4D4D8
+        subtle = #27272A
+        selection = #6365F0
+        selection_hover = #595BE2
+        selection_active = #4F46E5
+        selection_subtle = #222246
+        selection_mark = #818CF8
+        selection_on_solid = #6568CD
     }
+    // The renderer blends in linear light. Neutral inks keep the intended
+    // 7%, 11%, 14% and 22% edges as quiet as white over Zinc in sRGB.
     border {
-        subtle = #A3AACE10
-        default = #A3AACE16
-        input = #8792A8
-        strong = #99A4BD
-        focus = #B9B3FF
+        subtle = #71717A12
+        default = #7878801C
+        input = #81818B24
+        strong = #88889238
+        focus = #818CF8
     }
     contrast {
         high = false
     }
     status {
-        info = #99CAFF
-        info_tint = #202F47
-        info_solid = #93C5FD
-        info_on_solid = #101D32
-        info_border = #99CAFF44
-        success = #83DDB2
-        success_tint = #19352F
-        success_solid = #71D5A2
-        success_on_solid = #10291E
-        success_border = #83DDB244
-        warning = #F9D17F
-        warning_tint = #392F20
-        warning_solid = #F4C36A
-        warning_on_solid = #271B0B
-        warning_border = #F9D17F44
-        danger = #FFA1AD
-        danger_tint = #402531
-        danger_solid = #FF8596
-        danger_solid_selected = #FFB6C0
-        danger_on_solid = #300D19
-        danger_border = #FFA1AD4D
+        info = #60A5FA
+        info_tint = #142338
+        info_solid = #2568EB
+        info_on_solid = #FFFFFF
+        info_border = #60A5FA38
+        success = #4ADE80
+        success_tint = #102B20
+        success_solid = #15823D
+        success_on_solid = #FFFFFF
+        success_border = #4ADE8038
+        warning = #FBBF24
+        warning_tint = #302516
+        warning_solid = #D97706
+        warning_on_solid = #09090B
+        warning_border = #FBBF2438
+        danger = #F87474
+        danger_tint = #361A1E
+        danger_solid = #DC2626
+        danger_solid_selected = #B91C1C
+        danger_on_solid = #FFFFFF
+        danger_border = #F8717138
     }
     rim {
-        // The full-coverage inner highlight stays within #2F2F2F on dark control fills.
-        highlight = #6060600A
+        highlight = #71717A12
     }
     shadow {
         md = 14dp
         lg = 28dp
         overlay = #00000080
-        control = "inset 0 1 #6060600A"
-        overlay_recipe = "inset 0 1 #6060600A, 0 12 28 #00000080, 0 2 6 #00000038"
-        solid = "inset 0 1 #FFFFFF44, inset 0 -1 #00000020, 0 2 4 #00000065"
-        pressed = "inset 0 1 #00000038"
+        control = "inset 0 1 #FFFFFF12, 0 1 2 #00000048"
+        overlay_recipe = "inset 0 1 #FFFFFF14, 0 16 40 #000000A8, 0 4 12 #00000060"
+        solid = "inset 0 1 #FFFFFF40, 0 1 2 #00000050"
+        pressed = "inset 0 1 #00000048"
     }
     scrim {
         modal = #00000099

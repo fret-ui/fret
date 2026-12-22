@@ -2,34 +2,34 @@
 export tokens StudioTokens as studio {
     high_contrast: Bool = false
     surface {
-        viewport: Color = #111111
-        track: Color = #141414
-        input: Color = #171717
-        frame: Color = #1B1B1B
-        panel: Color = #212121
-        section: Color = #272727
-        control: Color = #2E2E2E
-        hover: Color = #383838
-        pressed: Color = #292929
-        overlay: Color = #303030
+        viewport: Color = #0E0E10
+        track: Color = #141417
+        input: Color = #111114
+        frame: Color = #161619
+        panel: Color = #1B1B1F
+        section: Color = #222227
+        control: Color = #27272D
+        hover: Color = #2E2E35
+        pressed: Color = #35353E
+        overlay: Color = #202025
         base: Color = $studio.surface.frame
         raised: Color = $studio.surface.panel
         elevated: Color = $studio.surface.section
         selected_secondary: Color = #1D3740
     }
     text {
-        primary: Color = #ECECEC
-        secondary: Color = #B4B4B4
-        muted: Color = #A1A1A1
-        disabled: Color = #616161
-        on_accent: Color = #FFFFFF
+        primary: Color = #FAFAFA
+        secondary: Color = #D4D4D8
+        muted: Color = #A1A1AA
+        disabled: Color = #93939C
+        on_accent: Color = #09090B
     }
     accent {
-        primary: Color = #2E6FD8
-        hover: Color = #3273DC
-        active: Color = #255DB8
-        text: Color = #7CB4FF
-        subtle: Color = #1E2634
+        primary: Color = #3B82F6
+        hover: Color = #60A5FA
+        active: Color = #3178EE
+        text: Color = #80BAFF
+        subtle: Color = #192942
     }
     scrub {
         fill: Color = #252F3E
@@ -46,19 +46,20 @@ export tokens StudioTokens as studio {
     action {
         idle: Color = #00000000
     }
+    // Calibrated neutral inks for linear-light alpha compositing.
     border {
         hairline_width: Length = 1px
         control_width: Length = 1px
         divider_width: Length = 1px
-        hairline: Color = #2C2C2C
-        subtle: Color = #333333
-        separator: Color = #393939
-        default: Color = #434343
-        control: Color = #797979
-        field_edge: Color = #4F4F4F
+        hairline: Color = #73737D0D
+        subtle: Color = #73737D14
+        separator: Color = #73737D1A
+        default: Color = #73737D1F
+        control: Color = #73737D24
+        field_edge: Color = #73737D1F
         quiet_edge: Color = #00000000
-        strong: Color = #8C8C8C
-        focus: Color = #66A6FF
+        strong: Color = #73737D38
+        focus: Color = #60A5FA
         choice_focus_width: Length = 0px
     }
     focus {
@@ -83,7 +84,7 @@ export tokens StudioTokens as studio {
         radius: Length = $studio.radius.full
         track: Color = #00000000
         track_hover: Color = $studio.surface.overlay
-        thumb: Color = $studio.border.strong
+        thumb: Color = $studio.text.muted
         thumb_hover: Color = $studio.text.secondary
         thumb_dragging: Color = $studio.border.focus
     }

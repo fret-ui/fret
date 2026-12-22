@@ -681,7 +681,7 @@ frame(w: 220px) {
         thumb.x > track.x && thumb.x + thumb.width < center(track)[0] + 1.0,
         "checked RTL thumb {thumb:?} inside track {track:?}"
     );
-    assert_eq!(thumb.x - track.x, 2.0 * SCALE + 1.0);
+    assert_eq!(thumb.x - track.x, SCALE + 1.0);
     assert_eq!(track.intersection(thumb), Some(thumb));
     assert_eq!(center(thumb)[1], center(track)[1]);
     let trigger = keyed(&app, "select_trigger");

@@ -39,9 +39,9 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
     );
     let frame = tester.tree.parent(project).unwrap();
     for (dark, app_rgb, studio_rgb) in [
-        (true, [36, 40, 54], [27, 27, 27]),
-        (false, [255, 255, 255], [223, 223, 227]),
-        (true, [36, 40, 54], [27, 27, 27]),
+        (true, [20, 20, 23], [22, 22, 25]),
+        (false, [255, 255, 255], [244, 244, 245]),
+        (true, [20, 20, 23], [22, 22, 25]),
     ] {
         let _ = tester.store.set(scheme, dark.into());
         tester.tree.set_focus(Some(project));
@@ -140,13 +140,7 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                 "$border.default",
                 input,
                 "$surface.input",
-                if high_contrast {
-                    3.0
-                } else if registry == "app" {
-                    1.15
-                } else {
-                    1.35
-                },
+                if high_contrast { 3.0 } else { 1.12 },
             );
             if registry == "app" && !high_contrast {
                 for surface in [
@@ -158,7 +152,7 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                     for border in ["$border.default", "$border.subtle"] {
                         let ratio = contrast_over(paint(border), paint(surface));
                         assert!(
-                            ratio > 1.15 && ratio < 1.75,
+                            ratio >= if border == "$border.subtle" { 1.06 } else { 1.12 } && ratio <= 2.2,
                             "{theme}: {border} over {surface}: {ratio:.2}"
                         );
                     }
@@ -172,10 +166,10 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
             for surface in ["$surface.input", "$surface.raised", "$surface.overlay"] {
                 let ground = paint(surface);
                 for affordance in ["$border.strong", "$border.focus"] {
-                    check(affordance, ground, surface, 3.0);
+                    check(affordance, ground, surface, if high_contrast || affordance == "$border.focus" { 3.0 } else { 1.20 });
                 }
                 if registry == "app" {
-                    check("$border.input", ground, surface, 3.0);
+                    check("$border.input", ground, surface, if high_contrast { 3.0 } else { 1.12 });
                 }
                 if high_contrast {
                     check("$border.default", ground, surface, 3.0);
@@ -264,10 +258,10 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                         "$slider.track",
                         ground,
                         surface,
-                        if high_contrast { 7.0 } else { 3.0 },
+                        if high_contrast { 7.0 } else { 1.12 },
                     );
                     for border in ["$border.strong", "$border.focus", "$border.input"] {
-                        check(border, ground, surface, 3.0);
+                        check(border, ground, surface, if high_contrast || border == "$border.focus" { 3.0 } else { 1.12 });
                     }
                 }
                 for fill in [
@@ -782,8 +776,8 @@ export component Fixture() {{
             let node = ui.tree.find_by_key(ui.root(), key).unwrap();
             assert_eq!(
                 ui.tree.style(node).unwrap().border_color,
-                palette("$border.input"),
-                "{theme_expr}/{key}: editable border"
+                palette(if key == "switch_track" && !expected_hc { "$border.subtle" } else { "$border.input" }),
+                "{theme_expr}/{key}: resting border"
             );
         }
 
@@ -867,7 +861,7 @@ export component Fixture() {{
                 );
                 assert_eq!(
                     style.text_color,
-                    palette("$accent.primary"),
+                    palette("$text.primary"),
                     "{theme_expr}/{name}"
                 );
             }

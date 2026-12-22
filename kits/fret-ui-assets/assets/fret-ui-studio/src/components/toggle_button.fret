@@ -10,7 +10,9 @@ skin ToggleSkin {
     @transition(prop: .bg, duration: 0ms, curve: .linear)
     when .checked {
         bg: $StudioTokens.accent.subtle
-        border_color: $StudioTokens.accent.text
+        when $StudioTokens.high_contrast || .high_contrast {
+            border_color: $StudioTokens.border.strong
+        }
         when .hover && !.disabled { bg: $StudioTokens.surface.selected_secondary }
         when .pressed && !.disabled {
             bg: $StudioTokens.surface.pressed

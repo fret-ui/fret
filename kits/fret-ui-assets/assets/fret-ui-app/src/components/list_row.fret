@@ -25,7 +25,7 @@ skin ListRowSkin(selected: Bool, disabled: Bool) {
     when disabled || .disabled {
         color: $AppTokens.text.disabled
         when $AppTokens.contrast.high || .high_contrast {
-            border_color: $AppTokens.border.strong;
+            border_color: $AppTokens.text.primary;
             border_style: .dashed
         }
     }

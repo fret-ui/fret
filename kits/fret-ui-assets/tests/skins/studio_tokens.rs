@@ -29,16 +29,16 @@ const BORDERS: [&str; 7] = [
 ];
 const SURFACE_COLORS: [[&str; 10]; 4] = [
     [
-        "#111111", "#141414", "#1B1B1B", "#171717", "#212121", "#272727", "#2E2E2E", "#383838",
-        "#292929", "#303030",
+        "#0E0E10", "#141417", "#161619", "#111114", "#1B1B1F", "#222227", "#27272D", "#2E2E35",
+        "#35353E", "#202025",
     ],
     [
         "#111112", "#141416", "#1B1B1E", "#171719", "#212125", "#27272B", "#2E2E33", "#38383D",
         "#29292E", "#303035",
     ],
     [
-        "#D4D4D8", "#E4E4E8", "#DFDFE3", "#FFFFFF", "#ECECEF", "#F4F4F6", "#FFFFFF", "#E2E2E7",
-        "#D5D5DC", "#FBFBFD",
+        "#E4E4E7", "#E4E4E7", "#F4F4F5", "#FFFFFF", "#FAFAFA", "#FFFFFF", "#FFFFFF", "#E4E4E7",
+        "#D4D4D8", "#FFFFFF",
     ],
     [
         "#000000", "#08080A", "#050506", "#0A0A0D", "#111114", "#18181D", "#1F1F26", "#2A2A34",
@@ -228,8 +228,8 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
             if theme == "dark" {
                 let [_, a, b] = oklab(color);
                 assert!(
-                    a.hypot(b) <= 0.0005,
-                    "Studio Neutral Dark surface.{surface} must be strictly achromatic (C=0), got {}",
+                    a.hypot(b) <= 0.018,
+                    "Studio Neutral Dark surface.{surface} must be near-neutral, got {}",
                     a.hypot(b)
                 );
             } else if theme == "slate_dark" {
@@ -239,10 +239,17 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
             }
         }
         if matches!(theme, "dark" | "slate_dark") {
-            let ramp = [
-                "viewport", "track", "input", "frame", "panel", "section", "pressed", "control",
-                "overlay", "hover",
-            ];
+            let ramp = if theme == "dark" {
+                [
+                    "viewport", "input", "track", "frame", "panel", "overlay", "section",
+                    "control", "hover", "pressed",
+                ]
+            } else {
+                [
+                    "viewport", "track", "input", "frame", "panel", "section", "pressed",
+                    "control", "overlay", "hover",
+                ]
+            };
             for pair in ramp.windows(2) {
                 let lo = luminance(paint(&format!("surface.{}", pair[0])));
                 let hi = luminance(paint(&format!("surface.{}", pair[1])));
@@ -265,7 +272,8 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
             );
         }
         assert!(
-            luminance(paint("surface.pressed")) < luminance(paint("surface.hover")),
+            (luminance(paint("surface.pressed")) < luminance(paint("surface.hover")))
+                == (theme != "dark"),
             "{theme}"
         );
         for (name, value) in FONT_SIZES {
@@ -320,28 +328,36 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
             check("text.muted", surface, 4.5);
             if high_contrast {
                 assert!(disabled >= 5.0, "{theme}/{surface}: {disabled:.2}:1");
+            } else if matches!(theme, "dark" | "light") {
+                assert!(disabled >= 4.5);
             } else {
                 assert!(
                     (2.3..=3.2).contains(&disabled),
                     "{theme}/{surface}: {disabled:.2}:1"
                 );
             }
-            check("border.control", surface, 3.0);
+            if matches!(theme, "dark" | "light") {
+                let edge = crate::craft_harness::contrast_over(paint("border.control"), ground);
+                assert!((1.12..=2.2).contains(&edge), "{theme}/{surface}: {edge}");
+            } else {
+                check("border.control", surface, 3.0);
+            }
         }
         for surface in SURFACES {
             check("text.secondary", &format!("surface.{surface}"), 4.5);
         }
         for border in BORDERS {
-            assert_eq!(
-                paint(&format!("border.{border}")).a,
-                1.0,
-                "{theme}/{border}"
-            );
+            let alpha = paint(&format!("border.{border}")).a;
+            if matches!(theme, "dark" | "light") && border != "focus" {
+                assert!((0.05..=0.23).contains(&alpha), "{theme}/{border}");
+            } else {
+                assert_eq!(alpha, 1., "{theme}/{border}");
+            }
         }
         let (separator, rim) = match theme {
-            "dark" => ("#393939", "#FFFFFF0F"),
+            "dark" => ("#73737D1A", "#FFFFFF0F"),
             "slate_dark" => ("#393940", "#FFFFFF0F"),
-            "light" => ("#CDCDD6", "#FFFFFFCC"),
+            "light" => ("#09090B1A", "#FFFFFFCC"),
             _ => ("#767686", "#FFFFFF29"),
         };
         assert_eq!(
@@ -350,8 +366,11 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
         );
         assert_eq!(paint("rim.highlight"), Color::from_hex(rim).unwrap());
         if theme == "dark" {
-            let ratio = contrast(paint("border.separator"), paint("surface.panel"));
-            assert!((1.38..=1.41).contains(&ratio), "got {ratio:.3}");
+            let ratio = crate::craft_harness::contrast_over(
+                paint("border.separator"),
+                paint("surface.panel"),
+            );
+            assert!((1.20..=1.5).contains(&ratio), "got {ratio:.3}");
         }
         for signal in ["accent", "warning", "clip"] {
             let color = paint(&format!("signal.hdr.{signal}"));

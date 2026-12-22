@@ -242,17 +242,14 @@ fn text_area_editor_colors_and_stationary_danger_ring_cover_all_palettes() {
         let halo = focused.decoration.unwrap();
         assert_eq!(ui.tree.bounds(frame).unwrap(), bounds);
         assert_eq!(focused.border_color, before.border_color);
-        assert_eq!(
-            halo.ring_width,
-            if palette == "high-contrast" { 2.0 } else { 3.0 }
-        );
+        assert_eq!(halo.ring_width, 2.0);
         assert_eq!(halo.ring_offset, 0.0);
         assert_eq!(
             halo.ring_color.a,
             if palette == "high-contrast" {
                 1.0
             } else {
-                0.24
+                0.25
             }
         );
         assert!(halo.shadows.is_empty());
@@ -284,7 +281,7 @@ fn runtime_field_validation_moves_the_danger_style_to_the_frame() {
         assert!(ui.tree.set_focus_in(ui.root(), editor));
         ui.pump(Duration::ZERO).unwrap();
         let normal = ui.tree.style(frame).unwrap().decoration.unwrap();
-        assert_eq!(normal.ring_width, 3.0);
+        assert_eq!(normal.ring_width, 2.0);
         let field = ui.tree.parent(keyed(&ui, "field_label")).unwrap();
         let id = ui.base.control(field).unwrap();
         let pending = ui.base.begin_field_validation(&mut ui.tree, id).unwrap();
@@ -303,7 +300,7 @@ fn runtime_field_validation_moves_the_danger_style_to_the_frame() {
         assert_ne!(halo.ring_color, normal.ring_color, "{skin}");
         assert_eq!(
             halo.ring_color,
-            style.border_color.modulate_alpha(0.24),
+            style.border_color.modulate_alpha(0.25),
             "{skin}"
         );
         assert!(halo.shadows.is_empty());
@@ -331,7 +328,7 @@ NumberField(value <=> high)
     assert!(ui.tree.set_focus_in(ui.root(), editor));
     ui.pump(Duration::ZERO).unwrap();
     let normal = ui.tree.style(frame).unwrap().decoration.unwrap();
-    assert_eq!(normal.ring_width, 3.0);
+    assert_eq!(normal.ring_width, 2.0);
     assert!(normal.shadows.is_empty());
 
     let field = ui.tree.parent(keyed(&ui, "field_label")).unwrap();
@@ -352,7 +349,7 @@ NumberField(value <=> high)
     assert_ne!(halo.ring_color, normal.ring_color);
     assert_eq!(
         halo.ring_color,
-        frame_style.border_color.modulate_alpha(0.24)
+        frame_style.border_color.modulate_alpha(0.25)
     );
     assert_eq!(halo.ring_offset, 0.0);
 
@@ -495,7 +492,10 @@ Input(read_only: true, value: "Read only")
                     .any(|parent| parent == frame)
         }).unwrap();
         assert!(
-            luminance(ui.tree.style(text).unwrap().text_color) > 0.5,
+            crate::craft_harness::color_contrast(
+                ui.tree.node_foreground(text),
+                ui.tree.style(frame).unwrap().background
+            ) >= 4.5,
             "{label}"
         );
     }
@@ -512,6 +512,39 @@ Input(read_only: true, value: "Read only")
             .unwrap()
             .background,
     );
+}
+
+#[test]
+fn tabs_render_exactly_one_selection_treatment() {
+    for theme in ["light", "dark", "high-contrast"] {
+        for (variant, underline) in [("", false), ("variant: .Underline,", true)] {
+            let body = format!(
+                r#"Tabs({variant} selected: 1u64, items: [{{ id: 1u64, label: "Document", closable: true, dirty: true }}])"#
+            );
+            let ui = mount(theme, "", &body, 300.0);
+            let tab = ui.tree.style(keyed(&ui, "tab")).unwrap();
+            let strip = ui.tree.style(keyed(&ui, "tabs_list")).unwrap();
+            let marker = keyed(&ui, "tabs_indicator");
+            assert_eq!(strip.background.a == 0., underline);
+            assert_eq!(tab.background.a == 0., underline);
+            assert_eq!(
+                ui.tree.style(marker).unwrap().opacity,
+                if underline { 1. } else { 0. }
+            );
+            if underline {
+                assert_eq!(tab.border_color.a, 0.);
+                assert_eq!(ui.tree.bounds(marker).unwrap().height, 2.);
+                assert!(tab.decoration.is_none_or(|paint| paint.shadows.is_empty()));
+            }
+            let close = keyed(&ui, "tab_close");
+            let rect = ui.tree.bounds(close).unwrap();
+            assert_eq!([rect.width, rect.height], [18.; 2]);
+            let paint = ui.tree.style(close).unwrap();
+            assert_eq!(paint.border_width, 0.);
+            assert_eq!(paint.background.a, 0.);
+            assert!(paint.decoration.is_none_or(|d| d.ring_width == 0.));
+        }
+    }
 }
 
 #[test]

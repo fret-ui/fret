@@ -21,6 +21,7 @@ export(package) skin StudioInputSkin {
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     radius: $StudioTokens.radius.sm
     when .hover && !.disabled { border_color: $StudioTokens.border.strong }
+    when .focused && !.disabled { border_color: $StudioTokens.border.focus }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -61,7 +62,10 @@ skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
         radius: 0px
         when .invalid { border_color: external_invalid ? #0000 : $StudioTokens.status.danger }
     }
-    when .dragging { bg: $StudioTokens.scrub.fill }
+    when .dragging {
+        bg: $StudioTokens.scrub.fill
+        when !.invalid { border_color: $StudioTokens.border.focus }
+    }
 }
 
 export(package) component ScrubEditor(

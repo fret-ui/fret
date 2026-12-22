@@ -169,7 +169,7 @@ export component Fixture() {
         }
     }
     let frame = ui.tree.style(keyed(&ui, "menu_bar")).unwrap().background;
-    assert_eq!(frame, Color::from_hex("#1B1B1B").unwrap());
+    assert_eq!(frame, Color::from_hex("#161619").unwrap());
     let outer = ui.tree.style(keyed(&ui, "outer")).unwrap().background;
     assert_eq!(outer, Color::from_hex("#CCCCCC").unwrap());
     assert_ne!(frame, outer);

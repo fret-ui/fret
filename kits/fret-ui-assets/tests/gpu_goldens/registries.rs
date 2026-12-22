@@ -141,7 +141,7 @@ export component Fixture() {
         let red_at = |node, x, y| pixel_at(node, x, y)[0];
         assert!(red_at(mark, 17.0, stroke_y) > 170);
         let background = pixel_at(mark, 17.0, background_y);
-        for (channel, expected) in background.into_iter().zip([0x51, 0x46, 0xD6, 255]) {
+        for (channel, expected) in background.into_iter().zip([0x4F, 0x46, 0xE5, 255]) {
             assert!(
                 channel.abs_diff(expected) <= 3,
                 "checkbox fill: {background:?}"
@@ -338,5 +338,56 @@ fn studio_light_material_graph_preserves_both_descenders() {
             rows >= 2,
             "{letter} has {rows} ink rows below baseline {baseline}"
         );
+    }
+}
+
+/// Export the review set without invoking the golden comparison or update path.
+#[test]
+#[ignore = "set FRET_SPECIMEN_OUT_DIR to export the visual review set"]
+fn specimen_review() {
+    let dir =
+        PathBuf::from(std::env::var_os("FRET_SPECIMEN_OUT_DIR").expect("FRET_SPECIMEN_OUT_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let save = |tester: &fret_test::FretTester, size, name: &str| {
+        let glyphs = tester.draw_list().glyphs();
+        assert!(
+            !glyphs.is_empty() && glyphs.iter().all(|g| g.key.glyph_id != 0),
+            "{name}"
+        );
+        let capture = capture_gpu(tester, size).unwrap();
+        assert_ne!(
+            capture.adapter.device_type,
+            fret_test::golden::wgpu::DeviceType::Cpu
+        );
+        assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+        eprintln!(
+            "{name} {size:?} {} {:?}",
+            capture.adapter.name, capture.adapter.backend
+        );
+        capture
+            .image
+            .save_png(&dir.join(format!("after-{name}.png")))
+            .unwrap();
+    };
+    for (kind, size) in [("app", APP_SIZE), ("studio", STUDIO_SIZE)] {
+        let mut pack = RegistryFixture::read(kind);
+        for (theme, name) in [
+            ("dark", "dark"),
+            ("light", "light"),
+            ("high-contrast", "hc"),
+        ] {
+            let tester = mount_gallery(revision(&mut pack, theme, size, false), size, false);
+            save(&tester, size, &format!("{kind}-{name}"));
+        }
+    }
+    let size = [1280, 820];
+    let mut pack = RegistryFixture::read("app");
+    for theme in ["dark", "light"] {
+        let source =
+            include_str!("specimen.fret").replace("apply: dark", &format!("apply: {theme}"));
+        pack.replace("specimen.fret", source);
+        let mut tester = mount_gallery(pack.load("specimen.fret"), size, false);
+        tester.pump(Duration::from_millis(300)).unwrap();
+        save(&tester, size, &format!("app-specimen-{theme}"));
     }
 }

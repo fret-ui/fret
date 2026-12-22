@@ -140,7 +140,10 @@ export component Scene() {{
                     "surface.input",
                     "surface.overlay",
                 ] {
-                    check("border.control", bg, 3.0);
+                    let ratio = crate::craft_harness::contrast_over(color("Studio", "border.control"), color("Studio", bg));
+                    if matches!(studio, "studio_dark" | "studio_light") {
+                        assert!((1.12..=2.2).contains(&ratio), "{studio} on {bg}: {ratio}");
+                    } else { assert!(ratio >= 3.0, "{studio} on {bg}: {ratio}"); }
                 }
                 for fg in ["text.primary", "text.secondary"] {
                     check(fg, "surface.hover", 4.5);

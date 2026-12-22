@@ -208,18 +208,25 @@ fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scale
                 );
             }
 
-            // Form submit button spans full form width in Gallery.
+            // The form actions share the logical end of the row and can wrap at narrow widths.
             let [submit]: [_; 1] = Finder::Label("Apply settings")
                 .and(Finder::Role(SemanticsRole::Button))
                 .find(&ui.snapshot())
                 .try_into()
                 .expect("Apply settings button");
             let submit_bounds = ui.tree.bounds(submit).unwrap();
-            let form_bounds = ui.tree.bounds(ui.tree.parent(submit).unwrap()).unwrap();
-            assert!(
-                submit_bounds.width >= form_bounds.width * 0.85,
-                "{label}: Apply settings ({submit_bounds:?}) should span form ({form_bounds:?})"
-            );
+            let [publish]: [_; 1] = Finder::Label("Publish preview").and(Finder::Role(SemanticsRole::Button)).find(&ui.snapshot()).try_into().unwrap();
+            let parent = ui.tree.parent(submit).unwrap();
+            assert!(std::iter::successors(ui.tree.parent(publish), |&n| ui.tree.parent(n)).any(|n| n == parent), "{label}");
+            let publish_bounds = ui.tree.bounds(publish).unwrap();
+            let row = ui.tree.bounds(ui.tree.parent(submit).unwrap()).unwrap();
+            assert!(submit_bounds.intersection(publish_bounds).is_none(), "{label}");
+            if row.width >= submit_bounds.width + publish_bounds.width + 8. {
+                assert!((submit_bounds.y - publish_bounds.y).abs() < 1., "{label}");
+                let gap = (submit_bounds.x - publish_bounds.x - publish_bounds.width)
+                    .max(publish_bounds.x - submit_bounds.x - submit_bounds.width);
+                assert!((gap - 8.).abs() < 1., "{label}: gap {gap}");
+            }
         },
     );
 }

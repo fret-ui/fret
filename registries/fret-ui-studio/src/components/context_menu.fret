@@ -92,15 +92,20 @@ skin MenuTriggerSkin(nested: Bool = false) {
         .fit,
         .unbounded,
     )
+    when !nested {
+        radius: $StudioTokens.radius.md
+        border_color: #0000
+        when !.hover && !.pressed && !.open { bg: #0000 }
+        when $StudioTokens.high_contrast || .high_contrast {
+            border_color: $StudioTokens.border.strong
+        }
+    }
     when nested {
         pad_start: $StudioTokens.space.sm
         pad_end: $StudioTokens.space.sm
         h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
     }
-    when .open && !.disabled && !.pressed {
-        bg: $StudioTokens.accent.subtle
-        border_color: $StudioTokens.accent.text
-    }
+    when .open && !.disabled && !.pressed { bg: $StudioTokens.surface.hover }
 }
 
 skin MenuRowSkin(destructive: Bool = false) {

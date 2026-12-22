@@ -19,9 +19,9 @@ const SOURCE: &str = r##"@fret(1)
 import { AppTokens, ScrollArea, SegmentedControl, Tabs, light, dark, high_contrast } from "@fret_ui/app"
 extern selected: RowKey? = "feedback.selected"
 export component Scene() {
-    col(w: 478px, h: 260px, pad: 16px, gap: 16px, bg: $AppTokens.surface.base, color: $AppTokens.text.primary)
+    col(key: "paper", w: 478px, h: 260px, pad: 16px, gap: 16px, bg: $AppTokens.surface.base, color: $AppTokens.text.primary)
         @theme(apply: PALETTE) {
-        Tabs(w: 158px, selected <=> selected, items: [
+        Tabs(variant: .Underline, w: 158px, selected <=> selected, items: [
             { id: 1u64, label: "Queue" }, { id: 2u64, label: "Review" },
             { id: 3u64, label: "History" }, { id: 4u64, label: "Archive" },
         ])
@@ -137,26 +137,23 @@ fn scrolling_controls_gpu_goldens() {
                 ui.tree.key(node) == Some("segment_selection") && ui.tree.is_painted(node)
             })
             .unwrap();
-        for (node, backdrop) in [
-            (keyed(&ui, "tabs_indicator"), strip),
-            (marker, ui.tree.parent(marker).unwrap()),
-        ] {
-            let mark = ui.tree.paint_bounds(node).unwrap();
-            let x = (mark.x + mark.width * 0.5) as u32;
-            let y = mark.y.round() as u32;
-            let bg = if node == marker && high_contrast {
-                assert!(ui.tree.flip_state(marker).is_none());
-                pixel_luminance(capture.image.pixel(x, y - 1).unwrap())
-            } else {
-                luminance(ui.tree.style(backdrop).unwrap().background)
-            };
-            for row in [y, y + 1] {
-                let pixel = capture.image.pixel(x, row).unwrap();
-                assert!(
-                    contrast_ratio(pixel_luminance(pixel), bg) >= 4.5,
-                    "{name}: {mark:?} {pixel:?}"
-                );
-            }
+        let segment = ui.tree.style(ui.tree.parent(marker).unwrap()).unwrap();
+        assert!(
+            contrast_ratio(luminance(segment.text_color), luminance(segment.background)) >= 4.5
+        );
+        if high_contrast {
+            assert!(ui.tree.flip_state(marker).is_none());
+        }
+        let mark = ui.tree.paint_bounds(keyed(&ui, "tabs_indicator")).unwrap();
+        let x = (mark.x + mark.width * 0.5) as u32;
+        let y = mark.y.round() as u32;
+        let bg = luminance(ui.tree.style(keyed(&ui, "paper")).unwrap().background);
+        for row in [y, y + 1] {
+            let pixel = capture.image.pixel(x, row).unwrap();
+            assert!(
+                contrast_ratio(pixel_luminance(pixel), bg) >= 4.5,
+                "{name}: {mark:?} {pixel:?}"
+            );
         }
         let viewport_bounds = required_bounds(&ui, viewport);
         let thumb = ui
