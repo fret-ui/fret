@@ -544,3 +544,157 @@ export component Scene() {
     let [red, green, blue, alpha] = trail(&after).unwrap();
     assert!(red > green && red > blue && alpha == 255);
 }
+
+#[test]
+fn hud_hover_replaces_inventory_gradient_and_separates_high_contrast_borders() {
+    use crate::craft_harness::{contrast_ratio, pixel_luminance};
+    let source = r#"@fret(1)
+import { InventorySlotCard, HudButton, hud_high_contrast } from "@fret_ui/game"
+export component Scene() {
+    row(size: .fill, pad: 14dp, gap: 12dp, bg: #101010) {
+        InventorySlotCard(w: 120dp, label: "Gem")
+        HudButton(w: 120dp, label: "Use") @theme(apply: hud_high_contrast)
+    }
+}"#;
+    let mut ui = mount_dynamic_scene(source, [300, 168], 1., Direction::Ltr, |_| {});
+    let button = |label| {
+        find(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+        )
+    };
+    let gem = button("Gem");
+    let use_item = button("Use");
+    let gradient = |ui: &FretTester| {
+        ui.tree
+            .style(gem)
+            .unwrap()
+            .decoration
+            .unwrap()
+            .border_gradient
+    };
+    assert!(gradient(&ui).is_some());
+    let resting = assert_gpu_and_cpu_parity("inventory-rest", &mut ui, STATE_TOLERANCE);
+    for (id, name) in [(gem, "inventory-hover"), (use_item, "button-hc-hover")] {
+        mouse(&mut ui, PointerPhase::Move([1., 0.]), id);
+        ui.pump(Duration::from_millis(100)).unwrap();
+        let hovered = assert_gpu_and_cpu_parity(name, &mut ui, STATE_TOLERANCE);
+        let rect = ui.tree.paint_bounds(id).unwrap();
+        let pixel = |image: &RgbaImage| {
+            pixel_luminance(
+                image
+                    .pixel((rect.x + rect.width * 0.5) as u32, rect.y as u32)
+                    .unwrap(),
+            )
+        };
+        if id == gem {
+            assert!(gradient(&ui).is_none());
+            assert!(pixel(&hovered) > pixel(&resting));
+        } else {
+            assert!(gradient(&ui).is_some());
+            assert!(contrast_ratio(pixel(&hovered), pixel(&resting)) >= 3.);
+            assert!(
+                contrast_ratio(
+                    pixel(&hovered),
+                    pixel_luminance(hovered.pixel(0, 0).unwrap())
+                ) >= 3.
+            );
+        }
+    }
+}
+
+#[test]
+fn hud_track_shield_trail_and_occluded_caption_contrast_on_white() {
+    use crate::craft_harness::{contrast_ratio, pixel_luminance, required_text};
+    let source = r#"@fret(1)
+import { HudProgress, VitalBar, WorldMarkerPin, GameTokens, hud_high_contrast } from "@fret_ui/game"
+import { ResourceBar } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(size: .fill, pad: 16dp, bg: #FFFFFF, gap: 12dp) THEME {
+        col(w: 280dp, pad: 8dp, bg: $GameTokens.panel) {
+            HudProgress(label: "Zero", progress: 0.0, ink: $GameTokens.accent)
+        }
+        VitalBar(label: "Vital", current: 0.36, ghost: 0.7, shield: 0.22, w: 280dp)
+        ResourceBar(label: "Bar", current: 0.36, ghost: 0.7, shield: 0.22, w: 280dp)
+        WorldMarkerPin(label: "Tower", occluded: true, distance: "42 m", w: 160dp)
+    }
+}"#;
+    for theme in ["", "@theme(apply: hud_high_contrast)"] {
+        for dir in [Direction::Ltr, Direction::Rtl] {
+            let mut ui =
+                mount_dynamic_scene(&source.replace("THEME", theme), [340, 260], 1., dir, |_| {});
+            let image = assert_gpu_and_cpu_parity(
+                &format!(
+                    "hud-boundaries-{}-{dir:?}",
+                    if theme.is_empty() { "standard" } else { "hc" }
+                ),
+                &mut ui,
+                STATE_TOLERANCE,
+            );
+            let lum = |x: f32, y: f32| pixel_luminance(image.pixel(x as u32, y as u32).unwrap());
+            let bar = |name| {
+                find(
+                    &ui,
+                    Finder::Label(name).and(Finder::Role(SemanticsRole::ProgressIndicator)),
+                )
+            };
+            let rect = ui.tree.paint_bounds(bar("Zero")).unwrap();
+            assert!(
+                contrast_ratio(
+                    lum(rect.x + 20., rect.y - 1.),
+                    lum(rect.x + 20., rect.y - 4.)
+                ) >= 3.
+            );
+            for track in [
+                ui.tree.children(ui.tree.children(bar("Vital"))[1])[0],
+                bar("Bar"),
+            ] {
+                let fill = ui.tree.children(track)[1];
+                let r = ui.tree.paint_bounds(fill).unwrap();
+                let sample = |x: f32, y: f32| {
+                    lum(
+                        if dir == Direction::Ltr {
+                            r.x + x
+                        } else {
+                            r.x + r.width - x
+                        },
+                        r.y.round() + y,
+                    )
+                };
+                let current = sample(12., 6.);
+                let shield = sample(12., 1.);
+                let line = sample(12., 3.);
+                let edge = sample(r.width - 1.5, 6.);
+                let ghost = sample(r.width + 10., 6.);
+                for (a, b) in [
+                    (current, line),
+                    (shield, line),
+                    (ghost, edge),
+                    (current, edge),
+                ] {
+                    assert!(contrast_ratio(a, b) >= 3., "{dir:?} {r:?} {a} {b}");
+                }
+            }
+            for text in ["Tower", "42 m"] {
+                let id = required_text(&ui, text);
+                let pin = ui.tree.parent(id).unwrap();
+                let style = ui.tree.style(pin).unwrap();
+                assert_eq!(style.opacity, 1.);
+                assert_eq!(style.decoration.unwrap().border_style, BorderStyle::Dashed);
+                let panel = ui.tree.paint_bounds(pin).unwrap();
+                let rect = ui.tree.paint_bounds(id).unwrap();
+                let bg = lum(panel.x + 8., rect.y + 5.);
+                let mut brightest = 0f32;
+                for x in rect.x.ceil() as u32..(rect.x + rect.width) as u32 {
+                    for y in rect.y.ceil() as u32..(rect.y + rect.height) as u32 {
+                        brightest = brightest.max(lum(x as f32, y as f32));
+                    }
+                }
+                assert!(
+                    contrast_ratio(brightest, bg) >= 4.5,
+                    "{text} {bg} {brightest}"
+                );
+            }
+        }
+    }
+}

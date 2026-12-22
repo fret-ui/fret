@@ -21,6 +21,7 @@ pub mod prompts;
 pub mod resource_bar;
 #[cfg(feature = "graph")]
 pub mod skill_graph;
+pub mod slot_transfer;
 pub mod spatial;
 pub mod stack;
 pub mod strategy;

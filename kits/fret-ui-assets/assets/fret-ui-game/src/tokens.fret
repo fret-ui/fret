@@ -21,6 +21,8 @@ export tokens GameTokens as hud {
     muted: Color = #C5D3DE
     scrim: Color = #040A129E
     outline: Color = #9DB3C5
+    hover_outline: Color = #7196AE
+    pressed_fill: Color = #324557
     accent: Color = #ADE8D9
     focus_fill: Color = #ADE8D91C
     damage_ghost: Color = #E5664C

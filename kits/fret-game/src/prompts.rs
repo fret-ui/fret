@@ -199,6 +199,8 @@ pub struct UnifiedBinding {
     gamepad: SmolStr,
     touch: Option<SmolStr>,
     gamepad_overrides: SmallVec<[(GamepadGlyphStyle, SmolStr); 2]>,
+    custom_touch: bool,
+    custom_generic: bool,
     in_hotbar: bool,
     in_legend: bool,
 }
@@ -218,6 +220,8 @@ impl UnifiedBinding {
             gamepad: gamepad.into(),
             touch: None,
             gamepad_overrides: SmallVec::new(),
+            custom_touch: false,
+            custom_generic: false,
             in_hotbar: false,
             in_legend: true,
         }
@@ -233,9 +237,32 @@ impl UnifiedBinding {
         Self::new(id, action_label, keyboard, gamepad).with_in_hotbar(true)
     }
 
+    /// Resolve natural-language hints when creating bindings or changing locale.
+    /// Explicit touch and gamepad overrides always take precedence.
+    #[must_use]
+    pub fn with_prompt_labels(mut self, mut translate: impl FnMut(&str) -> SmolStr) -> Self {
+        if !self.custom_touch {
+            self.touch = Some(translate("fret-ui-game-prompt-tap"));
+        }
+        if !self.custom_generic {
+            let key = match self.gamepad.as_str() {
+                "LT" => "fret-ui-game-prompt-left",
+                "RT" => "fret-ui-game-prompt-right",
+                "Y" => "fret-ui-game-prompt-north",
+                "A" => "fret-ui-game-prompt-south",
+                "B" => "fret-ui-game-prompt-east",
+                "X" => "fret-ui-game-prompt-west",
+                _ => return self,
+            };
+            self.set_gamepad_glyph(GamepadGlyphStyle::Generic, translate(key));
+        }
+        self
+    }
+
     /// Supplies a custom touch hint glyph instead of `"Tap"`.
     #[must_use]
     pub fn with_touch(mut self, glyph: impl Into<SmolStr>) -> Self {
+        self.custom_touch = true;
         self.touch = Some(glyph.into());
         self
     }
@@ -247,7 +274,12 @@ impl UnifiedBinding {
         style: GamepadGlyphStyle,
         glyph: impl Into<SmolStr>,
     ) -> Self {
-        let glyph = glyph.into();
+        self.custom_generic |= style == GamepadGlyphStyle::Generic;
+        self.set_gamepad_glyph(style, glyph.into());
+        self
+    }
+
+    fn set_gamepad_glyph(&mut self, style: GamepadGlyphStyle, glyph: SmolStr) {
         if let Some((_, existing)) = self
             .gamepad_overrides
             .iter_mut()
@@ -257,7 +289,6 @@ impl UnifiedBinding {
         } else {
             self.gamepad_overrides.push((style, glyph));
         }
-        self
     }
 
     /// Controls whether this binding projects a `Hotbar` slot key hint.

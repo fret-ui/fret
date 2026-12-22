@@ -33,7 +33,7 @@ export component TypewriterDialog(
         paused: paused,
         disabled: disabled,
         reduced_motion: $env.prefers_reduced_motion,
-        a11y_label: speaker == "" ? "Dialogue" : speaker,
+        a11y_label: speaker == "" ? t("fret-ui-hud-dialogue") : speaker,
         ...root,
     )
         @animation(

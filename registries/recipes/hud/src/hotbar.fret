@@ -255,13 +255,14 @@ export component Hotbar(
         for item, index in slots key item.id {
             let extra = index < len(slot_states) && slot_states[index].id == item.id ? slot_states[index] : null
             let cooldown = clamp(0.0, item.cooldown, 1.0)
+            let cooldown_name = cooldown_label == "" ? t("fret-ui-hud-slot-cooldown") : cooldown_label
             let activation = slot_activation_with_labels(
                 item.disabled,
                 item.insufficient_resource,
                 cooldown,
                 allow_cooldown_queue,
                 extra?.queued ?? false,
-                cooldown_label,
+                cooldown_name,
                 extra?.resource_shortage_badge ?? resource_shortage_badge,
                 extra?.resource_shortage_label ?? resource_shortage_label,
                 extra?.disabled_badge ?? disabled_badge,

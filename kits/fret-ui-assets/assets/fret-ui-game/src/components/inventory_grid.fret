@@ -24,11 +24,7 @@ fn rarity_ink(rarity: InventoryRarity) -> Color {
     }
 }
 
-skin InventorySlotSkin(
-    rarity: InventoryRarity = .Common,
-    selected: Bool = false,
-    inline_details: Bool = false,
-) {
+skin InventorySlotSkin(rarity: InventoryRarity = .Common, inline_details: Bool = false) {
     ...HudActionSkin
     let ink = rarity_ink(rarity)
     h: max(
@@ -44,7 +40,13 @@ skin InventorySlotSkin(
         [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
     )
     radius: $GameTokens.radius
-    when selected && !.pressed {
+    when .hover && !.selected && !.disabled {
+        border_gradient: null
+        when !.high_contrast && !$GameTokens.high_contrast && !.focus_visible {
+            outline: { width: 1px, color: $GameTokens.ink, offset: 0px }
+        }
+    }
+    when .selected && !.pressed {
         bg: $GameTokens.local_row
         border_color: $GameTokens.accent
         border_gradient: linear_gradient(135deg, [(ink, 0%), ($GameTokens.accent, 100%)])
@@ -105,13 +107,14 @@ export component InventorySlotCard(
     event activate()
 
     let fraction = clamp(0.0, cooldown, 1.0)
+    let cooldown_name = cooldown_label == "" ? t("fret-ui-game-slot-cooldown") : cooldown_label
     let activation = slot_activation_with_labels(
         disabled,
         insufficient_resource,
         fraction,
         allow_cooldown_queue,
         queued,
-        cooldown_label,
+        cooldown_name,
         resource_shortage_badge,
         resource_shortage_label,
         disabled_badge,
@@ -141,7 +144,7 @@ export component InventorySlotCard(
         args: { count: quantity },
     ) : null
     col &trigger(
-        skin: InventorySlotSkin(rarity: rarity, inline_details: details != "", selected: selected),
+        skin: InventorySlotSkin(rarity: rarity, inline_details: details != ""),
         w: clamp(56dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
         align_y: details == "" ? .center : .start,
         selected: selected,
@@ -239,7 +242,7 @@ export component InventorySlotCard(
                     }
                     if activation.reason == ActivationReason::Cooldown {
                         HudProgress(
-                            label: cooldown_label,
+                            label: cooldown_name,
                             progress: fraction,
                             ink: $GameTokens.signal.warning,
                             h: 3dp,

@@ -25,6 +25,7 @@ export component CastBar(
     failed_label: String = t("fret-ui-game-cast-failed"),
     completed_label: String = t("fret-ui-game-cast-completed"),
     compact: Bool = false,
+    seconds_unit: String = t("fret-ui-game-aura-short-seconds"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let casting = status == .Casting
@@ -41,7 +42,7 @@ export component CastBar(
         .Failed => $GameTokens.signal.danger,
         .Completed => $GameTokens.resource.health,
     }
-    let remaining = f"{max(0.0, remaining_seconds):.1} s"
+    let remaining = f"{max(0.0, remaining_seconds):.1} {seconds_unit}"
     col &cast(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
@@ -66,6 +67,7 @@ export component CastBar(
                 )
                 text(
                     casting ? remaining : state_label,
+                    direction: casting || !$view.is_rtl ? .ltr : .rtl,
                     aria_live: casting ? .off : .polite,
                     font_size: $GameTokens.label_size,
                     line_height: 1.2x,
@@ -85,6 +87,7 @@ export component CastBar(
             w: .fill,
             h: compact ? 4dp : 10dp * $GameViewportTokens.scale,
             bg: $GameTokens.track,
+            outline: { width: 1px, color: $GameTokens.outline, offset: 0px },
             overflow: .clip,
             a11y: .decorative,
         ) as export part track: Skin<Paint> {

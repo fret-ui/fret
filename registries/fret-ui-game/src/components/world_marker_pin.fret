@@ -28,12 +28,11 @@ export component WorldMarkerPin(
             width: $GameTokens.outline_width,
             color: offscreen ? $GameTokens.accent : faction_ink(faction),
         },
-        border_style: occluded && ($env.prefers_high_contrast || $GameTokens.high_contrast) ? .dashed : .solid,
+        border_style: occluded ? .dashed : .solid,
         radius: $GameTokens.radius,
-        opacity: occluded && !$env.prefers_high_contrast && !$GameTokens.high_contrast ? 0.35 : 1.0,
         hit: .none,
         role: .group,
-        a11y_label: offscreen ? f"Offscreen, {caption}" : caption,
+        a11y_label: offscreen ? t("fret-ui-game-offscreen", args: { caption: caption }) : caption,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         if offscreen {

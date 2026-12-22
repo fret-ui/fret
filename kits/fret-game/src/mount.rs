@@ -18,7 +18,7 @@ use fret_data::{
     schema::PartId,
     store::{StoreError, StoreId},
 };
-use fret_render::{Affine2d, DrawList};
+use fret_render::{Affine2d, BorderStyle, Color, DrawList, DropShadow};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -28,7 +28,7 @@ use crate::{
         CombatFeed, DamageNumberPool, FeedEntry, FeedLane, MAX_DAMAGE_GLYPHS, format_damage_into,
     },
     compass::{CompassEdge, CompassProjection, Elevation},
-    resource_bar::ResourceBarProjection,
+    resource_bar::{ResourceBarProjection, fill_edge, project_edge},
     spatial::{WorldMarkerPlacement, WorldMarkerProjection},
     telemetry::ThreatRing,
     unit,
@@ -77,12 +77,58 @@ impl SlotText {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MarkerPaint {
+    border: Color,
+    stroke: BorderStyle,
+    shadow: Option<DropShadow>,
+}
+
+impl MarkerPaint {
+    fn read(tree: &UiTree, pin: NodeId, glyph: NodeId) -> Option<Self> {
+        let style = tree.style(pin)?;
+        Some(Self {
+            border: style.border_color,
+            stroke: style
+                .decoration
+                .map_or(BorderStyle::Solid, |d| d.border_style),
+            shadow: tree.style(glyph)?.drop_shadow,
+        })
+    }
+
+    fn apply(self, tree: &mut UiTree, slot: &SlotPart) {
+        let Some(text) = &slot.text else { return };
+        if !slot.carrier.is_live_in(tree) || !text.occupant.is_live_in(tree) {
+            return;
+        }
+        let pin = slot.carrier.node;
+        let glyph = text.occupant.node;
+        let Some(previous) = Self::read(tree, pin, glyph) else {
+            return;
+        };
+        if previous.border != self.border || previous.stroke != self.stroke {
+            let _ = tree.node_mut(pin).and_then(|mut part| {
+                part.edit_style(|style| {
+                    style.border_color = self.border;
+                    style.decoration.get_or_insert_default().border_style = self.stroke;
+                })
+            });
+        }
+        if previous.shadow != self.shadow {
+            let _ = tree
+                .node_mut(glyph)
+                .and_then(|mut part| part.edit_style(|style| style.drop_shadow = self.shadow));
+        }
+    }
+}
+
 #[derive(Debug)]
 struct SlotPart {
     index: usize,
     carrier: OccupantId,
     release_opacity: f32,
     release_hidden: bool,
+    marker: Option<MarkerPaint>,
     text: Option<SlotText>,
     label: Option<OccupantId>,
 }
@@ -100,6 +146,7 @@ struct SlotOccupant {
     retained_carrier: bool,
     text: bool,
     retained_text: Option<SmolStr>,
+    marker: Option<MarkerPaint>,
 }
 
 impl PaintParts {
@@ -175,7 +222,12 @@ impl PaintParts {
             } else {
                 None
             };
+            let marker = text
+                .as_ref()
+                .filter(|text| text.is_glyph)
+                .and_then(|text| MarkerPaint::read(tree, node, text.occupant.node));
             slots.push(SlotPart {
+                marker,
                 index,
                 carrier,
                 release_opacity,
@@ -233,6 +285,13 @@ impl PaintParts {
                 {
                     release_carrier(fill, alpha, None);
                 }
+                if next.is_none()
+                    && fills[0].is_live_in(tree)
+                    && let Some(edge) = fill_edge(tree, fills[0].node)
+                {
+                    let rtl = tree.resolved_layout_direction(fills[0].node) == Direction::Rtl;
+                    project_edge(tree, edge, 0., 0., rtl);
+                }
             }
             Self::Slots(slots) => {
                 for slot in slots {
@@ -241,6 +300,18 @@ impl PaintParts {
                         Some(slot.release_opacity),
                         projects_hidden.then_some(slot.release_hidden),
                     );
+                }
+                for slot in slots {
+                    if let Some(marker) = slot.marker {
+                        if next.is_some()
+                            && let Some(binding) = occupants.get_mut(&slot.carrier)
+                            && binding.retained_carrier
+                        {
+                            binding.marker = Some(marker);
+                        } else {
+                            marker.apply(tree, slot);
+                        }
+                    }
                 }
                 for label in slots.iter().filter_map(|slot| slot.label) {
                     if label.is_live_in(tree)
@@ -293,6 +364,16 @@ fn authored_opacity(mounted: &MountedBlueprint, store: &DataStore, node: NodeId)
         Some(Length::Px(value)) => value.clamp(0.0, 1.0),
         _ => 1.0,
     }
+}
+
+fn marker_palette(tree: &UiTree, root: NodeId, spec: &CustomTagSpec) -> Option<OccupantId> {
+    if spec.tag != WORLD_MARKERS.tag {
+        return None;
+    }
+    let &palette = tree.children(root).first()?;
+    (tree.key(palette) == Some("hud-marker-direction"))
+        .then(|| tree.occupant_id(palette))
+        .flatten()
 }
 
 fn high_contrast(
@@ -378,6 +459,7 @@ pub struct GameHudMount {
     root: OccupantId,
     spec: &'static CustomTagSpec,
     high_contrast: bool,
+    marker_palette: Option<OccupantId>,
     parts: MountedParts,
     projector: ControlProjector,
     paint_parts: Option<PaintParts>,
@@ -428,6 +510,7 @@ impl GameHudMount {
             root,
             spec,
             high_contrast: high_contrast(tree, store, mounted, node),
+            marker_palette: marker_palette(tree, node, spec),
             parts,
             projector,
             paint_parts: Some(paint_parts),
@@ -459,6 +542,7 @@ impl GameHudMount {
             return Ok(());
         };
         self.high_contrast = high_contrast(tree, store, mounted, node);
+        self.marker_palette = marker_palette(tree, node, self.spec);
         let rebound = self.parts.sync(tree, mounted, delta, &self.projector);
         let slot_text_changed = self.slots_need_refresh(tree, delta);
         if rebound
@@ -507,6 +591,9 @@ impl GameHudMount {
                         text.written.store(true, Ordering::Relaxed);
                     }
                     let binding = &self.slot_occupants[&slot.carrier];
+                    if binding.marker.is_some() {
+                        slot.marker = binding.marker;
+                    }
                     if combat_feed && !binding.retained_carrier {
                         project_feed_slot(tree, channel, slot.carrier, false, None);
                     }
@@ -568,6 +655,11 @@ impl GameHudMount {
             [0.0, sample.shield],
         ];
         let rtl = tree.resolved_layout_direction(self.root.node) == Direction::Rtl;
+        if fills[0].is_live_in(tree)
+            && let Some(edge) = fill_edge(tree, fills[0].node)
+        {
+            project_edge(tree, edge, sample.current, sample.ghost_trail, rtl);
+        }
         for ((&part, [start, end]), alpha) in fills.iter().zip(spans).zip([
             None,
             None,
@@ -838,6 +930,10 @@ impl GameHudMount {
             return false;
         };
         let channel = self.projector.channel();
+        let palette = self
+            .marker_palette
+            .filter(|part| part.is_live_in(tree))
+            .and_then(|part| tree.style(part.node));
         for slot in slots {
             if !slot.carrier.is_live_in(tree) {
                 continue;
@@ -868,6 +964,24 @@ impl GameHudMount {
                 paint(tree, slot.carrier, Affine2d::IDENTITY, Some(0.0));
                 continue;
             };
+            if let Some(palette) = &palette
+                && slot.marker.is_some()
+            {
+                MarkerPaint {
+                    border: match indicator {
+                        Some(edge) if edge.behind_camera => palette.text_color,
+                        Some(_) => palette.background,
+                        None => tree.style(node).unwrap_or_default().text_color,
+                    },
+                    stroke: if marker.occluded && self.high_contrast {
+                        BorderStyle::Dashed
+                    } else {
+                        BorderStyle::Solid
+                    },
+                    shadow: indicator.and(palette.drop_shadow),
+                }
+                .apply(tree, slot);
+            }
             let glyph = if indicator.is_some() { "→" } else { "◆" };
             if let Some(text) = &slot.text
                 && text.occupant.is_live_in(tree)

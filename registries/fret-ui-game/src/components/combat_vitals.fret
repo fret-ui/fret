@@ -49,7 +49,8 @@ component VitalTrack(
             HudFill(
                 fraction: shield,
                 ink: $GameTokens.resource.shield,
-                h: 3dp * $GameViewportTokens.scale,
+                h: 3dp * $GameViewportTokens.scale + 1px,
+                shield: true,
             )
         }
     }

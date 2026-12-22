@@ -85,7 +85,15 @@ export component StatDiffCard(
             align_y: large_text ? .start : .baseline,
             role: .row,
         ) {
-            spacer(label_width)
+            text(
+                t("fret-ui-game-stat-name"),
+                w: label_width,
+                role: .columnheader,
+                color: $GameTokens.muted,
+                font_weight: 500,
+                overflow_wrap: .anywhere,
+                selectable: false,
+            )
             StatNumber(
                 readout: equipped_label,
                 width: wide_value_width,

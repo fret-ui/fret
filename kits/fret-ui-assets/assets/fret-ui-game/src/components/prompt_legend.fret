@@ -28,7 +28,7 @@ export struct PromptBinding {
 export fn prompt_glyph(device: PromptDevice, keyboard: String, gamepad: String) -> String {
     match device {
         .Keyboard => keyboard,
-        .Touch => "Tap",
+        .Touch => "●",
         .Xbox => gamepad,
         .PlayStation => match gamepad {
             "Y" => "△",
@@ -60,12 +60,12 @@ export fn prompt_glyph(device: PromptDevice, keyboard: String, gamepad: String) 
             _ => gamepad,
         },
         .Generic => match gamepad {
-            "LT" => "Left",
-            "RT" => "Right",
-            "Y" => "North",
-            "A" => "South",
-            "B" => "East",
-            "X" => "West",
+            "LT" => "←",
+            "RT" => "→",
+            "Y" => "↑",
+            "A" => "↓",
+            "B" => "→",
+            "X" => "←",
             _ => gamepad,
         },
         .Gamepad => gamepad,
@@ -91,9 +91,33 @@ export component PromptLegend(
         ...root,
     ) as export part root: Skin<Paint> {
         for prompt in prompts key prompt.id {
-            let glyph = prompt.active_glyph ?? prompt_glyph(device, prompt.keyboard, prompt.gamepad)
-            if glyph != "" {
-                ActionPromptChip(glyph: glyph, action_label: prompt.action_label)
+            if let custom = prompt.active_glyph {
+                if custom != "" {
+                    ActionPromptChip(glyph: custom, action_label: prompt.action_label)
+                }
+            } else if device == PromptDevice::Touch {
+                ActionPromptChip(
+                    glyph: t("fret-ui-game-prompt-tap"),
+                    action_label: prompt.action_label,
+                )
+            } else if device == PromptDevice::Generic {
+                let direction_name = match prompt.gamepad {
+                    "LT" => t("fret-ui-game-prompt-left"),
+                    "RT" => t("fret-ui-game-prompt-right"),
+                    "Y" => t("fret-ui-game-prompt-north"),
+                    "A" => t("fret-ui-game-prompt-south"),
+                    "B" => t("fret-ui-game-prompt-east"),
+                    "X" => t("fret-ui-game-prompt-west"),
+                    _ => prompt.gamepad,
+                }
+                if direction_name != "" {
+                    ActionPromptChip(glyph: direction_name, action_label: prompt.action_label)
+                }
+            } else {
+                let glyph = prompt_glyph(device, prompt.keyboard, prompt.gamepad)
+                if glyph != "" {
+                    ActionPromptChip(glyph: glyph, action_label: prompt.action_label)
+                }
             }
         }
     }

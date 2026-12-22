@@ -12,6 +12,11 @@ export struct Nameplate {
     elite: Bool = false
 }
 
+fn plate_left(x: Number, width: Number) -> Length {
+    let card = min(width, 176.0 * $GameViewportTokens.scale)
+    clamp(0.0, x - card / 2.0, width - card) * 1dp
+}
+
 export component NameplatePool(
     plates: List<Nameplate> = [],
     label: String = t("fret-ui-hud-nearby-units"),
@@ -31,14 +36,15 @@ export component NameplatePool(
         a11y_label: label,
         ...root,
         direction: .ltr,
-    ) as export part root: Skin<Paint> {
+    ) @container(axis: .inline) as export part root: Skin<Paint> {
         for plate in plates key plate.id {
             let ink = plate.hostile ? $GameTokens.faction.enemy : $GameTokens.faction.friendly
             col &card(
                 direction: surface_rtl ? .rtl : .ltr,
                 w: clamp(0dp, 100%, 176dp * $GameViewportTokens.scale),
                 anchor: .top_start,
-                transform: { x: plate.x * 1dp - 88dp * $GameViewportTokens.scale, y: plate.y * 1dp },
+                offset_x: plate_left(plate.x, container.w / 1px / $view.hud_scale),
+                transform: { y: plate.y * 1dp },
                 pad: $GameTokens.space_xs,
                 gap: $GameTokens.space_xs,
                 bg: $GameTokens.panel,

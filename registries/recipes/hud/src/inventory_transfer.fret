@@ -81,6 +81,25 @@ export component InventoryTransfer(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint> {
+        // The game host reads this non-visual copy on accessibility delivery.
+        // Keep it outside the keyed cells so a locale switch updates it once.
+        frame(key: "transfer-picked", display: .none, a11y_label: t("fret-ui-hud-transfer-picked"))
+        frame(
+            key: "transfer-rejected",
+            display: .none,
+            a11y_label: t("fret-ui-hud-transfer-rejected"),
+        )
+        frame(
+            key: "transfer-cancelled",
+            display: .none,
+            a11y_label: t("fret-ui-hud-transfer-cancelled"),
+        )
+        frame(
+            key: "transfer-dropped",
+            display: .none,
+            a11y_label: t("fret-ui-hud-transfer-dropped"),
+        )
+        frame(key: "transfer-held", display: .none, a11y_label: t("fret-ui-hud-transfer-held"))
         if let cells = cell_views {
             for view in cells key view.id {
                 col(
