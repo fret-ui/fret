@@ -1,0 +1,34 @@
+# Plan 60: Typed Route Stack & Native Desktop Platform Services
+
+> **Status**: In Progress (`P60-W1A` merged to `main`; `P60-W1B` & `P60-W2` queued)
+> **Scope**: Deliver Option A Typed Route Stack / Navigation (zero `@fret(1)` DSL syntax changes, zero `.fretb` ABI changes) with atomic `PreparedNavigation<R>` transactions, `DraftRevision` continuous-dirty invalidation, `reconcile_routes`, transactional `DataStore` projection rollback, hostless `RouteHost<R>` / `RouteBranches<K, R>` / `RouteLimits`, native Mouse Back/Forward & composable game `ActivatableStack::dispatch_cancel_with`, plus safe `#![forbid(unsafe_code)]` cross-platform desktop platform services (`NativeFileDialogProvider`, lazy Clipboard/Drag MIME negotiation, cross-monitor IME verification) closing real-world downstream pain points in Nara.
+
+---
+
+## Architecture Decision — Option A (Route Stack Cross-Framework Crucible)
+
+Benchmarked against TanStack Router, SwiftUI `NavigationStack`, Flutter `GoRouter`/`StatefulShellRoute`, GPUI `gpui-router`/`gpui-navigator`, Dioxus Router, and Slint, and verified through independent Gemini ↔ Codex adversarial counterexample review:
+
+- **Zero `@fret(1)` DSL change, zero `.fretb` ABI expansion.** Authoring reuses `export enum`, `export struct`, `extern readonly`, typed `action`, `@shortcut`, and keyed singleton `for page in [nav] key page.entry { match page.route { ... } }`.
+- **Entry identity separated from route value.** `NavigationEntryId` isolates repeated visits to the same route/payload (`Profile(42) -> Profile(42)`) via `InlineLoopKeyStack` and the Survivor Map.
+- **Default `BackPolicy::Pop`** with opt-in `.with_back_policy(BackPolicy::History)` for Studio/Inspector forward-history workflows; **default History + bounded restoration snapshots** for inactive `RouteBranches` (opt-in keep-mounted via existing `Tabs` lifecycle).
+- **Host-owned `LeaveGuard` & opaque `PendingLeaveReceipt`.** `NavigationGuardToken` never crosses into `.fret` DSL or untrusted UI/Mods; continuous edits to an already-dirty draft (`DraftRevision`) invalidate open confirmations cleanly.
+- **Adapter first, evidence-driven outlet.** Ship `RouteHost<R>` + `RouteBranches<K, R>` with real App (`settings-starter`), Game (`fret-game` Pause/Inventory), and Studio/Nara Undo consumers before evaluating whether shared interaction contracts justify elevating `headless::NavigationOutlet`.
+
+---
+
+## Plan 60 Wave Roadmap
+
+| Tier | Wave | Focus Area | Key Deliverables | Status |
+| --- | --- | --- | --- | --- |
+| **A** | **P60-W1A** | Core Atomic Navigation, Transactional Projection & Hostless `RouteHost` | `DraftRevision`, `PreparedNavigation<'a, R>` / `NavigationPreparation<'a, R>`, `reconcile_routes` (`RouteValidity` / `InvalidRoutePolicy`), `BackPolicy` / `BackDisposition`, `UiTree::find_unique_by_key`, `DataStore::try_publish_projection[_flush]` rollback, hostless `fret-base` `RouteHost<R>` / `RouteBranches<K, R>` / `RestorePolicy` / `PendingLeaveReceipt` / `RouteLimits`, 6 mandatory counterexample regressions + 16-seed 8,192-step stateful oracle + 0-alloc idle check | **Done (Merged)** |
+| **A** | **P60-W1B** | Native Back/Cancel Arbitration & Safe Desktop Platform Services | `PointerButton::{Back, Forward}` in `fret-core` + `fret-host`, `ActivatableStack::dispatch_cancel_with` in `kits/fret-game`, `#![forbid(unsafe_code)]` built-in `NativeFileDialogProvider` (Windows `winsafe` COM `IFileOpenDialog`/`IFileSaveDialog`, Linux `zbus` Portal `FileChooser`, macOS `objc2-app-kit` `NSOpenPanel`/`NSSavePanel` replacing Nara's PowerShell shim), `ClipboardService` format probing / multi-representation offers & external drag MIME negotiation, cross-monitor multi-DPI IME candidate positioning regressions | **Queued** |
+| **B** | **P60-W2** | Real Consumers, Streaming/Reload Survivors, Mod/ABI Gates & Docs | `examples/settings-starter` typed route-stack upgrade (`S1`: dirty guard + Back + focus/scroll restore), `fret-game` multi-seat per-tab Pause/Inventory + `@flip` hero flight (`S2`), Studio/Nara Undo invalidation fixture (`S3`), streaming/hot-reload `PendingNavigation` survivor tests (`S4`), Mod/ABI security boundary & stateful fuzz target (`S5`), `docs/best-practices.md` & `fret-authoring` skill updates | **Queued** |
+
+---
+
+## Enforced Acceptance Gates (`E01–E16`)
+
+- **E01–E05**: Plan 40 history semantics parity, atomic publication rollback (`rejected_replace_preserves_history_projection_and_pending`), no stale confirmation across continuous dirty edits (`editing_an_already_dirty_draft_invalidates_confirmation`), distinct page sessions on identical repeated push (`same_route_and_payload_push_creates_distinct_page_sessions`), and unambiguous scoped focus/scroll restoration (`duplicate_focus_keys_never_restore_to_the_wrong_occupant`).
+- **E06–E09**: Exactly-once Back arbitration across IME/overlay/route/game-layer, multi-seat isolation & retired-seat rejection (`retired_seat_cannot_restore_or_confirm_for_reused_seat`), domain Undo invalidation preserving surviving entry identity, and reload survivor receipt validation (`surviving_node_with_reset_event_route_rejects_old_confirmation`).
+- **E10–E16**: Zero-trust Mod isolation (no token/force/guard-write exposure), monotonic `RouteLimits::tighten()`, `@flip` hero handoff & reduced motion, 0 steady-state heap allocations when idle, frozen `.fretb` v1 ABI, authoring checks, and `tools/check_boundaries.py` + `tools/check_package.py` + macOS `remote-verify` verification.
