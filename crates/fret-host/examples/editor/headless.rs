@@ -2389,10 +2389,10 @@ mod tests {
             ..Default::default()
         };
         for (explicit, system, expected) in [
-            (false, false, "#dfdfe3"),
+            (false, false, "#f4f4f5"),
             (true, false, "#050506"),
             (false, true, "#050506"),
-            (false, false, "#dfdfe3"),
+            (false, false, "#f4f4f5"),
         ] {
             preferences.high_contrast = explicit;
             editor.app.dock_environment(&preferences);
@@ -3771,7 +3771,7 @@ mod tests {
             );
         }
         let list = scene.draw_list();
-        let selected_border = fret_render::Color::from_srgb8(124, 180, 255, 255);
+        let selected_border = fret_render::Color::from_srgb8(128, 186, 255, 255);
         assert!(list.commands().iter().any(|draw| matches!(
             draw,
             DrawCmd::SdfQuad { paint: Some(paint), .. }

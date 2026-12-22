@@ -5146,6 +5146,7 @@ mod tests {
                 step_headless(gallery, id, ui, screen)
             };
 
+        let base_layers = ui.tree.surface_layers(root).count();
         let clear = verification::by_label(&ui, "Clear")?;
         open_palette(&mut gallery, &mut ui, clear)?;
         let disabled = verification::by_role_label(&ui, SemanticsRole::Option, "Rename")?;
@@ -5241,8 +5242,12 @@ mod tests {
             gallery.app.status,
             format!("Rename requested for scene object {}", stories::CAMERA)
         );
+        assert!(
+            palette_panel(&ui).is_none(),
+            "Execute left the palette open"
+        );
         assert_eq!(ui.tree.focused(), Some(outline));
-        assert_eq!(ui.tree.surface_layers(root).count(), 0);
+        assert_eq!(ui.tree.surface_layers(root).count(), base_layers);
         Ok(())
     }
 
