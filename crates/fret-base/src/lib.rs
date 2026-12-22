@@ -8,6 +8,11 @@ pub(crate) mod hover;
 mod label;
 use fret_core::layout::logical_axis;
 mod mounted_parts;
+pub mod navigation;
+pub use navigation::{
+    BackDisposition, BackPolicy, PendingLeaveReceipt, RestorePolicy, RouteBranches, RouteHost,
+    RouteLimitError, RouteLimits, RouteOutlet, RouteView, ScrollRestore,
+};
 mod overlay;
 pub(crate) mod pending_intent;
 mod port;

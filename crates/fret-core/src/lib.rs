@@ -39,15 +39,17 @@ pub mod value;
 
 pub use behaviors::wake::{WakeLease, WakeLeaseId, WakeLeaseSnapshot, WakeReason, WakeRegistry};
 pub use behaviors::{
-    CollectionTopology, ControlledValue, CoreEditProposal, EditAddress, EditHistory, EditSession,
-    FloatingSpec, FocusScopeBranch, InputRoutePolicy, ItemEligibility, LeaveGuard, NavContinuation,
+    BackDisposition, BackPolicy, CollectionTopology, ControlledValue, CoreEditProposal,
+    DraftRevision, EditAddress, EditHistory, EditSession, FloatingSpec, FocusScopeBranch,
+    InputRoutePolicy, InvalidRoutePolicy, ItemEligibility, LeaveGuard, NavContinuation,
     NavDelegate, NavigationBudget, NavigationEntry, NavigationEntryId, NavigationEntryMut,
     NavigationError, NavigationGuardToken, NavigationIntent, NavigationOutcome,
-    NavigationRestorableState, NavigationRestorableStateMut, NavigationStack, OpenPresentation,
-    OpeningId, PendingNavigation, PlacementStatus, PopupHopCredential, PresentationDestination,
-    PresentationSeat, PresentationSource, PresentationUpdate, RoutingVerdict, ScopeExtent, ScopeId,
-    ScopeKind, ScopePolicy, ScopeTree, SeatSelectionCursor, SelectionCore, SelectionDelta,
-    TransactionSink, TransactionTargetStatus, WriterAuthority,
+    NavigationPreparation, NavigationRestorableState, NavigationRestorableStateMut,
+    NavigationStack, OpenPresentation, OpeningId, PendingNavigation, PlacementStatus,
+    PopupHopCredential, PreparedNavigation, PresentationDestination, PresentationSeat,
+    PresentationSource, PresentationUpdate, RouteReconcileOutcome, RouteValidity, RoutingVerdict,
+    ScopeExtent, ScopeId, ScopeKind, ScopePolicy, ScopeTree, SeatSelectionCursor, SelectionCore,
+    SelectionDelta, TransactionSink, TransactionTargetStatus, WriterAuthority,
 };
 pub use eligibility::NodeEligibility;
 pub use fret_render::SurfaceMapping;

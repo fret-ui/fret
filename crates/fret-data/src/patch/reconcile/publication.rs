@@ -10,6 +10,7 @@ use binary::BundlePlan;
 
 #[derive(Default)]
 struct MountBatch<'a> {
+    projection: Option<&'a dyn Fn(&mut DataStore)>,
     frame: FrameMountInputs<'a>,
     drain_actions: bool,
     layout_feedback: bool,
@@ -223,6 +224,55 @@ impl DataStore {
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
     ) -> Result<PublishedBatch> {
         self.publish_mount_group(tree, mounts, None, true)
+    }
+
+    /// Stages host path writes in the same journal as mount admission. Rejection
+    /// rolls back these writes while retaining earlier ingress and queued input.
+    /// The closure should only intern paths and write projection values. External
+    /// side effects cannot be undone. Successful publication drains host actions.
+    pub fn try_publish_projection<'mount>(
+        &mut self,
+        tree: &mut UiTree,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        stage: impl FnOnce(&mut DataStore),
+    ) -> Result<PublishedBatch> {
+        self.publish_projection(tree, mounts, stage, true)
+    }
+
+    /// Like [Self::try_publish_projection], keeping actions for the next frame.
+    pub fn try_publish_projection_flush<'mount>(
+        &mut self,
+        tree: &mut UiTree,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        stage: impl FnOnce(&mut DataStore),
+    ) -> Result<crate::patch::PublishBatchId> {
+        self.publish_projection(tree, mounts, stage, false)
+            .map(|batch| batch.id)
+    }
+
+    fn publish_projection<'mount>(
+        &mut self,
+        tree: &mut UiTree,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        stage: impl FnOnce(&mut DataStore),
+        drain_actions: bool,
+    ) -> Result<PublishedBatch> {
+        let stage = std::cell::Cell::new(Some(stage));
+        let project = |store: &mut DataStore| {
+            if let Some(write) = stage.take() {
+                write(store);
+            }
+        };
+        self.publish_mount_batch(
+            tree,
+            mounts,
+            MountBatch {
+                projection: Some(&project),
+                drain_actions,
+                ..Default::default()
+            },
+            &mut (),
+        )
     }
 
     /// Publishes queued edits and ingress for several trees sharing this store.
@@ -726,6 +776,9 @@ impl DataStore {
                 for group in &mut *groups {
                     group.actions = store.stage_frame_actions(group.tree, !batch.drain_actions);
                 }
+            }
+            if let Some(project) = batch.projection {
+                project(store);
             }
             Ok(store.settle_on(single_tree(groups)))
         })?;

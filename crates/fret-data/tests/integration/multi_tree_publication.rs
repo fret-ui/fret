@@ -2210,3 +2210,148 @@ export component Row() {
         assert!(occupant.is_live_in(&tree));
     }
 }
+
+#[test]
+fn same_route_and_payload_push_creates_distinct_page_sessions() {
+    use fret_core::{NavigationIntent, NavigationPreparation, NavigationStack};
+    #[derive(Debug)]
+    enum Route {
+        Home,
+        Detail(i64),
+    }
+    let mut stack = NavigationStack::new(Route::Home);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let nav = store.path("nav");
+    let projection = |entry: u64, item: i64| {
+        UiValue::from(std::collections::BTreeMap::from([
+            ("entry".into(), UiValue::from(entry.to_string())),
+            ("item".into(), item.into()),
+        ]))
+    };
+    assert!(store.set(nav, projection(stack.current().id().raw(), 0)));
+    let mut mount = mount(
+        &mut tree,
+        &mut store,
+        "sessions",
+        r#"@fret(1)
+struct Nav { entry: String; item: Int }
+extern readonly nav: Nav
+component Detail() {
+    state draft: String = "fresh"
+    text_input(key: "editor", value <=> draft)
+}
+export component Main() {
+    col { for page in [nav] key page.entry { Detail() } }
+}"#,
+    );
+    let mut previous = None;
+    for _ in 0..2 {
+        let NavigationPreparation::Ready(tx) =
+            stack.prepare(NavigationIntent::Push(Route::Detail(42)))
+        else {
+            panic!()
+        };
+        let id = tx.destination_id();
+        let Route::Detail(item) = tx.destination() else {
+            panic!()
+        };
+        store
+            .try_publish_projection(&mut tree, [&mut mount], |store| {
+                assert!(store.set(nav, projection(id.raw(), *item)));
+            })
+            .unwrap();
+        tx.commit();
+        let editor = tree.find_unique_by_key(mount.root(), "editor").unwrap();
+        let instance = mount.instance(editor).unwrap();
+        let path = mount.write_binding(editor, "value").unwrap().path;
+        assert_eq!(store.get(path), Some(&"fresh".into()));
+        if let Some((old_id, old_instance, old_path)) = previous {
+            assert_ne!(old_id, id);
+            assert_ne!(old_instance, instance);
+            assert_ne!(old_path, path);
+        }
+        assert!(store.set(path, "edited".into()));
+        store.flush_mounts(&mut tree, [&mut mount]).unwrap();
+        previous = Some((id, instance, path));
+    }
+}
+
+#[test]
+fn rejected_replace_preserves_history_projection_and_pending() {
+    use fret_core::{NavigationIntent, NavigationPreparation, NavigationStack};
+    let mut stack = NavigationStack::new("Home");
+    stack.navigate(NavigationIntent::Push("GoodRoute"));
+    stack.set_current_dirty(true);
+    let ids = stack
+        .entries()
+        .iter()
+        .map(|entry| entry.id())
+        .collect::<Vec<_>>();
+    stack.navigate(NavigationIntent::Replace("BadRoute"));
+    let token = stack.pending().unwrap().token();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let rows = store.path("rows");
+    let page = store.path("page");
+    let initial = UiValue::from(vec![1_i64.into()]);
+    assert!(store.set(rows, initial.clone()));
+    assert!(store.set(page, "GoodRoute".into()));
+    let mut mount = mount(
+        &mut tree,
+        &mut store,
+        "rollback",
+        r#"@fret(1)
+extern readonly rows: List<Int>
+extern readonly page: String
+export component Main() {
+    text &label(page)
+    col &list {
+        for group in [0] key group {
+            for item, _ in rows key item @bounded(max: 1) { text("row") }
+        }
+    }
+}"#,
+    );
+    let list = mount.named_node("list").unwrap();
+    let label = mount.named_node("label").unwrap();
+    let before = tree.children(list).to_vec();
+    let revisions = [store.revision(page), store.revision(rows)];
+    for flush in [false, true] {
+        let NavigationPreparation::Ready(tx) = stack.prepare_confirm(token) else {
+            panic!()
+        };
+        let stage = |store: &mut DataStore| {
+            assert!(store.set(page, (*tx.destination()).into()));
+            assert!(store.set(rows, UiValue::from(vec![1_i64.into(), 2_i64.into()])));
+        };
+        let error = if flush {
+            store
+                .try_publish_projection_flush(&mut tree, [&mut mount], stage)
+                .unwrap_err()
+        } else {
+            store
+                .try_publish_projection(&mut tree, [&mut mount], stage)
+                .unwrap_err()
+        };
+        assert!(error.message.contains("@bounded"), "{error}");
+        tx.abort();
+        assert_eq!(stack.pending().unwrap().token(), token);
+        assert_eq!(stack.cursor(), 1);
+        assert!(
+            stack
+                .entries()
+                .iter()
+                .map(|e| e.id())
+                .eq(ids.iter().copied())
+        );
+        assert_eq!([store.revision(page), store.revision(rows)], revisions);
+        assert_eq!(store.get(page), Some(&"GoodRoute".into()));
+        assert_eq!(store.get(rows), Some(&initial));
+        store.publish_frame(&mut tree, [&mut mount]).unwrap();
+        store.flush_mounts(&mut tree, [&mut mount]).unwrap();
+        assert_eq!(tree.children(list), before);
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "GoodRoute");
+        assert_eq!(store.get(rows), Some(&initial));
+    }
+}

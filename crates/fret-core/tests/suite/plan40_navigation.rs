@@ -661,3 +661,385 @@ fn confirming_reissues_a_fresh_prompt_when_guards_change_while_pending() {
     assert_committed(committed, d, stack.current().id());
     assert_eq!(routes(&stack), ["saved"]);
 }
+
+use fret_core::{DraftRevision, InvalidRoutePolicy, NavigationPreparation, RouteValidity};
+
+#[test]
+fn editing_an_already_dirty_draft_invalidates_confirmation() {
+    assert_eq!(DraftRevision::new(u64::MAX).next().raw(), 0);
+    let mut stack = NavigationStack::new("editor");
+    let id = stack.current().id();
+    let guard = LeaveGuard::dirty("Unsaved");
+    stack.set_current_leave_guard_with_revision(guard.clone(), DraftRevision::new(7));
+    let first = awaiting(stack.navigate(NavigationIntent::Replace("list")), id);
+    assert!(stack.set_leave_guard_with_revision(id, guard.clone(), DraftRevision::new(8)));
+    let second = awaiting(stack.confirm_pending(first), id);
+    assert_ne!(second, first);
+    stack.set_current_leave_guard_with_revision(guard, DraftRevision::new(9));
+    let NavigationPreparation::AwaitingConfirmation { token, .. } = stack.prepare_confirm(second)
+    else {
+        panic!()
+    };
+    assert_ne!(token, second);
+    assert_eq!(stack.current().id(), id);
+    assert_eq!(stack.current().draft_revision().raw(), 9);
+    assert!(matches!(
+        stack.confirm_pending(first),
+        NavigationOutcome::Rejected(_)
+    ));
+    assert_eq!(stack.pending().unwrap().token(), token);
+}
+
+#[test]
+fn aborted_confirm_restores_even_skipped_non_clone_reset_routes() {
+    #[derive(Debug)]
+    struct Page(u8);
+    let mut stack =
+        NavigationStack::with_budget(Page(0), NavigationBudget::default().with_max_entries(2));
+    stack.set_current_dirty(true);
+    let from = stack.current().id();
+    let token = awaiting(
+        stack.navigate(NavigationIntent::Reset(vec![Page(1), Page(2), Page(3)])),
+        from,
+    );
+    let NavigationPreparation::Ready(tx) = stack.prepare_confirm(token) else {
+        panic!()
+    };
+    assert_eq!(tx.from_entry(), from);
+    assert_eq!(tx.destination().0, 3);
+    let discarded = tx.destination_id();
+    drop(tx);
+    let NavigationIntent::Reset(path) = stack.pending().unwrap().intent() else {
+        panic!()
+    };
+    assert!(path.iter().map(|r| r.0).eq([1, 2, 3]));
+    let NavigationPreparation::Ready(force) =
+        stack.prepare_force(NavigationIntent::Replace(Page(9)))
+    else {
+        panic!()
+    };
+    force.abort();
+    let NavigationPreparation::Ready(tx) = stack.prepare_confirm(token) else {
+        panic!()
+    };
+    let id = tx.destination_id();
+    assert_ne!(discarded, id);
+    assert_committed(tx.commit(), from, id);
+    assert!(stack.entries().iter().map(|e| e.route().0).eq([2, 3]));
+}
+
+#[test]
+fn reconcile_routes_after_studio_undo_preserves_unavailable_sessions() {
+    use NavigationIntent::*;
+    use RouteValidity::*;
+    let mut stack = NavigationStack::new("removed");
+    let parent = navigate(&mut stack, Push("project"));
+    stack
+        .set_current_leave_guard_with_revision(LeaveGuard::dirty("changes"), DraftRevision::new(8));
+    stack
+        .current_mut()
+        .restorable_mut()
+        .set_scroll_offset("nav", [0., 42.]);
+    navigate(&mut stack, Push("folder"));
+    let deleted = navigate(&mut stack, Push("asset"));
+    let live = navigate(&mut stack, Push("other"));
+    navigate(&mut stack, GoBack);
+    stack.set_current_dirty(true);
+    let stale = awaiting(stack.navigate(JumpTo(live)), deleted);
+    let policy = InvalidRoutePolicy::default();
+    let result = stack.reconcile_routes(
+        |r| match *r {
+            "project" => TemporarilyUnavailable,
+            "other" => Valid,
+            _ => Invalid,
+        },
+        policy,
+        || panic!(),
+    );
+    assert_eq!(result.removed_entries(), 3);
+    assert_eq!(result.previous_entry(), deleted);
+    assert_eq!(result.current_entry(), parent);
+    assert!(result.cancelled_pending() && !result.used_fallback());
+    assert_eq!(stack.current().guard().reason(), Some("changes"));
+    assert_eq!(stack.current().draft_revision().raw(), 8);
+    assert_eq!(
+        stack.current().restorable().scroll_offset("nav"),
+        Some([0., 42.])
+    );
+    assert!(matches!(
+        stack.confirm_pending(stale),
+        NavigationOutcome::Rejected(_)
+    ));
+    assert!(matches!(
+        stack.navigate(JumpTo(deleted)),
+        NavigationOutcome::Rejected(_)
+    ));
+    let outcome = stack.reconcile_routes(
+        |r| if *r == "project" { Invalid } else { Valid },
+        policy,
+        || panic!(),
+    );
+    assert_eq!(outcome.current_entry(), live);
+    let outcome = stack.reconcile_routes(|_| Invalid, policy, || "home");
+    assert!(outcome.used_fallback());
+    assert_eq!(routes(&stack), ["home"]);
+    assert_ne!(stack.current().id(), live);
+}
+
+#[test]
+fn navigation_stateful_reference_model() {
+    use NavigationIntent::*;
+    #[derive(Clone, Debug)]
+    struct Page {
+        route: u64,
+        id: Option<NavigationEntryId>,
+        dirty: bool,
+        revision: u64,
+        generation: u64,
+    }
+    impl Page {
+        fn new(route: u64) -> Self {
+            Self {
+                route,
+                id: None,
+                dirty: false,
+                revision: 0,
+                generation: 0,
+            }
+        }
+    }
+    type Consent = Vec<(NavigationEntryId, u64)>;
+    // Simulate the resulting history first, then infer the required consent by set difference.
+    fn candidate(
+        old: &[Page],
+        at: usize,
+        limit: usize,
+        intent: &NavigationIntent<u64>,
+    ) -> (Vec<Page>, usize, Consent) {
+        let mut next = old.to_vec();
+        let target = match intent {
+            Push(r) | Replace(r) => {
+                next.truncate(at + usize::from(matches!(intent, Push(_))));
+                next.push(Page::new(*r));
+                if next.len() > limit {
+                    next.remove(0);
+                }
+                next.len() - 1
+            }
+            Reset(path) => {
+                next = path
+                    .iter()
+                    .rev()
+                    .take(limit)
+                    .rev()
+                    .copied()
+                    .map(Page::new)
+                    .collect();
+                next.len() - 1
+            }
+            Pop if at > 0 => {
+                next.truncate(at);
+                at - 1
+            }
+            GoBack => at.saturating_sub(1),
+            GoForward => (at + 1).min(old.len() - 1),
+            JumpTo(id) => next.iter().position(|e| e.id == Some(*id)).unwrap(),
+            Pop => at,
+            _ => unreachable!(),
+        };
+        let blocked = old
+            .iter()
+            .filter(|e| e.dirty && (e.id == old[at].id || !next.iter().any(|p| p.id == e.id)))
+            .map(|e| (e.id.unwrap(), e.generation))
+            .collect();
+        (next, target, blocked)
+    }
+    for seed in 1..=16_u64 {
+        let mut random = seed;
+        let mut stack =
+            NavigationStack::with_budget(0, NavigationBudget::default().with_max_entries(9))
+                .with_guard_on_push(true);
+        let mut pages = vec![Page::new(0)];
+        pages[0].id = Some(stack.current().id());
+        let mut seen = std::collections::BTreeSet::from([stack.current().id()]);
+        let mut cursor = 0;
+        let mut limit = 9usize;
+        let mut pending: Option<(NavigationGuardToken, NavigationIntent<u64>, Consent)> = None;
+        let mut retired = None;
+        for step in 1..=512_u64 {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let op = random >> 60;
+            let index = (random as usize >> 8) % pages.len();
+            let mut request = None;
+            match op {
+                0 => request = Some(Push(step)),
+                1 => request = Some(Pop),
+                2 => request = Some(Replace(step)),
+                3 => request = Some(Reset(vec![step + 1000, step + 2000, step])),
+                4 => request = Some(GoBack),
+                5 => request = Some(GoForward),
+                6 => request = Some(JumpTo(pages[index].id.unwrap())),
+                7..=9 => {
+                    let p = &mut pages[index];
+                    if p.dirty != (op != 9) || op == 8 {
+                        p.generation += 1;
+                    }
+                    p.dirty = op != 9;
+                    p.revision += u64::from(op == 8);
+                    let guard = if p.dirty {
+                        LeaveGuard::dirty("edit")
+                    } else {
+                        LeaveGuard::clean()
+                    };
+                    assert!(stack.set_leave_guard_with_revision(
+                        p.id.unwrap(),
+                        guard,
+                        DraftRevision::new(p.revision)
+                    ));
+                }
+                10 => request = pending.as_ref().map(|(_, i, _)| i.clone()),
+                11 => {
+                    if let Some((token, _, _)) = pending.take() {
+                        stack.cancel_pending(token).unwrap();
+                        retired = Some(token);
+                    }
+                }
+                12 => {
+                    if let Some(token) = retired {
+                        assert!(matches!(
+                            stack.confirm_pending(token),
+                            NavigationOutcome::Rejected(_)
+                        ));
+                    }
+                }
+                13 => {
+                    if let Some((token, _, _)) = &pending {
+                        // An edit can refresh consent even when a ready transaction would be aborted.
+                        let (_, _, now) =
+                            candidate(&pages, cursor, limit, &pending.as_ref().unwrap().1);
+                        if now.iter().all(|p| pending.as_ref().unwrap().2.contains(p)) {
+                            let NavigationPreparation::Ready(tx) = stack.prepare_confirm(*token)
+                            else {
+                                panic!()
+                            };
+                            tx.abort();
+                        }
+                    } else if let NavigationPreparation::Ready(tx) = stack.prepare_force(Push(step))
+                    {
+                        tx.abort();
+                    }
+                }
+                14 => {
+                    let deleted = pages[index].route;
+                    stack.reconcile_routes(
+                        |r| {
+                            if *r == deleted {
+                                RouteValidity::Invalid
+                            } else {
+                                RouteValidity::Valid
+                            }
+                        },
+                        InvalidRoutePolicy::default(),
+                        || step,
+                    );
+                    pages.remove(index);
+                    if index <= cursor {
+                        cursor = cursor.saturating_sub(1);
+                    }
+                    if pages.is_empty() {
+                        pages.push(Page::new(step));
+                    }
+                    if let Some((token, _, _)) = pending.take() {
+                        retired = Some(token);
+                    }
+                }
+                _ => {
+                    let new = limit.saturating_sub(1).max(1);
+                    stack.set_budget(stack.budget().with_max_entries(new));
+                    if new != limit
+                        && let Some((token, _, _)) = pending.take()
+                    {
+                        retired = Some(token);
+                    }
+                    limit = new;
+                    while pages.len() > limit {
+                        if cursor > 0 {
+                            pages.remove(0);
+                            cursor -= 1;
+                        } else {
+                            pages.pop();
+                        }
+                    }
+                }
+            }
+            if let Some(intent) = request {
+                let reply = op == 10;
+                let result = if reply {
+                    stack.confirm_pending(pending.as_ref().unwrap().0)
+                } else {
+                    stack.navigate(intent.clone())
+                };
+                if !reply && pending.is_some() {
+                    assert!(matches!(
+                        result,
+                        NavigationOutcome::Rejected(NavigationError::PendingConfirmationActive(_))
+                    ));
+                } else {
+                    let (next, target, blocked) = candidate(&pages, cursor, limit, &intent);
+                    let prior = pending
+                        .take()
+                        .map(|(token, _, consent)| {
+                            retired = Some(token);
+                            consent
+                        })
+                        .unwrap_or_default();
+                    if next[target].id == pages[cursor].id {
+                        assert_eq!(result, NavigationOutcome::NoOp);
+                    } else if blocked.iter().any(|p| !prior.contains(p)) {
+                        let token = awaiting(result, pages[cursor].id.unwrap());
+                        assert_ne!(Some(token), retired);
+                        pending = Some((token, intent, blocked));
+                    } else {
+                        assert_committed(result, pages[cursor].id.unwrap(), stack.current().id());
+                        pages = next;
+                        cursor = target;
+                    }
+                }
+            }
+            // Nonempty bounded history, cursor, identity freshness, route order, guards,
+            // draft revisions, directional reachability and exact pending authority.
+            assert!(!pages.is_empty() && pages.len() <= limit);
+            assert_eq!(stack.entries().len(), pages.len());
+            assert_eq!(stack.cursor(), cursor);
+            for (entry, page) in stack.entries().iter().zip(&mut pages) {
+                if page.id.is_none() {
+                    assert!(seen.insert(entry.id()));
+                    page.id = Some(entry.id());
+                }
+                assert_eq!(Some(entry.id()), page.id);
+                assert_eq!(*entry.route(), page.route);
+                assert_eq!(entry.is_dirty(), page.dirty);
+                assert_eq!(entry.draft_revision().raw(), page.revision);
+            }
+            assert_eq!(
+                (stack.can_go_back(), stack.can_go_forward()),
+                (cursor > 0, cursor + 1 < pages.len())
+            );
+            assert_eq!(
+                stack.pending().map(|p| p.token()),
+                pending.as_ref().map(|p| p.0)
+            );
+            if let Some((_, intent, blocked)) = &pending {
+                let p = stack.pending().unwrap();
+                assert_eq!(p.intent(), intent);
+                assert_eq!(p.from_entry(), stack.current().id());
+                assert!(
+                    p.blocked_entries()
+                        .iter()
+                        .copied()
+                        .eq(blocked.iter().map(|p| p.0))
+                );
+            }
+        }
+    }
+}
