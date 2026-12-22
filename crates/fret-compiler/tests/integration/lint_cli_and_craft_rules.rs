@@ -53,14 +53,23 @@ fn meta_lints_apply_to_flags_and_manifest_tables() {
 }
 
 fn compile(source: &str, lints: &str, role: &str, localized: bool) -> CompileOutput {
+    compile_with_catalog(source, lints, role, localized.then_some(""))
+}
+
+fn compile_with_catalog(
+    source: &str,
+    lints: &str,
+    role: &str,
+    canonical: Option<&str>,
+) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();
     let entry = if role == "app" {
         "entry = 'src/demo.fret'"
     } else {
         "[exports]\n'.' = 'src/demo.fret'"
     };
-    let i18n = if localized {
-        fs.insert_text("locales/en.ftl", "");
+    let i18n = if let Some(canonical) = canonical {
+        fs.insert_text("locales/en.ftl", canonical);
         "[i18n]\ncanonical = 'locales/en.ftl'"
     } else {
         ""
@@ -367,6 +376,66 @@ fn hardcoded_copy_is_out_of_scope_without_both_library_role_and_i18n() {
         let output = compile(
             r#"export component Card(label: String = "Save changes") { text("Cancel", a11y_label: label) }"#,
             "no_hardcoded_builtin_copy = 'deny'",
+            role,
+            localized,
+        );
+        assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    }
+}
+
+#[test]
+fn conditional_builtin_copy_traces_text_and_accessibility_value_paths() {
+    check(
+        "conditional_builtin_copy",
+        r#"
+        fn display(flag: Bool, input: String) -> String {
+            let result = flag ? input : "From helper"
+            result
+        }
+        fn forward(value: String) -> String { value }
+        export component Card(flag: Bool, mode: String, label: String) {
+            let caption = flag ? "Fallback" : label
+            col(a11y_label: match mode { "Technical selector" => "Waiting for input", _ => label }) {
+                text(caption)
+                text(display(flag, label))
+                text(forward(value: "Caller fallback"))
+            }
+        }
+        "#,
+        4,
+    );
+}
+
+#[test]
+fn conditional_builtin_copy_preserves_symbols_format_tokens_and_translated_values() {
+    let output = compile_with_catalog(
+        r#"
+        fn symbol(mode: String, value: String) -> String {
+            match mode { "Shown only as a selector" => "▲", _ => value }
+        }
+        export component Card(flag: Bool, mode: String, value: Number) {
+            col(a11y_label: flag ? t("test-label") : "") {
+                text(flag ? f"{value:.1}" : symbol(mode, ""))
+                text(flag ? "{value}" : "%02d")
+                text(false ? "Unreachable text" : "/")
+                text(mode == "Only compared" ? ":" : "")
+                text(flag ? "Hex · SDR" : "Hex")
+            }
+        }
+        "#,
+        "conditional_builtin_copy = 'deny'",
+        "library",
+        Some("test-label = Localized label\n"),
+    );
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+}
+
+#[test]
+fn conditional_builtin_copy_requires_library_localization() {
+    for (role, localized) in [("library", false), ("app", true)] {
+        let output = compile(
+            r#"export component Card(show: Bool) { text(show ? "Try again" : "") }"#,
+            "conditional_builtin_copy = 'deny'",
             role,
             localized,
         );

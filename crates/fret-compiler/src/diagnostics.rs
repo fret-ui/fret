@@ -132,6 +132,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "a public component in a library with [i18n] embeds English UI copy",
     },
     LintRuleSpec {
+        name: "conditional_builtin_copy",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "a branch or helper supplies unlocalized text or an accessible label",
+    },
+    LintRuleSpec {
         name: "redundant_high_contrast_param",
         group: LintGroup::Craft,
         default_level: LintLevel::Warn,
@@ -543,6 +549,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::Layout,
         default_level: LintLevel::Allow,
         summary: "an interaction state changes border width and shifts layout",
+    },
+    LintRuleSpec {
+        name: "border_color_masked_by_gradient",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "a resting border gradient masks a state-dependent border color",
     },
     LintRuleSpec {
         name: "unbounded_popup_width",

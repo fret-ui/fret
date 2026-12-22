@@ -638,16 +638,14 @@ impl GameHudMount {
 
     /// Samples after the initial layout (or a resize) so the paint carriers have their extents.
     /// The progress indicator's label and descriptive text come from the authored root.
-    pub fn project_resource(&self, tree: &mut UiTree, sample: ResourceBarProjection) -> bool {
+    pub fn project_resource(&self, tree: &mut UiTree, mut sample: ResourceBarProjection) -> bool {
         let Some(PaintParts::Fills(fills, opacity)) = self.live_parts(tree) else {
             return false;
         };
-        let sample = ResourceBarProjection {
-            current: unit(sample.current),
-            ghost_trail: unit(sample.ghost_trail),
-            preview: unit(sample.preview),
-            shield: unit(sample.shield),
-        };
+        sample.current = unit(sample.current);
+        sample.ghost_trail = unit(sample.ghost_trail);
+        sample.preview = unit(sample.preview);
+        sample.shield = unit(sample.shield);
         let spans = [
             [0.0, sample.current],
             [0.0, sample.ghost_trail],
@@ -1181,6 +1179,13 @@ impl HoldProgressMount {
 pub struct ResourceBarPaths {
     store: StoreId,
     ratios: [PathKey<f64>; 4],
+    damage: Option<DamagePaths>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DamagePaths {
+    flash: PathKey<f64>,
+    span: PathKey<[f32; 2]>,
 }
 
 impl ResourceBarPaths {
@@ -1194,10 +1199,22 @@ impl ResourceBarPaths {
                 store.try_key(&format!("{prefix}.preview"))?,
                 store.try_key(&format!("{prefix}.shield"))?,
             ],
+            damage: None,
         })
     }
 
-    /// Publishes all four ratios before the host's next binding flush. Reports any changed value.
+    /// Also interns `<prefix>.hit_flash` (`Number`) and `<prefix>.last_damage_span`
+    /// (`Vec2?` with coordinates ordered after, before).
+    pub fn bind_with_damage(store: &mut DataStore, prefix: &str) -> Result<Self, StoreError> {
+        let mut paths = Self::bind(store, prefix)?;
+        paths.damage = Some(DamagePaths {
+            flash: store.try_key(&format!("{prefix}.hit_flash"))?,
+            span: store.try_key(&format!("{prefix}.last_damage_span"))?,
+        });
+        Ok(paths)
+    }
+
+    /// Publishes the bound paths before the host's next binding flush. Reports any changed value.
     pub fn publish(self, store: &mut DataStore, sample: ResourceBarProjection) -> bool {
         if self.store != store.id() {
             return false;
@@ -1210,6 +1227,15 @@ impl ResourceBarPaths {
             sample.shield,
         ]) {
             changed |= store.set_typed(key, f64::from(unit(ratio)));
+        }
+        if let Some(DamagePaths { flash, span }) = self.damage {
+            changed |= store.set_typed(flash, f64::from(sample.hit_flash()));
+            let span_value = sample
+                .last_damage_span()
+                .map_or(UiValue::Null, |(after, before)| {
+                    UiValue::Vec2([after, before])
+                });
+            changed |= store.set(span.id(), span_value);
         }
         changed
     }

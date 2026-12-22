@@ -67,6 +67,7 @@ pub use runtime::form::{
     CrossFieldRuleId, CrossFieldViolation, FieldValidationState, FormValidationContext,
     ValidationKey,
 };
+pub use runtime::slot_transfer::SlotTransferCopy;
 pub use runtime::toasts::{Toast, ToastId, ToastPresentation, ToastTimer};
 pub use runtime::tree_view::{
     IndentGuideSpan, IndentGuides, StickyParent, TreeDelta, TreeDeltaStats, TreeRow, TreeRowFlags,

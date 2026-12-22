@@ -1,3 +1,4 @@
+use fret_core::WakeDemand;
 use fret_game::{
     compass::{CompassEdge, CompassTape, Elevation},
     resource_bar::{ResourceBar, TrailDecay},
@@ -75,6 +76,105 @@ fn resource_exponential_trail_advances_with_elapsed_time() {
     near(steps.project().ghost_trail, 0.5);
     steps.tick(30.0);
     assert_eq!(steps.project().ghost_trail, 0.0);
+}
+
+#[test]
+fn resource_flash_decays_with_elapsed_time_and_parks_after_the_tail() {
+    let mut bar = ResourceBar::new(
+        1.0,
+        0.0,
+        TrailDecay::Linear {
+            units_per_second: 8.0,
+        },
+    );
+    bar.set_hit_flash_duration(0.25);
+    assert_eq!(bar.wake_demand(), WakeDemand::Parked);
+    bar.set_current(0.5);
+    assert_eq!(bar.project().hit_flash(), 1.0);
+    assert_eq!(bar.project().last_damage_span(), Some((0.5, 1.0)));
+    assert_eq!(bar.wake_demand(), WakeDemand::ContinuousFrame);
+
+    let mut partitioned = bar.clone();
+    for dt in [0.0, f32::NAN, -1.0, 0.0625, 0.0625] {
+        partitioned.tick(dt);
+    }
+    bar.tick(0.125);
+    assert_eq!(bar.project(), partitioned.project());
+    assert_eq!(bar.project().ghost_trail, 0.5);
+    assert_eq!(bar.project().hit_flash(), 0.5);
+    assert_eq!(bar.project().last_damage_span(), Some((0.5, 1.0)));
+    assert_eq!(bar.wake_demand(), WakeDemand::ContinuousFrame);
+    bar.tick(0.125);
+    assert_eq!(bar.project().hit_flash(), 0.0);
+    assert_eq!(bar.project().last_damage_span(), None);
+    assert_eq!(bar.wake_demand(), WakeDemand::Parked);
+}
+
+#[test]
+fn resource_damage_span_lasts_through_the_ghost_and_merges_rapid_hits() {
+    let mut bar = ResourceBar::new(
+        0.75,
+        0.25,
+        TrailDecay::Linear {
+            units_per_second: 1.0,
+        },
+    );
+    bar.set_hit_flash_duration(0.125);
+    bar.set_current(0.5);
+    bar.tick(0.125);
+    assert_eq!(bar.project().hit_flash(), 0.0);
+    assert_eq!(bar.project().last_damage_span(), Some((0.5, 0.75)));
+    assert_eq!(bar.wake_demand(), WakeDemand::ContinuousFrame);
+    bar.set_current(0.25);
+    assert_eq!(bar.project().hit_flash(), 1.0);
+    assert_eq!(bar.project().last_damage_span(), Some((0.25, 0.75)));
+    bar.tick(0.0625);
+    bar.set_current(0.875);
+    assert_eq!(bar.project().ghost_trail, 0.875);
+    assert_eq!(bar.project().hit_flash(), 0.5);
+    bar.set_current(0.625);
+    assert_eq!(bar.project().hit_flash(), 1.0);
+    assert_eq!(bar.project().last_damage_span(), Some((0.25, 0.875)));
+    bar.tick(2.0);
+    assert_eq!(bar.project().last_damage_span(), None);
+    assert_eq!(bar.wake_demand(), WakeDemand::Parked);
+    bar.set_current(0.5);
+    assert_eq!(bar.project().last_damage_span(), Some((0.5, 0.625)));
+}
+
+#[test]
+fn resource_healing_and_reduced_motion_leave_no_new_damage_effects() {
+    let mut bar = ResourceBar::new(
+        0.5,
+        0.25,
+        TrailDecay::Linear {
+            units_per_second: 1.0,
+        },
+    );
+    for full in [0.75, f32::INFINITY, 1.0] {
+        bar.set_current(full);
+        assert_eq!(bar.project().hit_flash(), 0.0);
+        assert_eq!(bar.project().last_damage_span(), None);
+        assert_eq!(bar.wake_demand(), WakeDemand::Parked);
+    }
+    bar.set_current(0.75);
+    assert_eq!(bar.project().hit_flash(), 1.0);
+    bar.set_reduced_motion(true);
+    for current in [0.75, 0.25, 0.5] {
+        bar.set_current(current);
+        assert_eq!(bar.project().ghost_trail, current);
+        assert_eq!(bar.project().hit_flash(), 0.0);
+        assert_eq!(bar.project().last_damage_span(), None);
+        assert_eq!(bar.wake_demand(), WakeDemand::Parked);
+    }
+    bar.set_reduced_motion(false);
+    bar.set_current(0.25);
+    assert_eq!(bar.project().hit_flash(), 1.0);
+    bar.set_hit_flash_duration(f32::NAN);
+    assert_eq!(bar.project().hit_flash(), 0.0);
+    assert_eq!(bar.project().last_damage_span(), Some((0.25, 0.5)));
+    bar.tick(1.0);
+    assert_eq!(bar.wake_demand(), WakeDemand::Parked);
 }
 
 #[test]

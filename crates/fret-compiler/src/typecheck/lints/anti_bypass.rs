@@ -1,14 +1,16 @@
 use std::collections::BTreeSet;
 
+use super::loop_keys::{LocalBinding, resolve_local_binding};
 use super::{
-    AstNode, BuiltinDirective, Controller, Expr, K, Lints, actual, ast, component_call, dot,
-    flow_roots, key, literal, milliseconds, name, named_argument, native_controller, sizing, skins,
-    surfaces, text_layout,
+    AstNode, BuiltinDirective, Controller, Expr, K, Lints, Source, SyntaxNode, actual, ast,
+    component_call, dot, flow_roots, key, literal, milliseconds, name, named_argument,
+    native_controller, sizing, skins, surfaces, text_layout, ungroup,
 };
 
 const DURATION: &str = "no_raw_duration";
 const SHELL: &str = "no_raw_interactive_shell";
 const COPY: &str = "no_hardcoded_builtin_copy";
+const CONDITIONAL_COPY: &str = "conditional_builtin_copy";
 const CONTRAST: &str = "redundant_high_contrast_param";
 const SQUARE: &str = "non_square_icon_button";
 
@@ -31,6 +33,7 @@ const UI_COPY_ARGS: &[&str] = &[
 #[derive(Default)]
 pub(super) struct ComponentConventions {
     pub(super) copy: bool,
+    conditional_copy: bool,
     pub(super) shell: bool,
     wrapped_activation_roots: BTreeSet<u32>,
 }
@@ -67,6 +70,161 @@ fn human_copy(text: &str) -> bool {
         return false;
     }
     true
+}
+
+fn conditional_human_copy(text: &str) -> bool {
+    let text = text.trim();
+    let format_label = text.split('·').map(str::trim).all(|token| {
+        matches!(token, "Hex" | "hex" | "sRGB" | "OKLab")
+            || !token.is_empty()
+                && token
+                    .bytes()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    });
+    if format_label
+        || text.starts_with('{') && text.ends_with('}') && !text.contains(char::is_whitespace)
+        || text.strip_prefix('%').is_some_and(|format| {
+            format.as_bytes().split_last().is_some_and(|(last, flags)| {
+                b"diufegxXosc".contains(last)
+                    && flags
+                        .iter()
+                        .all(|flag| flag.is_ascii_digit() || b".+-#".contains(flag))
+            })
+        })
+    {
+        return false;
+    }
+    human_copy(text)
+        || (!text.contains(['/', '\\', '_', '@'])
+            && text.chars().any(|c| !c.is_ascii() && c.is_alphabetic())
+            && text.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2)
+}
+
+#[derive(Clone, Copy)]
+struct CopyScope<'a> {
+    source: Source<'a>,
+    call: Option<&'a CopyCall<'a>>,
+}
+
+struct CopyCall<'a> {
+    caller: CopyScope<'a>,
+    expression: ast::CallExpr,
+    function: ast::FnDecl,
+}
+
+impl<'a> CopyScope<'a> {
+    fn returned_value(self, id: &ast::NameExpr) -> Option<(Self, Expr)> {
+        let binding = name(id.name()?);
+        match resolve_local_binding(id, &binding) {
+            Some(LocalBinding::Let(value)) => return Some((self, value)),
+            Some(LocalBinding::Other | LocalBinding::Param(..)) => return None,
+            None => {}
+        }
+        if let Some(call) = self.call
+            && let Some((index, parameter)) = call
+                .function
+                .parameters()?
+                .parameters()
+                .enumerate()
+                .find(|(_, param)| {
+                    param
+                        .binder()
+                        .and_then(|b| b.identifier())
+                        .is_some_and(|id| id.text() == binding)
+                })
+        {
+            let mut args = call.expression.arguments();
+            let argument = args
+                .find(|arg| key(arg.key()).as_deref() == Some(&binding))
+                .or_else(|| {
+                    call.expression
+                        .arguments()
+                        .filter(|arg| arg.key().is_none())
+                        .nth(index)
+                });
+            return if let Some(argument) = argument {
+                Some((call.caller, argument.value()?))
+            } else {
+                Some((self, parameter.default_value()?))
+            };
+        }
+        let (source, decl) = self.source.resolve(&binding)?;
+        let value = ast::ConstDecl::cast(decl.clone())?.value()?;
+        Some((Self { source, call: None }, value))
+    }
+
+    // Follow value-producing paths. Conditions, match patterns, format strings
+    // and localization arguments can contain intentional technical literals.
+    fn trace(
+        self,
+        expression: Expr,
+        indirect: bool,
+        budget: &mut usize,
+        report: &mut impl FnMut(usize, &SyntaxNode),
+    ) {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let Some(value) = ungroup(expression) else {
+            return;
+        };
+        let branches = skins::Bindings::default();
+        match value {
+            Expr::Literal(value) if indirect => {
+                if value
+                    .value()
+                    .and_then(|token| fret_syntax::decode_string_literal(token.text()))
+                    .is_some_and(|text| conditional_human_copy(&text))
+                {
+                    report(self.source.module, value.syntax());
+                }
+            }
+            Expr::Ternary(choice) => {
+                for branch in branches.ternary_branches(&choice) {
+                    self.trace(branch, true, budget, report);
+                }
+            }
+            Expr::Match(choice) => {
+                for branch in branches.match_branches(&choice) {
+                    self.trace(branch, true, budget, report);
+                }
+            }
+            Expr::Binary(binary)
+                if binary.operator().is_some_and(|op| op.kind() == K::Coalesce) =>
+            {
+                for operand in binary.operands() {
+                    self.trace(operand, true, budget, report);
+                }
+            }
+            Expr::Name(id) => {
+                if let Some((scope, value)) = self.returned_value(&id) {
+                    scope.trace(value, indirect, budget, report);
+                }
+            }
+            Expr::Call(expression) => {
+                if let Some(tag) = expression.name().map(name).filter(|tag| tag != "t")
+                    && let Some((source, decl)) = self.source.resolve(&tag)
+                    && let Some(function) = ast::FnDecl::cast(decl.clone())
+                    && let Some(value) = function
+                        .expression()
+                        .or_else(|| function.pure_block()?.tail())
+                {
+                    let call = CopyCall {
+                        caller: self,
+                        expression,
+                        function,
+                    };
+                    CopyScope {
+                        source,
+                        call: Some(&call),
+                    }
+                    .trace(value, true, budget, report);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn has_token_or_name_ref(expr: &Expr) -> bool {
@@ -204,6 +362,20 @@ impl Lints<'_, '_> {
         }
     }
 
+    fn conditional_copy(&mut self, value: Option<Expr>) {
+        if let Some(value) = value {
+            let host = value.syntax().clone();
+            let scope = CopyScope {
+                source: self.source,
+                call: None,
+            };
+            scope.trace(value, false, &mut 256, &mut |module, site| {
+                self.report_at(CONDITIONAL_COPY, module, site, &host,
+                    "localize this built-in text or accessible label with t(...) or pass it in from the caller");
+            });
+        }
+    }
+
     fn contrast(
         &mut self,
         parameter: &impl AstNode,
@@ -235,9 +407,10 @@ impl Lints<'_, '_> {
         &mut self,
         component: &ast::Component,
     ) -> ComponentConventions {
+        let localized_library =
+            self.manifest.role == crate::PackageRole::Library && self.manifest.i18n.is_some();
         let copy = self.enabled(COPY)
-            && self.manifest.role == crate::PackageRole::Library
-            && self.manifest.i18n.is_some()
+            && localized_library
             && component.visibility().is_some_and(|v| !v.is_package());
         let contrast = self.enabled(CONTRAST);
         if (copy || contrast)
@@ -287,6 +460,7 @@ impl Lints<'_, '_> {
         };
         ComponentConventions {
             copy,
+            conditional_copy: localized_library && self.enabled(CONDITIONAL_COPY),
             shell,
             wrapped_activation_roots,
         }
@@ -306,6 +480,12 @@ impl Lints<'_, '_> {
             for &arg in UI_COPY_ARGS {
                 self.copy(actual(node, arg));
             }
+        }
+        if conventions.conditional_copy {
+            if tag == "text" {
+                self.conditional_copy(text_layout::text_value(node));
+            }
+            self.conditional_copy(sizing::inline_property(node, &["a11y_label"]));
         }
         let is_wrapped_activation_root = conventions
             .wrapped_activation_roots

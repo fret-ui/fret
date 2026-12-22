@@ -8,11 +8,14 @@ use fret_core::{
 };
 use fret_render::{Affine2d, Rect};
 
-use super::{Measurements, OracleFinding, OracleStatus, OracleVerdict};
+use super::{
+    Measurements, OracleFinding, OracleStatus, OracleVerdict,
+    inspect_static_table_column_alignment, valid_bounds,
+};
 
 const EDGE_TOLERANCE: f32 = 0.5;
 
-/// Checks supported controller-part geometry in a settled surface.
+/// Checks supported controller-part geometry and static table projections in a settled surface.
 ///
 /// RTL coverage requires an overflowing `ScrollArea` with a distinct vertical
 /// track. It uses projected geometry even if the track has faded out.
@@ -28,7 +31,63 @@ pub fn inspect_geometry(tree: &UiTree, root: NodeId, base: &BaseRuntime) -> Vec<
             ControlKind::Slider => inspect_range_fill(tree, control),
             _ => None,
         })
+        .chain(inspect_static_table_column_alignment(tree, root))
         .collect()
+}
+
+/// Checks a settled, horizontally centered carrier against its intended anchor.
+/// Supply the anchor and available viewport (including any safe-area inset) in
+/// surface logical pixels. The reference placement uses the resolved box width,
+/// so a viewport shift counts as centered when it is needed to keep the box inside.
+/// Returns no sample for hidden, empty, or non-axis-aligned carriers.
+pub fn inspect_bounded_carrier_center_drift(
+    tree: &UiTree,
+    carrier: NodeId,
+    viewport: Rect,
+    anchor_x: f32,
+) -> Option<OracleFinding> {
+    if !valid_bounds(viewport)
+        || viewport.width <= 0.0
+        || viewport.height <= 0.0
+        || !anchor_x.is_finite()
+    {
+        return None;
+    }
+    let actual = part_rect(tree, carrier).filter(|bounds| valid_bounds(*bounds))?;
+    let expected_left = (anchor_x - actual.width * 0.5).clamp(
+        viewport.x,
+        viewport.x + (viewport.width - actual.width).max(0.0),
+    );
+    let overflow_left = (viewport.x - actual.x).max(0.0);
+    let overflow_right = ((actual.x + actual.width) - (viewport.x + viewport.width)).max(0.0);
+    let drift = (actual.x - expected_left).abs();
+    let (verdict, message) = if drift.max(overflow_left).max(overflow_right) > EDGE_TOLERANCE {
+        (
+            OracleVerdict::Fail,
+            format!(
+                "carrier begins at {:.2}dp, expected {:.2}dp for the {:.2}dp resolved width at anchor {:.2}dp. Use the resolved width for the offset and viewport clamp",
+                actual.x, expected_left, actual.width, anchor_x,
+            ),
+        )
+    } else {
+        (
+            OracleVerdict::Pass,
+            "carrier is centered within the available viewport".into(),
+        )
+    };
+    let reference = Rect::new(expected_left, actual.y, actual.width, actual.height);
+    let mut finding = OracleFinding::new(
+        "bounded_carrier_center_drift",
+        verdict,
+        OracleStatus::Enforced,
+        message,
+        geometry(actual, reference),
+    )
+    .at(tree, carrier);
+    if overflow_left > EDGE_TOLERANCE || overflow_right > EDGE_TOLERANCE {
+        finding.overflow_px = Some([overflow_left, 0.0, overflow_right, 0.0]);
+    }
+    Some(finding)
 }
 
 fn inspect_rtl_scrollbar(tree: &UiTree, control: &ControlState) -> Option<OracleFinding> {
@@ -230,6 +289,14 @@ mod tests {
     use super::*;
 
     fn mounted(source: &str, direction: Direction) -> (UiTree, NodeId, BaseRuntime) {
+        mounted_in(source, direction, [240.0, 160.0])
+    }
+
+    fn mounted_in(
+        source: &str,
+        direction: Direction,
+        size: [f32; 2],
+    ) -> (UiTree, NodeId, BaseRuntime) {
         let mut tree = UiTree::new();
         tree.set_root_language(direction, None);
         let mut store = DataStore::new();
@@ -247,7 +314,7 @@ mod tests {
         let mut text = TextLayoutCache::new();
         let mut paint = PaintCache::default();
         let mut draw = DrawList::default();
-        let viewport = ViewportMetrics::new([240.0, 160.0]);
+        let viewport = ViewportMetrics::new(size);
         let input = SurfaceFrameInput::new(root, viewport, 1.0, 0.016);
         for _ in 0..3 {
             UiSurfaceRuntime::new(
@@ -407,5 +474,89 @@ mod tests {
                 mounted(&slider("horizontal", second_thumb, value), Direction::Ltr);
             assert!(inspect_geometry(&tree, root, &base).is_empty());
         }
+    }
+
+    fn bounded_card(width: u32, offset: f32, direction: Direction) -> (UiTree, NodeId, Rect) {
+        let source = format!(
+            r#"
+            @fret(1)
+            export component Story() {{
+                stack(w: {width}dp, h: 120dp, direction: .ltr) {{
+                    frame(key: "plate", w: clamp(0dp, 75%, 176dp), h: 24dp,
+                        anchor: .top_start, offset_x: {offset}dp, bg: #fff)
+                }}
+            }}
+        "#
+        );
+        let (tree, root, _) = mounted_in(&source, direction, [width as f32, 120.0]);
+        let carrier = tree.find_unique_by_key(root, "plate").unwrap();
+        (tree, carrier, Rect::new(0.0, 0.0, width as f32, 120.0))
+    }
+
+    #[test]
+    fn bounded_carrier_drift_detects_a_stale_half_width_as_the_viewport_narrows() {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let (tree, plate, viewport) = bounded_card(240, 0.0, direction);
+            let wide = inspect_bounded_carrier_center_drift(&tree, plate, viewport, 88.0).unwrap();
+            assert_eq!(wide.verdict, OracleVerdict::Pass);
+            let (tree, plate, viewport) = bounded_card(160, 0.0, direction);
+            let narrow =
+                inspect_bounded_carrier_center_drift(&tree, plate, viewport, 88.0).unwrap();
+            assert_eq!(narrow.rule_id, "bounded_carrier_center_drift");
+            assert_eq!(narrow.verdict, OracleVerdict::Fail, "{narrow:?}");
+            assert_eq!(narrow.node_key.as_deref(), Some("plate"));
+            assert_eq!(narrow.overflow_px, None, "drift can be entirely in bounds");
+            assert!(
+                matches!(narrow.measurements, Measurements::Geometry { bounds: Some(actual), clip: Some(expected) }
+                if actual.width == 120.0 && expected.x == 28.0)
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_carrier_uses_the_resolved_width_for_viewport_shifts() {
+        for (offset, anchor) in [(28.0, 88.0), (0.0, 8.0), (40.0, 152.0)] {
+            let (tree, plate, viewport) = bounded_card(160, offset, Direction::Ltr);
+            let finding =
+                inspect_bounded_carrier_center_drift(&tree, plate, viewport, anchor).unwrap();
+            assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+        }
+        let (tree, plate, viewport) = bounded_card(160, -8.0, Direction::Ltr);
+        let finding = inspect_bounded_carrier_center_drift(&tree, plate, viewport, 8.0).unwrap();
+        assert_eq!(finding.verdict, OracleVerdict::Fail);
+        assert_eq!(finding.overflow_px, Some([8.0, 0.0, 0.0, 0.0]));
+        assert!(inspect_bounded_carrier_center_drift(&tree, plate, viewport, f32::NAN).is_none());
+    }
+
+    #[test]
+    fn settled_preview_geometry_reports_static_table_column_mismatch() {
+        let source = r#"@fret(1)
+            export component Story() {
+                col(role: .table) {
+                    row(role: .row) {
+                        text("Stat", role: .columnheader)
+                        text("Equipped", role: .columnheader)
+                        text("Candidate", role: .columnheader)
+                        text("Delta", role: .columnheader)
+                    }
+                    row(key: "weak-row", role: .row) {
+                        text("Weight", role: .cell)
+                        text("5", role: .cell)
+                        text("4", role: .cell)
+                        text("-1", a11y: .decorative)
+                    }
+                }
+            }
+        "#;
+        let (tree, root, base) = mounted(source, Direction::Ltr);
+        let findings = inspect_geometry(&tree, root, &base);
+        let [finding] = findings.as_slice() else {
+            panic!("expected one static table finding, got {findings:?}");
+        };
+        assert_eq!(finding.rule_id, "static_table_column_alignment");
+        assert_eq!(finding.node_key.as_deref(), Some("weak-row"));
+        assert_eq!(finding.verdict, OracleVerdict::Fail);
+        assert!(finding.message.contains("header exposes 4 columns"));
+        assert!(finding.message.contains("row exposes 3"));
     }
 }

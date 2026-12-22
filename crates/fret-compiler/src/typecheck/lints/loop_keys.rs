@@ -125,13 +125,13 @@ fn inside_scroll(node: &ast::ForNode) -> bool {
     false
 }
 
-enum LocalBinding {
+pub(super) enum LocalBinding {
     Let(Expr),
     Param(ast::Component, ast::Param),
     Other,
 }
 
-fn resolve_local_binding(id: &ast::NameExpr, binding: &str) -> Option<LocalBinding> {
+pub(super) fn resolve_local_binding(id: &ast::NameExpr, binding: &str) -> Option<LocalBinding> {
     for scope in std::iter::successors(id.syntax().parent(), |node| node.parent()) {
         if let Some(loop_node) = ast::ForNode::cast(scope.clone()) {
             let in_iterable = loop_node
@@ -150,7 +150,10 @@ fn resolve_local_binding(id: &ast::NameExpr, binding: &str) -> Option<LocalBindi
                 return Some(LocalBinding::Other);
             }
         }
-        if matches!(scope.kind(), K::Body | K::ComponentBody | K::NodeBody) {
+        if matches!(
+            scope.kind(),
+            K::Body | K::ComponentBody | K::NodeBody | K::PureBlock
+        ) {
             for local in scope
                 .children()
                 .take_while(|node| node.range().start < id.syntax().range().start)

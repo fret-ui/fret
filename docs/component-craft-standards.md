@@ -141,6 +141,25 @@ coverage includes small-text auto-hinting with preserved linear metrics,
 monochrome runs. The renderer uses linear sampling for transformed or zoomed
 text. Inspect actual paint alongside roles, actions, and focus. [Render contract](contracts.md#contract-1-drawlist--hostless-wgpu-rendering-fret-render--fret-wgpu)
 
+### 5-Level Extension Seam Escalation Ladder
+
+Choose the lowest level that expresses the variation. Move up when the caller
+needs a different kind of control over the component. Keep keyboard behavior,
+focus ownership, and semantics with the headless controller at every level.
+
+| Level | Use it when | Fret contract and benchmark |
+| --- | --- | --- |
+| **L1 Tokens** | The same parts need a different palette, density, or motion cadence. | Override typed tokens in a lexical `@theme`. Check theme and density switching across the subtree, including slots and portals. |
+| **L2 Part skins and WGSL `material`** | Existing parts need different paint or a host-defined visual effect. | Style `as export part` through its bounded `Skin<...>` capabilities. Keep `when` predicates node-local. Register stylized shader effects through the host's material seam. Compare Base UI and Radix state styling on named parts. |
+| **L3 Optional named slots** | The caller needs to insert or replace content at a specific composition point. | Declare `slot ...?` and a default where appropriate. Test both the default and a caller fill, including focus and semantic ownership. Compare React Aria slots and Radix composition. |
+| **L4 Headless transient projections** | A paint effect needs live state already owned by a controller or layout scope. | Publish read-only values such as `ResourceBar`'s `hit_flash` and `last_damage_span`, or read scroll state within `@scroll_scope`. Let the host supply time and motion preferences. Verify no steady-state allocations and park finite tracks after settle. Compare Floating UI's resolved geometry outputs. |
+| **L5 Headless controller with a custom shell or `RenderSlot`** | The caller needs a different tree structure, renderer, or domain view. | Reuse the controller's parts and ports in a custom shell. Use `RenderSlot` for host-owned drawing and retain the surface's clipping, input routing, and semantics. Compare Rerun's view composition and Unreal Slate's widget composition. |
+
+For a resource bar, use theme tokens for colors, a part skin or material for
+fill paint, `track_overlay` to add content, and the damage projection to time a
+hit effect. Use a custom shell when the host changes how the bar is composed.
+[Controller and render contracts](contracts.md#hostless-seams-retained-mounts-and-virtualization)
+
 ## 3. Per-Component 3-Way Adversarial Cross-Audit Protocol
 
 1. **Headless behavior and semantics.** Exercise the keyboard matrix, focus
@@ -263,6 +282,8 @@ and [interaction cases](../kits/fret-ui-assets/tests/registries/component_behavi
 | `int_to_number_precision_loss` | A statically provable `Int` literal (including immutable bindings, branches, unary minus, `Secret<Int>`, `oklch` hue, and unadorned integers exceeding `u64::MAX`) outside `[-2^53, 2^53]` is implicitly promoted to IEEE-754 `Number` (`f64`). | Use `RowKey` for IDs, keep exact counts as `Int`, or write an explicit floating-point literal when rounding is intentional. |
 | `border_color_without_border_width`, `dead_press_on_primitive`, `live_region_label_masks_body`, `state_change_border_width` | A skin sets `border_color` without a resting `border.width`, binds `.pressed` on a non-interactive primitive, puts `a11y_label` on a live region masking its dynamic text body, or changes `border_width` across interaction states (causing 1–2px layout jitter). | Declare a resting border (using `transparent` when invisible), move `.pressed` to the interactive control, omit redundant live-region `a11y_label`, and keep `border_width` constant across states (these craft lints are set to `"deny"` across all four official registries). |
 | `desynced_bg_color_transition` | A skin or non-decorative node keeps a reachable non-zero `@transition(prop: .bg, ...)` while a `when` branch changes both `bg` and `color` (including composed skin + inline rules). Smallest repro: `TabSkin` / `SegmentSkin` at `380×84` dp (1×, Light/Dark/High Contrast), switching controlled selection `Design -> Preview` after settling `200ms` — `color` jumps immediately to `$AppTokens.text.on_accent` while `bg` lags over `80ms`, dropping 50/108 mid-frame samples below 4.5:1 (down to `1.00:1` on Dark at `0ms`). Overriding `.bg` to `0ms` only inside `when` still lags when leaving the branch back to the base transition. | Remove the base non-zero `.bg` transition (or override it unconditionally to `0ms` on the composed node, as in `DevToolsToggle`) so `bg` and `color` switch atomically on the same frame. Defaults to `warn` (`a11y` group) and is set to `"deny"` across all four official registries. |
+| `border_color_masked_by_gradient` | A reachable state in a node or composed skin changes a solid border color while the resting gradient still paints the border. Reproduce with a gradient-backed inventory tile and a hover color. | Implemented in `fret check`. In the state, clear the gradient with `border_gradient: null` or supply its own gradient. |
+| `conditional_builtin_copy` | In a localized library, a branch or helper returns hard-coded natural-language copy to `text(...)` or `a11y_label`. Reproduce with a fallback shown only when a value is missing. | Implemented in `fret check`. Localize the fallback with `t(...)` at the call site or pass localized text to the helper. |
 | `implicit_icon_color` | A call to an `Icon` component whose optional `color` parameter has a non-null default (such as `@fret_ui/icons::Icon`, which defaults to `$Icons.default_color` = `#757575`) omits the `color` argument, silently falling back to a fixed mid-gray that drops below WCAG 3:1 on dark Studio surfaces (`2.95:1` on `surface.control`, `2.86:1` on `surface.overlay`, `2.54:1` on `surface.hover`). | Pass an explicit semantic token `color:` (or `color: null` to inherit the surrounding text color / apply a custom `skin`). Does not flag the lowercase `icon(...)` primitive or `Icon` components without a non-null `color` default. Defaults to `warn` (`a11y` group) and is set to `"deny"` across all four official registries. |
 | `mod_quota_near_default_profile`, `W603` | A Mod nears or exceeds a profile resource ceiling. | Trim resource requests or apply the host's intended profile explicitly. Check cumulative and live reservations. |
 
@@ -280,6 +301,8 @@ above (including `desynced_bg_color_transition` and `implicit_icon_color`) defau
 | --- | --- | --- |
 | Modal input during exit | HUD craft oracle | Uncover `TransitionCurtain` at 480×320. At 90 ms the live busy modal must still block clicks, Enter and gamepad South while its visual child fades. Return focus at 180 ms or immediately with reduced motion. |
 | Physical marker coordinates and locale | HUD craft oracle | Populate all four edges of `WorldMarkerPool` at 640×400 dp, at 1× and 1.5× density. Normalize viewport pixels before comparing dp coordinates. Rotate only the glyph and preserve surface direction for text through a live locale change. |
+| `bounded_carrier_center_drift` | Implemented in `fret-tooling` | Sample a centered nameplate, marker, or tooltip after layout at wide and narrow viewport widths. Supply the intended anchor and safe viewport in surface logical pixels. Use the resolved width to center the carrier and clamp it at either edge. |
+| `static_table_column_alignment` | Implemented in `fret preview --check` | Mount a `StatDiffCard` with header and data rows. Each data row must expose the same number of logical columns as the header, including the delta cell. The check reads the shared semantic projection and measures static rows. |
 | Scaled HUD geometry | HUD craft oracle | Use 2× text on a 320 dp `Scoreboard` and a TV `RadialWheel` with 16 or 24 items starting at 17 degrees. Reserve a second line for metrics and bound wedge diagonals by the chord between centers. |
 | `studio-caption-ink` | Implemented in `studio_reasons_use_caption_ink_in_all_palettes` | Render a standalone `PropertyRow` and the `Vec4Row` reason slot at 1× on Dark, Light and High Contrast. Require the resolved secondary ink, 0.6875rem caption size and at least 4.5:1 against the panel. Set both properties on the slot's text leaf. |
 | `studio-inline-option-activation` | Implemented in the Studio registry and Core pointer tests | Select a sibling, click a disclosure or edit a label in an inline Listbox, then press Enter or Escape. The button owns expansion, the editor owns the caret and the original selection stays intact. |

@@ -9,7 +9,7 @@ use fret_core::{
     PseudoState as P, SeatId, SeatStamp, TransactionId, UiTree,
     behaviors::Interaction,
     input::{AuthoredEventInput, ControlKeys, KeyCode, NavDirection, PointerButton},
-    semantics::SemanticsRole as R,
+    semantics::{LiveRegion, SemanticsRole as R},
 };
 use fret_data::{
     UiValue,
@@ -74,6 +74,38 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     metadata: crate::spec::TagMetadata::RESETTABLE,
     ..ControlSpec::leaf("slot_transfer", ControlKind::SlotTransfer)
 };
+
+/// Host-supplied, public status copy for one slot transfer controller.
+///
+/// The default messages are English. Update the copy after the host changes locale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SlotTransferCopy {
+    /// Live announcement when an item is picked up.
+    pub picked: SmolStr,
+    /// Live announcement when the item is dropped successfully.
+    pub dropped: SmolStr,
+    /// Live announcement when the active transfer is cancelled.
+    pub cancelled: SmolStr,
+    /// Live announcement and held cell description when the drop is rejected.
+    pub rejected: SmolStr,
+    /// Semantic description on the held cell during an active pick.
+    pub held: SmolStr,
+}
+
+static DEFAULT_COPY: SlotTransferCopy = SlotTransferCopy {
+    picked: SmolStr::new_inline("Item picked up"),
+    dropped: SmolStr::new_inline("Item dropped"),
+    cancelled: SmolStr::new_inline("Transfer cancelled"),
+    rejected: SmolStr::new_inline("Drop rejected"),
+    held: SmolStr::new_inline("Picked up"),
+};
+
+impl Default for SlotTransferCopy {
+    fn default() -> Self {
+        DEFAULT_COPY.clone()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SlotOccupant {
@@ -183,7 +215,7 @@ impl ActivePick {
 
     fn emit_cancel(self, tree: &mut UiTree, control: &ControlState, source: ChangeSource) {
         if self.pending.is_none() {
-            self.emit_refusal(tree, control, source, "Transfer cancelled");
+            self.emit_refusal(tree, control, source, false);
         }
     }
     fn emit_refusal(
@@ -191,19 +223,23 @@ impl ActivePick {
         tree: &mut UiTree,
         control: &ControlState,
         source: ChangeSource,
-        message: &str,
+        rejected: bool,
     ) {
-        tree.announce(
-            self.surface,
-            message,
-            fret_core::semantics::LiveRegion::Polite,
-        );
+        let Behavior::SlotTransfer(st) = &control.behavior else {
+            return;
+        };
+        let copy = st.copy();
+        let message = if rejected {
+            &copy.rejected
+        } else {
+            &copy.cancelled
+        };
+        tree.announce(self.surface, message, LiveRegion::Polite);
         // A retired source cannot originate a mounted event for its previous occupant.
-        let origin = match &control.behavior {
-            Behavior::SlotTransfer(st) if self.source.is_current(tree, &st.keys, control.root) => {
-                self.source.node()
-            }
-            _ => control.root,
+        let origin = if self.source.is_current(tree, &st.keys, control.root) {
+            self.source.node()
+        } else {
+            control.root
         };
         let Some((owner, route)) = [origin, control.root]
             .into_iter()
@@ -245,6 +281,7 @@ pub(crate) struct SlotTransfer {
     preview_rejected: bool,
     drop_rejected: bool,
     active: Option<ActivePick>,
+    copy: Option<Box<SlotTransferCopy>>,
     pub(super) keys: FxHashMap<NodeId, RowKey>,
 }
 
@@ -256,12 +293,17 @@ impl Default for SlotTransfer {
             preview_rejected: false,
             drop_rejected: false,
             active: None,
+            copy: None,
             keys: FxHashMap::default(),
         }
     }
 }
 
 impl SlotTransfer {
+    fn copy(&self) -> &SlotTransferCopy {
+        self.copy.as_deref().unwrap_or(&DEFAULT_COPY)
+    }
+
     pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         self.enabled = prop.bool("enabled", true);
         self.wrap = prop.bool("wrap", true);
@@ -384,13 +426,14 @@ impl SlotTransfer {
             slot_proj.semantics.pressed = Some(picked);
             slot_proj.pseudo.set(P::SELECTED, picked);
             if picked {
+                let copy = self.copy();
                 slot_proj.semantics.description = Some(
                     if rejection.allowed() {
-                        "Picked up"
+                        &copy.held
                     } else {
-                        "Drop rejected"
+                        &copy.rejected
                     }
-                    .into(),
+                    .clone(),
                 );
                 slot_proj.attr("data-picked", "true");
             }
@@ -549,11 +592,7 @@ impl SlotTransfer {
             source,
         };
         let payload = pick.source.key.to_value();
-        tree.announce(
-            origin.surface,
-            "Item picked up",
-            fret_core::semantics::LiveRegion::Polite,
-        );
+        tree.announce(origin.surface, &st.copy().picked, LiveRegion::Polite);
         let _ = runtime.emit_control_action(tree, id, origin, "pickup", Some(payload));
         runtime.project(tree, id);
     }
@@ -617,24 +656,21 @@ impl SlotTransfer {
         runtime.picked_transfers.remove(&id);
         pick.retire(tree);
         let control = &runtime.controls[id];
+        let Behavior::SlotTransfer(st) = &control.behavior else {
+            return;
+        };
         let rejected =
             destination.is_some() && destination == pick.hovered && !pick.rejected.allowed();
         let destination = destination.filter(|slot| {
             slot.node() != pick.source.node()
-                && matches!(
-                    &control.behavior,
-                    Behavior::SlotTransfer(st) if st.enabled && !rejected
-                        && pick.hovered.as_ref() == Some(slot)
-                        && pick.source_is_eligible(tree, &st.keys, control.root)
-                        && slot.is_current(tree, &st.keys, control.root)
-                )
+                && st.enabled
+                && !rejected
+                && pick.hovered.as_ref() == Some(slot)
+                && pick.source_is_eligible(tree, &st.keys, control.root)
+                && slot.is_current(tree, &st.keys, control.root)
         });
         if let Some(slot) = destination {
-            tree.announce(
-                pick.surface,
-                "Item dropped",
-                fret_core::semantics::LiveRegion::Polite,
-            );
+            tree.announce(pick.surface, &st.copy().dropped, LiveRegion::Polite);
             let _ = runtime.emit_control_action(
                 tree,
                 id,
@@ -648,16 +684,7 @@ impl SlotTransfer {
                 Some(transfer_payload(&pick.source.key, &slot.key)),
             );
         } else {
-            pick.emit_refusal(
-                tree,
-                control,
-                source,
-                if rejected {
-                    "Drop rejected"
-                } else {
-                    "Transfer cancelled"
-                },
-            );
+            pick.emit_refusal(tree, control, source, rejected);
         }
         runtime.project(tree, id);
     }
@@ -1133,6 +1160,32 @@ impl SlotTransfer {
 }
 
 impl BaseRuntime {
+    /// Sets the messages for a live slot transfer on this runtime's tree.
+    ///
+    /// An active cell's description updates in place. Queued announcements keep
+    /// their original text. Passing the default restores the built-in English copy.
+    pub fn set_slot_transfer_copy(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        copy: SlotTransferCopy,
+    ) -> bool {
+        if !self.owner.is_some_and(|(owner, _)| owner == tree.id()) {
+            return false;
+        }
+        let Some(control) = self.controls.get_mut(id) else {
+            return false;
+        };
+        let Behavior::SlotTransfer(st) = &mut control.behavior else {
+            return false;
+        };
+        if st.copy() != &copy {
+            st.copy = (copy != DEFAULT_COPY).then(|| Box::new(copy));
+            self.project(tree, id);
+        }
+        true
+    }
+
     /// Returns the currently picked text key of a `slot_transfer` control.
     pub fn slot_transfer_picked_key(&self, id: ControlId) -> Option<&str> {
         self.slot_transfer_picked_row_key(id)?.as_str()

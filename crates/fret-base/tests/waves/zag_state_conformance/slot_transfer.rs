@@ -1,11 +1,11 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use fret_base::{ControlId, RowKey};
+use fret_base::{ControlId, RowKey, SlotTransferCopy};
 use fret_core::{
     ActiveInputDevice, InputEvent, KeyCode, NavDirection, NodeId, PointerButton, PointerId,
     PseudoState, SeatId, UiAction,
     input::PointerPhase,
-    semantics::{SemanticActionRequest, SemanticsActions},
+    semantics::{LiveRegion, SemanticActionRequest, SemanticsActions},
 };
 use fret_data::UiValue;
 
@@ -219,6 +219,111 @@ fn slot_transfer_gamepad_pick_preview_drop_and_cancel_preserve_typed_keys() {
     assert!(scene.send(confirm(seat)).consumed);
     assert_trigger(&mut scene, "cancelled", seat, "7".into());
     assert!(publish(&mut scene).is_empty());
+}
+
+#[test]
+fn slot_transfer_localizes_live_messages_and_refreshes_the_active_description() {
+    let seat = SeatId::PRIMARY;
+    let mut scene = inventory(UiValue::I64(7), false);
+    let root = scene.mount.root();
+    let source = scene.node("source");
+    let id = control(&scene);
+    let mut cursor = scene.tree.subscribe_a11y_announcements(root);
+    let mut copy = SlotTransferCopy::default();
+    copy.picked = "Objet pris".into();
+    copy.held = "En main".into();
+    copy.cancelled = "Transfert annulé".into();
+    copy.rejected = "Dépôt refusé".into();
+    copy.dropped = "Objet déposé".into();
+    assert!(
+        scene
+            .base
+            .set_slot_transfer_copy(&mut scene.tree, id, copy.clone())
+    );
+
+    focus(&mut scene, seat, source);
+    assert!(scene.send(confirm(seat)).consumed);
+    assert_eq!(
+        scene
+            .tree
+            .semantic_node(source)
+            .unwrap()
+            .description
+            .as_deref(),
+        Some("En main")
+    );
+    copy.held = "Aufgenommen".into();
+    assert!(
+        scene
+            .base
+            .set_slot_transfer_copy(&mut scene.tree, id, copy.clone())
+    );
+    assert_eq!(
+        scene
+            .tree
+            .semantic_node(source)
+            .unwrap()
+            .description
+            .as_deref(),
+        Some("Aufgenommen")
+    );
+    let picked = cursor.pull(&scene.tree);
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].text, "Objet pris");
+    assert_eq!(picked[0].priority, LiveRegion::Polite);
+    assert!(scene.send(cancel(seat)).consumed);
+    let cancelled = cursor.pull(&scene.tree);
+    assert_eq!(cancelled.len(), 1);
+    assert_eq!(cancelled[0].text, "Transfert annulé");
+
+    for (rejected, expected) in [(true, "Dépôt refusé"), (false, "Objet déposé")] {
+        focus(&mut scene, seat, source);
+        assert!(scene.send(confirm(seat)).consumed);
+        assert!(scene.send(navigate_right(seat)).consumed);
+        if rejected {
+            update(&mut scene, "refused_drop", true.into());
+            assert_eq!(
+                scene
+                    .tree
+                    .semantic_node(source)
+                    .unwrap()
+                    .description
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+        assert!(scene.send(confirm(seat)).consumed);
+        let messages = cursor.pull(&scene.tree);
+        assert_eq!(
+            messages
+                .iter()
+                .map(|msg| msg.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Objet pris", expected]
+        );
+        assert!(
+            scene
+                .tree
+                .semantic_node(source)
+                .unwrap()
+                .description
+                .is_none()
+        );
+        if rejected {
+            update(&mut scene, "refused_drop", false.into());
+        }
+    }
+
+    let mut other_tree = fret_core::UiTree::new();
+    assert!(!scene.base.set_slot_transfer_copy(&mut other_tree, id, copy));
+    assert!(
+        scene
+            .base
+            .set_slot_transfer_copy(&mut scene.tree, id, SlotTransferCopy::default())
+    );
+    focus(&mut scene, seat, source);
+    assert!(scene.send(confirm(seat)).consumed);
+    assert_eq!(cursor.pull(&scene.tree)[0].text, "Item picked up");
 }
 
 #[test]

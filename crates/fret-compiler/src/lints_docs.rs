@@ -57,6 +57,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo() {\n    text(t(\"save\"))\n}",
                 fix: "Localize visible and accessible text or require a translated input from the caller.",
             },
+            "conditional_builtin_copy" => LintExplanation {
+                rationale: "Visible text and accessible labels in localized libraries can bypass the catalog through a branch or helper return value.",
+                bad: "@fret(1)\nexport component Demo(ready: Bool, label: String) { text(ready ? label : \"Try again\") }",
+                good: "@fret(1)\nexport component Demo(ready: Bool, label: String) { text(ready ? label : t(\"retry\")) }",
+                fix: "Use t(...) for each built-in message or give the helper a localized string input.",
+            },
             "redundant_high_contrast_param" => LintExplanation {
                 rationale: "A separate flag can become stale when the platform preference changes.",
                 bad: "@fret(1)\nexport component Panel(high_contrast: Bool) { row() }",
@@ -464,6 +470,12 @@ impl LintRuleSpec {
                 bad: "@fret(1)\nskin Key { border_width: 1dp; when .hover { border_width: 2dp } }",
                 good: "@fret(1)\nskin Key { border_width: 1dp; when .hover { border_color: #fff } }",
                 fix: "Keep border width constant across states.",
+            },
+            "border_color_masked_by_gradient" => LintExplanation {
+                rationale: "Border gradient paint takes precedence over a solid border color.",
+                bad: "@fret(1)\nskin Key { border_width: 1dp; border_gradient: linear_gradient(0deg, [(#fff, 0%), (#000, 100%)]); when .hover { border_color: #fff } }",
+                good: "@fret(1)\nskin Key { border_width: 1dp; border_gradient: linear_gradient(0deg, [(#fff, 0%), (#000, 100%)]); when .hover { border_color: #fff; border_gradient: null } }",
+                fix: "Clear the resting gradient or give the state its own gradient feedback.",
             },
             "unbounded_popup_width" => LintExplanation {
                 rationale: "A fixed popup can extend past a narrow viewport.",
