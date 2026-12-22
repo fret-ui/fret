@@ -20,10 +20,10 @@ export component Switch(
 ) wraps headless::Switch {
     event change(Bool)
     let high_contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
-    let track_width = 34dp
+    let track_width = 36dp
     let track_height = 20dp
-    let thumb_size = 14dp
-    let track_padding = 2dp
+    let thumb_size = 16dp
+    let track_padding = 1dp
     let track_border = 1px
     let inset = track_padding + track_border
     let thumb_travel = track_width - thumb_size - 2 * inset
@@ -75,8 +75,11 @@ export component Switch(
                 $AppTokens.radius.pill,
                 track_height,
             ),
-            bg: $AppTokens.surface.input,
-            border: { width: track_border, color: $AppTokens.border.input },
+            bg: $AppTokens.surface.track,
+            border: {
+                width: track_border,
+                color: high_contrast ? $AppTokens.border.input : $AppTokens.border.subtle,
+            },
             a11y: .decorative,
             hit: .none,
         )
@@ -108,7 +111,12 @@ export component Switch(
                         ) - inset,
                     ),
                 ),
-                bg: $AppTokens.text.muted,
+                bg: high_contrast ? $AppTokens.text.muted : $AppTokens.text.on_selection,
+                box_shadow: {
+                    offset_y: 1dp,
+                    blur: 2dp,
+                    color: with_alpha($AppTokens.shadow.overlay, 0.22),
+                },
                 transform: { x: 0px },
                 a11y: .decorative,
                 hit: .none,
@@ -116,7 +124,11 @@ export component Switch(
                 as export part thumb: Skin<Paint>
                 @visual_from(&trigger, .checked, .disabled)
                 @transition(prop: .x, duration: $AppTokens.motion.normal, curve: .ease_out) {
-                when .checked { bg: $AppTokens.text.on_selection; transform: { x: thumb_travel } }
+                when high_contrast { box_shadow: null }
+                when .checked {
+                    transform: { x: thumb_travel }
+                    when high_contrast { bg: $AppTokens.text.on_selection }
+                }
                 when .rtl && .checked { transform: { x: 0dp - thumb_travel } }
                 when .disabled { bg: $AppTokens.text.disabled }
             }

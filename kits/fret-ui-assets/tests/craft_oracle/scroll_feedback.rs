@@ -309,8 +309,8 @@ fn scrolling_tabs_keep_the_indicator_in_tab_coordinates_during_paint_flip() {
 import { Tabs, AppTokens, light, dark, high_contrast } from "@fret_ui/app"
 extern readonly selection: RowKey? = "tab.selection"
 export component Scene() {
-    col(size: 100%, pad: 12px, bg: $AppTokens.surface.base) @theme(apply: PALETTE) {
-        Tabs(w: 228px, orientation: .AXIS, selected: selection, items: [
+    col(key: "paper", size: 100%, pad: 12px, bg: $AppTokens.surface.base) @theme(apply: PALETTE) {
+        Tabs(variant: .Underline, w: 228px, orientation: .AXIS, selected: selection, items: [
             { id: 1u64, label: "Overview" }, { id: 2u64, label: "Activity" },
             { id: 3u64, label: "Permissions" }, { id: 4u64, label: "Settings" },
         ])
@@ -350,7 +350,7 @@ export component Scene() {
             assert!(
                 color_contrast(
                     ui.tree.style(indicator).unwrap().background,
-                    ui.tree.style(viewport).unwrap().background
+                    ui.tree.style(keyed(&ui, "paper")).unwrap().background
                 ) >= 4.5,
                 "{orientation} {theme}"
             );
@@ -478,7 +478,13 @@ export component Scene() {
                 .unwrap()
                 .background;
             assert!(
-                color_contrast(ui.tree.style(first).unwrap().background, parent_bg) >= 4.5,
+                color_contrast(
+                    ui.tree
+                        .style(ui.tree.parent(first).unwrap())
+                        .unwrap()
+                        .text_color,
+                    parent_bg
+                ) >= 4.5,
                 "{theme}"
             );
             let item = |ui: &FretTester, parent, label| {
@@ -768,8 +774,21 @@ export component Scene() {
         .mount();
         let tab = keyed(&ui, "tab");
         let close = keyed(&ui, "tab_close");
-        if coarse {
-            assert!(required_bounds(&ui, close).height >= 44.);
+        let close_box = required_bounds(&ui, close);
+        assert_eq!(
+            [close_box.width, close_box.height],
+            [if coarse { 28. } else { 18. }; 2]
+        );
+        let reach = if coarse { 21. } else { 11. };
+        for dy in [-reach, reach] {
+            let center = [
+                close_box.x + close_box.width / 2.,
+                close_box.y + close_box.height / 2.,
+            ];
+            assert_eq!(
+                ui.tree.hit_test(ui.root(), [center[0], center[1] + dy]),
+                Some(close)
+            );
         }
         assert!(required_bounds(&ui, tab).height > 30., "{label}");
         let mut renderer = CpuGoldenRenderer::default();
@@ -784,8 +803,7 @@ export component Scene() {
             assert_eq!(ui.tree.focused(), Some(node));
             let bounds = required_bounds(&ui, node);
             let after = renderer.capture(&ui).unwrap().image;
-            // The active indicator covers the bottom halo. Check the submitted
-            // outline in world coordinates, including that shared edge.
+            // Check the submitted outline in world coordinates, including the bottom edge.
             let ring = crate::craft_harness::paint_commands(&ui)
                 .find_map(|(cmd, world)| {
                     let DrawCmd::SdfQuad { bounds: r, .. } = cmd else {

@@ -28,7 +28,9 @@ export enum TabSelectionFallback { Adjacent, Recent }
 
 export enum TabKeepLifecycle { Keep, Release, Destroy }
 
-skin TabSkin(coarse: Bool) {
+export enum TabsVariant { Segmented, Underline }
+
+skin TabSkin(coarse: Bool, variant: TabsVariant) {
     ...InstantPressMotionSkin
     h: clamp(
         app_target(coarse, app_row_min_height($AppDensityTokens.control.tab_height)),
@@ -38,61 +40,46 @@ skin TabSkin(coarse: Bool) {
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.xs
-    radius: max(0dp, $AppTokens.radius.md - $AppDensityTokens.control.tray_pad)
+    radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs)
     border: { width: 1px, color: #00000000 }
     text_style: $AppTokens.font.body
     font_size: $AppTokens.font.size_sm
-    font_weight: 600
+    font_weight: 500
     color: $AppTokens.text.secondary
     cursor: .default
     when $AppTokens.contrast.high || .high_contrast { color: $AppTokens.text.primary }
-    when (.hover || .active) && !.selected && !.disabled && !.pressed {
-        bg: $AppTokens.surface.hover
+    when (.hover || .active || .pressed || .selected) && !.disabled {
         color: $AppTokens.text.primary
-        border_color: $AppTokens.border.default
-        when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
     }
-    when .active && !.selected && !.disabled && !.pressed {
-        bg: $AppTokens.status.info_tint
-        color: $AppTokens.text.primary
-        border_color: $AppTokens.status.info
-        border_style: .solid
-    }
-    when .selected && !.pressed && !.disabled {
-        bg: $AppTokens.surface.raised
-        color: $AppTokens.accent.primary
-        border_color: $AppTokens.border.strong
-        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
-        when $AppTokens.contrast.high || .high_contrast {
-            bg: $AppTokens.accent.primary
-            color: $AppTokens.text.on_accent
-            border_color: $AppTokens.border.strong
-            box_shadow: null
+    when variant == .Segmented {
+        when .hover && !.disabled && !.selected && !.pressed { bg: $AppTokens.surface.hover }
+        when .active && !.disabled && !.selected && !.pressed {
+            border_color: $AppTokens.accent.selection_mark
         }
-    }
-    when .pressed && .selected && !.disabled {
-        bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.elevated, 0.35)
-        color: $AppTokens.text.primary
-        border_color: $AppTokens.border.strong
-        box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
-    }
-    when .pressed && !.selected && !.disabled {
-        bg: $AppTokens.surface.pressed
-        color: $AppTokens.text.primary
-        border_color: $AppTokens.border.strong
-        box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
+        when .selected && !.pressed {
+            bg: $AppTokens.surface.raised
+            border_color: $AppTokens.border.subtle
+            when !.disabled {
+                box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+                when $AppTokens.contrast.high || .high_contrast {
+                    bg: $AppTokens.accent.primary
+                    color: $AppTokens.text.on_accent
+                    border_color: $AppTokens.border.strong
+                    box_shadow: null
+                }
+            }
+        }
+        when .pressed && !.disabled {
+            bg: $AppTokens.surface.pressed
+            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.overlay }
+        }
     }
     when .disabled {
         color: $AppTokens.text.disabled
         cursor: .auto
-        when .selected {
-            bg: $AppTokens.surface.raised
-            color: $AppTokens.text.secondary
-            border_color: $AppTokens.border.default
-        }
         when $AppTokens.contrast.high || .high_contrast {
             border_style: .dashed
-            border_color: $AppTokens.border.strong
+            border_color: $AppTokens.text.primary
         }
     }
     ...FocusSkin
@@ -110,11 +97,13 @@ export component Tabs(
     lock_close_width: Bool = false,
     keep_lifecycle: TabKeepLifecycle = .Keep,
     selection_fallback: TabSelectionFallback = .Adjacent,
+    variant: TabsVariant = .Segmented,
     scroll_bounce: ScrollBounce? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Tabs {
     event change(RowKey)
     event close(RowKey)
+    let underline = variant == .Underline
     let vertical = orientation == .Vertical
     let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     flow(
@@ -138,7 +127,7 @@ export component Tabs(
             .Adjacent => "adjacent",
             .Recent => "recent",
         },
-        indicator_duration: $env.prefers_reduced_motion ? 0 : indicator_duration,
+        indicator_duration: !underline || $env.prefers_reduced_motion ? 0 : indicator_duration,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
         on close(key: key) => emit self::close(key)
@@ -163,13 +152,17 @@ export component Tabs(
                 h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
                 axis: vertical ? .y : .x,
                 scroll_bounce: scroll_bounce,
-                pad: $AppDensityTokens.control.tray_pad,
-                bg: $AppTokens.surface.elevated,
-                border: { width: 1px, color: $AppTokens.border.subtle },
-                radius: $AppTokens.radius.md,
+                pad: underline ? 0dp : 3dp,
+                bg: underline ? #00000000 : $AppTokens.surface.elevated,
+                border: { width: underline ? 0px : 1px, color: $AppTokens.border.subtle },
+                radius: underline ? 0dp : $AppTokens.radius.md,
                 focusable: false,
                 a11y_label: label,
             ) as export part strip: Skin<Paint> {
+                when underline && !vertical {
+                    border_bottom_width: 1px
+                    border_bottom_color: $AppTokens.border.subtle
+                }
                 stack(w: vertical ? 100% : .fit, h: vertical ? .fit : 100%) {
                     flow(
                         w: vertical ? 100% : .fit,
@@ -177,8 +170,8 @@ export component Tabs(
                         dir: vertical ? .col : .row,
                         wrap: false,
                         gap: $AppDensityTokens.control.tray_gap,
-                        pad_start: vertical ? 2dp : 0dp,
-                        pad_bottom: vertical ? 0dp : 2dp,
+                        pad_start: underline && vertical ? 2dp : 0dp,
+                        pad_bottom: underline && !vertical ? 2dp : 0dp,
                     ) {
                         slot tabs {
                             for tab in items key tab.id {
@@ -191,7 +184,7 @@ export component Tabs(
                                             100%,
                                         ) : 100%
                                     ) : clamp(72dp, .fit, .unbounded),
-                                    skin: TabSkin(coarse: $env.pointer_coarse),
+                                    skin: TabSkin(coarse: $env.pointer_coarse, variant: variant),
                                     align_x: .center,
                                     align_y: .center,
                                     item_key: tab.id,
@@ -207,7 +200,7 @@ export component Tabs(
                                             key: "tab_dirty",
                                             size: 6dp,
                                             radius: $AppTokens.radius.pill,
-                                            bg: $AppTokens.accent.primary,
+                                            bg: $AppTokens.accent.selection_mark,
                                             item_key: tab.id,
                                             hit: .none,
                                             a11y: .decorative,
@@ -215,7 +208,7 @@ export component Tabs(
                                             as export part dirty_indicator: Skin<Paint>
                                             @visual_from(&tab_row, .selected, .pressed, .disabled) {
                                             when .selected && !.pressed && !.disabled {
-                                                bg: contrast ? $AppTokens.text.on_accent : $AppTokens.accent.primary
+                                                bg: contrast && !underline ? $AppTokens.text.on_accent : $AppTokens.accent.selection_mark
                                             }
                                             when .disabled { bg: $AppTokens.text.disabled }
                                         }
@@ -225,7 +218,10 @@ export component Tabs(
                                             key: "tab_close",
                                             skin: SolidFocusSkin,
                                             disabled: tab.disabled,
-                                            size: app_target($env.pointer_coarse, 24dp),
+                                            size: $env.pointer_coarse ? 28dp : 18dp,
+                                            hit_slop: $env.pointer_coarse ? 8dp : 3dp,
+                                            radius: $AppTokens.radius.xs,
+                                            color: $AppTokens.text.muted,
                                             item_key: tab.id,
                                             a11y_label: close_prefix == null ? t(
                                                 "fret-ui-app-close-tab",
@@ -235,7 +231,10 @@ export component Tabs(
                                             as export part close: Skin<Paint>
                                             @visual_from(&tab_row, .selected) {
                                             // A selected high-contrast tab uses the accent surface.
-                                            when contrast && .selected && .focus_visible && !.disabled {
+                                            when contrast && !underline && .selected && !.hover && !.pressed && !.disabled {
+                                                color: $AppTokens.text.on_accent
+                                            }
+                                            when contrast && !underline && .selected && .focus_visible && !.disabled {
                                                 outline: {
                                                     width: 2px,
                                                     color: $AppTokens.text.on_accent,
@@ -252,7 +251,7 @@ export component Tabs(
                                             icon(
                                                 $Icons.close,
                                                 key: "close_icon",
-                                                size: 14dp,
+                                                size: 12dp,
                                                 anchor: .center,
                                                 a11y: .decorative,
                                             )
@@ -276,10 +275,11 @@ export component Tabs(
                     }
                     frame(
                         key: "tabs_indicator",
-                        w: vertical ? 2dp : 0dp,
-                        h: vertical ? 0dp : 2dp,
+                        w: underline && vertical ? 2dp : 0dp,
+                        h: underline && !vertical ? 2dp : 0dp,
+                        opacity: underline ? 1.0 : 0.0,
                         anchor: vertical ? .top_start : .bottom_start,
-                        bg: contrast ? $AppTokens.accent.selection_mark : $AppTokens.accent.primary,
+                        bg: $AppTokens.accent.primary,
                         radius: $AppTokens.radius.pill,
                         a11y: .decorative,
                         hit: .none,

@@ -1,13 +1,11 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { Icon, Icons } from "@fret_ui/icons"
+import { Icons } from "@fret_ui/icons"
 
 import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "./badge.fret"
 
-import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
-
-import { Button, IconButton, AppControl } from "./button.fret"
+import { Button, CloseButtonSkin, AppControl } from "./button.fret"
 
 import { Kbd, ShortcutBinding, shortcut_keys } from "./kbd.fret"
 
@@ -65,17 +63,10 @@ component ToastCard(
         }
         frame(
             key: "toast_dismiss",
-            size: app_target($env.pointer_coarse, $AppDensityTokens.control.height),
-            pad: 0dp,
-            skin: AppControl(coarse: $env.pointer_coarse),
+            skin: CloseButtonSkin(coarse: $env.pointer_coarse),
             a11y_label: dismiss_label,
         ) as export part toast_dismiss: Skin<Paint> {
-            Icon(
-                glyph: $Icons.close,
-                size: 14dp,
-                color: $AppTokens.text.secondary,
-                a11y: .decorative,
-            )
+            icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
         }
     }
 }
@@ -171,11 +162,12 @@ component ToastPanel(
     }
 }
 
-component ToastDismiss(label: String) {
+component ToastDismiss(label: String) wraps headless::Button {
     event dismiss()
-    IconButton(icon: $Icons.close, icon_size: 14dp, a11y_label: label)
-        as export part close = trigger {
-        on activate => emit self::dismiss()
+    frame(skin: CloseButtonSkin(coarse: $env.pointer_coarse), a11y_label: label)
+        as export part trigger: Skin<Paint> {
+        on click => emit self::dismiss()
+        icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
     }
 }
 
@@ -250,7 +242,7 @@ export component Toast(
                             slot actions {
                                 if show_dismiss {
                                     ToastDismiss(label: dismiss_label)
-                                        as export part close = close {
+                                        as export part close = trigger {
                                         on dismiss => emit self::dismiss()
                                     }
                                 }
@@ -283,7 +275,7 @@ export component Toast(
                     fill actions(relay: true) {
                         slot actions {
                             if show_dismiss {
-                                ToastDismiss(label: dismiss_label) as export part close = close {
+                                ToastDismiss(label: dismiss_label) as export part close = trigger {
                                     on dismiss => emit self::dismiss()
                                 }
                             }
@@ -368,7 +360,7 @@ export component UndoToast(
                         }
                     }
                     if show_dismiss {
-                        ToastDismiss(label: dismiss_label) as export part close = close {
+                        ToastDismiss(label: dismiss_label) as export part close = trigger {
                             on dismiss => emit self::dismiss()
                         }
                     }

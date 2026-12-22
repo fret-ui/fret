@@ -195,6 +195,12 @@ below run through `fret-compiler` and manifest `[lints]`. Existing preview
 oracles cover the current mounted tooling. The v1 tooling plan tracks wiring
 those probes to compiled packages. [Component craft skill](../.agents/skills/fret-component-craft/SKILL.md) | [Cutover plan](plans/23-fret-v1-cutover.md)
 
+### Selection and close target preview coverage
+
+- Implemented in `tabs_render_exactly_one_selection_treatment`. At 300 dp and 1×, mount a selected, dirty, closable App tab in each default palette. A segmented pill with a painted underline fails the check. Keep the controller part mounted with zero opacity in segmented mode. Underline mode requires a transparent strip and tab with a 2 dp marker.
+- Implemented in `native_tab_focus_tracks_all_four_edges_at_accessible_sizes`. At 440 × 180, probe the close target above and below the icon. Reserve 18 dp for a fine pointer and 28 dp for touch. Expand the hit area to 24 or 44 dp and keep the focus outline visible on every edge.
+- Candidate for `fret preview --check`. Composite translucent resting edges over the actual clipped surface in linear light. Check the stronger focus edge and high contrast theme separately. Reproduce with an Outline button on a raised App surface and a Studio number input on a panel.
+
 ### HUD slot and transfer preview coverage
 
 - In the combat story at 912 × 860, pick the blade, rotate, preview row 2 columns 2 and 1, rotate again, then confirm. Both targets must expose rejection, and focus must return to the source without a transaction. Carry the target key with the host verdict so consecutive true values remain distinguishable.

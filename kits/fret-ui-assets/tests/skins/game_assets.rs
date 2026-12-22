@@ -710,7 +710,7 @@ export component PIE() {
     let swatch = node(&ui, "game-token-sample");
     let background = |ui: &FretTester, id| ui.tree.style(id).unwrap().background;
     let game_panel = Color::from_hex("#0B1420F5").unwrap();
-    let studio_dark = Color::from_hex("#1B1B1B").unwrap();
+    let studio_dark = Color::from_hex("#161619").unwrap();
     assert_eq!(background(&ui, studio), studio_dark);
     assert_eq!(background(&ui, game), game_panel);
     assert_eq!(background(&ui, swatch), game_panel);
@@ -726,7 +726,7 @@ export component PIE() {
     set(&mut ui.store, "dark_palette", false);
     publish_environment(&mut ui, environment);
     pump(&mut ui);
-    assert_eq!(background(&ui, studio), Color::from_hex("#DFDFE3").unwrap());
+    assert_eq!(background(&ui, studio), Color::from_hex("#F4F4F5").unwrap());
     assert_eq!(background(&ui, game), game_panel);
     assert_eq!(background(&ui, swatch), game_panel);
 

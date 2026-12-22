@@ -1,0 +1,172 @@
+@fret(1)
+import {
+    Badge,
+    Button,
+    Card,
+    Checkbox,
+    Dialog,
+    IconButton,
+    Input,
+    NumberField,
+    RadioGroup,
+    Select,
+    Slider,
+    Switch,
+    Tabs,
+    Toast,
+} from "@fret_ui/app"
+
+import { AppTokens, dark, light } from "@fret_ui/app/themes"
+
+import { Icons } from "@fret_ui/icons"
+
+skin Caption {
+    font_size: $AppTokens.font.size_sm
+    font_weight: 600
+    color: $AppTokens.text.secondary
+}
+
+export component Fixture() {
+    state scale: Number = 72.0
+    state samples: Number? = 16.0
+    state quality: RowKey? = 2u64
+    state project: String = "Observatory"
+    state dialog_open: Bool = true
+    col(
+        w: 1280dp,
+        h: 820dp,
+        pad_x: 48dp,
+        pad_y: 32dp,
+        gap: 24dp,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) @theme(apply: dark) {
+        row(w: 100%, align_y: .center, gap: 12dp) {
+            text(
+                "Workspace controls",
+                font_size: $AppTokens.font.size_3xl,
+                font_weight: 600,
+                w: 1fr,
+            )
+            text("Fret UI   /   App", skin: Caption)
+        }
+        row(w: 100%, gap: 32dp) {
+            col(w: 1fr, gap: 12dp) {
+                text("Segmented", skin: Caption)
+                Tabs(
+                    label: "Project views",
+                    w: .fit,
+                    selected: 2u64,
+                    items: [
+                        { id: 1u64, label: "Overview" },
+                        { id: 2u64, label: "Observatory", dirty: true, closable: true },
+                        { id: 3u64, label: "History" },
+                    ],
+                )
+            }
+            col(w: 1fr, gap: 12dp) {
+                text("Underline", skin: Caption)
+                Tabs(
+                    label: "Export views",
+                    variant: .Underline,
+                    selected: 1u64,
+                    items: [
+                        { id: 1u64, label: "Preview", closable: true },
+                        { id: 2u64, label: "Details" },
+                        { id: 3u64, label: "Activity" },
+                    ],
+                )
+            }
+        }
+        frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle)
+        row(w: 100%, gap: 32dp) {
+            col(w: 1fr, gap: 12dp) {
+                text("Actions", skin: Caption)
+                row(gap: 8dp, align_y: .center) {
+                    Button(label: "Save changes")
+                    Button(label: "Duplicate", variant: .Secondary)
+                    Button(label: "Export", variant: .Outline)
+                    Button(label: "Cancel", variant: .Ghost)
+                    Button(label: "Delete", variant: .Destructive)
+                    IconButton(icon: $Icons.settings, a11y_label: "Settings")
+                }
+            }
+            col(w: 1fr, gap: 12dp) {
+                text("Status", skin: Caption)
+                row(h: 36dp, gap: 8dp, align_y: .center) {
+                    Badge(label: "Draft", tone: .Neutral)
+                    Badge(label: "In review", tone: .Info)
+                    Badge(label: "Approved", tone: .Success)
+                    Badge(label: "Pending", tone: .Warning)
+                    Badge(label: "Failed", tone: .Danger)
+                }
+            }
+        }
+        Card(title: "Render settings", show_footer: false, pad: 24dp) {
+            col(w: 100%, gap: 16dp) {
+                row(w: 100%, gap: 24dp) {
+                    Input(label: "Project name", value <=> project, w: 1fr)
+                    Select(
+                        label: "Quality",
+                        value <=> quality,
+                        w: 1fr,
+                        options: [{ id: 1u64, label: "Draft" }, { id: 2u64, label: "Balanced" }],
+                    )
+                    NumberField(label: "Samples", value <=> samples, w: 1fr)
+                    Slider::<Number>(
+                        label: "Preview scale",
+                        value <=> scale,
+                        value_text: "72%",
+                        w: 1fr,
+                    )
+                }
+                row(w: 100%, gap: 24dp, align_y: .center) {
+                    col(w: 1fr) {
+                        Switch(label: "Auto-save", checked: true, block: true)
+                        Switch(label: "Live preview", checked: false, block: true)
+                    }
+                    col(w: 1fr) {
+                        Checkbox(label: "Include metadata", checked: true)
+                        Checkbox(label: "Show grid", checked: false)
+                    }
+                    RadioGroup(
+                        label: "File format",
+                        selected: 1u64,
+                        orientation: .Horizontal,
+                        w: 2fr,
+                        items: [
+                            { id: 1u64, label: "PNG" },
+                            { id: 2u64, label: "JPEG" },
+                            { id: 3u64, label: "WebP" },
+                        ],
+                    )
+                }
+            }
+        }
+        row(w: 100%, gap: 32dp) {
+            col(w: 1fr, gap: 12dp) {
+                text("Dialog", skin: Caption)
+                Dialog(
+                    presentation: .Embedded,
+                    open <=> dialog_open,
+                    title: "Export project",
+                    description: "Save the current preview and its render settings.",
+                    show_cancel: true,
+                    show_confirm: true,
+                    confirm_label: "Export",
+                )
+            }
+            col(w: 1fr, gap: 12dp) {
+                text("Notification", skin: Caption)
+                Toast(
+                    open: true,
+                    title: "Export complete",
+                    message: "Observatory.png was saved to your workspace.",
+                    tone: .Success,
+                    show_dismiss: true,
+                )
+            }
+        }
+    }
+}

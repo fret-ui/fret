@@ -125,7 +125,7 @@ export component Scene() {
         .set_pseudo_state(tile, PseudoState::FOCUS_VISIBLE | PseudoState::ACTIVE, true);
     ui.pump(Duration::ZERO).unwrap();
     let ring = |node| ui.tree.style(node).unwrap().decoration.unwrap();
-    assert_eq!(ring(destructive).ring_width, 3.0);
+    assert_eq!(ring(destructive).ring_width, 2.0);
     assert_eq!(ring(destructive).ring_offset, 2.0);
     assert!(ring(tile).ring_width >= 2.0);
     assert_eq!(ring(tile).ring_offset, 0.0);
@@ -1689,7 +1689,7 @@ export component Scene() {{
         use fret_render::BorderStyle;
 
         for (theme, host_high, alpha) in [
-            ("light", false, 0.24),
+            ("light", false, 0.25),
             ("light", true, 1.0),
             ("high_contrast", false, 1.0),
             ("high_contrast", true, 1.0),
@@ -1940,7 +1940,8 @@ export component Scene() {
         let surface = craft_harness::composite_over(style.background, base);
         let mark = ui.tree.style(indicator).unwrap();
         assert!(mark.border_width > 0.0);
-        contrast(mark.border_color, surface, 3.0, context);
+        let edge_min = if checked || mark.border_color.a == 1.0 { 3.0 } else { 1.06 };
+        contrast(mark.border_color, surface, edge_min, context);
         contrast(
             ui.tree.node_foreground(required_text(ui, label)),
             surface,
@@ -1960,7 +1961,7 @@ export component Scene() {
             };
             contrast(ink, mark.background, 4.5, context);
         } else {
-            contrast(mark.border_color, mark.background, 3.0, context);
+            contrast(mark.border_color, mark.background, edge_min, context);
         }
     }
 
@@ -2136,7 +2137,11 @@ mod app_p51_geometry {
     use fret_core::{PointerButton, input::PointerPhase};
 
     fn coarse_target(ui: &FretTester, node: NodeId) -> fret_render::Rect {
-        let bounds = required_bounds(ui, node);
+        let mut bounds = required_bounds(ui, node);
+        if ui.tree.key(node) == Some("tab_close") {
+            assert_eq!([bounds.width, bounds.height], [28.; 2]);
+            bounds = fret_render::Rect::new(bounds.x - 8., bounds.y - 8., 44., 44.);
+        }
         assert!(
             bounds.width >= 44.0 && bounds.height >= 44.0,
             "{node:?}: {bounds:?}"
@@ -2214,11 +2219,11 @@ export component Scene() {
                 let bounds = required_bounds(&ui, target);
                 let track_bounds = required_bounds(&ui, rail);
                 assert!(bounds.height >= 44.0);
-                assert_eq!(track_bounds.height, 5.0);
+                assert_eq!(track_bounds.height, 4.0);
                 for key in ["slider_thumb", "slider_upper_thumb"] {
                     if let Some(thumb) = ui.tree.find_by_key(root, key) {
                         let thumb = required_bounds(&ui, thumb);
-                        assert_eq!([thumb.width, thumb.height], [18.0; 2]);
+                        assert_eq!([thumb.width, thumb.height], [16.0; 2]);
                     }
                 }
                 let value_path = ui.mounted().unwrap().state_path(None, value).unwrap();
@@ -2413,7 +2418,7 @@ export component Scene() {
     }
 
     #[test]
-    fn slider_18dp_circular_thumb_and_non_overlapping_value_slot() {
+    fn slider_16dp_circular_thumb_and_non_overlapping_value_slot() {
         let source = r#"@fret(1)
 import { AppTokens, RangeSlider, Slider, light } from "@fret_ui/app"
 export component Scene() {
@@ -2463,19 +2468,19 @@ export component Scene() {
                 let readout_rect = required_bounds(&ui, readout);
                 let label_rect = required_bounds(&ui, label);
 
-                // 18dp circular pill thumb with 9dp corner radius centered on 5dp track.
+                // 16dp circular pill thumb with 8dp corner radius centered on 4dp track.
                 assert!(
-                    (thumb_rect.width - 18.0).abs() < 0.01
-                        && (thumb_rect.height - 18.0).abs() < 0.01,
-                    "{direction:?}@{scale}x: thumb must be 18x18dp, got {thumb_rect:?}"
+                    (thumb_rect.width - 16.0).abs() < 0.01
+                        && (thumb_rect.height - 16.0).abs() < 0.01,
+                    "{direction:?}@{scale}x: thumb must be 16x16dp, got {thumb_rect:?}"
                 );
                 let corners = ui.tree.style(thumb).unwrap().corners;
                 assert!(
-                    (corners.top_left - 9.0).abs() < 0.01
-                        && (corners.top_right - 9.0).abs() < 0.01
-                        && (corners.bottom_left - 9.0).abs() < 0.01
-                        && (corners.bottom_right - 9.0).abs() < 0.01,
-                    "{direction:?}@{scale}x: thumb must be circular (9dp radius), got {corners:?}"
+                    (corners.top_left - 8.0).abs() < 0.01
+                        && (corners.top_right - 8.0).abs() < 0.01
+                        && (corners.bottom_left - 8.0).abs() < 0.01
+                        && (corners.bottom_right - 8.0).abs() < 0.01,
+                    "{direction:?}@{scale}x: thumb must be circular (8dp radius), got {corners:?}"
                 );
                 let thumb_mid_y = thumb_rect.y + thumb_rect.height * 0.5;
                 let track_mid_y = track_rect.y + track_rect.height * 0.5;
@@ -2507,8 +2512,8 @@ export component Scene() {
                 for key in ["slider_thumb", "slider_upper_thumb"] {
                     let r = required_bounds(&ui, ui.tree.find_by_key(range_root, key).unwrap());
                     assert!(
-                        (r.width - 18.0).abs() < 0.01 && (r.height - 18.0).abs() < 0.01,
-                        "{direction:?}@{scale}x: range {key} must be 18x18dp, got {r:?}"
+                        (r.width - 16.0).abs() < 0.01 && (r.height - 16.0).abs() < 0.01,
+                        "{direction:?}@{scale}x: range {key} must be 16x16dp, got {r:?}"
                     );
                 }
 

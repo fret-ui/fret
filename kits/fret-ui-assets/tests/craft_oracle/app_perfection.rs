@@ -458,7 +458,14 @@ export component Scene() {
             .find(|&id| ui.tree.is_painted(id))
             .unwrap();
         let r = required_bounds(&ui, node);
-        assert!(r.width >= 44. && r.height >= 44., "{part}: {r:?}");
+        if part == "toast_dismiss" {
+            assert_eq!([r.width, r.height], [36.; 2]);
+            for dy in [-3., 39.] {
+                assert_eq!(ui.tree.hit_test(ui.root(), [r.x + 18., r.y + dy]), Some(node));
+            }
+        } else {
+            assert!(r.width >= 44. && r.height >= 44., "{part}: {r:?}");
+        }
     }
 }
 

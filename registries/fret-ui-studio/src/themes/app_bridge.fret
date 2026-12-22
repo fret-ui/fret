@@ -144,14 +144,14 @@ export theme studio_app_slate_dark for AppTokens extends studio_app_dark {
 
 export theme studio_app_light for AppTokens extends studio_app_dark {
     surface {
-        base = #DFDFE3
-        raised = #ECECEF
-        elevated = #F4F4F6
-        overlay = #FBFBFD
+        base = #F4F4F5
+        raised = #FAFAFA
+        elevated = #FFFFFF
+        overlay = #FFFFFF
         input = #FFFFFF
-        hover = #E2E2E7
-        pressed = #D5D5DC
-        track = #E4E4E8
+        hover = #E4E4E7
+        pressed = #D4D4D8
+        track = #E4E4E7
         placeholder = #545460
     }
     slider {
@@ -161,7 +161,7 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         primary = #1B1B1E
         secondary = #52525B
         muted = #54545D
-        disabled = #9898A3
+        disabled = #63636E
         on_accent = #FFFFFF
     }
     accent {
@@ -175,7 +175,7 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         subtle = #D4D4DB
         default = #666672
         strong = #545460
-        focus = #1F6FEB
+        focus = #2563EB
     }
     status {
         info = #194AA7

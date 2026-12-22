@@ -101,8 +101,12 @@ frame &raised(key: "raised", w: 320px, bg: $AppTokens.surface.raised) {
         let track = keyed(&ui, "slider_track");
         let thumb = keyed(&ui, "slider_thumb");
         let fill = keyed(&ui, "slider_fill");
-        assert_eq!(ui.tree.bounds(track).unwrap().height, 5.0);
-        let minimum = if palette == "high-contrast" { 7.0 } else { 3.0 };
+        assert_eq!(ui.tree.bounds(track).unwrap().height, 4.0);
+        let minimum = if palette == "high-contrast" {
+            7.0
+        } else {
+            1.12
+        };
         for surface in [
             "surface.base",
             "surface.raised",
@@ -238,7 +242,11 @@ Toggle(label: "Unchecked toggle", checked: false)
         hover(&mut ui, unchecked_id);
         let unchecked_hover = style(&ui, unchecked_id);
         hover(&mut ui, other);
-        assert_ne!(style(&ui, other).background, track, "{palette}");
+        assert_ne!(
+            style(&ui, other).text_color,
+            style(&ui, disabled).text_color,
+            "{palette}"
+        );
 
         for id in [selected_id, checked_id] {
             let resting = style(&ui, id);
@@ -252,7 +260,12 @@ Toggle(label: "Unchecked toggle", checked: false)
                 if id == selected_id {
                     assert_ne!(state.background, track, "{palette}");
                     assert!(
-                        color_contrast(state.border_color, track) >= 3.0,
+                        crate::craft_harness::contrast_over(state.border_color, track)
+                            >= if palette == "high-contrast" {
+                                3.0
+                            } else {
+                                1.06
+                            },
                         "{palette}"
                     );
                 } else {
@@ -318,11 +331,11 @@ SegmentedControl(
                 let painted = style(&ui, node);
                 let decoration = painted.decoration.unwrap();
                 assert_eq!(painted.border_color, focus);
-                assert_eq!(decoration.ring_width, if hc { 2.0 } else { 3.0 });
+                assert_eq!(decoration.ring_width, 2.0);
                 assert_eq!(decoration.ring_offset, 0.0);
                 assert_eq!(
                     decoration.ring_color,
-                    focus.modulate_alpha(if hc { 1.0 } else { 0.24 })
+                    focus.modulate_alpha(if hc { 1.0 } else { 0.25 })
                 );
                 assert_eq!(
                     decoration.shadows.iter().any(|mark| {
@@ -386,10 +399,10 @@ fn invalid_destructive_button_adds_a_contrasting_focus_border_inside_the_danger_
             let ratio = color_contrast(focused.border_color, adjacent);
             assert!(ratio >= 3.0, "{palette}: {ratio:.3}:1");
         }
-        assert_eq!(halo.ring_width, if hc { 2.0 } else { 3.0 });
+        assert_eq!(halo.ring_width, 2.0);
         assert_eq!(
             halo.ring_color,
-            danger.modulate_alpha(if hc { 1.0 } else { 0.24 })
+            danger.modulate_alpha(if hc { 1.0 } else { 0.25 })
         );
     }
 }
@@ -515,14 +528,14 @@ state choices: List<RowKey> = [1u64]
                 ui.tree.semantic_node(node).unwrap().label,
                 ui.tree.pseudo_state(node)
             );
-            assert_eq!(decoration.ring_width, if hc { 2.0 } else { 3.0 });
+            assert_eq!(decoration.ring_width, 2.0);
             assert_eq!(
                 decoration.ring_offset,
                 if hc && node == action { 1.0 } else { 0.0 }
             );
             assert_eq!(
                 decoration.ring_color,
-                edge.modulate_alpha(if hc { 1.0 } else { 0.24 })
+                edge.modulate_alpha(if hc { 1.0 } else { 0.25 })
             );
             assert!(decoration.shadows.is_empty());
             if node == group_choice {

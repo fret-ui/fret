@@ -1,12 +1,11 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { Icon, Icons } from "@fret_ui/icons"
+import { Icons } from "@fret_ui/icons"
 
 import {
     AppTextSkin,
-    ButtonSurfaceSkin,
-    ButtonSizeSkin,
+    CloseButtonSkin,
     ActionButtonSkin,
     action_button_height,
     PressButton,
@@ -282,22 +281,11 @@ component DialogPanel(
             ) as export part title: Skin<Paint, Typography>
             button &dialog_close(
                 key: "dialog_close",
-                skin: [ButtonSurfaceSkin(variant: .Ghost), ButtonSizeSkin(size: .Icon)],
-                size: $env.pointer_coarse ? 44dp : 28dp,
-                align_x: .center,
-                align_y: .center,
+                skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                 a11y_label: close_label,
             ) as export part close: Skin<Paint> {
                 on click => emit self::close()
-                Icon(
-                    glyph: $Icons.close,
-                    size: 14dp,
-                    color: $AppTokens.text.secondary,
-                    a11y: .decorative,
-                    anchor: .center,
-                ) @visual_from(&dialog_close, .disabled) {
-                    when .disabled { color: $AppTokens.text.disabled }
-                }
+                icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
             }
         }
         scroll_view(w: 100%, h: 1fr, gap: $AppTokens.space.md, axis: .y, overscroll: .contain)

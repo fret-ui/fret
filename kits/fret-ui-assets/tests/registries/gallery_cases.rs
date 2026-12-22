@@ -220,9 +220,9 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
         let theme_file = "themes/light.fret";
         let theme_source = std::str::from_utf8(&pack.assets[theme_file].0).unwrap();
         let (before, after) = if kind == "app" {
-            ("base: Color = #F6F7FA", "base: Color = #010203")
+            ("base: Color = #FAFAFA", "base: Color = #010203")
         } else {
-            ("frame = #DFDFE3", "frame = #010203")
+            ("frame = #F4F4F5", "frame = #010203")
         };
         assert!(theme_source.contains(before), "{kind} light palette");
         pack.replace(theme_file, theme_source.replace(before, after));

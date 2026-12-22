@@ -283,14 +283,25 @@ component GalleryWorkspace(
                         ) {
                             on submit => emit gallery_apply()
                             fill submit {
-                                row(
+                                flow(
                                     w: 100%,
-                                    skin: [ButtonSurfaceSkin, ButtonSizeSkin],
-                                    align_x: .center,
-                                    align_y: .center,
-                                    a11y_label: "Apply settings",
-                                ) as part trigger {
-                                    text("Apply settings", selectable: false)
+                                    wrap: true,
+                                    distribute: .end,
+                                    gap: $AppTokens.space.sm,
+                                ) {
+                                    Button(
+                                        label: "Publish preview",
+                                        variant: .Outline,
+                                        disabled: true,
+                                    )
+                                    row(
+                                        skin: [ButtonSurfaceSkin, ButtonSizeSkin],
+                                        align_x: .center,
+                                        align_y: .center,
+                                        a11y_label: "Apply settings",
+                                    ) as part trigger {
+                                        text("Apply settings", selectable: false)
+                                    }
                                 }
                             }
                             fill {
@@ -326,7 +337,6 @@ component GalleryWorkspace(
                                     Checkbox(label: "Show grid", checked <=> show_grid)
                                     Switch(label: "Auto-save", checked <=> autosave)
                                 }
-                                Button(label: "Publish preview", variant: .Outline, disabled: true)
                             }
                         }
                     }
