@@ -10,110 +10,132 @@
   <link rel="stylesheet" href="../../assets/player.css">
   <script type="module" src="./playground.js"></script>
 </head>
-<body>
+<body class="workbench playground">
   <header class="site-header">
-    <div class="wrap nav-bar">
-      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+    <div class="nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt="">Fret</a>
       <nav class="nav-links" aria-label="Primary">
         <a href="../">Demos</a>
-        <a aria-current="page" href="./">Playground</a>
-        <a class="hide-sm" href="../../docs/fret-language-spec.md">@fret(1) spec</a>
+        <a href="../gallery/">Gallery</a>
+        <a aria-current="page" href="../playground/">Playground</a>
+        <a href="../../docs/">Docs</a>
       </nav>
     </div>
   </header>
-
-  <main class="wrap workbench">
-    <div class="workbench-intro">
-      <h1>Live Playground</h1>
-      <p>Edit <code>.fret</code> and watch the retained UI update. Try a callsign draft, then reskin the HUD or switch renderers.</p>
-    </div>
+  <main>
+    <h1 class="visually-hidden">Live Playground</h1>
     <div class="player-toolbar">
-      <label for="preset">Preset</label>
-      <select class="btn btn-sm" id="preset">
-        <option value="game-hud">Game UI Mod Showcase</option>
-        <option value="focus-draft">Focus &amp; Draft Hot-Reload</option>
-        <option value="backdrop-blur">OKLCH &amp; BackdropBlur</option>
-        <option value="dual-skin">App/Studio Dual-Skin</option>
-        <option value="virtual-list">Virtual List</option>
-        <optgroup id="gallery-presets" label="Gallery stories"></optgroup>
-      </select>
-      <button class="btn btn-sm" id="apply" type="button" disabled>Apply patch</button>
-      <button class="btn btn-sm" id="reset-preset" type="button">Reset</button>
-      <button class="btn btn-sm" id="share" type="button">Share link</button>
-      <span id="source-status" class="inline-status" role="status"></span>
-    </div>
-
-    <div class="workbench-grid">
-      <div class="workbench-panel">
-        <div class="pane-toolbar">
-          <h2><label for="source">demo.fret</label></h2>
-          <span class="pane-meta">@fret(1)</span>
-        </div>
-        <div class="source-wrap">
-          <pre id="syntax-color" class="source-text source-color" aria-hidden="true"></pre>
-          <textarea id="source" class="source-text source-editor" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
-        </div>
-        <div class="diagnostics-pane">
-          <p id="effect-note" hidden>The sandbox previews the gradient and masks. <a href="../gallery/?story=primitives">View blur and shadow in Gallery</a>.</p>
-          <h3>Diagnostics</h3>
-          <div id="diagnostics" aria-live="polite">Loading source…</div>
-        </div>
+      <div class="pane-actions choose">
+        <button class="btn" id="explorer-toggle" aria-controls="explorer" aria-expanded="true" aria-label="Toggle explorer" title="Toggle explorer"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg></button>
+        <select class="btn" id="preset" aria-label="Story or preset">
+          <optgroup label="Playground presets">
+            <option value="game-hud">Game UI Mod Showcase</option>
+            <option value="focus-draft">Focus &amp; Draft</option>
+            <option value="backdrop-blur">OKLCH &amp; BackdropBlur</option>
+            <option value="dual-skin">App/Studio Dual-Skin</option>
+            <option value="virtual-list">Virtual List</option>
+          </optgroup>
+          <optgroup id="gallery-presets" label="Gallery stories"></optgroup>
+        </select>
       </div>
-
-      <div class="workbench-panel preview-panel">
-        <div class="pane-toolbar">
-          <h2>Live preview</h2>
-          <div class="pane-actions">
-            <button class="btn btn-sm" type="button" id="rtl" aria-pressed="false">RTL</button>
-            <button class="btn btn-sm" type="button" id="viewport" aria-pressed="false">Mobile viewport</button>
-            <button class="btn btn-sm" type="button" id="backend-toggle" disabled>WebGPU ⇄ Canvas2D</button>
-          </div>
+      <div class="pane-actions edit-tools">
+        <label><input type="checkbox" id="auto-apply" checked>Auto-apply</label>
+        <button class="btn btn-primary" id="apply" title="Apply (Ctrl+S)" disabled>Apply</button>
+        <button class="btn" id="reset-preset">Reset</button>
+        <button class="btn" id="share">Share link</button>
+      </div>
+      <div class="pane-actions preview-tools" role="group" aria-label="Preview controls">
+        <div class="themes" role="group" aria-label="Theme">
+          <button class="btn" data-theme-choice="dark" aria-pressed="true">Dark</button>
+          <button class="btn" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button class="btn" data-theme-choice="hc" aria-pressed="false" title="High contrast">HC</button>
         </div>
-        <div id="preview-area" class="preview-area">
-          <div id="surface" class="player-surface" tabindex="0" aria-label="Interactive Fret preview" aria-describedby="canvas-keys">
-            <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
-            <div id="player-placeholder" class="player-placeholder">
-              <p>Loading the Fret player…</p>
+        <button class="btn" id="rtl" aria-pressed="false">RTL</button>
+        <select class="btn" id="viewport" aria-label="Viewport">
+          <option value="0">Auto</option>
+          <option value="390">Mobile 390</option>
+          <option value="768">Tablet 768</option>
+        </select>
+        <button class="btn" id="backend-toggle" disabled>WebGPU ⇄ Canvas2D</button>
+      </div>
+      <span id="source-status" role="status"></span>
+    </div>
+    <div class="workspace">
+      <aside class="story-list" id="explorer" aria-label="Explorer">
+        <h2>Explorer</h2>
+        <input id="story-search" type="search" placeholder="Search stories &amp; presets" aria-label="Search stories and presets">
+        <div id="story-groups"></div>
+        <p id="no-matches" hidden>No matches</p>
+      </aside>
+      <div class="workbench-grid">
+        <section class="editor" aria-label="Source editor">
+          <div class="pane-toolbar">
+            <div id="source-tabs" role="group" aria-label="Source files">
+              <button aria-pressed="true">demo.fret</button>
+              <button aria-pressed="false" hidden>host.rs</button>
+              <button aria-pressed="false" hidden>story.toml</button>
+              <button aria-pressed="false" hidden>en.ftl</button>
+            </div>
+            <button class="btn" id="copy-source">Copy</button>
+          </div>
+          <div class="source-wrap">
+            <pre id="gutter" aria-hidden="true"></pre>
+            <div class="editing">
+              <pre id="syntax-color" class="source-text source-color" aria-hidden="true"></pre>
+              <textarea id="source" class="source-text source-editor" aria-label="demo.fret" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
             </div>
           </div>
-        </div>
-        <div class="preview-status">
-          <span id="backend-name" class="backend-label">Auto</span>
-          <span id="player-status" role="status">Starting the browser runtime…</span>
-          <span id="canvas-keys" class="visually-hidden">Use Tab to move between Fret controls and Shift plus Escape to return to the toolbar.</span>
-        </div>
-        <dl class="telemetry" aria-label="Live hardware telemetry">
-          <div><dt>Tick CPU</dt><dd id="tick-cpu">—</dd></div>
-          <div><dt title="Bytes allocated by Rust during a settled session.tick()">Steady-State Rust Heap Alloc</dt><dd id="alloc-bytes">—</dd></div>
-          <div><dt title="Fret draw batches on WebGPU or commands replayed on Canvas2D, from the last presented frame">DrawCalls</dt><dd id="draw-calls">—</dd></div>
-          <div><dt title="Pipeline-kind changes reported by Fret's WebGPU batcher">PSO Switches</dt><dd id="pso-switches">—</dd></div>
-        </dl>
-      </div>
-    </div>
-
-    <div class="patch-grid">
-      <div class="workbench-panel patch-panel">
-        <div class="pane-toolbar"><h2>Survivor Map</h2><code>PatchImpactReport</code></div>
-        <div class="patch-content">
-          <strong id="last-patch" role="status">Waiting for the first patch</strong>
-          <p id="patch-resources" class="patch-resources"></p>
-          <details id="survivors" hidden>
-            <summary>Named survivors</summary>
-            <ul id="survivor-list"></ul>
-          </details>
-        </div>
-      </div>
-      <div class="workbench-panel patch-panel" id="game-checks">
-        <div class="pane-toolbar"><h2>Verify the game HUD</h2></div>
-        <div class="patch-content">
-          <div class="guard-buttons" aria-label="HUD verification controls">
-            <button class="btn btn-sm" data-guard="reskin" type="button" disabled>Live-Reskin Under Active Focus</button>
-            <button class="btn btn-sm" data-guard="gpu" type="button" disabled>GPU Admission Limit Guard</button>
-            <button class="btn btn-sm" data-guard="privacy" type="button" disabled>Private-Field Isolation Guard</button>
-            <button class="btn btn-sm" data-guard="fault" type="button" disabled>0 / 0 Telemetry Resilience</button>
+          <pre id="source-code" aria-label="Read-only source" tabindex="0" hidden></pre>
+          <div class="drawer">
+            <button id="drawer-toggle" aria-expanded="false" aria-controls="drawer-body"><span id="summary">Loading source…</span></button>
+            <div id="drawer-body" hidden>
+              <div class="drawer-tabs" role="group" aria-label="Reports">
+                <button aria-pressed="true" aria-controls="diagnostics">Diagnostics (0)</button>
+                <button aria-pressed="false" aria-controls="patch">Patch Survivors</button>
+                <button aria-pressed="false" aria-controls="game-checks" hidden>HUD Guards</button>
+              </div>
+              <div id="diagnostics" aria-live="polite"></div>
+              <div id="patch" hidden>
+                <strong id="last-patch" role="status">Waiting for the first patch</strong>
+                <p id="patch-resources" class="patch-resources"></p>
+                <details id="survivors" hidden>
+                  <summary>Named survivors</summary>
+                  <ul id="survivor-list"></ul>
+                </details>
+              </div>
+              <div id="game-checks" hidden>
+                <div class="guard-buttons" aria-label="HUD verification controls">
+                  <button class="btn btn-sm" data-guard="reskin" type="button" disabled>Live-Reskin Under Active Focus</button>
+                  <button class="btn btn-sm" data-guard="gpu" type="button" disabled>GPU Admission Limit Guard</button>
+                  <button class="btn btn-sm" data-guard="privacy" type="button" disabled>Private-Field Isolation Guard</button>
+                  <button class="btn btn-sm" data-guard="fault" type="button" disabled>0 / 0 Telemetry Resilience</button>
+                </div>
+                <p id="guard-status" class="patch-resources" role="status">Select a check to exercise the running HUD.</p>
+              </div>
+            </div>
           </div>
-          <p id="guard-status" class="patch-resources" role="status">Select a check to exercise the running HUD.</p>
-        </div>
+        </section>
+        <div id="splitter" role="separator" tabindex="0" aria-label="Resize editor" aria-orientation="vertical" aria-valuenow="48" aria-valuemin="30" aria-valuemax="70"></div>
+        <section class="preview-panel" aria-label="Live preview">
+          <div class="pane-toolbar"><h2>Live preview</h2><span id="player-status" role="status">Starting…</span><span id="dimensions"></span></div>
+          <div id="preview-area" class="preview-area">
+            <div id="surface" class="player-surface" tabindex="0" aria-label="Interactive Fret preview" aria-describedby="canvas-keys">
+              <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
+              <div id="player-placeholder" class="player-placeholder">
+                <img id="gallery-fallback" alt="" hidden>
+                <p>Loading the Fret player…</p>
+              </div>
+            </div>
+          </div>
+          <span id="canvas-keys" class="visually-hidden">Tab moves between Fret controls. Shift plus Escape returns to the toolbar.</span>
+          <div class="telemetry" aria-label="Live hardware telemetry">
+            <span id="backend-name">Auto</span>
+            <span id="tick-cpu" title="Tick CPU">—</span>
+            <span title="Rust allocations during a settled tick"><span id="alloc-bytes">—</span> alloc</span>
+            <span><span id="draw-calls">—</span> draws</span>
+            <span title="Pipeline switches"><span id="pso-switches">—</span> PSOs</span>
+          </div>
+        </section>
       </div>
     </div>
   </main>

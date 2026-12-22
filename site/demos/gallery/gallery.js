@@ -1,5 +1,5 @@
 import {PlayerView, bindPreferences, params, routeMode, showError} from '../../assets/player.js';
-import {playable, storyFile, storyManifest} from '../../assets/stories.js';
+import {bindViewport, companions, highlight, sidebar, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
 
 const byId = (id) => document.getElementById(id);
 const status = byId('player-status');
@@ -11,27 +11,6 @@ const files = new Map();
 let activeTab = 0;
 let copyTimer;
 
-function highlight(source) {
-  const token = /\/\/.*|"(?:\\.|[^"\\])*"|#[\da-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:rem|dp|px|ms|fr|x|%)?|@[\w_]+|\$[.\w]+|\b(?:export|component|skin|tokens|theme|for|when|as|part|wraps|state|event|on|set|let|mut|use|fn|pub|impl|if|else|true|false|return|const|struct|enum)\b/g;
-  const lines = source.trimEnd().split('\n').map((line) => {
-    const row = document.createElement('span');
-    row.className = 'source-line';
-    let offset = 0;
-    for (const match of line.matchAll(token)) {
-      const value = match[0];
-      const span = document.createElement('span');
-      span.className = value.startsWith('//') ? 'token-comment' : /^["#\d]/.test(value) ? 'code-lit' : 'code-keyword';
-      span.textContent = value;
-      row.append(line.slice(offset, match.index), span);
-      offset = match.index + value.length;
-    }
-    row.append(line.slice(offset), '\n');
-    return row;
-  });
-  code.replaceChildren(...lines);
-  code.scrollTop = code.scrollLeft = 0;
-}
-
 function selectTab(index) {
   activeTab = index;
   tabs.forEach((tab, i) => {
@@ -42,7 +21,7 @@ function selectTab(index) {
   code.setAttribute('aria-labelledby', tabs[index].id);
   byId('story-source').href = github + path;
   copy.textContent = 'Copy';
-  highlight(text);
+  highlight(code, text);
 }
 
 function bindViewer() {
@@ -69,51 +48,17 @@ function bindViewer() {
   });
 }
 
-function sidebar(stories, choose) {
-  const search = byId('story-search');
-  const groups = byId('story-groups');
-  const categories = new Map();
-  for (const story of stories) {
-    if (!categories.has(story.category)) {
-      const group = document.createElement('div');
-      const heading = document.createElement('h2');
-      heading.textContent = story.category;
-      group.append(heading);
-      groups.append(group);
-      categories.set(story.category, group);
-    }
-    const button = document.createElement('button');
-    button.className = 'story-button';
-    button.textContent = story.title;
-    button.dataset.story = story.id;
-    button.addEventListener('click', () => choose(story).catch((error) => showError(status, error)));
-    categories.get(story.category).append(button);
-  }
-  search.addEventListener('input', () => {
-    const query = search.value.trim().toLowerCase();
-    for (const group of categories.values()) {
-      for (const button of group.querySelectorAll('button')) {
-        const terms = [group.firstChild.textContent, button.textContent, button.dataset.story];
-        button.hidden = !terms.join(' ').toLowerCase().includes(query);
-      }
-      group.hidden = !group.querySelector('button:not([hidden])');
-    }
-    byId('no-matches').hidden = !!groups.querySelector('button:not([hidden])');
-  });
-}
-
 async function main() {
   if (!routeMode('gallery')) return;
   let view;
   let activeStory;
   let generation = 0;
+  const width = byId('story-width');
   const updateEditLink = () => {
     if (!activeStory) return;
-    const {theme, rtl} = syncTheme.state();
     const edit = new URL('../playground/', location.href);
     edit.searchParams.set('story', activeStory.id);
-    if (theme !== 'dark') edit.searchParams.set('theme', theme);
-    if (rtl) edit.searchParams.set('dir', 'rtl');
+    previewParams(edit, syncTheme.state(), width.value);
     byId('story-edit').href = '../playground/' + edit.search;
   };
   const syncTheme = bindPreferences((theme, rtl) => {
@@ -121,8 +66,8 @@ async function main() {
     updateEditLink();
   });
   const {stories, messages} = await storyManifest();
-  const width = byId('story-width');
-  width.addEventListener('change', () => { byId('surface').style.maxWidth = width.value; });
+  bindViewport(width);
+  width.addEventListener('change', updateEditLink);
   byId('story-reset').addEventListener('click', () => location.reload());
   const mount = () => {
     const story = files.get('tab-story');
@@ -157,10 +102,10 @@ async function main() {
     }
     mount();
   };
-  await Promise.all(['host.rs', 'story.toml', 'stories/locales/en.ftl'].map(async (path, i) => {
+  await Promise.all(companions.map(async (path, i) => {
     files.set(tabs[i + 1].id, {path, text: await storyFile(path)});
   }));
-  sidebar(stories, choose);
+  sidebar(stories, choose, status);
   bindViewer();
   const initialStory = choose(stories.find((story) => story.id === params.get('story')) ?? stories[0])
     .catch((error) => showError(status, error));
@@ -171,8 +116,10 @@ async function main() {
   if (view) mount();
   else {
     byId('gallery-fallback').hidden = false;
+    byId('backend-name').textContent = 'Static';
+    byId('fps').hidden = true;
     status.textContent = 'Static story preview';
-    byId('player-placeholder').querySelector('p').textContent = 'Live interaction requires a WASM build. Source and editing are available below.';
+    byId('player-placeholder').querySelector('p').hidden = true;
   }
 }
 

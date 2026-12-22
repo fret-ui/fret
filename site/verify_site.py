@@ -13,6 +13,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from build_site import DEMOS, DOC_SECTIONS, SKILL_DOC_MAP
+from render_docs import Document
+
 README = Path(__file__).resolve().parent.parent / "README.md"
 CORE_DOCS = (
     "docs/architecture.md",
@@ -77,6 +80,10 @@ REQUIRED_FILES = (
     "demos/playground/presets/virtual-list.fret",
     "docs/authoring/best-practices.md",
     "docs/authoring/recipes.md",
+    "docs/index.html",
+    "assets/docs.css",
+    "assets/docs.js",
+    "demos/playground/editor.js",
     "assets/player.css",
     "assets/player.js",
     "assets/stories.js",
@@ -122,6 +129,10 @@ FRET_EXAMPLE = re.compile(r"^```fret[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re
 class Page(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
+        self.stack: list[str] = []
+        self.issues: list[str] = []
+        self.doctype = False
+        self.sections: set[str] = set()
         self.anchors: set[str] = set()
         self.images: list[str] = []
         self.links: list[tuple[int, str]] = []
@@ -132,9 +143,21 @@ class Page(HTMLParser):
         self.fret_snippets: list[tuple[str, list[str]]] = []
         self.in_fret_snippet = False
 
+    def handle_decl(self, decl: str) -> None:
+        self.doctype = decl.lower() == "doctype html"
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         line, _ = self.getpos()
         attributes = dict(attrs)
+        if len(attributes) != len(attrs):
+            self.issues.append(f"{line}: duplicate attribute on <{tag}>")
+        if tag == "a" and "a" in self.stack:
+            self.issues.append(f"{line}: nested links")
+        if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                       "param", "source", "track", "wbr"}:
+            self.stack.append(tag)
+        if tag in {"h2", "h3"} and "main" in self.stack and attributes.get("id"):
+            self.sections.add(attributes["id"])
         if tag == "article" and attributes.get("id") in SHOWCASES and attributes.get("data-backend") == "both":
             self.showcase = attributes["id"]
         if self.showcase:
@@ -148,6 +171,8 @@ class Page(HTMLParser):
             if value is None:
                 continue
             if attr == "id" or (tag == "a" and attr == "name"):
+                if value in self.anchors or not value or re.search(r"\s", value):
+                    self.issues.append(f"{line}: duplicate or invalid anchor {value!r}")
                 self.anchors.add(value)
                 if attr == "id" and value == "fret-snippet":
                     self.fret_snippets.append((tag, []))
@@ -169,6 +194,8 @@ class Page(HTMLParser):
                         remaining = remaining.partition(",")[2]
 
     def handle_endtag(self, tag: str) -> None:
+        if not self.stack or self.stack.pop() != tag:
+            self.issues.append(f"{self.getpos()[0]}: unexpected closing tag </{tag}>")
         if tag == "article":
             self.showcase = None
         if tag == "code":
@@ -308,7 +335,10 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         base + "index.html": {"story-search", "story-groups", "story-title", "story-width", "story-reset",
                               "rtl", "backend-toggle", "fps", "surface", "source-tabs", "source-code", "tab-story",
                               "tab-host", "tab-package", "tab-catalog", "copy-source", "story-source", "story-edit"},
-        "demos/playground/index.html": {"preset", "gallery-presets", "source", "apply", "diagnostics"},
+        "demos/playground/index.html": {"preset", "gallery-presets", "source", "apply", "diagnostics",
+                                        "gutter", "splitter", "auto-apply", "drawer-toggle", "drawer-body",
+                                        "source-tabs", "copy-source", "explorer-toggle", "story-search", "story-groups",
+                                        "viewport", "rtl", "backend-toggle", "patch", "game-checks"},
         "demos/index.html": {"demo-grid", *SHOWCASES},
         "index.html": {"showcases", *SHOWCASES},
         "demos/water-tracker/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
@@ -326,6 +356,10 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
             if target not in targets:
                 errors.append(f"Gallery is missing link {target}")
     if demos := pages.get("demos/index.html"):
+        demo_paths = {urlsplit(url).path for _, url in demos.links}
+        for _, path in DEMOS[1:]:
+            if "./" + path.removeprefix("demos/") not in demo_paths:
+                errors.append(f"Missing interactive demo link to {path}")
         previews = [src for src in demos.images if src.endswith((".png", ".gif", ".webp"))]
         if len(previews) != 8 or len(set(previews)) != len(previews):
             errors.append("The eight demo cards must have distinct preview images")
@@ -360,28 +394,56 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         published_guide = files.get("docs/best-practices.md")
         if published_guide is None or not published_guide.read_text(encoding="utf-8").startswith(expected_heading):
             errors.append("Missing or overwritten best practices guide")
+
+
+def verify_docs(files: dict[str, Path], pages: dict[str, Page], errors: list[str]) -> None:
+    root = README.parent
+    sources = {p.relative_to(root).as_posix(): p for p in (root / "docs").rglob("*.md")}
+    sources.update({dest: root / origin for origin, dest in SKILL_DOC_MAP.items()})
+    published = {source.relative_to(root).as_posix(): name[5:] for name, source in sources.items()}
+    # Check links against the original repository location, including relocated
+    # authoring references. Every destination must survive HTML rendering.
     link_or_code = re.compile(r"!?\[(?:[^\]`]|`[^`]*`)*\]\(([^)\s]+)\)|`[^`]*`")
-    for name, path in sorted(files.items()):
-        if not name.startswith("docs/") or not name.endswith(".md"):
+    for name, source in sources.items():
+        if name not in files or files[name].read_bytes() != source.read_bytes():
+            errors.append(f"Missing or modified raw Markdown {name}")
+        rendered = name[:-3] + ".html"
+        page = pages.get(rendered)
+        if not page or "main" not in page.anchors:
+            errors.append(f"Missing rendered document {rendered}")
             continue
+        links = {url for _, url in page.links}
+        origin = source.relative_to(root).as_posix()
+        doc = Document(root, origin, name[5:], published)
         in_fence = False
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = line.lstrip()
-            if stripped.startswith("```") or stripped.startswith("~~~"):
+        for line in source.read_text(encoding="utf-8").splitlines():
+            if line.lstrip().startswith(("```", "~~~")):
                 in_fence = not in_fence
                 continue
-            if in_fence:
-                continue
-            for match in link_or_code.finditer(line):
-                target = match.group(1)
-                if not target or target.startswith(("#", "http://", "https://", "mailto:")):
-                    continue
-                rel_part = target.split("#", 1)[0]
-                if not rel_part:
-                    continue
-                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), rel_part))
-                if resolved.startswith("..") or resolved not in files:
-                    errors.append(f"{name}:{lineno}: broken published markdown link {target!r} -> {resolved!r}")
+            if not in_fence:
+                for match in link_or_code.finditer(line):
+                    if match[1] and doc.link(match[1], match[0].startswith("!")) not in links:
+                        errors.append(f"Missing Markdown link {match[1]!r} in {rendered}")
+        edit = "https://github.com/fret-ui/fret/edit/main/" + origin
+        if not {posixpath.basename(name), edit} <= links:
+            errors.append(f"Missing raw or edit link in {rendered}")
+        for section in page.sections:
+            if "#" + section not in links:
+                errors.append(f"Missing TOC entry for #{section} in {rendered}")
+        for link in links:
+            url = urlsplit(link)
+            if not url.scheme and url.path.endswith(".md") and link != posixpath.basename(name):
+                errors.append(f"Unrendered documentation link in {rendered}: {link}")
+
+    for name in ("index.html", "demos/index.html", "demos/playground/index.html", "demos/gallery/index.html"):
+        if name in pages and not any(url.endswith("/docs/") for _, url in pages[name].links):
+            errors.append(f"Missing docs hub link in {name}")
+    if "docs/index.html" in pages:
+        hub = {url for _, url in pages["docs/index.html"].links}
+        for _, entries in DOC_SECTIONS:
+            for _, name in entries:
+                if name[:-3] + ".html" not in hub:
+                    errors.append(f"Missing docs hub entry for {name}")
 
 
 def verify(dist: Path, require_wasm: bool) -> list[str]:
@@ -401,6 +463,9 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
                 page = Page()
                 page.feed(path.read_text(encoding="utf-8"))
                 page.close()
+                if not page.doctype or page.stack:
+                    errors.append(f"{name}: missing HTML doctype or unclosed tags {page.stack}")
+                errors.extend(f"{name}:{issue}" for issue in page.issues)
                 pages[name] = page
 
     if ".nojekyll" not in files:
@@ -419,6 +484,8 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
                 errors.append("index.html #fret-snippet must match a fenced Fret example in README.md")
 
     links = [(source, line, target) for source, page in pages.items() for line, target in page.links]
+    verify_docs(files, pages, errors)
+    curated = ["docs/" + name for _, entries in DOC_SECTIONS for _, name in entries]
     if "llms.txt" in files:
         index = files["llms.txt"].read_text(encoding="utf-8")
         index_links = []
@@ -426,14 +493,16 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
             match = INDEX_LINK.match(text)
             if match:
                 index_links.append(("llms.txt", line, match[1] or match[2]))
-        if not index_links:
-            errors.append("llms.txt contains no Markdown links")
+        expected = curated + [link for _, link in DEMOS] + ["llms-full.txt"]
+        if [url for _, _, url in index_links] != expected:
+            errors.append("llms.txt must list all canonical Markdown documents, demos and llms-full.txt")
         links.extend(index_links)
     if "llms-full.txt" in files:
         full = files["llms-full.txt"].read_text(encoding="utf-8")
-        for name in CORE_DOCS:
-            if name in files and files[name].read_text(encoding="utf-8").rstrip("\n") not in full:
-                errors.append(f"llms-full.txt is missing {name}")
+        parts = ["# Fret documentation"]
+        parts.extend(files[name].read_text(encoding="utf-8").rstrip("\n") for name in curated if name in files)
+        if full != "\n\n---\n\n".join(parts) + "\n":
+            errors.append("llms-full.txt differs from the canonical Markdown collection")
 
     for source, line, target in links:
         error = link_error(source, target, files, pages)

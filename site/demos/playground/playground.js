@@ -1,11 +1,18 @@
 import {PlayerView, bindPreferences, params, readAsset, routeMode, showError} from '../../assets/player.js';
 
-import {playable, storyFile, storyManifest} from '../../assets/stories.js';
+import {displayLines, jump, report, selectSample} from './editor.js';
+import {bindViewport, sidebar, highlight as highlightText, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
 
 const source = document.querySelector('#source');
 const color = document.querySelector('#syntax-color');
 const diagnostics = document.querySelector('#diagnostics');
 const status = document.querySelector('#source-status');
+let noticeTimer;
+new MutationObserver(() => {
+  if (!status.textContent) return;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { status.textContent = ''; }, 3000);
+}).observe(status, {childList: true});
 const preset = document.querySelector('#preset');
 const apply = document.querySelector('#apply');
 const guardStatus = document.querySelector('#guard-status');
@@ -28,12 +35,12 @@ function indices(text) {
   return points;
 }
 
-function scrollEditor() {
-  color.scrollTop = source.scrollTop;
-  color.scrollLeft = source.scrollLeft;
-}
-
 function highlight(ranges, offsets) {
+  if (!ranges.length) {
+    highlightText(color, source.value, false);
+    displayLines();
+    return;
+  }
   const nodes = [];
   let previous = 0;
   const text = source.value;
@@ -50,32 +57,34 @@ function highlight(ranges, offsets) {
   }
   nodes.push(document.createTextNode(`${text.slice(previous)}\n`));
   color.replaceChildren(...nodes);
-  scrollEditor();
+  displayLines();
 }
 
 function showDiagnostics(entries, offsets = []) {
+  report(entries.length);
   if (!entries.length) {
     diagnostics.textContent = 'No diagnostics';
     return;
   }
+  const lines = new Set();
   diagnostics.replaceChildren(...entries.map((entry) => {
     const canSelect = !entry.file && offsets[entry.start] != null;
+    const start = offsets[entry.start];
+    const line = canSelect ? source.value.slice(0, start).split('\n').length : null;
+    if (line) lines.add(line);
     const row = document.createElement(canSelect ? 'button' : 'div');
     row.className = 'diagnostic';
-    row.textContent = `${entry.file || 'demo.fret'} · bytes ${entry.start}–${entry.end} · ${entry.message}`;
-    if (preset.value === 'virtual-list' && entry.message.includes('trace_rows') &&
-        entry.message.includes('not accessible')) {
-      row.textContent += ' The browser sandbox cannot read this virtual adapter. You can still edit the source or try the Scroll & motion story.';
-    }
+    const file = entry.file || (offsets.length ? 'demo.fret' : 'Guard candidate');
+    row.textContent = [file, line && 'Line ' + line, entry.code, entry.message].filter(Boolean).join(' · ');
     if (canSelect) {
       row.type = 'button';
       row.addEventListener('click', () => {
-        source.focus();
-        source.setSelectionRange(offsets[entry.start], offsets[entry.end] ?? offsets[entry.start]);
+        jump(start, offsets[entry.end], line);
       });
     }
     return row;
   }));
+  if (lines.size) displayLines(lines);
 }
 
 function showPatch(report) {
@@ -147,7 +156,7 @@ function setSelection(url) {
   else url.searchParams.set('preset', preset.value);
 }
 
-async function share() {
+async function share(preferences) {
   const bytes = encoder.encode(source.value);
   if (!bytes.length || bytes.length > maxBytes) throw new Error('Enter up to 256 KiB of source to share.');
   const compressed = await transform(new CompressionStream('deflate-raw'), bytes);
@@ -155,6 +164,7 @@ async function share() {
   for (let i = 0; i < compressed.length; i += 8192) binary += String.fromCharCode(...compressed.subarray(i, i + 8192));
   const url = new URL(location.href);
   setSelection(url);
+  previewParams(url, preferences, document.querySelector('#viewport').value);
   url.hash = `code=${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`;
   history.replaceState(null, '', url);
   try {
@@ -194,6 +204,9 @@ function guardCandidate(text, kind) {
 
 async function main() {
   if (!routeMode('playground')) return;
+  const auto = document.querySelector('#auto-apply');
+  const samples = [...preset.options].map(({text, value}) => ({category: 'Playground presets', title: text, id: value}));
+  bindViewport(document.querySelector('#viewport'));
   const knownPreset = (key) => [...preset.options].some((option) => option.value === key);
   const {stories, messages} = await storyManifest().catch((error) => {
     showError(status, error);
@@ -201,6 +214,7 @@ async function main() {
   });
   const gallery = new Map(stories.map((story) => ['story:' + story.id, story]));
   for (const [key, story] of gallery) {
+    samples.push({...story, id: key});
     document.querySelector('#gallery-presets').append(new Option(story.title, key));
   }
   const loadPreset = (key) => gallery.has(key)
@@ -227,7 +241,6 @@ async function main() {
   let loadGeneration = 0;
   const syncGuards = () => {
     const game = preset.value === 'game-hud';
-    document.querySelector('#game-checks').hidden = !game;
     for (const button of guardButtons) button.disabled = !view || !game;
   };
   // Try the complete module first. Only on a sample-budget rejection, retry
@@ -235,8 +248,6 @@ async function main() {
   function loadPreview(text, highlights = true) {
     const module = playable(text, messages);
     const result = view.loadSource(module, highlights);
-    const note = document.querySelector('#effect-note');
-    note.hidden = true;
     if (preset.value !== 'story:primitives' ||
         !result.diagnostics.some(({message}) => message.includes('OffscreenSamples'))) return result;
     const effects = [
@@ -246,11 +257,28 @@ async function main() {
     const reduced = module.split('\n').map((line) =>
       effects.includes(line.trim()) ? ' '.repeat(line.length) : line).join('\n');
     if (reduced === module) return result;
-    note.hidden = false;
     return view.loadSource(reduced, highlights);
+  }
+  let staticBuild = false;
+  function staticPreview() {
+    const story = gallery.get(preset.value);
+    const image = document.querySelector('#gallery-fallback');
+    image.hidden = !story;
+    if (story) {
+      image.src = '../gallery/previews/' + story.id + '.png';
+      image.alt = story.title;
+    }
+    const message = document.querySelector('#player-placeholder p');
+    message.hidden = !!story;
+    message.textContent = 'Live preview requires a WASM build. You can still edit and share the source.';
+    document.querySelector('#backend-name').textContent = 'Static';
+    document.querySelector('#player-status').textContent = 'Static preview';
+    diagnostics.textContent = 'Live diagnostics require the WASM player.';
+    report(0, 'Static build · Diagnostics unavailable');
   }
   const update = () => {
     clearTimeout(debounce);
+    if (staticBuild) staticPreview();
     if (!view) return null;
     try {
       const result = loadPreview(source.value);
@@ -260,30 +288,43 @@ async function main() {
       if (!result.diagnostics.length) showPatch(result.survivors);
       return result;
     } catch (error) {
+      report(1);
       showError(diagnostics, error);
       return null;
     }
   };
   const preferences = bindPreferences((theme, rtl) => view?.player.preferences(theme, rtl));
-  source.addEventListener('scroll', scrollEditor);
+  auto.addEventListener('change', () => {
+    clearTimeout(debounce);
+    if (auto.checked) update();
+  });
   source.addEventListener('input', () => {
     highlight([], []);
     save();
     clearTimeout(debounce);
-    debounce = setTimeout(update, 200);
+    if (!view) return;
+    diagnostics.textContent = 'Apply changes to refresh diagnostics.';
+    report(0, 'Unapplied changes · Apply with Ctrl+S');
+    if (auto.checked) debounce = setTimeout(update, 200);
   });
-  source.addEventListener('keydown', (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.isComposing) {
+  document.addEventListener('keydown', (event) => {
+    const shortcut = event.key.toLowerCase() === 's' || (event.target === source && event.key === 'Enter');
+    if (shortcut && (event.metaKey || event.ctrlKey) && !event.isComposing) {
       event.preventDefault();
       update();
     }
   });
   apply.addEventListener('click', update);
+  let activeKey = preset.value;
   const reloadOfficialPreset = async () => {
+    clearTimeout(debounce);
     const generation = ++loadGeneration;
+    source.readOnly = true;
     try {
       const text = await loadPreset(preset.value);
       if (generation !== loadGeneration) return;
+      activeKey = preset.value;
+      selectSample(activeKey);
       source.value = text;
       source.scrollTop = source.scrollLeft = 0;
       const url = new URL(location.href);
@@ -299,16 +340,24 @@ async function main() {
       save();
       syncGuards();
       update();
-    } catch (error) { showError(status, error); }
+    } catch (error) {
+      if (generation === loadGeneration) {
+        preset.value = activeKey;
+        showError(status, error);
+      }
+    } finally {
+      if (generation === loadGeneration) source.readOnly = false;
+    }
   };
   preset.addEventListener('change', reloadOfficialPreset);
   document.querySelector('#reset-preset').addEventListener('click', reloadOfficialPreset);
-  document.querySelector('#share').addEventListener('click', () => share().catch((error) => showError(status, error)));
-  document.querySelector('#viewport').addEventListener('click', (event) => {
-    const mobile = document.querySelector('#preview-area').toggleAttribute('data-mobile');
-    event.currentTarget.setAttribute('aria-pressed', mobile);
-    event.currentTarget.textContent = mobile ? 'Desktop viewport' : 'Mobile viewport';
-  });
+  document.querySelector('#share').addEventListener('click', () => share(preferences.state()).catch((error) => showError(status, error)));
+  sidebar(samples, ({id}) => {
+    if (id === preset.value) return;
+    preset.value = id;
+    return reloadOfficialPreset();
+  }, status);
+  selectSample(preset.value);
 
   for (const button of guardButtons) {
     button.addEventListener('pointerdown', (event) => event.preventDefault());
@@ -347,12 +396,12 @@ async function main() {
             return;
           }
           const rejected = result.diagnostics.some(({code, message}) => kind === 'gpu'
-            ? /BackdropBlurs|NestingDepth|OffscreenSamples/.test(message)
-            : code === 'E501' || /secret.*(layout|observable|geometry)/i.test(message));
+            ? /BackdropBlurs|NestingDepth|OffscreenSamples|GPU effects require finite/.test(message)
+            : code === 'E501' || /E501:|secret.*(layout|observable|geometry)/i.test(message));
           guardStatus.textContent = rejected
             ? kind === 'gpu'
-              ? 'Phase A rejected the blur stack. The running HUD stays mounted.'
-              : 'Privacy proof rejected the width binding before publication.'
+              ? 'GPU admission rejected the blur stack. The running HUD stays mounted.'
+              : 'The compiler rejected the private gauge as a width binding.'
             : 'The candidate was rejected for a different reason. See Diagnostics.';
         }
       } catch (error) { showError(guardStatus, error); }
@@ -372,7 +421,7 @@ async function main() {
       const faults = view.player.zero_divisor_faults() - faultCheck.previous;
       guardStatus.textContent = faults > 0
         ? `The runtime recorded ${faults} ZeroDivisor faults. The shield shows its fallback. The callsign and pulse controls remain live.`
-        : 'The current source did not report a ZeroDivisor Fault.';
+        : 'Shield maximum is zero. No ZeroDivisor faults were reported this tick.';
       faultCheck = null;
     }
   });
@@ -383,14 +432,18 @@ async function main() {
     const result = update();
     if (result?.diagnostics.length) {
       // An unfinished draft still opens alongside a running preset.
-      const running = loadPreview(await loadPreset(preset.value), false);
+      const generation = loadGeneration;
+      const fallback = await loadPreset(preset.value);
+      if (generation !== loadGeneration || !document.querySelector('#drawer-toggle').hasAttribute('data-error')) return;
+      const running = loadPreview(fallback, false);
       if (!running.diagnostics.length) showPatch(null);
       else showError(document.querySelector('#player-status'), new Error(running.diagnostics[0].message));
     }
   } else {
-    document.querySelector('#player-placeholder p').textContent = 'This preview was built without WASM. You can browse, edit, and share the source.';
-    document.querySelector('#player-status').textContent = 'Static preview';
-    diagnostics.textContent = 'Live diagnostics require the WASM player.';
+    staticBuild = true;
+    auto.checked = false;
+    auto.disabled = true;
+    staticPreview();
   }
 }
 

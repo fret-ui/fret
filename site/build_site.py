@@ -19,6 +19,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from render_docs import render_page, render_index
+
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
 WASM_TARGET = "wasm32-unknown-unknown"
@@ -39,30 +41,32 @@ FONT_FILES = (
 )
 
 DOC_SECTIONS = (
-    ("Overview", (("Why Fret?", "why-fret.md"),)),
-    ("Authoring", (
-        ("Frozen `@fret(1)` EBNF quick reference", "ebnf-quickref.md"),
-        ("Layout & DSL best practices", "authoring/best-practices.md"),
-        *((("Fret best practices", "best-practices.md"),) if (ROOT / "docs/best-practices.md").is_file() else ()),
-        ("The `.fret` language specification", "fret-language-spec.md"),
-        ("Package and binary ABI specification", "fret-pkg-abi-spec.md"),
-        ("Authoring recipes", "authoring/recipes.md"),
-        ("Design system", "design-system.md"),
-        ("Component craft standards", "component-craft-standards.md"),
-        ("Custom controls cookbook", "custom-controls-cookbook.md"),
+    ("Start & Tutorials", (
+        ("Why Fret?", "why-fret.md"),
+        ("Best Practices", "best-practices.md"),
+        ("Authoring Best Practices", "authoring/best-practices.md"),
+        ("Engine Integration", "engine-integration.md"),
     )),
-    ("Runtime and integration", (
+    ("Concepts", (
         ("Architecture", "architecture.md"),
-        ("Core contracts and budgets", "contracts.md"),
-        ("Engine integration guide", "engine-integration.md"),
-        ("UI semantics and layer boundaries", "ui-semantics-matrix.md"),
-        ("Architecture decision records", "adr/README.md"),
+        ("Core Contracts & Budgets", "contracts.md"),
+        ("Design System", "design-system.md"),
+        ("UI Semantics Matrix", "ui-semantics-matrix.md"),
+        ("Component Craft Standards", "component-craft-standards.md"),
     )),
-    ("Verification and roadmap", (
-        ("Testing `.fret` contracts", "testing.md"),
-        ("Implementation plans", "plans/README.md"),
-        ("Fret v1 cutover plan", "plans/23-fret-v1-cutover.md"),
-        ("Future roadmap", "roadmap.md"),
+    ("Recipes & Authoring", (
+        ("Authoring Recipes", "authoring/recipes.md"),
+        ("Custom Controls Cookbook", "custom-controls-cookbook.md"),
+        ("Testing Contracts", "testing.md"),
+    )),
+    ("Reference", (
+        ("Frozen @fret(1) Spec", "fret-language-spec.md"),
+        ("EBNF Quickref", "ebnf-quickref.md"),
+        ("Package & Binary ABI Spec", "fret-pkg-abi-spec.md"),
+        ("ADRs", "adr/README.md"),
+        ("Roadmap", "roadmap.md"),
+        ("Implementation Plans", "plans/README.md"),
+        ("Fret v1 Cutover", "plans/23-fret-v1-cutover.md"),
     )),
 )
 DEMOS = (
@@ -86,7 +90,7 @@ PLAYER_BUNDLES = (
 )
 
 IGNORE_SITE_FILES = shutil.ignore_patterns(
-    "build_site.py", "verify_site.py", "controllers.rs", "wasm-demos", "__pycache__", ".DS_Store", "target", "target-*"
+    "build_site.py", "verify_site.py", "render_docs.py", "controllers.rs", "wasm-demos", "__pycache__", ".DS_Store", "target", "target-*"
 )
 
 
@@ -176,59 +180,11 @@ def build_gallery(out_dir: Path) -> None:
     (gallery / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
-LINK_OR_CODE = re.compile(r"(!?\[(?:[^\]`]|`[^`]*`)*\]\()([^)\s]+)(\))|(`[^`]*`)")
-REPO_BLOB_BASE = "https://github.com/fret-ui/fret/blob/main/"
 SKILL_DOC_MAP = {
     ".agents/skills/fret-authoring/references/best-practices.md": "docs/authoring/best-practices.md",
     ".agents/skills/fret-authoring/references/recipes.md": "docs/authoring/recipes.md",
     ".agents/skills/fret-authoring/references/ebnf-quickref.md": "docs/ebnf-quickref.md",
 }
-
-
-def rewrite_published_markdown(text: str, repo_source: Path, dist_rel: Path, dist_files: set[str]) -> str:
-    repo_dir = repo_source.relative_to(ROOT).parent
-    dist_dir = dist_rel.parent
-    out_lines: list[str] = []
-    in_fence = False
-    for line in text.splitlines(keepends=True):
-        stripped = line.lstrip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            out_lines.append(line)
-            continue
-        if in_fence:
-            out_lines.append(line)
-            continue
-
-        def replace(match: re.Match[str]) -> str:
-            if match.group(4) is not None:
-                return match.group(0)
-            prefix, target, suffix = match.group(1), match.group(2), match.group(3)
-            if target.startswith(("#", "http://", "https://", "mailto:")):
-                return match.group(0)
-            path_part, hash_sep, frag = target.partition("#")
-            if not path_part:
-                return match.group(0)
-            # First check if the link already resolves inside dist.
-            dist_candidate = os.path.normpath((dist_dir / path_part).as_posix()).replace("\\", "/")
-            if dist_candidate in dist_files:
-                return match.group(0)
-            # Otherwise resolve against the repository source path.
-            repo_candidate = os.path.normpath((repo_dir / path_part).as_posix()).replace("\\", "/")
-            mapped = SKILL_DOC_MAP.get(repo_candidate)
-            if mapped and mapped in dist_files:
-                rel = os.path.relpath(mapped, dist_dir.as_posix()).replace("\\", "/")
-                return f"{prefix}{rel}{hash_sep}{frag}{suffix}"
-            if repo_candidate in dist_files:
-                rel = os.path.relpath(repo_candidate, dist_dir.as_posix()).replace("\\", "/")
-                return f"{prefix}{rel}{hash_sep}{frag}{suffix}"
-            if not repo_candidate.startswith("..") and (ROOT / repo_candidate).exists():
-                kind = "tree" if (ROOT / repo_candidate).is_dir() else "blob"
-                return f"{prefix}https://github.com/fret-ui/fret/{kind}/main/{repo_candidate}{hash_sep}{frag}{suffix}"
-            return match.group(0)
-
-        out_lines.append(LINK_OR_CODE.sub(replace, line))
-    return "".join(out_lines)
 
 
 def build_docs(out_dir: Path) -> None:
@@ -238,23 +194,16 @@ def build_docs(out_dir: Path) -> None:
         dst = docs / source.relative_to(ROOT / "docs")
         copy_file(source, dst)
         copied.append((source, dst))
-    references = ROOT / ".agents/skills/fret-authoring/references"
-    ebnf_src = references / "ebnf-quickref.md"
-    ebnf_dst = docs / "ebnf-quickref.md"
-    copy_file(ebnf_src, ebnf_dst)
-    copied.append((ebnf_src, ebnf_dst))
-    for name in ("best-practices.md", "recipes.md"):
-        src = references / name
-        dst = docs / "authoring" / name
-        copy_file(src, dst)
-        copied.append((src, dst))
+    for origin, destination in SKILL_DOC_MAP.items():
+        source, dst = ROOT / origin, out_dir / destination
+        copy_file(source, dst)
+        copied.append((source, dst))
 
-    dist_files = {p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()}
-    for source, dst in copied:
-        raw = dst.read_text(encoding="utf-8")
-        rewritten = rewrite_published_markdown(raw, source, dst.relative_to(out_dir), dist_files)
-        if rewritten != raw:
-            dst.write_text(rewritten, encoding="utf-8")
+    # Keep the published Markdown byte-identical, including repository-relative links.
+    published = {src.relative_to(ROOT).as_posix(): dst.relative_to(docs).as_posix() for src, dst in copied}
+    for origin, name in published.items():
+        render_page(ROOT, docs, origin, name, published, DOC_SECTIONS)
+    render_index(docs, DOC_SECTIONS)
 
     index = [
         "# Fret",
