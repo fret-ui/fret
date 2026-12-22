@@ -49,12 +49,7 @@ skin TransferSlotSkin(occupied: Bool = false, preview: Bool = false, conflict: B
     }
 }
 
-component TransferCell(
-    view: TransferCellView,
-    cell_width: Size,
-    cell_height: Size,
-    enabled: Bool,
-) {
+component TransferCell(view: TransferCellView, cell_width: Size, cell_height: Size, enabled: Bool) {
     col(
         w: cell_width,
         h: cell_height,

@@ -330,8 +330,16 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
-                        fill overlay(item: card_view, activation: card_activation, selected: card_selected) {
-                            slot overlay(item: card_view, activation: card_activation, selected: card_selected) {}
+                        fill overlay(
+                            item: card_view,
+                            activation: card_activation,
+                            selected: card_selected,
+                        ) {
+                            slot overlay(
+                                item: card_view,
+                                activation: card_activation,
+                                selected: card_selected,
+                            ) {}
                         }
                     }
                 }
@@ -344,8 +352,16 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
-                        fill overlay(item: card_view, activation: card_activation, selected: card_selected) {
-                            slot overlay(item: card_view, activation: card_activation, selected: card_selected) {}
+                        fill overlay(
+                            item: card_view,
+                            activation: card_activation,
+                            selected: card_selected,
+                        ) {
+                            slot overlay(
+                                item: card_view,
+                                activation: card_activation,
+                                selected: card_selected,
+                            ) {}
                         }
                     }
                 }
