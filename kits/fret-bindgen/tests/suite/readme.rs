@@ -2,14 +2,21 @@ use std::{error::Error, fmt, path::Path};
 
 use fret_bindgen::{Options, generate};
 use fret_core::{
-    SeatId, UiTree,
+    SeatId,
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole},
 };
-use fret_data::DataStore;
 use fret_tooling::project::{MemoryPackageFs, compile_project};
 
 pub mod hud_ui {
     include!("../fixtures/readme_hud_ui.rs");
+}
+
+mod fret {
+    pub use fret_core as core;
+    pub use fret_data as data;
+    pub mod prelude {
+        pub use fret_base::UiSession;
+    }
 }
 
 impl fmt::Debug for hud_ui::Entries {
@@ -116,43 +123,33 @@ impl GameWorld {
 }
 
 fn exercise_consumer(fretb: &[u8]) -> Result<(), Box<dyn Error>> {
-    let mut tree = UiTree::new();
-    let mut store = DataStore::new();
+    let font_bytes: &[u8] = &[];
     let mut player = Player { mana: 30 };
     let mut game_world = GameWorld::default();
 
     // Quick Taste setup
-    use fret_base::{BaseRuntime, CONTROL_TAGS};
-    use fret_data::runtime::{BundleMountOptions, FretBundle};
+    use fret::data::runtime::{BundleMountOptions, FretBundle};
+    use fret::prelude::UiSession;
     use hud_ui::{Bindings, Entries, HOST_ACTION_NAMES, HOST_SCHEMA_HASH, ViewModel};
 
+    let mut ui = UiSession::new();
+    ui.text_mut().register_font_bytes(font_bytes);
     let bundle = FretBundle::from_fretb(fretb, &Default::default())?;
-    let bindings = Bindings::bind(&bundle, &mut store)?;
-    let mut view_model = ViewModel::bind(&bundle, &mut store)?;
+    let bindings = Bindings::bind(&bundle, ui.store_mut())?;
+    let mut view_model = ViewModel::bind(&bundle, ui.store_mut())?;
     view_model.set_player_mana(player.mana);
-    view_model.sync_to_store(&mut store)?;
-    debug_assert_eq!(
-        bindings.paths.writer(&mut store).get_player_mana(),
-        Some(player.mana),
-    );
+    view_model.sync_to_store(ui.store_mut())?;
 
-    let mut base = BaseRuntime::default();
-    let mut mount = bundle.mount(
+    let mut mount = ui.mount_bundle(
+        &bundle,
         Entries::SKILLBAR,
-        &mut tree,
-        &mut store,
         BundleMountOptions::default()
-            .with_tags(CONTROL_TAGS)
             .with_extern_paths(&bindings.paths.extern_paths())
             .with_actions(HOST_ACTION_NAMES)
             .with(|options| options.host_schema_hash = Some(HOST_SCHEMA_HASH)),
     )?;
-    base.attach_bundle(&mut tree, &mut store, &mount)?;
     // End Quick Taste
 
-    let mut text = Default::default();
-    let mut paint = Default::default();
-    let mut draw_list = Default::default();
     let logical_size = [320.0, 160.0];
     let scale = 1.0;
     let dt = 0.0;
@@ -162,50 +159,44 @@ fn exercise_consumer(fretb: &[u8]) -> Result<(), Box<dyn Error>> {
             let target = mount
                 .live_nodes()
                 .find(|&node| {
-                    tree.semantic_node(node).is_some_and(|semantic| {
+                    ui.tree().semantic_node(node).is_some_and(|semantic| {
                         semantic.role == SemanticsRole::Button
                             && semantic.label.as_deref() == Some("Cast Rift (30 MP)")
                     })
                 })
                 .expect("mounted cast button");
             let request =
-                SemanticActionRequest::new(&tree, target, SemanticsActions::ACTIVATE, None);
+                SemanticActionRequest::new(ui.tree(), target, SemanticsActions::ACTIVATE, None);
+            let runtime = ui.runtime();
             assert!(
-                base.dispatch_semantic_detailed(
-                    &mut tree,
-                    &mut store,
-                    mount.root(),
-                    SeatId::PRIMARY,
-                    request
-                )
-                .handled
+                runtime
+                    .controls
+                    .dispatch_semantic_detailed(
+                        runtime.frame.tree,
+                        runtime.frame.store,
+                        mount.root(),
+                        SeatId::PRIMARY,
+                        request,
+                    )
+                    .handled
             );
             player.mana = 47;
         }
         // Quick Taste frame
-        use fret_base::UiSurfaceRuntime;
-        use fret_core::layout::ViewportMetrics;
-        use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+        use fret::core::layout::ViewportMetrics;
+        use fret::data::frame::SurfaceFrameInput;
         use hud_ui::Action;
 
         view_model.set_player_mana(player.mana);
-        view_model.sync_to_store(&mut store)?;
+        view_model.sync_to_store(ui.store_mut())?;
 
         let input =
             SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
-        UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint,
-                draw_list: &mut draw_list,
-            },
-            &mut base,
-        )
-        .step_with_bundles(input, [], [&mut mount], SurfaceFrameInput::layout)?;
+        ui.step_bundle(&mut mount, input)?;
 
-        let published = store.publish_frame_with_bundles(&mut tree, [], [&mut mount])?;
+        let published = ui
+            .runtime()
+            .publish_with_bundles([], [&mut mount], |_, _, _, _| {})?;
         for raw in published.into_actions() {
             if let Some(Action::HudCast(slot_id)) = bindings.decode_action(&raw) {
                 game_world.try_cast(slot_id);
@@ -215,7 +206,7 @@ fn exercise_consumer(fretb: &[u8]) -> Result<(), Box<dyn Error>> {
     }
     assert_eq!(game_world.casts, [1]);
     assert_eq!(
-        bindings.paths.writer(&mut store).get_player_mana(),
+        bindings.paths.writer(ui.store_mut()).get_player_mana(),
         Some(47)
     );
     Ok(())

@@ -1188,10 +1188,10 @@ extern checked: Bool
     let checked_ink = ui.tree.node_foreground(icon_leaf);
     assert_eq!(
         unchecked_ink,
-        fret_render::Color::from_srgb8(0xB4, 0xB4, 0xB4, 0xFF)
+        fret_render::Color::from_srgb8(0xD4, 0xD4, 0xD8, 0xFF)
     );
     assert_eq!(
         checked_ink,
-        fret_render::Color::from_srgb8(0x7C, 0xB4, 0xFF, 0xFF)
+        fret_render::Color::from_srgb8(0x80, 0xBA, 0xFF, 0xFF)
     );
 }

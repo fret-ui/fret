@@ -44,7 +44,7 @@ export theme studio_light for StudioTokens {
         control = #09090B24
         field_edge = #09090B1F
         quiet_edge = #00000000
-        strong = #09090B38
+        strong = #75757E
         focus = #2563EB
     }
     rim {

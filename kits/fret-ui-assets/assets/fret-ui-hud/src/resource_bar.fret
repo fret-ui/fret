@@ -17,6 +17,8 @@ component ResourceTrack(
     ghost: Number?,
     preview: Number?,
     shield: Number,
+    hit_flash: Number = 0.0,
+    last_damage_span: (Number, Number)? = null,
 ) wraps headless::GameResourceBar {
     let sample = current != null || ghost != null || preview != null || shield > 0.0
     let fraction = clamp(0.0, current ?? 1.0, 1.0)
@@ -76,13 +78,17 @@ component ResourceTrack(
         ) as export part shield: Skin<Paint> {
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
-        slot track_overlay {}
+        slot track_overlay(
+            hit_flash: clamp(0.0, hit_flash, 1.0),
+            last_damage_span: last_damage_span,
+        ) {}
     }
 }
 
 /// With no authored sample, project the four full-width fills through GameHudMount before painting.
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
-/// Fill track_overlay with paint-only effects clipped to the track above the fills.
+/// Fill track_overlay with paint-only effects clipped to the track above the fills; bind `hit_flash`
+/// and `last_damage_span` from `ResourceBarPaths::bind_with_damage` to consume Level 4 damage signals.
 export component ResourceBar(
     label: String = "",
     readout: String = "",
@@ -91,6 +97,8 @@ export component ResourceBar(
     ghost: Number? = null,
     preview: Number? = null,
     shield: Number = 0.0,
+    hit_flash: Number = 0.0,
+    last_damage_span: (Number, Number)? = null,
     backing: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
@@ -125,13 +133,18 @@ export component ResourceBar(
             ghost: ghost,
             preview: preview,
             shield: shield,
+            hit_flash: hit_flash,
+            last_damage_span: last_damage_span,
         ) as export part track = track: Skin<Paint> {
             export part ghost_trail = ghost_trail: Skin<Paint>
             export part current = current: Skin<Paint>
             export part preview = preview: Skin<Paint>
             export part shield = shield: Skin<Paint>
-            fill track_overlay {
-                slot track_overlay {}
+            fill track_overlay(hit_flash: overlay_flash, last_damage_span: overlay_span) {
+                slot track_overlay(
+                    hit_flash: overlay_flash,
+                    last_damage_span: overlay_span,
+                ) {}
             }
         }
     }

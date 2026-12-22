@@ -250,6 +250,17 @@ export component InventorySlotCard(
                     }
                 }
             }
+            slot overlay(
+                item: {
+                    id: id,
+                    label: label,
+                    quantity: quantity,
+                    rarity: rarity,
+                    disabled: disabled,
+                },
+                activation: activation,
+                selected: selected,
+            ) {}
         }
     }
 }
@@ -280,11 +291,15 @@ component InventoryGridCard(
             w: clamp(0dp, 100%, card_width),
         ) {
             on activate => emit self::activate(view.item.id)
+            fill overlay(activation: activation, selected: card_selected) {
+                slot overlay(item: view, activation: activation, selected: card_selected) {}
+            }
         }
     }
 }
 
 /// Supply `slot_views` for cards with live details or activation status.
+/// Fill `overlay` to add paint-only per-slot badges or adornments without losing grid selection or cooldowns.
 export component InventoryGrid(
     slots: List<InventorySlot> = [],
     slot_states: List<InventorySlotState> = [],
@@ -315,6 +330,9 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
+                        fill overlay(item: card_view, activation: card_activation, selected: card_selected) {
+                            slot overlay(item: card_view, activation: card_activation, selected: card_selected) {}
+                        }
                     }
                 }
             } else {
@@ -326,6 +344,9 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
+                        fill overlay(item: card_view, activation: card_activation, selected: card_selected) {
+                            slot overlay(item: card_view, activation: card_activation, selected: card_selected) {}
+                        }
                     }
                 }
             }

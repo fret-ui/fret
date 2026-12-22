@@ -348,7 +348,7 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
         }
         for border in BORDERS {
             let alpha = paint(&format!("border.{border}")).a;
-            if matches!(theme, "dark" | "light") && border != "focus" {
+            if matches!(theme, "dark" | "light") && !matches!(border, "focus" | "strong") {
                 assert!((0.05..=0.23).contains(&alpha), "{theme}/{border}");
             } else {
                 assert_eq!(alpha, 1., "{theme}/{border}");

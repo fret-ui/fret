@@ -49,6 +49,41 @@ skin TransferSlotSkin(occupied: Bool = false, preview: Bool = false, conflict: B
     }
 }
 
+component TransferCell(
+    view: TransferCellView,
+    cell_width: Size,
+    cell_height: Size,
+    enabled: Bool,
+) {
+    col(
+        w: cell_width,
+        h: cell_height,
+        align_y: .center,
+        skin: TransferSlotSkin(
+            occupied: view.occupant != null,
+            preview: view.preview,
+            conflict: view.conflict,
+        ),
+        role: .grid_cell,
+        a11y_label: view.label,
+        disabled: !enabled,
+        hit: .opaque,
+        item_key: view.id,
+    ) as export part slot: Skin<Paint, Typography, Motion> {
+        slot face(item: view) {
+            text(
+                view.label,
+                w: .fill,
+                truncate: true,
+                max_lines: 1,
+                text_align: .center,
+                selectable: false,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
 export component InventoryTransfer(
     slots: List<TransferSlotItem> = [],
     /// Supplies stable cell identities with occupancy and placement feedback for a host inventory.
@@ -102,54 +137,48 @@ export component InventoryTransfer(
         frame(key: "transfer-held", display: .none, a11y_label: t("fret-ui-hud-transfer-held"))
         if let cells = cell_views {
             for view in cells key view.id {
-                col(
-                    w: cell_width,
-                    h: cell_height,
-                    align_y: .center,
-                    skin: TransferSlotSkin(
-                        occupied: view.occupant != null,
-                        preview: view.preview,
-                        conflict: view.conflict,
-                    ),
-                    role: .grid_cell,
-                    a11y_label: view.label,
-                    disabled: !enabled,
-                    hit: .opaque,
-                    item_key: view.id,
-                ) as export part slot: Skin<Paint, Typography, Motion> {
-                    slot face(item: view) {
-                        text(
-                            view.label,
-                            w: .fill,
-                            truncate: true,
-                            max_lines: 1,
-                            text_align: .center,
-                            selectable: false,
-                            a11y: .decorative,
-                        )
+                TransferCell(
+                    view: view,
+                    cell_width: cell_width,
+                    cell_height: cell_height,
+                    enabled: enabled,
+                ) as export part slot = slot: Skin<Paint, Typography, Motion> {
+                    fill face(item: cell_view) {
+                        slot face(item: cell_view) {
+                            text(
+                                cell_view.label,
+                                w: .fill,
+                                truncate: true,
+                                max_lines: 1,
+                                text_align: .center,
+                                selectable: false,
+                                a11y: .decorative,
+                            )
+                        }
                     }
                 }
             }
         } else {
             for item in slots key item.id {
-                frame(
-                    w: cell_width,
-                    h: cell_height,
-                    skin: TransferSlotSkin,
-                    role: .grid_cell,
-                    a11y_label: item.label,
-                    disabled: !enabled,
-                    item_key: item.id,
-                ) as export part slot: Skin<Paint, Typography, Motion> {
-                    text(
-                        item.label,
-                        w: 1fr,
-                        truncate: true,
-                        max_lines: 1,
-                        text_align: .center,
-                        selectable: false,
-                        a11y: .decorative,
-                    )
+                TransferCell(
+                    view: { id: item.id, label: item.label },
+                    cell_width: cell_width,
+                    cell_height: cell_height,
+                    enabled: enabled,
+                ) as export part slot = slot: Skin<Paint, Typography, Motion> {
+                    fill face(item: cell_view) {
+                        slot face(item: cell_view) {
+                            text(
+                                cell_view.label,
+                                w: .fill,
+                                truncate: true,
+                                max_lines: 1,
+                                text_align: .center,
+                                selectable: false,
+                                a11y: .decorative,
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -72,6 +72,10 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         when .pressed && !.disabled {
             bg: $AppTokens.surface.pressed
             box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.overlay }
+            when $AppTokens.contrast.high || .high_contrast {
+                border_color: $AppTokens.border.strong
+                box_shadow: null
+            }
         }
     }
     when .disabled {

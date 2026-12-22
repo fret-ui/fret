@@ -510,7 +510,7 @@ WorkbenchColorPicker(
     ui.pump_until_settled().unwrap();
     let enabled_ink = ui.tree.node_foreground(mixed_node);
     assert_ne!(disabled_ink, enabled_ink, "locked mixed text must dim");
-    assert_eq!(disabled_ink, Color::from_srgb8(0x61, 0x61, 0x61, 0xFF));
+    assert_eq!(disabled_ink, Color::from_srgb8(0x93, 0x93, 0x9C, 0xFF));
 
     let sky = labelled_role(&ui, "Sky", Some(SemanticsRole::Button));
     click(&mut ui, sky);

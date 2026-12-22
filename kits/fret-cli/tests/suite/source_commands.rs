@@ -658,9 +658,9 @@ fn exports_coexisting_token_schemas_and_their_reexported_themes() {
         "Bool"
     );
     assert_eq!(app["contrast"]["high"]["$value"], "false");
-    assert_eq!(app["slider"]["track"]["$value"]["hex"], "#68768f");
+    assert_eq!(app["slider"]["track"]["$value"]["hex"], "#27272a");
     assert_eq!(app["control"]["disabled_fill_mix"]["$value"], 0.22);
-    assert_eq!(app["status"]["danger_solid"]["$value"]["hex"], "#ff8596");
+    assert_eq!(app["status"]["danger_solid"]["$value"]["hex"], "#dc2626");
     assert_eq!(app["font"]["line_height"]["$value"], 1.4);
     assert_eq!(app["radius"]["full"]["$type"], "string");
     assert_eq!(

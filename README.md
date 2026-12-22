@@ -190,7 +190,7 @@ export component SkillBar() {
 
 **2. Build and bind the HUD.** Run `fret build src/hud.fret -o src/hud.fretb` and
 `fret bindgen src/hud.fret -o src/hud_ui.rs`. Add `mod hud_ui;` to your Rust app.
-Enable `base` and `data` on `fret` and add `fret-data` for the generated module.
+Enable `core`, `base`, and `data` on `fret` and add `fret-data` for the generated module.
 Register your host's font bytes, bind the host paths, and mount once.
 
 ```rust
@@ -230,7 +230,9 @@ let input =
     SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
 ui.step_bundle(&mut mount, input)?;
 
-let published = ui.runtime().publish_with_bundles([], [&mut mount], |_, _, _, _| {})?;
+let published = ui
+    .runtime()
+    .publish_with_bundles([], [&mut mount], |_, _, _, _| {})?;
 for raw in published.into_actions() {
     if let Some(Action::HudCast(slot_id)) = bindings.decode_action(&raw) {
         game_world.try_cast(slot_id);

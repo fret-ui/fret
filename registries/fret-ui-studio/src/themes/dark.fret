@@ -58,7 +58,7 @@ export tokens StudioTokens as studio {
         control: Color = #73737D24
         field_edge: Color = #73737D1F
         quiet_edge: Color = #00000000
-        strong: Color = #73737D38
+        strong: Color = #868690
         focus: Color = #60A5FA
         choice_focus_width: Length = 0px
     }

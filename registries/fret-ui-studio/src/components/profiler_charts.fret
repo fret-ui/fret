@@ -278,17 +278,19 @@ export component ProfilerFlameGraph(
                             }
                         }
                         on click => emit self::select(bar.id)
-                        text(
-                            f"{caption}  {bar.ms:.2} ms",
-                            w: 1fr,
-                            pad_x: $StudioTokens.space.sm,
-                            color: bar.selected ? $StudioTokens.text.on_accent : $StudioTokens.text.primary,
-                            font_numeric: .tabular,
-                            truncate: true,
-                            selectable: false,
-                            hit: .none,
-                        ) {
-                            when .disabled { color: $StudioTokens.text.disabled }
+                        slot span_content(bar: bar, caption: caption) {
+                            text(
+                                f"{caption}  {bar.ms:.2} ms",
+                                w: 1fr,
+                                pad_x: $StudioTokens.space.sm,
+                                color: bar.selected ? $StudioTokens.text.on_accent : $StudioTokens.text.primary,
+                                font_numeric: .tabular,
+                                truncate: true,
+                                selectable: false,
+                                hit: .none,
+                            ) {
+                                when .disabled { color: $StudioTokens.text.disabled }
+                            }
                         }
                     }
                 }

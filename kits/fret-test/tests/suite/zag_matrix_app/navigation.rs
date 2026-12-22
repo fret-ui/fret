@@ -636,9 +636,37 @@ extern picked: RowKey?
             cases.push((entry, theme, component, tag, part_name, activate));
         }
     }
+    writeln!(
+        source,
+        r#"export component UnderlineTabs() {{
+    col(w:100vw, h:100vh, bg:$AppTokens.surface.base, pad:18dp, gap:12dp, color:$AppTokens.text.primary) @theme(apply:dark) {{
+        Tabs(selected <=> picked, activation:.Manual, variant:.Underline, items:[{{id:1u64,label:"Design",closable:true}},{{id:2u64,label:"Preview"}}])
+    }}
+}}"#
+    )
+    .unwrap();
     let module = crate::package_fixtures::fixture(&source)
         .compile(fret_base::CONTROL_TAGS)
         .unwrap();
+    {
+        let mut underline = super::mount_compiled_at(
+            std::sync::Arc::clone(&module),
+            "UnderlineTabs",
+            &[("picked", 1_u64.into())],
+            (564., 180.),
+            |_| {},
+        );
+        let marker = part(&underline, "tabs", "indicator");
+        assert_eq!(underline.tree.style(marker).unwrap().background.a, 1.);
+        assert_eq!(underline.tree.bounds(marker).unwrap().height, 2.);
+        let env =
+            fret_data::SurfaceEnvironment::new(underline.viewport(), 96., 1.).with_hud_scale(2.);
+        underline.set_environment(env);
+        frame(&mut underline);
+        let marker = part(&underline, "tabs", "indicator");
+        assert_eq!(underline.tree.style(marker).unwrap().background.a, 1.);
+        assert_eq!(underline.tree.bounds(marker).unwrap().height, 4.);
+    }
     for (entry, theme, component, tag, part_name, activate) in cases {
         let scene = || {
             let mut ui = super::mount_compiled_at(
@@ -652,17 +680,12 @@ extern picked: RowKey?
                 fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 1.).with_hud_scale(2.);
             env.high_contrast = theme == "high_contrast";
             if tag == "tabs" {
+                // Default Option A Tabs use the Segmented pill variant (no underline indicator).
                 let marker = part(&ui, tag, "indicator");
-                assert_eq!(ui.tree.style(marker).unwrap().background.a, 1.);
-                assert_eq!(ui.tree.bounds(marker).unwrap().height, 2.);
+                assert_eq!(ui.tree.bounds(marker).unwrap().height, 0.);
             }
             ui.set_environment(env);
             frame(&mut ui);
-            if tag == "tabs" {
-                let marker = part(&ui, tag, "indicator");
-                assert_eq!(ui.tree.style(marker).unwrap().background.a, 1.);
-                assert_eq!(ui.tree.bounds(marker).unwrap().height, 4.);
-            }
             ui
         };
         let mut ui = scene();
@@ -688,30 +711,31 @@ extern picked: RowKey?
         let selected = selection.background;
         let border = selection.border_color;
         let backdrop = ui.tree.style(strip).unwrap().background;
-        assert!(selection.border_width >= 1. && border.a == 1.);
-        assert!(contrast(border, backdrop) >= 3., "{theme} {component}");
         if theme == "high_contrast" {
+            assert!(selection.border_width >= 1. && border.a == 1.);
+            assert!(contrast(border, backdrop) >= 3., "{theme} {component}");
             assert!(contrast(selected, backdrop) >= 3.);
         } else {
-            let (raised, accent) = match theme {
-                "light" => ("#ffffff", "#5146d6"),
-                "dark" => ("#1c1f29", "#b3aeff"),
+            let (raised, primary) = match theme {
+                "light" => ("#ffffff", "#09090b"),
+                "dark" => ("#111113", "#fafafa"),
                 _ => unreachable!(),
             };
             assert_eq!(selected, fret_render::Color::from_hex(raised).unwrap());
             assert_eq!(
                 selection.text_color,
-                fret_render::Color::from_hex(accent).unwrap()
+                fret_render::Color::from_hex(primary).unwrap()
             );
             assert_ne!(selected, backdrop);
-            assert!(contrast(border, selected) >= 3.);
             assert_ne!(
                 selection.text_color,
                 ui.tree.style(second).unwrap().text_color
             );
         }
         assert!(contrast(selected, selection.text_color) >= 4.5);
-        assert!(contrast(ui.tree.style(second).unwrap().border_color, backdrop) >= 3.0);
+        if tag == "tabs" {
+            assert!(contrast(ui.tree.style(second).unwrap().border_color, backdrop) >= 3.0);
+        }
         let ring = ui.tree.style(second).unwrap().decoration.unwrap();
         assert!(ring.ring_width >= 2. && contrast(ring.ring_color, backdrop) >= 3.);
         let at = center(&ui, third);
@@ -761,10 +785,13 @@ extern picked: RowKey?
                 .contains(marker | PseudoState::ACTIVE)
         );
         let style = ui.tree.style(first).unwrap();
-        assert_ne!(style.background, pressed);
         assert_ne!(style.background, selected);
-        assert_eq!(style.border_color, border);
-        assert!(contrast(style.border_color, style.background) >= 3.);
+        if tag != "tabs" {
+            assert_ne!(style.background, pressed);
+        }
+        if theme == "high_contrast" {
+            assert!(contrast(style.border_color, style.background) >= 3.);
+        }
         assert!(contrast(style.background, style.text_color) >= 4.5);
         #[cfg(feature = "golden")]
         sheet.push(&mut ui);

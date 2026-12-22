@@ -1141,28 +1141,38 @@ export component Main() {
 
 #[test]
 fn autocomplete_and_command_palette_render_async_states() {
-    let ac = mount(
+    let mut ac = mount(
         r#"@fret(1)
 import { Autocomplete } from "@fret_ui/app/core"
 extern query: String
+extern loading: Bool
 export component Main() {
     col(w: 100%, h: 100%, pad: 16px) {
         Autocomplete(
             value <=> query,
             open: true,
-            loading: true,
+            loading: loading,
             loading_label: "Fetching…",
             error: "Network offline",
         )
     }
 }"#,
-        &[("query", "".into())],
+        &[("query", "".into()), ("loading", true.into())],
     );
     assert!(ac.tree.node_ids().any(|id| {
         ac.tree
             .text_content(id)
             .is_some_and(|t| t.as_str() == "Fetching…")
     }));
+    // Loading suppresses stale error feedback until the request finishes.
+    assert!(!ac.tree.node_ids().any(|id| {
+        ac.tree
+            .text_content(id)
+            .is_some_and(|t| t.as_str() == "Network offline")
+    }));
+    let loading_path = ac.store.path("loading");
+    let _ = ac.store.set(loading_path, false.into());
+    ac.pump(std::time::Duration::ZERO).unwrap();
     assert!(ac.tree.node_ids().any(|id| {
         ac.tree
             .text_content(id)
