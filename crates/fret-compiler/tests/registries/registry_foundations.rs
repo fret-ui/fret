@@ -271,10 +271,12 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        431,
+        433,
         "expected all 7 foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
+        ("GameTokens.hover_outline", 0),
+        ("GameTokens.pressed_fill", 0),
         ("StudioTokens.high_contrast", 8),
         ("StudioTokens.border.field_edge", 0),
         ("StudioTokens.border.quiet_edge", 0),
