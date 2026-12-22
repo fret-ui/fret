@@ -111,21 +111,24 @@
 <span class="code-keyword">export tokens</span> HudTokens <span class="code-keyword">as</span> hud {
     button: Color = #244986
     hover: Color = #2e5da6
+    on_button: Color = #fff
     focus: Color = #a6caff
+    radius: Length = 6dp
 }
 
 <span class="code-keyword">export theme</span> high_contrast <span class="code-keyword">for</span> HudTokens {
     button = #000
     hover = #292929
+    on_button = #fff
     focus = #ffdf6b
 }
 
 <span class="code-keyword">skin</span> CastButtonSkin {
     h: clamp(44dp, .fit, 72dp)
     pad_x: 14dp
-    radius: 6dp
+    radius: $hud.radius
     bg: $hud.button
-    color: #fff
+    color: $hud.on_button
     <span class="code-keyword">when</span> .hover &amp;&amp; !.disabled { bg: $hud.hover }
     <span class="code-keyword">when</span> .focus_visible {
         outline: { width: 2dp, color: $hud.focus }
