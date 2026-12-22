@@ -1,12 +1,14 @@
 use std::{num::NonZeroU16, sync::Arc};
 
+use fret_base::RouteHost;
 use fret_core::behaviors::{ControllerGlyphFamily, Layer, LayerKind};
 use fret_core::input::{ContextTag, ControlKeys, PointerPhase};
 use fret_core::layout::{Edges, ViewportMetrics};
 use fret_core::{
-    ActionId, ActiveInputDevice, FocusMode, InputEvent, InputRoutePolicy as CoreRoutePolicy,
-    KeyCode, KeyStroke, NodeId, NodeKind, NodeStyle, PhysicalKey, PointerButton, PointerFilter,
-    PointerId, RoutingVerdict, ScopeKind, SeatId, UiScalePolicy, UiTree,
+    ActionId, ActiveInputDevice, BackDisposition, FocusMode, InputEvent,
+    InputRoutePolicy as CoreRoutePolicy, KeyCode, KeyStroke, NavigationIntent, NodeId, NodeKind,
+    NodeStyle, PhysicalKey, PointerButton, PointerFilter, PointerId, RoutingVerdict, ScopeKind,
+    SeatId, UiScalePolicy, UiTree,
 };
 use fret_game::chat::{ChatOverlay, ChatTiming};
 use fret_game::hotbar::{CooldownFill, CooldownSlot, Hotbar};
@@ -56,13 +58,18 @@ fn gamepad_cancel_closes_only_the_unmanaged_popover_before_popping_the_menu() {
     .unwrap();
     assert!(tree.layer_open_generation(popup).is_some());
     assert!(tree.set_focus_in(surface, popup));
-    let press_b = |tree: &mut UiTree, stack: &mut ActivatableStack| {
+    let mut child_calls = 0;
+    let mut press_b = |tree: &mut UiTree, stack: &mut ActivatableStack| {
         let (response, outcome) = stack
-            .dispatch_cancel(
+            .dispatch_cancel_with(
                 tree,
                 SeatId::PRIMARY,
                 ActiveInputDevice::Gamepad,
                 Default::default(),
+                |_, _| {
+                    child_calls += 1;
+                    BackDisposition::Unhandled
+                },
             )
             .unwrap();
         assert!(response.consumed);
@@ -80,6 +87,7 @@ fn gamepad_cancel_closes_only_the_unmanaged_popover_before_popping_the_menu() {
         CancelOutcome::Popped(Some(menu))
     );
     assert_eq!(stack.active_node(), hud);
+    assert_eq!(child_calls, 1);
 }
 
 fn function_key(number: u8) -> InputEvent {
@@ -1634,4 +1642,200 @@ fn chat_fades_as_passive_and_resumes_or_closes_beneath_a_modal() {
     assert_eq!(tree.hit_test(hud, point), Some(gameplay));
     chat.tick(&stack, 0.25);
     assert_eq!(chat.project(&stack).opacity, 0.0);
+}
+
+fn pause_inventory() -> (UiTree, ActivatableStack, NodeId, RouteHost<&'static str>) {
+    let mut tree = UiTree::new();
+    let bounds = Rect::new(0.0, 0.0, 120.0, 120.0);
+    let hud = node(&mut tree, None, bounds);
+    let pause = node(&mut tree, Some(hud), bounds);
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
+    stack
+        .push(&mut tree, pause, InputRoutePolicy::UI_ONLY)
+        .unwrap();
+    let mut routes = RouteHost::new("Inventory");
+    for route in ["Sword", "Upgrade"] {
+        let _ = routes
+            .prepare_request(NavigationIntent::Push(route), route.len())
+            .finish();
+    }
+    (tree, stack, pause, routes)
+}
+
+#[test]
+fn back_visits_each_child_before_popping_pause() {
+    let (mut tree, mut stack, pause, mut routes) = pause_inventory();
+    tree.set_gamepad_engaged_for_seat(SeatId::PRIMARY, true);
+    for next in [Some("Sword"), Some("Inventory"), None] {
+        let (response, outcome) = stack
+            .dispatch_cancel_with(
+                &mut tree,
+                SeatId::PRIMARY,
+                ActiveInputDevice::Gamepad,
+                Default::default(),
+                |_, _| routes.try_back_disposition(),
+            )
+            .unwrap();
+        assert!(response.consumed);
+        assert_ne!(response.verdict, RoutingVerdict::PassToEngine);
+        if let Some(next) = next {
+            assert_eq!(outcome, CancelOutcome::ChildRoute(BackDisposition::Handled));
+            assert_eq!(*routes.view().route(), next);
+            assert_eq!(stack.active_node(), pause);
+        } else {
+            assert_eq!(outcome, CancelOutcome::Popped(Some(pause)));
+        }
+    }
+}
+
+#[test]
+fn dirty_child_keeps_pause_open_while_confirmation_is_pending() {
+    let (mut tree, mut stack, pause, mut routes) = pause_inventory();
+    routes.update_guard(
+        fret_core::LeaveGuard::dirty("upgrade"),
+        fret_core::DraftRevision::new(1),
+    );
+    for _ in 0..2 {
+        let (response, outcome) = stack
+            .dispatch_cancel_with(
+                &mut tree,
+                SeatId::PRIMARY,
+                ActiveInputDevice::Keyboard,
+                Default::default(),
+                |_, _| routes.try_back_disposition(),
+            )
+            .unwrap();
+        assert!(response.consumed);
+        assert_eq!(
+            outcome,
+            CancelOutcome::ChildRoute(BackDisposition::AwaitingConfirmation)
+        );
+        assert_eq!(*routes.view().route(), "Upgrade");
+        assert_eq!(stack.active_node(), pause);
+    }
+}
+
+#[test]
+fn child_back_is_isolated_to_the_dispatching_seat() {
+    let (mut tree, mut stack, pause, mut first) = pause_inventory();
+    let p2 = SeatId(2);
+    let mut second = RouteHost::new("Inventory").with_seat(p2);
+    let _ = second
+        .prepare_request(NavigationIntent::Push("Bow"), 3)
+        .finish();
+    stack
+        .push_for_seat(&mut tree, p2, pause, InputRoutePolicy::UI_ONLY)
+        .unwrap();
+    let _ = stack
+        .dispatch_cancel_with(
+            &mut tree,
+            SeatId::PRIMARY,
+            ActiveInputDevice::Gamepad,
+            Default::default(),
+            |_, seat| {
+                if seat == p2 {
+                    second.try_back_disposition()
+                } else {
+                    first.try_back_disposition()
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(*first.view().route(), "Sword");
+    assert_eq!(*second.view().route(), "Bow");
+    assert_eq!(stack.active_node(), pause);
+    assert_eq!(stack.active_node_for_seat(p2), pause);
+}
+
+#[test]
+fn composition_edit_and_capture_each_claim_one_back_before_child_routes() {
+    use fret_core::{
+        input::{CaptureRequest, PointerCapture},
+        text::TextEditConfig,
+    };
+    let (mut tree, mut stack, pause, mut routes) = pause_inventory();
+    let root = tree.interaction_root(pause);
+    let editor = tree
+        .spawn_child(
+            pause,
+            NodeKind::Text("initial".into()),
+            NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    tree.set_text_input(editor, Some(TextEditConfig::default()));
+    assert!(tree.set_focus_in(root, editor));
+    assert!(
+        tree.dispatch(
+            root,
+            InputEvent::TextCommit("changed".into()),
+            Default::default()
+        )
+        .consumed
+    );
+    let preedit = InputEvent::ImePreedit {
+        text: "draft".into(),
+        selection_utf16: None,
+    };
+    assert!(tree.dispatch(root, preedit, Default::default()).consumed);
+    let mut cancel = |tree: &mut UiTree, stack: &mut ActivatableStack| {
+        let (response, outcome) = stack
+            .dispatch_cancel_with(
+                tree,
+                SeatId::PRIMARY,
+                ActiveInputDevice::Keyboard,
+                Default::default(),
+                |_, _| routes.try_back_disposition(),
+            )
+            .unwrap();
+        assert!(response.cancel_claimed);
+        assert_eq!(outcome, CancelOutcome::Dismissed { attempts: 0 });
+        assert_eq!(stack.active_node(), pause);
+    };
+    cancel(&mut tree, &mut stack);
+    assert!(tree.marked_range_utf16(editor).is_none());
+    assert!(tree.text_edit(editor).unwrap().draft().contains("changed"));
+    cancel(&mut tree, &mut stack);
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            target: pause,
+            pointer_lock: false,
+            cancel_on_escape: true
+        }))
+    );
+    cancel(&mut tree, &mut stack);
+    assert!(tree.pointer_capture(PointerId::Mouse).is_none());
+    assert_eq!(*routes.view().route(), "Upgrade");
+}
+
+#[test]
+fn managed_dropdown_resolves_before_the_inventory_route() {
+    let (mut tree, mut stack, pause, mut routes) = pause_inventory();
+    let root = tree.interaction_root(pause);
+    let popup = node(&mut tree, Some(pause), Rect::new(10.0, 10.0, 40.0, 40.0));
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover).with(|layer| {
+            layer.anchor = Some(pause);
+            layer.dismiss_on_escape = true;
+            layer.managed_dismissal = true;
+        }),
+    ))
+    .unwrap();
+    assert!(tree.set_focus_in(root, popup));
+    let (response, outcome) = stack
+        .dispatch_cancel_with(
+            &mut tree,
+            SeatId::PRIMARY,
+            ActiveInputDevice::Gamepad,
+            Default::default(),
+            |_, _| routes.try_back_disposition(),
+        )
+        .unwrap();
+    assert!(response.consumed);
+    assert_eq!(outcome, CancelOutcome::Dismissed { attempts: 1 });
+    assert!(tree.layer_open_generation(popup).is_none());
+    assert_eq!(*routes.view().route(), "Upgrade");
+    assert_eq!(stack.active_node(), pause);
 }

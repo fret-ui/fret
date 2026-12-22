@@ -9,6 +9,40 @@ use crate::{
 use super::hover::FilteredHoverTarget;
 use super::{DragKindId, HitFilter, InputResponse, UiAction};
 
+/// Metadata supplied before the host requests any drag payload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalDragOffer {
+    mime_types: smallvec::SmallVec<[smol_str::SmolStr; 4]>,
+    file_count: Option<usize>,
+}
+
+impl ExternalDragOffer {
+    /// Creates an empty offer with unknown file count.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Adds an advertised representation in host preference order.
+    #[must_use]
+    pub fn with_mime(mut self, mime: impl Into<smol_str::SmolStr>) -> Self {
+        self.mime_types.push(mime.into());
+        self
+    }
+    /// Records a known file count for early policy checks.
+    #[must_use]
+    pub fn with_file_count(mut self, count: usize) -> Self {
+        self.file_count = Some(count);
+        self
+    }
+    /// Returns the original advertised type strings.
+    pub fn mime_types(&self) -> &[smol_str::SmolStr] {
+        &self.mime_types
+    }
+    /// Returns the known count, if supplied.
+    pub fn file_count(&self) -> Option<usize> {
+        self.file_count
+    }
+}
+
 /// Optional host observation for one external path. The runtime never opens files.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileMetadata {
@@ -217,6 +251,60 @@ impl UiTree {
         self.file_target(root, point, None)
     }
 
+    /// Checks the topmost external receiver without changing hover or reading payloads.
+    pub fn accepts_external_mime(
+        &self,
+        root: NodeId,
+        point: [f32; 2],
+        mime_types: &[&str],
+    ) -> Option<NodeId> {
+        self.external_mime_target(root, point, mime_types.iter().copied(), None)
+    }
+
+    /// Also checks file-count restrictions when the host knows the count.
+    pub fn accepts_external_offer(
+        &self,
+        root: NodeId,
+        point: [f32; 2],
+        offer: &ExternalDragOffer,
+    ) -> Option<NodeId> {
+        self.external_mime_target(
+            root,
+            point,
+            offer.mime_types.iter().map(|m| m.as_str()),
+            offer.file_count,
+        )
+    }
+
+    fn external_mime_target<'a>(
+        &self,
+        root: NodeId,
+        point: [f32; 2],
+        mut types: impl Iterator<Item = &'a str>,
+        count: Option<usize>,
+    ) -> Option<NodeId> {
+        let target = self.external_file_target(root, point)?;
+        if !self.accepts_file_count(target, count.unwrap_or_default()) {
+            return None;
+        }
+        let accept = self
+            .state_attr(target, "data-accept")
+            .filter(|s| !s.trim().is_empty());
+        types
+            .any(|mime| {
+                let Some(MimeRule::Exact(kind, subtype)) = parse_mime_rule(mime) else {
+                    return false;
+                };
+                accept.is_none_or(|rules| {
+                    rules.split(',').any(|rule| {
+                        parse_mime_rule(rule)
+                            .is_some_and(|rule| matches_mime(rule, Some((kind, subtype))))
+                    })
+                })
+            })
+            .then_some(target)
+    }
+
     /// Reports whether the live tree contains any external-file receiver.
     pub fn has_external_file_target(&self, root: NodeId) -> bool {
         self.input.drop_targets.keys().any(|&node| {
@@ -257,14 +345,16 @@ impl UiTree {
         .map(|(target, _)| target)
     }
 
-    fn accepts_files(&self, target: NodeId, paths: &[PathBuf], metadata: &[FileMetadata]) -> bool {
-        let max_files = self
+    fn accepts_file_count(&self, target: NodeId, count: usize) -> bool {
+        let max = self
             .state_attr(target, "data-max-files")
             .and_then(|n| n.parse::<u64>().ok());
-        if paths.is_empty() && max_files == Some(0)
-            || paths.len() > 1 && self.state_attr(target, "data-multiple") == Some("false")
-            || max_files.is_some_and(|limit| paths.len() as u64 > limit)
-        {
+        max.is_none_or(|limit| limit > 0 && count as u64 <= limit)
+            && (count <= 1 || self.state_attr(target, "data-multiple") != Some("false"))
+    }
+
+    fn accepts_files(&self, target: NodeId, paths: &[PathBuf], metadata: &[FileMetadata]) -> bool {
+        if !self.accepts_file_count(target, paths.len()) {
             return false;
         }
         let max_size = self
@@ -383,6 +473,15 @@ fn is_valid_mime_name(part: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+' | b'_'))
+}
+
+fn matches_mime(rule: MimeRule<'_>, mime: Option<(&str, &str)>) -> bool {
+    match rule {
+        MimeRule::Any => true,
+        MimeRule::TypeWildcard(kind) => mime.is_some_and(|(k, _)| k.eq_ignore_ascii_case(kind)),
+        MimeRule::Exact(kind, subtype) => mime
+            .is_some_and(|(k, s)| k.eq_ignore_ascii_case(kind) && s.eq_ignore_ascii_case(subtype)),
+    }
 }
 
 fn parse_mime_rule(rule: &str) -> Option<MimeRule<'_>> {
@@ -510,17 +609,7 @@ fn matches_accept_rule(name: &str, rule: &str) -> bool {
         let Some(mime_rule) = parse_mime_rule(rule) else {
             return false;
         };
-        return match mime_rule {
-            MimeRule::Any => true,
-            MimeRule::TypeWildcard(kind) => {
-                file_mime(name).is_some_and(|(mime_kind, _)| mime_kind.eq_ignore_ascii_case(kind))
-            }
-            MimeRule::Exact(kind, subtype) => {
-                file_mime(name).is_some_and(|(mime_kind, mime_sub)| {
-                    mime_kind.eq_ignore_ascii_case(kind) && mime_sub.eq_ignore_ascii_case(subtype)
-                })
-            }
-        };
+        return matches_mime(mime_rule, file_mime(name));
     }
     let extension = rule
         .strip_prefix('*')

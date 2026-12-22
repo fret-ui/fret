@@ -29,16 +29,7 @@ pub use fret_driver::driver_core;
 pub mod gamepad;
 pub mod hot_reload;
 pub mod services;
-#[cfg(all(
-    not(target_arch = "wasm32"),
-    any(
-        target_os = "linux",
-        target_os = "windows",
-        feature = "hot-reload",
-        feature = "external-driver",
-        test
-    )
-))]
+#[cfg(not(target_arch = "wasm32"))]
 mod worker;
 pub use services::{RemoteSelectionGate, RemoteSelectionTicket};
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,11 +60,12 @@ pub use session::FontPolicy;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{
     ActiveDocumentPane, ActiveMenuBarPopup, AnchoredMenuPopup, ClipboardError, ClipboardImage,
-    ClipboardPayload, ClipboardService, CloseDecision, ClosePlan, CloseReason, ContinuousGrab,
-    ContinuousGrabMode, CursorGrab, FrameRequests, Fullscreen, HostApp, HostCommand, HostConfig,
-    HostEnvironment, HostError, HostEventProxy, HostSession, Icon, LockOwner, MenuPopupBridge,
-    MenuPopupFallback, MenuPopupPresentation, PaneScheduling, ResizeDirection, SurfaceRole,
-    UiSurfaceRuntime, UserAttentionType, WindowChromeSlots, WindowLevel, gamepad_button_key,
+    ClipboardOffer, ClipboardPayload, ClipboardService, CloseDecision, ClosePlan, CloseReason,
+    ContinuousGrab, ContinuousGrabMode, CursorGrab, FrameRequests, Fullscreen, HostApp,
+    HostCommand, HostConfig, HostEnvironment, HostError, HostEventProxy, HostSession, Icon,
+    LockOwner, MenuPopupBridge, MenuPopupFallback, MenuPopupPresentation, PaneScheduling,
+    ResizeDirection, SurfaceRole, UiSurfaceRuntime, UserAttentionType, WindowChromeSlots,
+    WindowLevel, gamepad_button_key,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{

@@ -27,14 +27,15 @@ pub mod strategy;
 pub mod telemetry;
 pub mod touch;
 
+pub use fret_core::BackDisposition;
 pub use mount::GAME_TAGS;
 pub use prompts::{
     ActiveDevicePrompts, GamepadGlyphStyle, HotbarSlotBinding, PromptLegendEntry, SeatBindingMap,
     SeatPromptDevice, UnifiedBinding,
 };
 pub use stack::{
-    ActionDispatchOutcome, ActionPrompt, ActionPropagation, ActionTrigger, LayerActionBinding,
-    LayerActionPolicy,
+    ActionDispatchOutcome, ActionPrompt, ActionPropagation, ActionTrigger, CancelOutcome,
+    LayerActionBinding, LayerActionPolicy,
 };
 
 fn seconds(value: f32) -> f32 {

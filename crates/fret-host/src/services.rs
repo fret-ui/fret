@@ -4,6 +4,10 @@
 pub mod eyedropper;
 pub mod file_dialog;
 pub mod menu;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_file_dialog;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_file_dialog::NativeFileDialogProvider;
 mod remote_selection;
 
 pub use eyedropper::*;
@@ -19,6 +23,13 @@ pub struct PlatformServices {
 }
 
 impl PlatformServices {
+    /// Replaces the headless provider and cancels outstanding requests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_native_file_dialogs(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.file_dialog
+            .set_provider(NativeFileDialogProvider::with_wakeup(wake));
+    }
+
     pub fn menu(&mut self) -> &mut NativeMenuBridge {
         &mut self.menu
     }

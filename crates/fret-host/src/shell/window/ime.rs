@@ -792,6 +792,69 @@ mod ime_session_tests {
     }
 
     #[test]
+    fn monitor_changes_republish_the_caret_without_retiring_preedit() {
+        let (mut ui, mut text, [editor, _]) = editors();
+        let mut cache = ImeCache::default();
+        settle(&mut cache, &ui, &mut text);
+        let stamp = enable(&mut cache, &mut ui);
+        let event = Ime::Preedit("draft".into(), None);
+        assert_eq!(cache.admit_event(SURFACE, &ui, &event), Some(stamp));
+        assert!(surface_input(&mut ui, &ime_input(event).unwrap(), |_| None).consumed);
+        let marked = ui.tree.marked_range_utf16(editor).unwrap();
+        ui.layout(
+            SurfaceCoordinates::new([240, 80], 1.0, 1.0).surface(),
+            &mut text,
+        )
+        .unwrap();
+        settle(&mut cache, &ui, &mut text);
+        // Preedit changes the document revision before any monitor move.
+        let composing = cache.stamp(SURFACE, &ui).unwrap();
+        assert_eq!(composing.ime_session_epoch, stamp.ime_session_epoch);
+        let rect = ui
+            .tree
+            .ime_query(ui.root, &mut text)
+            .unwrap()
+            .ime_anchor_rect();
+        // First keep logical geometry fixed. Then compensate zoom to keep
+        // physical pixels fixed, so only the cached DPI can trigger an update.
+        for (dpi, zoom) in [
+            (1.5, 1.0),
+            (2.0, 1.0),
+            (1.25, 1.0),
+            (1.0, 1.0),
+            (1.5, 1.0 / 1.5),
+            (2.0, 0.5),
+            (1.25, 0.8),
+        ] {
+            let platform = FakeWindow::default();
+            let mapping = SurfaceCoordinates::new([480, 160], dpi, zoom).mapping();
+            for repeated in [false, true] {
+                cache.settle_target(
+                    Some((SURFACE, &ui)),
+                    ui.tree.ime_query(ui.root, &mut text),
+                    mapping,
+                    &platform,
+                );
+                let updates = platform.ime.take();
+                if repeated {
+                    assert!(updates.is_empty());
+                } else {
+                    let [ImeUpdate::CursorArea(area)] = updates.as_slice() else {
+                        panic!("{updates:?}")
+                    };
+                    for (actual, logical) in
+                        area.iter().zip([rect.x, rect.y, rect.width, rect.height])
+                    {
+                        assert!((actual - f64::from(logical) * zoom).abs() < 0.001);
+                    }
+                }
+                assert_eq!(cache.stamp(SURFACE, &ui), Some(composing));
+                assert_eq!(ui.tree.marked_range_utf16(editor).unwrap(), marked);
+            }
+        }
+    }
+
+    #[test]
     fn disabled_native_context_admits_only_one_trailing_commit() {
         let (mut ui, mut text, [editor, _]) = editors();
         let mut cache = ImeCache::default();

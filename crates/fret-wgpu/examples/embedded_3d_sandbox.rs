@@ -1757,6 +1757,8 @@ mod native {
                         ButtonSource::Mouse(MouseButton::Left) => PointerButton::Primary,
                         ButtonSource::Mouse(MouseButton::Right) => PointerButton::Secondary,
                         ButtonSource::Mouse(MouseButton::Middle) => PointerButton::Middle,
+                        ButtonSource::Mouse(MouseButton::Back) => PointerButton::Back,
+                        ButtonSource::Mouse(MouseButton::Forward) => PointerButton::Forward,
                         ButtonSource::Mouse(other) => PointerButton::Other(u16::from(other as u8)),
                         ButtonSource::Unknown(id) => PointerButton::Other(id),
                         ButtonSource::Touch { finger_id, .. } => {
@@ -2249,8 +2251,8 @@ export component SandboxHud() {
             PointerButton::Primary => 1 << 0,
             PointerButton::Secondary => 1 << 1,
             PointerButton::Middle => 1 << 2,
-            PointerButton::Other(3) => 1 << 3,
-            PointerButton::Other(4) => 1 << 4,
+            PointerButton::Back => 1 << 3,
+            PointerButton::Forward => 1 << 4,
             _ => 0,
         }
     }
@@ -2853,6 +2855,8 @@ mod browser {
                 0 => PointerButton::Primary,
                 1 => PointerButton::Middle,
                 2 => PointerButton::Secondary,
+                3 => PointerButton::Back,
+                4 => PointerButton::Forward,
                 other => PointerButton::Other(other as u16),
             };
             let phase = match phase {

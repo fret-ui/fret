@@ -417,6 +417,14 @@ pub(in crate::session) fn mouse_button(button: MouseButton) -> PointerButton {
         MouseButton::Left => PointerButton::Primary,
         MouseButton::Right => PointerButton::Secondary,
         MouseButton::Middle => PointerButton::Middle,
+        MouseButton::Back => PointerButton::Back,
+        MouseButton::Forward => PointerButton::Forward,
         other => PointerButton::Other(u16::from(other as u8) + 1),
     }
+}
+
+#[test]
+fn native_navigation_buttons_keep_their_identity() {
+    assert_eq!(mouse_button(MouseButton::Back), PointerButton::Back);
+    assert_eq!(mouse_button(MouseButton::Forward), PointerButton::Forward);
 }

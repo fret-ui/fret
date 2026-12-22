@@ -855,11 +855,22 @@ fn format_gamepad_button(button: &KeyCode) -> SmolStr {
     })
 }
 
+#[test]
+fn input_capture_formats_navigation_buttons() {
+    assert_eq!(format_pointer_button(PointerButton::Back), "Mouse(Back)");
+    assert_eq!(
+        format_pointer_button(PointerButton::Forward),
+        "Mouse(Forward)"
+    );
+}
+
 fn format_pointer_button(button: PointerButton) -> SmolStr {
     SmolStr::new_inline(match button {
         PointerButton::Primary => "Mouse(Primary)",
         PointerButton::Secondary => "Mouse(Secondary)",
         PointerButton::Middle => "Mouse(Middle)",
+        PointerButton::Back => "Mouse(Back)",
+        PointerButton::Forward => "Mouse(Forward)",
         PointerButton::Other(code) => return smol_str::format_smolstr!("Mouse(Other({code}))"),
     })
 }

@@ -201,6 +201,8 @@ impl ApplicationHandler for App {
                     MouseButton::Left => PointerButton::Primary,
                     MouseButton::Right => PointerButton::Secondary,
                     MouseButton::Middle => PointerButton::Middle,
+                    MouseButton::Back => PointerButton::Back,
+                    MouseButton::Forward => PointerButton::Forward,
                     other => PointerButton::Other(u16::from(other as u8) + 1),
                 };
                 let phase = if press.is_pressed() {
