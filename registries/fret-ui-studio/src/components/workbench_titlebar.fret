@@ -3,7 +3,7 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { IconButton } from "./icon_button.fret"
 
@@ -37,9 +37,12 @@ export component WorkbenchTitlebar(
     event minimize()
     event maximize()
     event close()
+    let control_width = studio_target($env.pointer_coarse, 40dp)
+    let chrome_min = controls ? studio_target($env.pointer_coarse, 32dp) : 32dp
+
     row(
         w: 1fr,
-        h: max(32dp, max($StudioDensityTokens.density.chrome, 1.75rem)),
+        h: max(chrome_min, max($StudioDensityTokens.density.chrome, 1.75rem)),
         pad_start: safe_leading,
         pad_end: safe_trailing,
         align_y: .center,
@@ -79,7 +82,7 @@ export component WorkbenchTitlebar(
                 key: "titlebar-minimize",
                 label: minimize_label,
                 icon: $Icons.minus,
-                w: 40dp,
+                w: control_width,
                 h: 1fr,
             ) {
                 on activate => emit self::minimize()
@@ -88,7 +91,7 @@ export component WorkbenchTitlebar(
                 key: "titlebar-maximize",
                 label: maximized ? restore_label : maximize_label,
                 icon: $Icons.copy,
-                w: 40dp,
+                w: control_width,
                 h: 1fr,
             ) as export part maximize = trigger: Skin<Paint> {
                 on activate => emit self::maximize()
@@ -115,7 +118,7 @@ export component WorkbenchTitlebar(
                 key: "titlebar-close",
                 label: close_label,
                 icon: $Icons.close,
-                w: 40dp,
+                w: control_width,
                 h: 1fr,
             ) {
                 on activate => emit self::close()

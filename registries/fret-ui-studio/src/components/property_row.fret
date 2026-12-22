@@ -401,7 +401,7 @@ export component ColorField(
         if hdr {
             text(
                 t("fret-ui-studio-hdr"),
-                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.signal.hdr.accent,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
                 selectable: false,
             )
         }

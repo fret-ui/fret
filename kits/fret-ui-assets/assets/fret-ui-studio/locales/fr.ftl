@@ -330,3 +330,6 @@ fret-ui-studio-gallery-material-graph = Graphe de matériaux
 fret-ui-studio-gallery-transform = Transformation
 fret-ui-studio-gallery-focal-length = Distance focale
 fret-ui-studio-gallery-observatory = Observatoire
+
+fret-ui-studio-previous-sample = Mesure précédente
+fret-ui-studio-next-sample = Mesure suivante

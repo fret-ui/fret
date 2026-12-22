@@ -100,13 +100,9 @@ export component CommandPalette(
     event submit()
 
     state local_query: String = query
-    state offset: Number = 0.0
-    state reveal: String = ""
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
-    let count = len(commands ?? [])
-    let page = floor(176dp / max($StudioDensityTokens.density.row, 1.05rem + 2px))
 
     col(
         w: .fit,
@@ -202,7 +198,6 @@ export component CommandPalette(
                     176dp,
                 ),
                 axis: .y,
-                ensure_visible_key: reveal,
                 overscroll: .contain,
                 focusable: false,
             )
@@ -252,23 +247,8 @@ export component CommandPalette(
                         }
                     }
                 }
-                if virtualized || count > page {
-                    stack(size: 100%, hit: .passthrough) @portal(to: &results) {
-                        StudioCollectionScrollBar(
-                            label: palette_label,
-                            count: count,
-                            native_viewport: virtualized,
-                            page: page,
-                            offset: offset,
-                        ) {
-                            on change(next) => {
-                                set offset = next
-                                set reveal = f"command-{round(
-                                    next * (count - 1) / max(1.0, count - page),
-                                ):.0}"
-                            }
-                        }
-                    }
+                stack(size: 100%, hit: .passthrough) @portal(to: &results) {
+                    StudioCollectionScrollBar(label: palette_label)
                 }
             }
         }

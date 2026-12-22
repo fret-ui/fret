@@ -98,7 +98,7 @@ component ToolCaption(
                     a11y_label: shortcut_name(binding),
                     a11y: binding.chord.key == "" ? .decorative : .auto,
                     direction: .ltr,
-                    color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
+                    color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                     selectable: false,
                 )
             }
@@ -134,6 +134,7 @@ component ToolButton(
         ...root,
         disabled: item.disabled,
         a11y_label: item.label,
+        a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
@@ -174,6 +175,7 @@ component ToolToggle(
             align_y: .center,
             skin: ToolItemSkin(selected: selected, compact: compact),
             a11y_label: item.label,
+            a11y_description: item.shortcut,
             a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
         ) as export part trigger: Skin<Paint> {
             ToolCaption(
@@ -369,6 +371,7 @@ component OverflowCheckbox(
         close_on_select: true,
         disabled: item.disabled,
         a11y_label: item.label,
+        a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
         on click => emit self::activate()
@@ -407,6 +410,7 @@ component OverflowRadio(
         host_owned_group: true,
         disabled: item.disabled,
         a11y_label: item.label,
+        a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
         on click => emit self::activate()
@@ -441,6 +445,7 @@ component OverflowTool(
         item_key: item.id,
         disabled: item.disabled,
         a11y_label: item.label,
+        a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
         on select => emit self::activate()

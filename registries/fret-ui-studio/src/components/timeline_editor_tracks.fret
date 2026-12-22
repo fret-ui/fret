@@ -24,6 +24,9 @@ export(package) component TimelineHitTarget(
 
     frame(...root, focusable: focusable) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
+        when .pressed && !.disabled && !.focus_visible {
+            outline: { width: 1px, offset: -1px, color: $StudioTokens.accent.text }
+        }
     }
 }
 
@@ -241,6 +244,9 @@ component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout,
             }
         }
         on press => emit self::activate()
+        when .pressed && !.disabled && !.focus_visible {
+            outline: { width: 1px, offset: -1px, color: $StudioTokens.accent.text }
+        }
         icon(
             collapsed ? $Icons.chevron_right : $Icons.chevron_down,
             size: $StudioTokens.control.icon_size_small,
@@ -314,6 +320,10 @@ export component DopeSheet(
                         offset_y: track.top,
                         border_bottom_width: $StudioTokens.border.divider_width,
                         border_bottom_color: $StudioTokens.border.hairline,
+                        border_start: {
+                            width: 2px,
+                            color: track.selected ? $StudioTokens.accent.text : #0000,
+                        },
                         bg: row_bg,
                     ) {
                         TimelineHitTarget(

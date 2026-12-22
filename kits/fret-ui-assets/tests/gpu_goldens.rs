@@ -304,3 +304,6 @@ export component Scene() {
         save_fixture_capture(&capture.image, file);
     }
 }
+
+#[path = "fixtures/enterprise_dashboard.rs"]
+mod enterprise_dashboard;

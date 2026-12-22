@@ -282,13 +282,21 @@ state hex: String = ""
         None
     };
     settle(&mut ui);
-    let [layer]: [Layer; 1] = ui
-        .tree
-        .surface_layers(ui.root())
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
+    let mut layers = ui.tree.surface_layers(ui.root());
+    let layer: Layer = layers.next().expect("opened overlay");
     assert_eq!(layer.kind, kind, "{panel_key}");
+    if let Some(scrollbar) = layers.next() {
+        assert_eq!(panel_key, "context_panel");
+        assert_eq!(scrollbar.kind, LayerKind::Persistent);
+        assert_eq!(scrollbar.parent_layer, Some(layer.root));
+        assert!(
+            ui.tree
+                .find_by_key(scrollbar.root, "studio_collection_scroll_bar")
+                .is_some()
+        );
+    }
+    assert!(layers.next().is_none(), "unexpected layer in {panel_key}");
+    drop(layers);
     if matches!(panel_key, "menu_panel" | "context_panel") {
         assert_eq!(ui.mounted().unwrap().part(layer.root), Some("content"));
     } else if !panel_key.is_empty() {

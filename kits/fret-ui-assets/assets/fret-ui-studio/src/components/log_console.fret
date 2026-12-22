@@ -249,9 +249,7 @@ export component LogConsole(
                     }
                 }
                 if has_selection {
-                    for match_row, index in entries key (
-                        match_row.id == 0u64 ? f"index-{index}" : f"id-{match_row.id}"
-                    ) {
+                    for match_row, index in entries key match_row.id {
                         if log_selected(match_row, index, current, controlled, fallback, levels) {
                             LogDetailsToggle(
                                 open: expanded,
@@ -441,9 +439,7 @@ export component LogConsole(
                                         // the empty state has a full line to itself, even without counts.
                                         flow(w: 1fr, dir: .row, wrap: true, align_y: .stretch) {
                                             if !show_empty {
-                                                for entry, index in entries key (
-                                                    entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
-                                                ) {
+                                                for entry, index in entries key entry.id {
                                                     if log_visible(entry.level, levels) {
                                                         let offset = index % 16
                                                         LogScan(
@@ -455,7 +451,7 @@ export component LogConsole(
                                                             step: -1,
                                                             limit: collapse ? offset : 0,
                                                         ) {
-                                                            fill result(previous) {
+                                                            fill result(repeats: previous) {
                                                                 if previous == 0 {
                                                                     LogScan(
                                                                         rows: entries,
@@ -465,8 +461,13 @@ export component LogConsole(
                                                                         index: index,
                                                                         step: 1,
                                                                         limit: collapse ? 15 - offset : 0,
+                                                                        selected: current,
+                                                                        fallback: controlled ? -1 : fallback,
                                                                     ) {
-                                                                        fill result(following) {
+                                                                        fill result(
+                                                                            repeats: following,
+                                                                            selected: group_selected,
+                                                                        ) {
                                                                             let repeats = max(
                                                                                 1,
                                                                                 entry.repeats,
@@ -474,10 +475,13 @@ export component LogConsole(
 
                                                                             LogSelection(
                                                                                 entry: entry,
-                                                                                selected: current == entry.id && (
-                                                                                    entry.id != 0u64 || (
-                                                                                        !controlled && index == fallback
-                                                                                    )
+                                                                                selected: group_selected || log_selected(
+                                                                                    entry,
+                                                                                    index,
+                                                                                    current,
+                                                                                    controlled,
+                                                                                    fallback,
+                                                                                    levels,
                                                                                 ),
                                                                                 w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
                                                                             ) {
@@ -566,9 +570,7 @@ export component LogConsole(
                         }
                     }
                 } else {
-                    for entry, index in entries key (
-                        entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
-                    ) {
+                    for entry, index in entries key entry.id {
                         if log_selected(entry, index, current, controlled, fallback, levels) {
                             StudioScrollArea(label: details_view_label, h: 1fr) {
                                 fill {

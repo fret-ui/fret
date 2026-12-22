@@ -1,0 +1,503 @@
+@fret(1)
+import {
+    Badge,
+    Button,
+    ButtonGroup,
+    Checkbox,
+    CommandPalette,
+    DataTable,
+    DataTableRow,
+    Dialog,
+    Kbd,
+    MetricTile,
+    SearchInput,
+    SegmentedControl,
+    Select,
+    Tabs,
+    Tag,
+    ToastViewport,
+    Tooltip,
+} from "@fret_ui/app"
+
+import { AppDensityTokens, AppTokens, dark, light, high_contrast } from "@fret_ui/app/themes"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+extern readonly task_rows: VirtualAdapter<DataTableRow> = "enterprise.tasks"
+
+extern command_open: Bool = "enterprise.commands.open"
+
+action open_commands() = "enterprise.open_commands"
+
+keymap WorkbenchShortcuts {
+    @shortcut("Ctrl+K", open_commands, allow_in_text_input: true)
+}
+
+theme dashboard_toolbar for AppDensityTokens {
+    control {
+        tab_height = 33dp
+        segment_height = 28dp
+    }
+}
+
+skin Muted {
+    color: $AppTokens.text.secondary
+    font_size: $AppTokens.font.size_sm
+}
+
+skin TaskColumns(compact: Bool) {
+    w: 100%
+    h: 36dp
+    align_y: .center
+    pad_x: 12dp
+    gap: 10dp
+    cols: [26dp, minmax(0dp, 2.25fr), 110dp, minmax(0dp, 1fr), 94dp, 88dp]
+    when compact { cols: [24dp, minmax(0dp, 1fr), 92dp, 52dp] }
+}
+
+component NavigationItem(label: String, glyph: AssetRef<Icon>, slim: Bool, active: Bool) wraps headless::Button {
+    event activate()
+    row(
+        key: label,
+        w: 100%,
+        h: 36dp,
+        pad_x: slim ? 0dp : 10dp,
+        gap: 10dp,
+        align_x: slim ? .center : .start,
+        align_y: .center,
+        radius: $AppTokens.radius.sm,
+        bg: active ? $AppTokens.accent.selection_subtle : #0000,
+        a11y_label: label,
+        aria_pressed: active,
+    ) as part trigger {
+        on click => emit self::activate()
+        when .hover && !active { bg: $AppTokens.surface.hover }
+        when .pressed { bg: $AppTokens.surface.pressed }
+        when .focus_visible {
+            outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+        }
+        Icon(glyph: glyph, size: 16dp, color: null, a11y: .decorative)
+        if !slim {
+            text(label, truncate: true, selectable: false)
+        }
+    }
+}
+
+component TaskCheck(checked: Bool, label: String) wraps headless::Checkbox {
+    event change()
+    row &trigger(
+        w: 24dp,
+        h: 32dp,
+        align_x: .center,
+        align_y: .center,
+        value: checked,
+        a11y_label: label,
+        pad: 0dp,
+    ) as part trigger {
+        on click => emit self::change()
+        when .hover { bg: $AppTokens.surface.hover }
+        when .pressed { bg: $AppTokens.surface.pressed }
+        when .focus_visible {
+            outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+        }
+        frame(
+            size: 15dp,
+            radius: $AppTokens.radius.xs,
+            border: { width: 1px, color: $AppTokens.border.strong },
+            hit: .none,
+            a11y: .decorative,
+        ) @visual_from(&trigger, .checked) {
+            when .checked { bg: $AppTokens.accent.selection_subtle }
+            if checked {
+                Icon(
+                    glyph: $Icons.check,
+                    size: 13dp,
+                    color: $AppTokens.accent.selection_mark,
+                    a11y: .decorative,
+                    hit: .none,
+                )
+            }
+        }
+    }
+}
+
+component TaskCells(task: DataTableRow, selected: Bool, compact: Bool) {
+    event select()
+    grid(skin: TaskColumns(compact: compact)) {
+        TaskCheck(checked: selected, label: f"Select {task.cells[0].label}") {
+            on change => emit self::select()
+        }
+        row(w: 1fr, align_y: .center, gap: 10dp, role: .cell) {
+            if !compact {
+                text(
+                    task.cells[0].label,
+                    skin: Muted,
+                    font_numeric: .tabular,
+                    direction: .ltr,
+                    selectable: true,
+                )
+            }
+            text(task.cells[1].label, w: 1fr, max_lines: 1, truncate: true, selectable: false)
+        }
+        Badge(
+            label: task.cells[2].label,
+            role: .cell,
+            dot: true,
+            tone: match task.cells[2].label {
+                "Complete" => .Success,
+                "In review" => .Info,
+                "Blocked" => .Warning,
+                _ => .Neutral,
+            },
+        )
+        if !compact {
+            text(
+                task.cells[3].label,
+                w: 1fr,
+                skin: Muted,
+                role: .cell,
+                truncate: true,
+                selectable: false,
+            )
+            text(task.cells[4].label, skin: Muted, role: .cell, selectable: false)
+        }
+        text(
+            task.cells[5].label,
+            direction: .ltr,
+            text_align: .end,
+            font_numeric: .tabular,
+            role: .cell,
+            selectable: true,
+        )
+    }
+}
+
+component TaskEditor(inout open: Bool = false) {
+    state tab: RowKey? = 1u64
+    state owner: RowKey? = 1u64
+    Dialog(
+        w: .fit,
+        open <=>? open,
+        title: "Edit task",
+        description: "Manage ownership and notifications for this work item.",
+        trigger_label: "Edit task",
+        show_cancel: true,
+        show_confirm: true,
+    ) {
+        fill body {
+            col(w: 100%, h: .fit, gap: 16dp) {
+                Tabs(
+                    label: "Task settings",
+                    variant: .Underline,
+                    selected <=> tab,
+                    items: [{ id: 1u64, label: "Assignment" }, { id: 2u64, label: "Activity" }],
+                )
+                if tab == 1u64 {
+                    Select(
+                        label: "Assignee",
+                        value <=> owner,
+                        options: [
+                            { id: 1u64, label: "Maya Chen" },
+                            { id: 2u64, label: "Jordan Lee" },
+                            { id: 3u64, label: "Avery Patel" },
+                        ],
+                    )
+                    Checkbox(label: "Notify the current owner", checked: true)
+                    Tooltip(
+                        trigger_label: "Assignment policy",
+                        message: "The assignee can update the due date and status.",
+                    )
+                } else {
+                    text(
+                        "Maya Chen updated the task status yesterday.",
+                        skin: Muted,
+                        selectable: true,
+                    )
+                }
+                ToastViewport(tone: .Success, w: 100%)
+            }
+        }
+    }
+}
+
+export component Scene() {
+    state palette: Int = 0
+    state collapsed: Bool = false
+    state page: Int = 0
+    state grouping: RowKey? = 1u64
+    state team: RowKey? = 1u64
+    state selected: RowKey? = 3u64
+    state search: String = ""
+    state editor_open: Bool = false
+    state show_priority: Bool = true
+    let compact = 100vw < 800dp
+    let slim = collapsed || compact
+
+    row(
+        w: 100vw,
+        h: 100vh,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) @theme(apply: palette == 1 ? light : palette == 2 ? high_contrast : dark) {
+        col(
+            w: slim ? 52dp : 208dp,
+            h: 100%,
+            pad: slim ? 6dp : 12dp,
+            gap: 6dp,
+            bg: $AppTokens.surface.raised,
+            border_end: { width: 1px, color: $AppTokens.border.subtle },
+            role: .navigation,
+            a11y_label: "Workspace navigation",
+        ) {
+            row(w: 100%, h: 42dp, gap: 8dp, align_y: .center, align_x: slim ? .center : .start) {
+                frame(
+                    size: 24dp,
+                    radius: $AppTokens.radius.sm,
+                    bg: $AppTokens.accent.selection_subtle,
+                ) {
+                    Icon(
+                        glyph: $Icons.layers,
+                        size: 15dp,
+                        color: null,
+                        anchor: .center,
+                        a11y: .decorative,
+                    )
+                }
+                if !slim {
+                    text("Northstar", font_weight: 650, selectable: false)
+                }
+            }
+            if !slim {
+                text("Workspace", skin: Muted, pad_start: 10dp, selectable: false)
+            }
+            NavigationItem(label: "Overview", glyph: $Icons.home, slim: slim, active: page == 0) {
+                on activate => set page = 0
+            }
+            NavigationItem(label: "Tasks", glyph: $Icons.check, slim: slim, active: page == 1) {
+                on activate => set page = 1
+            }
+            NavigationItem(label: "Reports", glyph: $Icons.file, slim: slim, active: page == 2) {
+                on activate => set page = 2
+            }
+            frame(w: 1dp, h: 1fr, a11y: .decorative, hit: .none)
+            if !slim {
+                text("Operations team", font_weight: 550, pad_start: 10dp, selectable: false)
+                text("Production workspace", skin: Muted, pad_start: 10dp, selectable: false)
+            }
+            if !compact {
+                NavigationItem(
+                    label: collapsed ? "Expand sidebar" : "Collapse sidebar",
+                    glyph: $Icons.menu,
+                    slim: slim,
+                    active: false,
+                ) {
+                    on activate => set collapsed = !collapsed
+                }
+            }
+        }
+        col(w: 1fr, h: 100%) {
+            row(
+                w: 100%,
+                h: 54dp,
+                pad_x: compact ? 12dp : 24dp,
+                gap: 8dp,
+                align_y: .center,
+                border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+            ) {
+                if !compact {
+                    text("Operations / Workbench", skin: Muted, w: 1fr, selectable: false)
+                }
+                SearchInput(
+                    w: compact ? 1fr : 230dp,
+                    query <=> search,
+                    label: "Search workspace",
+                    placeholder: "Search workspace",
+                ) {
+                    on submit => set command_open = true
+                }
+                CommandPalette(
+                    w: .fit,
+                    open <=> command_open,
+                    query <=> search,
+                    trigger_label: "Open commands",
+                    title: "Workspace commands",
+                    show_close: true,
+                    results_height: 180,
+                    items: [
+                        { id: 1u64, label: "Open tasks", detail: "Operations workbench" },
+                        { id: 2u64, label: "Edit selected task", detail: "Update assignment" },
+                        { id: 3u64, label: "Show reports", detail: "Workspace performance" },
+                    ],
+                ) {
+                    fill trigger {
+                        Kbd(label: "Ctrl+K")
+                    }
+                    on open => set command_open = true
+                    on select(key) => {
+                        set command_open = false
+                        if key == 2u64 {
+                            set editor_open = true
+                        }
+                        if key == 1u64 {
+                            set page = 1
+                        }
+                        if key == 3u64 {
+                            set page = 2
+                        }
+                    }
+                }
+                Button(
+                    label: palette == 0 ? "Dark" : palette == 1 ? "Light" : "Contrast",
+                    variant: .Outline,
+                    size: .Sm,
+                ) {
+                    on activate => set palette = (palette + 1) % 3
+                }
+            }
+            col(w: 100%, h: 1fr, pad: compact ? 12dp : 24dp, gap: compact ? 12dp : 18dp) {
+                row(w: 100%, align_y: .center, gap: 8dp) {
+                    col(w: 1fr, gap: 3dp) {
+                        text(
+                            page == 1 ? "Tasks workbench" : page == 2 ? "Operations reports" : "Operations overview",
+                            w: 100%,
+                            truncate: true,
+                            font_size: compact ? $AppTokens.font.size_xl : $AppTokens.font.size_3xl,
+                            font_weight: 650,
+                            selectable: false,
+                        )
+                        text("Delivery and team capacity", skin: Muted, selectable: false)
+                    }
+                    TaskEditor(open <=> editor_open)
+                }
+                grid(w: 100%, cols: compact ? [1fr, 1fr] : [1fr, 1fr, 1fr, 1fr], gap: 10dp) {
+                    MetricTile(label: "Completed", value: "8,462", detail: "+12.4% this month")
+                    MetricTile(label: "In progress", value: "1,206", detail: "Across 14 teams")
+                    MetricTile(label: "Blocked", value: "332", detail: "46 need review")
+                    MetricTile(
+                        label: "Median cycle",
+                        value: "3.8 days",
+                        detail: "Down from 4.2 days",
+                    )
+                }
+                col(w: 100%, gap: 8dp) {
+                    row(w: 100%, align_y: .center, gap: 8dp) {
+                        text(
+                            "Tasks",
+                            w: 1fr,
+                            text_align: .start,
+                            font_size: $AppTokens.font.size_xl,
+                            font_weight: 650,
+                            selectable: false,
+                        )
+                        text(
+                            "10,000 work items",
+                            skin: Muted,
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: true,
+                        )
+                    }
+                    flow(w: 100%, wrap: true, gap: 8dp, align_y: .center)
+                        @theme(apply: dashboard_toolbar) {
+                        Tabs(
+                            key: "task-filter-tabs",
+                            w: .fit,
+                            gap: 0dp,
+                            label: "Task views",
+                            variant: .Underline,
+                            items: [
+                                { id: 1u64, label: "All tasks" },
+                                { id: 2u64, label: "My team" },
+                                { id: 3u64, label: "Recent" },
+                            ],
+                        )
+                        SegmentedControl(
+                            key: "task-grouping",
+                            label: "Group tasks",
+                            selected <=> grouping,
+                            items: [{ id: 1u64, label: "List" }, { id: 2u64, label: "Group" }],
+                        )
+                        Select(
+                            key: "task-filter-team",
+                            label: "Team",
+                            show_label: false,
+                            value <=> team,
+                            w: compact ? 114dp : 148dp,
+                            options: [
+                                { id: 1u64, label: "All teams" },
+                                { id: 2u64, label: "Platform" },
+                                { id: 3u64, label: "Data" },
+                            ],
+                        )
+                        if show_priority {
+                            Tag(
+                                label: "Any priority",
+                                key: "task-filter-priority",
+                                h: 36dp,
+                                font_size: $AppTokens.font.size_sm,
+                            )
+                        }
+                        ButtonGroup(key: "task-actions", label: "Task actions", attached: true) {
+                            Button(label: "View", variant: .Outline) {
+                                on activate => set show_priority = !show_priority
+                            }
+                            Button(label: "Export", variant: .Outline) {
+                                on activate => set editor_open = true
+                            }
+                        }
+                    }
+                    DataTable(
+                        label: "Work items",
+                        adapter: task_rows,
+                        selected: selected,
+                        row_height: 36,
+                        viewport_height: compact ? 324 : 432,
+                        scroll_axis: .Vertical,
+                        show_header: false,
+                    ) {
+                        on select(id) => set selected = id
+                        fill columns {
+                            grid(skin: TaskColumns(compact: compact)) {
+                                text("", a11y: .decorative, selectable: false)
+                                text(
+                                    "Work item",
+                                    skin: Muted,
+                                    role: .columnheader,
+                                    selectable: false,
+                                )
+                                text("Status", skin: Muted, role: .columnheader, selectable: false)
+                                if !compact {
+                                    text(
+                                        "Assignee",
+                                        skin: Muted,
+                                        role: .columnheader,
+                                        selectable: false,
+                                    )
+                                    text(
+                                        "Priority",
+                                        skin: Muted,
+                                        role: .columnheader,
+                                        selectable: false,
+                                    )
+                                }
+                                text(
+                                    "Effort",
+                                    skin: Muted,
+                                    text_align: .end,
+                                    role: .columnheader,
+                                    selectable: false,
+                                )
+                            }
+                        }
+                        fill cell(row: task) {
+                            TaskCells(task: task, selected: selected == task.id, compact: compact) {
+                                on select => set selected = selected == task.id ? null : task.id
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

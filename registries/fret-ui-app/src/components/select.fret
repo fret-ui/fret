@@ -215,6 +215,7 @@ component SelectControl<K>(
 
 export component Select<K>(
     label: String = t("fret-ui-app-option"),
+    show_label: Bool = true,
     inout value: K? = null,
     options: List<ChoiceItem> = [],
     items: List<String> = [],
@@ -237,7 +238,7 @@ export component Select<K>(
 ) {
     event dismiss()
     Field(
-        label: label,
+        label: show_label ? label : "",
         description: description,
         error: error,
         disabled: disabled,

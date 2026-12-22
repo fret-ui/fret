@@ -394,8 +394,6 @@ export component TreeOutliner(
     event drop(sources: List<RowKey>, target: RowKey, zone: String)
     event toggle(key: RowKey, checked: Bool)
 
-    state scroll_percent: Number = 0.0
-    state reveal: String = ""
     let suspended = loading || empty
 
     col &outliner(
@@ -527,34 +525,20 @@ export component TreeOutliner(
                         a11y: .decorative,
                         opacity: show_guides ? 1.0 : 0.0,
                     ) as part indent {}
-                    scroll_view(
+                    scroll_view &rows(
                         skin: StudioScrollViewportSkin,
                         w: 1fr,
                         h: 100%,
                         axis: .y,
-                        ensure_visible_key: reveal,
                         overscroll: .contain,
                         bg: $StudioTokens.surface.track,
                         key: "rows",
                         focusable: false,
                         aria_busy: loading,
-                    ) as export part viewport: Skin<Paint> {
+                    )
+                        as export part viewport: Skin<Paint>
+                        @portal_host(space: .local, clip: .surface, modal: .surface) {
                         stack(w: 1fr, h: .fit) {
-                            // Map a normalized scrollbar position to one viewport-sized
-                            // reveal rectangle within the measured virtual canvas.
-                            col(w: 1px, h: 100%, anchor: .top_end, hit: .none) {
-                                frame(h: scroll_percent > 0 ? fr(scroll_percent) : 0px, w: 1px)
-                                frame(
-                                    key: f"tree-page-{scroll_percent}",
-                                    h: view_height,
-                                    w: 1px,
-                                    hit: .none,
-                                )
-                                frame(
-                                    h: scroll_percent < 100 ? fr(100.0 - scroll_percent) : 0px,
-                                    w: 1px,
-                                )
-                            }
                             if loading {
                                 col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
                                     slot loading {
@@ -588,17 +572,9 @@ export component TreeOutliner(
                                 ) as export part content: Skin<Layout, Paint>
                             }
                         }
-                    }
-                    if !suspended {
-                        StudioCollectionScrollBar(
-                            label: label,
-                            count: 100,
-                            page: 0.0,
-                            offset: scroll_percent,
-                        ) {
-                            on change(next) => {
-                                set scroll_percent = next
-                                set reveal = f"tree-page-{next}"
+                        if !suspended {
+                            stack(size: 100%, hit: .passthrough) @portal(to: &rows) {
+                                StudioCollectionScrollBar(label: label, visibility: "hover")
                             }
                         }
                     }

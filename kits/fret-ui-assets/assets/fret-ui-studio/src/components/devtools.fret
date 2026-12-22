@@ -58,6 +58,7 @@ component DevToolsElementSelect(
         align_y: .center,
         skin: StudioSelectionSkin(selected: node.selected),
         a11y_label: label,
+        aria_pressed: node.selected,
         a11y_description: description,
         tab_index: tab_index,
         focusable: focusable,
@@ -153,15 +154,19 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
     state expanded: Bool = false
     state selected: Bool = false
 
-    devtools_element(w: 1fr, h: $StudioDensityTokens.density.row) {
+    devtools_element(
+        w: 1fr,
+        h: max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4 + 2dp),
+    ) {
         row &item(
             w: 1fr,
-            h: $StudioDensityTokens.density.row,
+            h: 100%,
             align_y: .center,
             gap: $StudioTokens.space.xs,
             pad_start: min(depth, 12) * 8dp,
             skin: StudioSelectionSkin(selected: selected),
             a11y_role: .tree_item,
+            aria_selected: selected,
             a11y_label: label,
         ) as export part item: Skin<Paint> {
             if branch {
@@ -201,6 +206,7 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                 focusable: true,
                 hit: .opaque,
                 a11y_label: label,
+                aria_pressed: selected,
             ) {
                 on activate => emit devtools_select_element()
                 fill {
@@ -494,7 +500,12 @@ export component DevTools(
                             label: t("fret-ui-studio-reset-state"),
                             disabled: !can_reset_state,
                         ) {
-                            on activate => emit self::hard_reset_state()
+                            on activate => {
+                                if previews == null {
+                                    set local_previews = [false, false, false, false]
+                                }
+                                emit self::hard_reset_state()
+                            }
                         }
                     }
                     scroll_view(

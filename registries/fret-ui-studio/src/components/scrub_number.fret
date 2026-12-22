@@ -74,6 +74,7 @@ export(package) component ScrubEditor(
     placeholder: String,
     compact: Bool = false,
     invalid: Bool = false,
+    mixed: Bool = false,
     ...root: Props<Paint, Typography, A11y>,
 ) {
     text_input(
@@ -86,6 +87,7 @@ export(package) component ScrubEditor(
         a11y_label: label,
         a11y_description: reason,
         placeholder: placeholder,
+        aria_valuetext: mixed ? t("fret-ui-studio-mixed") : null,
     )
 }
 
@@ -242,6 +244,9 @@ export(package) component ScrubField<Value>(
                             a11y_label: accessible_name,
                             a11y_description: settings.reason,
                             placeholder: settings.placeholder,
+                            aria_valuetext: is_provided(value) && value == null ? t(
+                                "fret-ui-studio-mixed",
+                            ) : null,
                         ) as export part input: Skin<Paint, Typography> {
                             when invalid && !joined { border_color: $StudioTokens.status.danger }
                         }

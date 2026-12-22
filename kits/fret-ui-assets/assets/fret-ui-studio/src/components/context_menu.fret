@@ -648,12 +648,6 @@ export component ContextMenu(
     event check(request: MenuCheckRequest)
     event dismiss()
 
-    state offset: Number = 0.0
-    state reveal: String = ""
-    let count = len(plugin_menus) + len(items)
-    // Use entry indices only for keyed reveal. The portal viewport supplies overflow.
-    let page = 1.0
-
     col(
         w: .fit,
         ...root,
@@ -683,7 +677,6 @@ export component ContextMenu(
             axis: .y,
             overscroll: .contain,
             focusable: false,
-            ensure_visible_key: reveal,
             w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
             h: clamp(0dp, .fit, 296dp),
             skin: StudioMenuViewportSkin,
@@ -732,20 +725,8 @@ export component ContextMenu(
                     on check(request) => emit self::check(request)
                 }
             }
-            if count > 1 || len(presentations) > 0 {
-                stack(size: 100%, hit: .passthrough) @portal(to: &panel) {
-                    StudioCollectionScrollBar(
-                        label: label,
-                        count: max(2, count),
-                        page: page,
-                        offset: offset,
-                    ) {
-                        on change(next) => {
-                            set offset = next
-                            set reveal = f"entry-{round(next * (count - 1) / max(1.0, count - page)):.0}"
-                        }
-                    }
-                }
+            stack(size: 100%, hit: .passthrough) @portal(to: &panel) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }

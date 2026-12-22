@@ -193,16 +193,8 @@ export component StudioScrollArea(
     }
 }
 
-// Pooled rows and menu options must stay inside their owner's part boundary.
-// A sibling ScrollBar requests a keyed reveal without taking ownership of the rows.
-export(package) component StudioCollectionScrollBar(
-    label: String,
-    native_viewport: Bool = false,
-    count: Int,
-    page: Number,
-    offset: Number,
-) wraps headless::ScrollBar {
-    event change(value: Number)
+// The enclosing local portal targets the actual viewport, including pooled collections.
+export(package) component StudioCollectionScrollBar(label: String, visibility: String = "always") wraps headless::ScrollBar {
     frame(
         key: "studio_collection_scroll_bar",
         hit: .opaque,
@@ -210,16 +202,9 @@ export(package) component StudioCollectionScrollBar(
         h: 100%,
         anchor: .top_end,
         orientation: "vertical",
-        visibility: page == 0.0 ? "hover" : "always",
-        step: 1,
+        visibility: visibility,
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
     ) {
-        when !native_viewport {
-            content_size: count
-            viewport_size: page
-            value: offset
-        }
-        on change(next) => emit self::change(next)
         frame(
             key: "studio_scroll_area_track",
             size: 100%,
