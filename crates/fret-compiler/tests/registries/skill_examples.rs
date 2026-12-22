@@ -67,7 +67,7 @@ fn authoring_skill_is_concise_and_all_fret_examples_compile_and_verify() {
             let mut fs = MemoryPackageFs::new();
             fs.insert_text(
                 "fret.toml",
-                "[package]\nname = \"skill_example\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/main.fret\"\n",
+                "[package]\nname = \"skill_example\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/main.fret\"\n[lints]\ndead_press_on_primitive = \"deny\"\n",
             );
             fs.insert_text("src/main.fret", &source);
             let out = compile_package(&fs, "", None, &CompileOptions::default());

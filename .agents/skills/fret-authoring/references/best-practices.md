@@ -1,10 +1,10 @@
 # `@fret(1)` Layout & Modern Component Best Practices
 
-This reference is the authoritative playbook for writing and rewriting `.fret` packages and components across `@fret_ui/app`, `@fret_ui/studio`, `@fret_ui/game`, and `@fret_ui/hud`. Every pattern aligns with the frozen `@fret(1)` language specification (`docs/fret-language-spec.md`), package & ABI v1 specification (`docs/fret-pkg-abi-spec.md`), encapsulated single-pass Taffy `0.16` layout bridge, `fret-base` headless controllers, and the built-in compiler lint / preview oracle suite.
+This reference is the authoritative playbook for writing and rewriting `.fret` packages and components across `@fret_ui/app`, `@fret_ui/studio`, `@fret_ui/game`, and `@fret_ui/hud`. Every pattern aligns with the frozen `@fret(1)` language specification (`docs/fret-language-spec.md`), package & ABI v1 specification (`docs/fret-pkg-abi-spec.md`), encapsulated single-pass Taffy layout bridge, `fret-base` headless controllers, and the built-in compiler lint / preview oracle suite.
 
 ---
 
-## 1. Layout Constitution (6 Topologies, Single-Slot `Size`, Overlays & Queries)
+## 1. Layout Constitution (7 Topologies, Single-Slot `Size`, Overlays & Queries)
 
 ### Choose the Right Flat Container Primitive
 Avoid React/HTML-style wrapper stacks (`div` inside `div`). Extra wrapper nodes bloat per-node memory and knock simple cards/buttons off the `fs_simple` GPU fast path.
@@ -18,6 +18,7 @@ Avoid React/HTML-style wrapper stacks (`div` inside `div`). Extra wrapper nodes 
 | Overlapping visual layers (focus overlays, badges, canvas + HUD) | `stack` | Manual absolute coordinates everywhere |
 | Single-child styled / clipped frame | `frame` | Wrapping a single child in a full flex `row`/`col` |
 | Scrollable viewport | `scroll_view` | Putting scroll properties on non-scrolling primitives |
+| Variable-height masonry cards | `grid_lanes(cols: [1fr, 1fr])` | Padding every card to the tallest one |
 | Transparent semantic / conditional wrapper | `display: .contents` | Adding an extra layout box just to group children |
 
 ### Single-Slot `Size` Algebra & Overflow Hygiene
@@ -260,6 +261,20 @@ fn option_aria(label: String, chosen: Bool) -> String {
     chosen ? f"{label} (selected)" : label
 }
 
+component OptionButton(item: OptionItem, tone: PillTone, chosen: Bool) wraps headless::Button {
+    event choose()
+    row(
+        w: .fill,
+        align_y: .center,
+        skin: OptionRowSkin(tone: tone, chosen: chosen),
+        disabled: item.disabled,
+        a11y_label: option_aria(item.label, chosen),
+    ) as export part trigger: Skin<Paint> {
+        on press => emit self::choose()
+        text(item.label, w: 1fr, truncate: true, selectable: false)
+    }
+}
+
 export component OptionStackDemo() {
     state active_key: RowKey = 1u64
     state draft: AccountDraft = { username: "ada", api_token: "tok-demo" }
@@ -267,6 +282,7 @@ export component OptionStackDemo() {
         items: [
             { id: 1u64, label: "Primary", disabled: false },
             { id: 2u64, label: "Archive", disabled: true },
+            { id: 3u64, label: "Secondary", disabled: false },
         ],
         draft: draft,
         active_key <=> active_key,
@@ -297,15 +313,8 @@ export component OptionStack(
             }
         }
         for item in items key item.id {
-            row(
-                w: 1fr,
-                align_y: .center,
-                skin: OptionRowSkin(tone: tone, chosen: active_key == item.id),
-                disabled: item.disabled,
-                a11y_label: option_aria(item.label, active_key == item.id),
-            ) as export part row_surface: Skin<Paint> {
-                on press => emit write_intent(active_key, item.id)
-                text(item.label, w: 1fr, truncate: true, selectable: false)
+            OptionButton(item: item, tone: tone, chosen: active_key == item.id) {
+                on choose => emit write_intent(active_key, item.id)
             }
         }
     }
@@ -315,7 +324,7 @@ export component OptionStack(
 ### Package Manifests (`fret.toml`), `[lints]` & Mod Compatibility
 - Root every package with exact lowercase `fret.toml` (`role = "library" | "app" | "mod"`). Libraries cannot export public `extern`/`action` bindings (`E109`); Mods cannot declare `Secret` types or escape `MountProfile` budgets (`E507`).
 - Configure team-wide rules via `[workspace.lints]` and per-package overrides in `[lints]` (`allow | warn | deny | forbid`, optional `priority`). Hard errors `E1xx`–`E6xx` can never be weakened.
-- Treat `as export part <name>: Skin<...>` and exported `tokens` (including `DiscreteEnum` token schemas) as public Mod ABI, checked before release by `fret-compiler::diff_app_abi` (`fret semver-check` in Wave 4 CLI):
+- Treat `as export part <name>: Skin<...>` and exported `tokens` (including `DiscreteEnum` token schemas) as public Mod ABI, checked before release by `fret_compiler::diff_app_abi` (`fret semver-check`):
   - `mod_breaking_part_removed`: removing or renaming an `export part` (at mount, any Mod that actually overrides that removed part degrades via `W601` graceful skip).
   - `mod_breaking_cap_narrowed`: narrowing a part's capability mask (at mount, any Mod whose override requires a removed capability triggers `W602` whole-Mod rollback).
   - `mod_breaking_token_abi`: removing or retyping an exported token or its `DiscreteEnum` token ABI (at mount, any Mod importing that token triggers `E612` whole-Mod rollback).
@@ -328,18 +337,26 @@ export component OptionStack(
 | --- | --- | --- | --- |
 | Writing CSS selectors, `style (.cls)`, `layer`, or `@style-facts` | Legacy CSS syntax does not exist in `@fret(1)` | Use pure-static `skin` + `when .hover && !.disabled` + `@theme` | `E101` |
 | Using `visible: false` / `display: .none` when only hiding from screen readers (or vice versa) | `visible: false` hides painting; screen-reader hiding is orthogonal | Use `a11y: .decorative` for visible decorative chrome (hides from AccessKit/focus only, paints normally); use `visible: false` / `display: .none` to hide visuals | Spec §3.2 |
-| Combining `min-width` / `width` / `max-width` or `flex-direction` | `@fret(1)` has single-slot `w`/`h` and explicit topology primitives | Pick `row`/`col`/`flow`/`grid`/`stack`/`frame` and single-slot `w: clamp(min, val, max)` or `w: 1fr` | `E101`, `layout` lints |
+| Combining `min-width` / `width` / `max-width` or `flex-direction` | `@fret(1)` has single-slot `w`/`h` and explicit topology primitives | Pick `row`/`col`/`flow`/`grid`/`grid_lanes`/`stack`/`frame` and single-slot `w: clamp(min, val, max)` or `w: 1fr` | `E101`, `layout` lints |
 | Putting `1fr`/`.fill` or `scroll_view` directly inside `.fit` | Unconstrained parent collapses or yields zero scroll range | Give the parent a definite or clamped axis (`h: clamp(0dp, .fit, 320dp)` or `h: 1fr`) | `empty_stretch_in_fit`, `unbounded_scroll_viewport` |
 | Leaving `Secret<String>` text/rich_text with intrinsic `.fit` sizing | Secret length or line count leaks through layout geometry | Prove extrinsic `w`, use single-line `truncate: true` or explicit extrinsic `h` (for multi-line), with dual-axis clipping | `E501` |
 | Publishing duplicate interactive roles on wrapper + wrapped control | Causes double announcements and duplicate Tab stops | Use `wraps headless::<Control>`, avoid redundant `role`, and keep one focus owner | `redundant_accessible_role` |
 | Dynamic gradients inside `for` loops or long `phase: .exit` animations | Exhausts `dynamic_gradient_slots` or holds detached exiting snapshots too long | Hoist static token/skin gradients and keep exit tracks brisk (`<= 260ms` UX target; lint warns `> 500ms` total) | `hot_list_dynamic_gradient`, `exit_snapshot_long_duration` |
 | Formatting integers/strings with `:.2` in `f"..."` | Precision specifiers `:.N` (`0..=18`) apply strictly to `Number | Ratio` (and their `Secret` wraps) | Pass `Number` or `Ratio` to `:.N`, or omit precision for `Int`/`u64`/`String` | `E210` |
-| Narrowing `export part` caps or retyping exported `tokens` in an App minor release | Breaks loaded Mods that target the narrowed part or import the changed token (`W602` / `E612`) | Diff App ABI before release via `diff_app_abi` (`fret semver-check` in Wave 4 CLI) | `mod_compat` lints |
+| Narrowing `export part` caps or retyping exported `tokens` in an App minor release | Breaks loaded Mods that target the narrowed part or import the changed token (`W602` / `E612`) | Diff App ABI before release via `diff_app_abi` (`fret semver-check`) | `mod_compat` lints |
 
 ---
 
 ## 5. Pre-Ship Verification Checklist for Component Rewrites
 
-1. **Format, lint & compile**: run `fret fmt <file>`, `fret check <file> --deny-warnings`, and `fret-compiler` package/ABI verification (once Wave 4 CLI completes cutover, `fret build` and `fret semver-check`).
+1. **Format, lint & compile**: run `fret fmt <file>`, `fret check <file> --deny-warnings`, and `fret-compiler` package/ABI verification (`fret build` and `fret semver-check`).
 2. **Preview & visual matrix**: `fret preview <file> --entry <Comp> --builtin --check --backend cpu --format json` across Light, Dark, High Contrast, RTL, and 2× text scale.
 3. **Official registry parity & GPU goldens**: mirror every `registries/` edit byte-for-byte into `kits/fret-ui-assets/assets/` and pass `parity`, behavioral `registries` tests, and affected Metal GPU goldens (`pixel_goldens` / `dynamic_state_goldens`) with visual PNG inspection.
+
+## Live surfaces
+
+- Check `fret check --list-lints` and `fret check --explain fixed_height_text_leaf`. Deny `-D dead_press_on_primitive` in CI. Put fixed art geometry on a centered row and keep the text intrinsic.
+- Use `corner_smoothing` for rounded silhouettes and `text_gradient` or `border_gradient` for local accents. Measure isolated `mask: .clip` and `mask: .invert` layers, `filter_blur` and `drop_shadow` at target resolution.
+- Bound sibling fades with `@scroll_scope`. Read `scroll.can_scroll_x` / `scroll.can_scroll_y` before using `scroll.progress_x` / `scroll.progress_y` for paint. Null `scroll_bounce` restores defaults. For a hard stop use a complete record with `enabled: false`.
+- Attach `@flip(duration: 140ms, mode: .redraw)` to a node outside `skin`. Keep enter, exit, keep, infinite and choreography off that node. With reduced motion the element snaps into place.
+- Extract `t("option-label")` with `fret l10n extract src/main.fret --format json`. Route by package `domain` in `Localizer::format`. For generated interfaces coalesce `StreamingCompiler` snapshots, preserve handles across `reload_bundle_streaming` and require `finish()` before shipping.

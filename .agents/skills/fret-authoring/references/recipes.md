@@ -43,25 +43,28 @@ skin ActionButtonSkin {
     }
 }
 
-export component SettingsScreen(w: Size = .fill) {
+component HistoryToggle(inout! checked: Bool) wraps headless::Toggle {
+    row(skin: ActionButtonSkin, value <=> checked, a11y_label: "Toggle export history") as part trigger {
+        text(checked ? "History included" : "History excluded", selectable: false, color: $st.text.primary)
+    }
+}
+
+component SaveButton() wraps headless::Button {
+    event activate()
+    row(skin: ActionButtonSkin, a11y_label: "Save settings") as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        text("Save", selectable: false, color: $st.text.primary)
+    }
+}
+
+export component SettingsScreen() {
     state include_history: Bool = false
 
-    col(w: w, pad: $st.space.md, gap: $st.space.sm, bg: $st.surface.card, radius: $st.radius.md)
+    col(w: 320dp, pad: $st.space.md, gap: $st.space.sm, bg: $st.surface.card, radius: $st.radius.md)
         @theme(apply: evening) {
-        row &toggle(
-            pad_x: 12dp,
-            pad_y: 8dp,
-            radius: $st.radius.md,
-            bg: $st.surface.action,
-            a11y_label: "Toggle export history",
-        ) {
-            on press => set include_history = !include_history
-            text(include_history ? "History included" : "History excluded", color: $st.text.primary)
-        }
-
-        row &save_btn(skin: ActionButtonSkin, a11y_label: "Save settings") as export part action_surface: Skin<Paint> {
-            on press => emit save(preset: "Desktop", include_history: include_history)
-            text("Save", color: $st.text.primary) as export part caption: Skin<Paint, Typography>
+        HistoryToggle &toggle(checked <=> include_history)
+        SaveButton &save_btn() {
+            on activate => emit save(preset: "Desktop", include_history: include_history)
         }
     }
 }
@@ -88,7 +91,11 @@ fn format_axis(value: Number) -> String {
     f"{percent:.2}%"
 }
 
-export component TransformWorkbench(secret_token: Secret<String>) {
+export component WorkbenchDemo() {
+    TransformWorkbench(secret_token: "demo")
+}
+
+component TransformWorkbench(secret_token: Secret<String>) {
     state lead_ratio: Ratio = 0.35
 
     col(w: 480dp, h: 240dp, pad: 12dp, gap: 6dp, split_scope: { ratio: lead_ratio, min: 120dp, max: 240dp }) {
@@ -128,6 +135,14 @@ keyframes ready_pulse {
     to { opacity: 1.0 }
 }
 
+component ChargeButton() wraps headless::Button {
+    event activate()
+    row(pad_x: 12dp, pad_y: 8dp, a11y_label: "Charge shield") as export part trigger: Skin<Paint, Motion> {
+        on press => emit self::activate()
+        rich_text(rich([span("Tap ", color: $hud.ink), span("to charge", color: $hud.accent)]), selectable: false)
+    }
+}
+
 export component ChargeHud() {
     state charge_state: ChargeState = .Charging
 
@@ -148,14 +163,11 @@ export component ChargeHud() {
             color: $hud.accent,
         )
 
-        // Production interactive HUD hold-to-confirm controls bind a `wraps headless::*` controller
-        // for hold progress, cancellation, and keyboard/gamepad activation; this minimal recipe triggers on press.
-        frame &trigger(pad_x: 12dp, pad_y: 8dp, a11y_label: "Charge shield") as export part trigger_frame: Skin<Paint, Motion> {
-            on press => {
+        ChargeButton &trigger() {
+            on activate => {
                 set charge_state = .Ready
                 emit charge()
             }
-            rich_text(rich([span("Tap ", color: $hud.ink), span("to charge", color: $hud.accent)]))
         }
     }
 }
@@ -165,10 +177,11 @@ export component ChargeHud() {
 
 ```sh
 # Frozen @fret(1) compile / format / .fretb verification (active today via fret-compiler):
-cargo test -p fret-compiler --test skill_examples
+cargo nextest run -p fret-compiler --test registries -E 'test(/^skill_examples::/)'
+cargo nextest run --manifest-path kits/Cargo.toml -p fret-cli --test skill_sync
 
-# CLI / preview commands (Wave 4 cuts `fret fmt`, `fret check`, `fret build`, and `fret preview` over to fret-compiler):
+# Keep @flip off the choreography target. Use a HoldButton for hold-to-confirm.
 fret fmt src/hud.fret --check
-fret check src/hud.fret --deny-warnings
+fret check src/hud.fret -D dead_press_on_primitive --deny-warnings
 fret preview src/hud.fret --entry ChargeHud --check --backend cpu --size 640x320 --format json --out hud.png
 ```

@@ -54,7 +54,7 @@ With the v1 CLI, run `fret check panel.fret --builtin --deny-warnings` using
 that package's pinned toolchain. Use `fret preview --check --backend cpu` for
 hostless layout, semantics, and paint oracles. The embedded provider delivers
 official packages in memory. A host can layer an authorized filesystem provider
-ahead of it for development. [Cutover plan](plans/23-fret-v1-cutover.md)
+ahead of it for development.
 
 ## Tier 2: Wrap a headless controller
 
@@ -99,7 +99,7 @@ component ActionButton(label: String, ...root: Props<Layout, Paint>) wraps headl
         skin: ActionButtonSkin(),
         align_y: .center,
         a11y_label: label,
-    ) as export part surface: Skin<Paint> {
+    ) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, selectable: false) as export part caption: Skin<Paint, Typography>
     }
@@ -155,13 +155,18 @@ caller's pass. The host also owns clocks, windows, and platform services.
 [Vertex-pulling test](../crates/fret-wgpu/tests/support/feathered_wires.rs) |
 [Slot recording example](../crates/fret-host/examples/phantom_hud/gpu.rs)
 
+Use `grid_lanes` for masonry. Keep `@flip` on nodes outside skins and choreography.
+For scroll fades, scope sibling paint reads with `@scroll_scope`. Keep translation in
+`t(...)` and route by package `domain` in `Localizer`. See [engineering guidance](best-practices.md).
+
 ## Validation checklist
 
 - `cargo nextest run -p fret-compiler --test registries ai_eval_references::` formats and
   compiles the cookbook's Fret examples and verifies their `.fretb` envelopes.
-- `cargo test -p fret-compiler --test registries skill_examples::` covers source examples,
+- `cargo nextest run -p fret-compiler --test registries -E 'test(/^skill_examples::/)'` covers source examples,
   formatting idempotence, compilation, and `.fretb` envelope verification.
-- With the v1 CLI, use `fret check <file.fret> --deny-warnings` for source and
+- `cargo nextest run --manifest-path kits/Cargo.toml -p fret-cli --test skill_sync` replays activation.
+- Use `fret check <file.fret> -D dead_press_on_primitive --deny-warnings` for source and
   manifest contracts and `fret preview <file.fret> --check --backend cpu` for
   mounted hostless output.
 - `cargo nextest run -p fret-devtools --test cookbook_skins --test custom_control_lifecycle`

@@ -1,0 +1,187 @@
+# `@fret(1)` App, Studio, and Game HUD Recipes
+
+All recipes below conform to the frozen `@fret(1)` specification (`docs/fret-language-spec.md`) and pair with a `fret.toml` manifest.
+
+## 1. App Settings Card
+
+```fret
+@fret(1)
+
+export tokens SettingsTokens as st {
+    surface {
+        card: Color = #252b36
+        action: Color = #304f87
+        action_hover: Color = #3a5a99
+    }
+    text {
+        primary: Color = #f1f4fb
+    }
+    space {
+        sm: Length = 8dp
+        md: Length = 16dp
+    }
+    radius {
+        md: Length = 8dp
+    }
+}
+
+export theme evening for SettingsTokens {
+    surface {
+        card = #1d222c
+    }
+}
+
+action save(preset: String, include_history: Bool) = "settings.save"
+
+skin ActionButtonSkin {
+    pad_x: 12dp
+    pad_y: 8dp
+    radius: $st.radius.md
+    bg: $st.surface.action
+    when .hover && !.disabled {
+        bg: $st.surface.action_hover
+    }
+}
+
+component HistoryToggle(inout! checked: Bool) wraps headless::Toggle {
+    row(skin: ActionButtonSkin, value <=> checked, a11y_label: "Toggle export history") as part trigger {
+        text(checked ? "History included" : "History excluded", selectable: false, color: $st.text.primary)
+    }
+}
+
+component SaveButton() wraps headless::Button {
+    event activate()
+    row(skin: ActionButtonSkin, a11y_label: "Save settings") as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        text("Save", selectable: false, color: $st.text.primary)
+    }
+}
+
+export component SettingsScreen() {
+    state include_history: Bool = false
+
+    col(w: 320dp, pad: $st.space.md, gap: $st.space.sm, bg: $st.surface.card, radius: $st.radius.md)
+        @theme(apply: evening) {
+        HistoryToggle &toggle(checked <=> include_history)
+        SaveButton &save_btn() {
+            on activate => emit save(preset: "Desktop", include_history: include_history)
+        }
+    }
+}
+```
+
+## 2. Studio Workbench (`split_scope` + `Secret<String>` Safe Field)
+
+```fret
+@fret(1)
+
+export struct AxisEntry {
+    id: RowKey
+    label: String
+    value: Number
+}
+
+const axes: List<AxisEntry> = [
+    { id: 1u64, label: "X", value: 0.25 },
+    { id: 2u64, label: "Y", value: 0.50 },
+]
+
+fn format_axis(value: Number) -> String {
+    let percent = value * 100.0
+    f"{percent:.2}%"
+}
+
+export component WorkbenchDemo() {
+    TransformWorkbench(secret_token: "demo")
+}
+
+component TransformWorkbench(secret_token: Secret<String>) {
+    state lead_ratio: Ratio = 0.35
+
+    col(w: 480dp, h: 240dp, pad: 12dp, gap: 6dp, split_scope: { ratio: lead_ratio, min: 120dp, max: 240dp }) {
+        row(w: 1fr, gap: 12dp, align_y: .center) {
+            text("API Token", w: .split_lead, font_weight: 600)
+            // Secret text must carry a proven extrinsic width and single-line truncation.
+            text(secret_token, w: 180dp, truncate: true)
+        }
+
+        for entry in axes key entry.id {
+            row(w: 1fr, gap: 12dp, align_y: .center) {
+                text(entry.label, w: .split_lead)
+                text(format_axis(entry.value), w: 1fr)
+            }
+        }
+    }
+}
+```
+
+## 3. 120 Hz Game HUD (`choreography` + `keyframes` + `rich_text`)
+
+```fret
+@fret(1)
+
+export enum ChargeState { Charging, Ready }
+
+tokens ChargeHudTokens as hud {
+    surface: Color = #181d2b
+    ink: Color = #ffffff
+    accent: Color = #b0f1ec
+}
+
+action charge() = "hud.charge"
+
+keyframes ready_pulse {
+    from { opacity: 0.65 }
+    to { opacity: 1.0 }
+}
+
+component ChargeButton() wraps headless::Button {
+    event activate()
+    row(pad_x: 12dp, pad_y: 8dp, a11y_label: "Charge shield") as export part trigger: Skin<Paint, Motion> {
+        on press => emit self::activate()
+        rich_text(rich([span("Tap ", color: $hud.ink), span("to charge", color: $hud.accent)]), selectable: false)
+    }
+}
+
+export component ChargeHud() {
+    state charge_state: ChargeState = .Charging
+
+    choreography pulse(charge_state) {
+        from .Charging -> .Ready {
+            &trigger {
+                play ready_pulse duration: 180ms curve: .linear phase: .enter
+            }
+        }
+    }
+
+    grid(cols: [140dp, 1fr], gap: 12dp, pad: 12dp, bg: $hud.surface) {
+        text(
+            match charge_state {
+                .Charging => "Charging",
+                .Ready => "Ready",
+            },
+            color: $hud.accent,
+        )
+
+        ChargeButton &trigger() {
+            on activate => {
+                set charge_state = .Ready
+                emit charge()
+            }
+        }
+    }
+}
+```
+
+## Verify a Module or Package
+
+```sh
+# Frozen @fret(1) compile / format / .fretb verification (active today via fret-compiler):
+cargo nextest run -p fret-compiler --test registries -E 'test(/^skill_examples::/)'
+cargo nextest run --manifest-path kits/Cargo.toml -p fret-cli --test skill_sync
+
+# Keep @flip off the choreography target. Use a HoldButton for hold-to-confirm.
+fret fmt src/hud.fret --check
+fret check src/hud.fret -D dead_press_on_primitive --deny-warnings
+fret preview src/hud.fret --entry ChargeHud --check --backend cpu --size 640x320 --format json --out hud.png
+```

@@ -5,18 +5,18 @@ description: Author, rewrite, format, and validate @fret(1) modules, fret.toml m
 
 # Fret `@fret(1)` Authoring & Best Practices
 
-Start every module with `@fret(1)` as its first non-trivia line, rooted by an exact lowercase `fret.toml` (`E601`). Use `fret docs <symbol>` for live properties, ports, events, parts, and control contracts; use `fret check --schema-json` for the pinned schema; pass `--builtin` when resolving official built-in UI packages (`@fret_ui/*` in `@fret(1)` package manifests; legacy `@fret-ui/*` in pre-cutover CLI commands).
+Start every module with `@fret(1)` as its first non-trivia line, rooted by an exact lowercase `fret.toml` (`E601`). Use `fret docs <symbol>` for live properties, ports, events, parts, and control contracts; use `fret check panel.fret --schema-json` for the pinned schema; pass `--builtin` when resolving official built-in UI packages (`@fret_ui/*`).
 
 ## Reference Map
 
 - **[Layout & DSL best practices](references/best-practices.md)** — authoritative playbook for the 7 layout topologies (`row`/`col`/`flow`/`grid`/`grid_lanes`/`stack`/`frame`), single-slot `Size` algebra, `split_scope`, `@container`, `@anchor_to`, 2× scaling, RTL, pure-static `skin`, `@theme`, two-level `Secret<T>` firewall, `<=>`/`<=>?` ports, 120 Hz HUD motion, and Mod/SemVer boundaries.
-- **[Frozen `@fret(1)` EBNF & manifest quick reference](references/ebnf-quickref.md)** — closed reserved words, 16 numeric units, 17 parenthesized `@` directives, built-in types, and `fret.toml` `[lints]`.
+- **[Frozen `@fret(1)` EBNF & manifest quick reference](references/ebnf-quickref.md)** — closed reserved words, 16 numeric units, 19 `@` directives, built-in types, and `fret.toml` `[lints]`.
 - **[Complete App, Studio & Game HUD recipes](references/recipes.md)** — end-to-end runnable `@fret(1)` modules.
 - **[Visual comparison workflow](references/figma-mcp-workflow.md)** — comparing design references with `fret preview --check` and `fret mcp`.
 
 ## Modern `@fret(1)` Idiomatic Exemplar
 
-Every new or rewritten component should follow this shape: typed `tokens` + derived `theme for`, pure-static `skin` with `when` pseudo-state blocks (no CSS selectors, no `@style-facts`), 6 explicit layout topologies with single-slot `w`/`h` (`1fr`, `.fit`, `.fill`, `clamp(...)`), inherited typography (`rem` + `RatioScale` `1.4x`), explicit `as export part ...: Skin<...>` capability caps, and `...root: Props<...>`.
+Every new or rewritten component should follow this shape: typed `tokens` + derived `theme for`, pure-static `skin` with `when` pseudo-state blocks (no CSS selectors, no `@style-facts`), 7 explicit layout topologies with single-slot `w`/`h` (`1fr`, `.fit`, `.fill`, `clamp(...)`), inherited typography (`rem` + `RatioScale` `1.4x`), explicit `as export part ...: Skin<...>` capability caps, and `...root: Props<...>`.
 
 ```fret
 @fret(1)
@@ -112,7 +112,7 @@ export component ActionButton(
     label: String = "Save",
     tone: ActionTone = .Quiet,
     ...root: Props<Layout, Paint, A11y>,
-) {
+) wraps headless::Button {
     event activate()
 
     row &surface(
@@ -121,7 +121,7 @@ export component ActionButton(
         align_x: .center,
         align_y: .center,
         a11y_label: label,
-    ) as export part surface: Skin<Paint> {
+    ) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, selectable: false) as export part caption: Skin<Paint, Typography>
     }
@@ -158,15 +158,26 @@ export component SettingsPanel() {
 5. **Two-Level `Secret<T>` Firewall** — Mark passwords, API keys, and tokens as `Secret<String>` (never nested `Secret<Secret<T>>`, `E506`). Prefer field-level `Secret<T>` over wrapping whole multi-field structs (`overbroad_secret_struct`). Outer `Secret<U>` (including `Secret<T?>`) cannot control `if`/`match`/`when`/`??`/public actions/public writes (`E501`); use branchless `?.` on `Secret<T?>` and `??` only on public outer `Secret<T>?`. Every secret `text`, `rich_text`, or `wraps` input needs proven extrinsic `w`, a constant-height bound (`truncate: true`, `max_lines: 1`, constant single-line input height, or explicit extrinsic `h` — mandatory for multi-line `max_lines >= 2`), and forced dual-axis clipping.
 6. **Package Hygiene, `as export part` & Mod Evolution** — Configure `[lints]` / `[workspace.lints]` in `fret.toml` (`manifest`, `layout`, `perf`, `security`, `a11y`, `mod_compat`). Expose deliberate `as export part <name>: Skin<Paint>` surfaces on skinnable components and diff exported parts, capability bits, per-entry `host_slot` attachments, and exported token / `DiscreteEnum` token ABIs via `fret semver-check` (`mod_breaking_part_removed`, `mod_breaking_cap_narrowed`, `mod_breaking_token_abi`, `app_breaking_host_slot_removed`). At mount time, a loaded Mod hits `W601` if it targets a removed part, `W602` if it requires a narrowed capability, and `E612` if an imported token or `DiscreteEnum` token ABI mismatches.
 
+## Interaction, effects and live data
+
+- A layout node alone cannot emit a button press. Use a controller and its `trigger` part. Keep glyphs intrinsic, centering them inside the target. Place pressed feedback after competing fills and draw focus independently. Test `when .high_contrast` and `when .reduced_motion`.
+- Use `corner_smoothing`, `text_gradient` and `border_gradient` for local paint. Budget layers for `mask: .clip` / `.invert`, `filter_blur` and `drop_shadow`. Check both renderers.
+- Put a bounded scroller and sibling fades in one `@scroll_scope`. Gate paint on `scroll.can_scroll_y` and vary it with `scroll.progress_y`. Omitted or null `scroll_bounce` restores defaults.
+- Attach `@flip(duration: 160ms)` once on a node, outside `skin`. Avoid enter, exit, keep, infinite and choreography on that node. Reduced motion snaps instantly.
+- Use `t("save-label")` with a canonical catalog. The package name supplies the `Localizer` request `domain`. Extract with `fret l10n extract panel.fret --format json`. For generated UI, coalesce `StreamingCompiler` updates before `reload_bundle_streaming` and require strict `finish()` before release.
+
 ## Validate & Edit Workflow
 
 ```sh
 # Frozen @fret(1) package compile, format, lint & .fretb ABI verification:
-cargo test -p fret-compiler --test skill_examples
+cargo nextest run -p fret-compiler --test registries -E 'test(/^skill_examples::/)'
+cargo nextest run --manifest-path kits/Cargo.toml -p fret-cli --test skill_sync
 
 # CLI / ABI / preview commands:
 fret fmt panel.fret
-fret check panel.fret --deny-warnings
+fret check --list-lints
+fret check --explain dead_press_on_primitive
+fret check panel.fret -D dead_press_on_primitive --deny-warnings
 fret semver-check . --baseline abi-baseline.json --format json
 fret preview panel.fret --entry SettingsPanel --builtin --check --backend cpu --format json --out panel.png
 ```

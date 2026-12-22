@@ -62,12 +62,10 @@ skin SandboxControl {
 }
 
 export component SandboxHud() {
-    // The sandbox host selects RTL for its Hebrew locale.
-    let he = $view.is_rtl
-    let pulse_label = he ? "שגר פעימה" : "Emit pulse"
-    let theme_label = he ? "שנה ערכת צבעים" : "Change theme"
-    let locale_label = he ? "English" : "עברית"
-    let cover_label = he ? "הזז מחסום" : "Move occluder"
+    let pulse_label = t("hud-pulse")
+    let theme_label = t("hud-theme")
+    let locale_label = t("hud-locale")
+    let cover_label = t("hud-cover")
 
     hud_layer(w: 100vw, h: 100vh, hit: .passthrough, color: $hud.foreground)
         @theme(apply: warm ? amber : null) {
@@ -88,12 +86,9 @@ export component SandboxHud() {
                 tint: $hud.panel,
             )
             col(w: .fill, pad: 16px, gap: 10px) {
-                text &title(
-                    he ? "מערכות טיסה" : "Flight systems",
-                    key: "title",
-                    h: 32px,
-                    font_size: $hud.font_title,
-                )
+                row(h: 32px, align_y: .center) {
+                    text &title(t("hud-title"), key: "title", font_size: $hud.font_title)
+                }
                 row(h: 76px, gap: 12px, align_y: .center) {
                     stack(w: 96px, h: 76px, hit: .none) {
                         frame &cooldown(key: "cooldown", w: 80px, h: .fill, anchor: .center)
@@ -102,12 +97,9 @@ export component SandboxHud() {
                             @material("hud_particles.wgsl")
                     }
                     text &status(
-                        he ? (cooling ? "בטעינה" : "הפעימה מוכנה") : (
-                            cooling ? "Recharging" : "Pulse ready"
-                        ),
+                        cooling ? t("hud-recharging") : t("hud-ready"),
                         key: "status",
                         w: 1fr,
-                        h: 24px,
                         font_size: $hud.font_status,
                     )
                 }
@@ -131,12 +123,9 @@ export component SandboxHud() {
                         text(cover_label, selectable: false)
                     }
                 }
-                text(
-                    he ? "חצים לבחירה ולחצן אישור" : "D-pad + A  /  Arrows + Enter",
-                    h: 20px,
-                    font_size: $hud.font_hint,
-                    color: $hud.muted,
-                )
+                row(h: 20px, align_y: .center) {
+                    text(t("hud-input"), font_size: $hud.font_hint, color: $hud.muted)
+                }
             }
         }
         stack &preview(
@@ -158,12 +147,9 @@ export component SandboxHud() {
                 tint: $hud.preview,
             )
             col(w: .fill, h: .fill, pad: 12px, gap: 4px) {
-                text(
-                    he ? "תצוגת הסצנה" : "Scene viewport",
-                    h: 20px,
-                    font_size: $hud.font_body,
-                    color: $hud.muted,
-                )
+                row(h: 20px, align_y: .center) {
+                    text(t("hud-preview"), font_size: $hud.font_body, color: $hud.muted)
+                }
                 viewport &preview_image(
                     texture: preview_texture,
                     key: "preview-image",
