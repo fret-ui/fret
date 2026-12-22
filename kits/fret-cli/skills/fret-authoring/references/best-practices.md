@@ -353,6 +353,41 @@ export component OptionStack(
 2. **Preview & visual matrix**: `fret preview <file> --entry <Comp> --builtin --check --backend cpu --format json` across Light, Dark, High Contrast, RTL, and 2× text scale.
 3. **Official registry parity & GPU goldens**: mirror every `registries/` edit byte-for-byte into `kits/fret-ui-assets/assets/` and pass `parity`, behavioral `registries` tests, and affected Metal GPU goldens (`pixel_goldens` / `dynamic_state_goldens`) with visual PNG inspection.
 
+## Typed route stacks
+
+Keep one `RouteHost` per stack and use `RouteBranches` for independent tabs. Project
+`entry`, `route` and `can_back` together. The host supplies a fresh entry ID even for
+a repeated push of the same payload. This standalone preview uses a default record.
+In the app pass the projection from `extern readonly nav: Navigation = "settings.nav"`.
+
+```fret
+@fret(1)
+export enum Route { Home, Profile(u64) }
+
+export struct Navigation {
+    entry: u64
+    route: Route
+    can_back: Bool
+}
+
+export component PageTitle(nav: Navigation = { entry: 1u64, route: .Home, can_back: false }) {
+    col {
+        for page in [nav] key page.entry {
+            match page.route {
+                .Home => { text("Home", selectable: false) }
+                .Profile(id) => { text(f"Profile {id}", selectable: true) }
+            }
+        }
+    }
+}
+```
+
+Use `BackPolicy::Pop` for destructive Back and `History` for Forward support.
+Advance `DraftRevision` even while dirty and keep guard receipts host-only. In a game,
+bind `PauseMenuShell(dismiss_on_escape: !nav.can_back)` and dispatch Cancel once.
+The [Pages recipe](recipes.md#4-typed-route-stack) shows typed actions and a shared
+`@flip` key. Keep both endpoints in the same component instance and use a `Duration` token.
+
 ## Live surfaces
 
 - Check `fret check --list-lints` and `fret check --explain fixed_height_text_leaf`. Deny `-D dead_press_on_primitive` in CI. Put fixed art geometry on a centered row and keep the text intrinsic.

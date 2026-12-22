@@ -71,6 +71,119 @@ capability masks with `fret semver-check` before updating consumers of a skin.
    store still exist. Release subscriptions and GPU registrations before dropping their
    owners. Exercise repeated open/close cycles to catch retained session state.
 
+### Typed route stacks (Option A)
+
+Give each seat a `RouteHost<R>` or a `RouteBranches<K, R>` with one host per tab.
+Seed the read-only projection before mounting. Use the raw `NavigationEntryId` as the
+loop key so two visits to Profile 42 get separate focus, scroll and draft state.
+
+```fret
+@fret(1)
+export enum Route { Home, Profile(u64) }
+
+export struct Navigation {
+    entry: u64
+    route: Route
+    can_back: Bool
+}
+
+extern readonly nav: Navigation = "settings.nav"
+
+action push(Route) = "settings.push"
+action back() = "settings.back"
+
+export component Settings() {
+    col(gap: 8dp) {
+        if nav.can_back {
+            button(a11y_label: "Back", pad: 12dp) {
+                on click => emit back()
+                text("Back", selectable: false, hit: .none)
+            }
+        }
+        for page in [nav] key page.entry {
+            match page.route {
+                .Home => {
+                    button(a11y_label: "Open profile", pad: 12dp) {
+                        on click => emit push(.Profile(42u64))
+                        text("Open profile", selectable: false, hit: .none)
+                    }
+                }
+                .Profile(id) => { text(f"Profile {id}", selectable: true) }
+            }
+        }
+    }
+}
+```
+
+- Use the default `BackPolicy::Pop` for a menu. Back removes the page. Choose
+  `.with_back_policy(BackPolicy::History)` for an inspector that needs Forward.
+  Switching tabs with `select_branch` retains each stack. Bind each host to its seat
+  with `with_seat` before capturing focus or scroll.
+- Call `begin_frame` once per frame. For a mounted outlet, send the button, Alt+Left
+  and Mouse Back through one action. Use `request_and_publish` with `NavigationIntent::Pop`
+  or `GoBack` according to policy. Publish the destination entry, route and Back flag
+  together. Run `restore_after_layout` after the destination has measurable bounds.
+- Advance `DraftRevision` on **every** accepted edit, including edits to an already
+  dirty page. Keep `PendingLeaveReceipt` in Rust, bind it to the displayed modal and
+  confirm control, and call `confirm_pending_and_publish` with that original receipt.
+  A changed draft needs fresh consent. See the [settings starter](../examples/settings-starter/src/main.rs).
+
+```rust
+use fret_core::LeaveGuard;
+
+let revision = routes.stack().current().draft_revision().next();
+routes.update_guard(LeaveGuard::dirty("Discard changes?"), revision);
+```
+
+In a game, use `PauseMenuShell(dismiss_on_escape: !nav.can_back)`. Dispatch Cancel
+once with `ActivatableStack::dispatch_cancel_with`. Let IME, editing and popups
+claim it first. Return `BackDisposition::AwaitingConfirmation` while a guard is open.
+Only `Unhandled` falls through to the outer stack. At the root a managed shell can
+claim dismissal itself. See the [two-seat tests](../kits/fret-game/tests/suite/pause_routes.rs).
+
+### Native desktop platform services
+
+Install native dialogs once during desktop setup. Pass a callback that wakes the event
+loop and keep the service alive. Replacing the provider cancels outstanding requests.
+
+```rust
+use fret_host::services::{FileDialogRequest, PlatformServices};
+
+fn desktop_services(wake: impl Fn() + Send + Sync + 'static) -> PlatformServices {
+    let mut services = PlatformServices::default();
+    services.install_native_file_dialogs(wake);
+    services
+}
+
+// In the Open action handler, using the retained services instance
+let request = services.file_dialog().open(&FileDialogRequest::open_file())?;
+```
+
+On wake, drain `services.file_dialog().poll_outcomes()` and match each request ID to
+its live owner. Handle cancellation and unavailability. For clipboard and drag input,
+probe metadata before fetching content. Publish alternate formats in a single offer.
+
+```rust
+use fret_core::ExternalDragOffer;
+use fret_host::ClipboardOffer;
+
+// Copy
+let offer = ClipboardOffer::new().with_text("Sword").with_html("<b>Sword</b>");
+clipboard.write_offer(&offer)?;
+
+// Paste menu, in preference order
+let formats = clipboard.available_formats(&["text/html", "text/plain"]);
+
+// Drag hover, using the native source's advertised types and optional file count
+let types = ["image/png"];
+let target = tree.accepts_external_mime(root, point, &types);
+let drag = ExternalDragOffer::new().with_mime(types[0]).with_file_count(1);
+let counted_target = tree.accepts_external_offer(root, point, &drag);
+```
+
+Recheck the receiver and validate the actual payload on drop. A hover match only
+reports the topmost eligible receiver at the sampled position.
+
 ## 4. Give controls, accessibility and localization one owner each
 
 Use the [cookbook](custom-controls-cookbook.md) to pick a registered tag or a controller

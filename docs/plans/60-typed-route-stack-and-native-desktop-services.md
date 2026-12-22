@@ -1,6 +1,6 @@
 # Plan 60: Typed Route Stack & Native Desktop Platform Services
 
-> **Status**: In Progress (`P60-W1A` merged to `main`; `P60-W1B` implemented, `P60-W2` queued)
+> **Status**: P60-W1A, P60-W1B and P60-W2A merged to `main`. P60-W2B is in local verification. Native smoke tests and macOS remote verification remain pending.
 > **Scope**: Deliver Option A Typed Route Stack / Navigation (zero `@fret(1)` DSL syntax changes, zero `.fretb` ABI changes) with atomic `PreparedNavigation<R>` transactions, `DraftRevision` continuous-dirty invalidation, `reconcile_routes`, transactional `DataStore` projection rollback, hostless `RouteHost<R>` / `RouteBranches<K, R>` / `RouteLimits`, native Mouse Back/Forward & composable game `ActivatableStack::dispatch_cancel_with`, plus safe `#![forbid(unsafe_code)]` cross-platform desktop platform services (`NativeFileDialogProvider`, lazy Clipboard/Drag MIME negotiation, cross-monitor IME verification) closing real-world downstream pain points in Nara.
 
 ---
@@ -11,7 +11,7 @@ Benchmarked against TanStack Router, SwiftUI `NavigationStack`, Flutter `GoRoute
 
 - **Zero `@fret(1)` DSL change, zero `.fretb` ABI expansion.** Authoring reuses `export enum`, `export struct`, `extern readonly`, typed `action`, `@shortcut`, and keyed singleton `for page in [nav] key page.entry { match page.route { ... } }`.
 - **Entry identity separated from route value.** `NavigationEntryId` isolates repeated visits to the same route/payload (`Profile(42) -> Profile(42)`) via `InlineLoopKeyStack` and the Survivor Map.
-- **Default `BackPolicy::Pop`** with opt-in `.with_back_policy(BackPolicy::History)` for Studio/Inspector forward-history workflows; **default History + bounded restoration snapshots** for inactive `RouteBranches` (opt-in keep-mounted via existing `Tabs` lifecycle).
+- **Default `BackPolicy::Pop`** with opt-in `.with_back_policy(BackPolicy::History)` for Studio/Inspector forward-history workflows; retained per-tab stacks with opt-in bounded focus and scroll snapshots (opt-in keep-mounted via existing `Tabs` lifecycle).
 - **Host-owned `LeaveGuard` & opaque `PendingLeaveReceipt`.** `NavigationGuardToken` never crosses into `.fret` DSL or untrusted UI/Mods; continuous edits to an already-dirty draft (`DraftRevision`) invalidate open confirmations cleanly.
 - **Adapter first, evidence-driven outlet.** Ship `RouteHost<R>` + `RouteBranches<K, R>` with real App (`settings-starter`), Game (`fret-game` Pause/Inventory), and Studio/Nara Undo consumers before evaluating whether shared interaction contracts justify elevating `headless::NavigationOutlet`.
 
@@ -22,8 +22,14 @@ Benchmarked against TanStack Router, SwiftUI `NavigationStack`, Flutter `GoRoute
 | Tier | Wave | Focus Area | Key Deliverables | Status |
 | --- | --- | --- | --- | --- |
 | **A** | **P60-W1A** | Core Atomic Navigation, Transactional Projection & Hostless `RouteHost` | `DraftRevision`, `PreparedNavigation<'a, R>` / `NavigationPreparation<'a, R>`, `reconcile_routes` (`RouteValidity` / `InvalidRoutePolicy`), `BackPolicy` / `BackDisposition`, `UiTree::find_unique_by_key`, `DataStore::try_publish_projection[_flush]` rollback, hostless `fret-base` `RouteHost<R>` / `RouteBranches<K, R>` / `RestorePolicy` / `PendingLeaveReceipt` / `RouteLimits`, 6 mandatory counterexample regressions + 16-seed 8,192-step stateful oracle + 0-alloc idle check | **Done (Merged)** |
-| **A** | **P60-W1B** | Native Back/Cancel Arbitration & Safe Desktop Platform Services | `PointerButton::{Back, Forward}` in `fret-core` + `fret-host`, `ActivatableStack::dispatch_cancel_with` in `kits/fret-game`, `#![forbid(unsafe_code)]` built-in `NativeFileDialogProvider` (Windows `winsafe` COM `IFileOpenDialog`/`IFileSaveDialog`, Linux `zbus` Portal `FileChooser`, macOS `objc2-app-kit` `NSOpenPanel`/`NSSavePanel` replacing Nara's PowerShell shim), `ClipboardService` format probing / multi-representation offers & external drag MIME negotiation, cross-monitor multi-DPI IME candidate positioning regressions | **Implemented (native smoke tests pending)** |
-| **B** | **P60-W2** | Real Consumers, Streaming/Reload Survivors, Mod/ABI Gates & Docs | `examples/settings-starter` typed route-stack upgrade (`S1`: dirty guard + Back + focus/scroll restore), `fret-game` multi-seat per-tab Pause/Inventory + `@flip` hero flight (`S2`), Studio/Nara Undo invalidation fixture (`S3`), streaming/hot-reload `PendingNavigation` survivor tests (`S4`), Mod/ABI security boundary & stateful fuzz target (`S5`), `docs/best-practices.md` & `fret-authoring` skill updates | **Queued** |
+| **A** | **P60-W1B** | Native Back/Cancel Arbitration & Safe Desktop Platform Services | `PointerButton::{Back, Forward}` in `fret-core` + `fret-host`, `ActivatableStack::dispatch_cancel_with` in `kits/fret-game`, `#![forbid(unsafe_code)]` built-in `NativeFileDialogProvider` (Windows `winsafe` COM `IFileOpenDialog`/`IFileSaveDialog`, Linux `zbus` Portal `FileChooser`, macOS `objc2-app-kit` `NSOpenPanel`/`NSSavePanel` replacing Nara's PowerShell shim), `ClipboardService` format probing / multi-representation offers & external drag MIME negotiation, cross-monitor multi-DPI IME candidate positioning regressions | **Merged (native smoke tests pending)** |
+| **B** | **P60-W2A** | Settings and lifecycle regressions | Settings push, Back, draft consent and restoration (S1), Undo invalidation (S3), reload survivors (S4), Mod/ABI guards and navigation fuzz target (S5) | **Merged** |
+| **B** | **P60-W2B** | Game menus and desktop Back | [Split-screen Pause, Inventory, Map and Audio](../../kits/fret-game/tests/suite/pause_routes.rs) (S2), shared `@flip` flight and reduced motion, [Mouse Back](../../examples/settings-starter/tests/settings/mod.rs) (S1), [best practices](../best-practices.md) and authoring skill parity and replay | **Local verification** |
+
+The local suite covers Cancel arbitration (E06), retired seat rejection (E07) and
+shared element motion (E12). The release audit still requires a remote macOS run
+on the designated Mac. Record its result here after execution. Local CPU tests do
+not verify native dialog presentation.
 
 ---
 
