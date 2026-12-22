@@ -481,6 +481,8 @@ impl<A: HostApp> Driver<A> {
                 self.session
                     .modal_redraw
                     .schedule(&window.window, window.modal_deadline(timer_deadline));
+                #[cfg(not(target_os = "windows"))]
+                let _ = timer_deadline;
                 self.session.record_dock_window_placement(id);
                 self.sync_popups(event_loop, id);
             }
