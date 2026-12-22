@@ -6,6 +6,10 @@ An engine can use `fret-render`, `fret-core`,
 `fret-host` supplies an optional stock `winit` shell with primary-window docking and AccessKit.
 [Examples](../examples/README.md) | [Contracts](contracts.md) | [Remote selection](remote-selection.md) | [Team contracts](team-contracts.md)
 
+The standalone Bevy bridge records into the app's render pass on a shared
+device. Its matrix lists the supported `wgpu` package and offscreen transfer
+options for adjacent releases. [Bevy compatibility matrix](../bridges/fret-bevy/README.md#compatibility)
+
 ## Lifetime and frame ownership
 
 | Owner | Resource | Lifetime |

@@ -1876,6 +1876,8 @@ records! {
         external_driver: Option<automation::ExternalDriverConfig>,
         #[cfg(feature = "external-driver")]
         headless_active: SurfaceId,
+        #[cfg(feature = "external-driver")]
+        driver_denied_windows: HashMap<HostWindowId, std::sync::Weak<()>>,
         #[cfg(target_os = "windows")]
         modal_redraw: ModalRedraw,
         config: HostConfig, surfaces: Surfaces, windows: Windows,
@@ -2255,6 +2257,8 @@ impl HostSession {
                 config, shared_store: None, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
                 #[cfg(feature = "external-driver")]
                 external_driver: None,
+                #[cfg(feature = "external-driver")]
+                driver_denied_windows: HashMap::new(),
                 #[cfg(feature = "external-driver")]
                 headless_active: SurfaceId::ROOT,
                 text,

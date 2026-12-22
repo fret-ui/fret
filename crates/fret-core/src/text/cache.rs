@@ -848,6 +848,7 @@ struct ReshapeTrace {
 }
 
 struct TextShaper {
+    shape_count: u64,
     #[cfg(test)]
     shapes: usize,
     reshapes: Option<ReshapeTrace>,
@@ -886,6 +887,7 @@ impl TextShaper {
             probe_layout: TextLayout::new(),
             fallbacks: Default::default(),
             font_db_rev: 0,
+            shape_count: 0,
             #[cfg(test)]
             shapes: 0,
             reshapes: None,
@@ -1408,6 +1410,7 @@ impl TextShaper {
                 style.font_size * positive_or(ratio.unwrap_or_default(), FALLBACK_CAP_HEIGHT_RATIO)
             });
         for pass in 0..2 {
+            self.shape_count = self.shape_count.wrapping_add(1);
             let mut budget = StyleBudget(MAX_STYLE_PUSHES);
             let mut builder = self.builder(text, style, scale, &regions, &mut budget);
             for features in &features {
@@ -1740,6 +1743,11 @@ impl fmt::Debug for TextLayoutCache {
 }
 
 impl TextLayoutCache {
+    /// Number of Parley shaping passes on this cache, including fallback reshaping.
+    pub fn shape_count(&self) -> u64 {
+        self.shaper.shape_count
+    }
+
     /// Records up to `capacity` Parley shapes by tree and node. Disabled by default.
     /// Placeholder and newly shaped ellipsis runs are attributed to the requesting node.
     pub fn track_reshapes(&mut self, capacity: usize) {

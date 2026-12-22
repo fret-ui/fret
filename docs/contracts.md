@@ -81,7 +81,9 @@ which mount and tooling paths have adopted those APIs.
    `GlyphRunSource::PrivateText` uses separately bounded residency and telemetry.
    Small upright text uses coverage masks keyed by hint mode and subpixel
    position. Color glyphs use `Rgba8UnormSrgb`, and transformed or large outlines
-   use distance fields with derivative-based antialiasing. `NodeKind::Icon` fits
+   use distance fields with derivative-based antialiasing.
+   [Small-text calibration and world-space tiers](rendering-calibration.md)
+   `NodeKind::Icon` fits
    a vector path into its content rect, snaps its bounds, pads stroke masks, and
    tints through `color`. `DrawList::push_icon` records a `GlyphRun`. Reusing the
    immutable icon shares its alpha mask at a given physical raster size. An
@@ -491,6 +493,50 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
   read seat-tagged cue feedback.
 
 [Input routing ADR](adr/0018-unified-input-routing.md) | [Text editing ADR](adr/0016-retained-text-editing.md) | [Motion ADR](adr/0020-data-driven-motion.md)
+
+### External driver
+
+Build `fret-host` with the default-off `external-driver` feature and opt in with
+`FRET_DRIVER=stdin` or a local `FRET_DRIVER=socket:...` endpoint. Socket requests
+carry the session token. Commands use version 1 NDJSON. `hello` lists supported
+commands and `list_surfaces` lists window IDs and `input_denied_windows`.
+
+`dispatch_input` and `perform_action` return a `routing` receipt alongside the
+existing result or error. `blocked_by` can identify `input_denied`, `modal`,
+`focus_trap`, `disabled`, `capture`, `hit_none`, or a more specific route
+boundary. `moved_target` compares the live queried occupant's visual bounds
+with the bounds in its lease. A moved, stale lease still yields `stale_capture`.
+`clipped_target` indicates a point inside the queried target's box that was
+outside a clip on its paint route. Input receipts expose routing decisions
+without emitting input text, action payloads, or internal node IDs.
+
+| Command | Arguments in addition to `version` and `id` | Result |
+| --- | --- | --- |
+| `set_input_denied` | `window`, `denied` | Fence or reopen native and driver input for one window. A headless session uses window ID 1. |
+| `capture_frame` | Optional `surface` and `format` (`png` by default, or `rgba`) | Frame ID, extent, virtual clock, encoded byte length, and work counts. |
+| `record_start` | Optional `surface` and `format`, required `capacity` | Start a new recording. `advance` and every `settle` frame on the selected surface append to the ring. |
+| `record_stop` | | Stop appending and retain the recorded frames. |
+| `record_dump` | | List frame metadata oldest first. |
+| `read_frame` | `frame_id`, optional byte `offset` (default 0) | Hexadecimal bytes in `data`. Follow `next_offset` until it is null. |
+
+Omitting the surface selects the active one. The fence retires pending input
+sequences and expires with the executor. Observations, offscreen rendering,
+and native window lifecycle events remain available while input is fenced.
+
+Capture renders the selected hosted surface's draw list independently of
+swapchain acquisition. Zero-size minimized windows use the most recent valid
+mapping when available. The image contains hosted UI paint. OS chrome,
+neighboring panes, and host compositor callbacks belong to their own targets.
+RGBA bytes are tightly packed, straight-alpha sRGB. One still capture and one
+recording are retained. The hard limits are 32 MiB per frame, 64 MiB and 64
+frames for the recording, and 16 KiB of decoded data per read. Evicted frame IDs
+return `no_match`.
+
+`work` reports layout passes that solved a root, Parley shaping passes, and
+public atlas texture uploads. `settle` reports the last virtual frame's counts.
+Only commands that render to an offscreen GPU target incur driver atlas uploads.
+Software captures and advance-only frames report zero GPU atlas work.
+[Driver tests](../crates/fret-host/tests/suite/external_driver.rs)
 
 ### Presence and semantic projection
 

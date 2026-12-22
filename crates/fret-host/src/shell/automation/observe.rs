@@ -1,4 +1,4 @@
-use super::{DriverElement, DriverErrorCode as Error};
+use super::{DriverElement, DriverErrorCode as Error, DriverRoutingReceipt};
 use crate::session::HostedSurface;
 use accesskit::{Node, NodeId as Address, Role, TreeId};
 use fret_a11y::{Accessibility, GraftTarget};
@@ -48,6 +48,7 @@ pub(super) struct Target {
     pub address: Address,
     node: NodeId,
     occupant: OccupantId,
+    bounds: Option<fret_render::Rect>,
     pub selectable: Option<bool>,
     pub role: SemanticsRole,
 }
@@ -59,9 +60,32 @@ pub(super) struct DriverCaptureLease {
     cursor: A11yCursor,
     pub bridge: Accessibility,
     pub targets: Vec<Target>,
+    pub queried: Option<usize>,
 }
 
 impl DriverCaptureLease {
+    pub fn routing(&self, ui: &HostedSurface, point: Option<[f32; 2]>) -> DriverRoutingReceipt {
+        let Some(target) = self
+            .queried
+            .and_then(|token| self.targets.get(token))
+            .filter(|target| {
+                ui.tree.id() == self.stamp.tree
+                    && ui.tree.occupant_id(target.node) == Some(target.occupant)
+            })
+        else {
+            return DriverRoutingReceipt::default();
+        };
+        let bounds = ui.tree.visual_bounds(target.node);
+        DriverRoutingReceipt {
+            moved_target: target.bounds != bounds,
+            clipped_target: point.is_some_and(|point| {
+                bounds.is_some_and(|bounds| bounds.contains(point[0], point[1]))
+                    && !ui.tree.point_passes_clips(target.node, point)
+            }),
+            ..DriverRoutingReceipt::default()
+        }
+    }
+
     pub fn valid(&self, ui: &HostedSurface) -> bool {
         self.stamp == Stamp::read(ui)
             && !self.cursor.has_pending(&ui.tree)
@@ -182,7 +206,8 @@ pub(super) fn capture(
                 continue;
             }
             let token = elements.len();
-            let bounds = ui.tree.visual_bounds(node).unwrap_or_default();
+            let visual_bounds = ui.tree.visual_bounds(node);
+            let bounds = visual_bounds.unwrap_or_default();
             let mut element = DriverElement {
                 element_token: token,
                 parent,
@@ -205,6 +230,7 @@ pub(super) fn capture(
                 address,
                 node,
                 occupant: ui.tree.occupant_id(node).ok_or(Error::Projection)?,
+                bounds: visual_bounds,
                 selectable: item.is_selected(),
                 role: semantic.role,
             });
@@ -229,6 +255,7 @@ pub(super) fn capture(
         cursor: ui.tree.subscribe_a11y(),
         bridge,
         targets,
+        queried: None,
     };
     Ok(Observation {
         lease,

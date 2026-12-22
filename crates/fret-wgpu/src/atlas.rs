@@ -1230,7 +1230,15 @@ impl GlyphAtlas {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<u64, RenderError> {
-        let bytes = self.stage_uploads(device, |texture, extent, stride, bytes| {
+        self.flush_with_stats(device, queue).map(|(bytes, _)| bytes)
+    }
+
+    pub fn flush_with_stats(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(u64, u32), RenderError> {
+        let stats = self.stage_uploads(device, |texture, extent, stride, bytes| {
             queue.write_texture(
                 texture,
                 bytes,
@@ -1244,7 +1252,7 @@ impl GlyphAtlas {
             Ok(())
         })?;
         self.uploads_submitted();
-        Ok(bytes)
+        Ok(stats)
     }
 
     pub fn stage_uploads(
@@ -1256,13 +1264,15 @@ impl GlyphAtlas {
             u32,
             &[u8],
         ) -> Result<(), RenderError>,
-    ) -> Result<u64, RenderError> {
+    ) -> Result<(u64, u32), RenderError> {
         let (_, mut bytes) = self.usage();
         let share = self.page_byte_share();
         let max_extent = self
             .max_page_extent
             .min(device.limits().max_texture_dimension_2d);
-        self.pages
+        let mut operations = 0_u32;
+        let uploaded = self
+            .pages
             .iter_mut()
             .flatten()
             .map(|page| {
@@ -1281,9 +1291,19 @@ impl GlyphAtlas {
                 } else {
                     &self.layout
                 };
-                page.stage(device, layout, &self.sampler, &mut upload)
+                page.stage(
+                    device,
+                    layout,
+                    &self.sampler,
+                    &mut |texture, extent, stride, bytes| {
+                        upload(texture, extent, stride, bytes)?;
+                        operations = operations.saturating_add(1);
+                        Ok(())
+                    },
+                )
             })
-            .sum()
+            .sum::<Result<u64, _>>()?;
+        Ok((uploaded, operations))
     }
 
     pub fn uploads_submitted(&mut self) {

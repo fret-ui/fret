@@ -389,6 +389,43 @@ impl NativeWindow {
         input
     }
 
+    #[cfg(feature = "external-driver")]
+    pub(super) fn driver_capture_mapping(
+        &self,
+        ui: &HostedSurface,
+        config: &super::HostConfig,
+    ) -> SurfaceMapping {
+        let mapping = self.input_mapping();
+        let (width, height) = mapping.render_surface().logical_size();
+        if width > 0.0 && height > 0.0 {
+            return mapping;
+        }
+        if let Some(previous) = ui.tree.surface_mapping(ui.root) {
+            let (width, height) = previous.render_surface().logical_size();
+            if width > 0.0 && height > 0.0 {
+                return previous;
+            }
+        }
+        let mut coordinates = self.coordinates;
+        coordinates.pixels = [config.width.max(1), config.height.max(1)];
+        coordinates.mapping()
+    }
+
+    #[cfg(feature = "external-driver")]
+    pub(super) fn driver_frame_input(
+        &self,
+        ui: &HostedSurface,
+        dt: f32,
+        config: &super::HostConfig,
+    ) -> SurfaceFrameInput {
+        let mut input = self.frame_input(ui, dt);
+        let (width, height) = input.render_surface().logical_size();
+        if width <= 0.0 || height <= 0.0 {
+            input = input.with_mapping(self.driver_capture_mapping(ui, config));
+        }
+        input
+    }
+
     pub(super) fn pane_input(
         &self,
         pane: fret_dockspace::PanePlacement,

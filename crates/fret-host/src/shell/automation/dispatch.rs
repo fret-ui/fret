@@ -1,7 +1,9 @@
 use super::{
     DriverTime, ExternalDriverLimits,
     observe::{self, DriverCaptureLease},
+    offscreen::OffscreenRenderer,
     protocol::*,
+    recording::{FrameSample, Frames},
 };
 use crate::{
     HostApp, HostCommand, HostSession, HostWindowId, SurfaceId,
@@ -14,7 +16,9 @@ use DriverErrorCode as Error;
 use accesskit::{Action, ActionData, ActionRequest, TreeId};
 use fret_core::{
     InputEvent, InputOrigin, InputResponse, KeyCode, KeyStroke, PointerButton, PointerId,
-    WakeDemand, WakeReason, input::PointerPhase, layout::ViewportMetrics,
+    WakeDemand, WakeReason,
+    input::{PointerPhase, RoutingEvent, RoutingReason, RoutingTraceEntry},
+    layout::ViewportMetrics,
 };
 use fret_data::frame::SurfaceFrameInput;
 use serde_json::{Value, json};
@@ -40,6 +44,9 @@ pub struct ExternalDriverExecutor {
     leases: HashMap<SurfaceId, DriverCaptureLease>,
     epoch: u64,
     clock: ClockOwner,
+    input_owner: Arc<()>,
+    offscreen: OffscreenRenderer,
+    frames: Frames,
     pub(super) closed: bool,
 }
 
@@ -73,13 +80,79 @@ impl<App: HostApp> Host<'_, App> {
             return Err(Error::Closed);
         }
         if !live {
+            if session.driver_denies_input(HostWindowId::PRIMARY) {
+                return Err(Error::InputDenied);
+            }
             let blocked = headless_modal(session).is_some_and(|owner| owner != surface);
             return Ok((HostWindowId::PRIMARY, blocked));
         }
         let window = session
             .window_for_surface(surface)
             .ok_or(Error::MissingSurface)?;
+        if session.driver_denies_input(window) {
+            return Err(Error::InputDenied);
+        }
         Ok((window, session.modal_blocks_target(window, Some(surface))))
+    }
+
+    fn set_input_denied(
+        &mut self,
+        id: HostWindowId,
+        denied: bool,
+        owner: &Arc<()>,
+    ) -> Result<Value, Error> {
+        let live = matches!(self, Self::Live(..));
+        let (session, _) = self.parts();
+        let exists = if live {
+            session
+                .windows
+                .get(&id)
+                .is_some_and(|window| !window.retiring)
+        } else {
+            id == HostWindowId::PRIMARY
+        };
+        if !exists {
+            return Err(Error::MissingSurface);
+        }
+        if !denied {
+            session.driver_denied_windows.remove(&id);
+        } else {
+            if session.driver_denies_input(id) {
+                session
+                    .driver_denied_windows
+                    .insert(id, Arc::downgrade(owner));
+                return Ok(json!({"window":id.0,"input_denied":true}));
+            }
+            // Deliver sequence cancellation before applying the fence to subsequent input.
+            if let Self::Live(driver, events) = self {
+                driver.retire_driver_window_input(*events, id);
+            }
+            let mut surfaces: Vec<_> = if live {
+                self.parts().0.window_surfaces(id)
+            } else {
+                self.parts().0.surfaces.keys().copied().collect()
+            };
+            surfaces.sort_unstable();
+            for surface in surfaces {
+                if let Some(ui) = self.parts().0.surface_mut(surface) {
+                    ui.controls
+                        .retire_keyboard_interactions(&mut ui.tree, ui.root);
+                    ui.tree.retire_surface_keyboard_input(ui.root);
+                    let _ = self.input(
+                        surface,
+                        InputEvent::PointerCancel {
+                            id: PointerId::Mouse,
+                        },
+                        &mut DriverRoutingReceipt::default(),
+                    );
+                }
+            }
+            self.parts()
+                .0
+                .driver_denied_windows
+                .insert(id, Arc::downgrade(owner));
+        }
+        Ok(json!({"window":id.0,"input_denied":denied}))
     }
 
     fn deliver_commands(&mut self, commands: Vec<HostCommand>) -> Result<(), Error> {
@@ -97,7 +170,8 @@ impl<App: HostApp> Host<'_, App> {
         surface: SurfaceId,
         ms: u64,
         owner: Option<&ClockOwner>,
-    ) -> Result<f32, Error> {
+        capture_limits: Option<ExternalDriverLimits>,
+    ) -> Result<FrameSample, Error> {
         let (session, app) = self.parts();
         let window = session
             .window_for_surface(surface)
@@ -120,9 +194,14 @@ impl<App: HostApp> Host<'_, App> {
                     .pane_placement
                     .filter(|_| window.active == Some(surface)))
             {
-                window.pane_input(pane, ui, seconds, window.input_mapping())
+                window.pane_input(
+                    pane,
+                    ui,
+                    seconds,
+                    window.driver_capture_mapping(ui, &session.config),
+                )
             } else {
-                window.frame_input(ui, seconds)
+                window.driver_frame_input(ui, seconds, &session.config)
             }
         } else {
             let viewport =
@@ -130,6 +209,22 @@ impl<App: HostApp> Host<'_, App> {
             SurfaceFrameInput::new(ui.root, viewport, 1.0, seconds)
         };
         let scale = input.scale_factor();
+        let (width, height) = input.render_surface().logical_size();
+        let mut frame = FrameSample {
+            surface,
+            size: [
+                (width * scale).round() as u32,
+                (height * scale).round() as u32,
+            ],
+            scale,
+            clock_ns: 0,
+            work: DriverWorkCounts::default(),
+        };
+        if let Some(limits) = capture_limits {
+            frame.validate(limits)?;
+        }
+        let layouts = ui.tree.layout_pass_count();
+        let shapes = session.text.shape_count();
         ui.tree.admit_anim_frame_requests(ui.root);
         if let Some(owner) = owner {
             ui.driver_time = Some(DriverTime {
@@ -170,14 +265,23 @@ impl<App: HostApp> Host<'_, App> {
         } else {
             ui.inspector.abandon_frame();
         }
+        frame.clock_ns = ui.tree.frame_monotonic_ns();
+        frame.work.layout_passes = ui.tree.layout_pass_count().wrapping_sub(layouts);
+        frame.work.text_shapes = session.text.shape_count().wrapping_sub(shapes);
         self.deliver_commands(commands)?;
         result.map_err(|_| Error::Frame)?;
-        Ok(scale)
+        Ok(frame)
     }
 
-    fn input(&mut self, surface: SurfaceId, mut event: InputEvent) -> Result<(), Error> {
+    fn input(
+        &mut self,
+        surface: SurfaceId,
+        mut event: InputEvent,
+        routing: &mut DriverRoutingReceipt,
+    ) -> Result<(), Error> {
         let (window, blocked) = self.admission(surface)?;
         if blocked {
+            routing.blocked_by = Some(DriverInputBlock::Modal);
             match event {
                 InputEvent::PointerUp { id, .. } => event = InputEvent::PointerCancel { id },
                 InputEvent::KeyUp { .. } | InputEvent::PointerCancel { .. } => {}
@@ -452,7 +556,14 @@ fn list(session: &mut HostSession) -> Value {
             .modal_input_lock()
             .map(|lock| json!({"window":lock.window.0,"surface":lock.pane.map(|id|id.0)}))
     };
-    json!({"windows":windows,"surfaces":surfaces,"active_surface":active(session).0,"modal_lock":modal})
+    let mut input_denied: Vec<_> = session
+        .driver_denied_windows
+        .keys()
+        .filter(|&&id| session.driver_denies_input(id))
+        .map(|id| id.0)
+        .collect();
+    input_denied.sort_unstable();
+    json!({"windows":windows,"surfaces":surfaces,"active_surface":active(session).0,"modal_lock":modal,"input_denied_windows":input_denied})
 }
 
 fn motion(ui: &HostedSurface) -> (bool, Vec<String>) {
@@ -538,7 +649,14 @@ impl ExternalDriverExecutor {
         }
     }
 
-    pub(super) fn execute_live<App: HostApp>(
+    pub(super) fn release_input_denial(&mut self, session: &mut HostSession) {
+        let input_owner = Arc::downgrade(&self.input_owner);
+        session
+            .driver_denied_windows
+            .retain(|_, owner| !owner.ptr_eq(&input_owner));
+    }
+
+    pub(in crate::session) fn execute_live<App: HostApp>(
         &mut self,
         driver: &mut Driver<App>,
         events: &dyn ActiveEventLoop,
@@ -561,14 +679,24 @@ impl ExternalDriverExecutor {
         }
         self.leases
             .retain(|surface, _| host.parts().0.surfaces.contains_key(surface));
-        match self.run(host, request.command) {
-            Ok(result) => DriverResponse {
-                id,
-                result: Some(result),
-                ..DriverResponse::default()
-            },
-            Err(error) => DriverResponse::failure(id, error),
+        let mut response = DriverResponse {
+            id,
+            ..DriverResponse::default()
+        };
+        match self.run(host, request.command, &mut response) {
+            Ok(result) => response.result = Some(result),
+            Err(error) => {
+                if let Some(routing) = &mut response.routing {
+                    routing.blocked_by = match error {
+                        Error::InputDenied => Some(DriverInputBlock::InputDenied),
+                        Error::ModalBlocked => Some(DriverInputBlock::Modal),
+                        _ => routing.blocked_by,
+                    };
+                }
+                response.error = Some(error);
+            }
         }
+        response
     }
 
     fn claim(
@@ -591,45 +719,43 @@ impl ExternalDriverExecutor {
         &mut self,
         host: &mut Host<'_, impl HostApp>,
         command: DriverCommand,
+        response: &mut DriverResponse,
     ) -> Result<Value, Error> {
         use DriverCommand::*;
         match command {
             Ping | Hello => Ok(
-                json!({"version":PROTOCOL_VERSION,"capabilities":["list_surfaces","observe","query","dispatch_input","perform_action","advance","settle","shutdown"]}),
+                json!({"version":PROTOCOL_VERSION,"capabilities":["list_surfaces","observe","query","dispatch_input","perform_action","advance","settle","shutdown","set_input_denied","capture_frame","record_start","record_stop","record_dump","read_frame"]}),
             ),
             ListSurfaces => Ok(list(host.parts().0)),
-            Observe { surface } => self.observe(host, surface, None),
-            Query { surface, selector } => self.observe(host, surface, Some(&selector)),
+            Observe { surface } => self.observe(host, surface, None, &mut response.work),
+            Query { surface, selector } => {
+                self.observe(host, surface, Some(&selector), &mut response.work)
+            }
             DispatchInput {
                 capture_id,
                 surface,
                 input,
-            } => {
-                let surface = host.target(surface)?;
-                self.claim(host.parts().0, surface, capture_id)?;
-                let (first, second) = input.events()?;
-                host.input(surface, first)?;
-                if let Some(second) = second {
-                    host.input(surface, second)?;
-                }
-                Ok(json!({"dispatched":true}))
-            }
+            } => self.dispatch_input(host, surface, capture_id, input, response),
             PerformAction {
                 capture_id,
                 element_token,
                 surface,
                 action,
             } => {
+                response.routing = Some(DriverRoutingReceipt::default());
                 let surface = host.target(surface)?;
                 let lease = self.claim(host.parts().0, surface, capture_id)?;
-                host.perform(surface, lease, element_token, action)?;
+                let before = work_counts(host.parts().0, surface, DriverWorkCounts::default());
+                let outcome = host.perform(surface, lease, element_token, action);
+                response.work = Some(work_counts(host.parts().0, surface, before));
+                outcome?;
                 Ok(json!({"performed":true}))
             }
             Advance { ms, surface } => {
                 if ms > self.limits.advance_ms {
                     return Err(Error::LimitExceeded);
                 }
-                self.advance(host, surface, ms, 0, 0)
+                self.advance(host, surface, ms, 0, 0, &mut response.work)
             }
             Settle {
                 surface,
@@ -641,14 +767,110 @@ impl ExternalDriverExecutor {
                 if steps > self.limits.settle_steps || step > self.limits.advance_ms {
                     return Err(Error::LimitExceeded);
                 }
-                self.advance(host, surface, 0, steps, step)
+                self.advance(host, surface, 0, steps, step, &mut response.work)
+            }
+            SetInputDenied { window, denied } => {
+                host.set_input_denied(HostWindowId(window), denied, &self.input_owner)
+            }
+            CaptureFrame { surface, format } => {
+                let surface = host.target(surface)?;
+                self.leases.remove(&surface);
+                let mut frame = host.frame(surface, 0, Some(&self.clock), Some(self.limits))?;
+                let rgba = self.render_frame(host.parts().0, &mut frame)?;
+                response.work = Some(frame.work);
+                self.frames.capture(frame, format, rgba, self.limits)
+            }
+            RecordStart {
+                surface,
+                capacity,
+                format,
+            } => {
+                let surface = host.target(surface)?;
+                self.frames.start(surface, format, capacity, self.limits)
+            }
+            RecordStop => Ok(self.frames.stop()),
+            RecordDump => Ok(self.frames.dump()),
+            ReadFrame { frame_id, offset } => {
+                self.frames
+                    .read(frame_id, offset, self.limits.message_bytes)
             }
             Shutdown => {
+                self.release_input_denial(host.parts().0);
                 self.release_clock(host.parts().0);
                 self.closed = true;
                 Ok(json!({"shutdown":true}))
             }
         }
+    }
+
+    fn dispatch_input(
+        &mut self,
+        host: &mut Host<'_, impl HostApp>,
+        requested: Option<SurfaceId>,
+        capture_id: u64,
+        input: DriverInput,
+        response: &mut DriverResponse,
+    ) -> Result<Value, Error> {
+        let routing = response.routing.insert(DriverRoutingReceipt::default());
+        let surface = host.target(requested)?;
+        let session = host.parts().0;
+        if let Some(lease) = self
+            .leases
+            .get(&surface)
+            .filter(|lease| lease.id == capture_id)
+        {
+            *routing = lease.routing(ui(session, surface)?, input.point());
+        }
+        self.claim(session, surface, capture_id)?;
+        let (first, second) = input.events()?;
+        let before = work_counts(session, surface, DriverWorkCounts::default());
+        let ui = session.surface_mut(surface).ok_or(Error::MissingSurface)?;
+        let trace = ui.tree.subscribe_routing_trace(ui.root, ui.root);
+        let dispatch = host
+            .input(surface, first, routing)
+            .and_then(|()| second.map_or(Ok(()), |event| host.input(surface, event, routing)));
+        response.work = Some(work_counts(host.parts().0, surface, before));
+        routing.blocked_by = routing
+            .blocked_by
+            .or_else(|| trace.drain().iter().find_map(routing_block));
+        if routing.clipped_target
+            && routing
+                .blocked_by
+                .is_none_or(|block| block == DriverInputBlock::HitNone)
+        {
+            routing.blocked_by = Some(DriverInputBlock::Clip);
+        }
+        dispatch?;
+        Ok(json!({"dispatched":true}))
+    }
+
+    fn render_frame(
+        &mut self,
+        session: &mut HostSession,
+        frame: &mut FrameSample,
+    ) -> Result<Vec<u8>, Error> {
+        let (rgba, atlas_uploads) =
+            self.offscreen
+                .render(session, frame.surface, frame.size, frame.scale)?;
+        frame.work.atlas_uploads = u64::from(atlas_uploads);
+        Ok(rgba)
+    }
+
+    fn advance_frame(
+        &mut self,
+        host: &mut Host<'_, impl HostApp>,
+        surface: SurfaceId,
+        ms: u64,
+    ) -> Result<DriverWorkCounts, Error> {
+        let format = self.frames.format_for(surface);
+        let mut frame = host.frame(surface, ms, Some(&self.clock), format.map(|_| self.limits))?;
+        if let Some(format) = format {
+            let rgba = self.render_frame(host.parts().0, &mut frame)?;
+            let work = frame.work;
+            self.frames.record(frame, format, rgba, self.limits)?;
+            return Ok(work);
+        }
+        Ok(frame.work)
     }
 
     fn advance(
@@ -658,10 +880,11 @@ impl ExternalDriverExecutor {
         ms: u64,
         budget: u32,
         step: u64,
+        work: &mut Option<DriverWorkCounts>,
     ) -> Result<Value, Error> {
         let surface = host.target(surface)?;
         self.leases.remove(&surface);
-        host.frame(surface, ms, Some(&self.clock))?;
+        *work = Some(self.advance_frame(host, surface, ms)?);
         let mut steps = 0;
         loop {
             let ui = ui(host.parts().0, surface)?;
@@ -671,7 +894,7 @@ impl ExternalDriverExecutor {
                     json!({"surface":surface.0,"settled":settled,"wake_reasons":reasons,"steps":steps,"clock_ns":ui.tree.frame_monotonic_ns()}),
                 );
             }
-            host.frame(surface, step, Some(&self.clock))?;
+            *work = Some(self.advance_frame(host, surface, step)?);
             steps += 1;
         }
     }
@@ -681,10 +904,12 @@ impl ExternalDriverExecutor {
         host: &mut Host<'_, impl HostApp>,
         surface: Option<SurfaceId>,
         selector: Option<&str>,
+        work: &mut Option<DriverWorkCounts>,
     ) -> Result<Value, Error> {
         let surface = host.target(surface)?;
         self.leases.remove(&surface);
-        let scale = host.frame(surface, 0, None)?;
+        let frame = host.frame(surface, 0, None, None)?;
+        *work = Some(frame.work);
         let session = host.parts().0;
         let (ui, _) = session
             .surfaces
@@ -696,7 +921,7 @@ impl ExternalDriverExecutor {
         let capture_id = NEXT_CAPTURE
             .try_update(Relaxed, Relaxed, |id| id.checked_add(1))
             .map_err(|_| Error::LimitExceeded)?;
-        let snapshot = observe::capture(ui, &mut session.text, scale, capture_id)?;
+        let mut snapshot = observe::capture(ui, &mut session.text, frame.scale, capture_id)?;
         let (settled, reasons) = motion(ui);
         let mut result = json!({
             "capture_id": capture_id,
@@ -708,6 +933,7 @@ impl ExternalDriverExecutor {
         });
         if let Some(selector) = selector {
             let token = snapshot.query(selector)?;
+            snapshot.lease.queried = Some(token);
             result["element_token"] = json!(token);
             result["element"] = json!(snapshot.elements[token]);
         } else {
@@ -718,7 +944,54 @@ impl ExternalDriverExecutor {
     }
 }
 
+fn routing_block(entry: &RoutingTraceEntry) -> Option<DriverInputBlock> {
+    let block = match entry.reason {
+        RoutingReason::ModalTrap => DriverInputBlock::FocusTrap,
+        RoutingReason::Ineligible => DriverInputBlock::Disabled,
+        RoutingReason::Capture => DriverInputBlock::Capture,
+        RoutingReason::OverlayBoundary => DriverInputBlock::Overlay,
+        RoutingReason::PointerFilter => DriverInputBlock::PointerFilter,
+        RoutingReason::WindowInactive => DriverInputBlock::WindowInactive,
+        _ if entry.event == RoutingEvent::Pointer
+            && entry.gesture_owner.is_some()
+            && entry.gesture_owner != entry.hit_target =>
+        {
+            DriverInputBlock::Capture
+        }
+        RoutingReason::NoTarget if entry.final_target.is_none() => DriverInputBlock::HitNone,
+        _ => return None,
+    };
+    Some(block)
+}
+
+fn work_counts(
+    session: &HostSession,
+    surface: SurfaceId,
+    before: DriverWorkCounts,
+) -> DriverWorkCounts {
+    DriverWorkCounts {
+        layout_passes: session.surfaces.get(&surface).map_or(0, |(ui, _)| {
+            ui.tree
+                .layout_pass_count()
+                .wrapping_sub(before.layout_passes)
+        }),
+        text_shapes: session.text.shape_count().wrapping_sub(before.text_shapes),
+        atlas_uploads: 0,
+    }
+}
+
 impl DriverInput {
+    fn point(&self) -> Option<[f32; 2]> {
+        match *self {
+            Self::PointerDown { point }
+            | Self::PointerUp { point }
+            | Self::Click { point }
+            | Self::PointerMove { point, .. }
+            | Self::Scroll { point, .. } => Some(point),
+            _ => None,
+        }
+    }
+
     fn events(self) -> Result<(InputEvent, Option<InputEvent>), Error> {
         let finite = |pair: &[f32; 2]| pair.iter().all(|number| number.is_finite());
         let valid = match &self {

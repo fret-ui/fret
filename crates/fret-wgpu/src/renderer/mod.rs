@@ -381,8 +381,10 @@ pub struct FrameStats {
     pub pass_pixel_traffic: u64,
     /// Public text and vector icon rasterizations, including attempts producing no ink.
     pub atlas_rasterizations: u32,
-    /// Texels uploaded to the shared public atlas.
+    /// Bytes uploaded to the shared public atlas.
     pub atlas_upload_bytes: u64,
+    /// Public atlas texture upload operations after adjacent tiles are coalesced.
+    pub atlas_uploads: u32,
     /// Compositing render passes encoded by `prepare_layers`, excluding filter kernels.
     pub layer_pass_count: u32,
     /// Backdrop reduction and separable filtering passes encoded by `prepare_layers`.

@@ -36,12 +36,16 @@ export component Test() {
     col(key: "panel", w: 100px, h: 100px) {
         button(key: "save", test_id: "save-id", a11y_label: "Save", w: 80px, h: 20px) {
             on click => set count = count + 1
+            text("Save")
         }
         frame(key: "private-key", test_id: "private-id", a11y_label: "private-label", w: 80px, h: 20px)
         frame(key: "hidden", w: 80px, h: 20px) {
             button(key: "nested", a11y_label: "Hidden child")
         }
-        frame(key: "overlay", w: 80px, h: 20px)
+        row(key: "overlay", w: 20px, h: 20px, overflow: .clip) {
+            button(key: "clipped", a11y_label: "Clipped", w: clamp(60px, 60px, 60px), h: 20px)
+        }
+        button(key: "disabled", a11y_label: "Disabled", disabled: true, w: 80px, h: 20px)
     }
 }
 "#,
@@ -145,6 +149,214 @@ fn exchange(
 
 fn invoke(query: &Value) -> Value {
     json!({"version":1,"command":"perform_action","action":"invoke","capture_id":query["capture_id"],"element_token":query["element_token"]})
+}
+
+fn click(query: &Value, point: [f32; 2]) -> Value {
+    json!({"version":1,"command":"dispatch_input","capture_id":query["capture_id"],"input":{"kind":"click","point":point}})
+}
+
+#[test]
+fn dispatch_explains_moved_targets_and_empty_hits() {
+    let (mut host, _) = session();
+    let mut driver = ExternalDriverExecutor::default();
+    let query = json!({"version":1,"command":"query","selector":"test_id:save-id"});
+    let before = exchange(&mut driver, &mut host, query.clone())
+        .result
+        .unwrap();
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let save = ui.tree.find_by_key(ui.root, "save").unwrap();
+    ui.tree
+        .node_mut(save)
+        .unwrap()
+        .set_bounds(fret_render::Rect::new(20., 35., 80., 20.))
+        .unwrap();
+    let moved = exchange(&mut driver, &mut host, click(&before, [5., 5.]));
+    assert_eq!(moved.error, Some(DriverErrorCode::StaleCapture));
+    assert_eq!(
+        serde_json::to_value(moved).unwrap()["routing"]["moved_target"],
+        true
+    );
+
+    let current = exchange(&mut driver, &mut host, query).result.unwrap();
+    let empty = exchange(&mut driver, &mut host, click(&current, [200., 200.]));
+    assert_eq!(
+        serde_json::to_value(empty).unwrap()["routing"]["blocked_by"],
+        "hit_none"
+    );
+}
+
+#[test]
+fn dispatch_explains_clip_disabled_capture_and_focus_trap() {
+    use fret_core::{
+        PointerButton, PointerId,
+        input::{CaptureRequest, PointerCapture},
+    };
+
+    let (mut host, _) = session();
+    let mut driver = ExternalDriverExecutor::default();
+    let query = |key| json!({"version":1,"command":"query","selector":format!("key:{key}")});
+    for (key, offset, reason) in [("clipped", 35., "clip"), ("disabled", 5., "disabled")] {
+        let target = exchange(&mut driver, &mut host, query(key)).result.unwrap();
+        let bounds = target["element"]["bounds"].as_array().unwrap();
+        let point = [
+            bounds[0].as_f64().unwrap() as f32 + offset,
+            bounds[1].as_f64().unwrap() as f32 + 5.,
+        ];
+        let outcome = exchange(&mut driver, &mut host, click(&target, point));
+        let routing = outcome.routing.unwrap();
+        assert_eq!(serde_json::to_value(routing.blocked_by).unwrap(), reason);
+        assert_eq!(routing.clipped_target, key == "clipped");
+    }
+
+    let before = exchange(&mut driver, &mut host, query("save"))
+        .result
+        .unwrap();
+    let down = json!({"version":1,"command":"dispatch_input","capture_id":before["capture_id"],"input":{"kind":"pointer_down","point":[5,5]}});
+    assert_eq!(exchange(&mut driver, &mut host, down).error, None);
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let save = ui.tree.find_by_key(ui.root, "save").unwrap();
+    assert!(
+        ui.tree
+            .capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: PointerId::Mouse,
+                button: PointerButton::Primary,
+                target: save,
+                pointer_lock: false,
+                cancel_on_escape: true,
+            }))
+    );
+    let during = exchange(&mut driver, &mut host, query("save"))
+        .result
+        .unwrap();
+    let move_outside = json!({"version":1,"command":"dispatch_input","capture_id":during["capture_id"],"input":{"kind":"pointer_move","point":[94,60],"delta":[89,55]}});
+    let response = exchange(&mut driver, &mut host, move_outside);
+    assert_eq!(
+        response.routing.unwrap().blocked_by,
+        Some(DriverInputBlock::Capture)
+    );
+
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let modal = ui.tree.spawn(NodeKind::Box, Default::default());
+    ui.tree
+        .node_mut(modal)
+        .unwrap()
+        .set_bounds(fret_render::Rect::new(20., 20., 50., 50.))
+        .unwrap();
+    ui.tree
+        .open_presentation(OpenPresentation::surface(
+            ui.root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
+    let observed = exchange(
+        &mut driver,
+        &mut host,
+        json!({"version":1,"command":"observe"}),
+    )
+    .result
+    .unwrap();
+    let key = json!({"version":1,"command":"dispatch_input","capture_id":observed["capture_id"],"input":{"kind":"key_down","key":"q"}});
+    let response = exchange(&mut driver, &mut host, key);
+    assert_eq!(response.error, None);
+    assert_eq!(
+        response.routing.unwrap().blocked_by,
+        Some(DriverInputBlock::FocusTrap)
+    );
+}
+
+#[test]
+fn denial_blocks_both_mutation_paths_and_ends_with_the_executor() {
+    let (mut host, mount) = session();
+    let mut driver = ExternalDriverExecutor::default();
+    let query = json!({"version":1,"command":"query","selector":"test_id:save-id"});
+    let deny = json!({"version":1,"command":"set_input_denied","window":1,"denied":true});
+    let mut allow = deny.clone();
+    allow["denied"] = json!(false);
+    assert_eq!(exchange(&mut driver, &mut host, deny.clone()).error, None);
+    for is_pointer in [true, false] {
+        let target = exchange(&mut driver, &mut host, query.clone())
+            .result
+            .unwrap();
+        let response = exchange(
+            &mut driver,
+            &mut host,
+            if is_pointer {
+                click(&target, [5., 5.])
+            } else {
+                invoke(&target)
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["routing"]["blocked_by"],
+            "input_denied"
+        );
+    }
+    assert_eq!(exchange(&mut driver, &mut host, allow).error, None);
+    let target = exchange(&mut driver, &mut host, query.clone())
+        .result
+        .unwrap();
+    assert_eq!(
+        exchange(&mut driver, &mut host, invoke(&target)).error,
+        None
+    );
+    assert_eq!(exchange(&mut driver, &mut host, deny).error, None);
+    drop(driver);
+    let mut driver = ExternalDriverExecutor::default();
+    let target = exchange(&mut driver, &mut host, query).result.unwrap();
+    assert_eq!(
+        exchange(&mut driver, &mut host, invoke(&target)).error,
+        None
+    );
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let save = ui.tree.find_by_key(ui.root, "save").unwrap();
+    let count = mount.module_local_path(&ui.store, save, "count").unwrap();
+    assert_eq!(ui.store.get(count), Some(&UiValue::I64(2)));
+}
+
+#[test]
+fn recording_uses_virtual_frames_and_keeps_the_latest_frames() {
+    let (mut host, _) = session();
+    let mut driver = ExternalDriverExecutor::default();
+    let mut send = |request| exchange(&mut driver, &mut host, request);
+    let start = json!({"version":1,"command":"record_start","capacity":2,"format":"rgba"});
+    assert_eq!(send(start).error, None);
+    let advance = json!({"version":1,"command":"advance","ms":10});
+    let first = serde_json::to_value(send(advance.clone())).unwrap();
+    assert!(first["work"]["layout_passes"].as_u64().unwrap() > 0);
+    assert!(first["work"]["text_shapes"].as_u64().unwrap() > 0);
+    for _ in 0..2 {
+        let next = serde_json::to_value(send(advance.clone())).unwrap();
+        assert_eq!(
+            next["work"],
+            json!({"layout_passes":0,"text_shapes":0,"atlas_uploads":0})
+        );
+    }
+    assert_eq!(
+        send(json!({"version":1,"command":"record_stop"})).error,
+        None
+    );
+    assert_eq!(send(advance).error, None);
+    let dump = send(json!({"version":1,"command":"record_dump"}))
+        .result
+        .unwrap();
+    let frames = dump["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["clock_ns"], 20_000_000);
+    assert_eq!(frames[1]["clock_ns"], 30_000_000);
+    let request = |id: &Value, offset| json!({"version":1,"command":"read_frame","frame_id":id,"offset":offset});
+    let a = send(request(&frames[0]["frame_id"], 0)).result.unwrap();
+    let b = send(request(&frames[1]["frame_id"], 0)).result.unwrap();
+    assert_eq!(a["data"], b["data"]);
+    assert!(a["next_offset"].as_u64().unwrap() < 40_000);
+    assert_eq!(frames[0]["bytes"], 40_000);
+    assert_eq!(
+        send(request(&json!(1), 0)).error,
+        Some(DriverErrorCode::NoMatch)
+    );
+    assert_eq!(
+        send(request(&frames[0]["frame_id"], 40_001)).error,
+        Some(DriverErrorCode::InvalidInput)
+    );
 }
 
 #[test]
@@ -397,6 +609,39 @@ fn socket_roundtrip(runtime: &mut ExternalDriverRuntime, stream: impl std::io::R
     .result
     .unwrap();
     assert_eq!(send(invoke(&query), true).error, None);
+    let deny = json!({"version":1,"command":"set_input_denied","window":1,"denied":true});
+    assert_eq!(send(deny, true).error, None);
+    let denied = send(
+        json!({"version":1,"command":"query","selector":QUERY}),
+        true,
+    )
+    .result
+    .unwrap();
+    assert_eq!(
+        send(click(&denied, [5., 5.]), true)
+            .routing
+            .unwrap()
+            .blocked_by,
+        Some(DriverInputBlock::InputDenied)
+    );
+    let frame = send(json!({"version":1,"command":"capture_frame"}), true)
+        .result
+        .unwrap();
+    assert_eq!(frame["format"], "png");
+    assert_eq!(frame["width"], 100);
+    assert_eq!(frame["height"], 100);
+    let data = send(
+        json!({"version":1,"command":"read_frame","frame_id":frame["frame_id"]}),
+        true,
+    )
+    .result
+    .unwrap();
+    assert!(
+        data["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("89504e470d0a1a0a")
+    );
     assert_eq!(
         send(json!({"version":1,"command":"shutdown"}), true).error,
         None
@@ -494,9 +739,11 @@ fn virtual_time_and_modal_fence_apply_to_both_mutation_paths() {
             .result
             .unwrap();
         let request = if input { click(&query) } else { invoke(&query) };
+        let response = exchange(&mut driver, &mut host, request);
+        assert_eq!(response.error, Some(DriverErrorCode::ModalBlocked));
         assert_eq!(
-            exchange(&mut driver, &mut host, request).error,
-            Some(DriverErrorCode::ModalBlocked)
+            response.routing.unwrap().blocked_by,
+            Some(DriverInputBlock::Modal)
         );
     }
 }

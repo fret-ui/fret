@@ -378,22 +378,26 @@ impl PrepareUploads<'_> {
         Ok(())
     }
 
-    fn atlas(&mut self, device: &wgpu::Device, atlas: &mut GlyphAtlas) -> Result<u64, RenderError> {
+    fn atlas(
+        &mut self,
+        device: &wgpu::Device,
+        atlas: &mut GlyphAtlas,
+    ) -> Result<(u64, u32), RenderError> {
         if let Self::Ring {
             upload,
             atlas_staged,
         } = self
         {
-            let bytes = atlas.stage_uploads(device, |texture, extent, _, bytes| {
+            let stats = atlas.stage_uploads(device, |texture, extent, _, bytes| {
                 upload
                     .ring
                     .copy_texture(upload.encoder, texture, extent, bytes)?;
                 Ok(())
             })?;
-            *atlas_staged |= bytes != 0;
-            Ok(bytes)
+            *atlas_staged |= stats.0 != 0;
+            Ok(stats)
         } else if let Some(queue) = self.queue() {
-            atlas.flush(device, queue)
+            atlas.flush_with_stats(device, queue)
         } else {
             Err(RenderError::InstanceUploadFailed)
         }
@@ -908,6 +912,7 @@ impl WgpuUiRenderer {
             state.last_stats.instance_upload_bytes = uploaded;
             state.last_stats.atlas_rasterizations = 0;
             state.last_stats.atlas_upload_bytes = 0;
+            state.last_stats.atlas_uploads = 0;
             let eviction_limit = signature.admission.glyph_evictions(signature.sandbox);
             let (atlas, private) = self.frame_atlases(state.sandbox.as_deref_mut());
             atlas.begin_frame();
@@ -1159,7 +1164,7 @@ impl WgpuUiRenderer {
         let (atlas, private) = self.frame_atlases(state.sandbox.as_deref_mut());
         stats.glyph_evictions = trim_frame_atlases(atlas, private.as_deref_mut(), signature);
         stats.atlas_rasterizations = atlas.rasterizations;
-        stats.atlas_upload_bytes = uploads
+        (stats.atlas_upload_bytes, stats.atlas_uploads) = uploads
             .atlas(&device, atlas)
             .inspect_err(|_| pins.clear())?;
         stats.deferred_glyph_rasters = atlas.deferred;

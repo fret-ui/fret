@@ -5,7 +5,9 @@
 mod config;
 mod dispatch;
 mod observe;
+mod offscreen;
 mod protocol;
+mod recording;
 mod selector;
 mod transport;
 
@@ -14,7 +16,7 @@ pub use dispatch::ExternalDriverExecutor;
 pub use protocol::*;
 pub use transport::ExternalDriverRuntime;
 
-use crate::HostSession;
+use crate::{HostSession, HostWindowId};
 use std::{
     sync::{Arc, OnceLock},
     time::Instant,
@@ -46,6 +48,12 @@ impl DriverTime {
 }
 
 impl HostSession {
+    pub(super) fn driver_denies_input(&self, window: HostWindowId) -> bool {
+        self.driver_denied_windows
+            .get(&window)
+            .is_some_and(|owner| owner.strong_count() != 0)
+    }
+
     pub(crate) fn configure_external_driver(
         &mut self,
         explicit: Option<ExternalDriverConfig>,

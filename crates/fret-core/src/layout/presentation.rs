@@ -162,6 +162,16 @@ impl UiTree {
         self.layout.settled_revision
     }
 
+    /// Number of layout passes that solved at least one root in this tree.
+    pub fn layout_pass_count(&self) -> u64 {
+        self.layout.layout_passes
+    }
+
+    pub(super) fn record_layout_pass(&mut self) {
+        self.layout.layout_passes = self.layout.layout_passes.wrapping_add(1);
+        self.track_observation(|stats| stats.layout_passes += 1);
+    }
+
     /// Returns the most recent geometry publication for the node's layout surface.
     pub fn surface_geometry_revision(&self, node: NodeId) -> u64 {
         self.layout

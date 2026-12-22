@@ -132,6 +132,7 @@ fn prepare_reuses_pixels_on_view_replacement_and_uploads_after_list_changes() {
             stats.instance_upload_bytes = 0;
             stats.atlas_rasterizations = 0;
             stats.atlas_upload_bytes = 0;
+            stats.atlas_uploads = 0;
         })
     );
     assert_eq!(state.last_stats(), hit);
