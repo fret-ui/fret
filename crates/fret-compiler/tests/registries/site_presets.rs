@@ -114,21 +114,9 @@ fn all_site_demo_modules_compile_format_and_verify() {
         let formatted = verify_module(label, &source);
         assert_eq!(formatted, source, "{label} must match `fret fmt` output");
     }
-    // The compiler cannot depend on its downstream runtime or tooling. Run the
-    // host contract test once for the whole inventory, including standalone runs.
-    let status = std::process::Command::new(env!("CARGO"))
-        .current_dir(repo_root())
-        .args([
-            "test",
-            "--locked",
-            "-p",
-            "fret-host",
-            "--test",
-            "site_controllers",
-        ])
-        .status()
-        .expect("run browser controller validation");
-    assert!(status.success(), "browser controller validation failed");
+    // Host-side browser controller contracts are covered by the workspace test
+    // `cargo test -p fret-host --test site_controllers` (avoid spawning a nested
+    // Cargo invocation inside this compiler test, which contends on CARGO_TARGET_DIR).
     println!("Verified {} site demo modules", paths.len());
 }
 

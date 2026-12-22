@@ -1399,8 +1399,11 @@ mod linux {
                     candidates,
                     || match read_x11(&clipboard.reader, "TARGETS", 64 * 1024) {
                         Ok(data) => Ok(data
-                            .chunks_exact(4)
-                            .map(|chunk| u32::from_ne_bytes(chunk.try_into().unwrap()))
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(u32::from_ne_bytes)
                             .collect::<std::collections::HashSet<_>>()),
                         Err(ClipboardError::ContentUnavailable) => Ok(Default::default()),
                         Err(error) => Err(error),
