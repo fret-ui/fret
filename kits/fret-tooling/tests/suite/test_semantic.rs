@@ -85,6 +85,70 @@ fn completes_the_header_and_typed_layout_values() {
 }
 
 #[test]
+fn scroll_feedback_and_flip_reuse_the_authoring_contract() {
+    let catalog = standard_descriptor_catalog();
+    let scope = TagScope::default();
+    for (body, expected) in [
+        (
+            "stack @scroll_scope { frame(opacity: scroll.|) }",
+            &[
+                "scroll.can_scroll_x",
+                "scroll.can_scroll_y",
+                "scroll.progress_x",
+                "scroll.progress_y",
+            ][..],
+        ),
+        ("stack @scroll_s|", &["@scroll_scope"]),
+        ("frame @fl|(duration: 160ms)", &["@flip"]),
+        ("frame @flip(|)", &["curve", "duration", "key", "mode"]),
+        (
+            "frame @flip(duration: 160ms, mode: .|)",
+            &[".redraw", ".scale"],
+        ),
+        ("scroll_view(scroll_b|)", &["scroll_bounce"]),
+    ] {
+        let marked = format!("@fret(1)\nexport component Main() {{ {body} }}\n");
+        let source = marked.replacen('|', "", 1);
+        let index = DocumentIndex::new("feedback.fret", &source);
+        let cursor = index.position(marked.find('|').unwrap()).unwrap();
+        let items = complete(&index, &catalog, &scope, cursor);
+        for label in expected {
+            assert!(
+                items.iter().any(|item| item.label == *label),
+                "{body}: {label}"
+            );
+        }
+    }
+
+    let source = r#"@fret(1)
+export component Main(){stack @scroll_scope {scroll_view(scroll_bounce:null)
+frame(opacity:scroll.can_scroll_x || scroll.can_scroll_y ? 1.0 : 0.0) @flip(key:"selection",duration:160ms,curve:.ease_out,mode:.redraw)}}
+"#;
+    let formatted = fret_tooling::format_source(source).unwrap();
+    assert!(fret_tooling::format_edits(&formatted).unwrap().is_empty());
+    fret_data::parse_blueprint(&formatted)
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+    let index = DocumentIndex::new("feedback.fret", &formatted);
+    for (word, description) in [
+        ("@scroll_scope", "skipping nested scopes and portals"),
+        ("scroll_bounce", "max_overscroll: Length"),
+        ("scroll.can_scroll_x", "Bool"),
+        ("scroll.can_scroll_y", "Bool"),
+        ("@flip", "component instance"),
+        ("curve:", "Curve"),
+    ] {
+        let hover = hover(&index, &catalog, &scope, at(&index, word)).unwrap();
+        assert!(
+            hover.contents.contains(description),
+            "{word}: {}",
+            hover.contents
+        );
+    }
+}
+
+#[test]
 fn indexes_cst_symbols_and_utf16_ranges() {
     let source = concat!(
         "@fret(1)\r\n",

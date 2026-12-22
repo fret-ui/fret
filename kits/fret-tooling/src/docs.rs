@@ -75,6 +75,9 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
                     property.key
                 );
             }
+            if let Some(docs) = builtin_property_docs(tag, &property.key) {
+                let _ = write!(text, " - {docs}");
+            }
             text
         }),
     );
@@ -190,6 +193,15 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         let _ = writeln!(output, "\n## Minimal Skin\n\n```fret\n{skin}```");
     }
     Ok(output)
+}
+
+/// Describes native source contracts richer than the descriptor's wire type.
+pub fn builtin_property_docs(tag: &TagDescriptor, key: &str) -> Option<&'static str> {
+    (tag.package == "fret-data" && tag.key == "scroll_view" && key == "scroll_bounce").then_some(
+        "Controls overscroll and rebound. Supply all five fields \
+         (`enabled: Bool`, `resistance: Ratio`, `max_overscroll: Length`, \
+         `response: Number`, `damping: Number`) or pass `null` to restore the engine default.",
+    )
 }
 
 /// Renders the language contract for an `@` directive or a built-in query field.

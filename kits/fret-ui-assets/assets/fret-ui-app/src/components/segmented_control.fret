@@ -121,7 +121,7 @@ export component SegmentedControl(
             }
         }
         for item in items key item.id {
-            frame(
+            stack &seg(
                 skin: SegmentSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
                 w: clamp(minimum, .fit, 100%),
                 item_key: item.id,
@@ -134,6 +134,27 @@ export component SegmentedControl(
                     self_align_y: .stretch
                 }
                 text(item.label, overflow_wrap: .anywhere, selectable: false)
+                if !item.disabled {
+                    frame(
+                        key: "segment_selection",
+                        w: 100%,
+                        h: 2dp,
+                        anchor: .bottom_center,
+                        margin_bottom: min(0dp, 1dp - $AppDensityTokens.control.pad_y),
+                        display: .none,
+                        hit: .none,
+                        a11y: .decorative,
+                        bg: $AppTokens.accent.primary,
+                        radius: $AppTokens.radius.pill,
+                    )
+                        @visual_from(&seg, .checked, .disabled, .pressed)
+                        @flip(key: "selection", duration: 160ms, curve: .ease_out, mode: .redraw) {
+                        when .checked && !.disabled { display: .auto }
+                        when ($AppTokens.contrast.high || .high_contrast) && !.pressed {
+                            bg: $AppTokens.text.on_accent
+                        }
+                    }
+                }
             }
         }
     }

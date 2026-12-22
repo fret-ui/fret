@@ -55,4 +55,6 @@ include!("studio_narrow_panes.rs");
 mod app_interaction;
 mod app_paint;
 mod button_geometry;
+mod collection_feedback;
 mod game_menu;
+mod scroll_feedback;

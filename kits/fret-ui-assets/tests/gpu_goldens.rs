@@ -37,6 +37,8 @@ mod pixel_goldens;
 mod registry_goldens;
 #[path = "gpu_goldens/rendering_primitives.rs"]
 mod rendering_primitives;
+#[path = "gpu_goldens/scroll_feedback.rs"]
+mod scroll_feedback;
 #[path = "registries/visual_qa/mod.rs"]
 mod visual_qa;
 #[path = "w2b_kit_goldens/mod.rs"]

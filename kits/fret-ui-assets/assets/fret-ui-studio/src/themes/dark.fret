@@ -1,5 +1,6 @@
 @fret(1)
 export tokens StudioTokens as studio {
+    high_contrast: Bool = false
     surface {
         viewport: Color = #111111
         track: Color = #141414

@@ -9,7 +9,9 @@ import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comf
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusSkin, FocusOutlineSkin } from "./button.fret"
+import { AppTextSkin } from "./button.fret"
+
+import { ScrollBounce, ScrollEdgeFade } from "./scroll_area.fret"
 
 export struct TabItem {
     id: RowKey,
@@ -89,9 +91,15 @@ skin TabSkin {
             border_color: $AppTokens.border.strong
         }
     }
-    ...FocusSkin
-    when .focus_visible && !.disabled && !.pressed { box_shadow: null }
-    when .focus_visible && !.disabled && !.invalid {
+    when .focus_visible && !.disabled {
+        border_color: $AppTokens.border.focus
+        when .invalid { border_color: $AppTokens.status.danger }
+        when !.pressed { box_shadow: null }
+    }
+}
+
+skin TabFocusRing {
+    when .focus_visible && !.disabled {
         outline: { width: 2dp, offset: 1dp, color: $AppTokens.border.focus }
     }
 }
@@ -107,6 +115,7 @@ export component Tabs(
     lock_close_width: Bool = false,
     keep_lifecycle: TabKeepLifecycle = .Keep,
     selection_fallback: TabSelectionFallback = .Adjacent,
+    scroll_bounce: ScrollBounce? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Tabs {
     event change(RowKey)
@@ -143,99 +152,167 @@ export component Tabs(
                 emit self::change(key)
             }
         }
-        scroll_view(
-            key: "tabs_list",
+        stack &strip_chrome(
+            key: "tabs_content",
             w: vertical ? clamp(0dp, .fit, 50%) : 100%,
             h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
-            axis: vertical ? .y : .x,
-            pad: $AppDensityTokens.control.tray_pad,
-            bg: $AppTokens.surface.elevated,
-            border: { width: 1px, color: $AppTokens.border.subtle },
-            radius: $AppTokens.radius.md,
-            focusable: false,
-            a11y_label: label,
-        ) as export part strip: Skin<Paint> {
-            flow(
-                w: vertical ? 100% : .fit,
-                h: vertical ? .fit : 100%,
-                dir: vertical ? .col : .row,
-                wrap: false,
-                gap: $AppDensityTokens.control.tray_gap,
-            ) {
-                slot tabs {
-                    for tab in items key tab.id {
-                        row &tab_row(
-                            key: "tab",
-                            w: vertical ? 100% : clamp(72dp, .fit, .unbounded),
-                            skin: TabSkin,
-                            align_x: .center,
-                            align_y: .center,
-                            item_key: tab.id,
-                            closable: tab.closable,
-                            dirty: tab.dirty,
-                            disabled: tab.disabled,
-                            hit: .opaque,
-                            a11y_label: tab.label,
-                        ) as export part tab: Skin<Paint, Typography> {
-                            text(tab.label, key: "tab_label", selectable: false)
-                            if tab.dirty {
-                                frame(
-                                    key: "tab_dirty",
-                                    size: 6dp,
-                                    radius: $AppTokens.radius.pill,
-                                    bg: $AppTokens.accent.primary,
+            isolation: .isolate,
+        ) @scroll_scope @portal_host(space: .local, clip: .panel, modal: .local) {
+            scroll_view(
+                key: "tabs_list",
+                w: vertical ? clamp(0dp, .fit, 50%) : 100%,
+                h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
+                axis: vertical ? .y : .x,
+                scroll_bounce: scroll_bounce,
+                pad: $AppDensityTokens.control.tray_pad,
+                bg: $AppTokens.surface.elevated,
+                border: { width: 1px, color: $AppTokens.border.subtle },
+                radius: $AppTokens.radius.md,
+                focusable: false,
+                a11y_label: label,
+            ) as export part strip: Skin<Paint> {
+                stack(w: vertical ? 100% : .fit, h: vertical ? .fit : 100%) {
+                    flow(
+                        w: vertical ? 100% : .fit,
+                        h: vertical ? .fit : 100%,
+                        dir: vertical ? .col : .row,
+                        wrap: false,
+                        gap: $AppDensityTokens.control.tray_gap,
+                        pad_start: vertical ? 2dp : 0dp,
+                        pad_bottom: vertical ? 0dp : 2dp,
+                    ) {
+                        slot tabs {
+                            for tab in items key tab.id {
+                                row &tab_row(
+                                    key: "tab",
+                                    w: vertical ? 100% : clamp(72dp, .fit, .unbounded),
+                                    skin: TabSkin,
+                                    align_x: .center,
+                                    align_y: .center,
                                     item_key: tab.id,
-                                    hit: .none,
-                                    a11y: .decorative,
-                                )
-                                    as export part dirty_indicator: Skin<Paint>
-                                    @visual_from(&tab_row, .selected, .pressed, .disabled) {
-                                    when .selected && !.pressed && !.disabled {
-                                        bg: contrast ? $AppTokens.text.on_accent : $AppTokens.accent.primary
-                                    }
-                                    when .disabled { bg: $AppTokens.text.disabled }
-                                }
-                            }
-                            if tab.closable {
-                                frame &close_button(
-                                    key: "tab_close",
+                                    closable: tab.closable,
+                                    dirty: tab.dirty,
                                     disabled: tab.disabled,
-                                    size: app_target($env.pointer_coarse, 24dp),
-                                    skin: FocusOutlineSkin(validates: false),
-                                    item_key: tab.id,
-                                    a11y_label: close_prefix == null ? t(
-                                        "fret-ui-app-close-tab",
-                                        args: { label: tab.label },
-                                    ) : f"{close_prefix ?? ""} {tab.label}",
-                                ) as export part close: Skin<Paint> {
-                                    when .hover && !.disabled {
-                                        bg: $AppTokens.surface.hover;
-                                        color: $AppTokens.text.primary
-                                    }
-                                    when .pressed && !.disabled {
-                                        bg: $AppTokens.surface.pressed
-                                        color: $AppTokens.text.primary
-                                    }
-                                    icon(
-                                        $Icons.close,
-                                        key: "close_icon",
-                                        size: 14dp,
-                                        anchor: .center,
+                                    hit: .opaque,
+                                    a11y_label: tab.label,
+                                ) as export part tab: Skin<Paint, Typography> {
+                                    text(tab.label, key: "tab_label", selectable: false)
+                                    frame(
+                                        key: "tab_focus",
+                                        h: app_row_min_height($AppDensityTokens.control.tab_height),
+                                        radius: max(
+                                            0dp,
+                                            $AppTokens.radius.md - $AppDensityTokens.control.tray_pad,
+                                        ),
+                                        skin: TabFocusRing,
+                                        hit: .none,
                                         a11y: .decorative,
-                                    ) @visual_from(&close_button, .hover, .pressed, .disabled) {
-                                        when (.hover || .pressed) && !.disabled {
-                                            color: $AppTokens.text.primary
+                                    )
+                                        @portal(to: &strip_chrome)
+                                        @anchor_to(
+                                            &tab_row,
+                                            placement: .top_start,
+                                            gap: -app_row_min_height(
+                                                $AppDensityTokens.control.tab_height,
+                                            ),
+                                            size: .match_anchor_width,
+                                            collision: .none,
+                                        )
+                                        @visual_from(&tab_row, .focus_visible, .disabled)
+                                    if tab.dirty {
+                                        frame(
+                                            key: "tab_dirty",
+                                            size: 6dp,
+                                            radius: $AppTokens.radius.pill,
+                                            bg: $AppTokens.accent.primary,
+                                            item_key: tab.id,
+                                            hit: .none,
+                                            a11y: .decorative,
+                                        )
+                                            as export part dirty_indicator: Skin<Paint>
+                                            @visual_from(&tab_row, .selected, .pressed, .disabled) {
+                                            when .selected && !.pressed && !.disabled {
+                                                bg: contrast ? $AppTokens.text.on_accent : $AppTokens.accent.primary
+                                            }
+                                            when .disabled { bg: $AppTokens.text.disabled }
                                         }
-                                        when .disabled { color: $AppTokens.text.disabled }
+                                    }
+                                    if tab.closable {
+                                        frame &close_button(
+                                            key: "tab_close",
+                                            disabled: tab.disabled,
+                                            size: app_target($env.pointer_coarse, 24dp),
+                                            item_key: tab.id,
+                                            a11y_label: close_prefix == null ? t(
+                                                "fret-ui-app-close-tab",
+                                                args: { label: tab.label },
+                                            ) : f"{close_prefix ?? ""} {tab.label}",
+                                        ) as export part close: Skin<Paint> {
+                                            when .hover && !.disabled {
+                                                bg: $AppTokens.surface.hover;
+                                                color: $AppTokens.text.primary
+                                            }
+                                            when .pressed && !.disabled {
+                                                bg: $AppTokens.surface.pressed
+                                                color: $AppTokens.text.primary
+                                            }
+                                            icon(
+                                                $Icons.close,
+                                                key: "close_icon",
+                                                size: 14dp,
+                                                anchor: .center,
+                                                a11y: .decorative,
+                                            )
+                                                @visual_from(
+                                                    &close_button,
+                                                    .hover,
+                                                    .pressed,
+                                                    .disabled,
+                                                ) {
+                                                when (.hover || .pressed) && !.disabled {
+                                                    color: $AppTokens.text.primary
+                                                }
+                                                when .disabled { color: $AppTokens.text.disabled }
+                                            }
+                                        }
+                                        frame(
+                                            key: "tab_close_focus",
+                                            size: app_target($env.pointer_coarse, 24dp),
+                                            skin: TabFocusRing,
+                                            hit: .none,
+                                            a11y: .decorative,
+                                        )
+                                            @portal(to: &strip_chrome)
+                                            @anchor_to(
+                                                &close_button,
+                                                placement: .top_start,
+                                                gap: -app_target($env.pointer_coarse, 24dp),
+                                                collision: .none,
+                                            )
+                                            @visual_from(
+                                                &close_button,
+                                                .focus_visible,
+                                                .disabled,
+                                                .invalid,
+                                            )
                                     }
                                 }
                             }
                         }
                     }
+                    frame(
+                        key: "tabs_indicator",
+                        w: vertical ? 2dp : 0dp,
+                        h: vertical ? 0dp : 2dp,
+                        anchor: vertical ? .top_start : .bottom_start,
+                        bg: contrast ? $AppTokens.accent.selection_mark : $AppTokens.accent.primary,
+                        radius: $AppTokens.radius.pill,
+                        a11y: .decorative,
+                        hit: .none,
+                    ) as export part indicator: Skin<Paint>
                 }
-                frame(w: 0px, h: 0px, bg: #00000000, a11y: .decorative, hit: .none)
-                    as export part indicator: Skin<Paint>
             }
+            ScrollEdgeFade(key: "tabs_fade", vertical: vertical, contrast: contrast)
         }
         for tab in items key tab.id {
             col(

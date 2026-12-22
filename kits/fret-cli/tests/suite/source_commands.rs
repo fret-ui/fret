@@ -48,12 +48,16 @@ fn builtin_docs_show_the_canonical_story_source() {
 fn docs_describe_the_compiler_directive_and_query_spellings() {
     for (symbol, part) in [
         ("@container", ".inline"),
-        ("@scroll_scope", "first scrollable descendant"),
+        ("@scroll_scope", "skipping nested scopes and portals"),
+        ("@flip", "component instance"),
         ("@anchor_to", ".flip_shift"),
         ("@input_seat", "registered by the host"),
         ("container.w", "Length"),
         ("scroll.progress_x", "Ratio"),
         ("scroll.progress_y", "Ratio"),
+        ("scroll.can_scroll_x", "Bool"),
+        ("scroll.can_scroll_y", "Bool"),
+        ("scroll_view", "max_overscroll: Length"),
         ("$env.pointer_coarse", "Bool"),
     ] {
         let docs = fret(&["docs", symbol]);
