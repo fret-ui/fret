@@ -21,6 +21,8 @@ mod subscriptions;
 mod types;
 
 #[cfg(test)]
+mod patch_value_tests;
+#[cfg(test)]
 mod tests;
 
 pub use attribution::{WriteAttribution, WriteSource};

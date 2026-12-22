@@ -676,24 +676,36 @@ fn watcher_survives_a_panicking_wake_callback() {
     .unwrap();
     let revision = ready(&mut assets, "asset.fret", b"original");
 
-    fs::write(&path, b"first").unwrap();
+    let write_atomic = |bytes: &[u8]| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut delay = Duration::from_millis(1);
+        loop {
+            let mut staged = tempfile::NamedTempFile::new_in(&root).unwrap();
+            staged.write_all(bytes).unwrap();
+            match staged.persist(&path) {
+                Ok(_) => break,
+                Err(error) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    assert!(
+                        cfg!(windows)
+                            && error.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                            && !remaining.is_zero(),
+                        "failed to atomically replace asset revision: {}",
+                        error.error
+                    );
+                    thread::park_timeout(delay.min(remaining));
+                    delay = (delay * 2).min(Duration::from_millis(16));
+                }
+            }
+        }
+    };
+
+    write_atomic(b"first");
     panicked.recv_timeout(Duration::from_secs(5)).unwrap();
     wait_for_change(&mut assets, Some(&wake), "asset.fret");
     assert_eq!(ready(&mut assets, "asset.fret", b"first"), revision + 1);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut delay = Duration::from_millis(1);
-    while let Err(error) = fs::write(&path, b"second") {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(
-            cfg!(windows)
-                && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
-                && !remaining.is_zero(),
-            "failed to write the second asset revision: {error}"
-        );
-        thread::park_timeout(delay.min(remaining));
-        delay = (delay * 2).min(Duration::from_millis(16));
-    }
+    write_atomic(b"second");
     wait_for_change(&mut assets, Some(&wake), "asset.fret");
     assert_eq!(ready(&mut assets, "asset.fret", b"second"), revision + 2);
 }
