@@ -1,19 +1,26 @@
 # Pixel Art Water Tracker
 
-Log water in 250 ml increments toward a 2 L goal. Undo removes the most recent
-increment. The example opens at 1.25 L and the primary action becomes disabled
-when the goal is reached. Both controls support pointer and keyboard activation.
+Log water in 250 ml glasses toward a 2 L goal. The tracker opens at 1.25 L.
+Use **+ 250 ml** to pour or **Undo** to drain a glass. Both buttons work with
+Tab and Space or Enter and disable at their respective limits. Sweep the pointer
+through the water to make waves. The eighth glass sends a koi over the button.
 
 ```sh
 cargo run -p fret-host --example water_tracker
 cargo run -p fret-host --example water_tracker -- --capture <dir>
+cargo test -p fret-host --example water_tracker -- --nocapture
 ```
 
-Capture mode uses the same Fret paint and wgpu compositing as the window. It
-writes `01-initial.png`, `02-pouring.png`, `03-high-fill.png`, and
-`water_tracker_sheet.png`. The host steps a 1D heightfield and draws the
-Bayer-dithered water, jet, and koi into a nearest-sampled 104 × 104 RGBA texture.
-A second texture carries the heightfield's binary alpha. The two isolated ink
-layers share that silhouette for complementary positive and negative masks.
+Capture replays the controls and a stir at 60 Hz. It uses the same Fret scene
+and wgpu renderer as the window at 2× scale. The output includes
+`01-pouring.png`, `02-splash-foam.png`, `03-slosh-tilt.png`, `04-goal-leap.png`,
+`05-undo-vortex.png` and a labeled `water_tracker_sheet.png`.
 
-Inspired by Aadi Chowdhury. [Original water tracker design](https://x.com/AadiChowdhury7/status/2134355586468684206)
+A 120 Hz damped heightfield drives three reusable 80 × 80 RGBA textures. The
+first carries the Bayer-dithered pond, stream and foam. The second masks two
+complementary Fret ink layers. A line fitted to the local surface moves both
+copies of the readout together. The third carries the airborne koi and droplets
+above the controls. The simulation and rasterizer run on the CPU. The example
+tests report mean update time and check allocations after warmup.
+
+Inspired by [Aadi Chowdhury’s pixel art water tracker](https://x.com/AadiChowdhury7/status/2134355586468684206).
