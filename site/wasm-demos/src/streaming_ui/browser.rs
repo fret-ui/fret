@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 #[path = "package.rs"]
 mod package;
@@ -185,11 +185,11 @@ impl App {
         Ok(response.consumed)
     }
 
-    fn tick(&mut self, surface: UiSurface, dt: Duration) -> Result<bool> {
+    fn tick(&mut self, surface: UiSurface, dt: Duration, elapsed: Duration) -> Result<bool> {
         let ui = &mut self.ui;
         let capture = self.pointer.and_then(|id| ui.tree.pointer_capture(id));
         let before = self.planner.publications;
-        self.planner.advance(ui, dt)?;
+        self.planner.advance(ui, elapsed)?;
         if self.planner.playing
             && let Some((end, bytes)) = self.pending.take()
         {
@@ -335,18 +335,22 @@ mod tests {
             scale_factor: 1.0,
         };
         let dt = Duration::from_millis(28);
-        app.tick(surface, dt)?;
+        app.tick(surface, dt, dt)?;
         app.command("replay.toggle")?;
-        app.tick(surface, dt)?;
+        app.tick(surface, dt, dt)?;
         assert_eq!(app.planner.cursor, 1);
         app.command("replay.toggle")?;
         let mut worker = Compiler::new()?;
         let mut compile = |app: &mut App| -> Result<()> {
             // Simulate a busy worker coalescing six tokens per publication attempt.
-            app.tick(surface, Duration::from_millis(167))?;
+            app.tick(
+                surface,
+                Duration::from_millis(50),
+                Duration::from_millis(167),
+            )?;
             let end = app.end();
             app.pending = Some((end, worker.push(end)?));
-            app.tick(surface, Duration::ZERO)?;
+            app.tick(surface, Duration::ZERO, Duration::ZERO)?;
             Ok(())
         };
         while !SOURCE[..app.end()].contains("Look at the comfort margin") {

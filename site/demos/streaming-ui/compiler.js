@@ -19,6 +19,11 @@ self.onmessage = ({data}) => {
     const bytes = compiler.push(data.end);
     self.postMessage({generation, end: data.end, bytes}, [bytes.buffer]);
   } catch (error) {
-    self.postMessage({error: error.message});
+    self.postMessage({
+      init: Boolean(data?.font),
+      generation: data?.generation,
+      end: data?.end,
+      error: error?.message || String(error),
+    });
   }
 };

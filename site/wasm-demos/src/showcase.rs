@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 //! The retained app outlives each canvas, including failed WebGPU attempts.
 use fret_core::InputEvent;
 use fret_cpu::{
@@ -43,9 +43,13 @@ impl Demo {
         self.0.command(action).map_err(error)
     }
     pub fn tick(&mut self, dt: f32, scale: f32) -> Result<bool, JsError> {
-        self.0
-            .tick(surface(scale), Duration::from_secs_f32(dt.clamp(0.0, 0.05)))
-            .map_err(error)
+        let elapsed = Duration::from_secs_f32(if dt.is_finite() {
+            dt.clamp(0.0, 1.0)
+        } else {
+            0.0
+        });
+        let step = elapsed.min(Duration::from_secs_f32(0.05));
+        self.0.tick(surface(scale), step, elapsed).map_err(error)
     }
     pub fn pointer(
         &mut self,
@@ -107,6 +111,10 @@ impl Cpu {
             last: None,
         })
     }
+    pub fn invalidate(&mut self) {
+        self.last = None;
+    }
+
     pub fn present(&mut self, demo: &Demo) -> Result<bool, JsError> {
         let (list, text) = demo.0.paint();
         let textures = demo.0.textures();
@@ -169,8 +177,14 @@ pub struct Gpu {
 }
 #[wasm_bindgen]
 impl Gpu {
-    pub async fn create(canvas: HtmlCanvasElement, scale: f32) -> Result<Gpu, JsError> {
-        let output = GpuCanvas::create(canvas, game_input::pixels(SIZE, scale)).await?;
+    pub async fn create(
+        canvas: HtmlCanvasElement,
+        scale: f32,
+        on_invalidate: Option<js_sys::Function>,
+    ) -> Result<Gpu, JsError> {
+        let output =
+            GpuCanvas::create_with_wake(canvas, game_input::pixels(SIZE, scale), on_invalidate)
+                .await?;
         let mut renderer = WgpuUiRenderer::new(&output.device, &output.adapter).map_err(error)?;
         let mut textures = Vec::new();
         for &(id, side) in App::TEXTURES {
@@ -217,6 +231,10 @@ impl Gpu {
             last: None,
         })
     }
+    pub fn invalidate(&mut self) {
+        self.last = None;
+    }
+
     pub fn present(&mut self, demo: &Demo) -> Result<bool, JsError> {
         let Self {
             output,

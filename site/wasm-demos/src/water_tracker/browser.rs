@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 #[cfg(target_arch = "wasm32")]
 #[path = "../showcase.rs"]
@@ -54,7 +54,7 @@ impl App {
         Ok(())
     }
 
-    fn tick(&mut self, surface: UiSurface, dt: Duration) -> Result<bool> {
+    fn tick(&mut self, surface: UiSurface, dt: Duration, _elapsed: Duration) -> Result<bool> {
         let reduced = self.tracker.tree.reduced_motion();
         if reduced {
             self.beats = 0;
@@ -147,29 +147,29 @@ mod tests {
             scale_factor: 1.0,
         };
         let dt = Duration::from_millis(17);
-        app.tick(surface, dt)?;
+        app.tick(surface, dt, dt)?;
         app.dispatch(InputEvent::WindowFocus(true))?;
         app.command("add")?;
         assert_eq!(app.tracker.pond.doses, 6);
         app.command("shake")?;
         for _ in 0..10 {
-            assert!(app.tick(surface, dt)?);
+            assert!(app.tick(surface, dt, dt)?);
         }
         assert!(app.tracker.pond.wave_energy() > 0.0);
         assert!(app.tracker.pond.odometer_motion().1.abs() > 0.05);
         let tilted = app.tracker.pond.silhouette.clone();
         for _ in 0..15 {
-            app.tick(surface, dt)?;
+            app.tick(surface, dt, dt)?;
         }
         assert!(app.beats < 4);
         app.command("motion")?;
-        assert!(!app.tick(surface, dt)?);
+        assert!(!app.tick(surface, dt, dt)?);
         assert_eq!(app.beats, 0);
         assert_eq!(app.tracker.pond.wave_energy(), 0.0);
         assert_ne!(tilted, app.tracker.pond.silhouette);
         app.command("undo")?;
         assert_eq!(app.tracker.pond.doses, 5);
-        assert!(!app.tick(surface, dt)?);
+        assert!(!app.tick(surface, dt, dt)?);
         Ok(())
     }
 }

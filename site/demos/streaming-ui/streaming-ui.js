@@ -7,10 +7,22 @@ function setup(app, listen, surface, font, signal) {
   let busy = false;
   let requested = 0;
   let generation = app.generation();
-  listen(worker, 'error', (event) => { throw new Error(event.message || 'Stream compiler unavailable'); });
+  listen(worker, 'error', (event) => {
+    busy = false;
+    throw new Error(event.message || 'Stream compiler unavailable');
+  });
+  listen(worker, 'messageerror', () => {
+    busy = false;
+    throw new Error('Stream compiler response could not be decoded');
+  });
   listen(worker, 'message', ({data}) => {
     busy = false;
-    if (data.error) throw new Error(data.error);
+    if (data?.error) {
+      if (data.init || data.generation === app.generation()) {
+        throw new Error(data.error);
+      }
+      return;
+    }
     app.receive(data.generation, data.end, data.bytes);
   });
   const speed = document.querySelector('#speed');

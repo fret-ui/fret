@@ -32,6 +32,7 @@ export async function start(url, size, setup) {
     failed = true;
     abort.abort();
     unbind?.();
+    active?.cleanup?.();
     active?.renderer.free();
     app.free();
     fallbackToImage(error);
@@ -44,30 +45,43 @@ export async function start(url, size, setup) {
       try { action(event); wake(); } catch (error) { stop(error); }
     }, {signal: abort.signal});
   }
-  const hooks = setup(app, listen, surface, new Uint8Array(font), abort.signal);
-  unbind = bindGameInput(surface, {
-    pointer(...args) {
-      const consumed = hooks.pointer?.(...args) || app.pointer(...args);
-      wake();
-      return consumed;
-    },
-    keyboard(...args) {
-      if (args[0] === 'Escape' && args[3]) {
-        controls.querySelector('button:enabled')?.focus();
-        return true;
-      }
-      const consumed = hooks.keyboard?.(...args) || app.keyboard(...args);
-      wake();
-      return consumed;
-    },
-    focus(focused) {
-      if (!focused) previous = undefined;
-      app.focus(focused);
-      wake();
-    },
-  }, size, stop);
+  let hooks;
+  try {
+    hooks = setup(app, listen, surface, new Uint8Array(font), abort.signal);
+    unbind = bindGameInput(surface, {
+      pointer(...args) {
+        const consumed = hooks.pointer?.(...args) || app.pointer(...args);
+        wake();
+        return consumed;
+      },
+      keyboard(...args) {
+        if (args[0] === 'Escape' && args[3]) {
+          controls.querySelector('button:enabled')?.focus();
+          return true;
+        }
+        const consumed = app.keyboard(...args) || hooks.keyboard?.(...args);
+        wake();
+        return consumed;
+      },
+      focus(focused) {
+        if (!focused) previous = undefined;
+        app.focus(focused);
+        wake();
+      },
+    }, size, stop);
+  } catch (error) {
+    stop(error);
+    return;
+  }
+  listen(document, 'visibilitychange', () => {
+    previous = undefined;
+    if (!document.hidden) wake();
+  });
   for (const button of controls.querySelectorAll('[data-command]')) {
-    listen(button, 'click', () => app.command(button.dataset.command));
+    listen(button, 'click', () => {
+      previous = undefined;
+      app.command(button.dataset.command);
+    });
   }
   listen(toggle, 'click', () => switchTo(!active.gpu));
 
@@ -76,11 +90,37 @@ export async function start(url, size, setup) {
     toggle.disabled = true;
     const element = canvas();
     const scale = gpu ? Math.min(2, devicePixelRatio || 1) : 1;
+    const rendererAbort = new AbortController();
+    const abortRenderer = () => rendererAbort.abort();
+    abort.signal.addEventListener('abort', abortRenderer, {once: true});
     try {
-      const renderer = gpu ? await wasm.Gpu.create(element, scale) : new wasm.Cpu(element);
-      if (failed) { renderer.free(); return; }
+      const renderer = gpu
+        ? await wasm.Gpu.create(element, scale, () => {
+            if (!failed && active?.renderer === renderer) wake();
+          })
+        : new wasm.Cpu(element);
+      if (failed) {
+        abortRenderer();
+        renderer.free();
+        return;
+      }
+      active?.cleanup?.();
       active?.renderer.free();
-      active = {gpu, element, renderer, scale, retries: 0};
+      if (!gpu) {
+        element.addEventListener('contextrestored', () => {
+          if (!failed && active?.renderer === renderer) {
+            renderer.invalidate();
+            wake();
+          }
+        }, {signal: rendererAbort.signal});
+      }
+      const dprQuery = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dprQuery?.addEventListener?.('change', () => {
+        if (!failed && !pending && active?.renderer === renderer && active.gpu) {
+          switchTo(true, hooks.status);
+        }
+      }, {once: true, signal: rendererAbort.signal});
+      active = {gpu, element, renderer, scale, retries: 0, cleanup: abortRenderer};
       pending = false;
       previous = undefined;
       const name = gpu ? 'WebGPU' : 'Canvas2D';
@@ -89,6 +129,7 @@ export async function start(url, size, setup) {
       capability(name, note || hooks.status, true);
       wake();
     } catch (error) {
+      abortRenderer();
       if (gpu) return switchTo(false, 'WebGPU unavailable. ' + hooks.status);
       stop(error);
     }

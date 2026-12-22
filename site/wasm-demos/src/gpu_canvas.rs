@@ -27,9 +27,15 @@ pub(crate) struct GpuCanvas {
 }
 
 impl GpuCanvas {
-    pub(crate) async fn create(
+    #[allow(dead_code)]
+    pub(crate) async fn create(canvas: HtmlCanvasElement, size: [u32; 2]) -> Result<Self, JsError> {
+        Self::create_with_wake(canvas, size, None).await
+    }
+
+    pub(crate) async fn create_with_wake(
         canvas: HtmlCanvasElement,
         [width, height]: [u32; 2],
+        on_invalidate: Option<js_sys::Function>,
     ) -> Result<Self, JsError> {
         canvas.set_width(width);
         canvas.set_height(height);
@@ -57,10 +63,22 @@ impl GpuCanvas {
             .map_err(error)?;
         let lost = Arc::new(AtomicBool::new(false));
         let signal = Arc::clone(&lost);
-        device.set_device_lost_callback(move |_, _| signal.store(true, Relaxed));
+        let wake_lost = on_invalidate.clone();
+        device.set_device_lost_callback(move |_, _| {
+            signal.store(true, Relaxed);
+            if let Some(callback) = wake_lost.as_ref() {
+                let _ = callback.call0(&wasm_bindgen::JsValue::NULL);
+            }
+        });
         let failed = Arc::new(AtomicBool::new(false));
         let signal = Arc::clone(&failed);
-        device.on_uncaptured_error(Arc::new(move |_| signal.store(true, Relaxed)));
+        let wake_failed = on_invalidate;
+        device.on_uncaptured_error(Arc::new(move |_| {
+            signal.store(true, Relaxed);
+            if let Some(callback) = wake_failed.as_ref() {
+                let _ = callback.call0(&wasm_bindgen::JsValue::NULL);
+            }
+        }));
 
         let mut config = surface
             .get_default_config(&adapter, width, height)
