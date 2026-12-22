@@ -553,3 +553,30 @@ fn prompts_merge_only_binding_and_isolate_tree_identity() {
     );
     assert!(map.project_seat(&fresh, seat).hotbar_bindings().is_empty());
 }
+
+#[test]
+fn localized_device_defaults_preserve_host_overrides_and_physical_glyphs() {
+    let generic = SeatPromptDevice::Gamepad(GamepadGlyphStyle::Generic);
+    let localized =
+        UnifiedBinding::hotbar_slot(1u64, "Map", "M", "A").with_prompt_labels(|key| match key {
+            "fret-ui-game-prompt-south" => "Süden".into(),
+            "fret-ui-game-prompt-tap" => "Tippen".into(),
+            _ => panic!("unexpected prompt {key}"),
+        });
+    assert_eq!(localized.glyph_for(generic), "Süden");
+    assert_eq!(localized.glyph_for(SeatPromptDevice::Touch), "Tippen");
+    assert_eq!(localized.glyph_for(SeatPromptDevice::KeyboardMouse), "M");
+    let localized = localized.with_prompt_labels(|key| match key {
+        "fret-ui-game-prompt-south" => "Sud".into(),
+        "fret-ui-game-prompt-tap" => "Toucher".into(),
+        _ => panic!("unexpected prompt {key}"),
+    });
+    assert_eq!(localized.glyph_for(generic), "Sud");
+    assert_eq!(localized.glyph_for(SeatPromptDevice::Touch), "Toucher");
+    let custom = localized
+        .with_touch("Swipe")
+        .with_gamepad_override(GamepadGlyphStyle::Generic, "P1")
+        .with_prompt_labels(|_| panic!("must respect overrides"));
+    assert_eq!(custom.glyph_for(generic), "P1");
+    assert_eq!(custom.glyph_for(SeatPromptDevice::Touch), "Swipe");
+}

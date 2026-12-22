@@ -113,15 +113,15 @@ component FaceSlotButton(
         role: .button,
         disabled: !activation.enabled,
     ) as export part trigger: Skin<Paint, Typography, Motion> {
-        when container.w < 285dp { h: 44dp * $GameViewportTokens.scale }
+        when container.w < 285dp { h: clamp(44dp * $GameViewportTokens.scale, .fit, .unbounded) }
         on press => {
             if activation.enabled {
                 emit self::activate(ability?.id ?? 0u64)
             }
         }
-        stack(w: 100%, h: 100%, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
+        col(w: .fill, h: .fit, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
             slot face(item: ability, activation: activation, selected: selected) {
-                col(w: .fill, h: .fill, gap: 2dp, align_x: .center, align_y: .center) {
+                col(w: .fill, h: .fit, gap: 2dp, align_x: .center, align_y: .center) {
                     slot content(item: ability) {
                         if let picture = (extra?.icon_ready ?? false) ? extra?.icon : null {
                             image(
@@ -149,7 +149,7 @@ component FaceSlotButton(
                         text_align: .center,
                         color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                     ) as export part label: Skin<Paint, Typography>
-                    frame(w: .fill, h: 1rem, align_y: .center) {
+                    frame(w: .fill, h: clamp(1rem, .fit, .unbounded), align_y: .center) {
                         text(
                             status,
                             key: "slot-status",
@@ -304,20 +304,24 @@ export component CrossHotbar(
     active: CrossTrigger? = null,
     label: String = t("fret-ui-hud-cross-hotbar"),
     device: PromptDevice = .Xbox,
-    left_label: String = device == PromptDevice::Touch ? t("fret-ui-hud-cross-left") : prompt_glyph(
-        device,
-        "Q",
-        "LT",
-    ),
-    right_label: String = device == PromptDevice::Touch ? t("fret-ui-hud-cross-right") : prompt_glyph(
-        device,
-        "E",
-        "RT",
-    ),
-    north_glyph: String = device == PromptDevice::Touch ? "↑" : prompt_glyph(device, "W", "Y"),
-    west_glyph: String = device == PromptDevice::Touch ? "←" : prompt_glyph(device, "A", "X"),
-    east_glyph: String = device == PromptDevice::Touch ? "→" : prompt_glyph(device, "D", "B"),
-    south_glyph: String = device == PromptDevice::Touch ? "↓" : prompt_glyph(device, "S", "A"),
+    left_label: String = device == PromptDevice::Touch || device == PromptDevice::Generic ? t(
+        "fret-ui-hud-cross-left",
+    ) : prompt_glyph(device, "Q", "LT"),
+    right_label: String = device == PromptDevice::Touch || device == PromptDevice::Generic ? t(
+        "fret-ui-hud-cross-right",
+    ) : prompt_glyph(device, "E", "RT"),
+    north_glyph: String = device == PromptDevice::Touch ? "↑" : device == PromptDevice::Generic ? t(
+        "fret-ui-hud-cross-north",
+    ) : prompt_glyph(device, "W", "Y"),
+    west_glyph: String = device == PromptDevice::Touch ? "←" : device == PromptDevice::Generic ? t(
+        "fret-ui-hud-cross-west",
+    ) : prompt_glyph(device, "A", "X"),
+    east_glyph: String = device == PromptDevice::Touch ? "→" : device == PromptDevice::Generic ? t(
+        "fret-ui-hud-cross-east",
+    ) : prompt_glyph(device, "D", "B"),
+    south_glyph: String = device == PromptDevice::Touch ? "↓" : device == PromptDevice::Generic ? t(
+        "fret-ui-hud-cross-south",
+    ) : prompt_glyph(device, "S", "A"),
     cooldown_label: String = t("fret-ui-hud-slot-cooldown"),
     empty_label: String = t("fret-ui-hud-cross-empty"),
     allow_cooldown_queue: Bool = false,
@@ -331,6 +335,7 @@ export component CrossHotbar(
 ) {
     event activate(trigger: CrossTrigger, ability: RowKey)
 
+    let cooldown_name = cooldown_label == "" ? t("fret-ui-hud-slot-cooldown") : cooldown_label
     flow &hotbar(
         dir: .row,
         wrap: true,
@@ -359,7 +364,7 @@ export component CrossHotbar(
                 north,
                 extras?.north,
                 allow_cooldown_queue,
-                cooldown_label,
+                cooldown_name,
                 resource_shortage_badge,
                 resource_shortage_label,
                 disabled_badge,
@@ -371,7 +376,7 @@ export component CrossHotbar(
                 west,
                 extras?.west,
                 allow_cooldown_queue,
-                cooldown_label,
+                cooldown_name,
                 resource_shortage_badge,
                 resource_shortage_label,
                 disabled_badge,
@@ -383,7 +388,7 @@ export component CrossHotbar(
                 east,
                 extras?.east,
                 allow_cooldown_queue,
-                cooldown_label,
+                cooldown_name,
                 resource_shortage_badge,
                 resource_shortage_label,
                 disabled_badge,
@@ -395,7 +400,7 @@ export component CrossHotbar(
                 south,
                 extras?.south,
                 allow_cooldown_queue,
-                cooldown_label,
+                cooldown_name,
                 resource_shortage_badge,
                 resource_shortage_label,
                 disabled_badge,
@@ -475,23 +480,30 @@ export component CrossHotbar(
                 ) {
                     when container.w < 285dp {
                         rows: [
-                            44dp * $GameViewportTokens.scale,
-                            44dp * $GameViewportTokens.scale,
-                            44dp * $GameViewportTokens.scale,
+                            minmax(44dp * $GameViewportTokens.scale, .fit),
+                            minmax(44dp * $GameViewportTokens.scale, .fit),
+                            minmax(44dp * $GameViewportTokens.scale, .fit),
                         ]
                     }
                     for cell in faces key cell.key {
                         let _face_item = cell.ability
                         let _face_activation = cell.activation
                         let _face_selected = current
-                        frame(grid_row: cell.row, grid_col: cell.col, w: .fill) {
+                        // A scaled text face needs a whole bank row for its status and charges.
+                        let large_text = $view.text_a11y_scale > 1.5
+                        frame(
+                            grid_row: large_text ? cell.key + 1 : cell.row,
+                            grid_col: large_text ? 1 : cell.col,
+                            col_span: large_text ? 3 : 1,
+                            w: .fill,
+                        ) {
                             FaceAction(
                                 ability: cell.ability,
                                 extra: cell.extra,
                                 glyph: cell.glyph,
                                 name: title,
                                 empty_label: empty_label,
-                                cooldown_label: cooldown_label,
+                                cooldown_label: cooldown_name,
                                 queue: allow_cooldown_queue,
                                 activation: cell.activation,
                                 selected: current,

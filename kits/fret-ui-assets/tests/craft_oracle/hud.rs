@@ -1429,6 +1429,7 @@ export component Scene() {
     let pin = keyed(&ui, "hud-marker-0");
     let [glyph, label]: [_; 2] = ui.tree.children(pin).try_into().unwrap();
     let original = ui.tree.paint_bounds(pin).unwrap();
+    let original_style = ui.tree.style(pin).unwrap();
     let mut mount = ui
         .with_mount(|tree, store, _, mounted| GameHudMount::attach(tree, store, mounted, pool))
         .unwrap()
@@ -1453,6 +1454,16 @@ export component Scene() {
     );
     assert_eq!(ui.tree.style(pin).unwrap().opacity, 1.);
     assert_eq!(ui.tree.text_content(glyph).unwrap().as_str(), "→");
+    let style = ui.tree.style(pin).unwrap();
+    assert_eq!(
+        style.decoration.unwrap().border_style,
+        fret_render::BorderStyle::Dashed
+    );
+    assert_eq!(
+        style.border_color,
+        fret_render::Color::from_hex("#FFFF90").unwrap()
+    );
+    assert!(ui.tree.style(glyph).unwrap().drop_shadow.is_none());
     let caption = ui.tree.paint_bounds(label).unwrap();
     assert!(
         caption.x >= viewport.x && caption.x + caption.width <= viewport.x + viewport.width,
@@ -1482,6 +1493,13 @@ export component Scene() {
     .unwrap();
     mount.detach(&mut ui.tree);
     assert_eq!(ui.tree.paint_bounds(pin).unwrap(), original);
+    let released = ui.tree.style(pin).unwrap();
+    assert_eq!(released.border_color, original_style.border_color);
+    assert_eq!(
+        released.decoration.unwrap_or_default().border_style,
+        original_style.decoration.unwrap_or_default().border_style
+    );
+    assert!(ui.tree.style(glyph).unwrap().drop_shadow.is_none());
     assert_eq!(ui.tree.text_content(glyph).unwrap().as_str(), "◆");
     assert!(ui.tree.eligibility(pin).is_a11y_projected());
 }
@@ -1782,5 +1800,348 @@ export component Scene() {
             }
             assert_eq!(ui.store.evaluation_faults(), Default::default());
         }
+    }
+}
+
+#[test]
+fn hud_localized_names_and_four_stat_columns_follow_live_locale() {
+    let source = r#"@fret(1)
+import "@fret_ui/game" as game
+import "@fret_ui/hud_recipes" as hud
+export component Scene() {
+    col(size: .fill) {
+        game::PromptLegend(device: .Touch, prompts: [{id: 1u64, action_label: "Map", keyboard: "M"}])
+        game::PromptLegend(device: .Generic, prompts: [{id: 2u64, action_label: "Aim", keyboard: "Q", gamepad: "LT"}])
+        game::InventorySlotCard(label: "Orb", cooldown: 0.3, cooldown_label: "", w: 170dp)
+        game::WorldMarkerPin(label: "Ridge", offscreen: true, occluded: true)
+        game::CastBar(compact: true, remaining_seconds: 1.4, seconds_unit: "Sek.")
+        game::StatDiffCard(stats: [{id: 1u64, label: "Speed", equipped: 1.0, candidate: 2.0}])
+        hud::ResourceBar(current: 0.2)
+        hud::ResourceBar(kind: .Mana, current: 0.3)
+        hud::ResourceBar(kind: .Shield, current: 0.4)
+        hud::ResourceBar(kind: .Stamina, current: 0.5)
+        hud::ResourceBar(kind: .Mana, label: "Aether", current: 0.6)
+        hud::CrossHotbar(device: .Generic, left: {north: {id: 1u64, label: "Jump"}})
+        hud::TypewriterDialog(line: "Hi")
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [800, 1500]).mount();
+    for (locale, words, labels) in [
+        (
+            "de",
+            [
+                "Tippen",
+                "Links",
+                "Norden",
+                "Attribut",
+                "Gesundheit",
+                "Mana",
+                "Schild",
+                "Ausdauer",
+                "Aether",
+                "Abklingzeit",
+            ],
+            [
+                "Tippen Map",
+                "Links Aim",
+                "Norden, Links, Jump",
+                "Dialog",
+                "Außerhalb des Bildschirms, Ridge",
+            ],
+        ),
+        (
+            "en",
+            [
+                "Tap", "Left", "North", "Stat", "Health", "Mana", "Shield", "Stamina", "Aether",
+                "Cooldown",
+            ],
+            [
+                "Tap Map",
+                "Left Aim",
+                "North, Left, Jump",
+                "Dialogue",
+                "Offscreen, Ridge",
+            ],
+        ),
+    ] {
+        ui.store.set_system_locale(Some(locale), Direction::Ltr);
+        ui.pump(Duration::from_millis(200)).unwrap();
+        let snapshot = ui.snapshot();
+        for word in words {
+            assert!(find_plain_text(&ui.tree, word).is_some(), "missing {word}");
+        }
+        for label in labels {
+            only(&ui, Finder::Label(label));
+        }
+        for name in &words[4..] {
+            only(
+                &ui,
+                Finder::Label(name).and(Finder::Role(SemanticsRole::ProgressIndicator)),
+            );
+        }
+        assert_eq!(
+            Finder::Role(SemanticsRole::ColumnHeader)
+                .find(&snapshot)
+                .len(),
+            4
+        );
+        assert_eq!(Finder::Role(SemanticsRole::Cell).find(&snapshot).len(), 4);
+        only(
+            &ui,
+            Finder::Label(words[3]).and(Finder::Role(SemanticsRole::ColumnHeader)),
+        );
+    }
+    ui.store.set_system_locale(Some("ar"), Direction::Rtl);
+    ui.pump(Duration::ZERO).unwrap();
+    let time = required_text(&ui, "1.4 Sek.");
+    assert_eq!(ui.tree.resolved_layout_direction(time), Direction::Ltr);
+}
+
+#[test]
+fn hud_nameplate_clamps_to_local_pool_at_both_edges() {
+    let source = r#"@fret(1)
+import { NameplatePool } from "@fret_ui/hud_recipes"
+import { tv } from "@fret_ui/game/themes"
+extern readonly width: Number
+export component Scene() {
+    col(size: .fill, pad: 12dp) {
+        NameplatePool(key: "pool", w: width * 1dp, h: 400dp, plates: [
+            {id: 1u64, x: width / 2.0, y: 10, name: "Scout"},
+            {id: 2u64, x: width, y: 200, name: "Guard"},
+        ]) THEME
+    }
+}"#;
+    for (theme, ideal) in [("", 176.), ("@theme(apply: tv)", 264.)] {
+        let mut store = DataStore::new();
+        let width = store.path("width");
+        let _ = store.set(width, 320.0.into());
+        let mut ui = SceneBuilder::new(&source.replace("THEME", theme), [560, 450])
+            .direction(Direction::Rtl)
+            .store(store)
+            .mount();
+        for w in [96., 128., 160., 176., 320.] {
+            let _ = ui.store.set(width, w.into());
+            ui.pump(Duration::ZERO).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            let pool = ui.tree.paint_bounds(keyed(&ui, "pool")).unwrap();
+            for (name, center) in [
+                ("Scout", pool.width / 2.),
+                ("Guard", pool.width - pool.width.min(ideal) / 2.),
+            ] {
+                let id = only(
+                    &ui,
+                    Finder::Label(name).and(Finder::Role(SemanticsRole::ListItem)),
+                );
+                let rect = ui.tree.paint_bounds(id).unwrap();
+                assert_hud_contains(pool, rect);
+                assert!(
+                    (rect.width - pool.width.min(ideal)).abs() < 0.5
+                        && (rect.x + rect.width / 2. - pool.x - center).abs() < 0.5,
+                    "{pool:?} {rect:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_narrow_cross_hotbar_reserves_status_charges_and_cooldown() {
+    for width in [180, 220] {
+        let source = r#"@fret(1)
+import { CrossHotbar } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(size: .fill, bg: #132534) {
+        CrossHotbar(w: WIDTHdp, left: {north: {id: 1u64, label: "Heal", cooldown: 0.25}},
+            left_states: {north: {charges: 1, max_charges: 3, recharge: 0.4, queued: true}})
+    }
+}"#
+        .replace("WIDTH", &width.to_string());
+        let ui = SceneBuilder::new(&source, [width, 1500])
+            .font_scale(2.)
+            .mount();
+        let button = only(&ui, Finder::Label("Y, LT, Heal, Queued"));
+        let rect = required_bounds(&ui, button);
+        assert!(rect.height > 100., "{rect:?}");
+        let mut bottom = rect.y;
+        for key in ["slot-glyph", "slot-label", "slot-status"] {
+            let line = required_bounds(&ui, ui.tree.find_by_key(button, key).unwrap());
+            assert_hud_contains(rect, line);
+            assert!(line.y >= bottom - 0.5);
+            bottom = line.y + line.height;
+        }
+        let charges = required_bounds(&ui, required_text(&ui, "1/3"));
+        assert_hud_contains(rect, charges);
+        assert!(charges.y >= bottom - 0.5);
+        save_hud_capture(
+            &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+            &format!("cross-{width}-2x.png"),
+        );
+    }
+}
+
+#[test]
+fn hud_transfer_announces_once_per_keyboard_transition() {
+    use fret_game::slot_transfer::SlotTransferCopy;
+    let source = r#"@fret(1)
+import { InventoryTransfer } from "@fret_ui/hud_recipes"
+extern readonly reject: Bool
+export component Scene() {
+    col(size: .fill) {
+        InventoryTransfer(key: "bag", drop_rejected: reject, slots: [{id: 1u64, label: "A"}, {id: 2u64, label: "B"}])
+    }
+}"#;
+    let mut store = DataStore::new();
+    let reject = store.path("reject");
+    let _ = store.set(reject, false.into());
+    let mut ui = SceneBuilder::new(source, [460, 300]).store(store).mount();
+    let root = keyed(&ui, "bag");
+    let mut cursor = ui.tree.subscribe_a11y_announcements(ui.root());
+    let from = only(
+        &ui,
+        Finder::Label("A").and(Finder::Role(SemanticsRole::GridCell)),
+    );
+    for (locale, held, picked, rejected, cancelled, dropped) in [
+        (
+            "de",
+            "Aufgenommen",
+            "Gegenstand aufgenommen",
+            "Ablegen abgelehnt",
+            "Transfer abgebrochen",
+            "Gegenstand abgelegt",
+        ),
+        (
+            "fr",
+            "Pris",
+            "Objet pris",
+            "Dépôt refusé",
+            "Transfert annulé",
+            "Objet déposé",
+        ),
+    ] {
+        ui.store.set_system_locale(Some(locale), Direction::Ltr);
+        for end in [cancelled, rejected, dropped] {
+            let _ = ui.store.set(reject, false.into());
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(ui.tree.set_focus_in(ui.root(), from));
+            key_down(&mut ui, KeyCode::Space);
+            let desc = ui.tree.semantic_node(from).unwrap().description.unwrap();
+            assert_eq!(
+                SlotTransferCopy::from_recipe(&ui.tree, root)
+                    .unwrap()
+                    .description(&desc),
+                held
+            );
+            if end == cancelled {
+                key_down(&mut ui, KeyCode::Escape);
+            } else {
+                key_down(&mut ui, KeyCode::Arrow(NavDirection::Right));
+                let _ = ui.store.set(reject, (end == rejected).into());
+                ui.pump(Duration::ZERO).unwrap();
+                key_down(&mut ui, KeyCode::Enter);
+            }
+            let mut messages = cursor.pull(&ui.tree);
+            SlotTransferCopy::from_recipe(&ui.tree, root)
+                .unwrap()
+                .localize(&mut messages);
+            assert_eq!(
+                messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+                [picked, end]
+            );
+            assert!(!cursor.has_pending(&ui.tree));
+        }
+    }
+}
+
+#[test]
+fn hud_fill_projection_tracks_authored_edges_through_zero_and_tiny_fractions() {
+    use fret_game::resource_bar::VitalBarFills;
+    let source = r#"@fret(1)
+import { VitalBar } from "@fret_ui/game"
+extern readonly amount: Number
+extern readonly trail: Number
+export component Scene() {
+    col(size: .fill) {
+        VitalBar(kind: .Mana, current: amount, ghost: trail, w: 260dp)
+        VitalBar(kind: .Mana, current: 1.0, ghost: 1.0, w: 260dp)
+    }
+}"#;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut store = DataStore::new();
+        let amount = store.path("amount");
+        let trail = store.path("trail");
+        let _ = store.set(amount, 1.0.into());
+        let _ = store.set(trail, 1.0.into());
+        let mut ui = SceneBuilder::new(source, [300, 200])
+            .direction(direction)
+            .store(store)
+            .mount();
+        let bars = Finder::Role(SemanticsRole::ProgressIndicator).find(&ui.snapshot());
+        let layers = |id| {
+            ui.tree
+                .children(ui.tree.children(ui.tree.children(id)[1])[0])
+        };
+        let current = layers(bars[0])[1];
+        let projected = layers(bars[1])[1];
+        let mount = VitalBarFills::bind(&ui.tree, bars[1], projected, layers(bars[1])[0]).unwrap();
+        for (value, ghost) in [
+            (0., 0.5),
+            (0.005, 0.5),
+            (0.01, 0.5),
+            (0.02, 0.5),
+            (0.25, 0.5),
+            (0.45, 0.5),
+            (0.45, 0.45),
+            (1., 1.),
+        ] {
+            let _ = ui.store.set(amount, value.into());
+            let _ = ui.store.set(trail, ghost.into());
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(mount.project(&mut ui.tree, value as f32, ghost as f32));
+            ui.pump(Duration::ZERO).unwrap();
+            let mut widths = vec![];
+            for node in [current, projected] {
+                let edge = ui.tree.children(node)[0];
+                let w = ui.tree.paint_bounds(node).unwrap().width;
+                let tick = ui.tree.paint_bounds(edge).unwrap().width;
+                assert!(tick <= w * 0.5 + 0.01);
+                if value > 0. && value < 0.03 {
+                    assert!(w > 1. && tick < 0.01);
+                }
+                if value >= 0.25 && ghost > value {
+                    assert!((tick - 3.).abs() < 0.01, "{tick}");
+                }
+                if ghost == value {
+                    assert!(tick < 0.01);
+                }
+                widths.push([w, tick]);
+            }
+            for i in 0..2 {
+                assert!((widths[0][i] - widths[1][i]).abs() < 0.01, "{widths:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_slot_helpers_keep_legacy_reasons_language_neutral() {
+    let source = r#"@fret(1)
+import { slot_activation, slot_activation_with_labels } from "@fret_ui/game"
+export component Scene() {
+    let disabled = slot_activation(true, false, 0.0, false, "")
+    let low = slot_activation(false, true, 0.0, false, "")
+    let queue = slot_activation(false, false, 0.8, true, "")
+    let cooling = slot_activation_with_labels(false, false, 0.8, false, false, "", "", "", "", "", "", "")
+    let custom = slot_activation(false, false, 0.8, false, "Warten")
+    col(size: .fill) {
+        text(disabled.label)
+        text(low.badge)
+        text(queue.label)
+        text(cooling.label)
+        text(custom.badge)
+    }
+}"#;
+    let ui = SceneBuilder::new(source, [200, 200]).mount();
+    for text in ["⊘", "!", "↪", "…", "Warten"] {
+        required_text(&ui, text);
     }
 }

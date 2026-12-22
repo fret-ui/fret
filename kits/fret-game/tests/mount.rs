@@ -1190,6 +1190,11 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
         assert!(mount.project_world_markers(&mut ui.tree, &[Some(sample)]));
         ui.pump(Duration::ZERO).unwrap();
         assert_eq!(text(&ui, glyph), "→");
+        assert!(ui.tree.style(glyph).unwrap().drop_shadow.is_some());
+        assert_eq!(
+            ui.tree.style(pin).unwrap().border_color,
+            fret_render::Color::from_hex("#ADE8D9").unwrap()
+        );
         let bounds = ui.tree.paint_bounds(pin).unwrap();
         assert_rendered_arrow(&ui, pin, edge.position, [dx, dy]);
         assert!(
@@ -1211,6 +1216,11 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
     assert!(mount.project_world_markers(&mut ui.tree, &[Some(onscreen)]));
     assert_eq!(text(&ui, glyph), "◆");
     assert_eq!(ui.tree.style(pin).unwrap().opacity, 0.35);
+    assert!(ui.tree.style(glyph).unwrap().drop_shadow.is_none());
+    assert_eq!(
+        ui.tree.style(pin).unwrap().border_color,
+        fret_render::Color::from_hex("#90CBFB").unwrap()
+    );
     let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(SIZE.into()), 1.0, 1.0);
     environment.high_contrast = true;
     let root = ui.root();
@@ -1222,6 +1232,30 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
         .unwrap();
     assert!(mount.project_world_markers(&mut ui.tree, &[Some(onscreen)]));
     assert_eq!(ui.tree.style(pin).unwrap().opacity, 1.0);
+    assert_eq!(
+        ui.tree.style(pin).unwrap().decoration.unwrap().border_style,
+        fret_render::BorderStyle::Dashed
+    );
+    let behind = WorldMarkerProjection {
+        placement: WorldMarkerPlacement::Offscreen(fret_game::spatial::OffscreenIndicator {
+            position: [40., 120.],
+            angle_rad: 0.,
+            behind_camera: true,
+        }),
+        occluded: false,
+        ..onscreen
+    };
+    assert!(mount.project_world_markers(&mut ui.tree, &[Some(behind)]));
+    let style = ui.tree.style(pin).unwrap();
+    assert_eq!(
+        style.border_color,
+        fret_render::Color::from_hex("#FCD17C").unwrap()
+    );
+    assert_eq!(
+        style.decoration.unwrap().border_style,
+        fret_render::BorderStyle::Solid
+    );
+    assert!(ui.tree.style(glyph).unwrap().drop_shadow.is_none());
     assert!(mount.project_world_markers(&mut ui.tree, &[]));
     assert!(!ui.tree.eligibility(pin).is_a11y_projected());
 }
@@ -1251,6 +1285,18 @@ fn resource_recipe_hides_unsampled_overlays_and_projects_from_the_right() {
     );
     bar.set_preview_delta(-0.25);
     bar.set_shield(0.125);
+    let edge = ui.tree.find_by_key(current, "hud-fill-edge").unwrap();
+    let cap = (ui.tree.local_bounds(current).unwrap().width * 0.05).min(3.);
+    for (ratio, expected) in [(0.01, 0.), (0.36, cap), (0.5, 0.)] {
+        let mut sample = bar.project();
+        sample.current = ratio;
+        assert!(mount.project_resource(&mut ui.tree, sample));
+        let rect = ui.tree.paint_bounds(edge).unwrap();
+        assert!((rect.width - expected).abs() < 0.01, "{ratio} {rect:?}");
+        if expected > 0. {
+            assert!((rect.x - ui.tree.paint_bounds(current).unwrap().x).abs() < 0.01);
+        }
+    }
     assert!(mount.project_resource(&mut ui.tree, bar.project()));
     ui.pump(Duration::ZERO).unwrap();
     for (node, start, width) in [

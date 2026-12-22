@@ -127,6 +127,41 @@ impl ResourceBar {
     }
 }
 
+// HudFillEdge stays mounted even when its scale is zero. Resolve only the
+// direct, keyed child so custom fills never lend unrelated artwork to us.
+pub(crate) fn fill_edge(
+    tree: &fret_core::UiTree,
+    current: fret_core::NodeId,
+) -> Option<fret_core::OccupantId> {
+    let &edge = tree.children(current).first()?;
+    (tree.key(edge) == Some("hud-fill-edge"))
+        .then(|| tree.occupant_id(edge))
+        .flatten()
+}
+
+// Mirror HudFillEdge's fraction gate and bounded counter-scale.
+pub(crate) fn project_edge(
+    tree: &mut fret_core::UiTree,
+    edge: fret_core::OccupantId,
+    current: f32,
+    trail: f32,
+    rtl: bool,
+) -> bool {
+    if !edge.is_live_in(tree) {
+        return false;
+    }
+    let mut transform = tree.transform(edge.node).unwrap_or_default();
+    transform.origin = [if rtl { 0. } else { 1. }, 0.5];
+    transform.scale[0] = if current >= 0.03 && trail > current {
+        1. / current.max(0.1)
+    } else {
+        0.
+    };
+    tree.node_mut(edge.node)
+        .and_then(|mut part| part.set_transform(transform))
+        .is_ok()
+}
+
 /// Retained numeric projection for an unsegmented VitalBar between authored state changes.
 /// Rebind after a reload. Publish threshold changes, localized copy and shield changes
 /// through the authored inputs. The host supplies the root, current and trail parts.
@@ -135,6 +170,7 @@ pub struct VitalBarFills {
     root: fret_core::OccupantId,
     current: fret_core::OccupantId,
     trail: fret_core::OccupantId,
+    edge: Option<fret_core::OccupantId>,
 }
 
 impl VitalBarFills {
@@ -156,6 +192,7 @@ impl VitalBarFills {
             root: tree.occupant_id(root)?,
             current: tree.occupant_id(current)?,
             trail: tree.occupant_id(trail)?,
+            edge: fill_edge(tree, current),
         })
     }
 
@@ -176,10 +213,13 @@ impl VitalBarFills {
         let current = unit(current);
         numeric.value = f64::from(current) * 100.;
         let rtl = tree.resolved_layout_direction(self.root.node) == fret_core::Direction::Rtl;
-        for (node, fraction) in [
-            (self.current.node, current),
-            (self.trail.node, unit(trail).max(current)),
-        ] {
+        let trail = unit(trail).max(current);
+        if let Some(edge) = self.edge
+            && !project_edge(tree, edge, current, trail, rtl)
+        {
+            return false;
+        }
+        for (node, fraction) in [(self.current.node, current), (self.trail.node, trail)] {
             let mut transform = tree.transform(node).unwrap_or_default();
             transform.origin = [if rtl { 1. } else { 0. }, 0.5];
             transform.scale[0] = fraction;

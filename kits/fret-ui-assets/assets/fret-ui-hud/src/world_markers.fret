@@ -49,6 +49,19 @@ export component WorldMarkerPool(
         ...root,
         direction: .ltr,
     ) @container(axis: .size) as export part root: Skin<Paint> {
+        // One non-painting reference shares the resolved directional palette and
+        // shadow with GameHudMount, including theme, scale and transparency changes.
+        frame(
+            key: "hud-marker-direction",
+            display: .none,
+            a11y: .decorative,
+            skin: MarkerGlyphSkin(
+                directional: true,
+                reduced_transparency: $env.prefers_reduced_transparency,
+            ),
+            bg: $GameTokens.accent,
+            color: $GameTokens.signal.warning,
+        )
         for index in marker_slots key index {
             let marker: WorldMarker? = index < len(markers) ? markers[index] : null
             let offscreen = marker?.offscreen ?? false
@@ -59,7 +72,7 @@ export component WorldMarkerPool(
             let distance = marker?.distance ?? ""
             let x = marker?.x ?? 0.0
             let y = marker?.y ?? 0.0
-            let ink = behind_camera ? $GameTokens.signal.warning : offscreen ? $GameTokens.accent : faction == MarkerFaction::Hostile ? $GameTokens.faction.enemy : faction == MarkerFaction::Friendly ? $GameTokens.faction.friendly : $GameTokens.faction.neutral
+            let faction_ink = faction == MarkerFaction::Hostile ? $GameTokens.faction.enemy : faction == MarkerFaction::Friendly ? $GameTokens.faction.friendly : $GameTokens.faction.neutral
             stack &pin(
                 key: f"hud-marker-{index}",
                 item_key: index,
@@ -71,7 +84,11 @@ export component WorldMarkerPool(
                     y: marker == null ? 0dp : y * 1dp - 14dp * $GameViewportTokens.scale,
                 },
                 bg: $GameTokens.panel,
-                border: { width: $GameTokens.outline_width, color: ink },
+                color: faction_ink,
+                border: {
+                    width: $GameTokens.outline_width,
+                    color: behind_camera ? $GameTokens.signal.warning : offscreen ? $GameTokens.accent : faction_ink,
+                },
                 border_style: occluded && ($env.prefers_high_contrast || $GameTokens.high_contrast) ? .dashed : .solid,
                 radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
                 opacity: marker == null ? 0.0 : occluded && !$env.prefers_high_contrast && !$GameTokens.high_contrast ? 0.35 : 1.0,

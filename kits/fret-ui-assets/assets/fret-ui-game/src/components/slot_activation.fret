@@ -10,6 +10,8 @@ export struct SlotActivation {
     badge: String
 }
 
+/// Locale-neutral compatibility helper for pure expressions. For user-facing
+/// text, resolve messages in the component and call slot_activation_with_labels.
 export fn slot_activation(
     disabled: Bool,
     insufficient_resource: Bool,
@@ -24,12 +26,12 @@ export fn slot_activation(
         allow_cooldown_queue,
         false,
         cooldown_label,
-        "OOM",
-        "Insufficient resource",
-        "Disabled",
-        "Disabled",
-        "Queue ready",
-        "Queued",
+        "!",
+        "!",
+        "⊘",
+        "⊘",
+        "↪",
+        "✓",
     )
 }
 
@@ -48,7 +50,7 @@ export fn slot_activation_with_labels(
     queue_ready_label: String,
     queued_label: String,
 ) -> SlotActivation {
-    let badge = cooldown_label == "" ? "Cooldown" : cooldown_label
+    let badge = cooldown_label == "" ? "…" : cooldown_label
     let blocked: SlotActivation = {
         reason: .Disabled,
         enabled: false,

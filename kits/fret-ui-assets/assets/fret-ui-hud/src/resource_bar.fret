@@ -2,6 +2,7 @@
 import {
     GameTokens,
     GameViewportTokens,
+    HudFill,
     HudLabel,
     HudReadoutSkin,
     ResourceKind,
@@ -49,15 +50,8 @@ component ResourceTrack(
         ) as export part ghost_trail: Skin<Paint> {
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
-        frame(
-            w: 100%,
-            h: .fill,
-            anchor: .top_start,
-            bg: resource_ink(kind),
-            transform: { scale_x: fraction, pivot: (0.0, 0.5) },
-        ) as export part current: Skin<Paint> {
-            when .rtl { transform: { pivot: (1.0, 0.5) } }
-        }
+        HudFill(fraction: fraction, ink: resource_ink(kind), edge: trail > fraction)
+            as export part current = ink: Skin<Paint>
         frame(
             w: sample ? full_width * preview_span : 100%,
             h: .fill,
@@ -72,7 +66,9 @@ component ResourceTrack(
         }
         frame(
             w: 100%,
-            h: 3dp * $GameViewportTokens.scale,
+            h: 3dp * $GameViewportTokens.scale + 1px,
+            border_bottom_width: 1px,
+            border_color: $GameTokens.curtain,
             anchor: .top_start,
             bg: $GameTokens.resource.shield,
             opacity: sample ? 1.0 : 0.0,
@@ -86,7 +82,7 @@ component ResourceTrack(
 /// With no authored sample, project the four full-width fills through GameHudMount before painting.
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
 export component ResourceBar(
-    label: String = t("fret-ui-hud-health"),
+    label: String = "",
     readout: String = "",
     kind: ResourceKind = .Health,
     current: Number? = null,
@@ -96,6 +92,12 @@ export component ResourceBar(
     backing: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    computed name: String = label != "" ? label : match kind {
+        .Mana => t("fret-ui-hud-mana"),
+        .Stamina => t("fret-ui-hud-stamina"),
+        .Shield => t("fret-ui-hud-shield"),
+        _ => t("fret-ui-hud-health"),
+    }
     col &resource(
         skin: HudReadoutSkin(backing: backing),
         w: clamp(0dp, 100%, 280dp * $GameViewportTokens.scale),
@@ -103,7 +105,7 @@ export component ResourceBar(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_xs) {
-            HudLabel(label: label, font_weight: 700)
+            HudLabel(label: name, font_weight: 700)
             if readout != "" {
                 HudLabel(
                     label: readout,
@@ -114,7 +116,7 @@ export component ResourceBar(
             }
         }
         ResourceTrack(
-            label: label,
+            label: name,
             readout: readout,
             kind: kind,
             current: current,
