@@ -774,3 +774,28 @@ fn lsp_incremental_corpus_and_utf16_sweep() {
         assert!(report.edits_applied >= 1);
     }
 }
+
+#[path = "../fuzz_targets/navigation_stack.rs"]
+mod navigation_stack;
+
+#[test]
+fn navigation_stack_corpus_and_byte_sweep() {
+    for seed in [
+        include_bytes!("../corpus/navigation_stack/renew").as_slice(),
+        include_bytes!("../corpus/navigation_stack/undo"),
+        include_bytes!("../corpus/navigation_stack/budget"),
+        include_bytes!("../corpus/navigation_stack/history"),
+    ] {
+        for end in 0..=seed.len() {
+            navigation_stack::replay(&seed[..end]);
+        }
+    }
+    for seed in 1..=32_u64 {
+        let mut state = seed;
+        let stream: [u8; 512] = std::array::from_fn(|_| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 56) as u8
+        });
+        navigation_stack::replay(&stream);
+    }
+}

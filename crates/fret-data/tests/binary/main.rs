@@ -15,6 +15,8 @@ mod localization;
 mod mount;
 mod publication;
 mod reload;
+#[cfg(feature = "hot-reload")]
+mod route_survivors;
 mod row_pool;
 mod submit;
 mod window;

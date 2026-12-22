@@ -1,0 +1,29 @@
+@fret(1)
+
+export enum SettingsRoute { Home, Network, Profile(u64) }
+export struct SettingsNavigation {
+    entry: u64
+    route: SettingsRoute
+    can_back: Bool
+    pending: Bool
+    pending_reason: String
+}
+
+extern readonly nav: SettingsNavigation = "settings.nav"
+action push(SettingsRoute) = "settings.push"
+action back() = "settings.back"
+
+export component Main() {
+    col {
+        for page in [nav] key page.entry {
+            match page.route {
+                .Home => { button &profile(key: "profile") { on click => emit push(.Profile(42u64)) } }
+                .Network => { text("Network") }
+                .Profile(id) => { text(f"Profile {id}", key: "label") }
+            }
+            if page.can_back {
+                button &back_btn(key: "back") { on click => emit back() }
+            }
+        }
+    }
+}

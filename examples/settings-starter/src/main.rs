@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::{
     error::Error,
     io,
@@ -5,16 +7,20 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use fret_base::{BaseRuntime, WriteOutcome};
+use fret_base::{
+    BackPolicy, BaseRuntime, PendingLeaveReceipt, RestorePolicy, RouteHost, RouteOutlet,
+    WriteOutcome,
+};
 use fret_core::{
-    EditMode, EditPhase, InputEvent, InputResponse, UiAction, UiTree, UiValue,
+    CommandDescriptor, EditMode, EditPhase, EventKind, InputEvent, InputResponse, LeaveGuard,
+    NavigationEntryId, NavigationIntent, NavigationOutcome, NodeId, UiAction, UiTree, UiValue,
     text::TextLayoutCache,
 };
 use fret_data::{
     BlueprintError, DataStore, PathKey,
     asset::{AssetUri, LoadOutcome, load_blueprint},
     frame::PublishedAction,
-    patch::MountedBlueprint,
+    patch::{EventRoute, MountedBlueprint},
 };
 use fret_host::{
     ClipboardService, HostApp, HostBackend, HostCommand, HostConfig, HostSession, SurfaceId,
@@ -28,7 +34,7 @@ compile_error!("Enable backend-cpu or backend-wgpu to build the settings starter
 
 struct SettingsApp {
     mount: MountedBlueprint,
-    show_details: PathKey<bool>,
+    settings: Settings,
     assets: FsAssetProvider,
     live: LiveBlueprint,
     proxy: Arc<OnceLock<HostEventProxy>>,
@@ -51,10 +57,10 @@ impl SettingsApp {
         };
         let live = LiveBlueprint::new(uri, &blueprint);
 
-        let (mount, show_details, surface) = mount_settings(blueprint)?;
+        let (mount, settings, surface) = mount_settings(blueprint)?;
         let app = Self {
             mount,
-            show_details,
+            settings,
             assets,
             live,
             proxy,
@@ -77,6 +83,15 @@ impl HostApp for SettingsApp {
         _id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> Result<(), BlueprintError> {
+        if runtime.is_layout_feedback() {
+            runtime.flush([&mut self.mount])?;
+            let root = self.mount.root();
+            self.settings
+                .routes
+                .restore_after_layout(runtime.frame.tree, root, root);
+            return Ok(());
+        }
+        self.settings.routes.begin_frame();
         let changes = self.assets.poll_changes();
         let rescan = !changes.errors.is_empty() || !changes.directories.is_empty();
         for error in changes.errors {
@@ -97,7 +112,9 @@ impl HostApp for SettingsApp {
             }
             self.assets.retain_active(self.live.watched_uris());
         }
-        runtime.flush([&mut self.mount])
+        runtime.flush([&mut self.mount])?;
+        self.settings.after_flush(runtime.frame.tree, &self.mount);
+        Ok(())
     }
 
     fn on_actions(
@@ -110,18 +127,99 @@ impl HostApp for SettingsApp {
         _text: &mut TextLayoutCache,
     ) -> Vec<HostCommand> {
         let actions = ui.take_published_actions();
-        apply_settings_actions(self.show_details, ui, actions);
+        if let Err(error) = self.settings.apply(&mut self.mount, ui, actions) {
+            eprintln!("Navigation error: {error}");
+        }
         Vec::new()
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsRoute {
+    Home,
+    Network,
+    Profile(u64),
+}
+
+// v1 represents a unit variant by its ordinal and a payload by [ordinal, value].
+impl SettingsRoute {
+    fn from_push(value: &UiValue) -> Option<Self> {
+        match value {
+            UiValue::U64(1) => Some(Self::Network),
+            UiValue::List(parts) => match parts.as_ref() {
+                [UiValue::U64(2), UiValue::U64(id)] => Some(Self::Profile(*id)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn project(
+        self,
+        store: &mut DataStore,
+        entry: NavigationEntryId,
+        can_back: bool,
+        reason: Option<&str>,
+    ) {
+        let route = match self {
+            Self::Home => UiValue::U64(0),
+            Self::Network => UiValue::U64(1),
+            Self::Profile(id) => UiValue::List([UiValue::U64(2), UiValue::U64(id)].into()),
+        };
+        let path = store.path("settings.nav");
+        let _ = store.set(
+            path,
+            UiValue::Object(Arc::new(
+                [
+                    ("entry".into(), UiValue::U64(entry.raw())),
+                    ("route".into(), route),
+                    ("can_back".into(), can_back.into()),
+                    ("pending".into(), reason.is_some().into()),
+                    ("pending_reason".into(), reason.unwrap_or_default().into()),
+                ]
+                .into(),
+            )),
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Prompt {
+    receipt: PendingLeaveReceipt,
+    button: NodeId,
+    route: EventRoute,
+}
+
+struct Settings {
+    routes: RouteHost<SettingsRoute>,
+    show_details: PathKey<bool>,
+    proxy: PathKey<bool>,
+    prompt: Option<Prompt>,
+}
+
 fn mount_settings(
     blueprint: fret_data::UiBlueprint,
-) -> Result<(MountedBlueprint, PathKey<bool>, HostedSurface), BlueprintError> {
+) -> Result<(MountedBlueprint, Settings, HostedSurface), BlueprintError> {
     let mut store = DataStore::new();
-    let show_details = store.key::<bool>("settings.show_details");
-    let _ = store.set_typed(show_details, false);
+    let settings = Settings {
+        routes: RouteHost::new(SettingsRoute::Home)
+            .with_back_policy(BackPolicy::Pop)
+            .with_restore(
+                RestorePolicy::default()
+                    .focus_by_key()
+                    .scroll("home-scroll"),
+            ),
+        show_details: store.key("settings.show_details"),
+        proxy: store.key("settings.proxy"),
+        prompt: None,
+    };
+    let _ = store.set_typed(settings.show_details, false);
+    let _ = store.set_typed(settings.proxy, false);
+    SettingsRoute::Home.project(&mut store, settings.routes.view().entry(), false, None);
     let mut tree = UiTree::new();
+    let back = store.action_interner_mut().intern("settings.back");
+    tree.commands_mut()
+        .register(CommandDescriptor::new(back, "Back"));
     let mut controls = BaseRuntime::default();
     let mount = controls.mount(
         &mut tree,
@@ -131,36 +229,38 @@ fn mount_settings(
         Default::default(),
     )?;
     let surface = HostedSurface::new(tree, store, controls, mount.root());
-    Ok((mount, show_details, surface))
+    Ok((mount, settings, surface))
 }
 
-fn apply_settings_actions(
-    show_details: PathKey<bool>,
-    ui: &mut HostedSurface,
-    actions: Vec<PublishedAction>,
-) {
-    for published in actions {
-        if !published.is_deliverable_in(&ui.tree) {
-            continue;
-        }
-        let action = published.action;
+impl Settings {
+    fn edit_proxy(&mut self, store: &mut DataStore, value: bool) {
+        let _ = store.set_typed(self.proxy, value);
+        let revision = self.routes.stack().current().draft_revision().next();
+        self.routes
+            .update_guard(LeaveGuard::dirty("Discard proxy changes?"), revision);
+    }
+
+    fn write(&mut self, ui: &mut HostedSurface, action: &UiAction) {
         let UiAction::SetPath {
             path,
             mode: EditMode::Absolute(UiValue::Bool(value)),
             phase: EditPhase::Commit,
             channel: None,
             ..
-        } = action
+        } = *action
         else {
-            continue;
+            return;
         };
-        if path != show_details.id() {
-            continue;
+        let Some(key) = ui.controls.edit_key_for_action(action) else {
+            return;
+        };
+        if path == self.show_details.id() {
+            let _ = ui.store.set_typed(self.show_details, value);
+        } else if path == self.proxy.id() && *self.routes.view().route() == SettingsRoute::Network {
+            self.edit_proxy(&mut ui.store, value);
+        } else {
+            return;
         }
-        let Some(key) = ui.controls.edit_key_for_action(&action) else {
-            continue;
-        };
-        let _ = ui.store.set_typed(show_details, value);
         if let Some(revision) = ui.store.revision(path) {
             ui.controls.acknowledge_write(
                 &mut ui.tree,
@@ -172,6 +272,136 @@ fn apply_settings_actions(
                 },
             );
         }
+    }
+
+    fn after_flush(&mut self, tree: &UiTree, mount: &MountedBlueprint) {
+        if self.routes.view().pending() && self.prompt.is_none() {
+            self.prompt = self.bind_prompt(tree, mount);
+        }
+    }
+
+    fn bind_prompt(&mut self, tree: &UiTree, mount: &MountedBlueprint) -> Option<Prompt> {
+        let button = tree.find_unique_by_key(mount.root(), "discard")?;
+        let route = mount.event_route(tree, button, &EventKind::Click)?;
+        let opening = tree.containing_opening(mount.root(), button)?;
+        let receipt = *self
+            .routes
+            .pending_receipt_mut()?
+            .bind_modal_opening(opening.root().node, opening.generation())
+            .bind_confirm_occupant(tree.occupant_id(button)?);
+        Some(Prompt {
+            receipt,
+            button,
+            route,
+        })
+    }
+
+    fn apply(
+        &mut self,
+        mount: &mut MountedBlueprint,
+        ui: &mut HostedSurface,
+        actions: Vec<PublishedAction>,
+    ) -> Result<(), BlueprintError> {
+        // A second click in the same batch cannot approve a refreshed prompt.
+        let displayed = self.prompt;
+        for published in actions {
+            let live = published.is_deliverable_in(&ui.tree);
+            if !live {
+                continue;
+            }
+            let UiAction::Trigger {
+                source,
+                action,
+                payload,
+                ..
+            } = &published.action
+            else {
+                self.write(ui, &published.action);
+                continue;
+            };
+            let view = self.routes.view();
+            let can_back_after_pop = view.cursor() > 1;
+            let pending = view.pending();
+            let root = ui.root;
+            let outcome = match (ui.store.action_interner().resolve(*action), payload) {
+                (Some("settings.cancel_leave"), None) if pending => {
+                    self.publish_prompt(mount, ui, None)?;
+                    self.routes.cancel_pending();
+                    self.prompt = None;
+                    self.routes.queue_restore(&ui.tree, root, root);
+                    continue;
+                }
+                (Some("settings.confirm_leave"), None) if pending => {
+                    let Some(prompt) = displayed else { continue };
+                    let preserved = prompt.button == *source
+                        && mount.event_route(&ui.tree, *source, &EventKind::Click)
+                            == Some(prompt.route);
+                    self.routes.confirm_pending_and_publish(
+                        RouteOutlet::new(&mut ui.tree, &mut ui.store, [&mut *mount], root, root),
+                        prompt.receipt,
+                        live,
+                        preserved,
+                        |store, id, route| {
+                            route.project(store, id, can_back_after_pop, None);
+                            let _ = store.set_typed(self.proxy, false);
+                        },
+                    )?
+                }
+                (Some(name), payload) if !pending => {
+                    let (intent, can_back) = match (name, payload) {
+                        ("settings.back", None) => (NavigationIntent::Pop, can_back_after_pop),
+                        ("settings.push", Some(value)) => {
+                            let Some(route) = SettingsRoute::from_push(value) else {
+                                continue;
+                            };
+                            (NavigationIntent::Push(route), true)
+                        }
+                        _ => continue,
+                    };
+                    self.routes.request_and_publish(
+                        RouteOutlet::new(&mut ui.tree, &mut ui.store, [&mut *mount], root, root),
+                        intent,
+                        size_of::<SettingsRoute>(),
+                        |store, id, route| route.project(store, id, can_back, None),
+                    )?
+                }
+                _ => continue,
+            };
+            match outcome {
+                NavigationOutcome::AwaitingConfirmation { .. } => {
+                    // A refreshed receipt needs a new button occupant too. Otherwise a
+                    // delayed click from the first opening could authorize the next one.
+                    self.prompt = None;
+                    if pending {
+                        self.publish_prompt(mount, ui, None)?;
+                    }
+                    if let Err(error) =
+                        self.publish_prompt(mount, ui, self.routes.view().pending_reason())
+                    {
+                        self.routes.cancel_pending();
+                        return Err(error);
+                    }
+                }
+                NavigationOutcome::Committed { .. } => self.prompt = None,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn publish_prompt(
+        &self,
+        mount: &mut MountedBlueprint,
+        ui: &mut HostedSurface,
+        reason: Option<&str>,
+    ) -> Result<(), BlueprintError> {
+        let view = self.routes.view();
+        ui.store
+            .try_publish_projection_flush(&mut ui.tree, [mount], |store| {
+                view.route()
+                    .project(store, view.entry(), view.can_back(), reason);
+            })?;
+        Ok(())
     }
 }
 
@@ -200,224 +430,5 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use fret_core::{KeyCode, KeyStroke, layout::ViewportMetrics, text::TextContent};
-    use fret_data::{
-        SurfaceEnvironment,
-        asset::{AssetBytes, MemoryAssetProvider},
-        frame::SurfaceFrameInput,
-    };
-
-    use super::*;
-
-    #[test]
-    fn settings_content_and_switch_hit_area_fit_at_window_and_text_scales() {
-        let source = include_str!("../ui/settings.fret");
-        let blueprint = fret_data::parse_blueprint(source).unwrap();
-        let mut text = TextLayoutCache::with_bundled_fonts();
-        for size in [[320.0, 200.0], [420.0, 260.0]] {
-            for dpi in [1.0, 2.0] {
-                for font_scale in [1.0, 2.0] {
-                    let (mut mount, show_details, mut ui) =
-                        mount_settings(blueprint.clone()).unwrap();
-                    let viewport = ViewportMetrics::new(size);
-                    let env =
-                        SurfaceEnvironment::new(viewport, dpi, dpi).with_font_scale(font_scale);
-                    ui.store.set_surface_environment(&ui.tree, ui.root, env);
-                    let input = SurfaceFrameInput::new(ui.root, env.viewport, dpi, 0.0);
-                    let node = |key| ui.tree.find_by_key(ui.root, key).unwrap();
-                    let (heading, toggle, status) = (
-                        node("settings-heading"),
-                        node("details-toggle"),
-                        node("details-status"),
-                    );
-                    let track = node("details-track");
-                    let label = node("details-label");
-                    let page = mount.named_node("settings_page").unwrap();
-
-                    let thumb = ui.tree.children(track)[0];
-                    for (locale, direction) in [
-                        ("en", fret_core::Direction::Ltr),
-                        ("ar", fret_core::Direction::Rtl),
-                    ] {
-                        ui.store.set_system_locale(Some(locale), direction);
-                        for checked in [false, true] {
-                            let _ = ui.store.set_typed(show_details, checked);
-                            ui.step(input, &mut text, [&mut mount]).unwrap();
-                            let bounds = |node| ui.tree.bounds(node).unwrap();
-                            let page = ui.tree.layout_box_model(page).unwrap().content;
-                            let heading = bounds(heading);
-                            let trigger = bounds(toggle);
-                            let status = bounds(status);
-                            let label_box = ui.tree.layout_box_model(toggle).unwrap().content;
-                            for (inner, outer) in [
-                                (heading, page),
-                                (trigger, page),
-                                (status, page),
-                                (bounds(track), label_box),
-                                (bounds(thumb), bounds(track)),
-                                (bounds(label), label_box),
-                            ] {
-                                assert!(
-                                    inner.width > 0.0
-                                        && inner.height > 0.0
-                                        && inner.x >= outer.x
-                                        && inner.y >= outer.y
-                                        && inner.x + inner.width <= outer.x + outer.width + 0.01
-                                        && inner.y + inner.height <= outer.y + outer.height + 0.01,
-                                    "{inner:?} outside {outer:?} at {size:?}, dpi {dpi}, text {font_scale}, checked {checked}"
-                                );
-                            }
-                            assert_eq!(ui.tree.root_direction(), direction);
-                            let track_bounds = bounds(track);
-                            let thumb_bounds = bounds(thumb);
-                            assert_eq!(
-                                thumb_bounds.x + thumb_bounds.width * 0.5
-                                    > track_bounds.x + track_bounds.width * 0.5,
-                                checked
-                            );
-                            assert!(heading.y + heading.height <= trigger.y);
-                            assert!(trigger.y + trigger.height <= status.y);
-                            assert!(trigger.height >= 44.0 && trigger.width >= 44.0);
-                            let x = trigger.x + trigger.width * 0.5;
-                            let y = trigger.y + trigger.height * 0.5;
-                            for point in [
-                                [x, y],
-                                [trigger.x + 1.0, y],
-                                [trigger.x + trigger.width - 1.0, y],
-                                [x, trigger.y + 1.0],
-                                [x, trigger.y + trigger.height - 1.0],
-                            ] {
-                                assert_eq!(
-                                    ui.tree.hit_test(ui.root, point),
-                                    Some(toggle),
-                                    "{point:?}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.fret");
-        let source = include_str!("../ui/settings.fret");
-        fs::write(&path, source).unwrap();
-        // Feed the saved file through the asset provider without starting an OS watcher.
-        let mut assets = MemoryAssetProvider::default();
-        let uri = AssetUri::new("settings.fret").unwrap();
-        assets
-            .insert(
-                uri.as_str(),
-                AssetBytes::Shared(fs::read(&path).unwrap().into()),
-            )
-            .unwrap();
-        let LoadOutcome::Ready(blueprint) = load_blueprint(&mut assets, &uri).unwrap() else {
-            panic!("settings is pending");
-        };
-        let mut live = LiveBlueprint::new(uri.clone(), &blueprint);
-        let (mut mount, show_details, mut ui) = mount_settings(blueprint).unwrap();
-        let mut text = TextLayoutCache::with_bundled_fonts();
-        let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new([420.0, 260.0]), 1.0, 0.0);
-        ui.step(input, &mut text, [&mut mount]).unwrap();
-        let toggle = ui.tree.find_by_key(ui.root, "details-toggle").unwrap();
-        let heading = ui.tree.find_by_key(ui.root, "settings-heading").unwrap();
-        let status = ui.tree.find_by_key(ui.root, "details-status").unwrap();
-        assert!(ui.tree.set_focus_in(ui.root, toggle));
-        let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
-        for event in [
-            InputEvent::KeyDown {
-                stroke: stroke.clone(),
-                repeat: false,
-            },
-            InputEvent::KeyUp { stroke },
-        ] {
-            let response = ui.controls.dispatch(
-                &mut ui.tree,
-                &mut ui.store,
-                ui.root,
-                event,
-                Default::default(),
-            );
-            assert!(response.consumed);
-        }
-        assert_eq!(ui.store.get_typed(show_details), Some(false));
-        let batch = ui
-            .publish_with_mount_deltas(&mut text, [&mut mount], |_, _, _, _| {})
-            .unwrap();
-        apply_settings_actions(show_details, &mut ui, batch.actions);
-        assert_eq!(ui.store.get_typed(show_details), Some(true));
-        ui.step(input, &mut text, [&mut mount]).unwrap();
-        assert_eq!(
-            ui.tree.text_content(status).map(TextContent::as_str),
-            Some("Connection: online")
-        );
-
-        assets
-            .insert(
-                uri.as_str(),
-                AssetBytes::Static(b"@fret(1)\nexport component Settings() {"),
-            )
-            .unwrap();
-        let root = mount.root();
-        assert!(
-            live.reload_with(
-                &mut assets,
-                &mut ui.tree,
-                root,
-                &mut ui.store,
-                &mut mount,
-                |tree, store, mount, replacement| {
-                    ui.controls.reload(tree, store, mount, replacement)
-                },
-            )
-            .is_err()
-        );
-        assert!(live.banner_diagnostic().is_some());
-        assert_eq!(ui.tree.focused(), Some(toggle));
-        assert_eq!(
-            ui.tree.text_content(heading).map(TextContent::as_str),
-            Some("Settings")
-        );
-        assert_eq!(ui.store.get_typed(show_details), Some(true));
-
-        fs::write(
-            &path,
-            source.replace("\"Settings\"", "\"Network settings\""),
-        )
-        .unwrap();
-        assets
-            .insert(
-                uri.as_str(),
-                AssetBytes::Shared(fs::read(&path).unwrap().into()),
-            )
-            .unwrap();
-        live.reload_with(
-            &mut assets,
-            &mut ui.tree,
-            root,
-            &mut ui.store,
-            &mut mount,
-            |tree, store, mount, replacement| ui.controls.reload(tree, store, mount, replacement),
-        )
-        .unwrap();
-        assert!(live.banner_diagnostic().is_none());
-        ui.step(input, &mut text, [&mut mount]).unwrap();
-        assert_eq!(
-            ui.tree.text_content(heading).map(TextContent::as_str),
-            Some("Network settings")
-        );
-        assert_eq!(ui.tree.focused(), Some(toggle));
-        assert_eq!(ui.store.get_typed(show_details), Some(true));
-        assert_eq!(
-            ui.tree.text_content(status).map(TextContent::as_str),
-            Some("Connection: online")
-        );
-    }
-}
+#[path = "../tests/settings/mod.rs"]
+mod tests;

@@ -591,3 +591,294 @@ fn atomic_history_restores_only_the_bound_seat_and_bounded_names() {
     assert_eq!(tree.focused(), Some(other));
     assert!(!host.restore_after_layout(&mut tree, root, root));
 }
+
+mod inspector {
+    use super::*;
+    use Page::*;
+    use fret_core::{InvalidRoutePolicy, RouteValidity::*};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Page {
+        WorkspaceHome,
+        Scene,
+        Entity(u64, u32),
+        Material(u64),
+        Texture(u64),
+        LoadingDocument(u64),
+    }
+
+    fn document_a() -> (UiTree, NodeId, RouteHost<Page>) {
+        let (mut tree, root, _) = page();
+        tree.node_mut(root).unwrap().set_key("inspector").unwrap();
+        tree.node_mut(root)
+            .unwrap()
+            .edit_style(|s| {
+                s.width = Length::Px(100.);
+                s.height = Length::Px(100.);
+                s.overflow_y = Overflow::Scroll;
+            })
+            .unwrap();
+        tree.node_mut(root)
+            .unwrap()
+            .set_scroll_content_extent([100., 800.])
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100.; 2])));
+        let mut host = RouteHost::new(Scene)
+            .with_back_policy(BackPolicy::History)
+            .with_restore(RestorePolicy::default().scroll("inspector"));
+        for (offset, target) in [
+            (16., Entity(42, 7)),
+            (125., Material(18)),
+            (60., Texture(3)),
+        ] {
+            assert!(tree.set_scroll_offset(root, [0., offset]));
+            host.capture_outgoing(&tree, root);
+            assert!(matches!(
+                host.prepare_request(Push(target), size_of::<Page>())
+                    .finish(),
+                NavigationOutcome::Committed { .. }
+            ));
+            if target == Entity(42, 7) {
+                host.update_guard(
+                    LeaveGuard::dirty("Unsaved transform"),
+                    DraftRevision::new(9),
+                );
+            }
+        }
+        (tree, root, host)
+    }
+
+    #[test]
+    fn undo_deleting_material_keeps_dirty_ancestor_and_loading_peer() {
+        let (tree, root, mut host) = document_a();
+        let ids = host
+            .stack()
+            .entries()
+            .iter()
+            .map(|e| e.id())
+            .collect::<Vec<_>>();
+        // A second document is loading in forward history. Return to A's texture.
+        host.prepare_request(Push(LoadingDocument(2)), size_of::<Page>())
+            .finish();
+        let peer = host.view().entry();
+        host.prepare_back().finish();
+        assert_eq!(host.view().entry(), ids[3]);
+        host.update_guard(LeaveGuard::dirty("Texture import"), DraftRevision::new(2));
+        assert!(matches!(
+            host.prepare_back(),
+            NavigationPreparation::AwaitingConfirmation { .. }
+        ));
+        let stale = *host.bind_pending(&tree, root).unwrap();
+        let result = host.reconcile_routes(
+            |page| match page {
+                Material(18) | Texture(3) => Invalid,
+                LoadingDocument(2) => TemporarilyUnavailable,
+                _ => Valid,
+            },
+            InvalidRoutePolicy::default(),
+            || panic!("live ancestor"),
+        );
+        assert!(result.cancelled_pending() && !result.used_fallback());
+        assert_eq!(result.removed_entries(), 2);
+        assert_eq!(result.previous_entry(), ids[3]);
+        assert_eq!(result.current_entry(), ids[1]);
+        assert_eq!(host.view().cursor(), 1);
+        let entity = host.stack().current();
+        assert_eq!(entity.route(), &Entity(42, 7));
+        assert_eq!(entity.guard(), &LeaveGuard::dirty("Unsaved transform"));
+        assert_eq!(entity.draft_revision(), DraftRevision::new(9));
+        assert_eq!(
+            entity.restorable().scroll_offset("inspector"),
+            Some([0., 125.])
+        );
+        assert_eq!(
+            host.stack().entry(peer).unwrap().route(),
+            &LoadingDocument(2)
+        );
+        assert!(host.pending_receipt().is_none());
+        assert!(matches!(
+            host.confirm_with_receipt(&tree, stale, true, true),
+            NavigationPreparation::Rejected(NavigationError::StaleConfirmation)
+        ));
+        host.begin_frame();
+        for id in &ids[2..] {
+            assert!(host.stack().entry(*id).is_none());
+            assert!(matches!(
+                host.prepare_request(JumpTo(*id), 0),
+                NavigationPreparation::Rejected(_)
+            ));
+        }
+        host.update_guard(LeaveGuard::clean(), DraftRevision::new(10));
+        host.prepare_forward().finish();
+        assert_eq!(host.view().entry(), peer);
+        host.prepare_back().finish();
+        assert_eq!(host.view().entry(), ids[1]);
+    }
+
+    #[test]
+    fn closing_last_document_allocates_clean_workspace_home() {
+        let (_, _, mut host) = document_a();
+        let ids: Vec<_> = host.stack().entries().iter().map(|e| e.id()).collect();
+        let result =
+            host.reconcile_routes(|_| Invalid, InvalidRoutePolicy::default(), || WorkspaceHome);
+        assert!(result.used_fallback());
+        assert_eq!(result.removed_entries(), ids.len());
+        assert!(!ids.contains(&result.current_entry()));
+        assert_eq!(host.view().route(), &WorkspaceHome);
+        assert_eq!(host.view().len(), 1);
+        assert!(!host.view().can_back() && !host.view().can_forward());
+        assert!(!host.stack().current().is_dirty());
+        assert!(
+            host.stack()
+                .current()
+                .restorable()
+                .scroll_offsets()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn leave_dialog_receipt_survives_paint_and_sibling_reload_exactly_once() {
+    use fret_base::BaseRuntime;
+    use fret_core::{ChangeSource, EventKind};
+    const SOURCE: &str = r#"@fret(1)
+action discard()
+export component Main() {
+    col {
+        dialog &leave(default_open: true) {
+            col &panel(w: 240px, h: 120px, bg: #223344) as export part content {
+                // sibling
+                button &confirm(key: "confirm", w: 90px, h: 32px) { on click => emit discard() }
+            }
+        }
+    }
+}"#;
+    for replacement in [
+        SOURCE.replace("#223344", "#446688"),
+        SOURCE.replace("// sibling", r#"text("Unsaved")"#),
+    ] {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let mut mount = base
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(SOURCE).unwrap(),
+                "Main",
+                Default::default(),
+            )
+            .unwrap();
+        let root = mount.root();
+        let mut host = guarded(&mut tree, root, SeatId::PRIMARY);
+        let button = mount.named_node("confirm").unwrap();
+        let occupant = tree.occupant_id(button).unwrap();
+        let opening = tree.containing_opening(root, button).unwrap();
+        let route = mount.event_route(&tree, button, &EventKind::Click).unwrap();
+        let receipt = *host
+            .pending_receipt_mut()
+            .unwrap()
+            .bind_confirm_occupant(occupant)
+            .bind_modal_opening(opening.root().node, opening.generation());
+        base.reload(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&replacement).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(mount.named_node("confirm"), Some(button));
+        assert_eq!(tree.occupant_id(button), Some(occupant));
+        assert_eq!(tree.containing_opening(root, button), Some(opening));
+        let preserved = mount.event_route(&tree, button, &EventKind::Click) == Some(route);
+        assert!(preserved);
+        assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
+        let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+        let [action] = batch.actions.as_slice() else {
+            panic!("expected one confirmation")
+        };
+        let live = action.is_deliverable_in(&tree);
+        assert!(matches!(
+            host.confirm_with_receipt(&tree, receipt, live, preserved)
+                .finish(),
+            NavigationOutcome::Committed { .. }
+        ));
+        assert!(matches!(
+            host.confirm_with_receipt(&tree, receipt, live, preserved),
+            NavigationPreparation::Rejected(NavigationError::StaleConfirmation)
+        ));
+        assert_eq!(host.view().route(), &2);
+    }
+}
+
+#[test]
+fn streaming_rejection_keeps_receipt_but_a_surviving_button_without_its_handler_cannot_confirm() {
+    use fret_base::{BaseRuntime, CONTROL_TAGS};
+    use fret_core::{ChangeSource, EventKind};
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+    const SOURCE: &str = r#"@fret(1)
+action discard()
+export component Main() {
+    button &confirm(key: "confirm", w: 90px, h: 32px) { on click => emit discard() }
+}"#;
+    let compile = |src| FretBundle::compile_single_module_with_tags(src, CONTROL_TAGS).unwrap();
+    let options = BundleMountOptions::default()
+        .with_tags(CONTROL_TAGS)
+        .with_actions(&["discard"]);
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let mut mount = compile(SOURCE)
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+    let root = mount.root();
+    let button = mount.named_node("confirm").unwrap();
+    let handler = tree.authored_handler(button, &EventKind::Click).unwrap();
+    let mut host = guarded(&mut tree, root, SeatId::PRIMARY);
+    let receipt = *host
+        .pending_receipt_mut()
+        .unwrap()
+        .bind_confirm_occupant(tree.occupant_id(button).unwrap());
+    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
+    let batch = store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    let [reply] = batch.actions.as_slice() else {
+        panic!("expected one reply")
+    };
+    let candidate = compile(&SOURCE.replace("on click => emit discard()", ""));
+    let args = [("unregistered", UiValue::Bool(true))];
+    assert!(
+        base.reload_bundle_streaming(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            &candidate,
+            "Main",
+            options.with_parameters(&args)
+        )
+        .is_err()
+    );
+    assert_eq!(host.pending_receipt(), Some(&receipt));
+    assert_eq!(
+        host.stack().current().draft_revision(),
+        DraftRevision::new(1)
+    );
+    assert!(host.validate_confirmation(
+        &tree,
+        reply.is_deliverable_in(&tree),
+        tree.authored_handler(button, &EventKind::Click) == Some(handler)
+    ));
+    base.reload_bundle_streaming(
+        &mut tree, &mut store, &mut mount, &candidate, "Main", options,
+    )
+    .unwrap();
+    assert_eq!(mount.named_node("confirm"), Some(button));
+    let preserved = tree.authored_handler(button, &EventKind::Click) == Some(handler);
+    assert!(!preserved);
+    assert!(matches!(
+        host.confirm_with_receipt(&tree, receipt, reply.is_deliverable_in(&tree), preserved),
+        NavigationPreparation::Rejected(NavigationError::StaleConfirmation)
+    ));
+    assert_eq!(host.view().route(), &1);
+    assert!(host.view().pending());
+}
