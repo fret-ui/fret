@@ -1201,6 +1201,9 @@ impl UiTree {
                 None => self.semantics.remove(id),
             };
             self.invalidate(id, dirty, InvalidationCause::Semantics);
+            if changed.contains(F::HIDDEN) {
+                self.scroll_changes.topology_changed();
+            }
             let hidden_changed = changed.contains(F::HIDDEN) && !self.styles.flags[id].aria_hidden();
             let hidden = next.contains(F::HIDDEN);
             let pseudo = if changed.is_empty() { PseudoState::empty() } else { self.refresh_pseudo_sources(id) };

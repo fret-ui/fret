@@ -7,7 +7,7 @@ use std::sync::{
 
 use fret_core::{NodeId, UiTree, layout::Display, value::UiValue};
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::{FretBundle, MountedBundle, vm};
 
@@ -17,6 +17,7 @@ pub(super) struct ScrollQueries {
     portals: FxHashSet<NodeId>,
     readers: FxHashMap<usize, Reader>,
     hosts: FxHashMap<NodeId, SmallVec<[usize; 2]>>,
+    traversal: Vec<(NodeId, usize)>,
     revision: u64,
     topology: Option<u64>,
     pub(super) pending: Vec<usize>,
@@ -283,7 +284,7 @@ impl ScrollQueries {
             reader.host = direct.or_else(|| {
                 let scope = scope?;
                 let resolved = self.scopes[&scope].unwrap_or_else(|| {
-                    let host = first_host(tree, scope, |child| {
+                    let host = first_host(tree, scope, &mut self.traversal, |child| {
                         barrier(child) || self.scopes.contains_key(&child)
                     })
                     .unwrap_or_default();
@@ -296,7 +297,8 @@ impl ScrollQueries {
                 self.hosts.entry(host).or_default().push(index);
             }
         }
-        self.hosts.retain(|_, readers| !readers.is_empty());
+        // Keep spilled reader buffers across transient visibility changes.
+        self.hosts.retain(|host, _| tree.kind(*host).is_some());
     }
 }
 
@@ -312,16 +314,23 @@ fn scroll_host(tree: &UiTree, node: NodeId) -> bool {
     tree.node_scrolls(node) && tree.is_painted(node)
 }
 
-fn first_host(tree: &UiTree, scope: NodeId, barrier: impl Fn(NodeId) -> bool) -> Option<NodeId> {
+fn first_host(
+    tree: &UiTree,
+    scope: NodeId,
+    stack: &mut Vec<(NodeId, usize)>,
+    barrier: impl Fn(NodeId) -> bool,
+) -> Option<NodeId> {
     if !tree.is_painted(scope) {
         return None;
     }
-    let mut stack: SmallVec<[_; 16]> = smallvec![tree.children(scope).iter()];
-    while let Some(children) = stack.last_mut() {
-        let Some(&child) = children.next() else {
+    stack.clear();
+    stack.push((scope, 0));
+    while let Some((node, index)) = stack.last_mut() {
+        let Some(&child) = tree.children(*node).get(*index) else {
             stack.pop();
             continue;
         };
+        *index += 1;
         if barrier(child)
             || tree.is_exit_snapshot_root(child)
             || tree.effective_layout_display(child) == Some(Display::None)
@@ -332,7 +341,7 @@ fn first_host(tree: &UiTree, scope: NodeId, barrier: impl Fn(NodeId) -> bool) ->
             return Some(child);
         }
         if !tree.children(child).is_empty() {
-            stack.push(tree.children(child).iter());
+            stack.push((child, 0));
         }
     }
     None

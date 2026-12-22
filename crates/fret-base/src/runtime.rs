@@ -2423,7 +2423,7 @@ impl BaseRuntime {
             match control.behavior {
                 Behavior::DragNumber(_) => self.advance_number_step_hold(tree, store, id),
                 Behavior::Range(_) => self.advance_range(tree, id, elapsed),
-                Behavior::Tabs(_) => self.advance_tabs(tree, id, elapsed, reduced_motion),
+                Behavior::Tabs(_) => self.advance_tabs(tree, id, elapsed),
                 Behavior::Disclosure(_) => self.advance_disclosure(tree, id, elapsed),
                 Behavior::Menus(_) => self.advance_menus(tree, store, id, elapsed),
                 Behavior::Choices(_) => self.advance_choices(tree, store, id, elapsed),

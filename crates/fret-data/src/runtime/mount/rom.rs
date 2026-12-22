@@ -653,7 +653,11 @@ impl Owner {
                 {
                     1
                 }
-                Some("@flip:curve") if track.curve_dag == binding.dag => 2,
+                Some("@flip:curve")
+                    if track.curve_dag == binding.dag && valid_flip_curve(bundle, binding.dag) =>
+                {
+                    2
+                }
                 Some("@flip:key")
                     if dag.result_ty == fret_loader::TY_STRING_ID
                         && literal_text(bundle, binding.dag).is_some_and(|key| {
@@ -707,19 +711,22 @@ impl Owner {
                 scopes.pop();
             }
             if is_flip(record) {
-                let Some(&(node, _)) = scopes.last().filter(|(_, parent)| parent.tag == NODE)
+                let parents = match scopes.as_slice() {
+                    [parents @ .., (_, actuals)] if actuals.tag == ACTUALS => parents,
+                    parents => parents,
+                };
+                let Some(&(node, _)) = parents.last().filter(|(_, parent)| parent.tag == NODE)
                 else {
                     return Err(INVALID);
                 };
                 if !flips.insert(node) || !self.motion.get(&index).is_some_and(MotionTrack::flip) {
                     return Err(INVALID);
                 }
-            } else if self.motion.get(&index).is_some_and(|track| {
-                track.flags
-                    & (ROM_MOTION_ENTER | ROM_MOTION_EXIT | ROM_MOTION_KEEP | ROM_MOTION_INFINITE)
-                    != 0
-            }) && let Some(&(node, _)) =
-                scopes.iter().rev().find(|(_, parent)| parent.tag == NODE)
+            } else if self
+                .motion
+                .get(&index)
+                .is_some_and(MotionTrack::conflicts_with_flip)
+                && let Some(&(node, _)) = scopes.iter().rev().find(|(_, parent)| parent.tag == NODE)
             {
                 conflicts.insert(node);
             }
@@ -729,6 +736,82 @@ impl Owner {
         }
         flips.is_disjoint(&conflicts).then_some(()).ok_or(INVALID)
     }
+}
+
+// Follow the verified tuple constructor backwards, including shared scalar registers.
+// The tag and steps edge must be literal. Numeric bindings are checked again at playback.
+fn valid_flip_curve(bundle: &FretBundle, id: u32) -> bool {
+    use fret_loader::{NominalTypeKind, OP_MAKE_COMPOSITE, TY_U64_ID, schema::valid_motion_curve};
+    let Some(dag) = bundle.dag(id) else {
+        return false;
+    };
+    if dag.result_ty == TY_U64_ID {
+        return literal(bundle, id).is_some_and(|constant| {
+            matches!(constant.value,
+            ConstantValue::Bits(bits) if valid_motion_curve(&[(constant.ty,Some(bits))]))
+        });
+    }
+    let ty = dag.result_ty;
+    if ty & fret_loader::NULLABLE_TYPE_BIT != 0
+        || bundle.nominal_kind(ty) != Some(NominalTypeKind::Tuple)
+    {
+        return false;
+    }
+    let Some(len @ (3 | 5)) = bundle.child_count(ty) else {
+        return false;
+    };
+    let ops = dag.ops.as_chunks::<8>().0;
+    let mut cursor = ops.len();
+    let mut registers = [0; 5];
+    for slot in (1..usize::from(len)).rev() {
+        let Some(&[OP_MAKE_COMPOSITE, flags, a, b, c, d, e, f]) = ops.get(cursor.saturating_sub(1))
+        else {
+            return false;
+        };
+        let lhs = u16::from_le_bytes([a, b]);
+        registers[slot] = u16::from_le_bytes([c, d]);
+        let rhs = u16::from_le_bytes([e, f]);
+        if slot == 1 {
+            if flags & 7 != 6 || lhs != ty {
+                return false;
+            }
+            registers[0] = registers[1];
+            registers[1] = rhs;
+        } else {
+            if flags & 7 != 3 || usize::from(rhs) != slot {
+                return false;
+            }
+            cursor = usize::from(lhs) + 1;
+        }
+    }
+    let mut fields = [(0, None); 5];
+    for slot in 0..len {
+        let Some(field_ty) = bundle.child_type(ty, slot) else {
+            return false;
+        };
+        let bits = match ops.get(usize::from(registers[usize::from(slot)])) {
+            Some(&[OP_CONST_SCALAR, _, lo, hi, ..]) => {
+                let Some(constant) = dag
+                    .const_base
+                    .checked_add(u32::from(u16::from_le_bytes([lo, hi])))
+                    .and_then(|i| bundle.constant(i))
+                else {
+                    return false;
+                };
+                let ConstantValue::Bits(bits) = constant.value else {
+                    return false;
+                };
+                if constant.ty != field_ty {
+                    return false;
+                }
+                Some(bits)
+            }
+            Some(_) => None,
+            None => return false,
+        };
+        fields[usize::from(slot)] = (field_ty, bits);
+    }
+    valid_motion_curve(&fields[..usize::from(len)])
 }
 
 pub(super) fn literal(bundle: &FretBundle, id: u32) -> Option<crate::runtime::bundle::Constant> {
@@ -774,6 +857,11 @@ pub(super) struct MotionTrack {
 }
 
 impl MotionTrack {
+    pub(super) fn conflicts_with_flip(&self) -> bool {
+        self.flags & (ROM_MOTION_ENTER | ROM_MOTION_EXIT | ROM_MOTION_KEEP | ROM_MOTION_INFINITE)
+            != 0
+    }
+
     pub(super) fn flip(&self) -> bool {
         self.flags & ROM_MOTION_FLIP != 0
     }

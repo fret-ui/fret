@@ -324,6 +324,13 @@ FLIP verification.
 | `44` | 4 | curve DAG | Optional `@flip:curve` binding, otherwise `u32::MAX` |
 | `48` | 4 | restart DAG | `u32::MAX` |
 
+Both a direct node attachment and an attachment in that node's `Actuals`
+record identify the same node for uniqueness and lifecycle checks. The track
+retains the attachment record index in either form. A curve DAG returns a
+public constant `U64` keyword hash or a tuple with a constant keyword hash in
+slot zero. The verifier checks the constructor, slot types, keyword domain and
+constant parameter bounds. Dynamic numeric arguments are checked at evaluation.
+
 The directive attachment is verified against the owning component's public
 constant bindings. The optional key is later namespaced with the stable
 component-instance identity at mount time. The keyed node's item-loop identity

@@ -202,7 +202,7 @@ impl OverscanPrewarmBudget {
 struct Rebound {
     start: f32,
     velocity: f32,
-    elapsed: f32,
+    elapsed: f64,
     response: f32,
     damping: f32,
 }
@@ -214,18 +214,23 @@ impl Rebound {
             f64::from(self.damping),
             f64::from(self.start),
             f64::from(self.velocity),
-            f64::from(self.elapsed),
+            self.elapsed,
         )
     }
 
     fn step(mut self, dt: f32) -> ScrollMode {
-        if ![self.start, self.velocity, self.elapsed, dt]
+        if ![self.start, self.velocity, dt]
             .into_iter()
             .all(f32::is_finite)
         {
             return ScrollMode::Idle;
         }
-        self.elapsed += dt;
+        // Bound even near-static overdamped springs to the finite motion budget.
+        let next = self.elapsed + f64::from(dt);
+        if !next.is_finite() || next >= 60.0 || dt > 0.0 && next <= self.elapsed {
+            return ScrollMode::Idle;
+        }
+        self.elapsed = next;
         let (displacement, velocity) = self.sample();
         if !displacement.is_finite()
             || !velocity.is_finite()
@@ -1159,6 +1164,22 @@ impl UiTree {
                 }
                 ScrollMode::Rebound(_) if limit == 0.0 => *axis = AxisMotion::default(),
                 ScrollMode::Rebound(rebound) => {
+                    let (position, velocity) = rebound.sample();
+                    let start = (position as f32)
+                        .clamp(-axis.max_overscroll, axis.max_overscroll)
+                        .clamp(-limit, limit);
+                    if rebound.response != config.rebound_response
+                        || rebound.damping != config.rebound_damping
+                        || start != position as f32
+                    {
+                        rebound.start = start;
+                        rebound.velocity = if start.abs() == limit && position * velocity > 0.0 {
+                            0.0
+                        } else {
+                            velocity as f32
+                        };
+                        rebound.elapsed = 0.0;
+                    }
                     axis.max_overscroll = limit;
                     rebound.response = config.rebound_response;
                     rebound.damping = config.rebound_damping;
@@ -3646,6 +3667,43 @@ mod tests {
     }
 
     #[test]
+    fn live_rebound_reanchors_and_extreme_parameters_park() {
+        let (mut tree, root) = page();
+        let axis = &mut tree.scroll_motion.tracks.entry(root).or_default().axes[0];
+        let old = Rebound {
+            start: 36.0,
+            velocity: 0.0,
+            elapsed: 0.1,
+            response: 19.0,
+            damping: 1.0,
+        };
+        axis.mode = ScrollMode::Rebound(old);
+        let mut config = tree.scroll_bounce_config(root);
+        config.rebound_response = 1.0;
+        config.rebound_damping = 0.8;
+        assert!(tree.set_scroll_bounce_config(root, config));
+        let ScrollMode::Rebound(next) = tree.scroll_motion.tracks[&root].axes[0].mode else {
+            panic!()
+        };
+        assert_eq!(next.elapsed, 0.0);
+        assert!((next.sample().0 - old.sample().0).abs() < 1e-5);
+        assert!((next.sample().1 - old.sample().1).abs() < 1e-4);
+        config.max_overscroll_ratio = 4.0;
+        assert!(tree.set_scroll_bounce_config(root, config));
+        assert_eq!(tree.scroll_motion.tracks[&root].axes[0].overshoot(), 4.0);
+        let mut mode = ScrollMode::Rebound(Rebound {
+            response: 0.0001,
+            damping: 16.0,
+            elapsed: 0.0,
+            ..old
+        });
+        for _ in 0..3600 {
+            mode = mode.tick(0.0, 0.0, 1.0 / 60.0, false).0;
+        }
+        assert!(matches!(mode, ScrollMode::Idle));
+    }
+
+    #[test]
     fn nonfinite_rebound_state_settles_without_publishing_overshoot() {
         for rebound in [
             Rebound {
@@ -3665,7 +3723,7 @@ mod tests {
             Rebound {
                 start: 10.0,
                 velocity: 0.0,
-                elapsed: f32::NAN,
+                elapsed: f64::NAN,
                 response: SPRING,
                 damping: 1.0,
             },

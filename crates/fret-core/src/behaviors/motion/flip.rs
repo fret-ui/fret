@@ -227,11 +227,16 @@ pub struct PaintFlip {
 }
 
 impl PaintFlip {
-    /// Retargets a flight, or follows a change in the measured box when no timing is supplied.
+    /// Explicit timing retargets from the live sample, including deadline changes.
+    /// Without it, translations follow immediately and size changes rebase a running tween.
     pub fn update(&mut self, target: Rect, spec: Option<TransitionSpec>) {
-        let previous = self.target.replace(target);
-        if let Some(spec) = spec
-            && let Some(previous) = previous.filter(|&previous| previous != target)
+        let Some(previous) = self.target.replace(target) else {
+            return;
+        };
+        let resized = previous.width != target.width || previous.height != target.height;
+        let timing = spec.or_else(|| self.track.filter(|_| resized)?.remaining_tween());
+        if let Some(spec) = timing
+            && (previous != target || self.running())
         {
             let from = self.sample(previous);
             self.track = (valid_duration(spec.duration) && positive_bounds(target))
@@ -464,7 +469,7 @@ impl UiTree {
             return;
         }
         if let Some(spec) = spec.filter(|spec| valid_duration(spec.duration)) {
-            let changed = self.motion.flips.specs.insert(id, (spec, mode)) != Some((spec, mode));
+            let changed = self.motion.flips.specs.insert(id, (spec, mode)).is_none();
             if changed && self.shared_element_key(id).is_some() {
                 self.queue_pending_shared_arrival(id, false);
             }
@@ -782,10 +787,11 @@ impl UiTree {
         if self.shared_element_key(id).is_none() || !self.motion.flips.specs.contains_key(&id) {
             return;
         }
-        if positive_bounds(bounds) {
-            self.queue_pending_shared_arrival(id, !positive_bounds(previous));
-        } else {
+        if !positive_bounds(bounds) {
             self.motion.flips.pending_arrivals.remove(&id);
+        } else if !positive_bounds(previous) {
+            // Positive-to-positive changes retain their own layout FLIP sample.
+            self.queue_pending_shared_arrival(id, true);
         }
     }
 
@@ -822,7 +828,7 @@ impl UiTree {
         });
         self.motion.flips.pending_arrivals = pending;
         if !scratch.is_empty() && !self.motion.flips.departures.entries.is_empty() {
-            scratch.sort_unstable_by_key(|&(depth, id, _)| (depth, id));
+            scratch.sort_unstable_by_key(|&(depth, id, appeared)| (!appeared, depth, id));
             for &(_, id, from_empty_or_hidden) in &scratch {
                 let _ = self.try_settle_shared_element_arrival(id, from_empty_or_hidden);
             }

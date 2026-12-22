@@ -915,3 +915,33 @@ fn raw_multi_combobox_never_backspaces_unmounted_keys() {
     }
 }
 mod remote;
+
+#[test]
+fn locked_uuid_chips_are_scanned_without_allocations() {
+    let mut fixture = Fixture::new(
+        r#"@fret(1)
+export component Main() {
+    combobox(key: "combo", multiple: true,
+        default_value: ["d3d5cb3b-8036-438f-a04f-e4bfb6de4400", "d3d5cb3b-8036-438f-a04f-e4bfb6de4401"],
+        selected_items: [{ id: "d3d5cb3b-8036-438f-a04f-e4bfb6de4400", label: "A", removable: false },
+                         { id: "d3d5cb3b-8036-438f-a04f-e4bfb6de4401", label: "B", removable: false }]) {
+        row {
+            frame(key: "a", item_key: "d3d5cb3b-8036-438f-a04f-e4bfb6de4400", w: 40px, h: 24px) as export part chip
+            frame(key: "b", item_key: "d3d5cb3b-8036-438f-a04f-e4bfb6de4401", w: 40px, h: 24px) as export part chip
+            text_input(key: "search", w: 160px, h: 24px) as export part input
+        }
+        col as export part content
+    }
+}
+"#,
+    );
+    let search = fixture.node("search");
+    assert!(fixture.tree.set_focus_in(fixture.mount.root(), search));
+    fixture.key(KeyCode::Backspace);
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            fixture.key(KeyCode::Backspace);
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}

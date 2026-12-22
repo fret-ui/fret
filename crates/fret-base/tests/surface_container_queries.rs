@@ -1000,3 +1000,126 @@ export component Main() {
         }
     }
 }
+
+#[test]
+fn tabs_honor_exact_live_deadlines_and_only_committed_preferences() {
+    use fret_base::WakeDemand;
+    use fret_data::{SurfaceEnvironment, frame::FrameEnvironment};
+    use std::time::Duration;
+    for (initial, ticks, revised) in [
+        (100, 10, 100),
+        (1000, 20, 100),
+        (100, 5, 200),
+        (100, 5, 0),
+        (100, 5, 100),
+    ] {
+        let mut scene = Scene::default();
+        let rows = scene.store.path("rows");
+        let duration = scene.store.path("duration");
+        let selected = scene.store.path("selected");
+        let _ = scene.store.set(rows, UiValue::from(vec![1.into()]));
+        let _ = scene.store.set(duration, UiValue::I64(initial));
+        let _ = scene.store.set(selected, "a".into());
+        let app = parse_blueprint(
+            r#"@fret(1)
+extern readonly rows: List<Int>
+extern readonly selected: String
+extern readonly duration: Int
+export component Main() {
+    col {
+        tabs(value: selected, indicator_duration: duration) {
+            row(w: 200px,h: 40px) as export part strip {
+                row(item_key: "a", w: 60px, h: 32px) as export part tab
+                row(item_key: "b", w: 80px, h: 32px) as export part tab
+                frame &marker(w: 3px,h: 2px) as export part indicator
+            }
+        }
+        for group in [0] key group {
+            for row in rows key row @bounded(max: 1) { frame() }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut mount = scene
+            .controls
+            .mount(
+                &mut scene.tree,
+                &mut scene.store,
+                app,
+                "Main",
+                Default::default(),
+            )
+            .unwrap();
+        let root = mount.root();
+        let frame = SurfaceFrameInput::new(root, ViewportMetrics::new([240.0, 80.0]), 1.0, 0.0);
+        scene.surface().step(frame, [&mut mount]).unwrap();
+        let _ = scene.store.set(selected, "b".into());
+        scene.surface().step(frame, [&mut mount]).unwrap();
+        let wake = |scene: &Scene| {
+            scene
+                .controls
+                .surface_timer_wake_demand(&scene.tree, root, 0)
+                .demand
+        };
+        let tick = |scene: &mut Scene| {
+            scene.controls.advance(
+                &mut scene.tree,
+                &mut scene.store,
+                scene.controls.frame_counter() + 1,
+                Duration::from_millis(10),
+            )
+        };
+        for _ in 0..ticks {
+            assert_eq!(wake(&scene), WakeDemand::ContinuousFrame);
+            tick(&mut scene);
+        }
+        if ticks * 10 == initial {
+            assert_eq!(wake(&scene), WakeDemand::Parked);
+            continue;
+        }
+        if revised == initial {
+            let marker = mount.named_node("marker").unwrap();
+            let before = scene.tree.paint_bounds(marker);
+            for reject in [true, false] {
+                let _ = scene.store.set(
+                    rows,
+                    UiValue::from(if reject {
+                        vec![1.into(), 2.into()]
+                    } else {
+                        vec![1.into()]
+                    }),
+                );
+                let mut runtime = scene.surface();
+                runtime.set_frame_metrics(frame);
+                runtime.set_frame_environment(FrameEnvironment {
+                    root,
+                    surface: SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
+                        .with(|env| env.reduced_motion = Some(true)),
+                    system_locale: None,
+                });
+                runtime.advance(Duration::ZERO);
+                let result = runtime.publish([&mut mount], |_, _, _, _| {});
+                drop(runtime);
+                if reject {
+                    assert!(result.unwrap_err().message.contains("@bounded maximum"));
+                    assert!(!scene.tree.reduced_motion());
+                    assert_eq!(scene.tree.paint_bounds(marker), before);
+                    assert_eq!(wake(&scene), WakeDemand::ContinuousFrame);
+                } else {
+                    result.unwrap();
+                    assert!(scene.tree.reduced_motion());
+                }
+            }
+        } else {
+            let _ = scene.store.set(duration, UiValue::I64(revised));
+            scene.surface().step(frame, [&mut mount]).unwrap();
+            for _ in ticks..revised / 10 {
+                assert_eq!(wake(&scene), WakeDemand::ContinuousFrame);
+                tick(&mut scene);
+            }
+        }
+        assert_eq!(wake(&scene), WakeDemand::Parked);
+    }
+}

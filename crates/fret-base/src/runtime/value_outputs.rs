@@ -359,9 +359,11 @@ impl<'a> BasePublication<'a> {
     }
 
     pub(crate) fn refresh_motion_preferences(&mut self, tree: &mut UiTree) {
+        self.controls.refresh_tab_motion(tree);
         super::carousel::Carousel::refresh_timers(self.controls, tree);
         super::typewriter::Typewriter::refresh_timers(self.controls, tree);
         if let Some((_, controls)) = &mut self.additional {
+            controls.refresh_tab_motion(tree);
             super::carousel::Carousel::refresh_timers(controls, tree);
             super::typewriter::Typewriter::refresh_timers(controls, tree);
         }

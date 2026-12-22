@@ -109,6 +109,7 @@ impl UiTree {
             ),
         );
         if changed {
+            self.scroll_changes.topology_changed();
             if in_flow {
                 self.on_lifecycle_transition(crate::lifecycle::Transition::NodeHidden(id));
             } else if presence != PanelPresence::ExitPaint {

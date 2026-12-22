@@ -39,7 +39,18 @@ impl<'a> StaticValues<'a> {
     /// Follows possible values through immutable bindings, projections and control flow.
     /// A missing origin represents a projection whose source cannot be resolved.
     pub(super) fn origins(&self, value: &'a Expr) -> impl Iterator<Item = Option<&'a Expr>> + '_ {
-        let mut pending = vec![(value, Vec::<Projection>::new())];
+        self.projected_origins(value, None)
+    }
+
+    pub(super) fn projected_origins(
+        &self,
+        value: &'a Expr,
+        field: Option<u16>,
+    ) -> impl Iterator<Item = Option<&'a Expr>> + '_ {
+        let mut pending = vec![(
+            value,
+            field.into_iter().map(Projection::Field).collect::<Vec<_>>(),
+        )];
         let mut seen = BTreeSet::new();
         std::iter::from_fn(move || {
             while let Some((value, mut projection)) = pending.pop() {

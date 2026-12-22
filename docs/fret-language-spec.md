@@ -469,7 +469,12 @@ export component Main() {
 is a node-only attachment, accepted after the node head or inside its property
 list, never as a standalone body directive. `duration` is required and must be a
 finite `Duration` in `0ms..=60000ms`. `curve` accepts the existing motion easing
-curves and defaults to `.ease_out`. `mode` defaults to `.redraw` and accepts
+curves and defaults to `.ease_out`. The parameterless choices are `.linear`, `.ease`,
+`.ease_in`, `.ease_out`, and `.ease_in_out`. The four finite numeric arguments of
+`.cubic_bezier(x1, y1, x2, y2)` require both x coordinates in `0..=1`.
+`.spring(response, damping)` takes a positive duration or numeric period in
+seconds and a positive numeric damping ratio. Both must be finite.
+`.steps(count, edge)` takes an integer in `1..=65535` and `.start` or `.end`. `mode` defaults to `.redraw` and accepts
 `.redraw` or `.scale`. `.redraw` samples the moving
 border box for paint, while `.scale` paints the destination box with the
 intermediate FLIP scale and translation.
@@ -486,7 +491,10 @@ positive visible box, and a captured departure remains eligible for the next
 two animation ticks.
 
 Only one `@flip` may attach to a node. It conflicts with `enter`, `exit`,
-`keep`, `infinite`, and choreography tracks. It is forbidden in `skin`, Mod
+`keep`, `infinite`, and choreography tracks. The compiler checks static skins,
+including spreads and forwarded component roots. When a dynamically selected
+skin supplies a conflicting animation, the node keeps its FLIP attachment and
+omits that animation from the final motion projection. It is forbidden in `skin`, Mod
 injection, and secret-tainted expressions. Tree or surface reduced motion
 snaps to the destination. Reload removal clears the layout transition, shared
 key, and departure snapshot. The track uses the host clock, has no per-frame

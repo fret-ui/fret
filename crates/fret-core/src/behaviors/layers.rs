@@ -1282,6 +1282,7 @@ impl UiTree {
     }
 
     fn layers_changed(&mut self, root: NodeId) {
+        self.scroll_changes.topology_changed();
         self.invalidate_paint_order();
         self.invalidate_affines();
         let dirty = DirtyFlags::PAINT | DirtyFlags::HIT | DirtyFlags::A11Y;

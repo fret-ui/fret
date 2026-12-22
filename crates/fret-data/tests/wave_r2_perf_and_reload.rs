@@ -1972,3 +1972,101 @@ fn deep_component_mount_fits_within_half_mib_debug_stack() {
         .unwrap();
     handle.join().unwrap();
 }
+
+#[test]
+fn flip_curve_rom_rejects_invalid_scalar_and_tuple_parameters() {
+    for (curve, good, bad) in [
+        (
+            ".linear",
+            fret_loader::blake3_64(b"linear"),
+            fret_loader::blake3_64(b"unknown"),
+        ),
+        (".steps(127,.end)", 127, 0),
+        (".spring(731ms,1.0)", 731.0f64.to_bits(), 0),
+        (
+            ".cubic_bezier(0.123,0,1,1)",
+            0.123f64.to_bits(),
+            1.5f64.to_bits(),
+        ),
+    ] {
+        for node in [
+            "frame(@flip(duration: 160ms, curve: CURVE))",
+            "frame @flip(duration: 160ms, curve: CURVE)",
+        ] {
+            let mut bytes = compile_bytes(&format!(
+                "@fret(1)\nexport component Main() {{ {} }}",
+                node.replace("CURVE", curve)
+            ));
+            let profile = MountProfile::default();
+            let load = |bytes: &[u8]| {
+                FretBundle::from_fretb(bytes, &profile)?.mount(
+                    "Main",
+                    &mut UiTree::new(),
+                    &mut DataStore::new(),
+                    Default::default(),
+                )
+            };
+            load(&bytes).unwrap();
+            let offset = bytes
+                .windows(8)
+                .position(|part| part == good.to_le_bytes())
+                .unwrap();
+            bytes[offset..offset + 8].copy_from_slice(&bad.to_le_bytes());
+            seal_content(&mut bytes);
+            assert!(load(&bytes).is_err(), "{curve}");
+        }
+    }
+}
+
+#[test]
+fn flip_rom_rejects_cross_spelling_duplicates_on_one_owner() {
+    use fret_loader::{ROM_TREE_RECORD_LEN, RomRecordTag, RomTree};
+    let mut bytes = compile_bytes(
+        "@fret(1)\nexport component Main() { row { frame(@flip(duration: 100ms)); frame @flip(duration: 200ms) } }",
+    );
+    let profile = MountProfile::default();
+    let good = FretBundle::from_fretb(&bytes, &profile).unwrap();
+    good.mount(
+        "Main",
+        &mut UiTree::new(),
+        &mut DataStore::new(),
+        Default::default(),
+    )
+    .unwrap();
+    let template = good
+        .section_entry(SectionKind::TemplateRom)
+        .unwrap()
+        .byte_offset as usize;
+    // Skip the template and owner headers. Both motion records and their bindings stay intact.
+    let offset = template + 16 + 12;
+    let mut data = &bytes[offset..];
+    let mut tree = RomTree::new(&mut data, 2).unwrap();
+    let mut nodes = Vec::new();
+    let mut cursor = offset + 4;
+    for index in 0..tree.record_count() {
+        let record = tree.read_record().unwrap();
+        if record.tag == RomRecordTag::Node {
+            nodes.push((index, cursor, record.end));
+        }
+        cursor += ROM_TREE_RECORD_LEN + 4 * (record.refs.len() + record.payload.len());
+    }
+    let [_, (first, a, _), (_, b, end)] = nodes[..] else {
+        panic!()
+    };
+    // End the second frame before its suffix, nesting both under the first frame.
+    bytes[a + 4..a + 8].copy_from_slice(&((end - first) as u32).to_le_bytes());
+    bytes[b + 4..b + 8].copy_from_slice(&1u32.to_le_bytes());
+    seal_content(&mut bytes);
+    if let Ok(bundle) = FretBundle::from_fretb(&bytes, &profile) {
+        assert!(
+            bundle
+                .mount(
+                    "Main",
+                    &mut UiTree::new(),
+                    &mut DataStore::new(),
+                    Default::default()
+                )
+                .is_err()
+        );
+    }
+}

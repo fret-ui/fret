@@ -4,6 +4,7 @@ use fret_core::NodeId;
 
 #[derive(Debug)]
 pub(super) struct Declaration {
+    pub(super) conflicts_with_flip: bool,
     name: &'static str,
     entries: Arc<[BlueprintEntry]>,
 }
@@ -62,7 +63,11 @@ impl Projection {
                     || Arc::from(entries.into_vec()),
                     |item| Arc::clone(&item.entries),
                 );
-        self.declarations.push(Declaration { name, entries });
+        self.declarations.push(Declaration {
+            name,
+            entries,
+            conflicts_with_flip: track.conflicts_with_flip(),
+        });
     }
 }
 

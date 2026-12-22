@@ -884,6 +884,7 @@ impl UiTree {
             }
         }
         if previous.is_none() {
+            self.scroll_changes.topology_changed();
             self.start_deferred_animation(root);
         }
         metrics_changed
@@ -913,6 +914,7 @@ impl UiTree {
             self.start_deferred_animation(root);
         }
         if previous != status {
+            self.scroll_changes.topology_changed();
             self.set_state_attr(root, AttrChannel::PLACEMENT, "data-side", None);
             self.set_state_attr(root, AttrChannel::PLACEMENT, "data-align", None);
             self.mark_dirty(root, DirtyFlags::PAINT | DirtyFlags::HIT | DirtyFlags::A11Y);

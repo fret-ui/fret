@@ -749,33 +749,32 @@ impl BaseRuntime {
             }
             return false;
         }
-        let Some(keys) = control.accepted_value().as_list() else {
-            return false;
-        };
-        if !collection.parts.authored_chips {
+        if !collection.parts.authored_chips || control.accepted_value().as_list().is_none() {
             return false;
         }
-        let mut mounted = keys
+        // The accepted order is already typed. Borrow it through the entire scan.
+        let mut mounted = collection
+            .chip_order
             .iter()
-            .filter_map(RowKey::from_value)
             .filter(|key| collection.mounted_chip(input.tree, key).is_some());
         let next = if let Some(current) = active {
             if remove {
-                Some(current.clone())
+                Some(current)
             } else if forward {
-                mounted.find(|key| key == current);
+                mounted.find(|&key| key == current);
                 mounted.next()
             } else {
                 mounted
-                    .take_while(|key| key != current)
+                    .take_while(|&key| key != current)
                     .last()
-                    .or_else(|| Some(current.clone()))
+                    .or(Some(current))
             }
         } else if remove {
             mounted.rfind(|key| collection.removable(input.tree, key))
         } else {
             mounted.next_back()
-        };
+        }
+        .cloned();
         if remove {
             let Some(chip) = next else {
                 return false;

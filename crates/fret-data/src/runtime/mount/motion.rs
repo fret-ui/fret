@@ -87,6 +87,7 @@ const fn lanes(prop: AnimProp) -> &'static [MotionProperty] {
 pub(super) struct Projection {
     pub(super) effects: Effects,
     flip: Option<LayoutFlip>,
+    flip_attached: bool,
     cache: SmallVec<[Cached; 4]>,
     mod_claims: SmallVec<[(bool, u64); 4]>,
     pub(super) delay_faults: SmallVec<[DelayFault; 2]>,
@@ -114,6 +115,7 @@ struct Cached {
     endpoints: Arc<[ImplicitEndpoints]>,
     name: Option<SmolStr>,
     restart: Option<Option<UiValue>>,
+    conflicts_with_flip: bool,
     entering: bool,
     exiting: bool,
     delay_fault: Option<DelayFault>,
@@ -168,7 +170,15 @@ impl Projection {
                 None => false,
             })
         });
-        let Some((timing, delay_fault)) = timing(bundle, track, input, tree, prior) else {
+        self.flip_attached |= track.flip();
+        let Some(curve) = evaluate_curve(bundle, track, input, tree) else {
+            return if track.flip() {
+                Err(rom::INVALID.into())
+            } else {
+                Ok(())
+            };
+        };
+        let Some((timing, delay_fault)) = timing(bundle, track, input, tree, prior, curve) else {
             return Ok(());
         };
         if track.flip() {
@@ -281,6 +291,7 @@ impl Projection {
             endpoints,
             name: track.name.clone(),
             restart,
+            conflicts_with_flip: track.conflicts_with_flip(),
             entering: track.entering(),
             exiting: track.exiting(),
             delay_fault,
@@ -295,6 +306,11 @@ impl Projection {
         style: &NodeStyle,
         transform: Transform2d,
     ) -> Result<(), BundleError> {
+        // Resolve dynamic skin choices after all component-root and inline declarations.
+        if self.flip_attached {
+            self.cache.retain(|cached| !cached.conflicts_with_flip);
+            self.declarations.retain(|decl| !decl.conflicts_with_flip);
+        }
         for cached in &mut self.cache {
             for endpoint in cached.endpoints.iter() {
                 let track = &cached.animation.tracks[endpoint.track];
@@ -388,7 +404,8 @@ pub(super) fn choreography_animation(
 ) -> Result<(Animation, &'static [MotionProperty]), BundleError> {
     let (bundle, rom) = input.image();
     let tree = &mut vm::Scratch::Live(tree);
-    let (timing, fault) = timing(bundle, track, input, tree, None).ok_or(rom::INVALID)?;
+    let curve = evaluate_curve(bundle, track, input, tree).ok_or(rom::INVALID)?;
+    let (timing, fault) = timing(bundle, track, input, tree, None, curve).ok_or(rom::INVALID)?;
     if fault.is_some() {
         return Err(rom::INVALID.into());
     }
@@ -434,6 +451,7 @@ fn timing(
     input: &Inputs<'_>,
     tree: &mut vm::Scratch<'_>,
     prior: Option<&Cached>,
+    curve: Curve,
 ) -> Option<(Timing, Option<DelayFault>)> {
     let number = |dag, fallback, tree: &mut vm::Scratch<'_>| {
         if dag == NO_REF || bundle.header().role == BundleRole::Mod {
@@ -486,15 +504,6 @@ fn timing(
         Err(vm::VmFault::ZeroDivisor) => (fallback(), Some(DelayFault::ZeroDivisor)),
         Err(_) => (fallback(), None),
     };
-    let curve = if track.curve_dag == NO_REF {
-        EASE_OUT
-    } else {
-        vm::evaluate_in_with(bundle, track.curve_dag, input, tree, |value, _| {
-            curve(value.value(), bundle.header().role == BundleRole::Mod)
-        })
-        .ok()
-        .flatten()?
-    };
     // Core applies the tree preference to live playheads and transitions.
     let snap = input.environment_reduces_motion() && track.flags & rom::MOTION_KEEP == 0;
     Some((
@@ -507,6 +516,22 @@ fn timing(
         },
         fault,
     ))
+}
+
+fn evaluate_curve(
+    bundle: &FretBundle,
+    track: &MotionTrack,
+    input: &Inputs<'_>,
+    tree: &mut vm::Scratch<'_>,
+) -> Option<Curve> {
+    if track.curve_dag == NO_REF {
+        return Some(EASE_OUT);
+    }
+    vm::evaluate_in_with(bundle, track.curve_dag, input, tree, |value, _| {
+        curve(value.value(), bundle.header().role == BundleRole::Mod)
+    })
+    .ok()
+    .flatten()
 }
 
 fn curve(value: vm::ValueRef<'_>, is_mod: bool) -> Option<Curve> {
