@@ -1,0 +1,8 @@
+[package]
+name = "gallery"
+version = "1.0.0"
+role = "app"
+entry = "story.fret"
+
+[i18n]
+canonical = "locales/en.ftl"

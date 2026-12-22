@@ -1,5 +1,7 @@
 import {PlayerView, bindPreferences, params, readAsset, routeMode, showError} from '../../assets/player.js';
 
+import {playable, storyFile, storyManifest} from '../../assets/stories.js';
+
 const source = document.querySelector('#source');
 const color = document.querySelector('#syntax-color');
 const diagnostics = document.querySelector('#diagnostics');
@@ -61,6 +63,10 @@ function showDiagnostics(entries, offsets = []) {
     const row = document.createElement(canSelect ? 'button' : 'div');
     row.className = 'diagnostic';
     row.textContent = `${entry.file || 'demo.fret'} · bytes ${entry.start}–${entry.end} · ${entry.message}`;
+    if (preset.value === 'virtual-list' && entry.message.includes('trace_rows') &&
+        entry.message.includes('not accessible')) {
+      row.textContent += ' The browser sandbox cannot read this virtual adapter. You can still edit the source or try the Scroll & motion story.';
+    }
     if (canSelect) {
       row.type = 'button';
       row.addEventListener('click', () => {
@@ -134,6 +140,13 @@ async function sharedCode() {
   return new TextDecoder('utf-8', {fatal: true}).decode(expanded);
 }
 
+function setSelection(url) {
+  url.searchParams.delete('story');
+  url.searchParams.delete('preset');
+  if (preset.value.startsWith('story:')) url.searchParams.set('story', preset.value.slice(6));
+  else url.searchParams.set('preset', preset.value);
+}
+
 async function share() {
   const bytes = encoder.encode(source.value);
   if (!bytes.length || bytes.length > maxBytes) throw new Error('Enter up to 256 KiB of source to share.');
@@ -141,7 +154,7 @@ async function share() {
   let binary = '';
   for (let i = 0; i < compressed.length; i += 8192) binary += String.fromCharCode(...compressed.subarray(i, i + 8192));
   const url = new URL(location.href);
-  url.searchParams.set('preset', preset.value);
+  setSelection(url);
   url.hash = `code=${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`;
   history.replaceState(null, '', url);
   try {
@@ -182,15 +195,27 @@ function guardCandidate(text, kind) {
 async function main() {
   if (!routeMode('playground')) return;
   const knownPreset = (key) => [...preset.options].some((option) => option.value === key);
-  const loadPreset = (key) => readAsset(new URL(`./presets/${key}.fret`, import.meta.url));
+  const {stories, messages} = await storyManifest().catch((error) => {
+    showError(status, error);
+    return {stories: [], messages: {}};
+  });
+  const gallery = new Map(stories.map((story) => ['story:' + story.id, story]));
+  for (const [key, story] of gallery) {
+    document.querySelector('#gallery-presets').append(new Option(story.title, key));
+  }
+  const loadPreset = (key) => gallery.has(key)
+    ? storyFile(gallery.get(key).source)
+    : readAsset(new URL('./presets/' + key + '.fret', import.meta.url));
   const saved = restore();
-  const requested = params.get('preset');
+  const storyKey = 'story:' + params.get('story');
+  const requested = gallery.has(storyKey) ? storyKey : params.get('preset');
   if (knownPreset(requested)) preset.value = requested;
   else if (knownPreset(saved?.preset)) preset.value = saved.preset;
 
   let incoming;
   try { incoming = await sharedCode(); } catch (error) { showError(status, error); }
-  const initial = incoming ?? (saved?.preset === preset.value && typeof saved.code === 'string' ? saved.code : await loadPreset(preset.value));
+  const resume = !gallery.has(storyKey) && saved?.preset === preset.value && typeof saved.code === 'string';
+  const initial = incoming ?? (resume ? saved.code : await loadPreset(preset.value));
   source.value = initial;
   highlight([], []);
   save();
@@ -205,11 +230,30 @@ async function main() {
     document.querySelector('#game-checks').hidden = !game;
     for (const button of guardButtons) button.disabled = !view || !game;
   };
+  // Try the complete module first. Only on a sample-budget rejection, retry
+  // without the two original Gallery effects. Preserve editor byte offsets.
+  function loadPreview(text, highlights = true) {
+    const module = playable(text, messages);
+    const result = view.loadSource(module, highlights);
+    const note = document.querySelector('#effect-note');
+    note.hidden = true;
+    if (preset.value !== 'story:primitives' ||
+        !result.diagnostics.some(({message}) => message.includes('OffscreenSamples'))) return result;
+    const effects = [
+      'drop_shadow: { x: 0dp, y: 6dp, blur: 6px, color: $ui.shadow },',
+      'filter_blur: 10px,',
+    ];
+    const reduced = module.split('\n').map((line) =>
+      effects.includes(line.trim()) ? ' '.repeat(line.length) : line).join('\n');
+    if (reduced === module) return result;
+    note.hidden = false;
+    return view.loadSource(reduced, highlights);
+  }
   const update = () => {
     clearTimeout(debounce);
     if (!view) return null;
     try {
-      const result = view.loadSource(source.value);
+      const result = loadPreview(source.value);
       const offsets = indices(source.value);
       highlight(result.highlights, offsets);
       showDiagnostics(result.diagnostics, offsets);
@@ -242,7 +286,10 @@ async function main() {
       if (generation !== loadGeneration) return;
       source.value = text;
       source.scrollTop = source.scrollLeft = 0;
-      history.replaceState(null, '', location.pathname + location.search);
+      const url = new URL(location.href);
+      setSelection(url);
+      url.hash = '';
+      history.replaceState(null, '', url);
       faulted = false;
       faultCheck = null;
       view?.player.shield_max(100);
@@ -334,7 +381,7 @@ async function main() {
     const result = update();
     if (result?.diagnostics.length) {
       // An unfinished draft still opens alongside a running preset.
-      const running = view.loadSource(await loadPreset(preset.value), false);
+      const running = loadPreview(await loadPreset(preset.value), false);
       if (!running.diagnostics.length) showPatch(null);
       else showError(document.querySelector('#player-status'), new Error(running.diagnostics[0].message));
     }

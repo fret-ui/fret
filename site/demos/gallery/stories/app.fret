@@ -1,6 +1,8 @@
 @fret(1)
 @story("app")
 
+// Gallery: App | Project settings | Edit the project name, switch guides and drag the sample range.
+
 export tokens SettingsTokens as app {
     surface: Color = #182437
     field: Color = #233450
@@ -49,16 +51,24 @@ skin SettingsControl {
     when .focus_visible { outline: { width: 2dp, color: $app.focus } }
 }
 
-component ProjectInput(inout! value: String) wraps headless::TextInput {
-    frame(w: .fill, skin: SettingsControl, align_y: .center, a11y_label: "Project name")
-        as export part field: Skin<Paint> {
-        text(value, w: .fill, truncate: true, selectable: false)
-    }
+component ProjectInput(inout! value: String) {
+    text_input(
+        w: .fill,
+        skin: SettingsControl,
+        align_y: .center,
+        a11y_label: "Project name",
+        value <=> value,
+    ) as export part field: Skin<Paint>
 }
 
 component GuideSwitch(inout! value: Bool) wraps headless::Toggle {
-    row(skin: SettingsControl, align_y: .center, gap: 8dp, a11y_label: "Show guides")
-        as export part trigger: Skin<Paint> {
+    row(
+        skin: SettingsControl,
+        value <=> value,
+        align_y: .center,
+        gap: 8dp,
+        a11y_label: "Show guides",
+    ) as export part trigger: Skin<Paint> {
         frame(
             w: 10dp,
             h: 10dp,
@@ -79,7 +89,8 @@ skin RangeThumb {
 }
 
 component SampleRange(inout! value: List<Number>, min: Number = 0.0, max: Number = 100.0) wraps headless::Slider {
-    stack(w: .fill, h: 44dp, a11y_label: "Sample window") as export part track: Skin<Paint> {
+    stack(w: .fill, h: 44dp, value <=> value, min: min, max: max, a11y_label: "Sample window")
+        as export part track: Skin<Paint> {
         frame(
             w: .fill,
             h: 4dp,
@@ -105,14 +116,15 @@ component SampleRange(inout! value: List<Number>, min: Number = 0.0, max: Number
 }
 
 component SaveButton() wraps headless::Button {
-    event press()
+    event activate()
 
     row(skin: SettingsControl, align_y: .center) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
         text("Save settings", selectable: false)
     }
 }
 
-export component Demo(is_light: Bool = false) {
+export component Demo() {
     state title: String = "Atlas"
     state guides: Bool = true
     state samples: List<Number> = [25.0, 75.0]
@@ -120,8 +132,8 @@ export component Demo(is_light: Bool = false) {
     state pairing_code: Secret<String> = "DEMO-42"
 
     col &settings(
-        w: .fill,
-        h: .fill,
+        w: $view.w,
+        h: $view.h,
         pad: 20dp,
         gap: 12dp,
         bg: $app.surface,
@@ -129,7 +141,7 @@ export component Demo(is_light: Bool = false) {
         line_height: 1.4x,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : SettingsTokens,
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : SettingsTokens,
         ) {
         text("Project settings", font_size: $app.heading_size, font_weight: 650, selectable: false)
         grid(w: .fill, cols: [.fit, 1fr], gap: 12dp, align_y: .center) {
@@ -151,9 +163,9 @@ export component Demo(is_light: Bool = false) {
         }
         flow(dir: .row, wrap: true, gap: 10dp, align_y: .center) {
             SaveButton &save_button() {
-                on press => set saves = saves + 1
+                on activate => set saves = saves + 1
             }
-            text(f"Saved {saves} times", color: $app.muted, selectable: false)
+            text(f"Saves: {saves}", color: $app.muted, selectable: false)
         }
     }
 }

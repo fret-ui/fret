@@ -220,7 +220,11 @@ impl Tracker {
             self.surface = Some(surface);
         }
 
-        self.pond.advance(dt);
+        if self.tree.reduced_motion() {
+            self.pond.settle();
+        } else {
+            self.pond.advance(dt);
+        }
         let (line, tilt) = self.pond.odometer_motion();
         for node in self.odometers {
             self.tree.node_mut(node)?.set_transform(Transform2d {

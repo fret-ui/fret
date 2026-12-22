@@ -5,16 +5,41 @@ Set `FRET_EXAMPLES_DIR` to run with a different copy of the assets.
 
 The showcase sources declare `export component` entries under `@fret(1)`. Skins use `when`
 for control state, and the HUD palettes use typed `tokens` and `theme` declarations.
-Run the compiler integration test to check all seven modules. [Example source test](../crates/fret-compiler/tests/registries/examples_v1.rs)
+Run the compiler integration test to check the shared modules. [Example source test](../crates/fret-compiler/tests/registries/examples_v1.rs)
 
 ```sh
 cargo nextest run -p fret-compiler --test registries examples_v1::
 ```
 
-The native and WASM launch commands describe the host integration. Full playback requires
-the v1 host adapters for external textures, lengths, material parameters, cues, and retained
-node keys. The Editor source compiles against `@fret_ui/studio` and its Icons dependency.
-The Editor host still needs a package-aware loader for those dependencies.
+## Native showcases
+
+### Pixel Art Water Tracker
+
+Pour a glass, stir the surface or shake the window. Two masked copies of the volume readout follow the waterline. Reach two liters to see the koi leap, then undo a glass to start a vortex. Inspired by [Aadi Chowdhury](https://x.com/AadiChowdhury7/status/2134355586468684206).
+
+[![Water Tracker v2 with a tilted 1.50 L readout](../docs/media/water_tracker_showcase.png)](../crates/fret-host/examples/water_tracker/)
+
+### Move Planner — Streaming Native UI
+
+Drag the budget slider as the calculator streams in. The draft, pointer capture and focus survive new controls arriving. Inspired by [OpenAI Engineering’s Intelligent UI article](https://openai.com/index/how-we-built-intelligent-ui/).
+
+[![Move Planner with live mortgage estimates for three cities](../docs/media/streaming_ui_showcase.png)](../crates/fret-host/examples/streaming_ui/)
+
+Run either app interactively or add `-- --capture "$FRET_CAPTURE_DIR"` to write the GPU frames and contact sheet. Set `FRET_REDUCED_MOTION=1` to try Water Tracker’s calm mode.
+
+```sh
+cargo run -p fret-host --example water_tracker
+cargo run -p fret-host --example streaming_ui
+```
+
+## Resource producers and animation editing
+
+The [resource producer example](../crates/fret-host/examples/resource_producers/README.md) registers compressed sprites, a shared nine-patch atlas and two render target aliases. Watch a stale banner completion get discarded before an error and retry. The [dope sheet editor](../crates/fret-host/examples/dopesheet_editor/) demonstrates timeline editing.
+
+```sh
+cargo run -p fret-host --example resource_producers
+cargo run -p fret-host --example dopesheet_editor
+```
 
 ## Phantom // Rift
 

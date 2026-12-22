@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Fret App and Studio component stories with standalone @fret(1) source.">
+  <meta name="description" content="Interactive Fret component stories with standalone @fret(1) source.">
   <title>Component Gallery · Fret</title>
   <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../../assets/style.css">
@@ -25,43 +25,68 @@
   <main class="wrap workbench">
     <div class="workbench-intro">
       <h1>Component Gallery</h1>
-      <p>Try the App and Studio skins with the same retained controllers, then change their palette or reading direction.</p>
+      <p>Run a story, inspect its source and take it into the playground.</p>
     </div>
     <div class="gallery-grid">
       <aside class="story-list" aria-label="Gallery stories">
-        <button type="button" class="story-button" data-story="app" aria-pressed="true">
-          <span>App skin</span><strong>Project settings</strong>
-        </button>
-        <button type="button" class="story-button" data-story="studio" aria-pressed="false">
-          <span>Studio skin</span><strong>Scene inspector</strong>
-        </button>
-        <a id="story-source" href="./stories/app.fret">Read story source ↗</a>
+        <input id="story-search" type="search" placeholder="Search stories" aria-label="Search stories">
+        <div id="story-groups"></div>
+        <p id="no-matches" hidden>No matching stories</p>
       </aside>
-      <div class="workbench-panel preview-panel">
-        <div class="pane-toolbar">
+      <div class="story-detail">
+        <div class="story-heading">
           <h2 id="story-title">Project settings</h2>
-          <div class="pane-actions" role="group" aria-label="Gallery controls">
-            <button class="btn btn-sm" type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
-            <button class="btn btn-sm" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
-            <button class="btn btn-sm" type="button" data-theme-choice="hc" aria-pressed="false">High Contrast</button>
-            <button class="btn btn-sm" type="button" id="rtl" aria-pressed="false">RTL</button>
-            <button class="btn btn-sm" type="button" id="backend-toggle" disabled>WebGPU ⇄ Canvas2D</button>
-          </div>
+          <span class="backend-label"><span id="backend-name">Auto</span> · <span id="fps">— FPS</span></span>
         </div>
-        <div class="preview-area gallery-preview">
-          <div id="surface" class="player-surface" tabindex="0" aria-label="Interactive Fret component story" aria-describedby="canvas-keys">
-            <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
-            <div id="player-placeholder" class="player-placeholder">
-              <p>Loading the Fret player…</p>
-              <img id="gallery-fallback" src="../../media/dual-dark.png" alt="App project settings over a Studio workspace" hidden>
+        <p id="story-hint"></p>
+        <div class="workbench-panel preview-panel">
+          <div class="pane-toolbar">
+            <div class="pane-actions" role="group" aria-label="Gallery controls">
+              <button class="btn btn-sm" type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
+              <button class="btn btn-sm" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+              <button class="btn btn-sm" type="button" data-theme-choice="hc" aria-pressed="false">High Contrast</button>
+              <button class="btn btn-sm" type="button" id="rtl" aria-pressed="false">RTL</button>
+              <button class="btn btn-sm" type="button" id="backend-toggle" disabled>WebGPU ⇄ Canvas2D</button>
+            </div>
+            <div class="pane-actions">
+              <select id="story-width" class="btn btn-sm" aria-label="Preview width">
+                <option value="100%">Full</option>
+                <option value="720px">Compact 720px</option>
+                <option value="420px">Narrow 420px</option>
+              </select>
+              <button class="btn btn-sm" type="button" id="story-reset">Reset</button>
             </div>
           </div>
+          <div class="preview-area gallery-preview">
+            <div id="surface" class="player-surface" tabindex="0" aria-label="Interactive Fret component story" aria-describedby="canvas-keys">
+              <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
+              <div id="player-placeholder" class="player-placeholder">
+                <p>Loading the Fret player…</p>
+                <img id="gallery-fallback" src="./previews/app.png" alt="Project settings" hidden>
+              </div>
+            </div>
+          </div>
+          <div class="preview-status">
+            <span id="player-status" role="status">Starting the browser runtime…</span>
+            <span id="canvas-keys" class="visually-hidden">Use Tab to move between Fret controls and Shift plus Escape to return to the toolbar.</span>
+          </div>
         </div>
-        <div class="preview-status">
-          <span id="backend-name" class="backend-label">Auto</span>
-          <span id="player-status" role="status">Starting the browser runtime…</span>
-          <span id="canvas-keys" class="visually-hidden">Use Tab to move between Fret controls and Shift plus Escape to return to the toolbar.</span>
-        </div>
+        <section class="workbench-panel story-source" aria-label="Story source">
+          <div class="pane-toolbar">
+            <div id="source-tabs" role="tablist" aria-label="Source files">
+              <button role="tab" id="tab-story" aria-controls="source-code" aria-selected="true">story.fret</button>
+              <button role="tab" id="tab-host" aria-controls="source-code" aria-selected="false" tabindex="-1">host.rs</button>
+              <button role="tab" id="tab-package" aria-controls="source-code" aria-selected="false" tabindex="-1">fret.toml</button>
+              <button role="tab" id="tab-catalog" aria-controls="source-code" aria-selected="false" tabindex="-1">en.ftl</button>
+            </div>
+            <div class="pane-actions">
+              <button type="button" class="btn btn-sm" id="copy-source">Copy</button>
+              <a id="story-source" href="https://github.com/fret-ui/fret/blob/main/site/demos/gallery/stories/app.fret">GitHub source</a>
+              <a class="btn btn-sm btn-primary" id="story-edit" href="../playground/?story=app">Edit in Live Playground ↗</a>
+            </div>
+          </div>
+          <pre id="source-code" role="tabpanel" aria-labelledby="tab-story" tabindex="0"></pre>
+        </section>
       </div>
     </div>
   </main>

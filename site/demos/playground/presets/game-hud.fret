@@ -72,35 +72,43 @@ component Meter(label: String, reading: String, tint: Color, level: Size) {
     }
 }
 
-component CallsignInput(inout! value: String) wraps headless::TextInput {
-    frame(w: .fill, align_y: .center, skin: ConsoleControl, a11y_label: "Squad callsign")
-        as export part field: Skin<Paint> {
-        text(value, w: .fill, truncate: true, selectable: false)
-    }
+component CallsignInput(inout! value: String) {
+    text_input(
+        w: .fill,
+        align_y: .center,
+        skin: ConsoleControl,
+        key: "callsign",
+        a11y_label: "Squad callsign",
+        value <=> value,
+    ) as export part field: Skin<Paint>
 }
 
 component PulseButton(label: String) wraps headless::Button {
-    event press()
+    event activate()
 
     row(skin: ConsoleControl, align_y: .center, a11y_label: label)
         as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
         text(label, selectable: false)
     }
 }
 
-export component Demo(is_light: Bool = false) {
+export component Demo() {
     state callsign: String = "Rook"
     state pulses: Int = 0
 
     col &hud(
-        w: .fill,
-        h: .fill,
+        w: $view.w,
+        h: $view.h,
         pad: 20dp,
         gap: 14dp,
         bg: $hud.surface,
         color: $hud.ink,
         line_height: 1.4x,
-    ) @theme(apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : FlightTokens) {
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : FlightTokens,
+        ) {
         row(gap: 9dp, align_y: .center) {
             frame(w: 8dp, h: 8dp, radius: $hud.radius_dot, bg: $hud.accent, a11y: .decorative)
             text(
@@ -138,7 +146,7 @@ export component Demo(is_light: Bool = false) {
         )
         CallsignInput &callsign(value <=> callsign using .enter)
         PulseButton &ping(label: f"Send pulse  /  {pulses}") {
-            on press => set pulses = pulses + 1
+            on activate => set pulses = pulses + 1
         }
         // Guard test anchor.
     }

@@ -54,6 +54,15 @@ test = true
 name = "phantom_hud"
 required-features = ["backend-wgpu"]
 
+[[test]]
+name = "site_controllers"
+path = "../../site/demos/gallery/controllers.rs"
+
+[[example]]
+name = "resource_producers"
+required-features = ["backend-wgpu"]
+test = true
+
 [[example]]
 name = "streaming_ui"
 required-features = ["backend-wgpu"]

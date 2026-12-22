@@ -1,0 +1,128 @@
+@fret(1)
+@story("game_hud")
+
+// Gallery: Game & HUD | Combat relay | Manage shields and cover with Tab and Space.
+
+export tokens FlightTokens as hud {
+    surface: Color = #0c1820
+    panel: Color = #142630
+    track: Color = #2f4651
+    border: Color = #35535c
+    ink: Color = #e0f6f2
+    muted: Color = #9ac1c6
+    accent: Color = #57d4b7
+    hover: Color = #244653
+    pressed: Color = #1b3540
+    focus: Color = #f4c887
+    radius_xs: Length = 2dp
+    radius_dot: Length = 4dp
+    radius_md: Length = 5dp
+    label_size: Length = 0.75rem
+    heading_size: Length = 1.625rem
+}
+
+export theme light for FlightTokens {
+    surface = #dce7ea
+    panel = #f6fafb
+    track = #bdd0d8
+    border = #577984
+    ink = #19323d
+    muted = #365563
+    accent = #007f6b
+    hover = #d6e8ec
+    pressed = #bfd8de
+    focus = #894a0c
+}
+
+export theme high_contrast for FlightTokens {
+    surface = #000
+    panel = #000
+    track = #545454
+    border = #fff
+    ink = #fff
+    muted = #fff
+    hover = #263342
+    pressed = #17212b
+    focus = #ffdf6b
+}
+
+skin ConsoleControl {
+    h: clamp(44dp, .fit, 72dp)
+    pad_x: 12dp
+    radius: $hud.radius_md
+    bg: $hud.panel
+    border: { width: 1px, color: $hud.border }
+    when .hover && !.disabled { bg: $hud.hover }
+    when .pressed && !.disabled { bg: $hud.pressed }
+    when .focus_visible { outline: { width: 2dp, color: $hud.focus } }
+}
+
+component Meter(label: String, reading: String, tint: Color, level: Size) {
+    col(w: 1fr, pad: 10dp, gap: 6dp, bg: $hud.panel, radius: $hud.radius_md)
+        as export part surface: Skin<Paint> {
+        text(label, color: $hud.muted, font_size: $hud.label_size, selectable: false)
+        text(reading, w: .fill, truncate: true, selectable: false)
+        frame(w: .fill, h: 5dp, bg: $hud.track, radius: $hud.radius_xs, a11y: .decorative) {
+            frame(w: level, h: .fill, bg: tint, radius: $hud.radius_xs)
+        }
+    }
+}
+
+component PulseButton(label: String) wraps headless::Button {
+    event activate()
+
+    row(skin: ConsoleControl, align_y: .center, a11y_label: label)
+        as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        text(label, selectable: false)
+    }
+}
+
+export component Demo() {
+    state fired: Bool = false
+    state cover: Bool = true
+    col(
+        w: $view.w,
+        h: $view.h,
+        pad: 22dp,
+        gap: 14dp,
+        bg: $hud.surface,
+        color: $hud.ink,
+        line_height: 1.4x,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : FlightTokens,
+        ) {
+        row(w: .fill, align_y: .center) {
+            text("DELTA   /   07", w: 1fr, color: $hud.accent, font_weight: 700)
+            row(bg: $hud.track, radius: $hud.radius_md, pad: 6dp) {
+                text(cover ? "IN COVER" : "EXPOSED", font_size: $hud.label_size, selectable: false)
+            }
+        }
+        text("Hold the relay", font_size: $hud.heading_size, font_weight: 700)
+        row(w: .fill, gap: 10dp) {
+            Meter(
+                label: "ARMOR",
+                reading: cover ? "84 / 100" : "36 / 100",
+                tint: $hud.focus,
+                level: cover ? 84% : 36%,
+            )
+            Meter(
+                label: "SHIELD",
+                reading: fired ? "25 / 100" : "100 / 100",
+                tint: $hud.accent,
+                level: fired ? 25% : 100%,
+            )
+        }
+        text(fired ? "Pulse cooling down · 1 turn" : "Pulse ready", color: $hud.muted)
+        row(w: .fill, gap: 12dp) {
+            PulseButton(label: fired ? "Next turn" : "Fire pulse") {
+                on activate => set fired = !fired
+            }
+            PulseButton(label: cover ? "Advance" : "Take cover") {
+                on activate => set cover = !cover
+            }
+        }
+        text("Tab to select an action. Press Space to execute.", w: .fill, color: $hud.muted)
+    }
+}

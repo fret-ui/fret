@@ -36,17 +36,23 @@ skin AppField {
     when .focus_visible { outline: { width: 2dp, color: $app.focus } }
 }
 
-component ProjectInput(inout! value: String) wraps headless::TextInput {
-    frame(w: .fill, align_y: .center, skin: AppField, a11y_label: "Project name")
-        as export part field: Skin<Paint> {
-        text(value, w: .fill, truncate: true, selectable: false)
-    }
+component ProjectInput(inout! value: String) {
+    text_input(
+        w: .fill,
+        align_y: .center,
+        skin: AppField,
+        a11y_label: "Project name",
+        value <=> value,
+    ) as export part field: Skin<Paint>
 }
 
-component SampleNumber(inout! value: Number, min: Number = 1.0, max: Number = 64.0) wraps headless::ScrubNumber {
-    row(w: .fill, align_y: .center, skin: AppField, a11y_label: "Samples")
-        as export part field: Skin<Paint> {
-        text(f"{value:.0}", selectable: false)
+component SampleNumber(inout! value: Number, min: Number = 1.0, max: Number = 64.0) wraps headless::DragNumber {
+    row(w: .fill, value <=> value, min: min, max: max, step: 1.0, integer: true, align_y: .center) {
+        frame(w: 32dp, h: 32dp, align_x: .center, align_y: .center) as part handle {
+            text("↔", selectable: false, hit: .none)
+        }
+        text_input(w: 1fr, direction: .ltr, skin: AppField, a11y_label: "Samples")
+            as export part input: Skin<Paint, Typography>
     }
 }
 
@@ -55,8 +61,8 @@ export component Demo() {
     state samples: Number = 8.0
 
     col &workspace(
-        w: .fill,
-        h: .fill,
+        w: $view.w,
+        h: $view.h,
         pad: 20dp,
         gap: 12dp,
         bg: $studio.surface,

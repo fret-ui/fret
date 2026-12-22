@@ -195,6 +195,18 @@ impl Pond {
         }
     }
 
+    // Publish the final waterline immediately and clear any in-flight impulses.
+    pub fn settle(&mut self) {
+        self.fill = self.doses as f32 / DOSES_AT_GOAL as f32;
+        self.action = Action::Idle;
+        self.height.fill(0.0);
+        self.velocity.fill(0.0);
+        self.wall_foam.fill(0.0);
+        self.wake.fill(0.0);
+        self.remainder = 0.0;
+        self.rasterize();
+    }
+
     pub fn advance(&mut self, dt: Duration) {
         self.remainder += dt.as_secs_f32().min(0.05);
         while self.remainder >= STEP {

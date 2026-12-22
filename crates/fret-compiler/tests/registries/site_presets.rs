@@ -17,8 +17,21 @@ entry = "src/main.fret"
 #[track_caller]
 fn verify_module(label: &str, source: &str) -> String {
     let mut fs = MemoryPackageFs::new();
-    fs.insert_text("fret.toml", APP_MANIFEST);
-    fs.insert_text("src/main.fret", source);
+    if label == "gallery/stories/localization_rtl.fret" {
+        let gallery = repo_root().join("site/demos/gallery");
+        fs.insert_text(
+            "fret.toml",
+            read_source(gallery.join("story.toml")).unwrap(),
+        );
+        fs.insert_text("story.fret", source);
+        fs.insert_text(
+            "locales/en.ftl",
+            read_source(gallery.join("stories/locales/en.ftl")).unwrap(),
+        );
+    } else {
+        fs.insert_text("fret.toml", APP_MANIFEST);
+        fs.insert_text("src/main.fret", source);
+    }
 
     let options = CompileOptions::default();
     let output = compile_package(&fs, "", None, &options);
@@ -80,6 +93,10 @@ fn all_site_demo_modules_compile_format_and_verify() {
         .collect();
     let expected = vec![
         "gallery/stories/app.fret",
+        "gallery/stories/game_hud.fret",
+        "gallery/stories/localization_rtl.fret",
+        "gallery/stories/primitives.fret",
+        "gallery/stories/scroll_motion.fret",
         "gallery/stories/studio.fret",
         "playground/presets/backdrop-blur.fret",
         "playground/presets/dual-skin.fret",
@@ -97,6 +114,21 @@ fn all_site_demo_modules_compile_format_and_verify() {
         let formatted = verify_module(label, &source);
         assert_eq!(formatted, source, "{label} must match `fret fmt` output");
     }
+    // The compiler cannot depend on its downstream runtime or tooling. Run the
+    // host contract test once for the whole inventory, including standalone runs.
+    let status = std::process::Command::new(env!("CARGO"))
+        .current_dir(repo_root())
+        .args([
+            "test",
+            "--locked",
+            "-p",
+            "fret-host",
+            "--test",
+            "site_controllers",
+        ])
+        .status()
+        .expect("run browser controller validation");
+    assert!(status.success(), "browser controller validation failed");
     println!("Verified {} site demo modules", paths.len());
 }
 

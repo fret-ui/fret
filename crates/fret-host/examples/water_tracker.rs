@@ -2,7 +2,8 @@
 //! https://x.com/AadiChowdhury7/status/2134355586468684206
 //!
 //! Run with `cargo run -p fret-host --example water_tracker`.
-//! Pass `-- --capture <dir>` to render the three GPU states and their contact sheet.
+//! Pass `-- --capture <dir>` to capture six GPU states and their contact sheet.
+//! Pour, splash, slosh, goal leap, undo vortex and window shake.
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "water_tracker/mod.rs"]

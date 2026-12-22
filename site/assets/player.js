@@ -229,9 +229,12 @@ export class PlayerView {
         tick.free();
         this.present(now);
         if (repainted && this.surface.contains(document.activeElement)) this.syncEditor();
+        this.sampleFrames = (this.sampleFrames ?? 0) + 1;
         if (now - this.lastSampleAt >= 180) {
+          const fps = Math.round(1000 * this.sampleFrames / (now - this.lastSampleAt));
+          this.sampleFrames = 0;
           this.lastSampleAt = now;
-          this.onSample({cpu, bytes, repainted, drawCalls: this.drawCalls, psoSwitches: this.psoSwitches});
+          this.onSample({fps, cpu, bytes, repainted, drawCalls: this.drawCalls, psoSwitches: this.psoSwitches});
         }
         if (this.frameError) {
           this.frameError = null;
