@@ -552,6 +552,8 @@ impl InputCapture {
         runtime.settle_logical_focus(tree);
         Some(InputResponse::default().with(|response| {
             response.consumed = true;
+            response.cancel_claimed = matches!(event, InputEvent::Cancel { .. })
+                || matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape);
             response.target = Some(target);
             response.seat = seat;
             response.pointer_device = pointer_device;

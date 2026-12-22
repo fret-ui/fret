@@ -308,6 +308,20 @@ impl UiTree {
             && !self.ime_composing_for_seat(root, seat)
     }
 
+    /// Whether host Back commands can run without stealing an interaction or overlay.
+    pub fn accepts_back_command(&self, root: NodeId, seat: SeatId) -> bool {
+        self.shortcuts_accept_input(root, seat)
+            && self
+                .layer_input_scope_for(root, self.focused_for_seat(seat))
+                .is_none()
+            && !self.surface_layers(root).any(|layer| {
+                layer.managed_dismissal
+                    && self
+                        .presentation_seat(layer.root)
+                        .is_none_or(|stamp| stamp.seat == seat)
+            })
+    }
+
     pub(super) fn shortcut_is_editing(&self, root: NodeId, seat: SeatId) -> bool {
         self.focused_text_editor(root, seat).is_some()
     }

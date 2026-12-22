@@ -86,6 +86,7 @@ pub(super) struct DeferredRestore {
     scope: OccupantId,
     seat: SeatStamp,
     entry: NavigationEntryId,
+    focus: Option<OccupantId>,
     focus_revision: u64,
     primary_activity: u64,
     targets: SmallVec<[ScrollTarget; 2]>,
@@ -138,6 +139,22 @@ impl<R> RouteHost<R> {
             self.stack.current_mut().replace_restorable(snapshot);
         }
     }
+    fn resolve_focus(
+        &self,
+        tree: &UiTree,
+        scope_root: NodeId,
+        state: &NavigationRestorableState,
+    ) -> Option<NodeId> {
+        let limit = self.limits.max_snapshot_key_bytes();
+        match state.focused_key() {
+            Some(key) if key.len() <= limit => tree.find_unique_by_key(scope_root, key),
+            Some(_) => None,
+            None => state
+                .focused_id()
+                .filter(|id| id.len() <= limit)
+                .and_then(|id| unique_id(tree, scope_root, id)),
+        }
+    }
     /// Schedules restoration immediately after mounting a previously visited page.
     /// The atomic publication helpers already call this method.
     pub fn queue_restore(&mut self, tree: &UiTree, surface: NodeId, scope_root: NodeId) {
@@ -169,7 +186,11 @@ impl<R> RouteHost<R> {
                 });
             }
         }
-        if targets.is_empty() && state.focused_key().is_none() && state.focused_id().is_none() {
+        // A target absent at queue time cannot acquire deferred focus later.
+        let focus = self
+            .resolve_focus(tree, scope_root, state)
+            .and_then(|node| tree.occupant_id(node));
+        if targets.is_empty() && focus.is_none() {
             return;
         }
         self.restore = Some(DeferredRestore {
@@ -178,6 +199,7 @@ impl<R> RouteHost<R> {
             seat: tree.seat_stamp(self.seat),
             entry: self.view().entry(),
             primary_activity: tree.input_activity(),
+            focus,
             focus_revision: tree.focus_intent_revision_for_seat(self.seat),
             targets,
         });
@@ -233,6 +255,11 @@ impl<R> RouteHost<R> {
             return false;
         }
         let state = self.stack.current().restorable();
+        if task.focus.is_some_and(|id| {
+            !id.is_live_in(tree) || self.resolve_focus(tree, scope_root, state) != Some(id.node)
+        }) {
+            return false;
+        }
         let mut waiting = false;
         for &ScrollTarget {
             snapshot_index,
@@ -264,17 +291,8 @@ impl<R> RouteHost<R> {
         for target in task.targets {
             changed |= tree.set_scroll_offset(target.occupant.node, target.saved);
         }
-        let limit = self.limits.max_snapshot_key_bytes();
-        let focus = match state.focused_key() {
-            Some(key) if key.len() <= limit => tree.find_unique_by_key(scope_root, key),
-            Some(_) => None,
-            None => state
-                .focused_id()
-                .filter(|id| id.len() <= limit)
-                .and_then(|id| unique_id(tree, scope_root, id)),
-        };
-        if let Some(target) = focus {
-            changed |= tree.set_focus_for_seat(surface, self.seat, target);
+        if let Some(target) = task.focus {
+            changed |= tree.set_focus_for_seat(surface, self.seat, target.node);
         }
         changed
     }

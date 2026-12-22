@@ -1,7 +1,7 @@
 //! Input intent for a HUD branch and contextual prompts for its actions.
 
 use bitflags::bitflags;
-use fret_core::behaviors::{ControllerGlyphFamily, DismissReason};
+use fret_core::behaviors::{ControllerGlyphFamily, DismissAttempt, DismissReason};
 use fret_core::input::ContextTag;
 use fret_core::{
     ActionId, ActiveInputDevice, BackDisposition, DispatchOptions, InputEvent, InputResponse,
@@ -159,7 +159,7 @@ impl SeatStack {
 pub enum CancelOutcome {
     /// A child handled Back or deferred it for confirmation.
     ChildRoute(BackDisposition),
-    /// A Core interaction claimed Cancel. `attempts` counts host-resolved dismissal receipts.
+    /// A Core interaction claimed Cancel. `attempts` counts matching receipts, including pending or rejected requests.
     Dismissed { attempts: u32 },
     /// No presentation claimed the input, so the current seat's stack was popped.
     Popped(Option<NodeId>),
@@ -335,10 +335,74 @@ impl ActivatableStack {
     {
         self.check_scope(tree)?;
         let surface = tree.interaction_root(self.hud.node);
-        let mut response = tree.dispatch(surface, InputEvent::Cancel { seat, device }, options);
-        let outcome = self.settle_cancel(tree, seat, response.cancel_claimed, on_child_back)?;
+        if device == ActiveInputDevice::Keyboard {
+            return self.dispatch_escape_with(
+                tree,
+                seat,
+                fret_core::KeyStroke::logical(fret_core::KeyCode::Escape, Default::default()),
+                false,
+                options,
+                on_child_back,
+            );
+        }
+        let response = tree.dispatch(surface, InputEvent::Cancel { seat, device }, options);
+        self.settle_cancel_response(tree, response, |_, _| {}, on_child_back)
+    }
+
+    /// Forwards a physical Escape press unchanged so Core can match IME handoff
+    /// and held keys. Only the initial press can advance child or outer history.
+    pub fn dispatch_escape_with(
+        &mut self,
+        tree: &mut UiTree,
+        seat: SeatId,
+        stroke: fret_core::KeyStroke,
+        repeat: bool,
+        options: DispatchOptions<'_>,
+        mut on_child_back: impl FnMut(&mut UiTree, SeatId) -> BackDisposition,
+    ) -> Result<(InputResponse, CancelOutcome), StackError> {
+        self.check_scope(tree)?;
+        let surface = tree.interaction_root(self.hud.node);
+        let escape = stroke.key == fret_core::KeyCode::Escape;
+        let event = InputEvent::KeyDown { stroke, repeat };
+        let mut context =
+            tree.input_context(surface, &event, Default::default(), options.hit_filter);
+        context.seat = seat;
+        let response = tree.dispatch_input_with_options(context, event.into(), options, None, None);
+        self.settle_cancel_response(
+            tree,
+            response,
+            |_, _| {},
+            |tree, seat| {
+                if repeat || !escape {
+                    BackDisposition::Blocked
+                } else {
+                    on_child_back(tree, seat)
+                }
+            },
+        )
+    }
+
+    /// Settles a single Cancel or raw Escape already dispatched through Core or Base.
+    /// Forward the original keyboard stroke and repeat flag to dispatch. A managed
+    /// request belongs to its controller even when the resolver defers or refuses it.
+    /// Pass a closure calling BaseRuntime::dismiss_attempt for Base-owned openings.
+    pub fn settle_cancel_response(
+        &mut self,
+        tree: &mut UiTree,
+        mut response: InputResponse,
+        resolve: impl FnMut(&mut UiTree, DismissAttempt),
+        on_child_back: impl FnMut(&mut UiTree, SeatId) -> BackDisposition,
+    ) -> Result<(InputResponse, CancelOutcome), StackError> {
+        let outcome = self.settle_cancel(
+            tree,
+            response.seat,
+            response.cancel_claimed,
+            resolve,
+            on_child_back,
+        )?;
         if outcome != CancelOutcome::Popped(None) {
             response.consumed = true;
+            response.cancel_claimed = true;
             if response.verdict == InputRoutingVerdict::PassToEngine {
                 response.verdict = InputRoutingVerdict::ConsumedByUi;
             }
@@ -346,18 +410,37 @@ impl ActivatableStack {
         Ok((response, outcome))
     }
 
-    /// Gives queued Core dismissal receipts priority over this seat's back stack.
-    ///
-    /// Call this after dispatching the input event through `UiTree`. Core queues a
-    /// `DismissAttempt` for an eligible dropdown, dialog, or managed capture. Accepting
-    /// that request here prevents the screen stack from consuming the same gesture.
-    /// Use [`Self::dispatch_cancel`] when Core may also dismiss layers synchronously.
+    /// Accepts a bare Core popup dismissal on behalf of a host without controllers.
+    /// Mounted and anchored presentations retain their receipts. For Base controls
+    /// and IME ownership use [Self::settle_cancel_response] with the original response.
     pub fn handle_cancel(
         &mut self,
         tree: &mut UiTree,
         seat: SeatId,
     ) -> Result<CancelOutcome, StackError> {
-        self.settle_cancel(tree, seat, false, |_, _| BackDisposition::Unhandled)
+        self.settle_cancel(
+            tree,
+            seat,
+            false,
+            |tree, attempt| {
+                if tree.command_scope_owner(attempt.root).is_none()
+                    && tree.interaction_mount_owner(attempt.root).is_none()
+                    && tree.controlled_portal(attempt.root).is_none()
+                    && tree
+                        .opening_id(attempt.root)
+                        .and_then(|id| tree.presentation_layer(id))
+                        .is_some_and(|layer| {
+                            layer.kind == fret_core::behaviors::LayerKind::Popover
+                                && layer.anchor.is_none()
+                                && layer.placement_target.is_none()
+                                && layer.dismiss_open_target.is_none()
+                        })
+                {
+                    let _ = tree.resolve_dismiss_attempt(attempt, true);
+                }
+            },
+            |_, _| BackDisposition::Unhandled,
+        )
     }
 
     fn settle_cancel(
@@ -365,6 +448,7 @@ impl ActivatableStack {
         tree: &mut UiTree,
         seat: SeatId,
         core_claimed: bool,
+        mut resolve: impl FnMut(&mut UiTree, DismissAttempt),
         mut on_child_back: impl FnMut(&mut UiTree, SeatId) -> BackDisposition,
     ) -> Result<CancelOutcome, StackError> {
         self.check_scope(tree)?;
@@ -374,21 +458,24 @@ impl ActivatableStack {
             .map(|layer| layer.root)
             .filter(|&root| in_hud_scope(tree, self.hud.node, self.scope, root))
             .collect();
-        let attempts = tree.take_matching_dismiss_attempts(|attempt| {
-            attempt.surface == surface
-                && attempt.seat == seat
-                && attempt.reason == DismissReason::Escape
-                && scoped_roots.contains(&attempt.root)
-        });
-        let mut resolved = 0u32;
+        let attempts: SmallVec<[_; 2]> = tree
+            .queued_dismiss_attempts()
+            .filter(|attempt| {
+                attempt.surface == surface
+                    && attempt.seat == seat
+                    && attempt.reason == DismissReason::Escape
+                    && scoped_roots.contains(&attempt.root)
+            })
+            .collect();
+        let count = attempts.len() as u32;
         for attempt in attempts {
-            if tree.resolve_dismiss_attempt(attempt, true) {
-                resolved = resolved.saturating_add(1);
+            if tree.is_current_dismiss_attempt(attempt) {
+                resolve(tree, attempt);
             }
         }
-        if core_claimed || resolved > 0 {
+        if core_claimed || count > 0 {
             self.refresh(tree)?;
-            return Ok(CancelOutcome::Dismissed { attempts: resolved });
+            return Ok(CancelOutcome::Dismissed { attempts: count });
         }
         match on_child_back(tree, seat) {
             BackDisposition::Unhandled => Ok(CancelOutcome::Popped(self.pop_for_seat(tree, seat)?)),

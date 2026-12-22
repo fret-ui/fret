@@ -186,6 +186,8 @@ impl FileDialogOutcome {
 pub trait FileDialogProvider: Debug {
     fn is_supported(&self, kind: FileDialogKind) -> bool;
     fn open(&mut self, id: FileDialogRequestId, request: &FileDialogRequest) -> bool;
+    /// Called after a synchronous refusal is registered for polling.
+    fn wake_unavailable(&self) {}
     fn cancel(&mut self, id: FileDialogRequestId);
     fn poll_completed(&mut self) -> Vec<(FileDialogRequestId, FileDialogOutcome)>;
     fn poll_completed_for(
@@ -270,6 +272,7 @@ impl FileDialogService {
             self.pending.insert(id, request.kind);
         } else {
             self.unavailable.push(id);
+            self.provider.wake_unavailable();
         }
         Ok(id)
     }

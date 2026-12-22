@@ -8,9 +8,11 @@ use std::collections::BTreeSet;
 mod binary;
 use binary::BundlePlan;
 
+type ProjectionStage<'a> = dyn Fn(&mut DataStore) -> Result<()> + 'a;
+
 #[derive(Default)]
 struct MountBatch<'a> {
-    projection: Option<&'a dyn Fn(&mut DataStore)>,
+    projection: Option<&'a ProjectionStage<'a>>,
     frame: FrameMountInputs<'a>,
     drain_actions: bool,
     layout_feedback: bool,
@@ -236,7 +238,10 @@ impl DataStore {
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         stage: impl FnOnce(&mut DataStore),
     ) -> Result<PublishedBatch> {
-        self.publish_projection(tree, mounts, stage, true)
+        self.try_publish_projection_fallible(tree, mounts, |store| {
+            stage(store);
+            Ok(())
+        })
     }
 
     /// Like [Self::try_publish_projection], keeping actions for the next frame.
@@ -246,22 +251,55 @@ impl DataStore {
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         stage: impl FnOnce(&mut DataStore),
     ) -> Result<crate::patch::PublishBatchId> {
-        self.publish_projection(tree, mounts, stage, false)
-            .map(|batch| batch.id)
+        self.try_publish_projection_flush_fallible(tree, mounts, |store| {
+            stage(store);
+            Ok(())
+        })
+        .map(|batch| batch.id)
     }
 
+    /// Stages fallible writes in the mount journal. Drains queued actions when not flushing.
+    pub fn try_publish_projection_fallible<'mount>(
+        &mut self,
+        tree: &mut UiTree,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        stage: impl FnOnce(&mut DataStore) -> Result<()>,
+    ) -> Result<PublishedBatch> {
+        self.publish_projection(tree, mounts, stage, true, &mut ())
+    }
+    /// Stages fallible writes in the mount journal. Drains queued actions when not flushing.
+    pub fn try_publish_projection_flush_fallible<'mount>(
+        &mut self,
+        tree: &mut UiTree,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        stage: impl FnOnce(&mut DataStore) -> Result<()>,
+    ) -> Result<PublishedBatch> {
+        self.publish_projection(tree, mounts, stage, false, &mut ())
+    }
+    /// Includes controller admission and commit in a fallible projection flush.
+    pub fn try_publish_projection_flush_with<'mount>(
+        &mut self,
+        tree: &mut UiTree,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        stage: impl FnOnce(&mut DataStore) -> Result<()>,
+        controllers: &mut impl MountPublication,
+    ) -> Result<PublishedBatch> {
+        self.publish_projection(tree, mounts, stage, false, controllers)
+    }
     fn publish_projection<'mount>(
         &mut self,
         tree: &mut UiTree,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        stage: impl FnOnce(&mut DataStore),
+        stage: impl FnOnce(&mut DataStore) -> Result<()>,
         drain_actions: bool,
+        controllers: &mut impl MountPublication,
     ) -> Result<PublishedBatch> {
         let stage = std::cell::Cell::new(Some(stage));
         let project = |store: &mut DataStore| {
             if let Some(write) = stage.take() {
-                write(store);
+                write(store)?;
             }
+            Ok(())
         };
         self.publish_mount_batch(
             tree,
@@ -271,7 +309,7 @@ impl DataStore {
                 drain_actions,
                 ..Default::default()
             },
-            &mut (),
+            controllers,
         )
     }
 
@@ -778,7 +816,7 @@ impl DataStore {
                 }
             }
             if let Some(project) = batch.projection {
-                project(store);
+                project(store)?;
             }
             Ok(store.settle_on(single_tree(groups)))
         })?;
