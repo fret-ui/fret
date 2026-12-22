@@ -356,12 +356,18 @@ export component Scene() {
         stack.dispatch_action_for_seat(&mut ui.tree, p2, &p2_east),
         Ok(ActionDispatchOutcome::Suppressed { by_layer: p2_modal })
     );
+    let cancel_resp = ui.dispatch(InputEvent::Cancel {
+        seat: p2,
+        device: ActiveInputDevice::Gamepad,
+    });
     let (resp, outcome) = stack
-        .dispatch_cancel(
+        .settle_cancel_response(
             &mut ui.tree,
-            p2,
-            ActiveInputDevice::Gamepad,
-            Default::default(),
+            cancel_resp,
+            |tree, attempt| {
+                assert!(tree.resolve_dismiss_attempt(attempt, true));
+            },
+            |_, _| fret_core::BackDisposition::Unhandled,
         )
         .unwrap();
     assert!(resp.consumed);
@@ -392,12 +398,19 @@ export component Scene() {
         Ok(ActionDispatchOutcome::Suppressed { by_layer: p1_modal })
     );
     let esc_resp = ui.dispatch(p1_esc);
+    let (esc_resp, outcome) = stack
+        .settle_cancel_response(
+            &mut ui.tree,
+            esc_resp,
+            |tree, attempt| {
+                assert!(tree.resolve_dismiss_attempt(attempt, true));
+            },
+            |_, _| fret_core::BackDisposition::Unhandled,
+        )
+        .unwrap();
     assert!(esc_resp.consumed);
     assert_ne!(esc_resp.verdict, RoutingVerdict::PassToEngine);
-    assert_eq!(
-        stack.handle_cancel(&mut ui.tree, p1),
-        Ok(CancelOutcome::Dismissed { attempts: 1 })
-    );
+    assert_eq!(outcome, CancelOutcome::Dismissed { attempts: 1 });
     ui.pump_until_settled().unwrap();
     assert_eq!(live_modal_count(&ui), 0);
     assert!(ui.tree.find_by_key(seat1_pane, "game-pause").is_none());
