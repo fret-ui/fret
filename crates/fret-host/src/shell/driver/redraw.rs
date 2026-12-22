@@ -1412,6 +1412,30 @@ fn schedule_cpu_sim(window: &mut NativeWindow, continuous: bool) {
         .then(|| window.frame.unwrap_or_else(Instant::now) + Duration::from_nanos(16_666_667));
 }
 
+pub(super) fn window_control_timer(
+    id: HostWindowId,
+    active: Option<SurfaceId>,
+    dock: Option<&super::super::docking::DockContainer>,
+    surfaces: &super::super::Surfaces,
+    now: Instant,
+) -> (bool, Option<Instant>) {
+    let surface = |id| surfaces.get(&id).map(|(ui, _)| ui.as_ref());
+    if id == HostWindowId::PRIMARY
+        && let Some(dock) = dock
+    {
+        let visible = dock
+            .presented
+            .iter()
+            .flat_map(|frame| frame.surface.all_panes());
+        control_timer_redraw(
+            visible.filter_map(|pane| surface(dock.surface(pane.item))),
+            now,
+        )
+    } else {
+        control_timer_redraw(active.and_then(surface), now)
+    }
+}
+
 fn control_timer_redraw<'a>(
     surfaces: impl IntoIterator<Item = &'a HostedSurface>,
     now: Instant,
@@ -3376,21 +3400,13 @@ impl<A: HostApp> Driver<A> {
                 .into_iter()
                 .chain(window.ime_enable_wake(now))
                 .min();
-            let surface = |id| host.surfaces.get(&id).map(|(ui, _)| ui.as_ref());
-            let (timer_due, timer_deadline) = if id == HostWindowId::PRIMARY
-                && let Some(dock) = &host.dock
-            {
-                let visible = dock
-                    .presented
-                    .iter()
-                    .flat_map(|frame| frame.surface.all_panes());
-                control_timer_redraw(
-                    visible.filter_map(|pane| surface(dock.surface(pane.item))),
-                    now,
-                )
-            } else {
-                control_timer_redraw(window.pending.or(window.active).and_then(surface), now)
-            };
+            let (timer_due, timer_deadline) = window_control_timer(
+                id,
+                window.pending.or(window.active),
+                host.dock.as_deref(),
+                &host.surfaces,
+                now,
+            );
             let (caret_changed, caret_deadline) =
                 window
                     .active_surface(&mut host.surfaces)
@@ -3408,6 +3424,8 @@ impl<A: HostApp> Driver<A> {
             if let Some(sim) = window.sim_frame_at {
                 if sim <= now {
                     window.sim_frame_at = None;
+                    #[cfg(target_os = "windows")]
+                    host.modal_redraw.schedule(&window.window, None);
                     window.request_redraw();
                 } else {
                     deadline = deadline.into_iter().chain(Some(sim)).min();
@@ -3424,6 +3442,8 @@ impl<A: HostApp> Driver<A> {
             {
                 if at <= now {
                     window.pacing.timer_redraw();
+                    #[cfg(target_os = "windows")]
+                    host.modal_redraw.schedule(&window.window, None);
                     self.timer_frames.push(window.window.id());
                 } else {
                     deadline = deadline.into_iter().chain(Some(at)).min();

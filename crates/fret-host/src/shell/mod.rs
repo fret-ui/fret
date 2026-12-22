@@ -29,6 +29,10 @@ mod inspection;
 #[cfg(feature = "devtools")]
 mod inspector;
 mod key;
+#[cfg(target_os = "windows")]
+mod modal_redraw;
+#[cfg(target_os = "windows")]
+pub use modal_redraw::ModalRedraw;
 #[cfg(test)]
 #[path = "test_support/mount_delta.rs"]
 mod mount_delta_tests;
@@ -1566,6 +1570,9 @@ pub struct ActiveDocumentPane {
 }
 
 pub trait HostApp {
+    /// Notifies the application when a native window moves to a new outer physical position.
+    fn on_window_moved(&mut self, _id: HostWindowId, _position: [i32; 2], _scale: f32) {}
+
     /// Opt a detached pane into client chrome at tear-out and workspace restore.
     /// The pane owns the titlebar's visuals in its full-size client area.
     fn popout_titlebar(&self, _surface: SurfaceId) -> Option<PopoutTitlebar> {
@@ -1856,6 +1863,8 @@ records! {
         external_driver: Option<automation::ExternalDriverConfig>,
         #[cfg(feature = "external-driver")]
         headless_active: SurfaceId,
+        #[cfg(target_os = "windows")]
+        modal_redraw: ModalRedraw,
         config: HostConfig, surfaces: Surfaces, windows: Windows,
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
@@ -2239,6 +2248,8 @@ impl HostSession {
                 #[cfg(feature = "system-fonts")]
                 applied_font_density,
                 on_action: None, texture_wake_revision: 0, profiler: None,
+                #[cfg(target_os = "windows")]
+                modal_redraw: ModalRedraw::default(),
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
                 drag: MouseDrag::default(), driver: HostSessionDriver::default(), gamepads: None,

@@ -5,6 +5,97 @@ use super::{
     pond::SIDE,
 };
 use fret_render::{BlendMode, DrawCmd};
+use std::time::{Duration, Instant};
+
+#[test]
+fn rightward_acceleration_raises_the_left_wall_tilts_the_ink_and_settles() {
+    let mut tracker = Tracker::new().unwrap();
+    let start = Instant::now();
+    tracker.on_window_moved([-100, 120], 2.0, start);
+    tracker.on_window_moved([-20, 120], 2.0, start + STEP);
+    let pond = &mut tracker.pond;
+    advance(pond, 12);
+    assert!(wet_row(pond, 3) < 44 && wet_row(pond, SIDE - 4) > 52);
+    assert!((0.12..=0.24).contains(&pond.odometer_motion().1));
+    advance(pond, 360);
+    let (line, tilt) = pond.odometer_motion();
+    assert!((line * SIDE as f32 - 47.5).abs() < 0.05);
+    assert!(tilt.abs() < 0.001 && pond.wave_energy() < 0.001);
+}
+
+#[test]
+fn vertical_acceleration_lifts_or_compresses_without_sideways_tilt() {
+    for (dy, direction) in [(52, -1.0), (-52, 1.0)] {
+        let mut tracker = Tracker::new().unwrap();
+        let start = Instant::now();
+        tracker.on_window_moved([0, 0], 1.0, start);
+        tracker.on_window_moved([0, dy], 1.0, start + STEP);
+        advance(&mut tracker.pond, 8);
+        let (line, tilt) = tracker.pond.odometer_motion();
+        assert!((line * SIDE as f32 - 47.5) * direction > 1.0);
+        assert!(tilt.abs() < 0.001);
+    }
+}
+
+#[test]
+fn shaking_breaks_white_foam_and_stays_bounded_without_allocations() {
+    let mut tracker = Tracker::new().unwrap();
+    let start = Instant::now();
+    tracker.frame(SURFACE, STEP).unwrap();
+    tracker.on_window_moved([0, 0], 1.0, start);
+    let mut foam = false;
+    let mut peak = 0.0_f32;
+    let allocations = allocation_counter::measure(|| {
+        for i in 1..=2160 {
+            let x = if i % 10 < 5 { 80 } else { -80 };
+            tracker.on_window_moved([x, i as i32 % 17], 1.0, start + STEP * i);
+            tracker.frame(SURFACE, STEP).unwrap();
+            let pond = &tracker.pond;
+            let energy = pond.wave_energy();
+            assert!((0.0..=100.0).contains(&energy));
+            peak = peak.max(energy);
+            let (line, tilt) = pond.odometer_motion();
+            assert!((38.5..=56.5).contains(&(line * SIDE as f32)) && tilt.abs() <= 0.24);
+            for x in 0..SIDE {
+                let y = wet_row(pond, x);
+                assert!((39..=58).contains(&y));
+                let offset = (y * SIDE + x) * 4;
+                foam |= pond.pixels[offset..offset + 4] == [255; 4];
+            }
+        }
+    });
+    assert!(foam && peak > 1.0);
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+#[test]
+fn teleports_scale_changes_and_idle_gaps_rebase_without_impulses() {
+    let mut tracker = Tracker::new().unwrap();
+    let start = Instant::now();
+    for (millis, point, dpi) in [
+        (0, [0, 0], 1.0),
+        (1, [301, 0], 1.0),
+        (2, [301, -301], 1.0),
+        (3, [301, -301], 2.0),
+        (4, [i32::MIN, i32::MAX], 2.0),
+        (5, [0, 0], f32::NAN),
+        (6, [0, 0], 1.0),
+        (127, [200, 60], 1.0),
+        (50000, [0, 0], 1.0),
+    ] {
+        tracker.on_window_moved(point, dpi, start + Duration::from_millis(millis));
+        tracker.pond.advance(Duration::MAX);
+        assert_eq!(tracker.pond.wave_energy(), 0.0);
+        assert_eq!(tracker.pond.odometer_motion().1, 0.0);
+    }
+    let now = start + Duration::from_secs(50);
+    tracker.on_window_moved([38, 0], 1.0, now);
+    assert!(tracker.pond.wave_energy() > 0.0);
+    tracker.on_window_moved([38, 0], 1.0, now + Duration::from_secs(1));
+    let before = tracker.pond.wave_energy();
+    tracker.on_window_moved([38, 0], 1.0, now + Duration::from_secs(1) + STEP);
+    assert_eq!(tracker.pond.wave_energy(), before);
+}
 
 #[test]
 fn controls_change_the_volume_and_excite_the_wave() {

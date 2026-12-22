@@ -273,6 +273,8 @@ impl HostSession {
             window.show(None, &mut self.surfaces, (&mut self.pointer_lock, id), Instant::now());
             window.pending = None;
             window.retiring = true;
+            #[cfg(target_os = "windows")]
+            self.modal_redraw.schedule(&window.window, None);
             window.window.set_visible(false);
             window.files = Default::default();
             let Some(proxy) = self.proxy.clone() else { return; };
