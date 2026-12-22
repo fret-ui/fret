@@ -34,6 +34,10 @@ impl<Key> Default for SpatialLayer<Key> {
 }
 
 impl<Key: Copy + Ord + Hash> SpatialLayer<Key> {
+    pub(crate) fn index(&self) -> &HierarchicalSpatialIndex<Key> {
+        &self.index
+    }
+
     pub(crate) fn begin_preview(&mut self) {
         self.staging = true;
     }

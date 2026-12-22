@@ -51,6 +51,24 @@ arrowheads. Each cubic has a 48-byte payload. `build_graph_scene` retains the ve
 path for callers already using it. Both paths query the headless `jellyflow` spatial index before
 projecting visible geometry.
 
+Use `GraphController::set_motion_profile` with `MotionProfile::for_preset` to choose Snappy,
+Fluid, or Instant camera motion. A configured profile drives keyboard framing,
+`frame_bounds_with_motion`, and cursor-anchored `zoom_at`. Call `coast_pan` with the release
+velocity in logical pixels per second when the host tracks pan velocity. Advance motion with
+`advance_viewport` while `is_viewport_moving` is true. Call `set_reduced_motion(true)` to settle
+the active transition, make subsequent framing and zoom instant, and stop coasting.
+
+`GraphRenderOptions` enables centered side-port fan-out, wire crossing gaps, and offscreen
+direction indicators through `GraphController::set_render_options`. All three default to off.
+Fan-out offsets tangent handles while keeping wire tips attached to their ports. Crossing gaps
+cut the lower wire's paint in both rendering modes and preserve its full hit geometry.
+Indicators cluster near the pane edge and can be limited to selected nodes.
+
+`GraphMinimap::new` reuses content bounds across camera changes. Pan and zoom project the
+viewport lens from the current camera, while edits invalidate the content bounds cache.
+Read `GraphController::diagnostics` on demand for graph and selection counts, route and spatial
+index sizes, invalidation revisions, and camera wake state.
+
 `GraphController::solve_layout` sends immutable node bounds and edges to a `GraphLayoutSolver`.
 `LayeredLayoutSolver` assigns topological ranks with deterministic key ordering. Apply returned
 placements through the same document transaction path as other graph edits.

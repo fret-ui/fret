@@ -16,13 +16,12 @@ pub struct GraphMinimap {
 
 impl GraphMinimap {
     pub fn new(graph: &GraphController, frame: Rect) -> Option<Self> {
-        let world_bounds = graph.geometry().content_bounds(graph.snapshot())?;
-        let project = |rect| project_rect(rect, world_bounds, frame);
+        let world_bounds = graph.geometry().cached_content_bounds(graph.snapshot())?;
         Some(Self {
             frame,
             world_bounds,
-            content_rect: project(world_bounds)?,
-            viewport_rect: project(graph.view().visible_data_rect())?,
+            content_rect: project_rect(world_bounds, world_bounds, frame)?,
+            viewport_rect: project_bounds(graph.view().visible_data_bounds(), world_bounds, frame)?,
         })
     }
 
@@ -58,6 +57,10 @@ fn project_rect(world: Rect, bounds: Rect, frame: Rect) -> Option<Rect> {
         start[0] + f64::from(world.width),
         start[1] + f64::from(world.height),
     ];
+    project_bounds([start, end], bounds, frame)
+}
+
+fn project_bounds([start, end]: [[f64; 2]; 2], bounds: Rect, frame: Rect) -> Option<Rect> {
     let [x, y] = ViewPanner::data_to_minimap(start, bounds, frame)?;
     let [right, bottom] = ViewPanner::data_to_minimap(end, bounds, frame)?;
     let rect = Rect::new(x as f32, y as f32, (right - x) as f32, (bottom - y) as f32);

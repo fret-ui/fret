@@ -20,7 +20,10 @@ pub use interaction::{
     AutoPan, ConnectionPreview, ConnectionTarget, GraphConfig, GraphController, GraphInput,
     GraphPointerOptions, GraphSelection, MarqueeMatch, SelectionOverlay, SelectionTool,
 };
-pub use jellyflow::{CameraCurve, ViewInsets, ViewportTransition};
+pub use jellyflow::{
+    CameraCurve, CanvasDiagnostics, EdgeCrossingPolicy, MotionPreset, MotionProfile,
+    OffscreenIndicatorPolicy, SideAnchorFanOutPolicy, ViewInsets, ViewportTransition,
+};
 pub use layout::{GraphLayoutEdge, GraphLayoutNode, GraphLayoutSolver, LayeredLayoutSolver};
 pub use lod::{GraphLodConfig, GraphLodTier};
 pub use minimap::GraphMinimap;
@@ -32,8 +35,9 @@ pub use model::{
 pub use mount::{GRAPH_CANVAS_TAG, GraphMount, GraphProjection};
 pub use placement::{AlignmentGuide, ResizeGrip, ResizeHandle, ResizeTarget, SnapConfig};
 pub use render::{
-    GraphLabel, GraphLabelKind, GraphPaint, GraphRenderOutput, GraphWidgetLayer, GraphWirePaint,
-    STROKE_SHADER_WGSL, build_graph_sandwich, build_graph_scene, record_graph_sandwich,
+    GraphLabel, GraphLabelKind, GraphPaint, GraphRenderOptions, GraphRenderOutput,
+    GraphWidgetLayer, GraphWirePaint, STROKE_SHADER_WGSL, build_graph_sandwich, build_graph_scene,
+    record_graph_sandwich,
 };
 pub use transaction::{
     ConnectionRejectReason, EdgeDraft, EdgeEnd, GraphEdit, GraphTransaction, GraphValidator,

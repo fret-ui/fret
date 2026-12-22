@@ -215,22 +215,29 @@ impl GraphController {
     }
 
     fn frame(&mut self, all: bool) -> bool {
-        let mut selected = self.selection.iter().filter_map(|key| match key {
-            GraphSelectId::Node(node) => self
-                .snapshot
-                .node(node)
-                .filter(|node| node_visible(&self.snapshot, node))
-                .map(node_rect),
-            GraphSelectId::Group(group) => self.snapshot.group(group).map(group_rect),
-            GraphSelectId::Edge(edge) => self.geometry.wire(edge).map(|wire| wire.bounds),
-        });
-        let bounds = if !all && let Some(first) = selected.next() {
-            selected.try_fold(first, Rect::bounding_union)
-        } else {
-            self.geometry.content_bounds(&self.snapshot)
+        let bounds = {
+            let mut selected = self.selection.iter().filter_map(|key| match key {
+                GraphSelectId::Node(node) => self
+                    .snapshot
+                    .node(node)
+                    .filter(|node| node_visible(&self.snapshot, node))
+                    .map(node_rect),
+                GraphSelectId::Group(group) => self.snapshot.group(group).map(group_rect),
+                GraphSelectId::Edge(edge) => self.geometry.wire(edge).map(|wire| wire.bounds),
+            });
+            if !all && let Some(first) = selected.next() {
+                selected.try_fold(first, Rect::bounding_union)
+            } else {
+                self.geometry.cached_content_bounds(&self.snapshot)
+            }
         };
         let padding = f64::from(self.viewport.width.min(self.viewport.height) * 0.12).min(32.0);
-        if self.view.fit_to_bounds(bounds, padding) {
+        if let Some(bounds) = bounds.filter(|r| r.width > 0.0 && r.height > 0.0)
+            && self.camera.profile().is_some()
+        {
+            return self.frame_bounds_with_motion(bounds, crate::ViewInsets::all(padding as f32));
+        }
+        if self.update_view(|view| view.fit_to_bounds(bounds, padding)) {
             self.camera.cancel();
             self.hover = GraphHit::Canvas;
             true
