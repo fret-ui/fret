@@ -200,7 +200,9 @@ pub fn builtin_property_docs(tag: &TagDescriptor, key: &str) -> Option<&'static 
     (tag.package == "fret-data" && tag.key == "scroll_view" && key == "scroll_bounce").then_some(
         "Controls overscroll and rebound. Supply all five fields \
          (`enabled: Bool`, `resistance: Ratio`, `max_overscroll: Length`, \
-         `response: Number`, `damping: Number`) or pass `null` to restore the engine default.",
+         `response: Number`, `damping: Number`) or pass `null` to restore the engine default. \
+         All numbers must be finite. Resistance is 0..=1, max_overscroll is 0..=4096 logical pixels \
+         (no percentages), response is 0.0001..=1000 and damping is 0.0001..=16.",
     )
 }
 
@@ -229,6 +231,15 @@ pub(crate) fn directive_signature(directive: &DirectiveSchema) -> String {
     format!("@{}({args})", directive.name)
 }
 
+// The v1 schema types Curve without enumerating the runtime's named presets.
+pub(crate) fn directive_keywords(argument: &DirectiveArgument) -> &'static [&'static str] {
+    if argument.kind == "Curve" && argument.keywords.is_empty() {
+        &["linear", "ease", "ease_in", "ease_out", "ease_in_out"]
+    } else {
+        argument.keywords
+    }
+}
+
 pub(crate) fn directive_docs(directive: &DirectiveSchema) -> String {
     let mut output = format!(
         "`{}`\n\n{}\n\nAttachment target: {}.\n",
@@ -236,15 +247,24 @@ pub(crate) fn directive_docs(directive: &DirectiveSchema) -> String {
         directive.description,
         directive.target.description(),
     );
+    if directive.name == "flip" {
+        output.push_str("\nAttach to the node head or its property list.\n");
+    }
     section(
         &mut output,
         "Arguments",
-        directive.arguments.iter().map(directive_argument_docs),
+        directive
+            .arguments
+            .iter()
+            .map(|arg| directive_argument_docs(directive, arg)),
     );
     output
 }
 
-pub(crate) fn directive_argument_docs(argument: &DirectiveArgument) -> String {
+pub(crate) fn directive_argument_docs(
+    directive: &DirectiveSchema,
+    argument: &DirectiveArgument,
+) -> String {
     let required = if argument.required {
         "required"
     } else {
@@ -259,9 +279,13 @@ pub(crate) fn directive_argument_docs(argument: &DirectiveArgument) -> String {
         "`{}: {}` ({required}{position})",
         argument.name, argument.kind,
     );
-    if !argument.keywords.is_empty() {
-        let values = argument
-            .keywords
+    match (directive.name, argument.name) {
+        ("flip", "curve") => output.push_str(" - default curve .ease_out"),
+        ("flip", "mode") => output.push_str(" - default mode .redraw"),
+        _ => {}
+    }
+    if !directive_keywords(argument).is_empty() {
+        let values = directive_keywords(argument)
             .iter()
             .chain(argument.aliases)
             .map(|value| format!("`.{value}`"))

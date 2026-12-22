@@ -91,19 +91,21 @@ export component StudioScrollArea(
     scroll_bounce: ScrollBounce? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ScrollArea {
-    stack &chrome(
+    stack(
         key: "studio_scroll_area",
         w: 100%,
         h: 240dp,
         skin: StudioPaneTypography,
         ...root,
-        isolation: .isolate,
         visibility: visibility == .Always ? "always" : visibility == .Scrolling ? "scrolling" : "hover",
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
-    ) @scroll_scope @portal_host(space: .local, clip: .panel, modal: .local) {
+        isolation: .isolate,
+    ) @scroll_scope {
+        // ScrollArea requires direct parts. Apply DstIn before painting focus and tracks.
         // Hosts can supply the native viewport itself to keep virtual adapters
-        // and collection parts on their original scroll owner.
-        slot viewport(handle: &viewport, part: viewport) {
+        // and collection parts on their original scroll owner. Fill the stack
+        // on both axes and forward bounce to the native scroll_view.
+        slot viewport(bounce: scroll_bounce, handle: &viewport, part: viewport) {
             scroll_view(
                 key: "studio_scroll_area_viewport",
                 w: 100%,
@@ -127,15 +129,18 @@ export component StudioScrollArea(
                 }
             }
         }
-        StudioScrollEdgeFade(
-            key: "studio_scroll_area_fade_y",
-            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
-        )
-        StudioScrollEdgeFade(
-            key: "studio_scroll_area_fade_x",
-            vertical: false,
-            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
-        )
+        stack(size: 100%, anchor: .center, hit: .none) @visual_from(&viewport, .focus_visible) {
+            when .focus_visible { display: .none }
+            StudioScrollEdgeFade(
+                key: "studio_scroll_area_fade_y",
+                contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
+            )
+            StudioScrollEdgeFade(
+                key: "studio_scroll_area_fade_x",
+                vertical: false,
+                contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
+            )
+        }
         slot empty(part: empty) {
             col(display: .none)
         }
@@ -145,7 +150,7 @@ export component StudioScrollArea(
             hit: .none,
             a11y: .decorative,
             skin: StudioScrollViewportSkin,
-        ) @portal(to: &chrome) @visual_from(&viewport, .focus_visible)
+        ) @visual_from(&viewport, .focus_visible)
         if orientation != .Horizontal {
             frame(
                 key: "studio_scroll_area_track",
@@ -154,15 +159,7 @@ export component StudioScrollArea(
                 anchor: .top_end,
                 hit: .opaque,
                 skin: StudioScrollTrackSkin,
-            )
-                as export part vertical_track: Skin<Paint>
-                @portal(to: &chrome)
-                @anchor_to(
-                    &viewport,
-                    placement: .end_top,
-                    gap: -$StudioTokens.scrollbar.track_width,
-                    collision: .none,
-                ) {
+            ) as export part vertical_track: Skin<Paint> {
                 frame(
                     key: "studio_scroll_area_thumb",
                     w: $StudioTokens.scrollbar.thumb_width,
@@ -181,15 +178,7 @@ export component StudioScrollArea(
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: StudioScrollTrackSkin,
-            )
-                as export part horizontal_track: Skin<Paint>
-                @portal(to: &chrome)
-                @anchor_to(
-                    &viewport,
-                    placement: .bottom_start,
-                    gap: -$StudioTokens.scrollbar.track_width,
-                    collision: .none,
-                ) {
+            ) as export part horizontal_track: Skin<Paint> {
                 frame(
                     key: "studio_scroll_area_horizontal_thumb",
                     w: $StudioTokens.scrollbar.min_thumb_length,

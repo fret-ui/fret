@@ -137,7 +137,7 @@ export component Scene() {
             }
             let before_focus = renderer.capture(&ui).unwrap().image;
             let track_bounds = required_bounds(&ui, track);
-            assert_eq!(ui.tree.portal_host(track).unwrap().panel(), chrome);
+            assert!(ui.tree.portal_host(track).is_none());
             let thumb = part(
                 &ui,
                 if axis == 1 {
@@ -410,24 +410,19 @@ export component Scene() {
                     .pseudo_state(headers[1])
                     .contains(PseudoState::FOCUS_VISIBLE)
             );
-            let ring = ui
-                .tree
-                .children(headers[1])
-                .iter()
-                .copied()
-                .find(|&node| ui.tree.key(node) == Some("tab_focus"))
-                .unwrap();
-            assert!(ui.tree.portal_host(ring).is_some());
-            assert_eq!(
-                ui.tree.style(ring).unwrap().decoration.unwrap().ring_width,
-                2.0
+            assert_eq!(masks(&ui), 0);
+            assert!(
+                ui.tree
+                    .style(headers[1])
+                    .unwrap()
+                    .decoration
+                    .unwrap()
+                    .ring_width
+                    >= 2.0
             );
-            for axis in 0..2 {
-                close_edges(
-                    axis_edges(required_bounds(&ui, ring), axis),
-                    axis_edges(required_bounds(&ui, headers[1]), axis),
-                );
-            }
+            ui.click(&Finder::Id(headers[1]), true).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(masks(&ui), usize::from(theme != "high_contrast"));
         }
     }
 }
@@ -498,7 +493,8 @@ export component Scene() {
             let sibling = selected(&ui, uncontrolled);
             let sibling_before = paint(&ui, sibling);
             let key = ui.tree.shared_element_key(first);
-            if !reduced_motion {
+            let snap = reduced_motion || theme == "high_contrast";
+            if !snap {
                 assert!(key.is_some());
                 assert_ne!(ui.tree.shared_element_key(sibling), key);
             }
@@ -510,7 +506,7 @@ export component Scene() {
             assert_ne!(next, first);
             assert_eq!(paint(&ui, sibling), sibling_before);
             let target = ui.tree.bounds(next).unwrap();
-            if reduced_motion {
+            if snap {
                 assert_eq!(ui.tree.flip_state(next), None);
                 close_edges(axis_edges(paint(&ui, next), 0), axis_edges(target, 0));
             } else {
@@ -534,8 +530,8 @@ export component Scene() {
             let sibling_next = selected(&ui, uncontrolled);
             let sibling_target = ui.tree.bounds(sibling_next).unwrap();
             assert_ne!(sibling, sibling_next);
-            assert_eq!(ui.tree.flip_state(sibling_next).is_some(), !reduced_motion);
-            if reduced_motion {
+            assert_eq!(ui.tree.flip_state(sibling_next).is_some(), !snap);
+            if snap {
                 close_edges(
                     axis_edges(paint(&ui, sibling_next), 0),
                     axis_edges(sibling_target, 0),
@@ -586,14 +582,20 @@ export component Scene() {
     col(size: 100%, gap: 8px) {
         app::ScrollArea(w: 180px, h: 70px, scroll_bounce: config) { frame(h: 200px) }
         studio::StudioScrollArea(w: 180px, h: 70px, scroll_bounce: config) { frame(h: 200px) }
+        studio::StudioScrollArea(w: override_bounce ? 212px : 180px, h: override_bounce ? 88px : 70px, scroll_bounce: config, visibility: .Always) {
+            fill viewport(bounce: settings) {
+                scroll_view(key: "resizing", size: 100%, axis: .y, scroll_bounce: settings) { frame(w: 100%, h: 200px, bg: #445566) }
+            }
+        }
         hud::ChatOverlay(messages: [{ id: 1u64, author: "Ada", body: "Ready" }], draft <=> draft, scroll_bounce: chat_config)
         app::Tabs(w: 180px, items: [{ id: 1u64, label: "Overview" }], scroll_bounce: config)
     }
 }
-"#, [320, 300]).store(store).mount();
+"#, [320, 480]).store(store).mount();
     let viewports = [
         "scroll_area_viewport",
         "studio_scroll_area_viewport",
+        "resizing",
         "hud-chat-log",
         "tabs_list",
     ]
@@ -601,6 +603,35 @@ export component Scene() {
     for override_bounce in [false, true, false] {
         let _ = ui.store.set(override_path, override_bounce.into());
         ui.pump(Duration::ZERO).unwrap();
+        let viewport = keyed(&ui, "resizing");
+        let bounds = required_bounds(&ui, viewport);
+        assert_eq!(
+            required_bounds(&ui, ui.tree.parent(viewport).unwrap()),
+            bounds
+        );
+        let chrome = ui.tree.parent(viewport).unwrap();
+        let track = ui
+            .tree
+            .children(chrome)
+            .iter()
+            .copied()
+            .find(|&node| ui.tree.key(node) == Some("studio_scroll_area_track"))
+            .unwrap();
+        assert!(
+            ui.tree.scroll_limit(viewport)[1] > 0.0,
+            "{override_bounce} {bounds:?}"
+        );
+        let rect = required_bounds(&ui, track);
+        close_edges(axis_edges(rect, 1), axis_edges(bounds, 1));
+        assert_eq!(rect.x + rect.width, bounds.x + bounds.width);
+        assert_eq!(
+            [bounds.width, bounds.height],
+            if override_bounce {
+                [212., 88.]
+            } else {
+                [180., 70.]
+            }
+        );
         for viewport in viewports {
             let config = ui.tree.scroll_bounce_config(viewport);
             if override_bounce {
@@ -613,5 +644,291 @@ export component Scene() {
                 assert_eq!(config, Default::default());
             }
         }
+    }
+}
+
+#[test]
+fn clipped_scroll_chrome_neither_paints_nor_intercepts_adjacent_clicks() {
+    const SOURCE: &str = r##"@fret(1)
+import { ScrollArea, Tabs } from "@fret_ui/app"
+import { StudioScrollArea } from "@fret_ui/studio"
+import { ChatOverlay } from "@fret_ui/hud_recipes"
+export component Scene() {
+    state draft: String = ""
+    col(size: 100%, bg: #223344) {
+        scroll_view(key: "outer", w: 240dp, h: 100dp, focusable: false, axis: .y) {
+            frame(w: 240dp, h: 100dp, overflow: .clip) {
+                col(w: 240dp, h: 240dp) { CONTENT }
+            }
+            frame(h: 200dp)
+        }
+        button(key: "adjacent", w: 240dp, h: 140dp, bg: #223344, a11y_label: "Adjacent")
+    }
+}
+"##;
+    for (target, ring, content) in [
+        (
+            "scroll_area_viewport",
+            "scroll_area_focus",
+            r#"ScrollArea(size: 240dp, visibility: "always") { frame(h: 600dp) }"#,
+        ),
+        (
+            "studio_scroll_area_viewport",
+            "studio_scroll_area_focus",
+            "StudioScrollArea(size: 240dp, visibility: .Always) { frame(h: 600dp) }",
+        ),
+        (
+            "tab",
+            "tab",
+            r#"frame(h: 84dp); Tabs(w: 240dp, items: [{ id: 1u64, label: "Clipped", closable: true }])"#,
+        ),
+        (
+            "hud-chat-log",
+            "hud-chat-focus",
+            r#"ChatOverlay(size: 240dp, open: true, draft <=> draft, messages: [{ id: 1u64, author: "Ada", body: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine" }])"#,
+        ),
+    ] {
+        let mut ui = SceneBuilder::new(&SOURCE.replace("CONTENT", content), [240, 240]).mount();
+        let owner = keyed(&ui, target);
+        let adjacent = keyed(&ui, "adjacent");
+        let outer = keyed(&ui, "outer");
+        super::key_down(&mut ui, fret_core::KeyCode::Tab);
+        if ui.tree.focused() != Some(owner) {
+            assert!(ui.tree.set_focus_in(ui.root(), owner));
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        let ring = keyed(&ui, ring);
+        assert!(
+            ui.tree.style(ring).unwrap().decoration.unwrap().ring_width > 0.,
+            "{target}"
+        );
+        let mut renderer = CpuGoldenRenderer::default();
+        for offset in [0., 120.] {
+            let _ = ui.tree.set_scroll_offset(outer, [0., offset]);
+            ui.pump(Duration::ZERO).unwrap();
+            let bounds = required_bounds(&ui, ring);
+            if offset == 0. {
+                assert!(
+                    bounds.y < 100. && bounds.y + bounds.height > 100.,
+                    "{target} {bounds:?}"
+                );
+            }
+            let image = renderer.capture(&ui).unwrap().image;
+            let expected = [0x22, 0x33, 0x44, 255];
+            for y in 100..240 {
+                for x in 0..240 {
+                    assert_eq!(image.pixel(x, y).unwrap(), expected, "{target} {x},{y}");
+                }
+            }
+            assert_eq!(
+                ui.tree.hit_test(ui.root(), [236., 110.]),
+                Some(adjacent),
+                "{target}"
+            );
+        }
+        let _ = ui.tree.set_scroll_offset(outer, [0., 0.]);
+        ui.pump(Duration::ZERO).unwrap();
+        for phase in [
+            fret_core::input::PointerPhase::Down(fret_core::PointerButton::Primary),
+            fret_core::input::PointerPhase::Up(fret_core::PointerButton::Primary),
+        ] {
+            ui.dispatch(phase.at(fret_core::PointerId::Mouse, [236., 110.]));
+        }
+        assert_eq!(ui.tree.focused(), Some(adjacent), "{target}");
+    }
+}
+
+#[test]
+fn native_tab_focus_tracks_all_four_edges_at_accessible_sizes() {
+    const SOURCE: &str = r#"@fret(1)
+import { Tabs } from "@fret_ui/app"
+export component Scene() {
+    col(size: 100%, pad: 12dp) {
+        Tabs(items: [{id: 1u64, label: "LABEL", closable: true}])
+    }
+}
+"#;
+    for (label, scale, coarse) in [
+        ("Coarse", 1., true),
+        ("Scaled", 2., false),
+        ("Two\\nlines", 1., false),
+    ] {
+        let builder =
+            SceneBuilder::new(&SOURCE.replace("LABEL", label), [440, 180]).font_scale(scale);
+        let mut ui = if coarse {
+            builder.pointer_coarse()
+        } else {
+            builder
+        }
+        .mount();
+        let tab = keyed(&ui, "tab");
+        let close = keyed(&ui, "tab_close");
+        if coarse {
+            assert!(required_bounds(&ui, close).height >= 44.);
+        }
+        assert!(required_bounds(&ui, tab).height > 30., "{label}");
+        let mut renderer = CpuGoldenRenderer::default();
+        for node in [tab, close] {
+            let before = renderer.capture(&ui).unwrap().image;
+            if node == tab {
+                super::key_down(&mut ui, fret_core::KeyCode::Tab);
+            } else {
+                assert!(ui.tree.set_focus_in(ui.root(), node));
+                ui.pump(Duration::ZERO).unwrap();
+            }
+            assert_eq!(ui.tree.focused(), Some(node));
+            let bounds = required_bounds(&ui, node);
+            let after = renderer.capture(&ui).unwrap().image;
+            // The active indicator covers the bottom halo. Check the submitted
+            // outline in world coordinates, including that shared edge.
+            let ring = crate::craft_harness::paint_commands(&ui)
+                .find_map(|(cmd, world)| {
+                    let DrawCmd::SdfQuad { bounds: r, .. } = cmd else {
+                        return None;
+                    };
+                    let decoration = ui.draw_list().resolve_cmd(cmd)?.decoration?;
+                    if decoration.ring_width <= 0.0 || (r.width - bounds.width).abs() > 0.75 {
+                        return None;
+                    }
+                    let [x, y] = world.point([r.x, r.y]);
+                    Some(Rect {
+                        x,
+                        y,
+                        width: r.width,
+                        height: r.height,
+                    })
+                })
+                .expect("focused node submits an outline");
+            for axis in 0..2 {
+                close_edges(axis_edges(ring, axis), axis_edges(bounds, axis));
+            }
+            assert_ne!(
+                before.pixel(bounds.x as u32 - 1, (bounds.y + bounds.height * 0.5) as u32),
+                after.pixel(bounds.x as u32 - 1, (bounds.y + bounds.height * 0.5) as u32)
+            );
+        }
+    }
+}
+
+#[test]
+fn vertical_tabs_cap_the_strip_only_once() {
+    let ui = SceneBuilder::new(r#"@fret(1)
+import { Tabs } from "@fret_ui/app"
+export component Scene() {
+    Tabs(w: 320dp, orientation: .Vertical, items: [{id: 1u64, label: "Document", closable: true}]) {
+        fill tabs {
+            row(key: "custom", w: 130dp, h: 32dp, item_key: 1u64, closable: true, a11y_label: "Document") as part tab {
+                text("Document", key: "caption", w: 1fr)
+                frame(key: "close", size: 24dp, item_key: 1u64, a11y_label: "Close") as part close
+            }
+        }
+    }
+}
+"#,[320,220]).mount();
+    let strip = required_bounds(&ui, part(&ui, "strip"));
+    assert!((130.0..=160.0).contains(&strip.width), "{strip:?}");
+    for key in ["custom", "caption", "close"] {
+        let r = required_bounds(&ui, keyed(&ui, key));
+        assert!(
+            r.x >= strip.x && r.x + r.width <= strip.x + strip.width,
+            "{key}: {r:?} {strip:?}"
+        );
+    }
+    assert_eq!(required_bounds(&ui, keyed(&ui, "custom")).width, 130.);
+}
+
+#[test]
+fn studio_bridge_disables_app_masks_without_system_contrast() {
+    let ui = SceneBuilder::new(r#"@fret(1)
+import { Tabs, ScrollArea, AppTokens } from "@fret_ui/app"
+import { studio_high_contrast, studio_app_high_contrast } from "@fret_ui/studio"
+export component Scene() {
+    col(size: 100%) @theme(apply: [studio_high_contrast, studio_app_high_contrast]) {
+        ScrollArea(w: 160dp, h: 80dp) { frame(h: 240dp) }
+        Tabs(w: 160dp, items: [{id: 1u64, label: "Overview"},{id: 2u64, label: "Additional settings"}])
+        frame(key: "accent", size: 1dp, bg: $AppTokens.accent.primary)
+    }
+}
+"#,[220,210]).high_contrast(false).mount();
+    assert!(ui.tree.scroll_limit(part(&ui, "strip"))[0] > 0.);
+    assert!(ui.tree.scroll_limit(part(&ui, "viewport"))[1] > 0.);
+    assert_eq!(masks(&ui), 0);
+    let selected = ui
+        .find_all(&Finder::Role(SemanticsRole::Tab))
+        .into_iter()
+        .find(|&n| ui.tree.pseudo_state(n).contains(PseudoState::SELECTED))
+        .unwrap();
+    assert_eq!(
+        ui.tree.style(selected).unwrap().background,
+        ui.tree.style(keyed(&ui, "accent")).unwrap().background
+    );
+}
+
+#[test]
+fn keyboard_focus_protects_edge_items_from_the_scroll_mask() {
+    for (area, item, bg) in [
+        (
+            "ScrollArea",
+            r#"Button(key: "edge", label: "Save", w: 140dp)"#,
+            "#ffffff",
+        ),
+        (
+            "StudioScrollArea",
+            r#"OutlinerRow(key: "edge", label: "Layer", focusable: true, w: 140dp)"#,
+            "#151515",
+        ),
+    ] {
+        let source = r#"@fret(1)
+import { ScrollArea, Button } from "@fret_ui/app"
+import { StudioScrollArea, OutlinerRow } from "@fret_ui/studio"
+export component Scene() {
+    col(size: 100%, pad: 12dp, bg: BACKDROP) {
+        AREA(w: 192dp, h: 100dp) {
+            frame(h: 96dp)
+            ITEM
+            frame(h: 160dp)
+        }
+    }
+}
+"#
+        .replace("AREA", area)
+        .replace("ITEM", item)
+        .replace("BACKDROP", bg);
+        let mut ui = SceneBuilder::new(&source, [224, 140]).mount();
+        let viewport = part(&ui, "viewport");
+        let edge = if area == "ScrollArea" {
+            only(&ui, Finder::Role(SemanticsRole::Button))
+        } else {
+            keyed(&ui, "edge")
+        };
+        assert!(ui.tree.set_scroll_offset(viewport, [0., 91.]));
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(masks(&ui), 1);
+        let mut renderer = CpuGoldenRenderer::default();
+        for _ in 0..4 {
+            super::key_down(&mut ui, fret_core::KeyCode::Tab);
+            if ui.tree.focused() == Some(edge) {
+                break;
+            }
+        }
+        assert_eq!(ui.tree.focused(), Some(edge), "{area}");
+        let _ = ui.tree.set_scroll_offset(viewport, [0., 91.]);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(masks(&ui), 0);
+        let rect = required_bounds(&ui, edge);
+        assert!((rect.y - required_bounds(&ui, viewport).y - 5.).abs() < 1.);
+        let image = renderer.capture(&ui).unwrap().image;
+        let x = (rect.x + rect.width / 2.) as u32;
+        let y = rect.y as u32;
+        let ink = pixel_luminance(
+            image
+                .pixel(x, if area == "ScrollArea" { y - 3 } else { y })
+                .unwrap(),
+        );
+        let base = pixel_luminance(image.pixel(x, 4).unwrap());
+        assert!(
+            crate::craft_harness::contrast_ratio(ink, base) >= 3.,
+            "{area}: {ink} {base}"
+        );
     }
 }

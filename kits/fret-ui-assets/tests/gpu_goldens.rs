@@ -249,7 +249,7 @@ export component Scene() {
             if let Some(text) = ui.tree.text_content(node) {
                 if text.as_str().starts_with("Ctrl+") {
                     assert_eq!(ui.tree.resolved_layout_direction(node), Direction::Ltr);
-                    if ui.tree.is_available(node) {
+                    if ui.tree.is_painted(node) {
                         shortcuts += 1;
                     }
                 }

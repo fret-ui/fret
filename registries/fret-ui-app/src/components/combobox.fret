@@ -285,7 +285,9 @@ skin TagInputPopupSkin {
 
 export component TagInput(
     items: List<ChoiceItem>,
-    remote: Bool? = null,
+    remote: Bool = false,
+    /// Restrict visible chips to items while retaining selected_items metadata.
+    local_chips: Bool = false,
     remove_prefix: String? = null,
     inout value: List<RowKey> = [],
     label: String = t("fret-ui-app-tags"),
@@ -331,7 +333,9 @@ export component TagInput(
             disabled: disabled,
             required: required,
             selected_items: selected_items ?? [],
-            remote: remote ?? (selected_items != null || results_revision != null || !local_filter),
+            remote: !local_chips && (
+                remote || selected_items != null || results_revision != null || !local_filter
+            ),
             remove_prefix: remove_prefix,
             results_revision: results_revision,
             query_revision: query_revision,

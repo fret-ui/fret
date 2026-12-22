@@ -9,7 +9,7 @@ import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comf
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin, FocusOutlineSkin } from "./button.fret"
 
 import { ScrollBounce, ScrollEdgeFade } from "./scroll_area.fret"
 
@@ -91,17 +91,8 @@ skin TabSkin {
             border_color: $AppTokens.border.strong
         }
     }
-    when .focus_visible && !.disabled {
-        border_color: $AppTokens.border.focus
-        when .invalid { border_color: $AppTokens.status.danger }
-        when !.pressed { box_shadow: null }
-    }
-}
-
-skin TabFocusRing {
-    when .focus_visible && !.disabled {
-        outline: { width: 2dp, offset: 1dp, color: $AppTokens.border.focus }
-    }
+    ...FocusSkin
+    when .focus_visible && !.disabled && !.pressed { box_shadow: null }
 }
 
 export component Tabs(
@@ -152,15 +143,15 @@ export component Tabs(
                 emit self::change(key)
             }
         }
-        stack &strip_chrome(
+        stack(
             key: "tabs_content",
             w: vertical ? clamp(0dp, .fit, 50%) : 100%,
             h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
             isolation: .isolate,
-        ) @scroll_scope @portal_host(space: .local, clip: .panel, modal: .local) {
-            scroll_view(
+        ) @scroll_scope {
+            scroll_view &strip(
                 key: "tabs_list",
-                w: vertical ? clamp(0dp, .fit, 50%) : 100%,
+                w: 100%,
                 h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
                 axis: vertical ? .y : .x,
                 scroll_bounce: scroll_bounce,
@@ -197,28 +188,6 @@ export component Tabs(
                                     a11y_label: tab.label,
                                 ) as export part tab: Skin<Paint, Typography> {
                                     text(tab.label, key: "tab_label", selectable: false)
-                                    frame(
-                                        key: "tab_focus",
-                                        h: app_row_min_height($AppDensityTokens.control.tab_height),
-                                        radius: max(
-                                            0dp,
-                                            $AppTokens.radius.md - $AppDensityTokens.control.tray_pad,
-                                        ),
-                                        skin: TabFocusRing,
-                                        hit: .none,
-                                        a11y: .decorative,
-                                    )
-                                        @portal(to: &strip_chrome)
-                                        @anchor_to(
-                                            &tab_row,
-                                            placement: .top_start,
-                                            gap: -app_row_min_height(
-                                                $AppDensityTokens.control.tab_height,
-                                            ),
-                                            size: .match_anchor_width,
-                                            collision: .none,
-                                        )
-                                        @visual_from(&tab_row, .focus_visible, .disabled)
                                     if tab.dirty {
                                         frame(
                                             key: "tab_dirty",
@@ -240,6 +209,7 @@ export component Tabs(
                                     if tab.closable {
                                         frame &close_button(
                                             key: "tab_close",
+                                            skin: FocusOutlineSkin(validates: false),
                                             disabled: tab.disabled,
                                             size: app_target($env.pointer_coarse, 24dp),
                                             item_key: tab.id,
@@ -275,26 +245,7 @@ export component Tabs(
                                                 when .disabled { color: $AppTokens.text.disabled }
                                             }
                                         }
-                                        frame(
-                                            key: "tab_close_focus",
-                                            size: app_target($env.pointer_coarse, 24dp),
-                                            skin: TabFocusRing,
-                                            hit: .none,
-                                            a11y: .decorative,
-                                        )
-                                            @portal(to: &strip_chrome)
-                                            @anchor_to(
-                                                &close_button,
-                                                placement: .top_start,
-                                                gap: -app_target($env.pointer_coarse, 24dp),
-                                                collision: .none,
-                                            )
-                                            @visual_from(
-                                                &close_button,
-                                                .focus_visible,
-                                                .disabled,
-                                                .invalid,
-                                            )
+
                                     }
                                 }
                             }
@@ -312,7 +263,10 @@ export component Tabs(
                     ) as export part indicator: Skin<Paint>
                 }
             }
-            ScrollEdgeFade(key: "tabs_fade", vertical: vertical, contrast: contrast)
+            frame(size: 100%, anchor: .center, hit: .none) @visual_from(&strip, .focus_visible) {
+                when .focus_visible { display: .none }
+                ScrollEdgeFade(key: "tabs_fade", vertical: vertical, contrast: contrast)
+            }
         }
         for tab in items key tab.id {
             col(

@@ -857,18 +857,11 @@ export component Fixture() {{
         key(&mut ui, KeyCode::Tab);
         ui.pump(Duration::ZERO).unwrap();
         assert_eq!(ui.tree.focused(), Some(tab_2));
-        let tab_ring = ui
-            .tree
-            .children(tab_2)
-            .iter()
-            .copied()
-            .find(|&node| ui.tree.key(node) == Some("tab_focus"))
-            .unwrap();
-        assert!(ui.tree.portal_host(tab_ring).is_some());
-        assert!(ui.tree.is_painted(tab_ring));
+        assert!(ui.tree.portal_host(tab_2).is_none());
+        assert!(ui.tree.is_painted(tab_2));
         let tab_focus_ring = ui
             .tree
-            .style(tab_ring)
+            .style(tab_2)
             .unwrap()
             .decoration
             .map_or(0.0, |d| d.ring_width);

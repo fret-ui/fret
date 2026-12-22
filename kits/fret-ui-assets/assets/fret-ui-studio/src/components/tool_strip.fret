@@ -1,7 +1,13 @@
 @fret(1)
 import { StudioTokens } from "../themes/dark.fret"
 
-import { format_shortcut } from "@fret_ui/app/core"
+import {
+    shortcut_with_modifiers,
+    ShortcutBinding,
+    shortcut_caption,
+    shortcut_name,
+    shortcut_keys,
+} from "@fret_ui/app/core"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
@@ -22,7 +28,7 @@ export struct ToolItem {
 
 // Use the target platform when previewing a remote workspace.
 export fn primary_shortcut(key: String, macos: Bool) -> String {
-    format_shortcut(key, macos, true, false, false, false, false)
+    shortcut_with_modifiers(key, macos ? "⌘" : "Ctrl+")
 }
 
 fn tool_selected(item: ToolItem, exclusive: Bool, active_key: RowKey?) -> Bool {
@@ -60,7 +66,13 @@ skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-component ToolCaption(icon_name: String?, item: ToolItem, selected: Bool, compact: Bool) {
+component ToolCaption(
+    binding: ShortcutBinding,
+    icon_name: String?,
+    item: ToolItem,
+    selected: Bool,
+    compact: Bool,
+) {
     if let name = icon_name {
         NamedIcon(
             name: name,
@@ -79,10 +91,12 @@ component ToolCaption(icon_name: String?, item: ToolItem, selected: Bool, compac
             color: item.disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
             selectable: false,
         )
-        if let shortcut = item.shortcut {
+        if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(binding) {
             if shortcut != "" && $view.text_a11y_scale <= 1.25 && 100vw >= 320dp {
                 text(
                     shortcut,
+                    a11y_label: shortcut_name(binding),
+                    a11y: binding.chord.key == "" ? .decorative : .auto,
                     direction: .ltr,
                     color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
                     selectable: false,
@@ -95,6 +109,7 @@ component ToolCaption(icon_name: String?, item: ToolItem, selected: Bool, compac
 component ToolButton(
     icon_name: String?,
     item: ToolItem,
+    binding: ShortcutBinding,
     selected: Bool,
     compact: Bool,
     ...root: Props<Layout, Paint, A11y>,
@@ -119,16 +134,23 @@ component ToolButton(
         ...root,
         disabled: item.disabled,
         a11y_label: item.label,
-        a11y_keyshortcuts: item.shortcut,
+        a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        ToolCaption(item: item, icon_name: icon_name, selected: selected, compact: compact)
+        ToolCaption(
+            binding: binding,
+            item: item,
+            icon_name: icon_name,
+            selected: selected,
+            compact: compact,
+        )
     }
 }
 
 component ToolToggle(
     icon_name: String?,
     item: ToolItem,
+    binding: ShortcutBinding,
     selected: Bool,
     compact: Bool,
     ...root: Props<Layout, Paint, A11y>,
@@ -152,14 +174,20 @@ component ToolToggle(
             align_y: .center,
             skin: ToolItemSkin(selected: selected, compact: compact),
             a11y_label: item.label,
-            a11y_keyshortcuts: item.shortcut,
+            a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
         ) as export part trigger: Skin<Paint> {
-            ToolCaption(item: item, icon_name: icon_name, selected: selected, compact: compact)
+            ToolCaption(
+                binding: binding,
+                item: item,
+                icon_name: icon_name,
+                selected: selected,
+                compact: compact,
+            )
         }
     }
 }
 
-component ToolHint(item: ToolItem) wraps headless::Tooltip {
+component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Tooltip {
     col(
         w: .fit,
         h: .fit,
@@ -188,10 +216,12 @@ component ToolHint(item: ToolItem) wraps headless::Tooltip {
             hit: .none,
         ) as part content {
             text(item.label, color: $StudioTokens.text.primary, selectable: false)
-            if let shortcut = item.shortcut {
+            if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(binding) {
                 if shortcut != "" {
                     text(
                         shortcut,
+                        a11y_label: shortcut_name(binding),
+                        a11y: binding.chord.key == "" ? .decorative : .auto,
                         direction: .ltr,
                         color: $StudioTokens.text.secondary,
                         selectable: false,
@@ -231,6 +261,7 @@ component BoundaryExtent(
 component ToolGroupItem(
     icon_name: String?,
     item: ToolItem,
+    binding: ShortcutBinding,
     selected: Bool,
     exclusive: Bool,
     compact: Bool,
@@ -288,11 +319,12 @@ component ToolGroupItem(
                     stroke: false,
                 )
             }
-            ToolHint(item: item) {
+            ToolHint(item: item, binding: binding) {
                 if exclusive || item.checked != null {
                     ToolToggle(
                         item: item,
                         icon_name: icon_name,
+                        binding: binding,
                         selected: selected,
                         compact: compact,
                     ) {
@@ -302,6 +334,7 @@ component ToolGroupItem(
                     ToolButton(
                         item: item,
                         icon_name: icon_name,
+                        binding: binding,
                         selected: selected,
                         compact: compact,
                     ) {
@@ -316,6 +349,7 @@ component ToolGroupItem(
 component OverflowCheckbox(
     icon_name: String?,
     item: ToolItem,
+    binding: ShortcutBinding,
     selected: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemCheckbox {
@@ -335,16 +369,23 @@ component OverflowCheckbox(
         close_on_select: true,
         disabled: item.disabled,
         a11y_label: item.label,
-        a11y_keyshortcuts: item.shortcut,
+        a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
         on click => emit self::activate()
-        ToolCaption(item: item, icon_name: icon_name, selected: selected, compact: false)
+        ToolCaption(
+            binding: binding,
+            item: item,
+            icon_name: icon_name,
+            selected: selected,
+            compact: false,
+        )
     }
 }
 
 component OverflowRadio(
     icon_name: String?,
     item: ToolItem,
+    binding: ShortcutBinding,
     selected: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemRadio {
@@ -366,16 +407,23 @@ component OverflowRadio(
         host_owned_group: true,
         disabled: item.disabled,
         a11y_label: item.label,
-        a11y_keyshortcuts: item.shortcut,
+        a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
         on click => emit self::activate()
-        ToolCaption(item: item, icon_name: icon_name, selected: selected, compact: false)
+        ToolCaption(
+            binding: binding,
+            item: item,
+            icon_name: icon_name,
+            selected: selected,
+            compact: false,
+        )
     }
 }
 
 component OverflowTool(
     icon_name: String?,
     item: ToolItem,
+    binding: ShortcutBinding,
     selected: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItem {
@@ -393,16 +441,23 @@ component OverflowTool(
         item_key: item.id,
         disabled: item.disabled,
         a11y_label: item.label,
-        a11y_keyshortcuts: item.shortcut,
+        a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) {
         on select => emit self::activate()
-        ToolCaption(item: item, icon_name: icon_name, selected: selected, compact: false)
+        ToolCaption(
+            binding: binding,
+            item: item,
+            icon_name: icon_name,
+            selected: selected,
+            compact: false,
+        )
     }
 }
 
 component ToolOverflow(
     label: String,
     icon_names: List<String?> = [],
+    bindings: List<ShortcutBinding> = [],
     tools: List<ToolItem>,
     first: Int,
     exclusive: Bool,
@@ -444,6 +499,7 @@ component ToolOverflow(
                     if exclusive {
                         OverflowRadio(
                             item: item,
+                            binding: index < len(bindings) ? bindings[index] : {},
                             icon_name: index < len(icon_names) ? icon_names[index] : null,
                             selected: tool_selected(item, exclusive, active_key),
                         ) as part entry {
@@ -452,6 +508,7 @@ component ToolOverflow(
                     } else if item.checked != null {
                         OverflowCheckbox(
                             item: item,
+                            binding: index < len(bindings) ? bindings[index] : {},
                             icon_name: index < len(icon_names) ? icon_names[index] : null,
                             selected: tool_selected(item, exclusive, active_key),
                         ) as part entry {
@@ -460,6 +517,7 @@ component ToolOverflow(
                     } else {
                         OverflowTool(
                             item: item,
+                            binding: index < len(bindings) ? bindings[index] : {},
                             icon_name: index < len(icon_names) ? icon_names[index] : null,
                             selected: tool_selected(item, exclusive, active_key),
                         ) as part entry {
@@ -475,6 +533,7 @@ component ToolOverflow(
 export component ToolStrip(
     label: String = t("fret-ui-studio-viewport-tools"),
     icon_names: List<String?> = [],
+    bindings: List<ShortcutBinding> = [],
     tools: List<ToolItem> = [],
     active_key: RowKey? = null,
     exclusive: Bool = false,
@@ -503,6 +562,7 @@ export component ToolStrip(
                 for item, index in tools key item.id {
                     ToolGroupItem(
                         item: item,
+                        binding: index < len(bindings) ? bindings[index] : {},
                         icon_name: index < len(icon_names) ? icon_names[index] : null,
                         selected: tool_selected(item, exclusive, active_key),
                         exclusive: exclusive,
@@ -529,6 +589,7 @@ export component ToolStrip(
                             }
                             ToolGroupItem(
                                 item: item,
+                                binding: index < len(bindings) ? bindings[index] : {},
                                 icon_name: index < len(icon_names) ? icon_names[index] : null,
                                 selected: tool_selected(item, exclusive, active_key),
                                 exclusive: exclusive,
@@ -548,6 +609,7 @@ export component ToolStrip(
                                 label: overflow_label,
                                 tools: tools,
                                 icon_names: icon_names,
+                                bindings: bindings,
                                 first: priority_count,
                                 exclusive: exclusive,
                                 active_key: active_key,

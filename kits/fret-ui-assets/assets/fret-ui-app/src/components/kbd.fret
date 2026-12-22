@@ -30,7 +30,14 @@ fn key_cap(key: String) -> String {
     }
 }
 
-/// Format a printable key cap in control, alt, shift, meta order.
+/// Share logical key caps across shortcut formats. Keep the common primary
+/// chord small enough to use repeatedly in v1 action lists.
+export fn shortcut_with_modifiers(key: String, modifiers: String) -> String {
+    let cap = key_cap(key)
+    key == "" ? "" : f"{modifiers}{cap}"
+}
+
+/// Format a logical key in control, alt, shift, meta order.
 export fn format_shortcut(
     key: String,
     mac: Bool,
@@ -44,16 +51,58 @@ export fn format_shortcut(
     let option = alt ? (mac ? "⌥" : "Alt+") : ""
     let upper = shift ? (mac ? "⇧" : "Shift+") : ""
     let command = meta || (primary && mac) ? (mac ? "⌘" : "Meta+") : ""
-    key == "" ? "" : f"{control}{option}{upper}{command}{key}"
+    shortcut_with_modifiers(key, f"{control}{option}{upper}{command}")
 }
 
-fn shortcut_name(chord: ShortcutChord, platform: ShortcutPlatform) -> String {
-    let mac = platform == .MacOs
-    let control = chord.ctrl || (chord.primary && !mac) ? "Control + " : ""
-    let alt = chord.alt ? (mac ? "Option + " : "Alt + ") : ""
-    let shift = chord.shift ? "Shift + " : ""
-    let command = chord.meta || (chord.primary && mac) ? (mac ? "Command + " : "Meta + ") : ""
-    chord.key == "" ? "" : f"{control}{alt}{shift}{command}{chord.key}"
+export struct ShortcutBinding {
+    chord: ShortcutChord = { key: "" }
+    mac: Bool = false
+}
+
+export fn shortcut_caption(binding: ShortcutBinding) -> String {
+    let chord = binding.chord
+    format_shortcut(
+        chord.key,
+        binding.mac,
+        chord.primary,
+        chord.ctrl,
+        chord.alt,
+        chord.shift,
+        chord.meta,
+    )
+}
+
+export fn shortcut_name(binding: ShortcutBinding) -> String {
+    let chord = binding.chord
+    let mac = binding.mac
+    let control = chord.ctrl || (chord.primary && !mac)
+    let meta = chord.meta || (chord.primary && mac)
+    let name = match chord.key {
+        "ArrowUp" => "Up Arrow",
+        "ArrowDown" => "Down Arrow",
+        "ArrowLeft" => "Left Arrow",
+        "ArrowRight" => "Right Arrow",
+        "ArrowUpLeft" => "Up Left Arrow",
+        "ArrowUpRight" => "Up Right Arrow",
+        "ArrowDownLeft" => "Down Left Arrow",
+        "ArrowDownRight" => "Down Right Arrow",
+        "ContextMenu" => "Context Menu",
+        _ => chord.key,
+    }
+    let ctrl_name = control ? "Control " : ""
+    let alt_name = chord.alt ? (mac ? "Option " : "Alt ") : ""
+    let shift_name = chord.shift ? "Shift " : ""
+    let meta_name = meta ? (mac ? "Command " : "Meta ") : ""
+    chord.key == "" ? "" : f"{ctrl_name}{alt_name}{shift_name}{meta_name}{name}"
+}
+
+export fn shortcut_keys(binding: ShortcutBinding) -> String {
+    let chord = binding.chord
+    let ctrl_key = chord.ctrl || (chord.primary && !binding.mac) ? "Control+" : ""
+    let alt_key = chord.alt ? "Alt+" : ""
+    let shift_key = chord.shift ? "Shift+" : ""
+    let meta_key = chord.meta || (chord.primary && binding.mac) ? "Meta+" : ""
+    chord.key == "" ? "" : f"{ctrl_key}{alt_key}{shift_key}{meta_key}{chord.key}"
 }
 
 export component Kbd(
@@ -64,16 +113,9 @@ export component Kbd(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     let keys: ShortcutChord = chord ?? { key: "" }
-    let caption = chord == null ? label : format_shortcut(
-        key_cap(keys.key),
-        platform == .MacOs,
-        keys.primary,
-        keys.ctrl,
-        keys.alt,
-        keys.shift,
-        keys.meta,
-    )
-    let spoken = accessible_label ?? (chord == null ? label : shortcut_name(keys, platform))
+    let binding: ShortcutBinding = { chord: keys, mac: platform == .MacOs }
+    let caption = chord == null ? label : shortcut_caption(binding)
+    let spoken = accessible_label ?? (chord == null ? label : shortcut_name(binding))
     frame(
         w: .fit,
         align_x: .center,

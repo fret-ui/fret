@@ -201,6 +201,8 @@ async fn authoring_schema_completions_compile_in_context() {
         ("row(w: 200dp) @container(axis: .inline) { box { when container.| > 60dp { bg: #fff } } }", "container.", &["container.w"]),
         ("stack @scroll_scope { frame(opacity: scroll.progress_|) }", "scroll.progress_", &["scroll.progress_x", "scroll.progress_y"]),
         ("stack @scroll_scope { frame(opacity: scroll.can_scroll_| ? 1.0 : 0.0) }", "scroll.can_scroll_", &["scroll.can_scroll_x", "scroll.can_scroll_y"]),
+        ("stack(@scroll_s|, isolation: .isolate) { scroll_view() }", "@scroll_s", &["@scroll_scope"]),
+        ("frame @flip(duration: 160ms, curve: .|)", ".", &[".linear", ".ease", ".ease_in", ".ease_out", ".ease_in_out"]),
         ("frame @fl|(duration: 160ms)", "@fl", &["@flip"]),
         ("stack @scroll_s| { scroll_view() }", "@scroll_s", &["@scroll_scope"]),
         ("frame @flip(duration: 160ms, mode: .|)", ".", &[".redraw", ".scale"]),
@@ -1019,6 +1021,44 @@ async fn local_and_imported_root_grants_merge_with_declared_inputs() {
         }
         for key in ["h", "font_size", "a11y_label", "root"] {
             assert!(!labels.contains(&key), "{labels:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn directive_positions_preserve_module_declarations_and_exclude_layout_queries() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("positions.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (i, marked) in [
+        "@|",
+        "@m|",
+        "@mo|",
+        "@mod|",
+        "@mo|d override",
+        "@mod override|",
+        "export component Main() { frame { @fl|(duration: 160ms) } }",
+        "export component Main() { frame(w: scroll.can_scroll_| ? 10dp : 20dp) }",
+    ].into_iter().enumerate() {
+        let module = marked.starts_with('@');
+        let marked = format!("@fret(1)\n{marked}\n");
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replace('|', "");
+        lsp.replace_text(&file, i as i32 + 2, &source).await;
+        let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+        let items = result.as_array().unwrap();
+        if module {
+            let item = items.iter().find(|item| item["label"] == "@mod override")
+                .unwrap_or_else(|| panic!("{marked}: {result}"));
+            assert_eq!(item["textEdit"]["newText"], "@mod override");
+            assert_eq!(item["textEdit"]["range"], json!({
+                "start": position(&source, "@fret(1)\n".len()),
+                "end": position(&source, source.trim_end().len()),
+            }));
+        } else {
+            assert!(items.iter().all(|item| item["label"] != "@flip"
+                && !item["label"].as_str().unwrap().starts_with("scroll.")), "{marked}: {result}");
         }
     }
 }

@@ -119,52 +119,55 @@ export component ChatOverlay(
             }
         }
         if len(messages) > 0 {
-            stack &chrome(key: "hud-chat-viewport", w: .fill, h: .fit, isolation: .isolate)
-                @scroll_scope
-                @portal_host(space: .local, clip: .panel, modal: .local) {
-                scroll_view &log(
-                    key: "hud-chat-log",
-                    axis: .y,
-                    overscroll: .contain,
-                    scroll_bounce: scroll_bounce,
-                    ensure_visible_key: reveal_key,
-                    w: .fill,
-                    h: clamp(0dp, .fit, 132dp),
-                    focusable: open,
-                    gap: $GameTokens.space_xs,
-                    aria_live: .polite,
-                    role: .list,
-                    a11y_label: label,
-                ) as export part log: Skin<Paint, Typography, Motion> {
-                    when $GameViewportTokens.scale != 1.0 {
-                        h: clamp(0dp, .fit, 132dp * $GameViewportTokens.scale)
-                    }
-                    for entry in messages key entry.id {
-                        row(
-                            key: entry.id,
-                            item_key: entry.id,
-                            w: .fill,
-                            h: .fit,
-                            role: .listitem,
-                            gap: $GameTokens.space_xs,
-                        ) {
-                            if entry.author != "" {
-                                HudLabel(
-                                    label: entry.author,
-                                    w: clamp(0dp, .fit, 36%),
-                                    color: $GameTokens.faction.friendly,
-                                    font_weight: 700,
-                                )
+            stack(key: "hud-chat-viewport", w: .fill, h: .fit) {
+                stack(w: 100%, h: 100%, isolation: .isolate) @scroll_scope {
+                    scroll_view &log(
+                        key: "hud-chat-log",
+                        axis: .y,
+                        overscroll: .contain,
+                        scroll_bounce: scroll_bounce,
+                        ensure_visible_key: reveal_key,
+                        w: .fill,
+                        h: clamp(0dp, .fit, 132dp),
+                        focusable: open,
+                        gap: $GameTokens.space_xs,
+                        aria_live: .polite,
+                        role: .list,
+                        a11y_label: label,
+                    ) as export part log: Skin<Paint, Typography, Motion> {
+                        when $GameViewportTokens.scale != 1.0 {
+                            h: clamp(0dp, .fit, 132dp * $GameViewportTokens.scale)
+                        }
+                        for entry in messages key entry.id {
+                            row(
+                                key: entry.id,
+                                item_key: entry.id,
+                                w: .fill,
+                                h: .fit,
+                                role: .listitem,
+                                gap: $GameTokens.space_xs,
+                            ) {
+                                if entry.author != "" {
+                                    HudLabel(
+                                        label: entry.author,
+                                        w: clamp(0dp, .fit, 36%),
+                                        color: $GameTokens.faction.friendly,
+                                        font_weight: 700,
+                                    )
+                                }
+                                text(entry.body, w: 1fr, overflow_wrap: .anywhere, selectable: true)
                             }
-                            text(entry.body, w: 1fr, overflow_wrap: .anywhere, selectable: true)
                         }
                     }
+                    frame(size: 100%, anchor: .center, hit: .none)
+                        @visual_from(&log, .focus_visible) {
+                        when .focus_visible { display: .none }
+                        ChatScrollEdgeFade(
+                            contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
+                        )
+                    }
                 }
-                ChatScrollEdgeFade(
-                    contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
-                )
                 frame(key: "hud-chat-focus", size: 100%, hit: .none, a11y: .decorative)
-                    @portal(to: &chrome)
                     @visual_from(&log, .focus_visible) {
                     when .focus_visible {
                         outline: {

@@ -53,6 +53,7 @@ fn scrolling_controls_gpu_goldens() {
     for (name, theme, fraction, selection) in [
         ("start", "light", 0.0, 1u64),
         ("mid-flight", "light", 0.5, 3),
+        ("hc-mid-flight", "high_contrast", 0.5, 3),
         ("end", "light", 1.0, 4),
         ("dark-rtl", "dark", 0.0, 1),
         ("high-contrast", "high_contrast", 0.5, 2),
@@ -98,7 +99,9 @@ fn scrolling_controls_gpu_goldens() {
             let offset = ui.tree.scroll_limit(node).map(|extent| fraction * extent);
             let _ = ui.tree.set_scroll_offset(node, offset);
         }
-        if name == "mid-flight" {
+        if name == "hc-mid-flight" {
+            ui.pump(Duration::from_millis(72)).unwrap();
+        } else if name == "mid-flight" {
             assert!(ui.pump(Duration::from_millis(72)).unwrap().motion_busy);
             assert!(ui.tree.node_ids().any(|node| {
                 ui.tree.key(node) == Some("segment_selection") && ui.tree.flip_state(node).is_some()
@@ -141,7 +144,12 @@ fn scrolling_controls_gpu_goldens() {
             let mark = ui.tree.paint_bounds(node).unwrap();
             let x = (mark.x + mark.width * 0.5) as u32;
             let y = mark.y.round() as u32;
-            let bg = luminance(ui.tree.style(backdrop).unwrap().background);
+            let bg = if node == marker && high_contrast {
+                assert!(ui.tree.flip_state(marker).is_none());
+                pixel_luminance(capture.image.pixel(x, y - 1).unwrap())
+            } else {
+                luminance(ui.tree.style(backdrop).unwrap().background)
+            };
             for row in [y, y + 1] {
                 let pixel = capture.image.pixel(x, row).unwrap();
                 assert!(

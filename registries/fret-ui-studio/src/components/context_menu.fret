@@ -1,7 +1,13 @@
 @fret(1)
 import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
-import { format_shortcut as format_app_shortcut } from "@fret_ui/app/core"
+import {
+    shortcut_with_modifiers,
+    ShortcutBinding,
+    shortcut_caption,
+    shortcut_name,
+    shortcut_keys,
+} from "@fret_ui/app/core"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -15,7 +21,11 @@ import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_
 
 /// Format a logical chord for the target workspace. Pass the result as shortcut.
 export fn format_shortcut(key: String, macos: Bool, primary: Bool, alt: Bool, shift: Bool) -> String {
-    format_app_shortcut(key, macos, primary, false, alt, shift, false)
+    let control = primary && !macos ? "Ctrl+" : ""
+    let option = alt ? (macos ? "⌥" : "Alt+") : ""
+    let upper = shift ? (macos ? "⇧" : "Shift+") : ""
+    let command = primary && macos ? "⌘" : ""
+    shortcut_with_modifiers(key, f"{control}{option}{upper}{command}")
 }
 
 export enum MenuEntryKind { Command, Checkbox, Radio, Heading }
@@ -63,6 +73,7 @@ export struct MenuItem {
 
 /// Optional presentation data in menu order, including nested menus.
 export struct MenuPresentation {
+    binding: ShortcutBinding = {}
     a11y_keyshortcuts: String? = null
     icon_name: String? = null
     disabled_reason: String? = null
@@ -113,6 +124,7 @@ component MenuCaption(
     icon_name: String? = null,
     disabled_reason: String? = null,
     shortcut: String? = null,
+    spoken: String? = null,
     nested: Bool = false,
     fit: Bool = false,
     disabled: Bool,
@@ -166,6 +178,8 @@ component MenuCaption(
         if let keys = shortcut {
             text(
                 keys,
+                a11y_label: spoken,
+                a11y: spoken == "" ? .decorative : .auto,
                 w: fit ? .fit : clamp(0dp, 8rem, 60%),
                 text_align: .end,
                 truncate: true,
@@ -224,7 +238,10 @@ component MenuOptionCaption(
         glyph: item.icon,
         icon_name: presentation.icon_name,
         disabled_reason: presentation.disabled_reason,
-        shortcut: item.shortcut,
+        shortcut: presentation.binding.chord.key == "" ? item.shortcut : shortcut_caption(
+            presentation.binding,
+        ),
+        spoken: shortcut_name(presentation.binding),
         destructive: !trigger && item.destructive,
         disabled: item.disabled,
         nested: nested,
@@ -249,7 +266,11 @@ component CheckMenuOption(
         ...root,
         item_key: item.id,
         a11y_label: item.label,
-        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? (
+            presentation.binding.chord.key == "" ? item.shortcut : shortcut_keys(
+                presentation.binding,
+            )
+        ),
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
         value <=>? checked,
@@ -290,7 +311,11 @@ component RadioMenuOption(
         ...root,
         item_key: item.id,
         a11y_label: item.label,
-        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? (
+            presentation.binding.chord.key == "" ? item.shortcut : shortcut_keys(
+                presentation.binding,
+            )
+        ),
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
         value <=>? checked,
@@ -357,7 +382,11 @@ component ActionMenuOption(
         ...root,
         item_key: item.id,
         a11y_label: item.label,
-        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
+        a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? (
+            presentation.binding.chord.key == "" ? item.shortcut : shortcut_keys(
+                presentation.binding,
+            )
+        ),
         a11y_description: item.disabled ? presentation.disabled_reason : null,
         disabled: item.disabled,
         close_on_select: close_on_select,
@@ -434,7 +463,11 @@ component MenuFlyout(
             item_key: item.id,
             a11y_label: item.label,
             a11y_description: item.disabled ? presentation.disabled_reason : null,
-            a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? item.shortcut,
+            a11y_keyshortcuts: presentation.a11y_keyshortcuts ?? (
+                presentation.binding.chord.key == "" ? item.shortcut : shortcut_keys(
+                    presentation.binding,
+                )
+            ),
             disabled: item.disabled,
         ) as export part trigger: Skin<Paint> {
             slot trigger {

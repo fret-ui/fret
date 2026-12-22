@@ -83,15 +83,16 @@ export component ScrollArea(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ScrollArea {
     let padding = content_padding == "xs" ? $AppTokens.space.xs : content_padding == "sm" ? $AppTokens.space.sm : content_padding == "md" ? $AppTokens.space.md : content_padding == "lg" ? $AppTokens.space.lg : 0px
-    stack &chrome(
+    stack(
         key: "scroll_area",
         w: 100%,
         h: 240dp,
         ...root,
-        isolation: .isolate,
         visibility: visibility,
         min_thumb_length: 18,
-    ) @scroll_scope @portal_host(space: .local, clip: .panel, modal: .local) {
+        isolation: .isolate,
+    ) @scroll_scope {
+        // ScrollArea requires direct parts. Apply DstIn before painting focus and tracks.
         scroll_view &viewport(
             key: "scroll_area_viewport",
             w: 100%,
@@ -114,17 +115,19 @@ export component ScrollArea(
                 slot
             }
         }
-        ScrollEdgeFade(
-            key: "scroll_area_fade_y",
-            contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
-        )
-        ScrollEdgeFade(
-            key: "scroll_area_fade_x",
-            vertical: false,
-            contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
-        )
+        stack(size: 100%, anchor: .center, hit: .none) @visual_from(&viewport, .focus_visible) {
+            when .focus_visible { display: .none }
+            ScrollEdgeFade(
+                key: "scroll_area_fade_y",
+                contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
+            )
+            ScrollEdgeFade(
+                key: "scroll_area_fade_x",
+                vertical: false,
+                contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
+            )
+        }
         frame(key: "scroll_area_focus", size: 100%, hit: .none, a11y: .decorative)
-            @portal(to: &chrome)
             @visual_from(&viewport, .focus_visible) {
             when .focus_visible {
                 outline: { width: 2dp, offset: -2dp, color: $AppTokens.border.focus }
@@ -138,10 +141,7 @@ export component ScrollArea(
                 anchor: .top_end,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
-            )
-                as export part vertical_track: Skin<Paint>
-                @portal(to: &chrome)
-                @anchor_to(&viewport, placement: .end_top, gap: -8dp, collision: .none) {
+            ) as export part vertical_track: Skin<Paint> {
                 frame(
                     key: "scroll_area_thumb",
                     w: 6dp,
@@ -160,10 +160,7 @@ export component ScrollArea(
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
-            )
-                as export part horizontal_track: Skin<Paint>
-                @portal(to: &chrome)
-                @anchor_to(&viewport, placement: .bottom_start, gap: -8dp, collision: .none) {
+            ) as export part horizontal_track: Skin<Paint> {
                 frame(
                     key: "scroll_area_horizontal_thumb",
                     w: 18dp,
