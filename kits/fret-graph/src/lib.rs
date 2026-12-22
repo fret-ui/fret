@@ -6,6 +6,7 @@
 mod bridge;
 pub mod geometry;
 pub mod interaction;
+pub mod jellyflow_adapter;
 pub mod layout;
 pub mod lod;
 pub mod minimap;
@@ -48,7 +49,7 @@ pub use transaction::{
 #[cfg(test)]
 mod test_dependencies {
     use {
-        fret_game as _, fret_test as _, fret_wgpu as _, pollster as _, ttf_noto_sans as _,
-        wgpu as _,
+        fret_cpu as _, fret_game as _, fret_test as _, fret_wgpu as _, pollster as _,
+        ttf_noto_sans as _, wgpu as _,
     };
 }
