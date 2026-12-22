@@ -15,7 +15,8 @@ use super::*;
 use crate::{
     catalog::{TagScope, canonical_descriptor_property, descriptor_properties},
     docs::{
-        directive_argument_docs, directive_docs, directive_signature, query_field_docs, source_key,
+        builtin_property_docs, directive_argument_docs, directive_docs, directive_signature,
+        query_field_docs, source_key,
     },
 };
 
@@ -541,7 +542,7 @@ fn argument_value(argument: &DirectiveArgument, label: String) -> Completion {
 }
 
 impl DocumentIndex {
-    /// Completes a built-in directive's arguments with the source replacement span and key suffix.
+    /// Completes a built-in directive name or argument with its replacement span and suffix.
     pub fn directive_completions(
         &self,
         byte: usize,
@@ -549,8 +550,25 @@ impl DocumentIndex {
         scope: &TagScope,
     ) -> Option<(ByteSpan, Vec<Completion>, &'static str)> {
         let context = nearest_context(self, byte)?;
+        let attachment = parents(&context).find(|node| node.kind() == K::DirectiveAttachment)?;
+        let at = ast::token(attachment, K::At)?.range();
+        let replace = ByteSpan {
+            start: at.start as usize,
+            end: key(attachment).map_or(at.end as usize, |name| bytes(trimmed(&name).1).end),
+        };
+        if covers(replace, byte) {
+            let items = AuthoringSchema::DIRECTIVE_SCHEMAS
+                .iter()
+                .filter(|directive| directive_available(directive, attachment, catalog, scope))
+                .map(|directive| Completion {
+                    label: format!("@{}", directive.name),
+                    kind: CompletionKind::Directive,
+                    detail: directive_signature(directive),
+                })
+                .collect();
+            return Some((replace, items, ""));
+        }
         let payload = parents(&context).find(|node| node.kind() == K::DirectivePayload)?;
-        let attachment = payload.parent()?;
         let directive = directive_schema(attachment)?;
         if matches!(
             directive.target,
@@ -698,7 +716,7 @@ impl DocumentIndex {
         Some((replace, items))
     }
 
-    /// Completes the read-only progress fields on the retained scroll namespace.
+    /// Completes the paint-only fields on the retained scroll namespace.
     pub fn scroll_query_completions(
         &self,
         byte: usize,
@@ -1075,6 +1093,10 @@ pub(crate) fn member_detail(tag: &TagDescriptor, site: &DescriptorSite) -> Optio
                     "\n{:?} port {} (commit: {:?})",
                     port.phase, port.id, port.commit
                 ));
+            }
+            if let Some(docs) = builtin_property_docs(tag, &prop.key) {
+                text.push_str("\n\n");
+                text.push_str(docs);
             }
             text
         }),

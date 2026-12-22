@@ -5,6 +5,60 @@ import { FocusOutlineSkin } from "./button.fret"
 
 export enum ScrollOrientation { Horizontal, Vertical, Both }
 
+export struct ScrollBounce {
+    enabled: Bool
+    resistance: Ratio
+    max_overscroll: Length
+    response: Number
+    damping: Number
+}
+
+export(package) component ScrollEdgeFade(
+    vertical: Bool = true,
+    contrast: Bool = false,
+    ...root: Props<Layout>,
+) {
+    let ink = with_alpha($AppTokens.text.primary, 1.0)
+    frame(
+        size: 100%,
+        anchor: .center,
+        ...root,
+        hit: .none,
+        a11y: .decorative,
+        mask: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? .clip : .none,
+        opacity: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? 1.0 : 0.0,
+        bg: linear_gradient(
+            vertical ? 90deg : 0deg,
+            [
+                (
+                    mix_color(
+                        ink,
+                        #00000000,
+                        clamp(0.0, (vertical ? scroll.progress_y : scroll.progress_x) * 8.0, 1.0),
+                    ),
+                    0%,
+                ),
+                (ink, 12%),
+                (ink, 88%),
+                (
+                    mix_color(
+                        ink,
+                        #00000000,
+                        clamp(
+                            0.0,
+                            (1.0 - (vertical ? scroll.progress_y : scroll.progress_x)) * 8.0,
+                            1.0,
+                        ),
+                    ),
+                    100%,
+                ),
+            ],
+        ),
+    ) {
+        when !vertical && .rtl { transform: { scale_x: -1.0 } }
+    }
+}
+
 skin ScrollTrackSkin {
     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
     when .hover { bg: $AppTokens.control.scroll_track_hover }
@@ -25,24 +79,26 @@ export component ScrollArea(
     reverse: Bool = false,
     content_padding: String = "none",
     overscroll: String = "contain",
+    scroll_bounce: ScrollBounce? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ScrollArea {
     let padding = content_padding == "xs" ? $AppTokens.space.xs : content_padding == "sm" ? $AppTokens.space.sm : content_padding == "md" ? $AppTokens.space.md : content_padding == "lg" ? $AppTokens.space.lg : 0px
-    stack(
+    stack &chrome(
         key: "scroll_area",
         w: 100%,
         h: 240dp,
         ...root,
+        isolation: .isolate,
         visibility: visibility,
         min_thumb_length: 18,
-    ) {
-        scroll_view(
+    ) @scroll_scope @portal_host(space: .local, clip: .panel, modal: .local) {
+        scroll_view &viewport(
             key: "scroll_area_viewport",
             w: 100%,
             h: 100%,
-            skin: FocusOutlineSkin,
             axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
             overscroll: overscroll == "contain" ? .contain : .propagate,
+            scroll_bounce: scroll_bounce,
             align_x: .stretch,
             pad: padding,
             a11y_label: label,
@@ -58,15 +114,34 @@ export component ScrollArea(
                 slot
             }
         }
+        ScrollEdgeFade(
+            key: "scroll_area_fade_y",
+            contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
+        )
+        ScrollEdgeFade(
+            key: "scroll_area_fade_x",
+            vertical: false,
+            contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
+        )
+        frame(key: "scroll_area_focus", size: 100%, hit: .none, a11y: .decorative)
+            @portal(to: &chrome)
+            @visual_from(&viewport, .focus_visible) {
+            when .focus_visible {
+                outline: { width: 2dp, offset: -2dp, color: $AppTokens.border.focus }
+            }
+        }
         if orientation != .Horizontal {
             frame(
                 key: "scroll_area_track",
-                w: 8dp,
+                w: clamp(0dp, 8dp, 100vw),
                 h: orientation == .Both ? 100% - 8dp : 100%,
                 anchor: .top_end,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
-            ) as export part vertical_track: Skin<Paint> {
+            )
+                as export part vertical_track: Skin<Paint>
+                @portal(to: &chrome)
+                @anchor_to(&viewport, placement: .end_top, gap: -8dp, collision: .none) {
                 frame(
                     key: "scroll_area_thumb",
                     w: 6dp,
@@ -85,7 +160,10 @@ export component ScrollArea(
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
-            ) as export part horizontal_track: Skin<Paint> {
+            )
+                as export part horizontal_track: Skin<Paint>
+                @portal(to: &chrome)
+                @anchor_to(&viewport, placement: .bottom_start, gap: -8dp, collision: .none) {
                 frame(
                     key: "scroll_area_horizontal_thumb",
                     w: 18dp,

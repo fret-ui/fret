@@ -173,6 +173,36 @@ export component Main() {
 }
 
 #[tokio::test]
+async fn hover_explains_scroll_feedback_and_flip() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("feedback.fret"));
+    let source = r#"@fret(1)
+export component Main() {
+    stack @scroll_scope {
+        scroll_view(scroll_bounce: null)
+        frame(opacity: scroll.can_scroll_x && scroll.can_scroll_y ? scroll.progress_y : 0.0)
+            @flip(key: "selection", duration: 160ms, curve: .ease_out, mode: .redraw)
+    }
+}
+"#;
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, source).await;
+    for (word, description) in [
+        ("@scroll_scope", "skipping nested scopes and portals"),
+        ("scroll_bounce", "restore the engine default"),
+        ("can_scroll_x", "horizontal axis has a nonzero scroll range"),
+        ("can_scroll_y", "vertical axis has a nonzero scroll range"),
+        ("@flip", "component instance"),
+        ("duration", "Duration"),
+        (".redraw", "FlipMode"),
+    ] {
+        let offset = source.find(word).unwrap() + 1;
+        let result = lsp.request_at("textDocument/hover", &file, source, offset).await;
+        assert!(result["contents"]["value"].as_str().unwrap().contains(description), "{word}: {result}");
+    }
+}
+
+#[tokio::test]
 async fn hover_reports_the_declared_type_source_docs_default_and_property_effects() {
     let root = tempfile::tempdir().unwrap();
     let uri = uri(&root.path().join("hover.fret"));

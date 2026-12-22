@@ -17,6 +17,7 @@ use fret_tooling::{
         AuthoringSchema, TagScope, canonical_descriptor_property, descriptor_properties,
         source_property_key,
     },
+    docs::builtin_property_docs,
     semantic::{CompletionKind, DocumentIndex, SymbolKind, SymbolSite, deprecation, documentation},
 };
 use tower_lsp_server::ls_types::CompletionItemKind as Item;
@@ -594,6 +595,8 @@ impl Assist<'_> {
                         }
                         let mut choice = Candidate::new(key, Item::PROPERTY, &property.kind);
                         choice.suffix = ": ";
+                        choice.documentation =
+                            builtin_property_docs(tag, &property.key).map(str::to_owned);
                         Some(choice)
                     })
                     .collect()
@@ -1180,6 +1183,9 @@ impl Assist<'_> {
                             "\n{:?} port {} (commit: {:?})",
                             port.phase, port.id, port.commit
                         );
+                    }
+                    if let Some(docs) = builtin_property_docs(tag, &property.key) {
+                        let _ = write!(detail, "\n\n{docs}");
                     }
                     return Some((range, detail));
                 }

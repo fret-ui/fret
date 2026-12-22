@@ -199,7 +199,11 @@ async fn authoring_schema_completions_compile_in_context() {
         ("row(w: 200dp, h: 100dp) @container(axis: .|)", ".", &[".block", ".inline", ".size"][..]),
         ("row(w: 200dp, h: 100dp) @container(axis: .size) { box { when container.| > 60dp { bg: #fff } } }", "container.", &["container.h", "container.w"]),
         ("row(w: 200dp) @container(axis: .inline) { box { when container.| > 60dp { bg: #fff } } }", "container.", &["container.w"]),
-        ("stack(@scroll_scope) { frame(opacity: scroll.|) }", "scroll.", &["scroll.progress_x", "scroll.progress_y"]),
+        ("stack @scroll_scope { frame(opacity: scroll.progress_|) }", "scroll.progress_", &["scroll.progress_x", "scroll.progress_y"]),
+        ("stack @scroll_scope { frame(opacity: scroll.can_scroll_| ? 1.0 : 0.0) }", "scroll.can_scroll_", &["scroll.can_scroll_x", "scroll.can_scroll_y"]),
+        ("frame @fl|(duration: 160ms)", "@fl", &["@flip"]),
+        ("stack @scroll_s| { scroll_view() }", "@scroll_s", &["@scroll_scope"]),
+        ("frame @flip(duration: 160ms, mode: .|)", ".", &[".redraw", ".scale"]),
         ("row @input_seat(.|)", ".", &[".hud"]),
         ("col @portal_host(space: .local, clip: .panel, modal: .local) { row &reference; frame @portal(to: &host) @anchor_to(&reference, collision: .|) }", ".", &[".flip", ".flip_shift", ".none", ".shift"]),
         ("row(w: $view.w|)", "view.w", &["view.w"]),
@@ -224,6 +228,56 @@ async fn authoring_schema_completions_compile_in_context() {
             edited.replace_range(start..cursor, edit["newText"].as_str().unwrap());
             let blueprint = fret_data::parse_blueprint(&edited).unwrap_or_else(|error| panic!("{edited}: {error:?}"));
             blueprint.compile(&[]).unwrap_or_else(|error| panic!("{edited}: {error:?}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn scroll_query_and_flip_payload_completions_describe_their_types() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("feedback.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (version, (marked, expected)) in [
+        (
+            "stack @scroll_scope { frame(opacity: scroll.|) }",
+            &[
+                ("scroll.can_scroll_x", "Bool"),
+                ("scroll.can_scroll_y", "Bool"),
+                ("scroll.progress_x", "Ratio"),
+                ("scroll.progress_y", "Ratio"),
+            ][..],
+        ),
+        (
+            "frame @flip(|)",
+            &[
+                ("key", "String"),
+                ("duration", "Duration"),
+                ("curve", "Curve"),
+                ("mode", "FlipMode"),
+            ],
+        ),
+        ("scroll_view(scroll_b|)", &[("scroll_bounce", "Value")]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let marked = format!("@fret(1)\nexport component Main() {{ {marked} }}\n");
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let items = result.as_array().unwrap_or_else(|| panic!("{marked}: {result}"));
+        assert_eq!(items.len(), expected.len(), "{marked}: {result}");
+        for (label, ty) in expected {
+            let item = items.iter().find(|item| item["label"] == *label).unwrap();
+            assert!(item["detail"].as_str().unwrap().contains(ty), "{item}");
+            if *label == "scroll_bounce" {
+                assert_eq!(item["textEdit"]["newText"], "scroll_bounce: ");
+                assert!(item.to_string().contains("max_overscroll"));
+            }
         }
     }
 }

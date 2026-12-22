@@ -1,6 +1,56 @@
 @fret(1)
 import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
+export { ScrollBounce } from "@fret_ui/app"
+
+import { ScrollBounce } from "@fret_ui/app"
+
+component StudioScrollEdgeFade(
+    vertical: Bool = true,
+    contrast: Bool = false,
+    ...root: Props<Layout>,
+) {
+    let ink = with_alpha($StudioTokens.text.primary, 1.0)
+    frame(
+        size: 100%,
+        anchor: .center,
+        ...root,
+        hit: .none,
+        a11y: .decorative,
+        mask: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? .clip : .none,
+        opacity: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? 1.0 : 0.0,
+        bg: linear_gradient(
+            vertical ? 90deg : 0deg,
+            [
+                (
+                    mix_color(
+                        ink,
+                        #00000000,
+                        clamp(0.0, (vertical ? scroll.progress_y : scroll.progress_x) * 8.0, 1.0),
+                    ),
+                    0%,
+                ),
+                (ink, 12%),
+                (ink, 88%),
+                (
+                    mix_color(
+                        ink,
+                        #00000000,
+                        clamp(
+                            0.0,
+                            (1.0 - (vertical ? scroll.progress_y : scroll.progress_x)) * 8.0,
+                            1.0,
+                        ),
+                    ),
+                    100%,
+                ),
+            ],
+        ),
+    ) {
+        when !vertical && .rtl { transform: { scale_x: -1.0 } }
+    }
+}
+
 export enum StudioScrollOrientation { Horizontal, Vertical, Both }
 
 export enum StudioScrollVisibility { Overlay, Always, Hover, Scrolling }
@@ -38,27 +88,29 @@ export component StudioScrollArea(
     reverse: Bool = false,
     content_padding: Length = 0dp,
     overscroll: StudioOverscroll = .Contain,
+    scroll_bounce: ScrollBounce? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ScrollArea {
-    stack(
+    stack &chrome(
         key: "studio_scroll_area",
         w: 100%,
         h: 240dp,
         skin: StudioPaneTypography,
         ...root,
+        isolation: .isolate,
         visibility: visibility == .Always ? "always" : visibility == .Scrolling ? "scrolling" : "hover",
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
-    ) {
+    ) @scroll_scope @portal_host(space: .local, clip: .panel, modal: .local) {
         // Hosts can supply the native viewport itself to keep virtual adapters
         // and collection parts on their original scroll owner.
-        slot viewport(part: viewport) {
+        slot viewport(handle: &viewport, part: viewport) {
             scroll_view(
                 key: "studio_scroll_area_viewport",
                 w: 100%,
                 h: 100%,
-                skin: StudioScrollViewportSkin,
                 axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
                 overscroll: overscroll == .Contain ? .contain : .propagate,
+                scroll_bounce: scroll_bounce,
                 align_x: .stretch,
                 pad: content_padding,
                 a11y_label: label,
@@ -75,9 +127,25 @@ export component StudioScrollArea(
                 }
             }
         }
+        StudioScrollEdgeFade(
+            key: "studio_scroll_area_fade_y",
+            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
+        )
+        StudioScrollEdgeFade(
+            key: "studio_scroll_area_fade_x",
+            vertical: false,
+            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
+        )
         slot empty(part: empty) {
             col(display: .none)
         }
+        frame(
+            key: "studio_scroll_area_focus",
+            size: 100%,
+            hit: .none,
+            a11y: .decorative,
+            skin: StudioScrollViewportSkin,
+        ) @portal(to: &chrome) @visual_from(&viewport, .focus_visible)
         if orientation != .Horizontal {
             frame(
                 key: "studio_scroll_area_track",
@@ -86,7 +154,15 @@ export component StudioScrollArea(
                 anchor: .top_end,
                 hit: .opaque,
                 skin: StudioScrollTrackSkin,
-            ) as export part vertical_track: Skin<Paint> {
+            )
+                as export part vertical_track: Skin<Paint>
+                @portal(to: &chrome)
+                @anchor_to(
+                    &viewport,
+                    placement: .end_top,
+                    gap: -$StudioTokens.scrollbar.track_width,
+                    collision: .none,
+                ) {
                 frame(
                     key: "studio_scroll_area_thumb",
                     w: $StudioTokens.scrollbar.thumb_width,
@@ -105,7 +181,15 @@ export component StudioScrollArea(
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: StudioScrollTrackSkin,
-            ) as export part horizontal_track: Skin<Paint> {
+            )
+                as export part horizontal_track: Skin<Paint>
+                @portal(to: &chrome)
+                @anchor_to(
+                    &viewport,
+                    placement: .bottom_start,
+                    gap: -$StudioTokens.scrollbar.track_width,
+                    collision: .none,
+                ) {
                 frame(
                     key: "studio_scroll_area_horizontal_thumb",
                     w: $StudioTokens.scrollbar.min_thumb_length,
