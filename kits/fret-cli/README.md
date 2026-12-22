@@ -2,6 +2,23 @@
 
 Install the `fret` developer CLI from a Fret checkout with `cargo install --path kits/fret-cli`.
 
+## Install the official skills offline
+
+```sh
+fret skill list
+fret skill list --format json
+fret skill export fret-authoring --out .agents/skills
+fret skill export --all --out .agents/skills
+fret skill export --all --out .agents/skills --check
+```
+
+Each skill installs under `<out>/<name>/` with its references. The CLI embeds
+both skills, including the component craft checklist. No checkout or network
+is required. Repeat exports leave identical files alone. A modified file stops
+the export before any writes. Review local edits before using `--force` to
+replace them. In CI, `--check` lists missing or changed files and exits nonzero
+without writing. Unrelated files are left alone.
+
 ## Check, document, and preview
 
 ```sh
@@ -70,15 +87,16 @@ registrations for static structure and reports limits for behavior supplied by y
 
 ## Patch a workspace
 
-Save this Native source as `hud.fret`.
+Save this module as `hud.fret`.
 
 ```fret
 @fret(1)
 
 state selected: Bool = false
 export component GameHud() {
-    row &boost(w: 160dp, h: 36dp, role: .button, a11y_label: selected ? "Boost armed" : "Arm boost") {
-        on press => set selected = !selected
+    button &boost(w: 160dp, h: 36dp, align_y: .center, a11y_label: selected ? "Boost armed" : "Arm boost") {
+        on click => set selected = !selected
+        text(selected ? "Boost armed" : "Arm boost", selectable: false, truncate: true)
     }
 }
 ```

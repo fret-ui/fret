@@ -8,7 +8,7 @@ pinned schema with `fret check <file.fret> --schema-json`.
 - Start each module with `@fret(1)` and place it under an exact lowercase
   `fret.toml`. Use the manifest's dependency names and `[exports]` paths. Add
   `--builtin` when resolving official `@fret_ui/*` packages with the v1 CLI.
-- Use `row`, `col`, `flow`, `grid`, `stack`, and `frame` with one `w`/`h` size
+- Use `row`, `col`, `flow`, `grid`, `grid_lanes`, `stack`, and `frame` with one `w`/`h` size
   slot per axis. Bound scroll viewports and keep eager loops keyed by stable
   identity. A `@virtual` adapter supplies its own keys.
 - Use typed `tokens` and `theme ... for` with lexical `@theme`. Style headless
@@ -25,13 +25,23 @@ checks and previews that need official registry imports.
 
 ```sh
 fret fmt path/to/module.fret --check
-fret check path/to/module.fret --deny-warnings
+fret check --list-lints
+fret check --explain dead_press_on_primitive
+fret check path/to/module.fret -D dead_press_on_primitive --deny-warnings
 fret preview path/to/module.fret --check --backend cpu
 ```
 
-In the Fret source checkout, `cargo nextest run -p fret-compiler --test registries -E 'test(/^(skill_examples|ai_eval_references)::/)'`
-checks frozen examples through the compiler and loader APIs. In that checkout,
-`docs/plans/23-fret-v1-cutover.md` tracks CLI and runtime integration.
+Install offline with `fret skill export --all --out .agents/skills`. Append
+`--check` to verify parity. Keep `@flip` on nodes outside skins and choreography.
+Scope sibling edge fades with `@scroll_scope`. Route `t(...)` by package `domain`
+through `Localizer` and check `fret l10n extract path/to/module.fret --format json`.
+
+Run both gates in the Fret source checkout.
+
+```sh
+cargo nextest run -p fret-compiler --test registries -E 'test(/^skill_examples::/)'
+cargo nextest run --manifest-path kits/Cargo.toml -p fret-cli --test skill_sync
+```
 
 For typed patches, follow the edit and publication contract in the Fret
 checkout's `docs/adr/0024-validated-tooling.md`. If using MCP, launch

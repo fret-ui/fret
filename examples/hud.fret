@@ -54,9 +54,9 @@ skin HudSkill {
     font_size: $chrome.font.skill
     text_align: .center
     when .hover { bg: $chrome.surface.skill_hover }
-    when .pressed { bg: $chrome.surface.skill_pressed }
     when .focused { border_color: $HudTokens.accent }
     when .focus_visible { bg: $HudTokens.focus }
+    when .pressed { bg: $chrome.surface.skill_pressed }
 }
 
 skin CrewNote {
@@ -72,7 +72,6 @@ skin CrewNote {
 }
 
 skin LogLine {
-    h: 18px
     font_size: $chrome.font.xs
     color: $HudTokens.muted
 }
@@ -98,30 +97,35 @@ export component PlayerHud() {
                 },
             },
         ) {
-            text(
-                "ORBITAL STATION / 07",
-                h: 20px,
-                font_size: $chrome.font.kicker,
-                color: $HudTokens.accent,
-            )
-            text &title(
-                "Field operations",
-                key: "title",
-                h: 44px,
-                font_size: $chrome.font.title,
-                font_weight: 700,
-            )
+            row(h: 20px, align_y: .center) {
+                text(
+                    "ORBITAL STATION / 07",
+                    font_size: $chrome.font.kicker,
+                    color: $HudTokens.accent,
+                )
+            }
+            row(h: 44px, align_y: .center) {
+                text &title(
+                    "Field operations",
+                    key: "title",
+                    font_size: $chrome.font.title,
+                    font_weight: 700,
+                )
+            }
             row(h: 128px, gap: 20px, align_y: .center) {
                 frame &cooldown(key: "cooldown", w: 128px, h: 128px, hit: .none)
                     @material("hud_glow.wgsl")
                 col(w: 1fr, gap: 6px) {
-                    text(
-                        "SYSTEM COOLDOWN",
-                        h: 24px,
-                        font_size: $chrome.font.body,
-                        color: $HudTokens.muted,
-                    )
-                    text(status, h: 30px, color: $HudTokens.accent, font_size: $chrome.font.status)
+                    row(h: 24px, align_y: .center) {
+                        text(
+                            "SYSTEM COOLDOWN",
+                            font_size: $chrome.font.body,
+                            color: $HudTokens.muted,
+                        )
+                    }
+                    row(h: 30px, align_y: .center) {
+                        text(status, color: $HudTokens.accent, font_size: $chrome.font.status)
+                    }
                 }
             }
             row &upper(key: "upper", gap: 12px) {
@@ -153,10 +157,18 @@ export component PlayerHud() {
                     bg: $chrome.surface.field,
                     radius: $chrome.radius.sm,
                 ) {
-                    text("08:41  Dock link established", skin: LogLine)
-                    text("08:43  Shield array online", skin: LogLine)
-                    text("08:46  Pulse reactor charged", skin: LogLine)
-                    text("08:49  Sweep complete", skin: LogLine)
+                    row(h: 18px, align_y: .center) {
+                        text("08:41  Dock link established", skin: LogLine)
+                    }
+                    row(h: 18px, align_y: .center) {
+                        text("08:43  Shield array online", skin: LogLine)
+                    }
+                    row(h: 18px, align_y: .center) {
+                        text("08:46  Pulse reactor charged", skin: LogLine)
+                    }
+                    row(h: 18px, align_y: .center) {
+                        text("08:49  Sweep complete", skin: LogLine)
+                    }
                 }
                 text_input &note(
                     key: "note",
@@ -165,7 +177,9 @@ export component PlayerHud() {
                     value <=> crew_note using .enter,
                 )
             }
-            text("Arrows / D-pad     Enter / A     F2 Theme     F12 Inspector", skin: LogLine)
+            row(h: 18px, align_y: .center) {
+                text("Arrows / D-pad     Enter / A     F2 Theme     F12 Inspector", skin: LogLine)
+            }
         }
     }
 }

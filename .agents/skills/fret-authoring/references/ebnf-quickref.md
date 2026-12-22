@@ -28,7 +28,7 @@ The first non-trivia line of every module is exclusively `@fret(1)` (optional UT
 | Component & control wrap | `export component Btn(label: String, ...root: Props<Layout, Paint>) wraps headless::Button { event press(); row &r(w: .fit, h: 36dp, ...root) as export part bg: Skin<Paint> { text(label) } }` |
 | Slots & partial fills | `slot control(id: String, disabled: Bool)`; non-relaying callers may omit binders (`fill control { ... }`) or select a named subset (`fill control(id: my_id) { ... }`); positional binders and `relay: true` require full payload arity; empty `fill control()` emits `E410` |
 
-## Six Layout Topologies & Single-Slot `Size`
+## Seven Layout Topologies & Single-Slot `Size`
 
 | Primitive | Layout Semantics |
 |---|---|
@@ -36,12 +36,15 @@ The first non-trivia line of every module is exclusively `@fret(1)` (optional UT
 | `col` | Vertical flex container |
 | `flow` | Wrapping horizontal/vertical flow container |
 | `grid` | Explicit track grid (`cols: [240dp, 1fr]`, `rows: [...]`) |
+| `grid_lanes` | Masonry tracks with `dense` and `fit_tolerance` |
 | `stack` | 1×1 overlaid grid container (`anchor: .center | .top | ...`) |
 | `frame` | Single-child styled/clipping 1×1 grid frame |
 
 - **Display mode**: `display: .auto | .none | .contents` (never `.flex`/`.grid`).
 - **Single-slot sizing**: `w: 240dp`, `w: .fit`, `w: .fill`, `w: 1fr`, `w: 50%`, `w: .split_lead`, `w: clamp(180dp, 24%, 420dp)`, `w: 100% - 16dp` (cross-unit `Length` expressions compile directly into `CalcPool`; there is no `calc(...)` function).
-- **17 parenthesized `@` directives** (unknown `@foo` -> `E108`; `@fret(1)` is the module header and `@mod override` is a top-level declaration): `@virtual`, `@container`, `@portal_host`, `@portal`, `@anchor_to`, `@attach_to`, `@visual_from`, `@theme`, `@transition`, `@animation`, `@focus`, `@input_seat`, `@material`, `@shortcut`, `@bounded`, `@deprecated`, `@story` (see Appendix A in `docs/fret-language-spec.md`).
+- **19 `@` directives** (unknown `@foo` -> `E108`; `@fret(1)` is the module header and `@mod override` is a top-level declaration): `@virtual`, `@container`, `@scroll_scope`, `@flip`, `@portal_host`, `@portal`, `@anchor_to`, `@attach_to`, `@visual_from`, `@theme`, `@transition`, `@animation`, `@focus`, `@input_seat`, `@material`, `@shortcut`, `@bounded`, `@deprecated`, `@story` (see Appendix A in `docs/fret-language-spec.md`).
+
+`@scroll_scope` accepts optional empty parentheses and bounds scroll queries. `@flip` requires a duration on a node outside `skin`, excludes enter/exit/keep/infinite and choreography, and snaps under reduced motion.
 
 ## `fret.toml` & `[lints]`
 

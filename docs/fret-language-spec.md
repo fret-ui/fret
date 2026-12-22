@@ -332,9 +332,11 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
 
 ---
 
-## 2. Six Unique Topology Primitives, Native RTL, Closed Enums, and Single-Slot `Size` Algebra
+<a id="2-six-unique-topology-primitives-native-rtl-closed-enums-and-single-slot-size-algebra"></a>
 
-### 2.1 Six Layout Containers (Native RTL + `DisplayMode` / `OverflowMode` / `HitMode` + `aspect_ratio`)
+## 2. Seven Unique Topology Primitives, Native RTL, Closed Enums, and Single-Slot `Size` Algebra
+
+### 2.1 Seven Layout Containers (Native RTL + `DisplayMode` / `OverflowMode` / `HitMode` + `aspect_ratio`)
 
 - **Writing direction `direction: .ltr | .rtl` and `taffy 0.16.1` per-node native RTL contract**:
   - Logical writing direction is formally named **`direction: .ltr | .rtl`** (completely decoupled from `flow`'s axis `dir: .row | .col`; governed by `Layout` capability). The root default comes from `ViewportMetrics.direction` (exposed via Fret's own thin `Direction { Ltr, Rtl }` enum with zero `taffy::*` leakage) and inherits via `NodeFlags::IS_RTL` along the **lexical ownership subtree** (naturally covering mounted `@portal` overlays while allowing local `direction: .ltr` islands for code, file paths, or numbers inside RTL UIs).

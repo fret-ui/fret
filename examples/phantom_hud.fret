@@ -103,7 +103,6 @@ action phantom_pause() = "phantom.pause"
 action phantom_ultimate() = "phantom.ultimate"
 
 skin RiftMicro {
-    h: 18px
     color: $rift.dim
     font_size: $rift.font.micro
     font_weight: 700
@@ -284,12 +283,16 @@ export component PhantomHud() {
         }
         render_slot(key: "arena", id: 8, hit: .none, w: .fill, h: 100% - 266px, offset_y: 138px)
         col(w: 535px, h: 105px, hit: .none, offset_x: 39px, offset_y: 23px) {
-            text(
-                "BREACH DIVISION       /       THE CINDER VAULT",
-                color: $rift.amber,
-                skin: RiftMicro,
-            )
-            text &title("PHANTOM // RIFT", key: "title", h: 76px, skin: RiftTitle)
+            row(h: 18px, align_y: .center) {
+                text(
+                    "BREACH DIVISION       /       THE CINDER VAULT",
+                    color: $rift.amber,
+                    skin: RiftMicro,
+                )
+            }
+            row(h: 76px, align_y: .center) {
+                text &title("PHANTOM // RIFT", key: "title", skin: RiftTitle)
+            }
         }
         col &status(
             key: "status",
@@ -305,7 +308,9 @@ export component PhantomHud() {
             color_matrix: hud_filter,
             rotate: -3deg,
         ) {
-            text("VESPER  /  RIFT OPERATIVE", color: $rift.amber, skin: RiftMicro)
+            row(h: 18px, align_y: .center) {
+                text("VESPER  /  RIFT OPERATIVE", color: $rift.amber, skin: RiftMicro)
+            }
             row(h: 19px, gap: 8px, align_y: .center) {
                 text("HP", w: 26px, color: $rift.paper, skin: RiftMicro)
                 frame(w: 143px, skin: RiftMeter) {
@@ -329,16 +334,19 @@ export component PhantomHud() {
             }
         }
         col(w: 206px, h: 101px, hit: .none, offset_x: 36px, offset_y: 158px) {
-            text("ENGAGEMENT / 04", color: $rift.amber, skin: RiftMicro)
-            text(
-                "CORE SENTINEL",
-                h: 34px,
-                font_size: $rift.font.sentinel,
-                font_style: .italic,
-                font_weight: 800,
-                color: $rift.paper,
-                text_effect: "shake(0.45, 12)",
-            )
+            row(h: 18px, align_y: .center) {
+                text("ENGAGEMENT / 04", color: $rift.amber, skin: RiftMicro)
+            }
+            row(h: 34px, align_y: .center) {
+                text(
+                    "CORE SENTINEL",
+                    font_size: $rift.font.sentinel,
+                    font_style: .italic,
+                    font_weight: 800,
+                    color: $rift.paper,
+                    text_effect: "shake(0.45, 12)",
+                )
+            }
             frame(w: 150px, h: 3px, bg: $rift.sentinel_track) {
                 frame(w: sentinel_bar, bg: $rift.red, h: .fill)
             }
@@ -367,7 +375,9 @@ export component PhantomHud() {
             offset_y: -34px,
             color_matrix: hud_filter,
         ) {
-            text("FIELD COMMANDS", color: $rift.amber, hit: .none, skin: RiftMicro)
+            row(h: 18px, align_y: .center, hit: .none) {
+                text("FIELD COMMANDS", color: $rift.amber, skin: RiftMicro)
+            }
             row(gap: 6px, h: 40px, hit: .passthrough) {
                 button &strike(
                     key: "strike",
@@ -420,37 +430,42 @@ export component PhantomHud() {
                     )
                 }
                 col(w: 171px) {
-                    text(skill_label, color: $rift.amber, skin: RiftMicro)
-                    text(cooldown_label, h: 20px, font_size: $rift.font.cooldown)
+                    row(h: 18px, align_y: .center) {
+                        text(skill_label, color: $rift.amber, skin: RiftMicro)
+                    }
+                    row(h: 20px, align_y: .center) {
+                        text(cooldown_label, font_size: $rift.font.cooldown)
+                    }
                 }
             }
             RiftCharge()
-            text &charge_prompt(
-                charge_prompt_text,
-                key: "charge-prompt",
-                hit: .none,
-                skin: RiftMicro,
-            )
+            row(h: 18px, align_y: .center, hit: .none) {
+                text &charge_prompt(charge_prompt_text, key: "charge-prompt", skin: RiftMicro)
+            }
         }
-        text &input_prompt(
-            input_prompt_text,
-            key: "input-prompt",
+        row(
             h: 17px,
+            align_y: .center,
             hit: .none,
             anchor: .bottom_start,
             offset_x: 40px,
             offset_y: -10px,
-            skin: RiftMicro,
-        )
-        text(
-            $env.prefers_reduced_motion ? "MOTION OFF  /  M TO TOGGLE" : "MOTION ON  /  M TO TOGGLE",
+        ) {
+            text &input_prompt(input_prompt_text, key: "input-prompt", skin: RiftMicro)
+        }
+        row(
             h: 17px,
+            align_y: .center,
             hit: .none,
             anchor: .bottom_end,
             offset_x: -51px,
             offset_y: -10px,
-            skin: RiftMicro,
-        )
+        ) {
+            text(
+                $env.prefers_reduced_motion ? "MOTION OFF  /  M TO TOGGLE" : "MOTION ON  /  M TO TOGGLE",
+                skin: RiftMicro,
+            )
+        }
         if dialogue {
             stack &transmission(
                 key: "transmission",
@@ -475,7 +490,9 @@ export component PhantomHud() {
                     image(portrait_texture, w: 100%, h: 100%, hit: .none)
                 }
                 col(w: 328px, h: 93px, gap: 5px, offset_x: 135px, offset_y: 15px) {
-                    text("VESPER  /  OPEN CHANNEL", color: $rift.amber, skin: RiftMicro)
+                    row(h: 18px, align_y: .center) {
+                        text("VESPER  /  OPEN CHANNEL", color: $rift.amber, skin: RiftMicro)
+                    }
                     text &dialogue_copy(
                         line,
                         key: "dialogue-copy",
@@ -540,17 +557,15 @@ export component PhantomHud() {
                         offset_y: 6px,
                         hit: .none,
                     )
-                    text &cutin_title(
-                        "RIFT // SEVERED",
-                        key: "cutin-title",
-                        w: 580px,
-                        h: 82px,
-                        color: $rift.amber,
-                        offset_x: 133px,
-                        offset_y: 86px,
-                        text_effect: "jitter(1.2, 10)",
-                        skin: RiftTitle,
-                    )
+                    row(h: 82px, align_y: .start, w: 580px, offset_x: 133px, offset_y: 86px) {
+                        text &cutin_title(
+                            "RIFT // SEVERED",
+                            key: "cutin-title",
+                            color: $rift.amber,
+                            text_effect: "jitter(1.2, 10)",
+                            skin: RiftTitle,
+                        )
+                    }
                     image(mask_texture, w: .fill, h: .fill, blend_mode: .dst_in, hit: .none)
                 }
             }

@@ -112,6 +112,23 @@ fn examples_compile() {
                 read(&root.join("examples").join(HUD_THEME)),
             );
         }
+        if entry == "sandbox_hud.fret" {
+            manifest.push_str("\n[i18n]\ncanonical = 'locales/en.ftl'\n");
+            // Pin the host message contract independently of the sandbox renderer.
+            package.insert_text(
+                "example/locales/en.ftl",
+                "hud-title = Flight systems
+hud-recharging = Recharging
+hud-ready = Pulse ready
+hud-pulse = Emit pulse
+hud-theme = Change theme
+hud-locale = עברית
+hud-cover = Move occluder
+hud-input = D-pad + A  /  Arrows + Enter
+hud-preview = Scene viewport
+",
+            );
+        }
         if entry == "editor.fret" {
             manifest.push_str(
                 "\n[dependencies]\n\"@fret_ui/studio\" = { path = \"../registries/fret-ui-studio\" }\n\"@fret_ui/app\" = { path = \"../registries/fret-ui-app\" }\n",
@@ -126,6 +143,9 @@ fn examples_compile() {
                 }
             }
         }
+        if entry == "hud.fret" {
+            manifest.push_str("\n[lints]\npressed_shadowed_by_state = 'deny'\n");
+        }
         package.insert_text("example/fret.toml", manifest);
 
         let output = compile_package(&package, "example", None, &options);
@@ -135,10 +155,6 @@ fn examples_compile() {
                     && matches!(
                         (entry, diagnostic.code.as_str()),
                         ("editor.fret", "positional_slot_fill_cross_package")
-                            | (
-                                "hud.fret" | "phantom_hud.fret" | "sandbox_hud.fret",
-                                "fixed_height_text_leaf"
-                            )
                     )
             })
         }) else {

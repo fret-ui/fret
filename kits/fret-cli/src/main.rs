@@ -17,6 +17,7 @@ mod mcp;
 mod patch;
 mod preview;
 mod semver_check;
+mod skill;
 mod skin;
 mod theme;
 mod tokens;
@@ -83,6 +84,7 @@ fn main() -> ExitCode {
         Some("patch") => patch::run(args),
         Some("preview") => preview::run(args),
         Some("audit-layout") => audit_layout::run(args),
+        Some("skill") => skill::run(args),
         Some("skin") => skin::run(args),
         Some("theme") => theme::run(args),
         Some("tokens") => tokens_command(args),
@@ -135,6 +137,7 @@ fn print_help() {
         author::DOCS_USAGE,
         preview::USAGE,
         audit_layout::USAGE,
+        skill::USAGE,
         skin::USAGE,
         theme::USAGE,
         patch::USAGE,

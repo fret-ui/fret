@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
@@ -11,11 +11,10 @@ use fret_tooling::syntax::{
 };
 use serde_json::{Value, json};
 
-const SKILL: &str = include_str!("../../../.agents/skills/fret-authoring/SKILL.md");
-const BEST_PRACTICES: &str =
-    include_str!("../../../.agents/skills/fret-authoring/references/best-practices.md");
-const QUICKREF: &str =
-    include_str!("../../../.agents/skills/fret-authoring/references/ebnf-quickref.md");
+const SKILL: &str = include_str!("../skills/fret-authoring/SKILL.md");
+const BEST_PRACTICES: &str = include_str!("../skills/fret-authoring/references/best-practices.md");
+const QUICKREF: &str = include_str!("../skills/fret-authoring/references/ebnf-quickref.md");
+const RECIPES: &str = include_str!("../skills/fret-authoring/references/recipes.md");
 const CLI_README: &str = include_str!("../README.md");
 const ROUTING_SNIPPET: &str = include_str!("../../../docs/ai/AGENTS-snippet.md");
 const COOKBOOK: &str = include_str!("../../../docs/custom-controls-cookbook.md");
@@ -87,7 +86,14 @@ fn fret_json(dir: &Path, args: &[&str]) -> Value {
 }
 
 fn check(dir: &Path, file: &str) {
-    let args = ["check", file, "--builtin", "--deny-warnings"];
+    let args = [
+        "check",
+        file,
+        "--builtin",
+        "-D",
+        "dead_press_on_primitive",
+        "--deny-warnings",
+    ];
     let output = fret(dir, &args).output().unwrap();
     stdout(&output, &args);
 }
@@ -146,7 +152,11 @@ fn exported_entry(source: &str) -> Option<String> {
 
 #[test]
 fn authoring_skill_and_best_practices_fret_blocks_check_and_preview_cleanly() {
-    for (doc_name, doc) in [("SKILL.md", SKILL), ("best-practices.md", BEST_PRACTICES)] {
+    for (doc_name, doc) in [
+        ("SKILL.md", SKILL),
+        ("best-practices.md", BEST_PRACTICES),
+        ("recipes.md", RECIPES),
+    ] {
         let blocks = fenced_blocks(doc, "fret");
         assert!(
             !blocks.is_empty(),
@@ -157,8 +167,19 @@ fn authoring_skill_and_best_practices_fret_blocks_check_and_preview_cleanly() {
             let stem = doc_name.to_ascii_lowercase().replace(['.', '-'], "_");
             let file = format!("{stem}_{}.fret", index + 1);
             fs::write(dir.path().join(&file), source).unwrap();
-            let entry = exported_entry(source);
-            let mut check_args = vec!["check", &file, "--builtin", "--deny-warnings"];
+            let entry = if doc_name == "SKILL.md" {
+                Some("SettingsPanel".to_owned())
+            } else {
+                exported_entry(source)
+            };
+            let mut check_args = vec![
+                "check",
+                &file,
+                "--builtin",
+                "-D",
+                "dead_press_on_primitive",
+                "--deny-warnings",
+            ];
             let mut preview_args = vec![
                 "preview",
                 &file,
@@ -234,7 +255,7 @@ fn quick_reference_matches_the_live_schema() {
     );
     assert_eq!(schema["schema_version"], 1);
     let (_, section) = QUICKREF
-        .split_once("## Six Layout Topologies & Single-Slot `Size`")
+        .split_once("## Seven Layout Topologies & Single-Slot `Size`")
         .unwrap();
     let (table, _) = section.split_once("\n## ").unwrap();
     let topologies: Vec<_> = table
@@ -245,7 +266,23 @@ fn quick_reference_matches_the_live_schema() {
                 .map(|(name, _)| name)
         })
         .collect();
-    assert_eq!(topologies, ["row", "col", "flow", "grid", "stack", "frame"]);
+    assert_eq!(
+        topologies,
+        ["row", "col", "flow", "grid", "grid_lanes", "stack", "frame"]
+    );
+    let directives = table
+        .lines()
+        .find(|line| line.starts_with("- **19 `@` directives"))
+        .unwrap();
+    let names: std::collections::BTreeSet<_> = directives
+        .split_once("): ")
+        .unwrap()
+        .1
+        .split('`')
+        .filter(|name| name.starts_with('@'))
+        .collect();
+    assert_eq!(names.len(), 19);
+    assert!(names.contains("@scroll_scope") && names.contains("@flip"));
     for topology in topologies {
         assert_eq!(named(&schema["tags"], topology)["package"], "fret-data");
     }
@@ -443,3 +480,92 @@ fn downstream_hud_patch_can_be_previewed_committed_and_rolled_back() {
     check(dir, "hud.fret");
     assert_boost_name(&preview(dir, "hud.fret"), "Boost armed");
 }
+
+#[test]
+fn skill_list_and_export_match_the_portable_sources() {
+    let workspace = tempfile::tempdir().unwrap();
+    let dir = workspace.path();
+    let args = ["skill", "list"];
+    let listing = fret(dir, &args).output().unwrap();
+    let human = stdout(&listing, &args);
+    let rows = fret_json(dir, &["skill", "list", "--format", "json"]);
+    assert_eq!(
+        rows,
+        json!([
+            {"name":"fret-authoring", "file_count":5},
+            {"name":"fret-component-craft", "file_count":2}
+        ])
+    );
+    let args = ["skill", "export", "--all", "--out", "installed"];
+    stdout(&fret(dir, &args).output().unwrap(), &args);
+    for row in rows.as_array().unwrap() {
+        let name = row["name"].as_str().unwrap();
+        assert!(human.contains(name));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.agents/skills")
+            .join(name);
+        let mut files = vec![PathBuf::from("SKILL.md")];
+        for entry in fs::read_dir(root.join("references")).unwrap() {
+            let file = entry.unwrap().path();
+            if file.extension().is_some_and(|ext| ext == "md") {
+                files.push(file.strip_prefix(&root).unwrap().to_owned());
+            }
+        }
+        assert_eq!(row["file_count"], files.len());
+        for file in files {
+            let actual = fs::read(dir.join("installed").join(name).join(&file)).unwrap();
+            assert!(
+                actual == fs::read(root.join(&file)).unwrap(),
+                "stale CLI copy of {name}/{}",
+                file.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn skill_export_preflights_changes_and_check_never_writes() {
+    let workspace = tempfile::tempdir().unwrap();
+    let dir = workspace.path();
+    let run = |flags: &[&str]| {
+        fret(
+            dir,
+            &["skill", "export", "fret-authoring", "--out", "skills"],
+        )
+        .args(flags)
+        .output()
+        .unwrap()
+    };
+    let missing = run(&["--check"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing"));
+    assert!(!dir.join("skills").exists());
+    for flags in [&[][..], &[], &["--check"]] {
+        stdout(&run(flags), flags);
+    }
+    assert!(!dir.join("skills/fret-component-craft").exists());
+    let root = dir.join("skills/fret-authoring");
+    let recipe = root.join("references/recipes.md");
+    fs::write(&recipe, "user edits").unwrap();
+    let missing_reference = root.join("references/best-practices.md");
+    fs::remove_file(&missing_reference).unwrap();
+    for flags in [&[][..], &["--check"], &["--force", "--check"]] {
+        let result = run(flags);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains("modified") && error.contains("recipes.md"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&recipe).unwrap(), b"user edits");
+        assert!(!missing_reference.exists());
+    }
+    stdout(&run(&["--force"]), &["--force"]);
+    stdout(&run(&["--check"]), &["--check"]);
+    assert_eq!(fs::read(&recipe).unwrap(), RECIPES.as_bytes());
+    for invalid in ["--all", "another", "../outside"] {
+        assert!(!run(&[invalid]).status.success());
+    }
+}
+
+#[path = "skill_sync/replay.rs"]
+mod replay;

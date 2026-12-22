@@ -161,6 +161,23 @@ enum Locale {
     Hebrew,
 }
 
+// One table supplies the canonical Fluent catalog and host translations.
+const MESSAGES: &[(&str, &str, &str)] = &[
+    ("hud-title", "Flight systems", "מערכות טיסה"),
+    ("hud-recharging", "Recharging", "בטעינה"),
+    ("hud-ready", "Pulse ready", "הפעימה מוכנה"),
+    ("hud-pulse", "Emit pulse", "שגר פעימה"),
+    ("hud-theme", "Change theme", "שנה ערכת צבעים"),
+    ("hud-locale", "עברית", "English"),
+    ("hud-cover", "Move occluder", "הזז מחסום"),
+    (
+        "hud-input",
+        "D-pad + A  /  Arrows + Enter",
+        "חצים לבחירה ולחצן אישור",
+    ),
+    ("hud-preview", "Scene viewport", "תצוגת הסצנה"),
+];
+
 impl Localizer for Locale {
     fn revision(&self) -> u64 {
         u64::from(*self == Self::Hebrew)
@@ -181,20 +198,11 @@ impl Localizer for Locale {
     }
 
     fn format(&self, request: &L10nRequest<'_>, out: &mut String) -> bool {
-        let cooling = request
-            .args()
-            .any(|(name, value)| name == "cooling" && *value == UiValue::Bool(true));
-        let (en, he) = match request.key {
-            "hud.title" => ("Flight systems", "מערכות טיסה"),
-            "hud.status" if cooling => ("Recharging", "בטעינה"),
-            "hud.status" => ("Pulse ready", "הפעימה מוכנה"),
-            "hud.pulse" => ("Emit pulse", "שגר פעימה"),
-            "hud.theme" => ("Change theme", "שנה ערכת צבעים"),
-            "hud.locale" => ("עברית", "English"),
-            "hud.cover" => ("Move occluder", "הזז מחסום"),
-            "hud.input" => ("D-pad + A  /  Arrows + Enter", "חצים לבחירה ולחצן אישור"),
-            "hud.preview" => ("Scene viewport", "תצוגת הסצנה"),
-            _ => return false,
+        if request.domain != Some("sandbox_hud") {
+            return false;
+        }
+        let Some((_, en, he)) = MESSAGES.iter().find(|(id, _, _)| *id == request.key) else {
+            return false;
         };
         out.push_str(if *self == Self::Hebrew { he } else { en });
         true
@@ -282,10 +290,15 @@ fn mount_hud(
     let mut store = DataStore::new();
     let mut tree = UiTree::new();
     tree.set_cue_capacity(64);
-    let manifest = "[package]\nname = 'sandbox_hud'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[assets]\ninclude = ['assets/*.png', 'assets/sandbox/*.wav']\n";
+    let manifest = "[package]\nname = 'sandbox_hud'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[assets]\ninclude = ['assets/*.png', 'assets/sandbox/*.wav']\n[i18n]\ncanonical = 'locales/en.ftl'\n";
+    let catalog: String = MESSAGES
+        .iter()
+        .map(|(id, en, _)| format!("{id} = {en}\n"))
+        .collect();
     let files = vec![
         ("fret.toml".to_owned(), manifest.as_bytes().to_vec()),
         ("src/main.fret".to_owned(), source.as_bytes().to_vec()),
+        ("locales/en.ftl".to_owned(), catalog.into_bytes()),
         ("assets/atlas.png".to_owned(), ATLAS_PNG.to_vec()),
         ("assets/viewport.png".to_owned(), VIEWPORT_PNG.to_vec()),
         ("assets/sandbox/marker.wav".to_owned(), SILENT_WAV.to_vec()),
@@ -459,10 +472,7 @@ impl Hud {
             Locale::English => Locale::Hebrew,
             Locale::Hebrew => Locale::English,
         };
-        let (tag, dir) = match self.locale {
-            Locale::English => ("en", Direction::Ltr),
-            Locale::Hebrew => ("he", Direction::Rtl),
-        };
+        let (tag, dir) = (self.locale.locale(), self.locale.direction());
         self.store.set_localizer(Some(Box::new(self.locale)));
         self.store.set_system_locale(Some(tag), dir);
         self.layer.tree.set_root_language(dir, Some(tag.into()));
@@ -1983,6 +1993,32 @@ mod native {
     }
 
     #[cfg(test)]
+    #[test]
+    fn localized_copy_follows_catalog_changes_even_with_ltr_layout() {
+        let (mut tree, mut store, mut mounted) = mount_hud(
+            include_str!("../../../examples/sandbox_hud.fret"),
+            [MaterialId(1), MaterialId(2)],
+        )
+        .unwrap();
+        let title = find_node(&tree, mounted.root(), "title").unwrap();
+        let status = find_node(&tree, mounted.root(), "status").unwrap();
+        let cooling = store.path("hud.cooling");
+        for (locale, busy, heading, message) in [
+            (Locale::English, false, "Flight systems", "Pulse ready"),
+            (Locale::Hebrew, false, "מערכות טיסה", "הפעימה מוכנה"),
+            (Locale::Hebrew, true, "מערכות טיסה", "בטעינה"),
+            (Locale::English, true, "Flight systems", "Recharging"),
+        ] {
+            store.set_localizer(Some(Box::new(locale)));
+            store.set_system_locale(Some(locale.locale()), Direction::Ltr);
+            let _ = store.set(cooling, UiValue::Bool(busy));
+            mounted.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(tree.root_direction(), Direction::Ltr);
+            assert_eq!(tree.text_content(title).unwrap().as_str(), heading);
+            assert_eq!(tree.text_content(status).unwrap().as_str(), message);
+        }
+    }
+
     #[test]
     fn native_cues_and_rumbles_reach_two_devices_across_redraws() {
         use fret_core::HapticKind::Light;
