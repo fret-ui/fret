@@ -360,6 +360,7 @@ impl ExternalDriverRuntime {
     ) -> bool {
         let Ok(pending) = self.pending.recv_timeout(wait) else {
             if self.stopped() {
+                self.executor.release_input_denial(session);
                 self.release_clock(session);
             }
             return false;

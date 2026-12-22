@@ -88,7 +88,72 @@ pub enum DriverCommand {
         #[serde(default, with = "surface_id")]
         surface: Option<SurfaceId>,
     },
+    SetInputDenied {
+        window: u64,
+        denied: bool,
+    },
+    CaptureFrame {
+        #[serde(default, with = "surface_id")]
+        surface: Option<SurfaceId>,
+        #[serde(default)]
+        format: DriverFrameFormat,
+    },
+    RecordStart {
+        #[serde(default, with = "surface_id")]
+        surface: Option<SurfaceId>,
+        capacity: usize,
+        #[serde(default)]
+        format: DriverFrameFormat,
+    },
+    RecordStop,
+    RecordDump,
+    ReadFrame {
+        frame_id: u64,
+        #[serde(default)]
+        offset: usize,
+    },
     Shutdown,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(rename_all = "snake_case")]
+pub enum DriverFrameFormat {
+    #[default]
+    Png,
+    Rgba,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(rename_all = "snake_case")]
+pub enum DriverInputBlock {
+    InputDenied,
+    Modal,
+    FocusTrap,
+    Disabled,
+    Capture,
+    HitNone,
+    Clip,
+    Overlay,
+    PointerFilter,
+    WindowInactive,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DriverRoutingReceipt {
+    pub blocked_by: Option<DriverInputBlock>,
+    pub moved_target: bool,
+    pub clipped_target: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DriverWorkCounts {
+    pub layout_passes: u64,
+    pub text_shapes: u64,
+    pub atlas_uploads: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +227,7 @@ pub enum DriverErrorCode {
     Ambiguous,
     StaleCapture,
     ModalBlocked,
+    InputDenied,
     InvalidInput,
     MissingSurface,
     ActionRejected,
@@ -180,6 +246,10 @@ pub struct DriverResponse {
     pub error: Option<DriverErrorCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<DriverRoutingReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<DriverWorkCounts>,
 }
 
 impl Default for DriverResponse {
@@ -189,6 +259,8 @@ impl Default for DriverResponse {
             id: 0,
             error: None,
             result: None,
+            routing: None,
+            work: None,
         }
     }
 }

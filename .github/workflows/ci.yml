@@ -243,6 +243,7 @@ jobs:
         run: |
           cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host
           cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
+          cargo nextest run --locked --profile ci -p fret-host --features external-driver --test suite external_driver
           cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary
 
       - name: Enforce the 1 MiB stack budget at pure opt-level 0
@@ -419,8 +420,8 @@ jobs:
         run: |
           cargo run --locked -p fret --features host --example installed_profiler
           FRET_REQUIRE_GPU=1 cargo test --locked -p fret-host --test engine_embedding_contract
-          cargo test --locked -p fret-wgpu --test pixel_tests
-          cargo test --locked -p fret-wgpu --features vello --test vello_layer
+          cargo test --locked -p fret-wgpu --test pixel_tests --test small_text_calibration --test worldspace_dolly
+          cargo test --locked -p fret-wgpu --features vello --test vello_layer --test vector_backend_calibration
           cargo test --locked -p fret-driver --lib
           cargo test --locked --manifest-path ffi/fret-ffi/tests/gpu/Cargo.toml --test packet
 

@@ -1548,6 +1548,7 @@ pub(crate) struct LayoutState {
     deferring_sticky_offsets: bool,
     feedback_revision: u64,
     settled_revision: u64,
+    layout_passes: u64,
     geometry_revision: u64,
     placement_metrics_revision: u64,
     relative: FxHashMap<NodeId, UnitFlags>,
@@ -3476,7 +3477,7 @@ fn layout_surface(
             tree.publish_resizes(scope);
         }
         if solved {
-            tree.track_observation(|stats| stats.layout_passes += 1);
+            tree.record_layout_pass();
         }
         tree.settle_shared_element_arrivals(|tree, id| {
             scope.includes(&tree.layout.nodes, &tree.layers, id)
@@ -3623,7 +3624,7 @@ fn layout_surface(
     tree.publish_resizes(scope);
     tree.reconcile_active_pointer_hover();
     if solved {
-        tree.track_observation(|stats| stats.layout_passes += 1);
+        tree.record_layout_pass();
     }
 }
 

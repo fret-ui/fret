@@ -1507,6 +1507,17 @@ impl UiTree {
         self.clip_in_surface_except(id, |_| false)
     }
 
+    /// Tests a surface point against the clips applied along a live node's paint route.
+    pub fn point_passes_clips(&self, id: NodeId, point: [f32; 2]) -> bool {
+        self.visit_clip_contours(
+            id,
+            true,
+            |_| false,
+            |contour, world| contour.contains(world.unproject(point)?).then_some(()),
+        )
+        .is_some()
+    }
+
     pub(crate) fn clip_in_surface_except(
         &self,
         id: NodeId,

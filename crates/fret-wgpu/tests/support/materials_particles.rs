@@ -578,6 +578,7 @@ fn trace_attributes_each_emitted_draw_boundary_and_preserves_overlap_order() {
         stats.with(|stats| {
             stats.instance_upload_bytes = 0;
             stats.atlas_upload_bytes = 0;
+            stats.atlas_uploads = 0;
         })
     );
     let pixels = render_pixels(

@@ -466,3 +466,82 @@ pub(super) fn unacquired_gpu_redraw_skips_admission_until_texture_is_ready(
         [Flush, Layout, Prepare, Layout, Extract, Prepare, Record]
     );
 }
+
+#[cfg(all(feature = "backend-wgpu", feature = "external-driver"))]
+pub(super) fn external_driver_captures_occluded_and_minimized_windows(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    use crate::automation::{
+        DriverCommand, DriverFrameFormat, DriverRequest, ExternalDriverExecutor,
+    };
+    use crate::session::{HostBackend, HostConfig, HostSession};
+    use fret_render::Color;
+    use winit::dpi::PhysicalSize;
+
+    let mut ui = button();
+    let text = ui
+        .tree
+        .spawn(NodeKind::Text("Offscreen".into()), NodeStyle::default());
+    ui.tree.append_child(ui.root, text).unwrap();
+    let config = HostConfig {
+        backend: HostBackend::Wgpu,
+        clear_color: Color::from_srgb8(19, 31, 47, 255),
+        ..HostConfig::new("Fret offscreen capture regression", 160, 96)
+    };
+    let session = HostSession::new(config, ui);
+    let mut host = Driver::open_native_test_window(session, (), events, proxy);
+    let mut executor = ExternalDriverExecutor::default();
+    let send = |host: &mut Driver<()>, executor: &mut ExternalDriverExecutor, command| {
+        let response = executor.execute_live(host, events, DriverRequest::new(command));
+        assert_eq!(response.error, None, "{response:?}");
+        response.result.unwrap()
+    };
+    let denied = |denied| DriverCommand::SetInputDenied {
+        window: PRIMARY.0,
+        denied,
+    };
+    let activity = |host: &Driver<()>| host.session.surfaces[&SURFACE].0.tree.input_activity();
+    send(&mut host, &mut executor, denied(true));
+    let before_input = activity(&host);
+    host.native_test_move(events, [5.0, 5.0]);
+    host.native_test_button(events, ElementState::Pressed);
+    host.native_test_button(events, ElementState::Released);
+    assert_eq!(activity(&host), before_input);
+    send(&mut host, &mut executor, denied(false));
+
+    let window = host.session.windows.get_mut(&PRIMARY).unwrap();
+    window.reveal();
+    let acquires = window.gpu_acquires;
+    host.native_test_event(events, PRIMARY, WindowEvent::Occluded(true));
+    assert!(host.session.windows[&PRIMARY].occluded);
+    let capture = || DriverCommand::CaptureFrame {
+        surface: None,
+        format: DriverFrameFormat::Rgba,
+    };
+    let first = send(&mut host, &mut executor, capture());
+    assert!(first["work"]["atlas_uploads"].as_u64().unwrap() > 0);
+    assert_eq!(host.session.windows[&PRIMARY].gpu_acquires, acquires);
+
+    host.session.windows[&PRIMARY].window.set_minimized(true);
+    host.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::SurfaceResized(PhysicalSize::new(0, 0)),
+    );
+    let second = send(&mut host, &mut executor, capture());
+    for field in ["width", "height", "bytes", "clock_ns"] {
+        assert_eq!(first[field], second[field]);
+    }
+    assert_eq!(second["work"]["atlas_uploads"], 0);
+    let pixels = send(
+        &mut host,
+        &mut executor,
+        DriverCommand::ReadFrame {
+            frame_id: second["frame_id"].as_u64().unwrap(),
+            offset: second["bytes"].as_u64().unwrap() as usize - 4,
+        },
+    );
+    assert_eq!(pixels["data"], "131f2fff");
+    assert_eq!(host.session.windows[&PRIMARY].gpu_acquires, acquires);
+}

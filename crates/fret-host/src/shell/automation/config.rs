@@ -4,6 +4,9 @@ pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 pub const MAX_QUEUED_REQUESTS: usize = 64;
 pub const MAX_ADVANCE_MS: u64 = 60_000;
 pub const MAX_SETTLE_STEPS: u32 = 256;
+pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_RECORDING_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_RECORDING_FRAMES: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -32,6 +35,9 @@ pub struct ExternalDriverLimits {
     pub queued_requests: usize,
     pub advance_ms: u64,
     pub settle_steps: u32,
+    pub frame_bytes: usize,
+    pub recording_bytes: usize,
+    pub recording_frames: usize,
 }
 
 impl Default for ExternalDriverLimits {
@@ -41,6 +47,9 @@ impl Default for ExternalDriverLimits {
             queued_requests: MAX_QUEUED_REQUESTS,
             advance_ms: MAX_ADVANCE_MS,
             settle_steps: MAX_SETTLE_STEPS,
+            frame_bytes: MAX_FRAME_BYTES,
+            recording_bytes: MAX_RECORDING_BYTES,
+            recording_frames: MAX_RECORDING_FRAMES,
         }
     }
 }
@@ -62,6 +71,15 @@ impl ExternalDriverLimits {
                 .settle_steps
                 .min(other.settle_steps)
                 .min(MAX_SETTLE_STEPS),
+            frame_bytes: self.frame_bytes.min(other.frame_bytes).min(MAX_FRAME_BYTES),
+            recording_bytes: self
+                .recording_bytes
+                .min(other.recording_bytes)
+                .min(MAX_RECORDING_BYTES),
+            recording_frames: self
+                .recording_frames
+                .min(other.recording_frames)
+                .min(MAX_RECORDING_FRAMES),
         }
     }
 }
@@ -192,12 +210,18 @@ fn tightening_is_monotonic_and_capped() {
         queued_requests: 3,
         advance_ms: 21,
         settle_steps: 2,
+        frame_bytes: 700,
+        recording_bytes: 800,
+        recording_frames: 3,
     };
     let large = ExternalDriverLimits {
         message_bytes: usize::MAX,
         queued_requests: usize::MAX,
         advance_ms: u64::MAX,
         settle_steps: u32::MAX,
+        frame_bytes: usize::MAX,
+        recording_bytes: usize::MAX,
+        recording_frames: usize::MAX,
     };
     assert_eq!(large.tighten(large), limits);
     assert_eq!(limits.tighten(small).tighten(large), small);

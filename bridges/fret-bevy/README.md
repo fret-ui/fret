@@ -7,32 +7,69 @@ attachments, MSAA resolve, presentation and submission.
 
 ## Compatibility
 
-Shared handles require Bevy and Fret to resolve `wgpu` to the same Cargo package
-version and source. Check the application's graph with `cargo tree -i wgpu`.
-This bridge requires `wgpu >=30.0.2, <31.0.0` and locks `30.0.2` in this checkout.
+The bridge and `fret-wgpu` require `wgpu >=30.0.2, <31.0.0`. The standalone
+workspace locks `30.0.2` and exercises the bridge with bare `wgpu` handles. The
+Bevy rows map released `bevy_render` manifests to that requirement. [Bridge manifest](Cargo.toml) · [Lockfile](Cargo.lock)
 
-| Host or test fixture | `wgpu` requirement | Shared-device status |
-| --- | --- | --- |
-| Standalone headless fixture | `30.0.2` locked | Verified on Metal. Submitted 1× `Rgba8UnormSrgb` and 4× `Rgba16Float` with MSAA resolve and `Depth32Float`. |
-| Bevy 0.20.1 | `30` | Mapped from the released manifest and render APIs. Unifies with `30.0.2` when the host resolves the same package. [Manifest][bevy-020] |
-| Bevy 0.19.1 | `29.0.3` | Mapped from the released manifest. Different `wgpu` types require a bridge and Fret renderer built for 29. [Manifest][bevy-019] |
-| Bevy 0.18.1 | `27` | Mapped from the released manifest. Different `wgpu` types require a bridge and Fret renderer built for 27. [Manifest][bevy-018] |
-| Host on `wgpu` 31.x | `31` | Different `wgpu` types require a bridge and Fret renderer built for 31. |
+This workspace compiles and tests the standalone row. The Bevy and
+custom-host rows are version mappings from the linked release manifests.
 
-The Bevy rows map the released manifests and APIs to the shared-device
-requirements. The workspace has direct dependencies on `wgpu`, `fret-render`,
-`fret-wgpu` and `fret-data`. The integration tests also use `fret-core` and `fret-compiler`.
+| Host or fixture | Host `wgpu` requirement | Integration path with this checkout | Evidence |
+| --- | --- | --- | --- |
+| Standalone headless fixture | `30.0.2` locked | Compiled and tested here. Shares the fixture's device, queue, attachments and render pass. | [Headless test](tests/headless.rs) |
+| Bevy 0.20.1 | `^30` | Mapped from the release manifest. Shares Bevy's device and queue when both resolve to the same `wgpu` package at `30.0.2` or later in the 30.x line. | [Release manifest][bevy-020] |
+| Bevy 0.19.1 | `^29.0.3` | Mapped from the release manifest. Requires an offscreen adapter boundary. | [Release manifest][bevy-019] |
+| Bevy 0.18.1 | `^27` | Mapped from the release manifest. Requires an offscreen adapter boundary. | [Release manifest][bevy-018] |
+| Custom host on `wgpu` 31.x | `^31` | Mapped from the wgpu release manifest. Requires an offscreen adapter boundary. | [wgpu release manifest][wgpu-031] |
+
+For zero-copy rendering, Bevy and Fret must resolve to the same `wgpu` package
+version and source in the application's dependency graph. From the app, run
+`cargo tree --locked -i wgpu`. If Cargo reports multiple candidates, inspect
+`cargo tree --locked -d` and query the relevant `wgpu@<version>` entries. Pass
+Bevy's actual device and its paired queue and originating adapter. The device
+must meet `WgpuUiRenderer::required_limits()` and `required_features()`, and its
+enabled capabilities must support the pass's color and depth formats and sample
+count. Use attachments and encoders from that device. [Bridge implementation](src/render.rs) · [Renderer capabilities](../../crates/fret-wgpu/src/renderer/target.rs)
+
+Across `wgpu` versions, the `Device`, `Queue`, `TextureView` and `RenderPass` types
+stay within their respective renderers. The app owns the adapter at that boundary.
+One portable path renders Fret into its own offscreen target, reads back the RGBA
+frame, and uploads it to a Bevy-owned texture. Another rasterizes the draw list
+with `fret-cpu` and uploads the pixels. Define the pixel format, color space, alpha
+mode, and transfer timing at that boundary.
 
 ## Render into a Bevy view
 
 Add this package as a path dependency from your Fret checkout. In the render
-world, initialize one bridge from Bevy's `RenderDevice`, `RenderQueue` and
-`RenderAdapter`. Retain one `UiPassState` per independently prepared view.
-`WgpuUiRenderer::required_limits()` and `required_features()` describe the
-baseline for the device configuration.
+world, initialize one bridge per device from Bevy's `RenderDevice`, `RenderQueue`
+and `RenderAdapter`. Retain one `UiPassState` per independently prepared view.
+Keep a `UiSession` and its mount for each independently laid-out surface. The
+example uses the `fret` facade with its `base` and `data` features. Register host
+fonts through `ui.text_mut()` before stepping a text surface. [Bevy device][bevy-device] · [UiSession source](../../crates/fret-base/src/session.rs)
+
+For a host that loads verified `.fretb` bytes, the minimum facade features are
+`base`, `core`, `data`, and `render`.
+
+```toml
+[dependencies]
+fret = { version = "0.1.0", default-features = false, features = ["base", "core", "data", "render"] }
+```
+
+Enable `source` when the host compiles `.fret` source at runtime. The host keeps the
+session and mount. The bridge consumes the session's retained `DrawList` and
+`TextLayoutCache` during `prepare`.
 
 ```rust,ignore
+use fret::{
+    data::{MountProfile, runtime::FretBundle},
+    prelude::UiSession,
+};
 use fret_bevy::FretBevyBridge;
+
+let mut ui = UiSession::new();
+let mount_profile = MountProfile::default();
+let bundle = FretBundle::from_fretb(bundle_bytes, &mount_profile)?;
+let mut hud = ui.mount_bundle(&bundle, "Hud", Default::default())?;
 
 let mut bridge = FretBevyBridge::new(
     render_device.wgpu_device(),
@@ -47,9 +84,12 @@ Use the color attachment of the pass where the UI will appear. Bevy's
 destination when MSAA is active. Acquire it when building that pass because the
 call advances Bevy's first-use clear bookkeeping. A post-resolve overlay uses a
 1× attachment. Use the effective view format, including an sRGB view override,
-and supply the attachment's actual pixel extent.
+and supply the attachment's actual pixel extent. Step the session with the target's
+mapping and elapsed time from the host. Prepare the bridge with the draw list and
+font resolver from that session. [Bevy view target][bevy-view-target] · [SurfaceFrameInput source](../../crates/fret-data/src/frame.rs)
 
 ```rust,ignore
+use fret::{core::layout::ViewportMetrics, data::frame::SurfaceFrameInput};
 use fret_bevy::BevyViewport;
 use fret_wgpu::PassTargetKey;
 
@@ -63,9 +103,15 @@ viewport.hdr_headroom = display_peak_over_paper_white;
 let key = PassTargetKey::new(view_target.main_texture_format());
 let target = bridge.view_target(color.view, key, viewport)?;
 let mapping = target.mapping();
-// Layout with ViewportMetrics::from(mapping) and LayoutPass::with_mapping(mapping).
-// Extract the DrawList from that layout using mapping.scale().
-bridge.prepare(&mut ui_state, &draw_list, target, &fonts)?;
+let frame = SurfaceFrameInput::new(
+    hud.root(),
+    ViewportMetrics::from(mapping),
+    mapping.scale(),
+    delta_seconds,
+)
+.with_mapping(mapping);
+ui.step_bundle(&mut hud, frame)?;
+bridge.prepare(&mut ui_state, ui.draw_list(), target, ui.text())?;
 
 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
     color_attachments: &[Some(color)],
@@ -81,7 +127,7 @@ enabled device features. With a `TrackedRenderPass` already open, pass
 `tracked_pass.wgpu_pass()` to `wrap_pass`. This Bevy accessor resets Bevy's
 pipeline tracking. Rebind the host's draw state before subsequent host draws.
 Reuse the target descriptor while its attachment metadata, geometry and
-calibration stay the same.
+calibration stay the same. [Bevy tracked pass][bevy-tracked-pass]
 
 Mapped Fret paint carries the camera rectangle's offset and clip. Use a
 full-attachment hardware viewport for Fret recording and describe any active
@@ -109,8 +155,9 @@ events containing identical bytes keep the same revision.
 
 For compiled `.fretb` assets, poll the provider for the canonical URI and pass the
 ready bytes to `FretBundle::from_fretb` with the host's mount profile. Mount the
-entry with `FretBundle::mount` and extract a `DrawList` using the Bevy view's
-mapping. This path works with `fret-data`'s default features disabled.
+entry with `UiSession::mount_bundle` as above, or use `FretBundle::mount` and
+extract a `DrawList` for a caller-managed tree using the Bevy view's mapping.
+These binary paths work with `fret-data`'s default features disabled.
 [Binary mount test](tests/hot_reload.rs)
 
 Use Fret's `source` and `hot-reload` features in the host if it mounts `.fret`
@@ -177,10 +224,10 @@ path syntax differences in the wrapper and validate aggregate writes there.
 
 ## Verification
 
-The Metal run passed with `FRET_BEVY_REQUIRE_GPU=1`, which requires a rendering
-adapter. By default, the headless test reports when it falls back to the
-test-only NOOP backend for command validation. Set `CARGO_TARGET_DIR` to a build
-directory outside the checkout.
+Set `FRET_BEVY_REQUIRE_GPU=1` to require a rendering adapter. The standalone
+fixture has passed on Metal with this setting. By default, the headless test
+reports when it falls back to the test-only NOOP backend for command validation.
+Set `CARGO_TARGET_DIR` to a build directory outside the checkout.
 
 ```sh
 cargo test --manifest-path bridges/fret-bevy/Cargo.toml --locked --offline -- --nocapture
@@ -197,4 +244,8 @@ the next valid save.
 [bevy-018]: https://docs.rs/crate/bevy_render/0.18.1/source/Cargo.toml
 [bevy-019]: https://docs.rs/crate/bevy_render/0.19.1/source/Cargo.toml
 [bevy-020]: https://docs.rs/crate/bevy_render/0.20.1/source/Cargo.toml
+[bevy-device]: https://docs.rs/bevy_render/0.20.1/bevy_render/renderer/struct.RenderDevice.html#method.wgpu_device
+[bevy-view-target]: https://docs.rs/bevy_render/0.20.1/bevy_render/view/struct.ViewTarget.html#method.get_color_attachment
+[bevy-tracked-pass]: https://docs.rs/bevy_render/0.20.1/bevy_render/render_phase/struct.TrackedRenderPass.html#method.wgpu_pass
+[wgpu-031]: https://docs.rs/crate/wgpu/31.0.1/source/Cargo.toml
 [engine]: ../../docs/engine-integration.md

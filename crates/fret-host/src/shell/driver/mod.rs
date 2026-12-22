@@ -1883,6 +1883,10 @@ impl<A: HostApp> Driver<A> {
                     return;
                 };
                 if let AccessEventKind::ActionRequested(request) = &event {
+                    #[cfg(feature = "external-driver")]
+                    if self.session.driver_denies_input(id) {
+                        return;
+                    }
                     let blocked = if id == HostWindowId::PRIMARY && self.session.dock.is_some() {
                         if request.target_tree == accesskit::TreeId::ROOT {
                             self.session.modal_blocks_dock_chrome()
@@ -2040,6 +2044,10 @@ impl<A: HostApp> Driver<A> {
             })
         };
         let focused = active(&self.session).is_some_and(|id| {
+            #[cfg(feature = "external-driver")]
+            if self.session.driver_denies_input(id) {
+                return false;
+            }
             let window = &self.session.windows[&id];
             window.has_focus()
                 && !window.occluded
@@ -2047,6 +2055,10 @@ impl<A: HostApp> Driver<A> {
         });
         backend.focus(focused);
         backend.poll(|event| {
+            #[cfg(feature = "external-driver")]
+            if owner.is_some_and(|id| self.session.driver_denies_input(id)) {
+                return;
+            }
             let Some(ui) = self.session.surface_mut(surface) else {
                 return;
             };

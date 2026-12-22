@@ -63,11 +63,10 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
   - Warm `editor --headless`, then redraw only the scene texture. Assert changed scene pixels,
     no UI re-extraction, and zero `instance_upload_bytes` and `atlas_upload_bytes`. Exercise
     resize and view replacement to show the test sees fresh scene output.
-- **`[IN PROGRESS]` Optional Tier-1 `fret-bevy` Bridge Crate & Adjacent `wgpu` Compatibility Policy**
-  - Place the Bevy bridge in a separate repository or standalone workspace. Share Bevy's
-    device, queue, and HDR/MSAA targets without readback, and bridge asset reload and reflection.
-  - Publish a compatibility matrix for adjacent `wgpu` versions that makes explicit
-    which pairings share an actual device and queue.
+- **`[DONE]` Standalone `fret-bevy` Bridge & Adjacent `wgpu` Compatibility**
+  - The bridge exercises a shared device, queue, and HDR/MSAA render pass on locked `wgpu 30.0.2`.
+    The matrix maps Bevy releases to shared-device requirements and describes the offscreen boundary
+    for other `wgpu` versions. [Compatibility matrix](../bridges/fret-bevy/README.md#compatibility)
 - **`[DONE]` Downstream Editor Embedding Ergonomics & Stack-Budget Hardening (`fret-compiler`, `fret-data`, `fret-core`, `fret-host`, `fret-ui-assets`, `@fret_ui/studio`)**
   - **Debug 1 MiB stack-frame audit**: box large recursive compiler/mount/layout frames across `fret-compiler`, `fret-data`, and `fret-core` so unoptimized Windows debug binaries with the default 1 MiB main-thread stack compile and mount full Studio workbenches without requiring custom thread stack sizes.
   - **Window chrome slots & offscreen dock composite helper (`fret-host`)**: add typed `WindowChromeSlots` (top MenuBar/Play Bar + bottom StatusBar surrounding a non-zero dock `work_rect`) and a single-call `HostSession::capture_dock_composite(...)` helper for deterministic multi-pane visual regression tests.
@@ -115,8 +114,9 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
 - **`[IN PROGRESS]` Crisp `WorldSpace3D` MTSDF Text & Text Rendering Refinements**
   - `[DONE]` The offline `WorldSpace3D` matrix covers single-channel SDF, coverage/bitmap fallback, raster scale, and CPU/GPU parity. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
   - `[DONE]` Opt-in 3-channel `DistanceFieldMode::Mtsdf` (`Rgba8Unorm`) distance-field atlas with Chlumský edge coloring, contour overlap resolution, automatic EDT fallback, and real-GPU 6×/oblique corner-sharpness and VRAM accounting inside the existing `glyph.wgsl` shader. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
-  - `[PLANNED]` Benchmark continuous dolly transitions across bitmap, SDF, and MTSDF tiers to guide default tier selection.
-  - `[PLANNED]` Compare small Windows 100% DPI glyphs against DirectWrite/ClearType on light, dark, and translucent surfaces before adjusting grayscale gamma or contrast.
+  - `[DONE]` Continuous dolly sweep measures corner and stem quality, cold atlas bytes, and zero warmed reuploads for bitmap, SDF, and MTSDF. [Tier selection](rendering-calibration.md#world-space-camera-dolly)
+  - `[DONE]` Windows 100% DPI calibration gates 11–14 px CPU/GPU parity and legibility on light, dark, and translucent surfaces. [Small-text calibration](rendering-calibration.md#small-text-at-96-dpi)
+  - `[DONE]` Native DirectWrite/ClearType and grayscale samples at 96 DPI establish the reference for retaining the current gamma and contrast. [Native calibration](rendering-calibration.md#native-windows-reference)
   - `[PLANNED]` Track upstream `parley` vertical-writing (`writing-mode: vertical-rl`) support for CJK diegetic banners and visual-novel layouts without forking text shaping.
 - **`[DONE]` Controller and Click-Through HUD Recipes**
   - Completed under archived Plan 14 (`14a`/`14b`): ship copyable wireframe recipes (`Hotbar`, `RadialWheel`, `DialogBox`, `QuestTracker`, `InventoryGrid`) plus an alpha-threshold click-through helper verifying transparent edges pass rays to the 3D scene.
@@ -143,9 +143,9 @@ Expanding visual expressiveness while preserving zero shader permutation explosi
 
 - **`[DONE]` Native WGSL/WESL Custom Material Admission**
   - Admit authored `.wgsl` and modular `.wesl` for caller-registered `MaterialId` pipelines. Validate binding and uniform reflection against `MaterialLayoutDigest`, enforce resource and complexity budgets, and retain the last working pipeline on failure. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
-- **`[PLANNED]` Vector Backend Evolution (`vello_gpu` Sparse Strips / `vello_cpu` / `velato`)**
-  - Measure the existing sparse-strip `vello_gpu` path across devices. Evaluate `vello_cpu` for
-    deterministic software CI, `velato` for Lottie playback, and `glifo` for glyph extraction.
+- **`[IN PROGRESS]` Vector Backend Evaluation (`vello_gpu` Sparse Strips / `vello_cpu`)**
+  - `[DONE]` Compare the locked sparse-strip GPU backend with `fret-cpu` on Windows and assess the `vello_cpu` integration boundary. [Vector backend evaluation](rendering-calibration.md#vector-backend-evaluation)
+  - `[PLANNED]` Measure the sparse-strip path on additional GPU architectures and evaluate `glifo` for glyph extraction.
 - **`[DONE]` GPU Debug Labeling & Frame Telemetry**
   - Static GPU labels, paired debug groups, and a boundary check cover resources and render passes. `FrameStats` reports pass traffic, overdraw estimates, peak offscreen attachment and estimated VRAM bytes, backdrop copy bytes, and filter pass counts. Renderer telemetry is available in DevTools. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
 - **`[PLANNED]` Offscreen VRAM and Tile Bandwidth Benchmarks**
@@ -172,8 +172,8 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
   - `[DONE]` Archived Plan 16 (`16a`) delivered the shared hostless observation/action driver with semantic state, element and capture tokens, pixel snapshots, and startup-locked capability manifests.
   - `[DONE]` The default-off `external-driver` feature supports `FRET_DRIVER=stdin` and local `FRET_DRIVER=socket:...` endpoints with authenticated socket requests, bounded queues, semantic queries and actions, pointer and key dispatch, and deterministic advance and settlement reports. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
   - `[DONE]` `fret-test` supports `within(scope)` without wrapper nodes, modifier-preserving clicks, stable `(y, x)` `find_all`, and visible-label and path diagnostics.
-  - `[PLANNED]` Extend the live driver with per-window input denial, offscreen screenshots of occluded windows, and recording.
-  - `[PLANNED]` Add structured input-routing telemetry (`blockedBy`, `moved_target`, `clipped_target`) and deterministic work-count budgets for layout, text shaping, and atlas rasterization.
+  - `[DONE]` The live driver can fence input per window and capture hosted surfaces through an offscreen target. A bounded recording retains frames advanced on the driver clock. [Driver protocol](contracts.md#external-driver)
+  - `[DONE]` Dispatch responses carry `blocked_by`, `moved_target`, and `clipped_target`. Frame responses report layout passes, text shapes, and public atlas upload operations. [Driver protocol](contracts.md#external-driver)
 - **`[DONE]` Interactive Catalog, Browser Playground, Theme DX & Transactional `fret upgrade`**
   - Completed under archived Plan 14 (`14a`/`14b`/`14d`): single-source standalone `.fret` stories powering native Gallery, WebGPU/Canvas2D Browser Playground, `fret theme init`, `fret tokens check`, `fret skin check --suite l1-l2`, and `fret diff`/`fret upgrade`.
   - Expand the reproducible cross-framework benchmark matrix to include `egui` with and without

@@ -326,7 +326,30 @@ impl<A: HostApp> Driver<A> {
         else {
             return;
         };
-        if let Some(pointer) = window.window.pointer_event(&event) {
+        let pointer = window.window.pointer_event(&event);
+        #[cfg(feature = "external-driver")]
+        if self.session.driver_denies_input(id)
+            && (pointer.is_some()
+                || matches!(
+                    event,
+                    WindowEvent::KeyboardInput { .. }
+                        | WindowEvent::ModifiersChanged(_)
+                        | WindowEvent::Ime(_)
+                        | WindowEvent::MouseWheel { .. }
+                        | WindowEvent::PinchGesture { .. }
+                        | WindowEvent::RotationGesture { .. }
+                        | WindowEvent::DoubleTapGesture { .. }
+                        | WindowEvent::PanGesture { .. }
+                        | WindowEvent::DragDropped { .. }
+                        | WindowEvent::DragEntered { .. }
+                        | WindowEvent::DragPosition { .. }
+                        | WindowEvent::DragLeft { .. }
+                        | WindowEvent::DataTransferReceived { .. }
+                ))
+        {
+            return;
+        }
+        if let Some(pointer) = pointer {
             // Popup dismissal and modal admission may swallow the button before dispatch.
             if window.titlebar.awaiting_second_press()
                 && matches!(
@@ -603,6 +626,28 @@ impl<A: HostApp> Driver<A> {
         if let Some((surface, ui)) = window.active_surface(&mut self.session.surfaces) {
             let mut input = window.frame_input(ui, 0.0);
             window.sync_surface_environment(surface, ui, &mut self.app, &mut input);
+        }
+    }
+
+    #[cfg(feature = "external-driver")]
+    pub(in crate::session) fn retire_driver_window_input(
+        &mut self,
+        events: &dyn ActiveEventLoop,
+        id: HostWindowId,
+    ) {
+        self.flush_mouse_motion(events);
+        self.cancel_scaled_pointer_sequences(events, id);
+        if id == HostWindowId::PRIMARY {
+            self.cancel_dock_scroll(events, None);
+        }
+        let host = &mut self.session;
+        if let Some(window) = live_window(&mut host.windows, id) {
+            host.pointer_lock.release(id, window);
+            window.set_modifiers(winit::event::Modifiers::default(), &mut host.surfaces);
+            let ui = window.active_surface(&mut host.surfaces).map(|(_, ui)| ui);
+            window.retire_ime_session(ui);
+            window.release_on_blur(Instant::now());
+            window.request_redraw();
         }
     }
 }

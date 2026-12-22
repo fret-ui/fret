@@ -680,6 +680,10 @@ impl<A: HostApp> Driver<A> {
         {
             return;
         }
+        #[cfg(feature = "external-driver")]
+        if self.session.driver_denies_input(id) {
+            return;
+        }
         let delta = if owner == LockOwner::FretWidget {
             let Some(delta) = self.session.windows[&id]
                 .continuous_grab
