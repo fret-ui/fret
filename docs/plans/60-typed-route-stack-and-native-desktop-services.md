@@ -1,6 +1,6 @@
 # Plan 60: Typed Route Stack & Native Desktop Platform Services
 
-> **Status**: P60-W1A, P60-W1B and P60-W2A merged to `main`. P60-W2B is in local verification. Native smoke tests and macOS remote verification remain pending.
+> **Status**: P60-W1A, P60-W1B, P60-W2A, and P60-W2B merged to `main`; Apple Silicon macOS headless Clippy and unit/integration verification passed; final adversarial audit and full CI-parity gate in progress.
 > **Scope**: Deliver Option A Typed Route Stack / Navigation (zero `@fret(1)` DSL syntax changes, zero `.fretb` ABI changes) with atomic `PreparedNavigation<R>` transactions, `DraftRevision` continuous-dirty invalidation, `reconcile_routes`, transactional `DataStore` projection rollback, hostless `RouteHost<R>` / `RouteBranches<K, R>` / `RouteLimits`, native Mouse Back/Forward & composable game `ActivatableStack::dispatch_cancel_with`, plus safe `#![forbid(unsafe_code)]` cross-platform desktop platform services (`NativeFileDialogProvider`, lazy Clipboard/Drag MIME negotiation, cross-monitor IME verification) closing real-world downstream pain points in Nara.
 
 ---
@@ -24,12 +24,10 @@ Benchmarked against TanStack Router, SwiftUI `NavigationStack`, Flutter `GoRoute
 | **A** | **P60-W1A** | Core Atomic Navigation, Transactional Projection & Hostless `RouteHost` | `DraftRevision`, `PreparedNavigation<'a, R>` / `NavigationPreparation<'a, R>`, `reconcile_routes` (`RouteValidity` / `InvalidRoutePolicy`), `BackPolicy` / `BackDisposition`, `UiTree::find_unique_by_key`, `DataStore::try_publish_projection[_flush]` rollback, hostless `fret-base` `RouteHost<R>` / `RouteBranches<K, R>` / `RestorePolicy` / `PendingLeaveReceipt` / `RouteLimits`, 6 mandatory counterexample regressions + 16-seed 8,192-step stateful oracle + 0-alloc idle check | **Done (Merged)** |
 | **A** | **P60-W1B** | Native Back/Cancel Arbitration & Safe Desktop Platform Services | `PointerButton::{Back, Forward}` in `fret-core` + `fret-host`, `ActivatableStack::dispatch_cancel_with` in `kits/fret-game`, `#![forbid(unsafe_code)]` built-in `NativeFileDialogProvider` (Windows `winsafe` COM `IFileOpenDialog`/`IFileSaveDialog`, Linux `zbus` Portal `FileChooser`, macOS `objc2-app-kit` `NSOpenPanel`/`NSSavePanel` replacing Nara's PowerShell shim), `ClipboardService` format probing / multi-representation offers & external drag MIME negotiation, cross-monitor multi-DPI IME candidate positioning regressions | **Merged (native smoke tests pending)** |
 | **B** | **P60-W2A** | Settings and lifecycle regressions | Settings push, Back, draft consent and restoration (S1), Undo invalidation (S3), reload survivors (S4), Mod/ABI guards and navigation fuzz target (S5) | **Merged** |
-| **B** | **P60-W2B** | Game menus and desktop Back | [Split-screen Pause, Inventory, Map and Audio](../../kits/fret-game/tests/suite/pause_routes.rs) (S2), shared `@flip` flight and reduced motion, [Mouse Back](../../examples/settings-starter/tests/settings/mod.rs) (S1), [best practices](../best-practices.md) and authoring skill parity and replay | **Local verification** |
+| **B** | **P60-W2B** | Game menus and desktop Back | [Split-screen Pause, Inventory, Map and Audio](../../kits/fret-game/tests/suite/pause_routes.rs) (S2), shared `@flip` flight and reduced motion, [Mouse Back](../../examples/settings-starter/tests/settings/mod.rs) (S1), [best practices](../best-practices.md) and authoring skill parity and replay | **Merged** |
 
 The local suite covers Cancel arbitration (E06), retired seat rejection (E07) and
-shared element motion (E12). The release audit still requires a remote macOS run
-on the designated Mac. Record its result here after execution. Local CPU tests do
-not verify native dialog presentation.
+shared element motion (E12). Headless Apple Silicon macOS verification (`cargo clippy -p fret-core -p fret-base -p fret-host --all-targets -- -D warnings`, `fret-host` unit/platform_services suites, and `kits/fret-game`) passed with zero warnings and zero failures. Interactive native OS file dialog presentation remains a manual desktop smoke check.
 
 ---
 
