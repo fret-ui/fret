@@ -1,6 +1,6 @@
 use std::{fs, path::Path, sync::OnceLock};
 
-use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
+use fret_compiler::{CompileOptions, MemoryPackageFs, PackageFs, compile_package};
 use fret_data::runtime::FretBundle;
 
 use super::Result;
@@ -13,16 +13,49 @@ pub fn snapshot() -> Result<&'static MemoryPackageFs> {
         .map_err(|error| error.clone().into())
 }
 
+struct AppModule {
+    name: &'static str,
+    entry: &'static str,
+    source: &'static str,
+}
+
+impl AppModule {
+    fn install(self, package: &mut MemoryPackageFs) {
+        let Self {
+            name,
+            entry,
+            source,
+        } = self;
+        let manifest = format!(
+            r#"[package]
+name = "{name}"
+version = "1.0.0"
+role = "app"
+entry = "src/{entry}.fret"
+
+[dependencies]
+"@fret_ui/app" = {{ path = "../registries/fret-ui-app" }}
+"#
+        );
+        package.insert_text(format!("{name}/fret.toml"), manifest);
+        package.insert_text(format!("{name}/src/{entry}.fret"), source);
+    }
+}
+
 fn load() -> Result<MemoryPackageFs> {
     let mut package = MemoryPackageFs::new();
-    for (name, entry) in [("chrome", "chrome"), ("planner", "relocation")] {
-        package.insert_text(
-            format!("{name}/fret.toml"),
-            format!("[package]\nname = '{name}'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/{entry}.fret'\n[dependencies]\n'@fret_ui/app' = {{ path = '../registries/fret-ui-app' }}\n"),
-        );
+    AppModule {
+        name: "chrome",
+        entry: "chrome",
+        source: include_str!("chrome.fret"),
     }
-    package.insert_text("chrome/src/chrome.fret", include_str!("chrome.fret"));
-    package.insert_text("planner/src/relocation.fret", super::SOURCE);
+    .install(&mut package);
+    AppModule {
+        name: "planner",
+        entry: "relocation",
+        source: super::SOURCE,
+    }
+    .install(&mut package);
     package.insert_text(
         "planner/src/calculator.fret",
         include_str!("calculator.fret"),
@@ -38,20 +71,17 @@ fn load() -> Result<MemoryPackageFs> {
             &mut package,
         )?;
     }
+    // Preserve metadata, fonts, locales and lints. Narrow only the public
+    // module in this private in-memory snapshot.
     let app_root = "registries/fret-ui-app";
-    let manifest = fs::read_to_string(root.join("fret-ui-app/fret.toml"))?.replace("\r\n", "\n");
-    let (before, exports) = manifest
-        .split_once("\n[exports]\n")
-        .ok_or("missing App exports")?;
-    let (_, after) = exports
-        .split_once("\n[")
-        .ok_or("missing App manifest sections")?;
+    let manifest = package
+        .source_text("registries/fret-ui-app/fret.toml")
+        .ok_or("missing App manifest")?;
+    let (app, _, diagnostics) = fret_compiler::parse_manifest(&package, app_root, &manifest, None);
+    let app = app.ok_or_else(|| format!("App manifest diagnostics: {diagnostics:?}"))?;
+    let facade = app.exports.get(".").ok_or("missing App facade")?;
     package.insert_text(
-        format!("{app_root}/fret.toml"),
-        format!("{before}\n[exports]\n\".\" = 'src/planner.fret'\n\n[{after}"),
-    );
-    package.insert_text(
-        format!("{app_root}/src/planner.fret"),
+        format!("{app_root}/{facade}"),
         include_str!("app_exports.fret"),
     );
     Ok(package)

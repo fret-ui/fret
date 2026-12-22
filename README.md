@@ -44,6 +44,18 @@ The Fret stack is **MIT OR Apache-2.0**, so you can ship it in closed-source con
 
 ## Showcases
 
+### Pixel Art Water Tracker
+
+Pour a glass, stir the surface or shake the window. Two masked copies of the volume readout follow the waterline. Reach two liters to see the koi leap, then undo a glass to start a vortex. Inspired by [Aadi Chowdhury](https://x.com/AadiChowdhury7/status/2134355586468684206).
+
+[![Water Tracker v2 with a tilted 1.50 L readout](docs/media/water_tracker_showcase.png)](crates/fret-host/examples/water_tracker/)
+
+### Move Planner — Streaming Native UI
+
+Drag the budget slider as the calculator streams in. The draft, pointer capture and focus survive new controls arriving. Inspired by [OpenAI Engineering’s Intelligent UI article](https://openai.com/index/how-we-built-intelligent-ui/).
+
+[![Move Planner with live mortgage estimates for three cities](docs/media/streaming_ui_showcase.png)](crates/fret-host/examples/streaming_ui/)
+
 ### Stylized RPG Menu — Three Kingdoms (`three_kingdoms_menu`)
 
 Declarative diagonal masks, opening glass-shatter choreography, sprite-masked swallowtail banners, multi-character state switching, and CJK typography — authored in `.fret` and rendered in one GPU pass.
@@ -280,10 +292,15 @@ The root workspace enforces `unsafe_code = "forbid"`. The standalone C ABI crate
 
 ## Try It
 
+[Browse the interactive gallery](https://fret-ui.dev/demos/gallery/), inspect the Fret, Rust and manifest tabs, then open any story in the [Live Playground](https://fret-ui.dev/demos/playground/?story=primitives).
+
 Run from a checkout with Rust 1.100+ and a native `wgpu` adapter:
 
 | Example | Command |
 | --- | --- |
+| Pixel Art Water Tracker | `cargo run --release -p fret-host --example water_tracker` |
+| Move Planner — Streaming Native UI | `cargo run --release -p fret-host --example streaming_ui` |
+| [Resource producers](crates/fret-host/examples/resource_producers/) | `cargo run -p fret-host --example resource_producers` |
 | Phantom // Rift 3D HUD | `cargo run --release -p fret-host --example phantom_hud` |
 | Studio 3D workbench | `cargo run --release -p fret-host --example editor` |
 | App & Studio component gallery | `cargo run --release -p fret-host --example gallery` |

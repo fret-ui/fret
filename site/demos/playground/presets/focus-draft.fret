@@ -37,28 +37,32 @@ skin DispatchControl {
     when .focus_visible { outline: { width: 2dp, color: $desk.focus } }
 }
 
-component DispatchInput(inout! value: String) wraps headless::TextInput {
-    frame(w: .fill, skin: DispatchControl, align_y: .center, a11y_label: "Dispatch note")
-        as export part field: Skin<Paint> {
-        text(value, w: .fill, truncate: true, selectable: false)
-    }
+component DispatchInput(inout! value: String) {
+    text_input(
+        w: .fill,
+        skin: DispatchControl,
+        align_y: .center,
+        a11y_label: "Dispatch note",
+        value <=> value,
+    ) as export part field: Skin<Paint>
 }
 
 component AcknowledgeButton(count: Int) wraps headless::Button {
-    event press()
+    event activate()
 
     row(skin: DispatchControl, align_y: .center) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
         text(f"Acknowledge   {count}", selectable: false)
     }
 }
 
-export component Demo(is_light: Bool = false) {
+export component Demo() {
     state note: String = "Hold position"
     state count: Int = 0
 
     col &desk(
-        w: .fill,
-        h: .fill,
+        w: $view.w,
+        h: $view.h,
         pad: 20dp,
         gap: 14dp,
         bg: $desk.surface,
@@ -66,7 +70,7 @@ export component Demo(is_light: Bool = false) {
         line_height: 1.4x,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : DispatchTokens,
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : DispatchTokens,
         ) {
         text("Dispatch note", font_size: $desk.heading_size, font_weight: 650, selectable: false)
         DispatchInput &draft(value <=> note using .enter)
@@ -78,7 +82,7 @@ export component Demo(is_light: Bool = false) {
             selectable: true,
         )
         AcknowledgeButton &counter(count: count) {
-            on press => set count = count + 1
+            on activate => set count = count + 1
         }
     }
 }

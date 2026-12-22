@@ -426,3 +426,30 @@ fn repeated_simulation_cycles_reuse_all_buffers() {
     );
     assert_eq!(allocations.count_total, 0, "{allocations:?}");
 }
+
+#[test]
+fn calm_mode_keeps_the_live_readout_without_wave_motion() {
+    let mut tracker = Tracker::new().unwrap();
+    tracker.tree.set_reduced_motion(true);
+    tracker.frame(SURFACE, STEP).unwrap();
+    let status = tracker.mount.named_node("volume_status").unwrap();
+    let readout = tracker.tree.semantic_node(status).unwrap();
+    assert_eq!(readout.role, fret_core::semantics::SemanticsRole::Status);
+    assert_eq!(
+        readout.label.as_deref(),
+        Some("1.25 L of 2 L. 3 glasses to go")
+    );
+    let before = tracker.pond.odometer_motion().0;
+    tracker.click("add").unwrap();
+    tracker.pond.apply_window_impulse(300.0, 100.0);
+    tracker.frame(SURFACE, STEP).unwrap();
+    assert_eq!(
+        tracker.tree.semantic_node(status).unwrap().label.as_deref(),
+        Some("1.50 L of 2 L. 2 glasses to go")
+    );
+    assert!(tracker.pond.odometer_motion().0 < before);
+    tracker.click("undo").unwrap();
+    tracker.frame(SURFACE, STEP).unwrap();
+    assert_eq!(tracker.pond.odometer_motion(), (before, 0.0));
+    assert_eq!(tracker.pond.wave_energy(), 0.0);
+}

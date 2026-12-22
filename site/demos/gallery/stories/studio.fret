@@ -1,6 +1,8 @@
 @fret(1)
 @story("studio")
 
+// Gallery: Studio | Scene inspector | Drag the handles beside Depth and Zoom or type a precise value.
+
 export tokens InspectorTokens as studio {
     surface: Color = #171e29
     panel: Color = #212c3b
@@ -59,16 +61,17 @@ skin InspectorControl(selected: Bool = false) {
 }
 
 component ToolButton(label: String, selected: Bool) wraps headless::Button {
-    event press()
+    event activate()
 
     row(skin: InspectorControl(selected: selected), align_y: .center, a11y_label: label)
         as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
         text(label, selectable: false)
     }
 }
 
 component CameraSection(inout! open: Bool) wraps headless::Collapsible {
-    col(w: .fill, gap: 8dp) {
+    col(w: .fill, gap: 8dp, open <=> open) {
         row(w: .fill, skin: InspectorControl, align_y: .center, a11y_label: "Camera")
             as export part trigger: Skin<Paint> {
             text(open ? "Camera ▾" : "Camera ▸", selectable: false)
@@ -86,22 +89,25 @@ component CameraSection(inout! open: Bool) wraps headless::Collapsible {
     }
 }
 
-component ScrubValue(label: String, inout! value: Number) wraps headless::ScrubNumber {
-    row(w: .fill, skin: InspectorControl, align_y: .center, a11y_label: label)
-        as export part field: Skin<Paint> {
-        text(f"{value:.2}", direction: .ltr, selectable: false)
+component ScrubValue(label: String, inout! value: Number) wraps headless::DragNumber {
+    row(w: .fill, value <=> value, step: 0.1, precision: 2, drag_speed: 0.05, align_y: .center) {
+        frame(w: 32dp, h: 32dp, align_x: .center, align_y: .center) as part handle {
+            text("↔", selectable: false, hit: .none)
+        }
+        text_input(w: 1fr, direction: .ltr, skin: InspectorControl, a11y_label: label)
+            as export part input: Skin<Paint, Typography>
     }
 }
 
-export component Demo(is_light: Bool = false) {
+export component Demo() {
     state expanded: Bool = true
     state depth: Number = 12.0
     state zoom: Number = 1.0
     state active_tool: RowKey = 1u64
 
     col &inspector(
-        w: .fill,
-        h: .fill,
+        w: $view.w,
+        h: $view.h,
         pad: 16dp,
         gap: 10dp,
         bg: $studio.surface,
@@ -109,7 +115,7 @@ export component Demo(is_light: Bool = false) {
         line_height: 1.4x,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : is_light ? light : InspectorTokens,
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : InspectorTokens,
         ) {
         text(
             "Scene inspector",
@@ -131,7 +137,7 @@ export component Demo(is_light: Bool = false) {
         flow &tools(dir: .row, wrap: true, gap: 6dp) {
             for tool in tools key tool.id {
                 ToolButton &tool_button(label: tool.label, selected: tool.id == active_tool) {
-                    on press => set active_tool = tool.id
+                    on activate => set active_tool = tool.id
                 }
             }
         }

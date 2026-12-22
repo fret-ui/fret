@@ -1,0 +1,26 @@
+@fret(1)
+tokens FeedTokens as feed {
+    panel: Color = #101928
+    ink: Color = #f1f6ff
+    offline: Color = #733942
+}
+
+export component Console() {
+    col(w: 480px, h: 320px, bg: $feed.panel, pad: 20px, gap: 12px, color: $feed.ink) {
+        row(w: .fill, gap: 12px, align_y: .center) {
+            sprite &badge(size: 40px, sampling: .nearest)
+            text("Orbital relay   /   live feeds", font_weight: 700)
+        }
+        stack(w: .fill, h: 156px) {
+            sprite &panel(w: .fill, h: .fill, sampling: .nearest)
+            row(w: .fill, h: .fill, gap: 12px, pad: 12px) {
+                viewport &scene(w: 1fr, h: .fill)
+                viewport &target(w: 1fr, h: .fill)
+            }
+        }
+        stack(w: .fill, h: 60px, align_y: .center) {
+            sprite &banner(w: .fill, h: .fill, fallback_color: $feed.offline)
+            text("Event channel", pad_start: 16px)
+        }
+    }
+}

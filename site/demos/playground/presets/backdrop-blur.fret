@@ -29,9 +29,10 @@ skin BlurButtonSkin {
 }
 
 component BlurButton() wraps headless::Button {
-    event press()
+    event activate()
 
     row(skin: BlurButtonSkin, align_y: .center) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
         text("Toggle blur", selectable: false)
     }
 }
@@ -40,8 +41,8 @@ export component Demo() {
     state frosted: Bool = true
 
     col &optics(
-        w: .fill,
-        h: .fill,
+        w: $view.w,
+        h: $view.h,
         pad: 20dp,
         gap: 12dp,
         bg: $optics.surface,
@@ -84,18 +85,18 @@ export component Demo() {
                 radius: $optics.radius_glass,
                 bg: $optics.glass_bg,
                 border: { width: 1px, color: $optics.glass_border },
-                backdrop_blur: frosted ? 12dp : 0dp,
             ) as export part glass: Skin<Paint> {
+                when frosted { backdrop_blur: 12px }
                 text("OPTICAL SAMPLE", font_size: $optics.label_size, selectable: false)
                 text(
-                    frosted ? "12 dp blur" : "Clear glass",
+                    frosted ? "12 px blur" : "Clear glass",
                     font_size: $optics.status_size,
                     selectable: false,
                 )
             }
         }
         BlurButton &blur_switch() {
-            on press => set frosted = !frosted
+            on activate => set frosted = !frosted
         }
     }
 }

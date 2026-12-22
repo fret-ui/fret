@@ -177,6 +177,14 @@ export component WaterTracker() {
             outline: { width: 1px, color: $ui.card_line },
             box_shadow: { offset_y: 16px, blur: 23px, color: $ui.card_shadow },
         ) {
+            frame &volume_status(
+                w: 1px,
+                h: 1px,
+                hit: .none,
+                role: .status,
+                a11y_live: .polite,
+                a11y_label: f"{amount} L of 2 L. {goal_progress}",
+            )
             viewport &water(w: .fill, h: .fill, sampling: .nearest, hit: .none, a11y: .decorative)
             stack(w: .fill, h: .fill, isolation: .isolate, hit: .none) {
                 Odometer &dry_odometer(ink: $ui.ink)

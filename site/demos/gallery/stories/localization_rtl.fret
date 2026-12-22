@@ -1,0 +1,98 @@
+@fret(1)
+@story("localization_rtl")
+
+// Gallery: Localization | Localization & RTL | Mirror the route while keeping times and the booking code left to right.
+
+export tokens Palette as ui {
+    paper: Color = #111822
+    panel: Color = #213047
+    ink: Color = #f1f7ff
+    muted: Color = #b8c9e0
+    accent: Color = #74dfd2
+    edge: Color = #8aaafc
+    radius: Length = 12dp
+    title: Length = 1.5rem
+}
+
+export theme light for Palette {
+    paper = #f2f5fa
+    panel = #dfe8f5
+    ink = #132541
+    muted = #364c69
+    accent = #00675f
+    edge = #2847b6
+}
+
+export theme high_contrast for Palette {
+    paper = #000
+    panel = #171717
+    ink = #fff
+    muted = #fff
+    accent = #ffdf6b
+    edge = #fff
+}
+
+skin Action {
+    pad_x: 14dp
+    h: 44dp
+    radius: $ui.radius
+    bg: $ui.panel
+    when .hover { border: { width: 1px, color: $ui.accent } }
+    when .pressed { opacity: 0.8 }
+    when .focus_visible { outline: { width: 2dp, color: $ui.edge } }
+}
+
+component Choice(label: String) wraps headless::Button {
+    event activate()
+    row(skin: Action, align_y: .center, a11y_label: label) as part trigger {
+        on press => emit self::activate()
+        text(label, selectable: false)
+    }
+}
+
+export component Demo() {
+    state sent: Bool = false
+    col(
+        w: $view.w,
+        h: $view.h,
+        gap: 16dp,
+        pad: 24dp,
+        bg: $ui.paper,
+        color: $ui.ink,
+        line_height: 1.4x,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Palette,
+        ) {
+        text(
+            t("trip-dispatch"),
+            font_size: $ui.title,
+            font_weight: 700,
+            text_align: .start,
+            w: .fill,
+        )
+        text("Switch RTL above to mirror the itinerary.", color: $ui.muted, w: .fill)
+        col(
+            w: .fill,
+            gap: 16dp,
+            bg: $ui.panel,
+            pad_start: 18dp,
+            pad_end: 26dp,
+            pad_y: 18dp,
+            radius: $ui.radius,
+        ) {
+            row(w: .fill, gap: 12dp) {
+                text(t("trip-departure"), w: 1fr, text_align: .start)
+                text("08:45", direction: .ltr, color: $ui.accent)
+            }
+            row(w: .fill, gap: 12dp) {
+                text(t("trip-arrival"), w: 1fr, text_align: .start)
+                text("12:20", direction: .ltr, color: $ui.accent)
+            }
+        }
+        text("TR-742 / B-06", direction: .ltr, color: $ui.muted)
+        Choice(label: sent ? t("trip-confirmed") : t("trip-confirm")) {
+            on activate => set sent = !sent
+        }
+    }
+}

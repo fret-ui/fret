@@ -27,8 +27,8 @@
 
   <main id="main" class="wrap showcase" tabindex="-1">
     <div class="showcase-head">
-      <h1>Live demos</h1>
-      <p>Playground, Gallery, and Three Kingdoms can run on Canvas2D. The 3D demos use WebGPU and include native GPU captures.</p>
+      <h1>Demos &amp; examples</h1>
+      <p>Explore six browser demos or run the two native showcases from a Rust checkout.</p>
     </div>
     <div class="filter-bar" id="demo-filter" hidden>
       <div class="filter-options">
@@ -37,12 +37,43 @@
           <button class="pill" type="button" data-filter="all" aria-pressed="true" aria-controls="demo-grid">All</button>
           <button class="pill" type="button" data-filter="canvas2d" aria-pressed="false" aria-controls="demo-grid">Canvas2D</button>
           <button class="pill" type="button" data-filter="webgpu" aria-pressed="false" aria-controls="demo-grid">WebGPU</button>
+          <button class="pill" type="button" data-filter="native" aria-pressed="false" aria-controls="demo-grid">Native</button>
         </div>
       </div>
-      <p class="filter-count" id="filter-count" role="status">6 demos</p>
+      <p class="filter-count" id="filter-count" role="status">8 demos</p>
     </div>
 
     <div class="grid-3" id="demo-grid">
+      <article class="demo-card native-card" id="water_tracker" data-backend="native">
+        <a class="native-preview" href="../media/water_tracker_showcase.png">
+          <img src="../media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
+        </a>
+        <div class="demo-body">
+          <div class="demo-meta"><span class="badge badge-cyan">Native · Rust</span></div>
+          <h2>Pixel Art Water Tracker</h2>
+          <p>Add a glass, shake the window and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
+          <code>cargo run -p fret-host --example water_tracker</code>
+          <div class="demo-foot">
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source ↗</a>
+            <a href="../media/water_tracker_showcase.png">Full capture ↗</a>
+          </div>
+        </div>
+      </article>
+      <article class="demo-card native-card" id="streaming_ui" data-backend="native">
+        <a class="native-preview" href="../media/streaming_ui_showcase.png">
+          <img src="../media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming Native UI GPU capture" loading="lazy">
+        </a>
+        <div class="demo-body">
+          <div class="demo-meta"><span class="badge badge-cyan">Native · Rust</span></div>
+          <h2>Move Planner — Streaming Native UI</h2>
+          <p>Drag the budget slider while the rest of the mortgage calculator streams in. Inspired by <a href="https://openai.com/index/how-we-built-intelligent-ui/">OpenAI Engineering</a>.</p>
+          <code>cargo run -p fret-host --example streaming_ui</code>
+          <div class="demo-foot">
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source ↗</a>
+            <a href="../media/streaming_ui_showcase.png">Full capture ↗</a>
+          </div>
+        </div>
+      </article>
       <article class="demo-card" data-backend="webgpu">
         <figure class="demo-preview">
           <div class="demo-thumb">
@@ -130,19 +161,19 @@
       <article class="demo-card" data-backend="both">
         <figure class="demo-preview">
           <div class="demo-thumb">
-            <img src="../media/dual-dark.png" width="888" height="648" loading="lazy" alt="An App settings dialog over a blurred Studio workspace">
+            <img src="./gallery/previews/primitives.png" width="888" height="430" loading="lazy" alt="Gradient lettering split across two masks">
           </div>
-          <figcaption>Render fixture · App + Studio</figcaption>
+          <figcaption>Gallery · Rendering primitives</figcaption>
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
             <span class="badge badge-cyan">WebGPU</span>
             <span class="badge badge-blue">Canvas2D</span>
           </div>
-          <h2>App &amp; Studio Gallery</h2>
-          <p>Explore App and Studio control stories with standalone <code>@fret(1)</code> source, typed themes, and RTL layout.</p>
+          <h2>Interactive Gallery</h2>
+          <p>Browse six stories, compare themes and RTL, then take the source into the live editor.</p>
           <div class="demo-foot">
-            <a class="btn btn-primary btn-sm" href="./gallery/">Open gallery <span aria-hidden="true">→</span></a>
+            <a class="btn btn-primary btn-sm" href="./gallery/?story=primitives">Open gallery <span aria-hidden="true">→</span></a>
             <a href="https://github.com/fret-ui/fret/tree/main/registries">Registries</a>
           </div>
         </div>
@@ -151,9 +182,9 @@
       <article class="demo-card" data-backend="webgpu">
         <figure class="demo-preview">
           <div class="demo-thumb">
-            <img src="../media/phantom_hud_showcase.gif" width="720" height="440" loading="lazy" alt="A game HUD over the Phantom Rift 3D arena" data-still-capture>
+            <img src="../assets/sandbox-preview.png" width="960" height="550" loading="lazy" alt="Game HUD and 3D sandbox">
           </div>
-          <figcaption>Native capture · Phantom // Rift</figcaption>
+          <figcaption>3D sandbox · HUD</figcaption>
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
@@ -192,7 +223,7 @@
         let visible = 0;
         for (const card of cards) {
           const supported = card.dataset.backend;
-          const matches = backend === 'all' || supported === 'both' || supported === backend;
+          const matches = backend === 'all' || (backend !== 'native' && supported === 'both') || supported === backend;
           card.hidden = !matches;
           visible += Number(matches);
         }

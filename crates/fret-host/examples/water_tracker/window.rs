@@ -80,6 +80,21 @@ struct Live {
     occluded: bool,
 }
 
+fn prefers_reduced_motion() -> bool {
+    if let Ok(value) = std::env::var("FRET_REDUCED_MOTION") {
+        return matches!(value.as_str(), "1" | "true");
+    }
+    #[cfg(target_os = "windows")]
+    return windows_registry::CURRENT_USER
+        .open(r"Control Panel\Desktop\WindowMetrics")
+        .and_then(|key| key.get_string("MinAnimate"))
+        .is_ok_and(|enabled| enabled == "0");
+    #[cfg(target_os = "macos")]
+    return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    false
+}
+
 impl Live {
     fn new(event_loop: &dyn ActiveEventLoop) -> Result<Self> {
         let size = LogicalSize::new(SIZE[0], SIZE[1]);
@@ -94,12 +109,14 @@ impl Live {
         let graphics = OverlayGpu::create(&window, event_loop.create_proxy(), Gpu::new)?;
         let now = Instant::now();
         window.request_redraw();
+        let mut tracker = Tracker::new()?;
+        tracker.tree.set_reduced_motion(prefers_reduced_motion());
         Ok(Self {
             #[cfg(target_os = "windows")]
             modal_redraw: Default::default(),
             window,
             graphics,
-            tracker: Tracker::new()?,
+            tracker,
             previous_frame: now,
             epoch: now,
             next_redraw: None,
@@ -151,6 +168,11 @@ impl Live {
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
+                if focused {
+                    self.tracker
+                        .tree
+                        .set_reduced_motion(prefers_reduced_motion());
+                }
                 self.tracker.dispatch(InputEvent::WindowFocus(focused))?;
             }
             WindowEvent::PointerMoved {

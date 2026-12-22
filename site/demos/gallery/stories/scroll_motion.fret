@@ -1,0 +1,163 @@
+@fret(1)
+@story("scroll_motion")
+
+// Gallery: Rendering & Motion | Scroll & motion | Switch routes and scroll the stops to reveal both edge fades.
+
+export tokens Palette as ui {
+    paper: Color = #111822
+    panel: Color = #213047
+    ink: Color = #f1f7ff
+    muted: Color = #b8c9e0
+    accent: Color = #74dfd2
+    edge: Color = #8aaafc
+    radius: Length = 12dp
+    clear: Color = #0000
+    opaque: Color = #fff
+    title: Length = 1.5rem
+}
+
+export theme light for Palette {
+    paper = #f2f5fa
+    panel = #dfe8f5
+    ink = #132541
+    muted = #364c69
+    accent = #00675f
+    edge = #2847b6
+}
+
+export theme high_contrast for Palette {
+    paper = #000
+    panel = #171717
+    ink = #fff
+    muted = #fff
+    accent = #ffdf6b
+    edge = #fff
+}
+
+struct Stop {
+    id: RowKey
+    number: String
+    outbound: String
+    inbound: String
+}
+
+const stops: List<Stop> = [
+    { id: 1u64, number: "01", outbound: "Harbor station", inbound: "North summit" },
+    { id: 2u64, number: "02", outbound: "Glassworks", inbound: "Pine forest" },
+    { id: 3u64, number: "03", outbound: "East canal", inbound: "Radio tower" },
+    { id: 4u64, number: "04", outbound: "The observatory", inbound: "Hill gardens" },
+    { id: 5u64, number: "05", outbound: "Hill gardens", inbound: "The observatory" },
+    { id: 6u64, number: "06", outbound: "Radio tower", inbound: "East canal" },
+    { id: 7u64, number: "07", outbound: "Pine forest", inbound: "Glassworks" },
+    { id: 8u64, number: "08", outbound: "North summit", inbound: "Harbor station" },
+]
+
+skin Action {
+    pad_x: 14dp
+    h: 44dp
+    radius: $ui.radius
+    bg: $ui.panel
+    when .hover { border: { width: 1px, color: $ui.accent } }
+    when .pressed { opacity: 0.8 }
+    when .focus_visible { outline: { width: 2dp, color: $ui.edge } }
+}
+
+component Choice(label: String) wraps headless::Button {
+    event activate()
+    row(skin: Action, align_y: .center, a11y_label: label) as part trigger {
+        on press => emit self::activate()
+        text(label, selectable: false)
+    }
+}
+
+export component Demo() {
+    state return_trip: Bool = false
+    col(
+        w: $view.w,
+        h: $view.h,
+        gap: 16dp,
+        pad: 24dp,
+        bg: $ui.paper,
+        color: $ui.ink,
+        line_height: 1.4x,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Palette,
+        ) {
+        text("Coastal line", font_size: $ui.title, font_weight: 700)
+        row(gap: 12dp) {
+            col(gap: 5dp) {
+                Choice(label: "Outbound") {
+                    on activate => set return_trip = false
+                }
+                if !return_trip {
+                    frame(w: .fill, h: 3dp, bg: $ui.accent)
+                        @flip(key: "selection", duration: 180ms, curve: .ease_out)
+                }
+            }
+            col(gap: 5dp) {
+                Choice(label: "Return") {
+                    on activate => set return_trip = true
+                }
+                if return_trip {
+                    frame(w: .fill, h: 3dp, bg: $ui.accent)
+                        @flip(key: "selection", duration: 180ms, curve: .ease_out)
+                }
+            }
+        }
+        text(return_trip ? "To Harbor station" : "To North summit", color: $ui.muted)
+        stack(w: .fill, h: 1fr, isolation: .isolate) @scroll_scope {
+            scroll_view(
+                w: .fill,
+                h: .fill,
+                axis: .y,
+                scroll_bounce: {
+                    enabled: true,
+                    resistance: ratio(0.4),
+                    max_overscroll: 48dp,
+                    response: 12.0,
+                    damping: 0.8,
+                },
+            ) {
+                col(w: .fill, h: .fit, pad_x: 18dp, bg: $ui.panel, radius: $ui.radius) {
+                    for stop in stops key stop.id {
+                        row(w: .fill, h: 48dp, align_y: .center, gap: 16dp) {
+                            text(stop.number, color: $ui.accent)
+                            text(return_trip ? stop.inbound : stop.outbound)
+                        }
+                    }
+                }
+            }
+            frame(
+                w: .fill,
+                h: .fill,
+                hit: .none,
+                a11y: .decorative,
+                blend_mode: .dst_in,
+                bg: linear_gradient(
+                    90deg,
+                    [
+                        (
+                            scroll.can_scroll_y ? mix_color(
+                                $ui.opaque,
+                                $ui.clear,
+                                scroll.progress_y,
+                            ) : $ui.opaque,
+                            0%,
+                        ),
+                        ($ui.opaque, 14%),
+                        ($ui.opaque, 86%),
+                        (
+                            scroll.can_scroll_y ? mix_color(
+                                $ui.clear,
+                                $ui.opaque,
+                                scroll.progress_y,
+                            ) : $ui.opaque,
+                            100%,
+                        ),
+                    ],
+                ),
+            )
+        }
+    }
+}

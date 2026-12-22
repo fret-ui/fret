@@ -1,0 +1,140 @@
+@fret(1)
+@story("primitives")
+
+// Gallery: Rendering & Motion | Rendering primitives | Move the mask boundary through a gradient and two layers of type.
+
+export tokens Palette as ui {
+    paper: Color = #111822
+    panel: Color = #213047
+    ink: Color = #f1f7ff
+    muted: Color = #b8c9e0
+    accent: Color = #74dfd2
+    edge: Color = #8aaafc
+    radius: Length = 12dp
+    shadow: Color = #0005
+    card: Length = 42dp
+    orb: Length = 45dp
+    display: Length = 3rem
+    opaque: Color = #fff
+    title: Length = 1.5rem
+}
+
+export theme light for Palette {
+    paper = #f2f5fa
+    panel = #dfe8f5
+    ink = #132541
+    muted = #364c69
+    accent = #00675f
+    edge = #2847b6
+}
+
+export theme high_contrast for Palette {
+    paper = #000
+    panel = #171717
+    ink = #fff
+    muted = #fff
+    accent = #ffdf6b
+    edge = #fff
+}
+
+skin Action {
+    pad_x: 14dp
+    h: 44dp
+    radius: $ui.radius
+    bg: $ui.panel
+    when .hover { border: { width: 1px, color: $ui.accent } }
+    when .pressed { bg: $ui.edge }
+    when .focus_visible { outline: { width: 2dp, color: $ui.edge } }
+}
+
+component Choice(label: String) wraps headless::Button {
+    event activate()
+    row(skin: Action, align_y: .center, a11y_label: label) as part trigger {
+        on press => emit self::activate()
+        text(label, selectable: false)
+    }
+}
+
+export component Demo() {
+    state full: Bool = false
+    col(
+        w: $view.w,
+        h: $view.h,
+        gap: 16dp,
+        pad: 24dp,
+        bg: $ui.paper,
+        color: $ui.ink,
+        line_height: 1.4x,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Palette,
+        ) {
+        text(
+            "Pigment lab",
+            font_weight: 700,
+            font_size: $ui.title,
+            text_gradient: linear_gradient(0deg, [($ui.accent, 0%), ($ui.edge, 100%)]),
+        )
+        stack(
+            w: .fill,
+            h: 184dp,
+            radius: $ui.card,
+            corner_smoothing: 0.6,
+            overflow: .clip,
+            bg: $ui.panel,
+            border: { width: 3dp, color: $ui.edge },
+            border_gradient: linear_gradient(25deg, [($ui.accent, 0%), ($ui.edge, 100%)]),
+            drop_shadow: { x: 0dp, y: 6dp, blur: 6px, color: $ui.shadow },
+        ) {
+            frame(
+                w: 90dp,
+                h: 90dp,
+                bg: $ui.edge,
+                radius: $ui.orb,
+                filter_blur: 10px,
+                anchor: .center,
+            )
+            stack(w: .fill, h: .fill, isolation: .isolate) {
+                text(
+                    "CHROMA",
+                    anchor: .center,
+                    font_size: $ui.display,
+                    font_weight: 800,
+                    color: $ui.ink,
+                )
+                frame(
+                    w: .fill,
+                    h: full ? 65% : 50%,
+                    self_align_y: .end,
+                    bg: $ui.opaque,
+                    mask: .invert,
+                )
+            }
+            stack(w: .fill, h: .fill, isolation: .isolate) {
+                frame(
+                    w: .fill,
+                    h: .fill,
+                    bg: linear_gradient(0deg, [($ui.accent, 0%), ($ui.edge, 100%)]),
+                )
+                text(
+                    "CHROMA",
+                    anchor: .center,
+                    font_size: $ui.display,
+                    font_weight: 800,
+                    color: $ui.paper,
+                )
+                frame(
+                    w: .fill,
+                    h: full ? 65% : 50%,
+                    self_align_y: .end,
+                    bg: $ui.opaque,
+                    mask: .clip,
+                )
+            }
+        }
+        Choice(label: full ? "Reset split" : "Raise split") {
+            on activate => set full = !full
+        }
+        text("Two masks share one edge.", color: $ui.muted)
+    }
+}

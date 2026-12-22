@@ -35,6 +35,7 @@
         <option value="backdrop-blur">OKLCH &amp; BackdropBlur</option>
         <option value="dual-skin">App/Studio Dual-Skin</option>
         <option value="virtual-list">Virtual List</option>
+        <optgroup id="gallery-presets" label="Gallery stories"></optgroup>
       </select>
       <button class="btn btn-sm" id="apply" type="button" disabled>Apply patch</button>
       <button class="btn btn-sm" id="share" type="button">Share link</button>
@@ -52,6 +53,7 @@
           <textarea id="source" class="source-text source-editor" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
         </div>
         <div class="diagnostics-pane">
+          <p id="effect-note" hidden>The sandbox previews the gradient and masks. <a href="../gallery/?story=primitives">View blur and shadow in Gallery</a>.</p>
           <h3>Diagnostics</h3>
           <div id="diagnostics" aria-live="polite">Loading source…</div>
         </div>

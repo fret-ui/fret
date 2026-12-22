@@ -11,7 +11,7 @@ import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 CORE_DOCS = (
@@ -21,6 +21,15 @@ CORE_DOCS = (
     "docs/fret-pkg-abi-spec.md",
     "docs/ebnf-quickref.md",
 )
+STORIES = {
+    "app": "App", "studio": "Studio", "game_hud": "Game & HUD",
+    "primitives": "Rendering & Motion", "scroll_motion": "Rendering & Motion",
+    "localization_rtl": "Localization",
+}
+SHOWCASES = {
+    "water_tracker": "https://x.com/AadiChowdhury7/status/2134355586468684206",
+    "streaming_ui": "https://openai.com/index/how-we-built-intelligent-ui/",
+}
 REQUIRED_FILES = (
     "index.html",
     "LICENSE-MIT",
@@ -56,8 +65,21 @@ REQUIRED_FILES = (
     "demos/playground/presets/backdrop-blur.fret",
     "demos/playground/presets/dual-skin.fret",
     "demos/playground/presets/virtual-list.fret",
-    "demos/gallery/stories/app.fret",
-    "demos/gallery/stories/studio.fret",
+    "docs/authoring/best-practices.md",
+    "docs/authoring/recipes.md",
+    "assets/player.css",
+    "assets/player.js",
+    "assets/stories.js",
+    "demos/playground/playground.js",
+    "demos/gallery/gallery.js",
+    "demos/gallery/manifest.json",
+    "demos/gallery/host.rs",
+    "demos/gallery/story.toml",
+    "demos/gallery/stories/locales/en.ftl",
+    *(f"demos/gallery/stories/{story}.fret" for story in STORIES),
+    *(f"demos/gallery/previews/{story}.png" for story in STORIES),
+    *(f"media/{name}_showcase.png" for name in SHOWCASES),
+    "assets/sandbox-preview.png",
     "demos/phantom-hud/phantom_hud.fret",
     "demos/three-kingdoms/three_kingdoms_menu.fret",
     "demos/three-kingdoms/fonts/NotoSansSC-Menu.ttf",
@@ -88,6 +110,7 @@ class Page(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.anchors: set[str] = set()
+        self.images: list[str] = []
         self.links: list[tuple[int, str]] = []
         self.fret_snippets: list[tuple[str, list[str]]] = []
         self.in_fret_snippet = False
@@ -103,6 +126,9 @@ class Page(HTMLParser):
                     self.fret_snippets.append((tag, []))
                     if tag == "code":
                         self.in_fret_snippet = True
+            elif tag == "img" and attr == "src":
+                self.images.append(value)
+                self.links.append((line, value))
             elif attr in {"href", "src", "poster"}:
                 self.links.append((line, value))
             elif attr == "srcset":
@@ -147,6 +173,10 @@ def link_error(
     if target not in files:
         return f"missing target for {value!r}"
 
+    if target in {"demos/gallery/index.html", "demos/playground/index.html"}:
+        stories = parse_qs(url.query, keep_blank_values=True).get("story", [])
+        if stories and (len(stories) != 1 or stories[0] not in STORIES):
+            return f"invalid gallery story in {value!r}"
     fragment = unquote(url.fragment.split(":~:", 1)[0])
     if target in pages and fragment and fragment.lower() != "top":
         if fragment not in pages[target].anchors:
@@ -220,6 +250,72 @@ def verify_sprites(files: dict[str, Path], errors: list[str]) -> None:
             errors.append(f"unexpected sprite asset {path}")
 
 
+def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[str]) -> None:
+    base = "demos/gallery/"
+    if manifest := files.get(base + "manifest.json"):
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        entries = data.get("stories") if isinstance(data, dict) else None
+        if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+            errors.append("Invalid gallery manifest")
+        else:
+            ids = [item.get("id") for item in entries]
+            if len(ids) != len(STORIES) or any(ids.count(key) != 1 for key in STORIES):
+                errors.append("Gallery manifest must list every required story exactly once")
+            for item in entries:
+                key = item.get("id")
+                filename = f"stories/{key}.fret"
+                if (not isinstance(key, str) or key not in STORIES or item.get("category") != STORIES[key]
+                        or item.get("source") != filename or not item.get("title") or not item.get("hint")):
+                    errors.append(f"Invalid story metadata for {key}")
+                elif source := files.get(base + filename):
+                    text = source.read_text(encoding="utf-8")
+                    if f'@story("{key}")' not in text or source.read_bytes() != (README.parent / "site" / base / filename).read_bytes():
+                        errors.append(f"Story source mismatch for {key}")
+            if catalog := files.get(base + "stories/locales/en.ftl"):
+                messages = dict(line.split(" = ", 1) for line in catalog.read_text(encoding="utf-8").splitlines() if line)
+                if data.get("messages") != messages:
+                    errors.append("Gallery messages differ from the Fluent catalog")
+    anchors = {
+        base + "index.html": {"story-search", "story-groups", "story-title", "story-width", "story-reset",
+                              "rtl", "backend-toggle", "fps", "surface", "source-tabs", "source-code", "tab-story",
+                              "tab-host", "tab-package", "tab-catalog", "copy-source", "story-source", "story-edit"},
+        "demos/playground/index.html": {"preset", "gallery-presets", "source", "apply", "diagnostics"},
+        "demos/index.html": {"demo-grid", *SHOWCASES},
+        "index.html": {"showcases", *SHOWCASES},
+    }
+    for name, required in anchors.items():
+        if page := pages.get(name):
+            for anchor in sorted(required - page.anchors):
+                errors.append(f"Missing #{anchor} in {name}")
+    if page := pages.get(base + "index.html"):
+        targets = {url for _, url in page.links}
+        for target in ("../playground/?story=app", "https://github.com/fret-ui/fret/blob/main/site/demos/gallery/stories/app.fret"):
+            if target not in targets:
+                errors.append(f"Gallery is missing link {target}")
+    if demos := pages.get("demos/index.html"):
+        previews = [src for src in demos.images if src.endswith((".png", ".gif", ".webp"))]
+        if len(previews) != 8 or len(set(previews)) != len(previews):
+            errors.append("The eight demo cards must have distinct preview images")
+    for key, credit in SHOWCASES.items():
+        media = f"media/{key}_showcase.png"
+        if path := files.get(media):
+            if path.stat().st_size > 350_000 or not path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+                errors.append(f"Invalid or oversized PNG {media}")
+        for name, prefix in (("index.html", "./"), ("demos/index.html", "../")):
+            if page := pages.get(name):
+                targets = {url for _, url in page.links}
+                repo = f"https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/{key}"
+                if prefix + media not in page.images or not {repo, credit} <= targets:
+                    errors.append(f"Missing {key} capture, source or attribution in {name}")
+    for name in ("best-practices.md", "recipes.md"):
+        if path := files.get("docs/authoring/" + name):
+            if path.read_bytes() != (README.parent / ".agents/skills/fret-authoring/references" / name).read_bytes():
+                errors.append(f"Authoring reference collision for {name}")
+    guide = README.parent / "docs/best-practices.md"
+    if guide.is_file() and ("docs/best-practices.md" not in files or files["docs/best-practices.md"].read_bytes() != guide.read_bytes()):
+        errors.append("Missing or overwritten best practices guide")
+
+
 def verify(dist: Path, require_wasm: bool) -> list[str]:
     if not dist.is_dir():
         return [f"site directory does not exist: {dist}"]
@@ -249,9 +345,9 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
         if len(landing.fret_snippets) != 1 or landing.fret_snippets[0][0] != "code":
             errors.append("index.html must contain exactly one <code id=\"fret-snippet\"> element")
         else:
-            snippet = "".join(landing.fret_snippets[0][1]).rstrip("\n")
+            snippet = "".join(landing.fret_snippets[0][1])
             examples = FRET_EXAMPLE.findall(README.read_text(encoding="utf-8"))
-            if not snippet or not any(snippet == example.rstrip("\n") for example in examples):
+            if not snippet or snippet not in examples:
                 errors.append("index.html #fret-snippet must match a fenced Fret example in README.md")
 
     links = [(source, line, target) for source, page in pages.items() for line, target in page.links]
@@ -275,6 +371,7 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
         error = link_error(source, target, files, pages)
         if error:
             errors.append(f"{source}:{line}: {error}")
+    verify_gallery(files, pages, errors)
     verify_wasm(files, require_wasm, errors)
     return errors
 

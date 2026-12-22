@@ -42,10 +42,11 @@ DOC_SECTIONS = (
     ("Overview", (("Why Fret?", "why-fret.md"),)),
     ("Authoring", (
         ("Frozen `@fret(1)` EBNF quick reference", "ebnf-quickref.md"),
-        ("Layout & DSL best practices", "best-practices.md"),
+        ("Layout & DSL best practices", "authoring/best-practices.md"),
+        *((("Fret best practices", "best-practices.md"),) if (ROOT / "docs/best-practices.md").is_file() else ()),
         ("The `.fret` language specification", "fret-language-spec.md"),
         ("Package and binary ABI specification", "fret-pkg-abi-spec.md"),
-        ("Authoring recipes", "recipes.md"),
+        ("Authoring recipes", "authoring/recipes.md"),
         ("Design system", "design-system.md"),
         ("Component craft standards", "component-craft-standards.md"),
         ("Custom controls cookbook", "custom-controls-cookbook.md"),
@@ -67,7 +68,7 @@ DOC_SECTIONS = (
 DEMOS = (
     ("Live WASM demos", "demos/"),
     ("Hot-reload playground", "demos/playground/"),
-    ("App and Studio component gallery", "demos/gallery/"),
+    ("Interactive component gallery", "demos/gallery/"),
     ("3D embedded sandbox", "demos/sandbox/"),
     ("Phantom HUD", "demos/phantom-hud/"),
     ("Three Kingdoms party menu", "demos/three-kingdoms/"),
@@ -81,7 +82,7 @@ PLAYER_BUNDLES = (
 )
 
 IGNORE_SITE_FILES = shutil.ignore_patterns(
-    "build_site.py", "verify_site.py", "wasm-demos", "__pycache__", ".DS_Store", "target", "target-*"
+    "build_site.py", "verify_site.py", "controllers.rs", "wasm-demos", "__pycache__", ".DS_Store", "target", "target-*"
 )
 
 
@@ -147,13 +148,35 @@ def build_kingdoms_sprites(out_dir: Path) -> None:
     (sprites / "index.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
+def build_gallery(out_dir: Path) -> None:
+    gallery = out_dir / "demos/gallery"
+    entries = []
+    for path in sorted((gallery / "stories").glob("*.fret")):
+        source = path.read_text(encoding="utf-8")
+        label = re.search(r'^// Gallery: (.+?) \| (.+?) \| (.+)$', source, re.MULTILINE)
+        if not label or f'@story("{path.stem}")' not in source:
+            raise ValueError(f"Missing gallery metadata in {path.name}")
+        category, title, hint = label.groups()
+        entries.append(dict(id=path.stem, title=title, category=category, hint=hint,
+                            source=f"stories/{path.name}"))
+    order = ["App", "Studio", "Game & HUD", "Rendering & Motion", "Localization"]
+    entries.sort(key=lambda entry: order.index(entry["category"]))
+    # The web player accepts a single source file. Supply the story's literal
+    # messages separately so both browser entry points can resolve them.
+    catalog = (gallery / "stories/locales/en.ftl").read_text(encoding="utf-8")
+    messages = dict(line.split(" = ", 1) for line in catalog.splitlines() if line)
+    manifest = dict(stories=entries, messages=messages)
+    (gallery / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
 def build_docs(out_dir: Path) -> None:
     docs = out_dir / "docs"
     for source in sorted((ROOT / "docs").rglob("*.md")):
         copy_file(source, docs / source.relative_to(ROOT / "docs"))
     references = ROOT / ".agents/skills/fret-authoring/references"
-    for name in ("ebnf-quickref.md", "best-practices.md", "recipes.md"):
-        copy_file(references / name, docs / name)
+    copy_file(references / "ebnf-quickref.md", docs / "ebnf-quickref.md")
+    for name in ("best-practices.md", "recipes.md"):
+        copy_file(references / name, docs / "authoring" / name)
 
     index = [
         "# Fret",
@@ -233,6 +256,7 @@ def assemble(out_dir: Path, with_wasm: bool, target_dir: Path) -> None:
         shutil.copytree(SITE, dist, ignore=ignore_site_files)
         copy_assets(dist)
         build_docs(dist)
+        build_gallery(dist)
         if with_wasm:
             build_kingdoms_sprites(dist)
             build_wasm(dist, target_dir)
