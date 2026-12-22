@@ -476,9 +476,15 @@ export component DataTable(
         }
         if loading || empty || (adapter == null && rows != null && len(rows ?? []) == 0) {
             StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
-                fill viewport {
-                    scroll_view(w: 1fr, h: 100%, axis: .y, overscroll: .contain, a11y_label: label)
-                        as export part viewport: Skin<Layout, Paint> {
+                fill viewport(bounce: bounce) {
+                    scroll_view(
+                        scroll_bounce: bounce,
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        overscroll: .contain,
+                        a11y_label: label,
+                    ) as export part viewport: Skin<Layout, Paint> {
                         if loading {
                             slot loading {
                                 TableStatus(label: loading_label)
@@ -500,9 +506,15 @@ export component DataTable(
                         }
                     }
                 }
-                fill viewport {
-                    scroll_view(w: 1fr, h: 100%, axis: .y, overscroll: .contain, a11y_label: label)
-                        as export part viewport: Skin<Layout, Paint> {
+                fill viewport(bounce: bounce) {
+                    scroll_view(
+                        scroll_bounce: bounce,
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        overscroll: .contain,
+                        a11y_label: label,
+                    ) as export part viewport: Skin<Layout, Paint> {
                         for height in [virtual_height] key 0 {
                             for item in @virtual(
                                 window,
@@ -532,9 +544,15 @@ export component DataTable(
             }
         } else if let inline_rows = rows {
             StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
-                fill viewport {
-                    scroll_view(w: 1fr, h: 100%, axis: .y, overscroll: .contain, a11y_label: label)
-                        as export part viewport: Skin<Layout, Paint> {
+                fill viewport(bounce: bounce) {
+                    scroll_view(
+                        scroll_bounce: bounce,
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        overscroll: .contain,
+                        a11y_label: label,
+                    ) as export part viewport: Skin<Layout, Paint> {
                         col(w: 1fr, h: .fit) {
                             slot rows {
                                 for item in inline_rows key item.id {

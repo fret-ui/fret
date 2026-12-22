@@ -431,8 +431,9 @@ export component TreeOutliner(
         }
         if mode == .Inline && !suspended {
             StudioScrollArea(w: 1fr, h: view_height, label: label) {
-                fill viewport {
+                fill viewport(bounce: bounce) {
                     scroll_view(
+                        scroll_bounce: bounce,
                         w: 1fr,
                         h: 100%,
                         axis: .y,

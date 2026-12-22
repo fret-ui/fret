@@ -200,6 +200,9 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
 }
 
 export theme studio_app_high_contrast for AppTokens extends studio_app_dark {
+    contrast {
+        high = true
+    }
     surface {
         base = #050506
         raised = #111114

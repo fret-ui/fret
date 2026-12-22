@@ -42,7 +42,13 @@ pub(crate) struct Candidate {
     pub(crate) deprecated: bool,
 }
 
+const MOD_OVERRIDE: &str = "@mod override";
+
 impl Candidate {
+    fn mod_override() -> Self {
+        Self::new(MOD_OVERRIDE, Item::KEYWORD, "Mod component override")
+    }
+
     pub(crate) fn new(label: impl Into<String>, kind: Item, detail: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -301,11 +307,7 @@ impl Assist<'_> {
                             .is_some_and(|parent| parent.kind() == K::Module)
                 })
             {
-                return vec![Candidate::new(
-                    "@mod override",
-                    Item::KEYWORD,
-                    "Mod component override",
-                )];
+                return vec![Candidate::mod_override()];
             }
             return Vec::new();
         }
@@ -324,6 +326,17 @@ impl Assist<'_> {
         let root = context(self.document, byte);
         let ctx = |kind| ancestors(&root).find(|node| node.kind() == kind);
         let text = self.document.source();
+        if let Some(declaration) = ctx(K::ModOverride) {
+            let start = ast::token(declaration, K::At)?.range().start as usize;
+            if start <= byte && MOD_OVERRIDE.starts_with(&text[start..byte]) {
+                let end = if text[start..].starts_with(MOD_OVERRIDE) {
+                    start + MOD_OVERRIDE.len()
+                } else {
+                    replace.end
+                };
+                return Some((ByteSpan { start, end }, vec![Candidate::mod_override()]));
+            }
+        }
         if let Some(wraps) =
             ctx(K::WrapsClause).and_then(|node| ast::WrapsClause::cast(node.clone()))
             && wraps
@@ -429,13 +442,16 @@ impl Assist<'_> {
             self.document
                 .directive_completions(byte, self.catalog, self.scope)
         {
-            let items = items
+            let mut items: Vec<_> = items
                 .into_iter()
                 .map(|item| Candidate {
                     suffix,
                     ..Candidate::new(item.label, completion_kind(item.kind), item.detail)
                 })
                 .collect();
+            if text[span.start..byte].starts_with('@') {
+                items.extend(self.general_completions(byte, span));
+            }
             return Some((span, items));
         }
         if let Some((span, fields)) = self

@@ -487,19 +487,23 @@ export component Scene() {
 #[test]
 fn kbd_formats_native_chords_and_preserves_verbatim_labels() {
     const SOURCE: &str = r#"@fret(1)
-import { Kbd } from "@fret_ui/app"
+import { Kbd, shortcut_name } from "@fret_ui/app"
 import { primary_shortcut, format_shortcut } from "@fret_ui/studio"
 export component Scene() {
     col(gap: 6dp) {
         Kbd(label: "raw + Key", accessible_label: "Custom shortcut")
         Kbd(chord: { key: "ArrowUp", primary: true, ctrl: true, alt: true, shift: true }, platform: .MacOs)
         Kbd(chord: { key: "Escape", primary: true, ctrl: true, alt: true, shift: true, meta: true })
-        Kbd(label: primary_shortcut("P", true))
-        Kbd(label: format_shortcut("G", false, true, true, true))
+        Kbd(label: primary_shortcut("P", true), accessible_label: shortcut_name({ chord: { key: "P", primary: true }, mac: true }))
+        Kbd(label: primary_shortcut("ArrowUp", true), accessible_label: shortcut_name({ chord: { key: "ArrowUp", primary: true }, mac: true }))
+        Kbd(label: primary_shortcut("Escape", false), accessible_label: shortcut_name({ chord: { key: "Escape", primary: true } }))
+        Kbd(label: format_shortcut("G", false, true, true, true), accessible_label: shortcut_name({ chord: { key: "G", primary: true, alt: true, shift: true } }))
     }
 }
 "#;
-    let ui = SceneBuilder::new(SOURCE, [380, 240]).mount();
+    let ui = SceneBuilder::new(SOURCE, [380, 300])
+        .direction(Direction::Rtl)
+        .mount();
     let modifiers = Modifiers {
         ctrl: true,
         alt: true,
@@ -515,15 +519,17 @@ export component Scene() {
                 modifiers,
             ))
             .label(ShortcutPlatform::MacOs),
-            "Control + Option + Shift + Command + ArrowUp",
+            "Control Option Shift Command Up Arrow",
         ),
         (
             KeyChord::single(KeyStroke::logical(KeyCode::Escape, modifiers))
                 .label(ShortcutPlatform::Control),
-            "Control + Alt + Shift + Meta + Escape",
+            "Control Alt Shift Meta Escape",
         ),
-        ("⌘P".into(), "⌘P"),
-        ("Ctrl+Alt+Shift+G".into(), "Ctrl+Alt+Shift+G"),
+        ("⌘P".into(), "Command P"),
+        ("⌘↑".into(), "Command Up Arrow"),
+        ("Ctrl+Esc".into(), "Control Escape"),
+        ("Ctrl+Alt+Shift+G".into(), "Control Alt Shift G"),
     ] {
         let node = required_text(&ui, &display);
         assert_eq!(
@@ -531,5 +537,51 @@ export component Scene() {
             Some(spoken)
         );
         assert_eq!(ui.tree.resolved_layout_direction(node), Direction::Ltr);
+    }
+}
+
+#[test]
+fn studio_chords_expose_spoken_labels_and_canonical_shortcuts() {
+    for (control, label, display, spoken, keys) in [
+        (
+            r#"ToolStrip(tools: [{id: 1u64, label: "Raise", shortcut: null, checked: null}], bindings: [{chord: {key: "ArrowUp", primary: true}, mac: true}])"#,
+            "Raise",
+            "⌘↑",
+            "Command Up Arrow",
+            "Meta+ArrowUp",
+        ),
+        (
+            r#"ContextMenu(open: true, label: "File", items: [{id: 1u64, label: "Print"}], presentations: [{binding: {chord: {key: "P", primary: true}, mac: true}}])"#,
+            "Print",
+            "⌘P",
+            "Command P",
+            "Meta+P",
+        ),
+    ] {
+        let source = r#"@fret(1)
+import { ToolStrip, ContextMenu } from "@fret_ui/studio"
+export component Scene() { col(size: 100%) { CONTROL } }
+"#
+        .replace("CONTROL", control);
+        let mut ui = SceneBuilder::new(&source, [480, 210])
+            .direction(Direction::Rtl)
+            .mount();
+        ui.pump_until_settled().unwrap();
+        let node = required_text(&ui, display);
+        assert_eq!(
+            ui.tree.semantic_node(node).unwrap().label.as_deref(),
+            Some(spoken)
+        );
+        assert_eq!(ui.tree.resolved_layout_direction(node), Direction::Ltr);
+        assert!(
+            ui.find_all(&Finder::Label(label)).into_iter().any(|node| ui
+                .tree
+                .semantic_node(node)
+                .unwrap()
+                .properties
+                .as_ref()
+                .is_some_and(|p| p.keyshortcuts.as_deref() == Some(keys))),
+            "{label}"
+        );
     }
 }

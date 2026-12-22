@@ -302,8 +302,9 @@ export component LogConsole(
                             text(empty_label, role: .status, a11y_live: .polite, selectable: false)
                         }
                     }
-                    fill viewport {
+                    fill viewport(bounce: bounce) {
                         scroll_view(
+                            scroll_bounce: bounce,
                             w: 1fr,
                             h: 100%,
                             axis: .y,

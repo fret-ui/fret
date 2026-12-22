@@ -288,6 +288,9 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
             bg: mix_color($AppTokens.status.danger_solid_selected, $AppTokens.text.primary, 0.2)
         }
     }
+    when .selected && .focus_visible && !.disabled {
+        outline: { width: 2dp, offset: 2dp, color: $AppTokens.border.focus }
+    }
     ...ButtonValidationSkin(variant: variant)
 }
 

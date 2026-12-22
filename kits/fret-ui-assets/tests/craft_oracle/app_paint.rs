@@ -35,6 +35,49 @@ export component Scene() {
 }
 "##;
     for palette in ["light", "dark", "high_contrast"] {
+        for variant in [
+            "Solid",
+            "DestructiveSolid",
+            "Destructive",
+            "Outline",
+            "Secondary",
+            "Ghost",
+        ] {
+            let source = SOURCE.replace("PALETTE", palette).replace(
+                "selected: true",
+                &format!("selected: true, variant: .{variant}"),
+            );
+            let mut ui = SceneBuilder::new(&source, [380, 320]).mount();
+            let button = only(
+                &ui,
+                Finder::Label("Selected action").and(Finder::Role(SemanticsRole::Button)),
+            );
+            let rect = required_bounds(&ui, button);
+            let border = ui.tree.style(button).unwrap().border_color;
+            let mut renderer = CpuGoldenRenderer::default();
+            let before = renderer.capture(&ui).unwrap().image;
+            key_down(&mut ui, KeyCode::Tab);
+            for state in ["focus", "hover", "pressed"] {
+                match state {
+                    "hover" => ui.hover(&Finder::Id(button), true).unwrap(),
+                    "pressed" => key_down(&mut ui, KeyCode::Space),
+                    _ => {}
+                }
+                ui.pump(Duration::ZERO).unwrap();
+                let style = ui.tree.style(button).unwrap();
+                assert_eq!(style.border_color, border, "{palette} {variant} {state}");
+                let ring = style.decoration.unwrap();
+                assert_eq!((ring.ring_width, ring.ring_offset), (2.0, 2.0));
+                let after = renderer.capture(&ui).unwrap().image;
+                let x = center(rect)[0] as u32;
+                let y = rect.y.round() as u32 - 3;
+                let ratio = contrast_ratio(
+                    pixel_luminance(before.pixel(x, y).unwrap()),
+                    pixel_luminance(after.pixel(x, y).unwrap()),
+                );
+                assert!(ratio >= 3.0, "{palette} {variant} {state}: {ratio}");
+            }
+        }
         let mut ui = SceneBuilder::new(&SOURCE.replace("PALETTE", palette), [380, 320])
             .high_contrast(palette == "high_contrast")
             .mount();

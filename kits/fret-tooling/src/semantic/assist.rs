@@ -15,8 +15,8 @@ use super::*;
 use crate::{
     catalog::{TagScope, canonical_descriptor_property, descriptor_properties},
     docs::{
-        builtin_property_docs, directive_argument_docs, directive_docs, directive_signature,
-        query_field_docs, source_key,
+        builtin_property_docs, directive_argument_docs, directive_docs, directive_keywords,
+        directive_signature, query_field_docs, source_key,
     },
 };
 
@@ -80,7 +80,7 @@ fn directive_owner(node: &SyntaxNode) -> Option<&'static str> {
     }
     match parent.kind() {
         K::Module => Some("module"),
-        K::Node | K::NodeBody => Some("node"),
+        K::Actuals | K::Node | K::NodeBody => Some("node"),
         K::SkinBody | K::SkinLeafBody | K::WhenBlock | K::ModPartBody => Some("skin"),
         K::Component => Some("component"),
         K::Theme => Some("theme"),
@@ -352,6 +352,14 @@ fn directive_schema(node: &SyntaxNode) -> Option<&'static DirectiveSchema> {
     AuthoringSchema::directive(trimmed(&key).0)
 }
 
+fn directive_completion(directive: &DirectiveSchema) -> Completion {
+    Completion {
+        label: format!("@{}", directive.name),
+        kind: CompletionKind::Directive,
+        detail: directive_signature(directive),
+    }
+}
+
 fn directive_available(
     schema: &DirectiveSchema,
     site: &SyntaxNode,
@@ -359,6 +367,15 @@ fn directive_available(
     scope: &TagScope,
 ) -> bool {
     let owner = directive_owner(site);
+    let position = parents(site)
+        .skip(1)
+        .find(|node| node.kind() != K::Directive)
+        .map(SyntaxNode::kind);
+    if (position == Some(K::Actuals) && !matches!(schema.name, "scroll_scope" | "flip"))
+        || (position == Some(K::NodeBody) && schema.name == "flip")
+    {
+        return false;
+    }
     match schema.target {
         DirectiveTarget::Node | DirectiveTarget::Decorator => owner == Some("node"),
         DirectiveTarget::Container => {
@@ -407,6 +424,93 @@ fn dot_keyword(value: ast::Expr) -> Option<fret_syntax::SyntaxToken> {
         .is_none()
         .then(|| value.member())
         .flatten()
+}
+
+// Mirror BuiltinProp::allows_scroll_progress. Mixed layout/paint properties
+// (e.g. border) and visibility may change geometry and are deliberately absent.
+fn scroll_property(node: &SyntaxNode) -> bool {
+    key(node).is_some_and(|key| {
+        matches!(
+            trimmed(&key).0,
+            "color"
+                | "bg"
+                | "bg_clip"
+                | "bg_image"
+                | "outline"
+                | "opacity"
+                | "pixel_snap"
+                | "tint"
+                | "border_color"
+                | "border_gradient"
+                | "corner_smoothing"
+                | "border_start_color"
+                | "border_end_color"
+                | "border_left_color"
+                | "border_right_color"
+                | "border_top_color"
+                | "border_bottom_color"
+                | "border_style"
+                | "radius"
+                | "radius_top_start"
+                | "radius_top_end"
+                | "radius_bottom_start"
+                | "radius_bottom_end"
+                | "cursor"
+                | "fill"
+                | "fit"
+                | "sampling"
+                | "stroke_width"
+                | "fill_rule"
+                | "stroke_linecap"
+                | "stroke_linejoin"
+                | "backdrop_blur"
+                | "filter_blur"
+                | "drop_shadow"
+                | "mask"
+                | "backdrop_saturation"
+                | "box_shadow"
+                | "clip_path"
+                | "blend_mode"
+                | "isolation"
+                | "color_matrix"
+                | "filter"
+                | "transform"
+                | "x"
+                | "y"
+                | "translate_x"
+                | "translate_y"
+                | "rotate"
+                | "scale"
+                | "scale_x"
+                | "scale_y"
+                | "pivot"
+                | "origin_x"
+                | "origin_y"
+                | "mirror_rtl"
+        )
+    })
+}
+
+fn scroll_context(field: &SyntaxNode) -> bool {
+    for node in parents(field) {
+        match node.kind() {
+            K::Actual | K::Property => return scroll_property(node),
+            K::WhenBlock => {
+                return node
+                    .children()
+                    .filter(|child| child.kind() == K::Property)
+                    .all(|property| scroll_property(&property));
+            }
+            K::DirectiveAttachment => {
+                return directive_schema(node).is_some_and(|d| d.name == "material")
+                    && parents(field).any(|arg| {
+                        arg.kind() == K::Arg && key(arg).is_some_and(|k| trimmed(&k).0 == "params")
+                    });
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn container_condition(node: &SyntaxNode, byte: usize) -> Option<&SyntaxNode> {
@@ -550,6 +654,34 @@ impl DocumentIndex {
         scope: &TagScope,
     ) -> Option<(ByteSpan, Vec<Completion>, &'static str)> {
         let context = nearest_context(self, byte)?;
+        // A partial name in a property list is recovered as an Actual, not
+        // a DirectiveAttachment, until the parser recognizes the spelling.
+        if parents(&context).any(|node| node.kind() == K::Actuals) {
+            let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let prefix = self.source()[..byte].trim_end_matches(ident);
+            if let Some(before) = prefix.strip_suffix('@')
+                && before.trim_end().ends_with(['(', ','])
+                && let Some(actuals) = parents(&context).find(|node| node.kind() == K::Actuals)
+                && let Some(parent) = actuals.parent().filter(|node| node.kind() == K::Node)
+            {
+                let span = ByteSpan {
+                    start: before.len(),
+                    end: self.source().len()
+                        - self.source()[byte..].trim_start_matches(ident).len(),
+                };
+                let items = AuthoringSchema::DIRECTIVE_SCHEMAS
+                    .iter()
+                    .filter(|d| matches!(d.name, "scroll_scope" | "flip"))
+                    .filter(|d| {
+                        d.target != DirectiveTarget::Container
+                            || name(parent)
+                                .is_some_and(|tag| AuthoringSchema::is_layout_container(&tag))
+                    })
+                    .map(directive_completion)
+                    .collect();
+                return Some((span, items, ""));
+            }
+        }
         let attachment = parents(&context).find(|node| node.kind() == K::DirectiveAttachment)?;
         let at = ast::token(attachment, K::At)?.range();
         let replace = ByteSpan {
@@ -560,11 +692,7 @@ impl DocumentIndex {
             let items = AuthoringSchema::DIRECTIVE_SCHEMAS
                 .iter()
                 .filter(|directive| directive_available(directive, attachment, catalog, scope))
-                .map(|directive| Completion {
-                    label: format!("@{}", directive.name),
-                    kind: CompletionKind::Directive,
-                    detail: directive_signature(directive),
-                })
+                .map(directive_completion)
                 .collect();
             return Some((replace, items, ""));
         }
@@ -630,10 +758,9 @@ impl DocumentIndex {
                     .map(|symbol| argument_value(argument, format!("&{}", symbol.name)))
                     .collect();
                 (span, items)
-            } else if !argument.keywords.is_empty() || argument.example.is_some() {
+            } else if !directive_keywords(argument).is_empty() || argument.example.is_some() {
                 let span = value_span(value, byte, &[K::DotEnum])?;
-                let items = argument
-                    .keywords
+                let items = directive_keywords(argument)
                     .iter()
                     .map(|value| argument_value(argument, format!(".{value}")))
                     .chain(
@@ -729,6 +856,9 @@ impl DocumentIndex {
             return None;
         }
         let replace = bytes(trimmed(field.syntax()).1);
+        if !scroll_context(field.syntax()) {
+            return Some((replace, Vec::new()));
+        }
         let items = AuthoringSchema::QUERY_FIELDS
             .iter()
             .filter(|field| field.root == QueryRoot::Scroll)
@@ -771,7 +901,7 @@ impl DocumentIndex {
                         {
                             return Some(Hover {
                                 span: self.span(key.range())?,
-                                contents: directive_argument_docs(argument),
+                                contents: directive_argument_docs(directive, argument),
                             });
                         }
                         argument
@@ -787,7 +917,7 @@ impl DocumentIndex {
                             .take_while(|node| node.kind() != K::Arg)
                             .find_map(|node| ast::DotEnum::cast(node.clone()))
                         && let Some(member) = choice.member()
-                        && (argument.keywords.contains(&member.text())
+                        && (directive_keywords(argument).contains(&member.text())
                             || argument.aliases.contains(&member.text())
                             || argument.example.is_some())
                     {
@@ -797,7 +927,7 @@ impl DocumentIndex {
                                 span: self.span(range)?,
                                 contents: format!(
                                     "{}\n\n{}",
-                                    directive_argument_docs(argument),
+                                    directive_argument_docs(directive, argument),
                                     directive.description
                                 ),
                             });

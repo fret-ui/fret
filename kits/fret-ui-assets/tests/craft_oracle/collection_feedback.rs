@@ -24,6 +24,7 @@ use crate::{
 
 use super::key_down;
 
+#[track_caller]
 fn write(ui: &mut FretTester, path: fret_core::PathId, expected: &UiValue) -> UiAction {
     let mut writes = ui.take_output().actions.into_iter().filter(|action| {
         matches!(action,
@@ -51,7 +52,7 @@ fn tag_input_backspace_preserves_filtered_selection_and_skips_the_trailing_locke
 import { TagInput } from "@fret_ui/app"
 extern selected: List<RowKey> = "tags.selection"
 export component Scene() {
-    TagInput(w: 360px, value <=> selected, remote: false, label: "Project tags",
+    TagInput(w: 360px, value <=> selected, local_chips: true, label: "Project tags",
         items: [{ id: 1u64, label: "Free" }, { id: 2u64, label: "Locked" }],
         selected_items: [{ id: 2u64, label: "Locked", removable: false }])
 }
@@ -117,6 +118,29 @@ export component Scene() {
     write(&mut ui, selection, &remaining);
 }
 
+#[test]
+fn explicit_false_still_infers_remote_chips_outside_the_result_set() {
+    for metadata in [
+        r#"selected_items: [{ id: 99u64, label: "Remote" }]"#,
+        "results_revision: 1",
+        "local_filter: false",
+    ] {
+        let source = r#"@fret(1)
+import { TagInput } from "@fret_ui/app"
+export component Scene() {
+    state selected: List<RowKey> = [99u64]
+    TagInput(w: 320dp, value <=> selected, remote: false, items: [], METADATA)
+}
+"#
+        .replace("METADATA", metadata);
+        let ui = SceneBuilder::new(&source, [340, 120]).mount();
+        for part in ["chip", "chip_remove"] {
+            let node = parts(&ui, part).next().unwrap();
+            assert!(ui.tree.is_painted(node), "{metadata} {part}");
+        }
+    }
+}
+
 const ADAPTER: &str = "feedback.rows";
 const ROW_HEIGHT: f32 = 24.0;
 
@@ -153,8 +177,10 @@ import { StudioScrollThumbSkin, StudioScrollTrackSkin, StudioTokens, studio_dark
 struct Row { id: RowKey; label: String }
 extern readonly rows: VirtualAdapter<Row> = "feedback.rows"
 extern selected: RowKey? = "feedback.selected"
+extern readonly mounted: Bool = "feedback.mounted"
 extern readonly reveal: RowKey? = "feedback.reveal"
 export component Scene() {
+    col(size: 100%) { if mounted {
     listbox(key: "collection", w: 212px, h: 96px, value <=> selected, a11y_label: "Reorderable rows") @theme(apply: studio_dark) {
         scroll_view &scroller(key: "adapter_viewport", size: 100%, axis: .y, focusable: false, ensure_visible_key: reveal)
             as export part content @portal_host(space: .local, clip: .panel, modal: .local) {
@@ -174,11 +200,14 @@ export component Scene() {
             }
         }
     }
+    } }
 }
 "#;
     let mut keys = (1..=48).collect::<Vec<_>>();
     let mut store = DataStore::new();
     let selection = store.path("feedback.selected");
+    let mounted = store.path("feedback.mounted");
+    assert!(store.set(mounted, true.into()));
     let reveal = store.path("feedback.reveal");
     assert!(store.set(selection, 1u64.into()));
     let mut adapters = VirtualAdapters::default();
@@ -349,4 +378,54 @@ export component Scene() {
     let track = required_bounds(&ui, keyed(&ui, "adapter_track"));
     let thumb = required_bounds(&ui, thumb);
     assert!((thumb.y + thumb.height - track.y - track.height).abs() < 0.75);
+
+    // Leave an edit in flight while the host replaces the collection window.
+    ui.click(&Finder::Id(adjacent), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let pending = write(&mut ui, selection, &1u64.into());
+    let stale = ui.base.edit_key_for_action(&pending).unwrap();
+    assert!(ui.store.set(mounted, false.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.base.control(owner).is_none());
+    assert!(ui.store.set(reveal, 3u64.into()));
+    assert!(ui.store.set(mounted, true.into()));
+    publish(&mut ui, window(&keys, 4, 0..4));
+    let owner = keyed(&ui, "collection");
+    assert_ne!(ui.base.control(owner).unwrap(), control);
+    let current = option(&ui, 4).unwrap();
+    ui.click(&Finder::Id(current), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let fresh = write(&mut ui, selection, &4u64.into());
+    assert_ne!(ui.base.edit_key_for_action(&fresh).unwrap(), stale);
+    assert!(!ui.base.acknowledge_write(
+        &mut ui.tree,
+        &mut ui.store,
+        stale,
+        WriteOutcome::Accepted {
+            canonical: 1u64.into(),
+            revision
+        }
+    ));
+    assert_eq!(ui.store.get(selection), Some(&2u64.into()));
+    assert!(ui.store.set(selection, 4u64.into()));
+    let revision = ui.store.revision(selection).unwrap();
+    assert!(ui.acknowledge_base_write(
+        &fresh,
+        WriteOutcome::Accepted {
+            canonical: 4u64.into(),
+            revision
+        }
+    ));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.store.get(selection), Some(&4u64.into()));
+    assert_eq!(
+        ui.tree.semantic_node(owner).unwrap().active_descendant,
+        Some(current)
+    );
+    for node in ui.find_all(&Finder::Role(SemanticsRole::Option)) {
+        assert_eq!(
+            ui.tree.pseudo_state(node).contains(PseudoState::SELECTED),
+            node == current
+        );
+    }
 }

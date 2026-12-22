@@ -193,7 +193,14 @@ export component Main() {
         ("can_scroll_x", "horizontal axis has a nonzero scroll range"),
         ("can_scroll_y", "vertical axis has a nonzero scroll range"),
         ("@flip", "component instance"),
+        ("@flip", "default curve .ease_out"),
+        ("@flip", "default mode .redraw"),
+        ("scroll_bounce", "0.0001..=1000"),
+        ("scroll_bounce", "0.0001..=16"),
+        ("scroll_bounce", "0..=4096"),
         ("duration", "Duration"),
+        (".ease_out", "default curve .ease_out"),
+        (".redraw", "default mode .redraw"),
         (".redraw", "FlipMode"),
     ] {
         let offset = source.find(word).unwrap() + 1;

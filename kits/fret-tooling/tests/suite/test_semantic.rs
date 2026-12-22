@@ -86,6 +86,20 @@ fn completes_the_header_and_typed_layout_values() {
 
 #[test]
 fn scroll_feedback_and_flip_reuse_the_authoring_contract() {
+    assert!(
+        fret_syntax::parse(
+            "@fret(1)\nexport component Main() { stack(@scroll_scope, isolation: .isolate) }\n"
+        )
+        .diagnostics()
+        .is_empty()
+    );
+    assert!(
+        !fret_syntax::parse(
+            "@fret(1)\nexport component Main() { frame { @flip(duration: 160ms) } }\n"
+        )
+        .diagnostics()
+        .is_empty()
+    );
     let catalog = standard_descriptor_catalog();
     let scope = TagScope::default();
     for (body, expected) in [
@@ -97,6 +111,22 @@ fn scroll_feedback_and_flip_reuse_the_authoring_contract() {
                 "scroll.progress_x",
                 "scroll.progress_y",
             ][..],
+        ),
+        (
+            "stack(@scroll_s|cope, isolation: .isolate)",
+            &["@scroll_scope"],
+        ),
+        (
+            "frame @flip(duration: 160ms, curve: .|)",
+            &[".linear", ".ease", ".ease_in", ".ease_out", ".ease_in_out"],
+        ),
+        (
+            "frame(transform: { scale: scroll.| })",
+            &["scroll.progress_x"],
+        ),
+        (
+            "frame @material(m, params: { phase: scroll.| })",
+            &["scroll.progress_y"],
         ),
         ("stack @scroll_s|", &["@scroll_scope"]),
         ("frame @fl|(duration: 160ms)", &["@flip"]),
@@ -120,6 +150,23 @@ fn scroll_feedback_and_flip_reuse_the_authoring_contract() {
         }
     }
 
+    for body in [
+        "frame { @fl|(duration: 160ms) }",
+        "frame(w: scroll.can_scroll_| ? 1dp : 2dp)",
+        "frame(font_size: scroll.|)",
+        "frame { when scroll.| { w: 10dp } }",
+    ] {
+        let marked = format!("@fret(1)\nexport component Main() {{ {body} }}\n");
+        let source = marked.replace('|', "");
+        let index = DocumentIndex::new("negative.fret", &source);
+        let cursor = index.position(marked.find('|').unwrap()).unwrap();
+        assert!(
+            !complete(&index, &catalog, &scope, cursor)
+                .iter()
+                .any(|item| item.label == "@flip" || item.label.starts_with("scroll.")),
+            "{body}"
+        );
+    }
     let source = r#"@fret(1)
 export component Main(){stack @scroll_scope {scroll_view(scroll_bounce:null)
 frame(opacity:scroll.can_scroll_x || scroll.can_scroll_y ? 1.0 : 0.0) @flip(key:"selection",duration:160ms,curve:.ease_out,mode:.redraw)}}
@@ -137,6 +184,11 @@ frame(opacity:scroll.can_scroll_x || scroll.can_scroll_y ? 1.0 : 0.0) @flip(key:
         ("scroll.can_scroll_x", "Bool"),
         ("scroll.can_scroll_y", "Bool"),
         ("@flip", "component instance"),
+        ("@flip", "default curve .ease_out"),
+        ("@flip", "default mode .redraw"),
+        ("scroll_bounce", "0.0001..=1000"),
+        ("scroll_bounce", "0.0001..=16"),
+        ("scroll_bounce", "0..=4096"),
         ("curve:", "Curve"),
     ] {
         let hover = hover(&index, &catalog, &scope, at(&index, word)).unwrap();
