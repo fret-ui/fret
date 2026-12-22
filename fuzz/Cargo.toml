@@ -240,3 +240,11 @@ required-features = ["fuzzing"]
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "navigation_stack"
+path = "fuzz_targets/navigation_stack.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false

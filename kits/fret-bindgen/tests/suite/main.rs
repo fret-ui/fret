@@ -7,6 +7,7 @@ mod accessors;
 mod contracts;
 mod empty;
 mod generate;
+mod navigation;
 mod push_constants;
 pub mod readme;
 #[path = "../support/mod.rs"]

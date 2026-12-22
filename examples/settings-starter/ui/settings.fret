@@ -1,10 +1,38 @@
 @fret(1)
+export enum SettingsRoute { Home, Network, Profile(u64) }
+
+export struct SettingsNavigation {
+    entry: u64
+    route: SettingsRoute
+    can_back: Bool
+    pending: Bool
+    pending_reason: String
+}
+
+extern readonly nav: SettingsNavigation = "settings.nav"
+
+action push(SettingsRoute) = "settings.push"
+
+action back() = "settings.back"
+
+action confirm_leave() = "settings.confirm_leave"
+
+action cancel_leave() = "settings.cancel_leave"
+
+keymap SettingsKeys {
+    @shortcut("Alt+Left", back)
+}
+
+extern proxy_enabled: Bool = "settings.proxy"
+
 extern settings_show_details: Bool = "settings.show_details"
 
 tokens SettingsTokens as st {
     surface {
         page: Color = #151f2c
         control: Color = #32465b
+        hover: Color = #425d77
+        scrim: Color = #030811ba
         checked: Color = #245d51
         track: Color = #172331
         track_checked: Color = #287d6a
@@ -19,6 +47,7 @@ tokens SettingsTokens as st {
     }
     radius {
         control: Length = 8dp
+        panel: Length = 12dp
         track: Length = 9dp
         thumb: Length = 7dp
     }
@@ -39,62 +68,170 @@ skin DetailsSwitch {
     when .focus_visible { outline: { color: $st.focus.ring, width: 1px, offset: 2dp } }
 }
 
-export component Settings() {
-    col &settings_page(
-        w: 100vw,
-        h: 100vh,
-        pad: 12px,
-        gap: 6px,
-        align_x: .stretch,
-        bg: $st.surface.page,
-        color: $st.text.primary,
-    ) {
-        text &settings_heading("Settings", key: "settings-heading", font_size: $st.font.heading)
-        switch &details(value <=> settings_show_details) {
-            row &details_toggle(
-                key: "details-toggle",
-                skin: DetailsSwitch,
-                a11y_label: "Show details",
-            ) as export part trigger: Skin<Paint, Typography> {
-                frame(
-                    key: "details-track",
-                    direction: .ltr,
-                    w: 32dp,
-                    h: 18dp,
-                    radius: $st.radius.track,
-                    bg: $st.surface.track,
-                    hit: .none,
-                    a11y: .decorative,
-                ) @visual_from(&details_toggle, .checked) {
-                    when .checked { bg: $st.surface.track_checked }
+skin ActionButton {
+    h: clamp(40dp, .fit, 80dp)
+    pad_x: 12dp
+    pad_y: 6dp
+    bg: $st.surface.control
+    radius: $st.radius.control
+    align_y: .center
+    when .hover { bg: $st.surface.hover }
+    when .pressed { bg: $st.surface.track }
+    when .focus_visible { outline: { color: $st.focus.ring, width: 2px, offset: 1dp } }
+}
+
+component Home() {
+    scroll_view(axis: .y, key: "home-scroll", w: .fill, h: .fill) {
+        col &settings_page(
+            key: "settings-page",
+            w: .fill,
+            h: .fit,
+            pad: 12px,
+            gap: 8dp,
+            align_x: .stretch,
+        ) {
+            text &settings_heading("Settings", key: "settings-heading", font_size: $st.font.heading)
+            switch &details(value <=> settings_show_details) {
+                row &details_toggle(
+                    key: "details-toggle",
+                    skin: DetailsSwitch,
+                    a11y_label: "Show details",
+                ) as export part trigger: Skin<Paint, Typography> {
                     frame(
-                        w: 14dp,
-                        h: 14dp,
-                        radius: $st.radius.thumb,
-                        bg: $st.surface.thumb,
-                        anchor: .start,
-                        offset_x: 2dp,
+                        key: "details-track",
+                        direction: .ltr,
+                        w: 32dp,
+                        h: 18dp,
+                        radius: $st.radius.track,
+                        bg: $st.surface.track,
                         hit: .none,
                         a11y: .decorative,
                     ) @visual_from(&details_toggle, .checked) {
-                        when .checked { offset_x: 16dp }
+                        when .checked { bg: $st.surface.track_checked }
+                        frame(
+                            w: 14dp,
+                            h: 14dp,
+                            radius: $st.radius.thumb,
+                            bg: $st.surface.thumb,
+                            anchor: .start,
+                            offset_x: 2dp,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&details_toggle, .checked) {
+                            when .checked { offset_x: 16dp }
+                        }
                     }
+                    spacer(8dp)
+                    text(
+                        "Show details",
+                        key: "details-label",
+                        font_size: $st.font.body,
+                        selectable: false,
+                        hit: .none,
+                    )
                 }
-                spacer(8dp)
-                text(
-                    "Show details",
-                    key: "details-label",
-                    font_size: $st.font.body,
-                    selectable: false,
-                    hit: .none,
-                )
+            }
+            text &details_status(
+                settings_show_details ? "Connection: online" : "Details are hidden",
+                key: "details-status",
+                font_size: $st.font.body,
+                color: $st.text.muted,
+            )
+            button(key: "network", skin: ActionButton, a11y_label: "Network") {
+                on click => emit push(.Network)
+                text("Network", selectable: false, hit: .none)
+            }
+            button(key: "profile", skin: ActionButton, a11y_label: "Profile") {
+                on click => emit push(.Profile(42u64))
+                text("Profile", selectable: false, hit: .none)
             }
         }
-        text &details_status(
-            settings_show_details ? "Connection: online" : "Details are hidden",
-            key: "details-status",
-            font_size: $st.font.body,
-            color: $st.text.muted,
-        )
+    }
+}
+
+export component Settings() {
+    col(
+        w: 100vw,
+        h: 100vh,
+        bg: $st.surface.page,
+        color: $st.text.primary,
+        font_size: $st.font.body,
+    ) {
+        for page in [nav] key page.entry {
+            if page.can_back {
+                row(pad: 8dp) {
+                    button(key: "back", skin: ActionButton, a11y_label: "Back") {
+                        on click => emit back()
+                        text("Back", selectable: false, hit: .none)
+                    }
+                }
+            }
+            match page.route {
+                .Home => {
+                    Home()
+                }
+                .Network => {
+                    col(w: .fill, pad: 12dp, gap: 10dp) {
+                        text("Network", font_size: $st.font.heading)
+                        switch(value <=> proxy_enabled) {
+                            row(key: "proxy", skin: DetailsSwitch, a11y_label: "Use proxy")
+                                as export part trigger: Skin<Paint> {
+                                text(
+                                    proxy_enabled ? "Use proxy   On" : "Use proxy   Off",
+                                    selectable: false,
+                                    hit: .none,
+                                )
+                            }
+                        }
+                    }
+                }
+                .Profile(id) => {
+                    col(w: .fill, pad: 12dp, gap: 10dp) {
+                        text(
+                            f"Profile {id}",
+                            key: "profile-id",
+                            font_size: $st.font.heading,
+                            selectable: true,
+                        )
+                        button(key: "again", skin: ActionButton, a11y_label: "Open profile again") {
+                            on click => emit push(.Profile(42u64))
+                            text("Open profile again", selectable: false, hit: .none)
+                        }
+                    }
+                }
+            }
+        }
+        if nav.pending {
+            dialog(
+                w: .fill,
+                h: 1fr,
+                default_open: true,
+                scrim_color: $st.surface.scrim,
+                dismiss_on_escape: false,
+                dismiss_on_backdrop: false,
+            ) {
+                col(
+                    key: "prompt",
+                    w: clamp(0dp, 340dp, 92vw),
+                    h: .fit,
+                    gap: 16dp,
+                    pad: 16dp,
+                    bg: $st.surface.page,
+                    radius: $st.radius.panel,
+                ) as export part content {
+                    text(nav.pending_reason, key: "reason", selectable: true)
+                    row(gap: 12dp) {
+                        button(key: "stay", skin: ActionButton, a11y_label: "Stay") {
+                            on click => emit cancel_leave()
+                            text("Stay", selectable: false, hit: .none)
+                        }
+                        button &discard(key: "discard", skin: ActionButton, a11y_label: "Discard") {
+                            on click => emit confirm_leave()
+                            text("Discard", selectable: false, hit: .none)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -15,23 +15,31 @@ fonts, and hot reload. The third selects WGPU with the same application features
 WGPU takes precedence when both backend features are enabled.
 The CPU-only dependency closure excludes `wgpu`, `naga`, and `fret-wgpu`.
 
-The `@fret(1)` module exports `Settings` and binds the writable extern with
-`switch(value <=> settings_show_details)`. The switch owns keyboard activation
-and exposes the authored `trigger` part as its focus target.
+## Try the route stack
 
-Click **Show details** or focus the switch with Tab and press Space.
-The binding publishes a `UiAction::SetPath` for `settings.show_details`. The host
-accepts the commit, writes the boolean to `DataStore`, and acknowledges the edit.
-The status line reads back the new value.
+- Toggle **Show details** with a click or Tab and Space. The host acknowledges
+  the switch commit and the status line reads the value back from the store.
+- Open **Network**, toggle **Use proxy**, then choose **Back** or press
+  **Alt+Left**. **Stay** keeps the draft. **Discard** resets it and returns to
+  Home. Shrink the window and scroll before opening Network to see scroll and
+  keyboard focus restored after layout.
+- Open **Profile**, then **Open profile again**. Both visits show profile 42.
+  Each has its own entry ID, so Back returns to the previous visit.
+
+The host publishes a read-only `SettingsNavigation` value to `settings.nav`.
+The keyed loop in `ui/settings.fret` scopes page state to a visit. Rust owns the
+history, draft revision and leave receipt. The host checks the live button,
+modal opening and event route before accepting a reply. If another edit arrives
+while the dialog is open, discard requires fresh consent. The route projection
+and proxy reset publish together before the stack commits the pop.
 
 With the app running, change the heading `Settings` or a color in `ui/settings.fret`
 and save. The file watcher wakes the host, which reloads the existing mount before
 layout. The current switch value survives the edit. Invalid saves report a
 diagnostic to stderr while the last valid UI stays live.
 
-`cargo test --no-default-features --features backend-cpu` exercises write-back
-and reload on a headless surface. The test requires the bundle mount to project
-the authored `details-toggle`, `settings-heading`, and `details-status` keys.
+`cargo test --no-default-features --features backend-cpu` exercises keyboard navigation,
+draft confirmation, restoration, switch write-back and hot reload on a headless surface.
 
 Run these commands to check the canonical source and render it offscreen with the Fret CLI.
 
