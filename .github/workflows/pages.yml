@@ -6,6 +6,8 @@ on:
     paths:
       - 'site/**'
       - 'docs/**'
+      - 'editors/tree-sitter-fret/**'
+      - 'editors/zed/languages/fret/**'
       - '.agents/skills/fret-authoring/references/ebnf-quickref.md'
       - '.agents/skills/fret-authoring/references/best-practices.md'
       - '.agents/skills/fret-authoring/references/recipes.md'
@@ -49,6 +51,23 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Verify stdlib-only highlighting and site build
+        run: |
+          python -S -m unittest discover -s site -p test_highlight.py
+          python -S site/build_site.py --out "$RUNNER_TEMP/fret-static"
+          python -S site/verify_site.py --dist "$RUNNER_TEMP/fret-static"
+
+      - name: Install pinned Tree-sitter grammars and verify highlighting
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: \
+            tree-sitter==0.26.0 tree-sitter-rust==0.24.2 tree-sitter-toml==0.7.0 \
+            tree-sitter-json==0.24.8 tree-sitter-bash==0.25.1
+          python -m unittest discover -s site -p test_highlight.py
 
       - uses: ./.github/actions/restore-cargo-cache
         with:

@@ -22,10 +22,13 @@
         <span>Fret</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
-        <a href="./" aria-current="page">Overview</a>
+        <a aria-current="page" href="./">Overview</a>
         <a href="./demos/">Demos</a>
+        <a href="./demos/gallery/">Gallery</a>
+        <a href="./demos/playground/">Playground</a>
         <a href="./docs/">Docs</a>
-        <a class="nav-source" href="https://github.com/fret-ui/fret">GitHub</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
       </nav>
     </div>
   </header>
@@ -69,7 +72,7 @@
               <img src="./media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
             </a>
             <div class="demo-body">
-              <div class="demo-meta"><span class="badge badge-cyan">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
+              <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
               <h2>Pixel Art Water Tracker</h2>
               <p>Add a glass, shake the tank and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
               <code>cargo run -p fret-host --example water_tracker</code>
@@ -84,7 +87,7 @@
               <img src="./media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
             </a>
             <div class="demo-body">
-              <div class="demo-meta"><span class="badge badge-cyan">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
+              <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
               <h2>Move Planner — Streaming UI</h2>
               <p>Drag the budget slider while the rest of the mortgage calculator streams in. Inspired by <a href="https://openai.com/index/how-we-built-intelligent-ui/">OpenAI Engineering</a>.</p>
               <code>cargo run -p fret-host --example streaming_ui</code>
@@ -144,12 +147,12 @@
               <span><span class="code-filename">src/hud.fret</span> <span class="code-file-type">· @fret(1)</span></span>
               <button class="copy-btn" data-copy="fret-snippet" type="button" aria-label="Copy Fret snippet" hidden>Copy</button>
             </div>
-            <pre tabindex="0" aria-label="Fret HUD source"><code id="fret-snippet"><span class="code-keyword">@fret(1)</span>
+            <pre tabindex="0" aria-label="Fret HUD source"><code id="fret-snippet">@fret(1)
 
-<span class="code-keyword">extern readonly</span> mana: Int = <span class="code-lit">"player.mana"</span>
-<span class="code-keyword">action</span> cast(u64) = <span class="code-lit">"hud.cast"</span>
+extern readonly mana: Int = "player.mana"
+action cast(u64) = "hud.cast"
 
-<span class="code-keyword">export tokens</span> HudTokens <span class="code-keyword">as</span> hud {
+export tokens HudTokens as hud {
     button: Color = #244986
     hover: Color = #2e5da6
     on_button: Color = #fff
@@ -157,51 +160,51 @@
     radius: Length = 6dp
 }
 
-<span class="code-keyword">export theme</span> high_contrast <span class="code-keyword">for</span> HudTokens {
+export theme high_contrast for HudTokens {
     button = #000
     hover = #292929
     on_button = #fff
     focus = #ffdf6b
 }
 
-<span class="code-keyword">skin</span> CastButtonSkin {
+skin CastButtonSkin {
     h: clamp(44dp, .fit, 72dp)
     pad_x: 14dp
     radius: $hud.radius
     bg: $hud.button
     color: $hud.on_button
-    <span class="code-keyword">when</span> .hover &amp;&amp; !.disabled { bg: $hud.hover }
-    <span class="code-keyword">when</span> .focus_visible {
+    when .hover &amp;&amp; !.disabled { bg: $hud.hover }
+    when .focus_visible {
         outline: { width: 2dp, color: $hud.focus }
     }
-    <span class="code-keyword">when</span> .disabled { opacity: 0.5 }
+    when .disabled { opacity: 0.5 }
 }
 
-<span class="code-keyword">component</span> CastButton(label: String, disabled: Bool)
-<span class="code-keyword">wraps</span> headless::Button {
-    <span class="code-keyword">event</span> press()
+component CastButton(label: String, disabled: Bool)
+wraps headless::Button {
+    event press()
 
     row(
         skin: CastButtonSkin,
         disabled: disabled,
         align_y: .center,
         a11y_label: label,
-    ) <span class="code-keyword">as export part</span> trigger: Skin&lt;Paint&gt; {
+    ) as export part trigger: Skin&lt;Paint&gt; {
         text(label, selectable: false)
     }
 }
 
-<span class="code-keyword">export component</span> SkillBar() {
-    row <span class="code-keyword">@theme</span>(
+export component SkillBar() {
+    row @theme(
         apply: $env.prefers_high_contrast ?
             high_contrast : HudTokens,
     ) {
         CastButton &amp;rift(
-            label: <span class="code-lit">f"Cast Rift ({mana} MP)"</span>,
+            label: f"Cast Rift ({mana} MP)",
             disabled: mana &lt; 25,
         ) {
-            <span class="code-keyword">export part</span> cast_trigger = trigger
-            <span class="code-keyword">on</span> press =&gt; <span class="code-keyword">emit</span> cast(1u64)
+            export part cast_trigger = trigger
+            on press =&gt; emit cast(1u64)
         }
     }
 }
@@ -212,35 +215,31 @@
               <span><span class="code-filename">engine_frame.rs</span> <span class="code-file-type">· Rust excerpt</span></span>
               <button class="copy-btn" data-copy="rust-snippet" type="button" aria-label="Copy Rust snippet" hidden>Copy</button>
             </div>
-            <pre tabindex="0" aria-label="Rust host frame excerpt"><code id="rust-snippet"><span class="code-keyword">use</span> fret_base::UiSurfaceRuntime;
-<span class="code-keyword">use</span> fret_data::frame::SurfaceFrame;
-<span class="code-keyword">use</span> fret_wgpu::UiRenderPass;
-<span class="code-keyword">use</span> hud_ui::Action;
+            <pre tabindex="0" aria-label="Rust host frame excerpt"><code id="rust-snippet">use fret::prelude::UiSession;
+use fret_wgpu::UiRenderPass;
+use hud_ui::Action;
 
-<span class="code-comment">// Settle the intent, then publish host state.</span>
-<span class="code-keyword">for</span> raw <span class="code-keyword">in</span> store.drain_actions(&amp;mut tree) {
-    <span class="code-keyword">if let</span> Some(Action::Cast(slot)) = bindings.decode_action(&amp;raw) {
+// At startup, keep the session and its mount alive.
+let mut ui = UiSession::with_text(text);
+let mut mount = ui.mount_blueprint(blueprint, "SkillBar", Default::default())?;
+
+// Once per frame, settle intents and publish the current model.
+let actions = {
+    let frame = ui.runtime().frame;
+    frame.store.drain_actions(frame.tree)
+};
+for raw in actions {
+    if let Some(Action::Cast(slot)) = bindings.decode_action(&amp;raw) {
         world.try_cast(slot);
     }
 }
-<span class="code-keyword">let</span> _ = bindings.paths.writer(&amp;mut store).set_player_mana(player.mana);
+let _ = bindings.paths.writer(ui.store_mut()).set_player_mana(player.mana);
 
-<span class="code-comment">// Step the retained surface and record its DrawList.</span>
-UiSurfaceRuntime::new(
-    SurfaceFrame {
-        tree: &amp;mut tree,
-        store: &amp;mut store,
-        text: &amp;mut text,
-        paint_cache: &amp;mut paint,
-        draw_list: &amp;mut draw_list,
-    },
-    &amp;mut base,
-).step(frame_input, [&amp;mut mount])?;
-
+ui.step_blueprint(&amp;mut mount, frame_input)?;
 renderer.prepare_with_resolver(
-    &amp;mut pass_state, &amp;queue, &amp;draw_list, target, surface, &amp;text,
+    &amp;mut pass_state, &amp;queue, ui.draw_list(), target, surface, ui.text(),
 )?;
-<span class="code-keyword">let mut</span> ui_pass = UiRenderPass::new(&amp;mut caller_pass, attachment_size);
+let mut ui_pass = UiRenderPass::new(&amp;mut caller_pass, attachment_size);
 renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
           </div>
         </div>

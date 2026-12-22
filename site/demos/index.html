@@ -18,9 +18,12 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="../">Overview</a>
-        <a href="./" aria-current="page">Demos</a>
+        <a aria-current="page" href="../demos/">Demos</a>
+        <a href="../demos/gallery/">Gallery</a>
+        <a href="../demos/playground/">Playground</a>
         <a href="../docs/">Docs</a>
-        <a class="nav-source" href="https://github.com/fret-ui/fret">GitHub</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
       </nav>
     </div>
   </header>
@@ -48,7 +51,7 @@
           <img src="../media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
         </a>
         <div class="demo-body">
-          <div class="demo-meta"><span class="badge badge-cyan">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
+          <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
           <h2>Pixel Art Water Tracker</h2>
           <p>Add a glass, shake the tank and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
           <code>cargo run -p fret-host --example water_tracker</code>
@@ -63,7 +66,7 @@
           <img src="../media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
         </a>
         <div class="demo-body">
-          <div class="demo-meta"><span class="badge badge-cyan">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
+          <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
           <h2>Move Planner — Streaming UI</h2>
           <p>Drag the budget slider while the rest of the mortgage calculator streams in. Inspired by <a href="https://openai.com/index/how-we-built-intelligent-ui/">OpenAI Engineering</a>.</p>
           <code>cargo run -p fret-host --example streaming_ui</code>
@@ -82,7 +85,7 @@
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
-            <span class="badge badge-cyan">WebGPU</span>
+            <span class="badge badge-accent">WebGPU</span>
             <span class="badge badge-amber">Recorded fallback</span>
           </div>
           <h2>Phantom HUD</h2>
@@ -103,7 +106,7 @@
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
-            <span class="badge badge-cyan">WebGPU</span>
+            <span class="badge badge-accent">WebGPU</span>
             <span class="badge badge-blue">Canvas2D</span>
           </div>
           <h2>Three Kingdoms</h2>
@@ -124,7 +127,7 @@
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
-            <span class="badge badge-cyan">WebGPU viewport</span>
+            <span class="badge badge-accent">WebGPU viewport</span>
             <span class="badge badge-amber">Recorded viewport fallback</span>
           </div>
           <h2>Studio Workbench</h2>
@@ -145,7 +148,7 @@
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
-            <span class="badge badge-cyan">WebGPU</span>
+            <span class="badge badge-accent">WebGPU</span>
             <span class="badge badge-blue">Canvas2D</span>
           </div>
           <h2>Hot-Reload Playground</h2>
@@ -166,7 +169,7 @@
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
-            <span class="badge badge-cyan">WebGPU</span>
+            <span class="badge badge-accent">WebGPU</span>
             <span class="badge badge-blue">Canvas2D</span>
           </div>
           <h2>Interactive Gallery</h2>
@@ -187,7 +190,7 @@
         </figure>
         <div class="demo-body">
           <div class="demo-meta">
-            <span class="badge badge-cyan">WebGPU required</span>
+            <span class="badge badge-accent">WebGPU required</span>
           </div>
           <h2>3D Embedded Sandbox</h2>
           <p>Orbit a Reverse-Z scene and pick a world-space UI panel. Try custom WGSL effects, Hebrew RTL, and gamepad input.</p>

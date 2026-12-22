@@ -3236,3 +3236,189 @@ style (.button) { color: #fff }
 let old = $(accent)
 
 ---
+
+
+
+==================
+Scroll scopes, FLIP attachments and orthogonal paint properties
+==================
+@fret(1)
+@story("paint")
+fn fade(amount: Number = 0.5) -> Number = amount
+skin Effect @deprecated(note: "Use \u{61} preset") {
+    corner_smoothing: 0.6
+    border_gradient: linear_gradient(0deg, [(#fff, 0%), (#111822, 100%)])
+    text_gradient: $ui.ink
+    filter_blur: 2px
+    drop_shadow: { x: 0dp, y: 4dp, blur: 8px, color: #0008 }
+    mask: .clip
+    isolation: true
+}
+component Demo() {
+    col @scroll_scope {
+        @theme(apply: dark)
+        row(@flip(duration: 160ms), h: 48dp) {
+            scroll_view(w: .fill, h: 30dp, @scroll_scope()) {
+                text(f"Scroll {{ {fade(scroll.progress_y):.2} }}")
+            }
+        }
+        frame() @flip(duration: 180ms, curve: .ease_out)
+    }
+}
+
+---
+
+(source_file
+  (revision_header)
+  (directive
+    (arguments
+      (string)))
+  (function_declaration
+    name: (identifier)
+    (function_parameters
+      (function_parameter
+        name: (identifier)
+        type: (type
+          (named_type
+            (name
+              (type_identifier))))
+        value: (number)))
+    type: (type
+      (named_type
+        (name
+          (type_identifier))))
+    value: (path_expression
+      (path
+        (identifier))))
+  (skin_declaration
+    name: (type_identifier)
+    (deprecation
+      (deprecated_field
+        value: (string
+          (escape_sequence))))
+    (skin_body
+      (property
+        name: (identifier)
+        value: (number))
+      (property
+        name: (identifier)
+        value: (call_expression
+          function: (path
+            (identifier))
+          (arguments
+            (dimension)
+            (list_expression
+              (tuple_expression
+                (color)
+                (percentage))
+              (tuple_expression
+                (color)
+                (percentage))))))
+      (property
+        name: (identifier)
+        value: (token_query
+          (token_path
+            schema: (identifier)
+            key: (identifier))))
+      (property
+        name: (identifier)
+        value: (dimension))
+      (property
+        name: (identifier)
+        value: (record_expression
+          (record_field
+            name: (identifier)
+            value: (dimension))
+          (record_field
+            name: (identifier)
+            value: (dimension))
+          (record_field
+            name: (identifier)
+            value: (dimension))
+          (record_field
+            name: (identifier)
+            value: (color))))
+      (property
+        name: (identifier)
+        value: (dot_variant
+          name: (identifier)))
+      (property
+        name: (identifier)
+        value: (boolean))))
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters)
+    (component_body
+      (node
+        tag: (path
+          (identifier))
+        (directive_attachment)
+        (node_body
+          (directive
+            (arguments
+              (named_argument
+                name: (identifier)
+                value: (path_expression
+                  (path
+                    (identifier))))))
+          (node
+            tag: (path
+              (identifier))
+            (actuals
+              (directive_attachment
+                (arguments
+                  (named_argument
+                    name: (identifier)
+                    value: (dimension))))
+              (named_actual
+                name: (identifier)
+                value: (dimension)))
+            (node_body
+              (node
+                tag: (path
+                  (identifier))
+                (actuals
+                  (named_actual
+                    name: (identifier)
+                    value: (dot_variant
+                      name: (identifier)))
+                  (named_actual
+                    name: (identifier)
+                    value: (dimension))
+                  (directive_attachment
+                    (arguments)))
+                (node_body
+                  (node
+                    tag: (path
+                      (identifier))
+                    (actuals
+                      (format_string
+                        (format_text)
+                        (escape_sequence)
+                        (format_text)
+                        (interpolation
+                          (call_expression
+                            function: (path
+                              (identifier))
+                            (arguments
+                              (field_expression
+                                object: (path_expression
+                                  (path
+                                    (identifier)))
+                                name: (identifier))))
+                          (format_precision))
+                        (format_text)
+                        (escape_sequence))))))))
+          (node
+            tag: (path
+              (identifier))
+            (actuals)
+            (directive_attachment
+              (arguments
+                (named_argument
+                  name: (identifier)
+                  value: (dimension))
+                (named_argument
+                  name: (identifier)
+                  value: (dot_variant
+                    name: (identifier)))))))))))

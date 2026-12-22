@@ -1,5 +1,5 @@
 import {PlayerView, bindPreferences, params, routeMode, showError} from '../../assets/player.js';
-import {bindViewport, companions, highlight, sidebar, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
+import {bindViewport, companions, sidebar, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
 
 const byId = (id) => document.getElementById(id);
 const status = byId('player-status');
@@ -17,11 +17,12 @@ function selectTab(index) {
     tab.tabIndex = i === index ? 0 : -1;
     tab.setAttribute('aria-selected', String(i === index));
   });
-  const {path, text} = files.get(tabs[index].id);
+  const {path, html} = files.get(tabs[index].id);
   code.setAttribute('aria-labelledby', tabs[index].id);
   byId('story-source').href = github + path;
   copy.textContent = 'Copy';
-  highlight(code, text);
+  code.innerHTML = html;
+  code.scrollTo(0, 0);
 }
 
 function bindViewer() {
@@ -37,7 +38,7 @@ function bindViewer() {
   });
   copy.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(files.get(tabs[activeTab].id).text);
+      await navigator.clipboard.writeText(code.textContent);
       copy.textContent = 'Copied';
     } catch {
       window.getSelection().selectAllChildren(code);
@@ -65,7 +66,7 @@ async function main() {
     view?.player.preferences(theme, rtl);
     updateEditLink();
   });
-  const {stories, messages} = await storyManifest();
+  const {stories, messages, highlighted} = await storyManifest();
   bindViewport(width);
   width.addEventListener('change', updateEditLink);
   byId('story-reset').addEventListener('click', () => location.reload());
@@ -87,7 +88,7 @@ async function main() {
     }
     if (current !== generation) return;
     activeStory = story;
-    files.set('tab-story', {path: story.source, text});
+    files.set('tab-story', {path: story.source, text, html: highlighted[story.source]});
     selectTab(0);
     byId('story-title').textContent = story.title;
     byId('gallery-fallback').src = './previews/' + story.id + '.png';
@@ -102,9 +103,7 @@ async function main() {
     }
     mount();
   };
-  await Promise.all(companions.map(async (path, i) => {
-    files.set(tabs[i + 1].id, {path, text: await storyFile(path)});
-  }));
+  companions.forEach((path, i) => files.set(tabs[i + 1].id, {path, html: highlighted[path]}));
   sidebar(stories, choose, status);
   bindViewer();
   const initialStory = choose(stories.find((story) => story.id === params.get('story')) ?? stories[0])

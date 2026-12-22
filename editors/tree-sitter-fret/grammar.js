@@ -5,7 +5,7 @@ const STRUCTURAL_WORDS = [
 ];
 const SKIN_DIRECTIVES = ['transition', 'animation', 'material'];
 const NODE_DIRECTIVES = [
-  'container', 'portal_host', 'portal', 'anchor_to', 'attach_to', 'visual_from',
+  'container', 'portal_host', 'portal', 'anchor_to', 'attach_to', 'visual_from', 'scroll_scope', 'flip',
   'theme', 'focus', 'input_seat', ...SKIN_DIRECTIVES,
 ];
 const COMPONENT_ITEM_HEADS = ['state', 'computed', 'out', 'event', 'choreography'];
@@ -186,7 +186,7 @@ module.exports = grammar({
     function_declaration: ($) => declaration($, 'fn', field('name', $._bindable), optional($.type_parameters),
       $.function_parameters, '->', field('type', $.type), deprecations($), valueBody($)),
     function_parameters: ($) => parens($, optional(list($.function_parameter))),
-    function_parameter: ($) => typedName($, $._local_bind),
+    function_parameter: ($) => seq(typedName($, $._local_bind), optional(initializer($))),
     pure_block: ($) => braces($, $._block_open, seq(
       lines($), repeat(seq($.let_declaration, lines($))), field('result', $._expression), lines($),
     )),
@@ -280,7 +280,8 @@ module.exports = grammar({
     node: ($) => seq(field('tag', alias($._node_path, $.path)), optional(field('handle', $.handle)), optional($.actuals),
       repeat(continuation($, choice(alias($._node_directive, $.directive_attachment), $.part_attachment))),
       finish($, $.node_body)),
-    actuals: ($) => parens($, optional(list(choice($.root_spread, $.named_actual, $._expression)))),
+    actuals: ($) => parens($, optional(list(choice($.root_spread, $.named_actual, $._expression,
+      alias($._scroll_scope, $.directive_attachment), alias($._flip, $.directive_attachment))))),
     root_spread: () => seq('...', 'root'),
     named_actual: ($) => seq(field('name', $._argument_key), binding($, optional($.commit_policy))),
     commit_policy: ($) => seq('using', $.commit_trigger, repeat(seq('|', $.commit_trigger))),
@@ -289,7 +290,7 @@ module.exports = grammar({
     place_field: ($) => seq('.', field('name', continuation($, choice($.identifier, $.tuple_index)))),
     place_index: ($) => brackets($, field('index', $._expression)),
     node_body: ($) => block($, $._body_item, $.on_handler, $.when_block, $.override_part,
-      $.export_part, $.fill_slot, $.command_context, standalone($, $._node_directive)),
+      $.export_part, $.fill_slot, $.command_context, standalone($, $._node_head_directive)),
     part_attachment: ($) => seq('as', optional('export'), 'part', field('name', $.identifier),
       optional(seq('=', field('forward', continuation($, $.identifier)))), optional($.part_capabilities), deprecations($)),
     part_capabilities: ($) => seq(':', continuation($, seq('Skin', $.capabilities))),
@@ -381,7 +382,8 @@ module.exports = grammar({
     boolean: () => choice('true', 'false'),
     null: () => 'null',
     _string: ($) => choice($.string, $.raw_string),
-    string: () => token(seq('"', repeat(choice(new RegExp(`[^"\\\\\\n${CONTROL}]+`), ESCAPE)), '"')),
+    string: ($) => seq('"', repeat(choice($._string_text, $.escape_sequence)), token.immediate('"')),
+    _string_text: () => token.immediate(new RegExp(`[^"\\\\\\n${CONTROL}]+`)),
     escape_sequence: () => token.immediate(ESCAPE),
     format_string: ($) => seq(alias($._format_open, 'f"'), repeat(choice(
       $.format_text, $.escape_sequence, alias($._escaped_brace, $.escape_sequence), $.interpolation,
@@ -410,7 +412,11 @@ module.exports = grammar({
     type_identifier: () => /[A-Z][A-Za-z0-9]*/,
     discard: () => '_',
 
-    _node_directive: ($) => directive($, ...NODE_DIRECTIVES),
+    _node_directive: ($) => choice($._node_head_directive, $._flip),
+    _node_head_directive: ($) => choice($._scroll_scope,
+      directive($, ...NODE_DIRECTIVES.filter((name) => name !== 'flip' && name !== 'scroll_scope'))),
+    _scroll_scope: ($) => prec.right(seq('@', field('name', 'scroll_scope'), optional($.arguments))),
+    _flip: ($) => directive($, 'flip'),
     _skin_directive: ($) => directive($, ...SKIN_DIRECTIVES),
     _shortcut_directive: ($) => directive($, 'shortcut'),
     _bounded_directive: ($) => directive($, 'bounded'),

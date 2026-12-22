@@ -1,7 +1,14 @@
 import {params, readAsset, showError} from './player.js';
 
 const gallery = new URL('../demos/gallery/', import.meta.url);
-export const storyManifest = () => readAsset(new URL('manifest.json', gallery), 'json');
+let manifest;
+export function storyManifest() {
+  manifest ??= readAsset(new URL('manifest.json', gallery), 'json').catch((error) => {
+    manifest = undefined;
+    throw error;
+  });
+  return manifest;
+}
 export const storyFile = (path) => readAsset(new URL(path, gallery));
 
 // The player compiles one module without a package filesystem. Expand only
@@ -11,27 +18,6 @@ export function playable(source, messages) {
     if (!id || !Object.hasOwn(messages, id)) return token;
     return JSON.stringify(messages[id]).padEnd(token.length);
   });
-}
-
-export function highlight(code, source, numbered = true) {
-  const token = /\/\/.*|"(?:\\.|[^"\\])*"|#[\da-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:rem|dp|px|ms|fr|x|%)?|@[\w_]+|\$[.\w]+|\b(?:export|component|skin|tokens|theme|for|when|as|part|wraps|state|event|on|set|let|mut|use|fn|pub|impl|if|else|true|false|return|const|struct|enum)\b/g;
-  const lines = source.split('\n').map((line) => {
-    const row = document.createElement('span');
-    if (numbered) row.className = 'source-line';
-    let offset = 0;
-    for (const match of line.matchAll(token)) {
-      const value = match[0];
-      const span = document.createElement('span');
-      span.className = value.startsWith('//') ? 'token-comment' : /^["#\d]/.test(value) ? 'code-lit' : 'code-keyword';
-      span.textContent = value;
-      row.append(line.slice(offset, match.index), span);
-      offset = match.index + value.length;
-    }
-    row.append(line.slice(offset), '\n');
-    return row;
-  });
-  code.replaceChildren(...lines);
-  if (numbered) code.scrollTop = code.scrollLeft = 0;
 }
 
 export function sidebar(stories, choose, status) {

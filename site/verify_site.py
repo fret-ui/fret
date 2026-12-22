@@ -9,12 +9,14 @@ import json
 import posixpath
 import re
 import sys
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from build_site import DEMOS, DOC_SECTIONS, SKILL_DOC_MAP
-from render_docs import Document
+from highlight import SCOPES
+from render_docs import Document, PRIMARY_LINKS
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 CORE_DOCS = (
@@ -81,6 +83,7 @@ REQUIRED_FILES = (
     "docs/authoring/best-practices.md",
     "docs/authoring/recipes.md",
     "docs/index.html",
+    "docs/search-index.json",
     "assets/docs.css",
     "assets/docs.js",
     "demos/playground/editor.js",
@@ -140,6 +143,9 @@ class Page(HTMLParser):
         self.card_links: dict[str, set[str]] = {}
         self.card_images: dict[str, set[str]] = {}
         self.primary: dict[str, str] = {}
+        self.primary_links: list[str] = []
+        self.primary_depth = 0
+        self.heading_ids: set[str] = set()
         self.fret_snippets: list[tuple[str, list[str]]] = []
         self.in_fret_snippet = False
 
@@ -158,6 +164,12 @@ class Page(HTMLParser):
             self.stack.append(tag)
         if tag in {"h2", "h3"} and "main" in self.stack and attributes.get("id"):
             self.sections.add(attributes["id"])
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and "main" in self.stack and attributes.get("id"):
+            self.heading_ids.add(attributes["id"])
+        if tag == "nav" and attributes.get("aria-label") == "Primary":
+            self.primary_depth = len(self.stack)
+        if tag == "a" and self.primary_depth and (href := attributes.get("href")):
+            self.primary_links.append(href)
         if tag == "article" and attributes.get("id") in SHOWCASES and attributes.get("data-backend") == "both":
             self.showcase = attributes["id"]
         if self.showcase:
@@ -194,6 +206,8 @@ class Page(HTMLParser):
                         remaining = remaining.partition(",")[2]
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "nav" and self.primary_depth == len(self.stack):
+            self.primary_depth = 0
         if not self.stack or self.stack.pop() != tag:
             self.issues.append(f"{self.getpos()[0]}: unexpected closing tag </{tag}>")
         if tag == "article":
@@ -331,6 +345,14 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
                 messages = dict(line.split(" = ", 1) for line in catalog.read_text(encoding="utf-8").splitlines() if line)
                 if data.get("messages") != messages:
                     errors.append("Gallery messages differ from the Fluent catalog")
+            highlighted = data.get("highlighted")
+            paths = {"host.rs", "story.toml", "stories/locales/en.ftl", *(f"stories/{key}.fret" for key in STORIES)}
+            if not isinstance(highlighted, dict) or highlighted.keys() != paths:
+                errors.append("Gallery manifest must highlight every story and companion file")
+            else:
+                for name, markup in highlighted.items():
+                    if path := files.get(base + name):
+                        verify_highlight(markup, path.read_text(encoding="utf-8"), name, errors)
     anchors = {
         base + "index.html": {"story-search", "story-groups", "story-title", "story-width", "story-reset",
                               "rtl", "backend-toggle", "fps", "surface", "source-tabs", "source-code", "tab-story",
@@ -446,6 +468,72 @@ def verify_docs(files: dict[str, Path], pages: dict[str, Page], errors: list[str
                     errors.append(f"Missing docs hub entry for {name}")
 
 
+def verify_highlight(markup, source, name, errors):
+    allowed = r'</span>|<span class="(?:source-line|tok-(' + '|'.join(sorted(SCOPES)) + r'))">'
+    if not isinstance(markup, str) or len(set(re.findall(allowed, markup)) - {''}) < 2:
+        errors.append(f"Missing semantic highlights for {name}")
+        return
+    parser = Page()
+    parser.feed(markup)
+    parser.close()
+    plaintext = re.sub(allowed, '', markup)
+    if parser.issues or parser.stack or '<' in plaintext or unescape(plaintext) != source:
+        errors.append(f"Unsafe or lossy highlighted source for {name}")
+
+
+def verify_search(files: dict[str, Path], pages: dict[str, Page], errors: list[str]) -> None:
+    index = files.get("docs/search-index.json")
+    if not index:
+        return
+    if index.stat().st_size >= 300_000:
+        errors.append("Docs search index exceeds 300 KB")
+    try:
+        data = json.loads(index.read_text(encoding="utf-8"))
+    except (UnicodeError, ValueError) as error:
+        errors.append(f"Invalid docs search index: {error}")
+        return
+    if not isinstance(data, list):
+        errors.append("Docs search index must be a list of pages")
+        return
+    expected = {name[5:]: page for name, page in pages.items() if name.startswith("docs/")}
+    covered = set()
+    for item in data:
+        if (not isinstance(item, dict) or set(item) != {"title", "section", "path", "headings", "excerpt"}
+                or not all(isinstance(item[key], str) and item[key].strip() for key in ('title', 'section', 'path', 'excerpt'))):
+            errors.append("Invalid docs search entry")
+            continue
+        path = item["path"]
+        if path not in expected or path in covered:
+            errors.append(f"Unexpected or duplicate docs search path {path!r}")
+            continue
+        covered.add(path)
+        page = expected[path]
+        headings = item["headings"]
+        if not isinstance(headings, list) or any(
+            not isinstance(heading, list) or len(heading) != 2
+            or not all(isinstance(value, str) and value.strip() for value in heading)
+            or not heading[0].startswith('#') for heading in headings
+        ):
+            errors.append(f"Invalid docs search headings for {path}")
+        else:
+            anchors = {anchor[1:] for anchor, _ in headings}
+            if anchors != page.heading_ids or len(headings) != len(anchors):
+                errors.append(f"Missing, duplicate or invalid docs search anchors for {path}")
+        if not {"docs-search", "search-input", "search-results"} <= page.anchors:
+            errors.append(f"Missing search controls in {path}")
+    if missing := expected.keys() - covered:
+        errors.append(f"Missing docs search pages: {', '.join(sorted(missing))}")
+
+
+def verify_primary_nav(pages: dict[str, Page], errors: list[str]) -> None:
+    for name, page in pages.items():
+        if name == "index.html" or name.startswith(("docs/", "demos/")):
+            root = '../' * name.count('/') or './'
+            expected = [path if path.startswith('https://') else root + path for _, path in PRIMARY_LINKS]
+            if page.primary_links != expected:
+                errors.append(f"Inconsistent primary navigation in {name}")
+
+
 def verify(dist: Path, require_wasm: bool) -> list[str]:
     if not dist.is_dir():
         return [f"site directory does not exist: {dist}"]
@@ -482,9 +570,21 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
             examples = FRET_EXAMPLE.findall(README.read_text(encoding="utf-8"))
             if not snippet or snippet not in examples:
                 errors.append("index.html #fret-snippet must match a fenced Fret example in README.md")
+        original = (README.parent / "site/index.html").read_text(encoding="utf-8")
+        rendered = files["index.html"].read_text(encoding="utf-8")
+        for language in ("fret", "rust"):
+            pattern = rf'<code id="{language}-snippet">(.*?)</code>'
+            raw = re.search(pattern, original, re.DOTALL)
+            result = re.search(pattern, rendered, re.DOTALL)
+            if raw and result:
+                verify_highlight(result[1], unescape(raw[1]), f"{language} homepage snippet", errors)
+            else:
+                errors.append(f"Missing homepage {language} snippet")
 
     links = [(source, line, target) for source, page in pages.items() for line, target in page.links]
     verify_docs(files, pages, errors)
+    verify_search(files, pages, errors)
+    verify_primary_nav(pages, errors)
     curated = ["docs/" + name for _, entries in DOC_SECTIONS for _, name in entries]
     if "llms.txt" in files:
         index = files["llms.txt"].read_text(encoding="utf-8")

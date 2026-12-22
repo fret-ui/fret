@@ -17,8 +17,10 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from pathlib import Path
 
+from highlight import highlight
 from render_docs import render_page, render_index
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,7 +92,7 @@ PLAYER_BUNDLES = (
 )
 
 IGNORE_SITE_FILES = shutil.ignore_patterns(
-    "build_site.py", "verify_site.py", "render_docs.py", "controllers.rs", "wasm-demos", "__pycache__", ".DS_Store", "target", "target-*"
+    "*.py", "controllers.rs", "wasm-demos", "__pycache__", ".DS_Store", "target", "target-*"
 )
 
 
@@ -162,6 +164,7 @@ def build_kingdoms_sprites(out_dir: Path) -> None:
 def build_gallery(out_dir: Path) -> None:
     gallery = out_dir / "demos/gallery"
     entries = []
+    highlighted = {}
     for path in sorted((gallery / "stories").glob("*.fret")):
         source = path.read_text(encoding="utf-8")
         label = re.search(r'^// Gallery: (.+?) \| (.+?) \| (.+)$', source, re.MULTILINE)
@@ -170,14 +173,31 @@ def build_gallery(out_dir: Path) -> None:
         category, title, hint = label.groups()
         entries.append(dict(id=path.stem, title=title, category=category, hint=hint,
                             source=f"stories/{path.name}"))
+        highlighted[f"stories/{path.name}"] = highlight(source, "fret", numbered=True)
     order = ["App", "Studio", "Game & HUD", "Rendering & Motion", "Localization"]
     entries.sort(key=lambda entry: order.index(entry["category"]))
     # The web player accepts a single source file. Supply the story's literal
     # messages separately so both browser entry points can resolve them.
+    companions = {"host.rs": "rust", "story.toml": "toml", "stories/locales/en.ftl": "ftl"}
+    for name, language in companions.items():
+        source = (gallery / name).read_text(encoding="utf-8")
+        highlighted[name] = highlight(source, language, numbered=True)
     catalog = (gallery / "stories/locales/en.ftl").read_text(encoding="utf-8")
     messages = dict(line.split(" = ", 1) for line in catalog.splitlines() if line)
-    manifest = dict(stories=entries, messages=messages)
-    (gallery / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest = dict(stories=entries, messages=messages, highlighted=highlighted)
+    (gallery / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")) + "\n",
+                                          encoding="utf-8")
+
+
+def highlight_home(out_dir: Path) -> None:
+    home = out_dir / "index.html"
+    markup = home.read_text(encoding="utf-8")
+    for language in ("fret", "rust"):
+        pattern = rf'(<code id="{language}-snippet">)([^<]*)(</code>)'
+        markup, count = re.subn(pattern, lambda m: m[1] + highlight(unescape(m[2]), language) + m[3], markup)
+        if count != 1:
+            raise ValueError(f"Expected one escaped {language} snippet on the homepage")
+    home.write_text(markup, encoding="utf-8", newline="\n")
 
 
 SKILL_DOC_MAP = {
@@ -201,9 +221,10 @@ def build_docs(out_dir: Path) -> None:
 
     # Keep the published Markdown byte-identical, including repository-relative links.
     published = {src.relative_to(ROOT).as_posix(): dst.relative_to(docs).as_posix() for src, dst in copied}
-    for origin, name in published.items():
-        render_page(ROOT, docs, origin, name, published, DOC_SECTIONS)
-    render_index(docs, DOC_SECTIONS)
+    search = [render_index(docs, DOC_SECTIONS)]
+    search.extend(render_page(ROOT, docs, origin, name, published, DOC_SECTIONS) for origin, name in published.items())
+    (docs / "search-index.json").write_text(json.dumps(search, ensure_ascii=False, separators=(",", ":")) + "\n",
+                                          encoding="utf-8")
 
     index = [
         "# Fret",
@@ -282,6 +303,7 @@ def assemble(out_dir: Path, with_wasm: bool, target_dir: Path) -> None:
         dist = Path(staging) / "dist"
         shutil.copytree(SITE, dist, ignore=ignore_site_files)
         copy_assets(dist)
+        highlight_home(dist)
         build_docs(dist)
         build_gallery(dist)
         if with_wasm:

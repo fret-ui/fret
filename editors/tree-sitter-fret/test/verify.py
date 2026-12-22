@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--tree-sitter", default="tree-sitter")
     parser.add_argument(
         "--exemplars-only", action="store_true",
-        help="parse the three language specification exemplars without registries or examples",
+        help="parse the language specification exemplars without registries or examples",
     )
     args = parser.parse_args()
     executable = shutil.which(args.tree_sitter)
@@ -35,8 +35,8 @@ def main():
     editors = source.parent
     repo = editors.parent
     exemplars = read_exemplars(repo / "docs" / "fret-language-spec.md")
-    if len(exemplars) != 3:
-        parser.error(f"expected 3 Fret exemplars in section 6, found {len(exemplars)}")
+    if not exemplars:
+        parser.error("no Fret exemplars found in section 6")
     if not args.exemplars_only:
         examples = sorted((repo / "examples").rglob("*.fret"))
         registries = sorted((repo / "registries").rglob("*.fret"))
@@ -61,8 +61,8 @@ def main():
         config = work / "config.json"
         config.write_text(json.dumps({"parser-directories": [str(work)]}), encoding="utf-8")
         exemplar_paths = []
-        for letter, exemplar in zip("abc", exemplars):
-            path = work / f"exemplar-{letter}.fret"
+        for index, exemplar in enumerate(exemplars, start=1):
+            path = work / f"exemplar-{index}.fret"
             path.write_text(exemplar, encoding="utf-8")
             exemplar_paths.append(path)
         env = dict(
@@ -70,6 +70,8 @@ def main():
             TREE_SITTER_LIBDIR=str(work / "lib"),
             XDG_CACHE_HOME=str(work / "cache"),
             TMPDIR=str(work),
+            TEMP=str(work),
+            TMP=str(work),
         )
 
         def run(*arguments, stdout=None):

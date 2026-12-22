@@ -136,55 +136,349 @@ fn syntax_colors(node: &SyntaxNode, output: &mut Vec<Highlight>) {
         match element {
             SyntaxElement::Node(child) => syntax_colors(&child, output),
             SyntaxElement::Token(token) => {
-                let class = match token.kind() {
-                    Kind::LineComment | Kind::DocComment | Kind::BlockComment => "comment",
-                    Kind::String
-                    | Kind::Raw
-                    | Kind::FmtOpen
-                    | Kind::FmtClose
-                    | Kind::FmtText
-                    | Kind::FmtEscape => "string",
-                    Kind::Color | Kind::NumCandidate | Kind::FmtPrecision => "literal",
-                    Kind::At
-                    | Kind::Amp
-                    | Kind::Bind
+                let range = token.range();
+                let text = token.text();
+                let kind = token.kind();
+                let owner = node.kind();
+                let parent = node.parent().map(SyntaxNode::kind);
+                let rest = || node.text()[(range.end - node.range().start) as usize..].trim_start();
+                let class = match kind {
+                    Kind::DocComment => "doc-comment",
+                    Kind::LineComment | Kind::BlockComment => "comment",
+                    _ if kind.is_trivia() || range.start == range.end => continue,
+                    _ if owner == Kind::FretHeader => "attribute",
+                    Kind::String | Kind::Raw if owner == Kind::TokenKey => "property",
+                    Kind::String | Kind::Raw if owner == Kind::TokenPath => "token-query",
+                    Kind::String => {
+                        quoted_colors(text, range.start, output);
+                        continue;
+                    }
+                    Kind::Raw | Kind::FmtOpen | Kind::FmtClose | Kind::FmtText => "string",
+                    Kind::FmtEscape => "escape",
+                    Kind::Color => "color",
+                    Kind::NumCandidate | Kind::FmtPrecision => "number",
+                    Kind::Ident => match owner {
+                        Kind::Name if rest().starts_with("::") && !rest().starts_with("::<") => {
+                            "namespace"
+                        }
+                        Kind::Name => match parent {
+                            Some(Kind::Node | Kind::WrapsClause | Kind::Component) => {
+                                tag_class(text)
+                            }
+                            Some(
+                                Kind::FnDecl
+                                | Kind::Action
+                                | Kind::Event
+                                | Kind::EmitOp
+                                | Kind::MotionCue,
+                            ) => "function",
+                            Some(Kind::CallExpr | Kind::NameExpr)
+                                if node.text().contains("::") && pascal(text) =>
+                            {
+                                "constant"
+                            }
+                            Some(Kind::CallExpr) => "function",
+                            Some(Kind::EnumCase | Kind::ConstDecl) => "constant",
+                            Some(Kind::Param) => "variable-param",
+                            Some(Kind::Import | Kind::ImportItem) => "namespace",
+                            Some(Kind::Tokens) if !pascal(text) => "namespace",
+                            Some(Kind::TypeExpr | Kind::TypeArgs | Kind::TypeParams) => {
+                                type_class(text)
+                            }
+                            Some(
+                                Kind::TypeAlias
+                                | Kind::Struct
+                                | Kind::Enum
+                                | Kind::Skin
+                                | Kind::SkinSpread
+                                | Kind::Theme
+                                | Kind::Tokens,
+                            ) => "type",
+                            _ if pascal(text) => "type",
+                            _ => continue,
+                        },
+                        Kind::Ref => "handle",
+                        Kind::TokenPath if rest().starts_with(['.', '[', ':']) => "namespace",
+                        Kind::TokenPath => "token-query",
+                        Kind::SurfaceKey => match parent {
+                            Some(
+                                Kind::Directive | Kind::DirectiveAttachment | Kind::DeclSuffix,
+                            ) => "attribute",
+                            Some(Kind::TokenPath) => "token-query",
+                            Some(Kind::Policy) => "constant",
+                            _ => "property",
+                        },
+                        Kind::TokenKey
+                        | Kind::TrackField
+                        | Kind::PostfixField
+                        | Kind::PlaceField => "property",
+                        Kind::LocalBind
+                            if matches!(
+                                parent,
+                                Some(Kind::FnParam | Kind::BindField | Kind::FillArg)
+                            ) =>
+                        {
+                            "variable-param"
+                        }
+                        Kind::EventKey => "function",
+                        Kind::ModOverride if text == "mod" => "attribute",
+                        Kind::TypeParams => "type",
+                        Kind::Param | Kind::PartSpec | Kind::ExportPart
+                            if matches!(text, "Props" | "Skin") =>
+                        {
+                            "type-builtin"
+                        }
+                        Kind::VariantName if rest().starts_with("::") => "namespace",
+                        Kind::VariantName | Kind::DotEnum | Kind::DotCase | Kind::Policy => {
+                            "constant"
+                        }
+                        Kind::SkinParam if !matches!(text, "true" | "false" | "null") => {
+                            "variable-param"
+                        }
+                        _ if matches!(text, "true" | "false" | "null") => "constant-builtin",
+                        _ if KEYWORDS.contains(&text) => "keyword",
+                        _ => continue,
+                    },
+                    Kind::At => "attribute",
+                    Kind::Amp if owner == Kind::Ref => "handle",
+                    Kind::Dollar => "token-query",
+                    Kind::Dot | Kind::ColonColon | Kind::LBracket | Kind::RBracket
+                        if owner == Kind::TokenPath =>
+                    {
+                        "token-query"
+                    }
+                    Kind::Dot if matches!(owner, Kind::DotEnum | Kind::DotCase | Kind::Policy) => {
+                        "constant"
+                    }
+                    Kind::Lt | Kind::Gt if matches!(owner, Kind::TypeArgs | Kind::TypeParams) => {
+                        "punctuation"
+                    }
+                    Kind::LParen
+                    | Kind::RParen
+                    | Kind::LBracket
+                    | Kind::RBracket
+                    | Kind::LBrace
+                    | Kind::RBrace
+                    | Kind::Comma
+                    | Kind::Semicolon
+                    | Kind::Colon
+                    | Kind::Dot
+                    | Kind::ColonColon
+                    | Kind::InterpOpen
+                    | Kind::InterpClose
+                    | Kind::FmtColon => "punctuation",
+                    Kind::Bind
                     | Kind::BindForward
                     | Kind::Arrow
                     | Kind::ThinArrow
-                    | Kind::Dollar
-                    | Kind::ColonColon
+                    | Kind::ColonEq
+                    | Kind::Eq
+                    | Kind::Question
                     | Kind::QuestionDot
                     | Kind::Coalesce
-                    | Kind::InterpOpen
-                    | Kind::InterpClose => "operator",
-                    Kind::Ident => match node.kind() {
-                        Kind::Name
-                        | Kind::TypeExpr
-                        | Kind::Ref
-                        | Kind::SelectorName
-                        | Kind::TokenPath
-                        | Kind::DotEnum => "name",
-                        Kind::SurfaceKey => match node.parent().map(SyntaxNode::kind) {
-                            Some(
-                                Kind::Directive | Kind::DirectiveAttachment | Kind::DeclSuffix,
-                            ) => "keyword",
-                            Some(Kind::TokenPath | Kind::PartSpec | Kind::Policy) => "name",
-                            _ => "property",
-                        },
-                        Kind::TokenKey | Kind::TrackField => "property",
-                        Kind::LiteralExpr => "literal",
-                        Kind::NameExpr => continue,
-                        _ => "keyword",
-                    },
+                    | Kind::Or
+                    | Kind::Pipe
+                    | Kind::And
+                    | Kind::Bang
+                    | Kind::EqEq
+                    | Kind::NotEq
+                    | Kind::Lt
+                    | Kind::Le
+                    | Kind::Gt
+                    | Kind::Ge
+                    | Kind::Plus
+                    | Kind::Minus
+                    | Kind::Star
+                    | Kind::Slash
+                    | Kind::Percent
+                    | Kind::Ellipsis => "operator",
                     _ => continue,
                 };
-                let range = token.range();
-                output.push(Highlight {
-                    start: range.start,
-                    end: range.end,
-                    class,
-                });
+                push_color(output, range.start, range.end, class);
             }
         }
     }
+}
+
+fn pascal(word: &str) -> bool {
+    word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+}
+
+// Keep these closed vocabulary lists in sync with the editor highlight query.
+const BUILTIN_TAGS: &[&str] = &[
+    "box",
+    "row",
+    "col",
+    "flow",
+    "grid",
+    "grid_lanes",
+    "stack",
+    "frame",
+    "spacer",
+    "text",
+    "rich_text",
+    "rich",
+    "text_input",
+    "text_area",
+    "button",
+    "sprite",
+    "nine_slice",
+    "icon",
+    "image",
+    "scroll_view",
+    "scroll",
+    "viewport",
+    "host_slot",
+    "render_slot",
+    "canvas",
+    "custom",
+    "TextInput",
+    "TextArea",
+];
+const BUILTIN_TYPES: &[&str] = &[
+    "Secret",
+    "Props",
+    "Skin",
+    "Bool",
+    "Int",
+    "u64",
+    "Number",
+    "Ratio",
+    "RatioScale",
+    "Length",
+    "NonPercentLength",
+    "Angle",
+    "Duration",
+    "Color",
+    "Gradient",
+    "String",
+    "RichSpan",
+    "RichText",
+    "Size",
+    "TrackSize",
+    "List",
+    "RowKey",
+];
+const KEYWORDS: &[&str] = &[
+    "import",
+    "export",
+    "package",
+    "from",
+    "as",
+    "enum",
+    "struct",
+    "type",
+    "const",
+    "context",
+    "fn",
+    "extern",
+    "readonly",
+    "secret",
+    "action",
+    "state",
+    "computed",
+    "let",
+    "tokens",
+    "theme",
+    "extends",
+    "skin",
+    "component",
+    "wraps",
+    "inout",
+    "event",
+    "out",
+    "slot",
+    "fill",
+    "part",
+    "override",
+    "provide",
+    "consume",
+    "if",
+    "else",
+    "match",
+    "for",
+    "in",
+    "key",
+    "set",
+    "emit",
+    "write_intent",
+    "on",
+    "when",
+    "using",
+    "keyframes",
+    "to",
+    "choreography",
+    "handoff",
+    "cue",
+    "at",
+    "play",
+    "transition",
+    "keymap",
+    "command_context",
+    "mask",
+];
+
+fn tag_class(text: &str) -> &'static str {
+    if BUILTIN_TAGS.contains(&text) {
+        "tag-builtin"
+    } else {
+        "tag"
+    }
+}
+
+fn type_class(text: &str) -> &'static str {
+    if BUILTIN_TYPES.contains(&text) {
+        "type-builtin"
+    } else {
+        "type"
+    }
+}
+
+fn push_color(output: &mut Vec<Highlight>, start: u32, end: u32, class: &'static str) {
+    if start == end {
+        return;
+    }
+    if let Some(previous) = output
+        .last_mut()
+        .filter(|span| span.end == start && span.class == class)
+    {
+        previous.end = end;
+    } else {
+        output.push(Highlight { start, end, class });
+    }
+}
+
+fn quoted_colors(text: &str, offset: u32, output: &mut Vec<Highlight>) {
+    let mut chars = text.char_indices();
+    let mut start = 0;
+    while let Some((index, c)) = chars.next() {
+        if c != '\\' {
+            continue;
+        }
+        let Some((_, escaped)) = chars.next() else {
+            break;
+        };
+        if escaped == 'u' {
+            for (_, c) in chars.by_ref() {
+                if c == '}' {
+                    break;
+                }
+            }
+        }
+        let end = text.len() - chars.as_str().len();
+        push_color(
+            output,
+            offset + start as u32,
+            offset + index as u32,
+            "string",
+        );
+        push_color(output, offset + index as u32, offset + end as u32, "escape");
+        start = end;
+    }
+    push_color(
+        output,
+        offset + start as u32,
+        offset + text.len() as u32,
+        "string",
+    );
 }

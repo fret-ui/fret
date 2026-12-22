@@ -4,30 +4,30 @@
 // Gallery: Studio | Scene inspector | Drag the handles beside Depth and Zoom or type a precise value.
 
 export tokens InspectorTokens as studio {
-    surface: Color = #171e29
-    panel: Color = #212c3b
-    control: Color = #29364a
-    hover: Color = #364961
-    active: Color = #344f73
-    border: Color = #64768d
-    ink: Color = #ebf0f8
-    muted: Color = #adbdd3
-    focus: Color = #9ac7ff
+    surface: Color = #111114
+    panel: Color = #18181b
+    control: Color = #27272a
+    hover: Color = #3f3f46
+    active: Color = #373069
+    border: Color = #71717a
+    ink: Color = #fafafa
+    muted: Color = #a1a1aa
+    focus: Color = #a5b4fc
     radius_sm: Length = 4dp
     radius_md: Length = 6dp
     heading_size: Length = 1.5rem
 }
 
 export theme light for InspectorTokens {
-    surface = #ecf0f5
-    panel = #dce4ee
-    control = #f9fbff
-    hover = #d4e2f4
-    active = #bbd4f3
-    border = #5b718b
-    ink = #17273a
-    muted = #405977
-    focus = #195ca4
+    surface = #f4f4f5
+    panel = #e4e4e7
+    control = #fafafa
+    hover = #d4d4d8
+    active = #e0e7ff
+    border = #71717a
+    ink = #18181b
+    muted = #3f3f46
+    focus = #4338ca
 }
 
 export theme high_contrast for InspectorTokens {

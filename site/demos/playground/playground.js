@@ -1,7 +1,7 @@
 import {PlayerView, bindPreferences, params, readAsset, routeMode, showError} from '../../assets/player.js';
 
 import {displayLines, jump, report, selectSample} from './editor.js';
-import {bindViewport, sidebar, highlight as highlightText, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
+import {bindViewport, sidebar, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
 
 const source = document.querySelector('#source');
 const color = document.querySelector('#syntax-color');
@@ -22,7 +22,7 @@ const maxBytes = 256 * 1024;
 const encoder = new TextEncoder();
 const number = new Intl.NumberFormat('en', {maximumFractionDigits: 1});
 
-function indices(text) {
+function utf16Offsets(text) {
   const points = [0];
   let byte = 0;
   let offset = 0;
@@ -37,26 +37,26 @@ function indices(text) {
 
 function highlight(ranges, offsets) {
   if (!ranges.length) {
-    highlightText(color, source.value, false);
+    color.textContent = source.value;
     displayLines();
     return;
   }
-  const nodes = [];
+  const nodes = document.createDocumentFragment();
   let previous = 0;
   const text = source.value;
   for (const token of ranges) {
     const start = offsets[token.start];
     const end = offsets[token.end];
     if (start == null || end == null || start < previous || end <= start) continue;
-    if (start > previous) nodes.push(document.createTextNode(text.slice(previous, start)));
+    if (start > previous) nodes.append(text.slice(previous, start));
     const tokenSpan = document.createElement('span');
-    tokenSpan.className = `token-${token.class}`;
+    tokenSpan.className = `tok-${token.class}`;
     tokenSpan.textContent = text.slice(start, end);
-    nodes.push(tokenSpan);
+    nodes.append(tokenSpan);
     previous = end;
   }
-  nodes.push(document.createTextNode(`${text.slice(previous)}\n`));
-  color.replaceChildren(...nodes);
+  nodes.append(text.slice(previous));
+  color.replaceChildren(nodes);
   displayLines();
 }
 
@@ -282,7 +282,7 @@ async function main() {
     if (!view) return null;
     try {
       const result = loadPreview(source.value);
-      const offsets = indices(source.value);
+      const offsets = utf16Offsets(source.value);
       highlight(result.highlights, offsets);
       showDiagnostics(result.diagnostics, offsets);
       if (!result.diagnostics.length) showPatch(result.survivors);
