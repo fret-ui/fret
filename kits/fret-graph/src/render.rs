@@ -1,5 +1,8 @@
 //! Extracts graph paint and vertex-pulled stroke batches into the shared `DrawList` ABI.
 
+mod crossings;
+mod indicators;
+
 use std::num::NonZeroU32;
 
 use fret_canvas::{
@@ -17,12 +20,30 @@ use fret_render::{
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
+use crossings::Crossings;
+use indicators::Indicators;
+
 use crate::{
-    ConnectionTarget, EdgeId, GraphController, GraphHit, GraphLodTier, GraphNodeId, GraphPoint,
-    GraphSelectId, GroupId, PortRef, SelectionOverlay,
-    geometry::{FLATNESS_PX, group_rect, node_rect, port_anchor, screen_rect, world_to_screen},
+    ConnectionTarget, EdgeCrossingPolicy, EdgeId, GraphController, GraphEdge, GraphHit,
+    GraphLodTier, GraphNodeId, GraphPoint, GraphSelectId, GroupId, OffscreenIndicatorPolicy,
+    PortRef, SelectionOverlay, SideAnchorFanOutPolicy, WireGeometry,
+    geometry::{
+        FLATNESS_PX, PaneWire, group_rect, node_rect, port_anchor, screen_rect, world_to_screen,
+    },
     model::valid_rect,
 };
+
+/// Optional readability policies for the pane. The default keeps the authored appearance.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
+pub struct GraphRenderOptions {
+    /// Spreads tangent handles at centered side ports by peer position.
+    pub side_anchor_fan_out: SideAnchorFanOutPolicy,
+    /// Cuts the lower stroke at crossings between unrelated wires.
+    pub edge_crossings: EdgeCrossingPolicy,
+    /// Shows directions to offscreen nodes around the pane perimeter.
+    pub offscreen_indicators: OffscreenIndicatorPolicy,
+}
 
 /// Append to `fret_render::QUAD_SHADER_PRELUDE` for a triangle-list material. Bind the
 /// buffer from [`GraphRenderOutput::write_stroke_upload`] as read-only storage at group 1,
@@ -165,6 +186,8 @@ pub struct GraphRenderOutput {
     path: PathBuilder,
     painter: Painter2D,
     arrows: Vec<([GraphPoint; 3], Color)>,
+    crossings: Crossings,
+    indicators: Indicators,
 }
 
 impl GraphRenderOutput {
@@ -298,6 +321,7 @@ pub fn record_graph_sandwich(
     out.painter.clear();
     paint_selection(graph, paint, draw);
     paint_edit_feedback(graph, paint, draw);
+    out.indicators.paint(graph, paint, draw);
     draw.push(DrawCmd::PopClip);
 }
 
@@ -359,27 +383,63 @@ fn build_wires(
         }
         _ => 2.0,
     };
-    for (edge, wire) in graph.visible_wires(padding) {
-        let id = edge.id;
-        if preview.and_then(|preview| preview.replacing) == Some(id) {
-            continue;
+    let replaced = preview.and_then(|preview| preview.replacing);
+    let visible = || {
+        graph
+            .visible_wires(padding)
+            .filter(|(edge, _)| replaced != Some(edge.id))
+            .map(|(edge, wire)| {
+                (
+                    edge,
+                    wire,
+                    pane.wire(wire.cubic),
+                    wire_color(graph, paint, edge),
+                )
+            })
+    };
+    let crossings = if let EdgeCrossingPolicy::Gap {
+        width_px,
+        max_crossings,
+    } = graph.render_options().edge_crossings
+        && width_px.is_finite()
+        && width_px > 0.0
+        && max_crossings > 0
+    {
+        let mut scratch = std::mem::take(&mut out.crossings);
+        scratch.prepare(
+            visible().map(|(edge, _, projected, color)| (edge, projected, color)),
+            pane.viewport,
+            width_px,
+            max_crossings,
+        );
+        Some(scratch)
+    } else {
+        None
+    };
+    let analytic = matches!(renderer, GraphWirePaint::Analytic { .. });
+    let mut paint_wire = |edge: &GraphEdge,
+                          wire: &WireGeometry,
+                          projected: PaneWire,
+                          color: Color,
+                          crossing: Option<(&mut Crossings, usize)>| {
+        if !analytic && !projected.visible() {
+            return;
         }
-        let color = if graph.splice_preview_edge() == Some(id) {
-            paint.connection_ok
-        } else if graph.selection().contains(GraphSelectId::Edge(id)) {
-            paint.selection
-        } else {
-            edge.style.color
-        };
-        let projected = pane.wire(wire.cubic);
-        let emitted = match renderer {
+        let id = edge.id;
+        let width = edge.style.width;
+        let mut emit = |cubic| match renderer {
             GraphWirePaint::Analytic { curve, .. } => space
-                .analytic(projected.cubic, color, edge.style.width)
+                .analytic(cubic, color, width)
                 .is_some_and(|instance| instance.emit(draw, curve, space.scale)),
-            GraphWirePaint::Stroke(_) => {
-                projected.visible()
-                    && space.append_cubic(out, projected.cubic, color, edge.style.width)
+            GraphWirePaint::Stroke(_) => space.append_cubic(out, cubic, color, width),
+        };
+        let emitted = match crossing {
+            Some((scratch, index)) => {
+                // Analytic round caps extend into the cut, so leave room for their radius.
+                let cap_extension = if analytic { width * 0.5 } else { 0.0 };
+                scratch.emit(index, cap_extension, emit)
             }
+            None => emit(projected.cubic),
         };
         if emitted {
             if edge.style.directed
@@ -400,6 +460,19 @@ fn build_wires(
                     Rect::new(x - 54.0, y - 20.0, 108.0, 16.0),
                 );
             }
+        }
+    };
+    if let Some(mut scratch) = crossings {
+        for index in 0..scratch.len() {
+            let (id, projected, color) = scratch.wire(index);
+            if let Some((edge, wire)) = graph.snapshot().edge(id).zip(graph.geometry().wire(id)) {
+                paint_wire(edge, wire, projected, color, Some((&mut scratch, index)));
+            }
+        }
+        out.crossings = scratch;
+    } else {
+        for (edge, wire, projected, color) in visible() {
+            paint_wire(edge, wire, projected, color, None);
         }
     }
     let wires = out.mesh.finish_batch();
@@ -429,6 +502,16 @@ fn build_wires(
     let underlay = out.batches.len();
     out.batches.extend(stroke_preview);
     (underlay, analytic_preview)
+}
+
+fn wire_color(graph: &GraphController, paint: &GraphPaint, edge: &GraphEdge) -> Color {
+    if graph.splice_preview_edge() == Some(edge.id) {
+        paint.connection_ok
+    } else if graph.selection().contains(GraphSelectId::Edge(edge.id)) {
+        paint.selection
+    } else {
+        edge.style.color
+    }
 }
 
 struct StrokeSpace {

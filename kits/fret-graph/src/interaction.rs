@@ -1,5 +1,6 @@
 //! Pane-local selection and gestures driven by routed input and caller-supplied time.
 
+mod camera;
 mod keyboard;
 mod pointer;
 
@@ -17,9 +18,10 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::{
     AlignmentGuide, ConnectionRejectReason, EdgeDraft, EdgeEnd, EdgeId, GraphEdge, GraphEdit,
-    GraphGeometry, GraphHit, GraphLodConfig, GraphLodTier, GraphNode, GraphPoint, GraphSelectId,
-    GraphSnapshot, GraphTransaction, GraphValidator, NodePosition, PortAnchor, PortDirection,
-    PortRef, PortSpec, ResizeGrip, ResizeHandle, ResizeTarget, SnapConfig, WireGeometry,
+    GraphGeometry, GraphHit, GraphLodConfig, GraphLodTier, GraphNode, GraphPoint,
+    GraphRenderOptions, GraphSelectId, GraphSnapshot, GraphTransaction, GraphValidator,
+    NodePosition, PortAnchor, PortDirection, PortRef, PortSpec, ResizeGrip, ResizeHandle,
+    ResizeTarget, SnapConfig, WireGeometry,
     bridge::{auto_pan_velocity, screen_distance},
     geometry::{
         FLATNESS_PX, PaneGeometry, group_rect, node_rect, node_visible, port_anchor,
@@ -29,6 +31,7 @@ use crate::{
     placement::ResizeBaseline,
     transaction::MoveBaseline,
 };
+use camera::Camera;
 use keyboard::{KeyboardEdit, KeyboardOwner};
 pub use pointer::GraphPointerOptions;
 use pointer::RoutedCapture;
@@ -184,6 +187,7 @@ pub enum SelectionOverlay<'a> {
 pub struct GraphSelection {
     core: SelectionCore<GraphSelectId>,
     delta: SelectionDelta<GraphSelectId>,
+    revision: u64,
 }
 
 impl Default for GraphSelection {
@@ -191,6 +195,7 @@ impl Default for GraphSelection {
         Self {
             core: SelectionCore::new(SelectionMode::Multiple),
             delta: SelectionDelta::default(),
+            revision: 0,
         }
     }
 }
@@ -219,6 +224,7 @@ impl GraphSelection {
             SelectionOp::Replace
         };
         self.core.select(seat, &key, op, snapshot, &mut self.delta);
+        self.revision += u64::from(!self.delta.is_empty());
     }
 
     fn area(
@@ -228,9 +234,11 @@ impl GraphSelection {
         keys: impl Iterator<Item = GraphSelectId>,
         toggle: bool,
     ) {
+        let mut changed = false;
         if !toggle {
             self.core.set_cursor(seat, Default::default());
             let selected: SmallVec<[_; 16]> = self.iter().collect();
+            changed = !selected.is_empty();
             for key in selected {
                 self.core.remove(&key, &mut self.delta);
             }
@@ -241,7 +249,9 @@ impl GraphSelection {
             } else {
                 self.core.add(&key, snapshot, &mut self.delta);
             }
+            changed |= !self.delta.is_empty();
         }
+        self.revision += u64::from(changed);
     }
 }
 
@@ -484,10 +494,13 @@ pub struct GraphController {
     snapshot: GraphSnapshot,
     geometry: GraphGeometry,
     view: ViewPanner,
-    camera: jellyflow::ViewportAnimator,
+    camera: Camera,
     pan_owner: KeyboardOwner,
     viewport: Rect,
     config: GraphConfig,
+    render_options: GraphRenderOptions,
+    revisions: jellyflow::ViewRevisions,
+    last_sync_kind: jellyflow::SyncKind,
     selection: GraphSelection,
     marquee_match: MarqueeMatch,
     hover: GraphHit,
@@ -519,13 +532,16 @@ impl GraphController {
             geometry: GraphGeometry::new(&snapshot),
             snapshot,
             view,
-            camera: jellyflow::ViewportAnimator::default(),
+            camera: Camera::default(),
             pan_owner: KeyboardOwner {
                 device: InputDeviceId::DEFAULT,
                 seat: SeatId::PRIMARY,
             },
             viewport,
             config,
+            render_options: GraphRenderOptions::default(),
+            revisions: jellyflow::ViewRevisions::default(),
+            last_sync_kind: jellyflow::SyncKind::Full,
             selection: GraphSelection::default(),
             marquee_match: MarqueeMatch::default(),
             hover: GraphHit::Canvas,
@@ -550,6 +566,61 @@ impl GraphController {
     pub fn viewport(&self) -> Rect {
         self.viewport
     }
+
+    pub fn render_options(&self) -> GraphRenderOptions {
+        self.render_options
+    }
+
+    /// Applies readability options. Route changes require an idle edit session.
+    pub fn set_render_options(&mut self, options: GraphRenderOptions) -> bool {
+        if self.render_options == options {
+            return false;
+        }
+        let fan_out = options.side_anchor_fan_out;
+        if self.render_options.side_anchor_fan_out != fan_out {
+            if self.is_busy() {
+                return false;
+            }
+            self.geometry = GraphGeometry::with_fan_out(&self.snapshot, fan_out);
+            self.geometry_changed(jellyflow::SyncKind::Full);
+            self.hover = GraphHit::Canvas;
+        }
+        self.render_options = options;
+        self.revisions.chrome += 1;
+        true
+    }
+
+    /// On-demand telemetry for this pane's retained geometry, selection, and camera.
+    /// Spatial counts describe the committed index. Live routes include provisional edits.
+    /// Frame and measurement fields are reserved for Jellyflow's own frame pipeline.
+    pub fn diagnostics(&self) -> crate::CanvasDiagnostics {
+        let mut snapshot = crate::CanvasDiagnostics::default();
+        snapshot.revisions = self.revisions;
+        snapshot.revisions.selection = self.selection.revision;
+        let revisions = snapshot.revisions;
+        snapshot.scene_rev =
+            revisions.geometry + revisions.camera + revisions.selection + revisions.chrome;
+        snapshot.last_sync_kind = self.last_sync_kind;
+        snapshot.total_nodes = self.snapshot.nodes().len();
+        snapshot.total_edges = self.snapshot.edges().len();
+        for key in self.selection.iter() {
+            match key {
+                GraphSelectId::Node(_) => snapshot.selected_nodes += 1,
+                GraphSelectId::Edge(_) => snapshot.selected_edges += 1,
+                GraphSelectId::Group(_) => {}
+            }
+        }
+        snapshot.needs_tick.viewport_animation = self.is_viewport_moving();
+        snapshot.needs_tick.drag_auto_pan = self.auto_pan_delta().is_some();
+        self.geometry.collect_diagnostics(&mut snapshot);
+        snapshot
+    }
+
+    fn geometry_changed(&mut self, kind: jellyflow::SyncKind) {
+        self.revisions.geometry += 1;
+        self.last_sync_kind = kind;
+    }
+
     pub fn set_marquee_match(&mut self, policy: MarqueeMatch) {
         self.marquee_match = policy;
     }
@@ -655,6 +726,7 @@ impl GraphController {
             return false;
         }
         self.config.snap = snap;
+        self.revisions.chrome += 1;
         true
     }
 
@@ -752,123 +824,6 @@ impl GraphController {
         self.drag.is_some() || self.keyboard.is_some() || self.view.captured_pointer().is_some()
     }
 
-    pub fn set_view(&mut self, center: [f64; 2], zoom: f64) -> bool {
-        if self.is_busy() || !self.view.set_view(center, zoom) {
-            return false;
-        }
-        self.camera.cancel();
-        self.hover = GraphHit::Canvas;
-        true
-    }
-
-    pub fn set_viewport(&mut self, viewport: Rect) -> bool {
-        if self.is_busy() || !self.view.set_pane(viewport) {
-            return false;
-        }
-        if self.viewport != viewport {
-            self.camera.cancel();
-        }
-        self.viewport = viewport;
-        self.hover = GraphHit::Canvas;
-        true
-    }
-
-    pub fn zoom_at(&mut self, position: GraphPoint, factor: f64) -> bool {
-        if self.is_busy() || !self.view.zoom_at(position.map(f64::from), factor) {
-            return false;
-        }
-        self.camera.cancel();
-        self.hover = self.hit_test(position);
-        true
-    }
-
-    /// Fit a world rectangle inside the unobscured pane. Advance animated moves with
-    /// [Self::advance_viewport] using the host's frame delta in seconds.
-    pub fn frame_bounds(
-        &mut self,
-        bounds: Rect,
-        insets: crate::ViewInsets,
-        transition: crate::ViewportTransition,
-    ) -> bool {
-        use jellyflow::{
-            CanvasPoint, CanvasRect, CanvasSize, ViewportConstraints, ViewportTransform, ZoomRange,
-            fit_viewport_with_insets,
-        };
-
-        if self.is_busy() || !insets.is_finite() {
-            return false;
-        }
-        let size = self.camera_size();
-        let min = self.config.min_zoom as f32;
-        let max = self.config.max_zoom as f32;
-        if min <= 0.0 || !max.is_finite() {
-            return false;
-        }
-        let rect = CanvasRect::new(
-            CanvasPoint::new(bounds.x, bounds.y),
-            CanvasSize::new(bounds.width, bounds.height),
-        );
-        let Some(target) = fit_viewport_with_insets(rect, size, insets, min, max) else {
-            return false;
-        };
-        let [x, y] = self.view.center();
-        let zoom = self.view.zoom();
-        let pan = CanvasPoint::new(
-            (f64::from(size.width) * 0.5 / zoom - x) as f32,
-            (f64::from(size.height) * 0.5 / zoom - y) as f32,
-        );
-        let Some(from) = ViewportTransform::new(pan, zoom as f32) else {
-            return false;
-        };
-        let Some(initial) = self.camera.start_with_zoom_range(
-            from,
-            target,
-            None,
-            transition,
-            ViewportConstraints::unconstrained(),
-            ZoomRange::new(min, max),
-        ) else {
-            return false;
-        };
-        self.camera.is_active() || self.apply_camera(initial)
-    }
-
-    /// Whether the host should schedule another camera frame.
-    pub fn is_viewport_moving(&self) -> bool {
-        self.camera.is_active()
-    }
-
-    /// Returns true when the viewport changed, including the final settled frame.
-    pub fn advance_viewport(&mut self, dt_secs: f32) -> bool {
-        if self.is_busy() {
-            self.camera.cancel();
-            return false;
-        }
-        let Some(sample) = self.camera.advance(
-            dt_secs,
-            self.camera_size(),
-            jellyflow::ViewportConstraints::unconstrained(),
-        ) else {
-            return false;
-        };
-        self.apply_camera(sample)
-    }
-
-    fn camera_size(&self) -> jellyflow::ViewSize {
-        jellyflow::ViewSize::new(self.viewport.width, self.viewport.height)
-    }
-
-    fn apply_camera(&mut self, transform: jellyflow::ViewportTransform) -> bool {
-        let size = self.camera_size();
-        let zoom = f64::from(transform.zoom);
-        let center = [
-            f64::from(size.width) * 0.5 / zoom - f64::from(transform.pan.x),
-            f64::from(size.height) * 0.5 / zoom - f64::from(transform.pan.y),
-        ];
-        self.hover = GraphHit::Canvas;
-        self.view.set_view(center, zoom)
-    }
-
     pub fn cancel_gesture<S: TransactionSink<GraphTransaction> + ?Sized>(
         &mut self,
         sink: &mut S,
@@ -894,7 +849,10 @@ impl GraphController {
             &mut self.selection.delta,
             |_, _| true,
         );
-        self.geometry = GraphGeometry::new(&snapshot);
+        self.selection.revision += u64::from(!self.selection.delta.is_empty());
+        self.geometry =
+            GraphGeometry::with_fan_out(&snapshot, self.render_options.side_anchor_fan_out);
+        self.geometry_changed(jellyflow::SyncKind::Full);
         self.snapshot = snapshot;
         self.hover = GraphHit::Canvas;
         self.keyboard_ports.clear();
@@ -1082,26 +1040,33 @@ impl GraphController {
         validator: &dyn GraphValidator,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
-        let Some(drag) = &self.drag else {
+        let Some(velocity) = self.auto_pan_delta() else {
             return Ok(false);
         };
-        if matches!(drag.action, DragAction::Press { .. } | DragAction::Knife(_))
-            || !dt_secs.is_finite()
-            || dt_secs <= 0.0
-        {
+        if !dt_secs.is_finite() || dt_secs <= 0.0 {
             return Ok(false);
         }
         let dt_secs = dt_secs.min(MAX_AUTO_PAN_STEP);
-        let velocity = auto_pan_velocity(self.viewport, drag.position, self.config.auto_pan);
         let zoom = self.view.zoom();
         let before = self.view.center();
         let center =
             std::array::from_fn(|axis| before[axis] + f64::from(velocity[axis]) * dt_secs / zoom);
-        let (owner, position) = (drag.owner, drag.position);
-        if !self.view.set_view(center, zoom) || self.view.center() == before {
+        if !self.update_view(|view| view.set_view(center, zoom)) || self.view.center() == before {
             return Ok(false);
         }
-        self.move_pointer(owner, position, validator, sink)
+        let Some(drag) = &self.drag else {
+            return Ok(false);
+        };
+        self.move_pointer(drag.owner, drag.position, validator, sink)
+    }
+
+    fn auto_pan_delta(&self) -> Option<GraphPoint> {
+        let drag = self.drag.as_ref()?;
+        if matches!(drag.action, DragAction::Press { .. } | DragAction::Knife(_)) {
+            return None;
+        }
+        let velocity = auto_pan_velocity(self.viewport, drag.position, self.config.auto_pan);
+        (velocity != [0.0; 2]).then_some(velocity)
     }
 
     fn press<S: TransactionSink<GraphTransaction> + ?Sized>(
@@ -1241,7 +1206,8 @@ impl GraphController {
         }
         if self.view.captured_pointer().is_some() {
             return Ok(self.owns_pan(owner)
-                && self.view.update_pan(owner.pointer, position.map(f64::from)));
+                && self
+                    .update_view(|view| view.update_pan(owner.pointer, position.map(f64::from))));
         }
         if let Some(drag) = &self.drag {
             if drag.owner != owner {
@@ -1502,8 +1468,7 @@ impl GraphController {
     ) -> Result<bool, S::Rejection> {
         if self.owns_pan(owner)
             && self
-                .view
-                .finish_pan(owner.pointer, button, position.map(f64::from))
+                .update_view(|view| view.finish_pan(owner.pointer, button, position.map(f64::from)))
         {
             self.hover = self.hit_test(position);
             return Ok(true);
@@ -1578,7 +1543,7 @@ impl GraphController {
         if let Some(pointer) = self.view.captured_pointer() {
             return Ok(
                 owner.is_none_or(|owner| self.owns_pan(owner) && owner.pointer == pointer)
-                    && self.view.cancel_pan(pointer),
+                    && self.update_view(|view| view.cancel_pan(pointer)),
             );
         }
         if self
@@ -1692,6 +1657,7 @@ impl GraphController {
         {
             self.geometry.refresh_group(group);
         }
+        self.geometry_changed(jellyflow::SyncKind::Delta);
     }
 
     fn finish_move<S: TransactionSink<GraphTransaction> + ?Sized>(
@@ -1888,6 +1854,7 @@ impl GraphController {
                 }
             }
         }
+        self.geometry_changed(jellyflow::SyncKind::Delta);
     }
 
     fn finish_resize<S: TransactionSink<GraphTransaction> + ?Sized>(

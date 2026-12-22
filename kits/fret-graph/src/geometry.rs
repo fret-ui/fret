@@ -1,6 +1,8 @@
 //! World geometry and pane visibility shared by paint, picking, and selection.
 
-use std::{collections::BTreeMap, ops::ControlFlow};
+mod fan_out;
+
+use std::{collections::BTreeMap, ops::ControlFlow, sync::OnceLock};
 
 use fret_canvas::{
     ViewPanner, arrowhead_polygon, cubic_wire, hit_test_cubic, hit_test_polyline,
@@ -10,9 +12,12 @@ use fret_render::Rect;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use fan_out::FanOut;
+
 use crate::{
-    EdgeId, GraphEdge, GraphLodTier, GraphNodeId, GraphPoint, GraphSelectId, GraphSnapshot,
-    GroupId, PortRef, PortSide, PortSlot, PortSpec, ResizeHandle, ResizeTarget,
+    CanvasDiagnostics, EdgeId, GraphEdge, GraphLodTier, GraphNodeId, GraphPoint, GraphSelectId,
+    GraphSnapshot, GroupId, PortRef, PortSide, PortSlot, PortSpec, ResizeHandle, ResizeTarget,
+    SideAnchorFanOutPolicy,
     bridge::{SpatialLayer, canvas_bounds, canvas_rect, query_bounds, screen_distance},
     model::{GraphGroup, GraphNode, finite, node_bounds, padded},
 };
@@ -210,11 +215,17 @@ pub struct GraphGeometry {
     group_index: SpatialLayer<GroupId>,
     port_index: SpatialLayer<(GraphNodeId, usize)>,
     wire_index: SpatialLayer<EdgeId>,
+    fan_out: Option<FanOut>,
+    content_bounds: OnceLock<Option<Rect>>,
     max_wire_half_width: f32,
 }
 
 impl GraphGeometry {
     pub fn new(snapshot: &GraphSnapshot) -> Self {
+        Self::with_fan_out(snapshot, SideAnchorFanOutPolicy::Off)
+    }
+
+    pub(crate) fn with_fan_out(snapshot: &GraphSnapshot, policy: SideAnchorFanOutPolicy) -> Self {
         let mut geometry = Self::default();
         for node in snapshot.nodes() {
             geometry.index_node(snapshot, node);
@@ -244,6 +255,7 @@ impl GraphGeometry {
                     .push(edge.id);
             }
         }
+        geometry.fan_out = FanOut::new(snapshot, policy);
         for edge in snapshot.edges() {
             geometry.refresh_wire(snapshot, edge);
         }
@@ -281,6 +293,28 @@ impl GraphGeometry {
         rects.try_fold(first, Rect::bounding_union)
     }
 
+    pub(crate) fn cached_content_bounds(&self, snapshot: &GraphSnapshot) -> Option<Rect> {
+        *self
+            .content_bounds
+            .get_or_init(|| self.content_bounds(snapshot))
+    }
+
+    pub(crate) fn collect_diagnostics(&self, snapshot: &mut CanvasDiagnostics) {
+        let nodes = self.node_index.index();
+        let edges = self.wire_index.index();
+        let ports = self.port_index.index();
+        let groups = self.group_index.index();
+        snapshot.cached_routes = self.wires.len();
+        snapshot.dirty_edges = self.dirty.len();
+        snapshot.content_bounds_cached = self.content_bounds.get().is_some_and(Option::is_some);
+        snapshot.node_index_entries = nodes.len();
+        snapshot.edge_index_entries = edges.len();
+        snapshot.spatial_cells =
+            nodes.cell_count() + edges.cell_count() + ports.cell_count() + groups.cell_count();
+        snapshot.spatial_levels =
+            nodes.level_count() + edges.level_count() + ports.level_count() + groups.level_count();
+    }
+
     pub(crate) fn begin_preview(&mut self) {
         self.node_index.begin_preview();
         self.port_index.begin_preview();
@@ -300,6 +334,7 @@ impl GraphGeometry {
         snapshot: &GraphSnapshot,
         ids: impl IntoIterator<Item = GraphNodeId>,
     ) {
+        self.content_bounds.take();
         for id in ids {
             if let Some(node) = snapshot.node(id) {
                 self.index_node(snapshot, node);
@@ -309,6 +344,9 @@ impl GraphGeometry {
             }
         }
         let mut dirty = std::mem::take(&mut self.dirty);
+        if let Some(fan_out) = &mut self.fan_out {
+            fan_out.refresh(snapshot, &mut dirty);
+        }
         for id in dirty.drain() {
             if let Some(edge) = snapshot.edge(id) {
                 self.refresh_wire(snapshot, edge);
@@ -321,6 +359,7 @@ impl GraphGeometry {
     }
 
     pub(crate) fn refresh_group(&mut self, group: &GraphGroup) {
+        self.content_bounds.take();
         self.areas
             .record(GraphSelectId::Group(group.id), group_bounds(group));
         self.group_index
@@ -345,11 +384,21 @@ impl GraphGeometry {
     }
 
     fn refresh_wire(&mut self, snapshot: &GraphSnapshot, edge: &GraphEdge) {
-        if let Some(wire) = self.connection(snapshot, edge.from(), edge.to(), None) {
-            let [min, max] = cubic_bounds(wire.cubic).map(|point| point.map(f64::from));
+        if let Some(mut cubic) = self.connection_cubic(snapshot, edge.from(), edge.to(), None) {
+            if let Some(fan_out) = &self.fan_out {
+                fan_out.apply(edge.id, &mut cubic);
+            }
+            let bounds = cubic_bounds(cubic);
+            let [min, max] = bounds.map(|point| point.map(f64::from));
             self.areas.record(GraphSelectId::Edge(edge.id), [min, max]);
             self.wire_index.upsert(edge.id, canvas_bounds(min, max));
-            self.wires.insert(edge.id, wire);
+            self.wires.insert(
+                edge.id,
+                WireGeometry {
+                    cubic,
+                    bounds: hull_rect(bounds),
+                },
+            );
         } else {
             self.wires.remove(&edge.id);
             self.wire_index.remove(edge.id);
@@ -363,6 +412,20 @@ impl GraphGeometry {
         to: PortRef,
         replacing: Option<EdgeId>,
     ) -> Option<WireGeometry> {
+        let cubic = self.connection_cubic(snapshot, from, to, replacing)?;
+        Some(WireGeometry {
+            cubic,
+            bounds: hull_rect(cubic_bounds(cubic)),
+        })
+    }
+
+    fn connection_cubic(
+        &self,
+        snapshot: &GraphSnapshot,
+        from: PortRef,
+        to: PortRef,
+        replacing: Option<EdgeId>,
+    ) -> Option<[GraphPoint; 4]> {
         let (source, from_port) = snapshot.node_port(from)?;
         let (target, to_port) = snapshot.node_port(to)?;
         if !node_visible(snapshot, source) || !node_visible(snapshot, target) {
@@ -387,11 +450,7 @@ impl GraphGeometry {
             }
             cubic
         };
-        let [[min_x, min_y], [max_x, max_y]] = cubic_bounds(cubic);
-        Some(WireGeometry {
-            cubic,
-            bounds: Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
-        })
+        Some(cubic)
     }
 }
 
@@ -605,6 +664,7 @@ impl<'a> PaneGeometry<'a> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct PaneWire {
     pub(crate) cubic: [GraphPoint; 4],
     clip: Rect,
@@ -622,6 +682,10 @@ fn hull_overlaps([min, max]: [GraphPoint; 2], region: Rect, padding: f64) -> boo
 }
 
 impl PaneWire {
+    pub(crate) fn bounds(&self) -> [GraphPoint; 2] {
+        [self.min, self.max]
+    }
+
     pub(crate) fn visible(&self) -> bool {
         (self.unclipped() && self.min != self.max) || self.intersects(|_| true)
     }
@@ -800,6 +864,10 @@ fn cubic_bounds(cubic: [GraphPoint; 4]) -> [GraphPoint; 2] {
         }
     }
     [min, max]
+}
+
+fn hull_rect([[left, top], [right, bottom]]: [GraphPoint; 2]) -> Rect {
+    Rect::new(left, top, right - left, bottom - top)
 }
 
 fn loop_between(start: PortAnchor, end: PortAnchor, rect: Rect) -> [GraphPoint; 4] {
