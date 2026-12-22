@@ -1,16 +1,34 @@
 @fret(1)
+import { app_target } from "../themes/comfortable.fret"
+
 import { LayoutOrientation } from "./separator.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
 import { ChoiceItem } from "./select.fret"
 
-import { AppControl, ButtonSizeSkin, ButtonSize, FocusSkin } from "./button.fret"
+import {
+    button_extent,
+    button_height_limit,
+    AppControl,
+    ButtonSizeSkin,
+    ButtonSize,
+    FocusSkin,
+} from "./button.fret"
 
 export enum ToggleSize { Xs, Sm, Md, Lg, Xl, Icon }
 
 fn button_size(size: ToggleSize) -> ButtonSize {
     match size { .Xs => .Xs, .Sm => .Sm, .Md => .Md, .Lg => .Lg, .Xl => .Xl, .Icon => .Icon }
+}
+
+skin ToggleSizeSkin(size: ButtonSize, coarse: Bool) {
+    ...ButtonSizeSkin(size: size)
+    when coarse {
+        w: clamp(app_target(coarse, 0dp), .fit, .unbounded)
+        h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        when size == .Icon { size: button_extent(size, true) }
+    }
 }
 
 skin ToggleSkin(invalid: Bool = false) {
@@ -48,8 +66,10 @@ export component Toggle(
 ) wraps headless::Toggle {
     event change(Bool)
     row(
-        w: .fit,
-        skin: [ToggleSkin(invalid: aria_invalid), ButtonSizeSkin(size: button_size(size))],
+        skin: [
+            ToggleSkin(invalid: aria_invalid),
+            ToggleSizeSkin(size: button_size(size), coarse: $env.pointer_coarse),
+        ],
         ...root,
         value <=>? checked,
         disabled: disabled,
@@ -99,7 +119,10 @@ export component ToggleGroup<T>(
     ) as export part root: Skin<Layout, Paint> {
         for item in items key item.id {
             frame(
-                skin: [ToggleSkin(invalid: aria_invalid), ButtonSizeSkin(size: button_size(size))],
+                skin: [
+                    ToggleSkin(invalid: aria_invalid),
+                    ToggleSizeSkin(size: button_size(size), coarse: $env.pointer_coarse),
+                ],
                 item_key: item.id,
                 disabled: item.disabled,
                 a11y_label: item.label,

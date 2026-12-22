@@ -308,6 +308,7 @@ export component TagInput(
     inout open: Bool? = null,
     disabled: Bool = false,
     required: Bool = false,
+    required_message: String = "",
     local_filter: Bool = true,
     close_on_select: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -317,7 +318,15 @@ export component TagInput(
     event create(String)
     consume form_message_mode as inherited_mode
     let resolved_mode = message_mode ?? inherited_mode ?? .Auto
-    col(w: 100%, ...root, disabled: disabled, required: required, error: error, a11y_label: label) {
+    col &field(
+        w: 100%,
+        ...root,
+        disabled: disabled,
+        required: required,
+        required_message: required_message == "" ? t("fret-ui-app-field-required") : required_message,
+        error: error,
+        a11y_label: label,
+    ) {
         TagEditor(
             items: items,
             value <=>? value,
@@ -396,6 +405,20 @@ export component TagInput(
                         selectable: false,
                     ) as export part empty: Skin<Paint, Typography>
                 }
+            }
+        }
+        if required && error == "" {
+            text(
+                "",
+                w: 100%,
+                display: .none,
+                role: .alert,
+                color: $AppTokens.status.danger_ink,
+                font_size: $AppTokens.font.size_sm,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            ) as export part error: Skin<Paint, Typography> @visual_from(&field, .invalid) {
+                when .invalid { display: .auto }
             }
         }
     }
@@ -672,12 +695,15 @@ component TagEditor(
 }
 
 component AutocompleteInput(label: String, placeholder: String?) {
+    event edited()
     text_input(
         w: 100%,
         skin: FieldSkin,
         placeholder: placeholder ?? t("fret-ui-app-start-typing"),
         a11y_label: label,
-    ) as export part input: Skin<Paint, Typography>
+    ) as export part input: Skin<Paint, Typography> {
+        on change(_) => emit self::edited()
+    }
 }
 
 export component Autocomplete<T>(
@@ -693,6 +719,8 @@ export component Autocomplete<T>(
     loading_label: String = t("fret-ui-app-loading"),
     error: String = "",
     results_revision: Int? = null,
+    // Bind the live query token alongside versioned results. The initial query is revision zero.
+    query_revision: Int? = null,
     results_height: Int = 140,
     inout open: Bool? = null,
     disabled: Bool = false,
@@ -700,6 +728,11 @@ export component Autocomplete<T>(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Autocomplete {
     event dismiss()
+    // The Autocomplete descriptor exposes no loading/failure parts. Track
+    // commits for direct bindings; remote hosts can supply the query token.
+    state edits: Int = 0
+    let versioned = query_revision != null || results_revision != null
+    let pending = loading || (versioned && (query_revision ?? edits) != results_revision)
     let results_limit = choice_results_limit(results_height * 1dp)
     col &host(
         w: 100%,
@@ -707,7 +740,7 @@ export component Autocomplete<T>(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
-        loading: loading,
+        loading: pending,
         error: error != "",
         local_filter: local_filter,
         value <=> value,
@@ -720,7 +753,9 @@ export component Autocomplete<T>(
         when results_revision != null { results_revision: results_revision }
         text(label, selectable: false)
         AutocompleteInput &input(label: label, placeholder: placeholder)
-            as export part input = input
+            as export part input = input {
+            on edited => set edits = edits + 1
+        }
         col(
             w: clamp(0dp, 272dp, 100vw),
             skin: [ElevatedSurfaceSkin, PopupMotionSkin],
@@ -772,20 +807,27 @@ export component Autocomplete<T>(
                         }
                     }
                 }
-                if loading {
-                    text(loading_label, role: .status, a11y_live: .polite, selectable: false)
-                }
-                if error != "" {
+                if pending {
+                    text(
+                        loading_label,
+                        w: 100%,
+                        role: .status,
+                        a11y_live: .polite,
+                        selectable: false,
+                    ) as export part loading: Skin<Paint, Typography>
+                } else if error != "" {
                     text(
                         error,
+                        w: 100%,
                         role: .alert,
                         color: $AppTokens.status.danger_ink,
                         overflow_wrap: .anywhere,
                         selectable: true,
-                    )
+                    ) as export part failure: Skin<Paint, Typography>
                 }
                 text(
                     empty_label,
+                    w: 100%,
                     color: $AppTokens.text.muted,
                     role: .status,
                     a11y_live: .polite,

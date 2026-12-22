@@ -741,20 +741,25 @@ export component Scene() {
 #[test]
 fn native_tab_focus_tracks_all_four_edges_at_accessible_sizes() {
     const SOURCE: &str = r#"@fret(1)
-import { Tabs } from "@fret_ui/app"
+import { Tabs, PALETTE } from "@fret_ui/app"
 export component Scene() {
-    col(size: 100%, pad: 12dp) {
+    col(size: 100%, pad: 12dp) @theme(apply: PALETTE) {
         Tabs(items: [{id: 1u64, label: "LABEL", closable: true}])
     }
 }
 "#;
-    for (label, scale, coarse) in [
-        ("Coarse", 1., true),
-        ("Scaled", 2., false),
-        ("Two\\nlines", 1., false),
+    for (label, scale, coarse, theme) in [
+        ("Coarse", 1., true, "light"),
+        ("Dark", 1., true, "dark"),
+        ("Contrast", 1., true, "high_contrast"),
+        ("Scaled", 2., false, "light"),
+        ("Two\\nlines", 1., false, "light"),
     ] {
-        let builder =
-            SceneBuilder::new(&SOURCE.replace("LABEL", label), [440, 180]).font_scale(scale);
+        let builder = SceneBuilder::new(
+            &SOURCE.replace("LABEL", label).replace("PALETTE", theme),
+            [440, 180],
+        )
+        .font_scale(scale);
         let mut ui = if coarse {
             builder.pointer_coarse()
         } else {
@@ -801,6 +806,24 @@ export component Scene() {
                 .expect("focused node submits an outline");
             for axis in 0..2 {
                 close_edges(axis_edges(ring, axis), axis_edges(bounds, axis));
+            }
+            if node == close {
+                crate::craft_harness::capture_fixture(
+                    &mut ui,
+                    &format!("tab-close-{theme}-{scale}.png"),
+                );
+                let x = bounds.x as u32 - 1;
+                let y = (bounds.y + bounds.height * 0.5) as u32;
+                let lum = crate::craft_harness::pixel_luminance;
+                assert!(
+                    crate::craft_harness::contrast_ratio(
+                        lum(before.pixel(x, y).unwrap()),
+                        lum(after.pixel(x, y).unwrap())
+                    ) >= 3.,
+                    "{label}: {:?} to {:?}",
+                    before.pixel(x, y),
+                    after.pixel(x, y)
+                );
             }
             assert_ne!(
                 before.pixel(bounds.x as u32 - 1, (bounds.y + bounds.height * 0.5) as u32),

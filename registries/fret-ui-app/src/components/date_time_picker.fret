@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { CalendarView, CalendarBody } from "./calendar.fret"
 
-import { DateFieldView, DateSegments } from "./date_field.fret"
+import { DateFieldView, DateSegments, DateValidationMessage } from "./date_field.fret"
 
 import { TimePickerView, TimeSegments } from "./time_picker.fret"
 
@@ -48,21 +48,11 @@ export component DateTimePicker(
         }
         if view.invalid && view.error != null {
             if view.date.invalid {
-                text(
-                    view.error ?? "",
-                    color: $AppTokens.status.danger_ink,
-                    role: .alert,
-                    overflow_wrap: .anywhere,
-                    selectable: true,
-                ) as export part date_error: Skin<Paint, Typography>
+                DateValidationMessage(message: view.error ?? "")
+                    as export part date_error = feedback: Skin<Paint, Typography>
             } else {
-                text(
-                    view.error ?? "",
-                    color: $AppTokens.status.danger_ink,
-                    role: .alert,
-                    overflow_wrap: .anywhere,
-                    selectable: true,
-                ) as export part time_error: Skin<Paint, Typography>
+                DateValidationMessage(message: view.error ?? "")
+                    as export part time_error = feedback: Skin<Paint, Typography>
             }
         }
         CalendarBody(view: view.calendar, w: clamp(0dp, 100%, 352dp)) {

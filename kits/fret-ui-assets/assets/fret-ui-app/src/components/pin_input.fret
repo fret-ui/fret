@@ -102,9 +102,22 @@ skin PinSlotSkin(invalid: Bool) {
     }
 }
 
+// A separator is a real flex item, including its own gap. Long labels may
+// wrap, independently of the value and of the slots on adjacent lines.
+component PinSeparator(label: String) {
+    text(
+        label,
+        w: clamp(label == "–" ? 1rem : 4rem, .fit, 100%),
+        overflow_wrap: .anywhere,
+        text_align: .center,
+        selectable: false,
+        a11y: .decorative,
+    )
+}
+
 component PinSlot(private: Bool = false, invalid: Bool, digit_width: Length, digit_height: Length) {
     stack &pin_slot(
-        w: clamp(0dp, 1fr, digit_width),
+        w: clamp(max(22dp, 1rem), 1fr, digit_width),
         h: clamp(digit_height, .fit, .unbounded),
         pad_x: 0px,
         pad_y: $AppTokens.space.xs,
@@ -197,8 +210,6 @@ export component PinInput(
     event complete(String)
     let slot_count = clamp(1, length, 64)
     let digit_width = max(36dp, 1.5rem)
-    let extra = separator_at != null && separator != "" ? 1rem : 0dp
-    let row_width = (digit_width + $AppTokens.space.xs) * slot_count - $AppTokens.space.xs + extra
     let digit_height = max(44dp, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
     Field &pin_field(
         label: label,
@@ -224,7 +235,8 @@ export component PinInput(
                 on complete(code) => emit self::complete(code)
                 export part input = input
                 row(
-                    w: clamp(0dp, row_width, 100%),
+                    wrap: true,
+                    w: clamp(0dp, .fit, 100%),
                     gap: $AppTokens.space.xs,
                     align_y: .center,
                     a11y: .decorative,
@@ -233,7 +245,7 @@ export component PinInput(
                     for index in pin_indices key index {
                         if index < slot_count {
                             if index > 0 && index == separator_at && separator != "" {
-                                text(separator, selectable: false, a11y: .decorative)
+                                PinSeparator(label: separator)
                             }
                             PinSlot(
                                 invalid: invalid,
@@ -250,24 +262,19 @@ export component PinInput(
     }
 }
 
+// Keep public length and pattern on the controller. Only the single-line
+// editor in the slot binds the secret, so configuration is never redacted.
 component SecretPinControl(
-    inout! value: Secret<String>,
     label: String,
     invalid: Bool,
     slot_count: Int,
     pattern: PinPattern,
     disabled: Bool,
-    autofocus: Bool,
-    row_width: Length,
 ) wraps headless::PinInput {
     event complete()
     col(
         w: 100%,
-        h: clamp(
-            44dp + 2 * $AppTokens.focus.halo_width,
-            $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs + 2 * $AppTokens.focus.halo_width,
-            .unbounded,
-        ),
+        h: clamp(44dp + 2 * $AppTokens.focus.halo_width, .fit, .unbounded),
         pad: $AppTokens.focus.halo_width,
         align_y: .center,
         overflow: .clip,
@@ -283,31 +290,7 @@ component SecretPinControl(
         aria_invalid: invalid,
     ) {
         on complete => emit self::complete()
-        stack(
-            w: clamp(0dp, row_width, 100%),
-            h: .fit,
-            direction: .ltr,
-            radius: $AppTokens.radius.sm,
-            skin: FocusOutlineSkin,
-        ) @visual_from(&pin_editor, .focus_visible, .invalid) {
-            slot
-            text_input &pin_editor(
-                value <=> value using .change,
-                secret: true,
-                overflow: .clip,
-                w: 100%,
-                h: 100%,
-                hit: .force,
-                opacity: 0.0,
-                font_numeric: .tabular,
-                font_size: $AppTokens.font.size_lg,
-                autofocus: autofocus,
-                ime_purpose: pattern == .Numeric ? .number : .normal,
-                input_mode: pattern == .Numeric ? .numeric : .text,
-                a11y_label: label,
-                aria_invalid: invalid,
-            ) as export part input: Skin<Paint>
-        }
+        slot
     }
 }
 
@@ -329,8 +312,9 @@ export component SecretPinInput(
     event complete()
     let slot_count = clamp(1, length, 64)
     let digit_width = max(36dp, 1.5rem)
-    let extra = separator_at != null && separator != "" ? 1rem : 0dp
-    let row_width = (digit_width + $AppTokens.space.xs) * slot_count - $AppTokens.space.xs + extra
+    let split = separator_at ?? 0
+    let has_separator = split > 0 && split < slot_count && separator != ""
+    let row_width: Length = has_separator ? 100% : (digit_width + $AppTokens.space.xs) * slot_count - $AppTokens.space.xs
     let digit_height = max(44dp, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
     Field &pin_field(
         label: label,
@@ -343,39 +327,60 @@ export component SecretPinInput(
     ) as export part root = root: Skin<Paint> {
         fill(invalid) {
             SecretPinControl(
-                value <=> value,
                 label: label,
                 invalid: invalid,
                 slot_count: slot_count,
                 pattern: pattern,
                 disabled: disabled,
-                autofocus: autofocus,
-                row_width: row_width,
-            ) as part input = input {
+            ) {
                 on complete => emit self::complete()
-                export part input = input
-                row(
+                stack(
                     w: clamp(0dp, row_width, 100%),
-                    gap: $AppTokens.space.xs,
-                    align_y: .center,
-                    a11y: .decorative,
-                    hit: .none,
-                ) {
-                    for index in pin_indices key index {
-                        if index < slot_count {
-                            if index > 0 && index == separator_at && separator != "" {
-                                text(separator, selectable: false, a11y: .decorative)
+                    h: .fit,
+                    direction: .ltr,
+                    radius: $AppTokens.radius.sm,
+                    skin: FocusOutlineSkin,
+                ) @visual_from(&pin_editor, .focus_visible, .invalid) {
+                    row(
+                        wrap: true,
+                        w: clamp(0dp, .fit, 100%),
+                        gap: $AppTokens.space.xs,
+                        align_y: .center,
+                        a11y: .decorative,
+                        hit: .none,
+                    ) {
+                        for index in pin_indices key index {
+                            if index < slot_count {
+                                if index > 0 && index == separator_at && separator != "" {
+                                    PinSeparator(label: separator)
+                                }
+                                PinSlot(
+                                    private: true,
+                                    invalid: invalid,
+                                    digit_width: digit_width,
+                                    digit_height: digit_height,
+                                )
+                                    @visual_from(&pin_field, .invalid)
+                                    as export part slot = slot: Skin<Paint, Typography>
                             }
-                            PinSlot(
-                                private: true,
-                                invalid: invalid,
-                                digit_width: digit_width,
-                                digit_height: digit_height,
-                            )
-                                @visual_from(&pin_field, .invalid)
-                                as export part slot = slot: Skin<Paint, Typography>
                         }
                     }
+                    text_input &pin_editor(
+                        value <=> value using .change,
+                        secret: true,
+                        overflow: .clip,
+                        w: 100%,
+                        h: 100%,
+                        hit: .force,
+                        opacity: 0.0,
+                        font_numeric: .tabular,
+                        font_size: $AppTokens.font.size_lg,
+                        autofocus: autofocus,
+                        ime_purpose: pattern == .Numeric ? .number : .normal,
+                        input_mode: pattern == .Numeric ? .numeric : .text,
+                        a11y_label: label,
+                        aria_invalid: invalid,
+                    ) as export part input: Skin<Paint>
                 }
             }
         }

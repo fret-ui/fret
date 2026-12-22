@@ -221,7 +221,7 @@ export component CalendarBody(
                             let solid = day.is_range_start || day.is_range_end || (
                                 day.is_selected && !day.is_in_range
                             )
-                            frame(
+                            stack &cell(
                                 w: 100%,
                                 grid_col: day.column + 1,
                                 skin: CalendarDaySkin,
@@ -238,9 +238,6 @@ export component CalendarBody(
                                 when !day.in_current_month && !.disabled {
                                     color: $AppTokens.text.muted
                                 }
-                                when day.is_today {
-                                    border: { width: 1px, color: $AppTokens.accent.selection_mark }
-                                }
                                 when (day.is_in_range || day.is_in_preview_range) && !solid && !.pressed && !.disabled {
                                     bg: $AppTokens.accent.selection_subtle
                                     color: $AppTokens.text.primary
@@ -256,7 +253,33 @@ export component CalendarBody(
                                         color: solid ? $AppTokens.text.on_selection : $AppTokens.border.focus,
                                     }
                                 }
-                                text(day.day, selectable: false)
+                                text(day.day, anchor: .center, selectable: false)
+                                if (day.is_in_range || day.is_in_preview_range) && !solid {
+                                    frame(
+                                        key: "range_mark",
+                                        anchor: .bottom_center,
+                                        w: 100%,
+                                        h: day.is_in_range ? 2px : 1px,
+                                        bg: $AppTokens.accent.selection_mark,
+                                        a11y: .decorative,
+                                        hit: .none,
+                                    )
+                                }
+                                if day.is_today {
+                                    frame(
+                                        key: "today_mark",
+                                        anchor: .top_center,
+                                        offset_y: 1px,
+                                        w: 8dp,
+                                        h: 3px,
+                                        radius: $AppTokens.radius.xs,
+                                        bg: solid && !day.is_disabled ? $AppTokens.text.on_selection : $AppTokens.accent.selection_mark,
+                                        a11y: .decorative,
+                                        hit: .none,
+                                    ) @visual_from(&cell, .pressed) {
+                                        when .pressed { bg: $AppTokens.accent.selection_mark }
+                                    }
+                                }
                             }
                         }
                     }

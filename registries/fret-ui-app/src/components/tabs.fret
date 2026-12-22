@@ -9,7 +9,7 @@ import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comf
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusSkin, FocusOutlineSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./button.fret"
 
 import { ScrollBounce, ScrollEdgeFade } from "./scroll_area.fret"
 
@@ -28,9 +28,13 @@ export enum TabSelectionFallback { Adjacent, Recent }
 
 export enum TabKeepLifecycle { Keep, Release, Destroy }
 
-skin TabSkin {
+skin TabSkin(coarse: Bool) {
     ...InstantPressMotionSkin
-    h: clamp(app_row_min_height($AppDensityTokens.control.tab_height), .fit, .unbounded)
+    h: clamp(
+        app_target(coarse, app_row_min_height($AppDensityTokens.control.tab_height)),
+        .fit,
+        .unbounded,
+    )
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.xs
@@ -145,7 +149,11 @@ export component Tabs(
         }
         stack(
             key: "tabs_content",
-            w: vertical ? clamp(0dp, .fit, 50%) : 100%,
+            w: vertical ? clamp(
+                $env.pointer_coarse ? app_target(true, 0dp) + 2 * $AppDensityTokens.control.tray_pad + 2dp + 2px : 0dp,
+                .fit,
+                50%,
+            ) : 100%,
             h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
             isolation: .isolate,
         ) @scroll_scope {
@@ -176,8 +184,14 @@ export component Tabs(
                             for tab in items key tab.id {
                                 row &tab_row(
                                     key: "tab",
-                                    w: vertical ? 100% : clamp(72dp, .fit, .unbounded),
-                                    skin: TabSkin,
+                                    w: vertical ? (
+                                        $env.pointer_coarse ? clamp(
+                                            app_target(true, 0dp),
+                                            .fit,
+                                            100%,
+                                        ) : 100%
+                                    ) : clamp(72dp, .fit, .unbounded),
+                                    skin: TabSkin(coarse: $env.pointer_coarse),
                                     align_x: .center,
                                     align_y: .center,
                                     item_key: tab.id,
@@ -209,7 +223,7 @@ export component Tabs(
                                     if tab.closable {
                                         frame &close_button(
                                             key: "tab_close",
-                                            skin: FocusOutlineSkin(validates: false),
+                                            skin: SolidFocusSkin,
                                             disabled: tab.disabled,
                                             size: app_target($env.pointer_coarse, 24dp),
                                             item_key: tab.id,
@@ -217,7 +231,16 @@ export component Tabs(
                                                 "fret-ui-app-close-tab",
                                                 args: { label: tab.label },
                                             ) : f"{close_prefix ?? ""} {tab.label}",
-                                        ) as export part close: Skin<Paint> {
+                                        )
+                                            as export part close: Skin<Paint>
+                                            @visual_from(&tab_row, .selected) {
+                                            // A selected high-contrast tab uses the accent surface.
+                                            when contrast && .selected && .focus_visible && !.disabled {
+                                                outline: {
+                                                    width: 2px,
+                                                    color: $AppTokens.text.on_accent,
+                                                }
+                                            }
                                             when .hover && !.disabled {
                                                 bg: $AppTokens.surface.hover;
                                                 color: $AppTokens.text.primary

@@ -122,6 +122,7 @@ export tokens AppTokens as app {
     }
     control {
         disabled_fill_mix: Ratio = 0.22
+        countdown_track: Color = #656565
         scroll_track_hover: Color = $app.border.subtle
     }
     space {

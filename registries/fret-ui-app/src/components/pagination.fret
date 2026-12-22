@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -83,7 +83,11 @@ export component Pagination(
                             aria_current: destination == current_page ? .page : null,
                             variant: destination == current_page ? .Secondary : .Ghost,
                             size: .Sm,
-                            w: clamp($AppDensityTokens.control.height_sm, .fit, 80dp),
+                            w: clamp(
+                                app_target($env.pointer_coarse, $AppDensityTokens.control.height_sm),
+                                .fit,
+                                80dp,
+                            ),
                             font_numeric: .tabular,
                             selected: destination == current_page,
                             disabled: disabled,

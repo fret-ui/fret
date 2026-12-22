@@ -27,8 +27,12 @@ component HoverTrigger(label: String, attached: Bool) {
             slot
         }
     } else {
-        row(key: "tooltip_trigger", w: .fit, skin: AppControl, align_y: .center, a11y_label: label)
-            as export part trigger: Skin<Paint, Typography> {
+        row(
+            key: "tooltip_trigger",
+            skin: AppControl(coarse: $env.pointer_coarse),
+            align_y: .center,
+            a11y_label: label,
+        ) as export part trigger: Skin<Paint, Typography> {
             slot
         }
     }

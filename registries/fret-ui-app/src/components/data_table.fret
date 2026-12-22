@@ -243,7 +243,11 @@ export component DataTable(
                                     },
                                     a11y_label: column.label,
                                 ) as export part column: Skin<Paint, Typography> {
-                                    when .hover { bg: $AppTokens.surface.hover }
+                                    when .hover && !.disabled { bg: $AppTokens.surface.hover }
+                                    when .pressed && !.disabled {
+                                        bg: $AppTokens.surface.pressed
+                                        @transition(prop: .bg, duration: 0ms, curve: .linear)
+                                    }
                                     on click => emit self::sort(column.id)
                                     SortHeading(label: column.label, direction: active_sort)
                                 }

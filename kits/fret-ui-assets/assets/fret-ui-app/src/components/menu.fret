@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens, app_row_min_height } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -40,11 +40,15 @@ export struct MenuCheckRequest {
     checked: Bool
 }
 
-skin MenuEntrySkin(selected: Bool = false, validates: Bool = true) {
+skin MenuEntrySkin(coarse: Bool, selected: Bool = false, validates: Bool = true) {
     ...FocusSkin(validates: validates)
     border: { width: 1px, color: #00000000 }
     w: 100%
-    h: clamp(app_row_min_height($AppDensityTokens.control.menu_row_height), .fit, .unbounded)
+    h: clamp(
+        app_target(coarse, app_row_min_height($AppDensityTokens.control.menu_row_height)),
+        .fit,
+        .unbounded,
+    )
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.sm
@@ -94,7 +98,11 @@ component MenuCaption(item: MenuItem, ...root: Props<Layout, Paint, Typography>)
 component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) wraps headless::MenuItem {
     event select(RowKey)
     row(
-        skin: MenuEntrySkin(selected: item.id == selected, validates: false),
+        skin: MenuEntrySkin(
+            coarse: $env.pointer_coarse,
+            selected: item.id == selected,
+            validates: false,
+        ),
         align_y: .center,
         item_key: item.id,
         a11y_label: item.label,
@@ -135,7 +143,7 @@ component MenuCheckbox(
     event select(RowKey)
     event check_request(MenuCheckRequest)
     row &entry(
-        skin: MenuEntrySkin,
+        skin: MenuEntrySkin(coarse: $env.pointer_coarse),
         align_y: .center,
         value <=>? checked,
         default_value: item.default_checked == true,
@@ -179,7 +187,7 @@ component MenuRadio(
     event select(RowKey)
     event check_request(MenuCheckRequest)
     row &entry(
-        skin: MenuEntrySkin,
+        skin: MenuEntrySkin(coarse: $env.pointer_coarse),
         align_y: .center,
         value <=>? checked,
         default_value: item.default_checked == true,
@@ -283,7 +291,7 @@ component SubmenuPopup(item: MenuItem, ...root: Props<Layout, Paint, Typography,
         as export part entry: Skin<Paint, Typography> {
         row &trigger(
             w: 100%,
-            skin: MenuEntrySkin,
+            skin: MenuEntrySkin(coarse: $env.pointer_coarse),
             align_y: .center,
             a11y_label: item.label,
             aria_keyshortcuts: item.shortcut,
@@ -332,7 +340,7 @@ component MenuLimit(
     for item in items key item.id {
         if item.kind == .Submenu || len(item.items) > 0 {
             row(
-                skin: MenuEntrySkin,
+                skin: MenuEntrySkin(coarse: $env.pointer_coarse),
                 align_y: .center,
                 item_key: item.id,
                 disabled: true,
@@ -595,8 +603,7 @@ export component Menu(
         as export part root: Skin<Paint> {
         row &trigger(
             key: "menu_trigger",
-            w: .fit,
-            skin: ValidatedAppControl,
+            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
             display: attached ? .contents : .auto,
             align_y: .center,
             a11y_label: trigger_label,
@@ -687,7 +694,7 @@ export component ContextMenu(
     ) as export part root: Skin<Paint> {
         row(
             key: "menu_trigger",
-            skin: ValidatedAppControl,
+            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
             display: attached ? .contents : .auto,
             a11y_label: label,
         ) as export part trigger: Skin<Paint, Typography> {

@@ -3,7 +3,7 @@ import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -28,9 +28,9 @@ export(package) skin EditorInk {
     when .disabled { color: $AppTokens.text.disabled }
 }
 
-export(package) skin SingleLineEditorInk {
+export(package) skin SingleLineEditorInk(coarse: Bool = false) {
     ...EditorInk
-    h: clamp(1.25rem, .fit, .unbounded)
+    h: clamp(app_target(coarse, 1.25rem), .fit, .unbounded)
     overflow: .clip
 }
 
@@ -290,7 +290,7 @@ export component Input(
                 text_input &editor(
                     key: "input",
                     w: 1fr,
-                    skin: SingleLineEditorInk,
+                    skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
                     value <=>? value using .change,
                     placeholder: placeholder,
                     disabled: disabled,
@@ -389,7 +389,7 @@ component NumberEditor(
         slot prefix
         row &decrease(
             key: "number_decrease",
-            skin: NumberStepSkin,
+            skin: NumberStepSkin(coarse: $env.pointer_coarse),
             a11y_label: t("fret-ui-app-number-field-decrease", args: { label: label }),
         ) as export part decrease: Skin<Paint> {
             icon($Icons.minus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
@@ -401,7 +401,7 @@ component NumberEditor(
             "",
             key: "number_input",
             w: 1fr,
-            skin: SingleLineEditorInk,
+            skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
             font_numeric: .tabular,
             direction: .ltr,
             autofocus: autofocus,
@@ -413,7 +413,7 @@ component NumberEditor(
         }
         row &increase(
             key: "number_increase",
-            skin: NumberStepSkin,
+            skin: NumberStepSkin(coarse: $env.pointer_coarse),
             a11y_label: t("fret-ui-app-number-field-increase", args: { label: label }),
         ) as export part increase: Skin<Paint> {
             icon($Icons.plus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
@@ -425,10 +425,9 @@ component NumberEditor(
     }
 }
 
-skin NumberStepSkin {
+skin NumberStepSkin(coarse: Bool) {
     ...FocusOutlineSkin
-    w: 24dp
-    h: 24dp
+    size: app_target(coarse, 24dp)
     align_x: .center
     align_y: .center
     radius: $AppTokens.radius.xs

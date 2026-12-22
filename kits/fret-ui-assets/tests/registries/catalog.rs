@@ -381,12 +381,20 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
         let standalone = (
             package_fixtures::fixture(
                 r#"@fret(1)
-import { RadioGroup, ScrollArea, light } from "@fret_ui/app"
+import { DateField, RadioGroup, ScrollArea, light } from "@fret_ui/app"
 
 export component Story() {
     state selected: RowKey? = 1u64
     col @theme(apply: light) {
         RadioGroup(label: "Quality", selected <=> selected, items: [{ id: 1u64, label: "Draft" }])
+        DateField(view: {
+            value: null, separator: "-", invalid: true, error: "Enter a valid Gregorian date.",
+            segments: [
+                {key: "year", text: "2026", value: 2026, min: 1, max: 9999, step: 1, active: false},
+                {key: "month", text: "02", value: 2, min: 1, max: 12, step: 1, active: false},
+                {key: "day", text: "31", value: 31, min: 1, max: 31, step: 1, active: false}
+            ]
+        })
         ScrollArea(w: 120px, h: 80px) {
             fill { text("Scrollable content", h: 160px) }
         }

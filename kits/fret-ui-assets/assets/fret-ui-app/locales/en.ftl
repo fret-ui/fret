@@ -146,3 +146,42 @@ fret-ui-app-field-required = This field is required.
 fret-ui-app-pin-incomplete = Enter the complete PIN.
 fret-ui-app-gallery-label = Component gallery
 fret-ui-app-gallery-section = Gallery section
+
+# Spoken shortcut names
+fret-ui-app-key-combination = { $modifier } { $key }
+fret-ui-app-key-arrow-up = Up Arrow
+fret-ui-app-key-arrow-down = Down Arrow
+fret-ui-app-key-arrow-left = Left Arrow
+fret-ui-app-key-arrow-right = Right Arrow
+fret-ui-app-key-arrow-up-left = Up Left Arrow
+fret-ui-app-key-arrow-up-right = Up Right Arrow
+fret-ui-app-key-arrow-down-left = Down Left Arrow
+fret-ui-app-key-arrow-down-right = Down Right Arrow
+fret-ui-app-key-context-menu = Context Menu
+fret-ui-app-key-escape = Escape
+fret-ui-app-key-tab = Tab
+fret-ui-app-key-space = Space
+fret-ui-app-key-backspace = Backspace
+fret-ui-app-key-delete = Delete
+fret-ui-app-key-control = Control
+fret-ui-app-key-option = Option
+fret-ui-app-key-alt = Alt
+fret-ui-app-key-shift = Shift
+fret-ui-app-key-command = Command
+fret-ui-app-key-meta = Meta
+
+# Date and time validation
+fret-ui-app-date-error-empty = Enter a value.
+fret-ui-app-date-error-format = Use the expected date format.
+fret-ui-app-date-error-invalid = Enter a valid Gregorian date.
+fret-ui-app-date-error-separator = Use a date separator other than a digit or whitespace.
+fret-ui-app-date-error-range = Enter a start and end date separated by an en dash.
+fret-ui-app-date-error-time-format = Use the expected time format.
+fret-ui-app-date-error-time-invalid = Enter a valid time.
+fret-ui-app-date-error-meridiem = Enter a recognized morning or afternoon label.
+fret-ui-app-date-error-bounds = The date is outside the allowed bounds.
+fret-ui-app-date-error-unavailable = The selection includes an unavailable date.
+fret-ui-app-date-error-span = The range length is outside the allowed span.
+fret-ui-app-date-error-end = Choose an end date.
+fret-ui-app-date-error-mode = The date selection does not match the picker mode.
+fret-ui-app-date-error-time-bounds = The time is outside the allowed bounds.

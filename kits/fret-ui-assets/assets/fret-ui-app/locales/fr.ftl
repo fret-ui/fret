@@ -141,3 +141,42 @@ fret-ui-app-field-required = Ce champ est obligatoire.
 fret-ui-app-pin-incomplete = Saisissez le code PIN complet.
 fret-ui-app-gallery-label = Galerie de composants
 fret-ui-app-gallery-section = Section de la galerie
+
+# Spoken shortcut names
+fret-ui-app-key-combination = { $modifier } { $key }
+fret-ui-app-key-arrow-up = Flèche haut
+fret-ui-app-key-arrow-down = Flèche bas
+fret-ui-app-key-arrow-left = Flèche gauche
+fret-ui-app-key-arrow-right = Flèche droite
+fret-ui-app-key-arrow-up-left = Flèche haut gauche
+fret-ui-app-key-arrow-up-right = Flèche haut droite
+fret-ui-app-key-arrow-down-left = Flèche bas gauche
+fret-ui-app-key-arrow-down-right = Flèche bas droite
+fret-ui-app-key-context-menu = Menu contextuel
+fret-ui-app-key-escape = Échap
+fret-ui-app-key-tab = Tabulation
+fret-ui-app-key-space = Espace
+fret-ui-app-key-backspace = Retour arrière
+fret-ui-app-key-delete = Supprimer
+fret-ui-app-key-control = Contrôle
+fret-ui-app-key-option = Option
+fret-ui-app-key-alt = Alt
+fret-ui-app-key-shift = Majuscule
+fret-ui-app-key-command = Commande
+fret-ui-app-key-meta = Méta
+
+# Date and time validation
+fret-ui-app-date-error-empty = Saisissez une valeur.
+fret-ui-app-date-error-format = Utilisez le format de date attendu.
+fret-ui-app-date-error-invalid = Saisissez une date grégorienne valide.
+fret-ui-app-date-error-separator = Utilisez un séparateur de date autre qu’un chiffre ou une espace.
+fret-ui-app-date-error-range = Séparez les dates de début et de fin par un tiret demi-cadratin.
+fret-ui-app-date-error-time-format = Utilisez le format d’heure attendu.
+fret-ui-app-date-error-time-invalid = Saisissez une heure valide.
+fret-ui-app-date-error-meridiem = Indiquez le matin ou l’après-midi dans le format attendu.
+fret-ui-app-date-error-bounds = La date est hors des limites autorisées.
+fret-ui-app-date-error-unavailable = La sélection contient une date indisponible.
+fret-ui-app-date-error-span = La durée de la période dépasse les limites autorisées.
+fret-ui-app-date-error-end = Choisissez une date de fin.
+fret-ui-app-date-error-mode = La sélection de dates ne correspond pas au mode du sélecteur.
+fret-ui-app-date-error-time-bounds = L’heure est hors des limites autorisées.

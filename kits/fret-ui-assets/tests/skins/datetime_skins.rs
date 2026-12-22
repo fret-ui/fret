@@ -279,8 +279,12 @@ fn official_calendar_projects_keyed_days_and_mirrors_navigation() {
         );
         assert_eq!(today.is_selected(), Some(true));
         assert_eq!(today.data().aria_current(), Some(AriaCurrent::Date));
-        if theme == "high-contrast" {
+        {
             let day = super::common::unique(&ui, Finder::Label("Wednesday, February 14, 2024"));
+            let mark = ui.tree.find_by_key(day, "today_mark").unwrap();
+            let ink = ui.tree.style(mark).unwrap().background;
+            assert!(color_contrast(ink, ui.tree.style(day).unwrap().background) >= 3.0);
+            assert!(ui.tree.is_painted(mark));
             let style = ui.tree.style(day).unwrap();
             let ring = style.decoration.unwrap();
             let contrast = |ink| color_contrast(ink, style.background);
@@ -534,6 +538,15 @@ fn official_date_picker_anchors_and_routes_live_accesskit_edits() {
     );
     project(&mut ui, &mut date, &mut calendar, &picker);
     live.update(&mut ui);
+    ui.store.set_system_locale(Some("de"), Direction::Ltr);
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        crate::craft_harness::find_plain_text(
+            &ui.tree,
+            "Geben Sie ein gültiges gregorianisches Datum ein."
+        )
+        .is_some()
+    );
     let combo = live.node(input).unwrap();
     assert_eq!(combo.data().invalid(), Some(Invalid::True));
     assert_eq!(combo.value().as_deref(), Some("2025-02-29"));
@@ -714,6 +727,7 @@ fn official_segment_errors_follow_validation_and_clear_in_accesskit() {
         );
     };
 
+    ui.store.set_system_locale(Some("fr"), Direction::Ltr);
     focus(&mut ui, field_day);
     assert!(field.set_segment_value(DateSegment::Day, 15).handled);
     assert_eq!(field.validation(), Some(DateValidationError::OutOfRange));
@@ -723,6 +737,10 @@ fn official_segment_errors_follow_validation_and_clear_in_accesskit() {
     let field_error = part(&field_mount, "error");
     native.update(&mut ui);
     linked(&native, field_day, field_error);
+    assert_eq!(
+        ui.tree.text_content(field_error).unwrap().as_str(),
+        "La date est hors des limites autorisées."
+    );
 
     assert!(field.set_segment_value(DateSegment::Day, 14).handled);
     assert!(publish_date_field(&mut ui.store, field_path, &field));
@@ -775,6 +793,10 @@ fn official_segment_errors_follow_validation_and_clear_in_accesskit() {
     let time_error = part(&picker_mount, "time_error");
     native.update(&mut ui);
     linked(&native, picker_hour, time_error);
+    assert_eq!(
+        ui.tree.text_content(time_error).unwrap().as_str(),
+        "L’heure est hors des limites autorisées."
+    );
     assert_eq!(
         native.node(picker_day).unwrap().data().error_message(),
         None
@@ -1202,6 +1224,78 @@ Calendar(
             assert_eq!(
                 ui.tree.semantic_node(node).unwrap().label.as_deref(),
                 Some(expected)
+            );
+        }
+    }
+}
+
+#[test]
+fn active_segments_and_range_interiors_contrast_against_their_own_surfaces() {
+    let labels = CalendarLocaleLabels::default();
+    let field = DateFieldState::new(Some(feb(14)), feb(14), DateFieldOptions::default()).unwrap();
+    let clock = TimePickerState::new(time(13, 45), TimePickerOptions::default()).unwrap();
+    for theme in ["light", "dark", "high-contrast"] {
+        let mut state = CalendarState::new(
+            feb(12),
+            CalendarOptions {
+                selection_mode: CalendarSelectionMode::Range,
+                today: Some(feb(8)),
+                ..Default::default()
+            },
+        );
+        state.click_date(feb(8));
+        state.hover_date(Some(feb(16)));
+        let mut store = DataStore::new();
+        let path = store.path("field");
+        assert!(publish_date_field(&mut store, path, &field));
+        put_time(&mut store, &clock);
+        put_calendar(&mut store, &state, &labels);
+        let mut ui = mount(
+            theme,
+            false,
+            (420., 590.),
+            "DateField(view: field)\nTimePicker(view: time)\nCalendar(view: month)",
+            store,
+        );
+        let mut calendar = bind(&mut ui, "calendar");
+        let date = bind(&mut ui, "date_field");
+        let picker = bind(&mut ui, "time_picker");
+        assert!(date.project_date_field(&mut ui.tree, &field));
+        assert!(picker.project_time_picker(&mut ui.tree, &clock));
+        for id in [
+            part(&date, "year"),
+            part(&date, "month"),
+            part(&picker, "hour"),
+            part(&picker, "minute"),
+        ] {
+            focus(&mut ui, id);
+            let style = ui.tree.style(id).unwrap();
+            let ring = style.decoration.unwrap();
+            assert!(
+                ring.ring_width >= 2. && color_contrast(ring.ring_color, style.background) >= 3.,
+                "{theme} {id:?}"
+            );
+        }
+        for preview in [true, false] {
+            if !preview {
+                state.click_date(feb(16));
+                put_calendar(&mut ui.store, &state, &labels);
+                flush(&mut ui, &mut [&mut calendar]);
+            }
+            project_calendar(&mut ui, &calendar, &state, &labels);
+            ui.settle(FRAME, 60).unwrap();
+            let day = super::common::unique(&ui, Finder::Label("Monday, February 12, 2024"));
+            let mark = ui.tree.find_by_key(day, "range_mark").unwrap();
+            assert!(ui.tree.is_painted(mark));
+            assert!(
+                color_contrast(
+                    ui.tree.style(mark).unwrap().background,
+                    ui.tree.style(day).unwrap().background
+                ) >= 3.
+            );
+            crate::craft_harness::capture_fixture(
+                &mut ui,
+                &format!("calendar-{theme}-{preview}.png"),
             );
         }
     }

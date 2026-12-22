@@ -115,7 +115,49 @@ export component Kbd(
     let keys: ShortcutChord = chord ?? { key: "" }
     let binding: ShortcutBinding = { chord: keys, mac: platform == .MacOs }
     let caption = chord == null ? label : shortcut_caption(binding)
-    let spoken = accessible_label ?? (chord == null ? label : shortcut_name(binding))
+    // Catalog access needs a live component. Keep the pure formatter for static callers.
+    let mac = binding.mac
+    let name = match keys.key {
+        "ArrowUp" => t("fret-ui-app-key-arrow-up"),
+        "ArrowDown" => t("fret-ui-app-key-arrow-down"),
+        "ArrowLeft" => t("fret-ui-app-key-arrow-left"),
+        "ArrowRight" => t("fret-ui-app-key-arrow-right"),
+        "ArrowUpLeft" => t("fret-ui-app-key-arrow-up-left"),
+        "ArrowUpRight" => t("fret-ui-app-key-arrow-up-right"),
+        "ArrowDownLeft" => t("fret-ui-app-key-arrow-down-left"),
+        "ArrowDownRight" => t("fret-ui-app-key-arrow-down-right"),
+        "ContextMenu" => t("fret-ui-app-key-context-menu"),
+        "Escape" => t("fret-ui-app-key-escape"),
+        "Tab" => t("fret-ui-app-key-tab"),
+        "Space" => t("fret-ui-app-key-space"),
+        "Backspace" => t("fret-ui-app-key-backspace"),
+        "Delete" => t("fret-ui-app-key-delete"),
+        "Enter" => t("fret-ui-app-enter"),
+        _ => keys.key,
+    }
+    let command = keys.meta || (keys.primary && mac) ? t(
+        "fret-ui-app-key-combination",
+        args: {
+            modifier: mac ? t("fret-ui-app-key-command") : t("fret-ui-app-key-meta"),
+            key: name,
+        },
+    ) : name
+    let shifted = keys.shift ? t(
+        "fret-ui-app-key-combination",
+        args: { modifier: t("fret-ui-app-key-shift"), key: command },
+    ) : command
+    let option = keys.alt ? t(
+        "fret-ui-app-key-combination",
+        args: {
+            modifier: mac ? t("fret-ui-app-key-option") : t("fret-ui-app-key-alt"),
+            key: shifted,
+        },
+    ) : shifted
+    let localized = keys.ctrl || (keys.primary && !mac) ? t(
+        "fret-ui-app-key-combination",
+        args: { modifier: t("fret-ui-app-key-control"), key: option },
+    ) : option
+    let spoken = accessible_label ?? (chord == null ? label : (keys.key == "" ? "" : localized))
     frame(
         w: .fit,
         align_x: .center,

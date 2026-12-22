@@ -5,11 +5,11 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "./badge.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Button, IconButton, AppControl } from "./button.fret"
 
-import { Kbd } from "./kbd.fret"
+import { Kbd, ShortcutBinding, shortcut_keys } from "./kbd.fret"
 
 import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
@@ -59,15 +59,15 @@ component ToastCard(
             max_lines: 4,
             selectable: true,
         ) as export part message: Skin<Paint, Typography>
-        frame(skin: AppControl, a11y_label: action_label)
+        frame(skin: AppControl(coarse: $env.pointer_coarse), a11y_label: action_label)
             as export part toast_action: Skin<Paint, Typography> {
             text(action_label, selectable: false)
         }
         frame(
             key: "toast_dismiss",
-            size: $env.pointer_coarse ? 44dp : $AppDensityTokens.control.height,
+            size: app_target($env.pointer_coarse, $AppDensityTokens.control.height),
             pad: 0dp,
-            skin: AppControl,
+            skin: AppControl(coarse: $env.pointer_coarse),
             a11y_label: dismiss_label,
         ) as export part toast_dismiss: Skin<Paint> {
             Icon(
@@ -111,8 +111,12 @@ export component ToastViewport(
         peek_size: 6,
         swipe_motion: true,
     ) {
-        frame(w: .fit, grid_row: 1, skin: AppControl, self_align_x: .end, a11y_label: expand_label)
-            as export part trigger: Skin<Paint, Typography> {
+        frame(
+            grid_row: 1,
+            skin: AppControl(coarse: $env.pointer_coarse),
+            self_align_x: .end,
+            a11y_label: expand_label,
+        ) as export part trigger: Skin<Paint, Typography> {
             text(expand_label, selectable: false)
         }
         for row_index in [4, 3, 2] key row_index {
@@ -301,6 +305,8 @@ export component UndoToast(
     loading: Bool = false,
     undo_label: String = t("fret-ui-app-undo"),
     shortcut: String? = null,
+    binding: ShortcutBinding? = null,
+    shortcut_label: String? = null,
     dismiss_label: String = t("fret-ui-app-toast-dismiss"),
     show_dismiss: Bool = true,
     remaining: Number? = null,
@@ -308,6 +314,7 @@ export component UndoToast(
 ) {
     event undo()
     event dismiss()
+    let keys: ShortcutBinding = binding ?? { chord: { key: "" } }
     Toast(
         open: open,
         presentation: presentation,
@@ -345,12 +352,18 @@ export component UndoToast(
                         variant: .Outline,
                         size: .Xs,
                         loading: loading,
-                        aria_keyshortcuts: shortcut,
+                        aria_keyshortcuts: binding != null ? shortcut_keys(keys) : shortcut,
                     ) {
                         on activate => emit self::undo()
                         fill suffix {
-                            if let hint = shortcut {
-                                Kbd(label: hint)
+                            if binding != null {
+                                Kbd(
+                                    chord: keys.chord,
+                                    platform: keys.mac ? .MacOs : .Control,
+                                    accessible_label: shortcut_label,
+                                )
+                            } else if let hint = shortcut {
+                                Kbd(label: hint, accessible_label: shortcut_label)
                             }
                         }
                     }
@@ -366,10 +379,15 @@ export component UndoToast(
                         h: 2px,
                         radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                         overflow: .clip,
+                        key: "remaining_track",
                         bg: $AppTokens.border.default,
                         a11y: .decorative,
                     ) {
+                        when $AppTokens.contrast.high || .high_contrast {
+                            bg: $AppTokens.control.countdown_track
+                        }
                         frame(
+                            key: "remaining_fill",
                             w: pct(clamp(0.0, fraction, 1.0) * 100.0),
                             h: 100%,
                             radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),

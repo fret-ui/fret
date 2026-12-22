@@ -74,8 +74,7 @@ export component ConfirmDialog(
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
         row(
-            skin: ValidatedAppControl,
-            w: .fit,
+            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {

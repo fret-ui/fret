@@ -1,4 +1,6 @@
 @fret(1)
+import { app_target } from "../themes/comfortable.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 const rating_indices: List<Int> = [
@@ -29,7 +31,7 @@ skin RatingSkin(invalid: Bool = false) {
     font_family: $AppTokens.font.ui
     font_size: $AppTokens.font.size_3xl
     line_height: 1.2x
-    cursor: .pointer
+    cursor: .default
     when (invalid || .invalid) && !.disabled {
         outline: { width: 1px, color: $AppTokens.status.danger }
     }
@@ -37,7 +39,6 @@ skin RatingSkin(invalid: Bool = false) {
         outline: { width: 2dp, color: $AppTokens.border.focus }
         when invalid || .invalid { outline: { width: 2dp, color: $AppTokens.status.danger } }
     }
-    when .readonly { cursor: .default }
     when .disabled { cursor: .auto }
 }
 
@@ -62,7 +63,7 @@ export component Rating(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Rating {
     event change(Number)
-    let extent = max(32dp, 2rem)
+    let extent = app_target($env.pointer_coarse, max(32dp, 2rem))
     flow(
         dir: .row,
         wrap: show_value,

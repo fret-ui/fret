@@ -1,4 +1,6 @@
 @fret(1)
+import { app_target } from "../themes/comfortable.fret"
+
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -47,7 +49,7 @@ export component SearchInput(
         text_input &editor(
             key: "search_input",
             w: 1fr,
-            skin: SingleLineEditorInk,
+            skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
             placeholder: placeholder,
             a11y_label: label,
             autofocus: autofocus,
@@ -78,7 +80,7 @@ export component SearchInput(
                 key: "search_clear",
                 skin: [FocusSkin(validates: false), InteractiveSurfaceMotionSkin],
                 border: { width: 1px, color: #00000000 },
-                size: $env.pointer_coarse ? 44dp : 24dp,
+                size: app_target($env.pointer_coarse, 24dp),
                 align_x: .center,
                 align_y: .center,
                 radius: $AppTokens.radius.xs,

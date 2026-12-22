@@ -41,7 +41,11 @@ export(package) skin DateTimeSegmentSkin {
     font_numeric: .tabular
     text_align: .center
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .focused && !.disabled { bg: $AppTokens.accent.selection_subtle }
+    when .focused && !.disabled {
+        bg: $AppTokens.accent.selection_subtle
+        outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+        when .invalid { outline: { width: 2px, offset: -2px, color: $AppTokens.status.danger } }
+    }
     when .invalid && !.disabled { color: $AppTokens.status.danger_ink }
     when .disabled { color: $AppTokens.text.disabled }
 }

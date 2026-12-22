@@ -102,6 +102,8 @@ button &after(key: "after", w: 70px, h: 28px, a11y_label: "After")
     assert_eq!(tester.tree.focused(), Some(keyed(&tester, "before")));
     key(&mut tester, KeyCode::Tab);
     assert_eq!(tester.tree.focused(), Some(viewport));
+    tester.pump(Duration::ZERO).unwrap();
+    assert!(super::ring_width(&tester, viewport) >= 2.);
     let response = tester.dispatch_with(
         InputEvent::KeyDown {
             stroke: KeyStroke::logical(KeyCode::Arrow(NavDirection::Right), Default::default()),
@@ -114,8 +116,12 @@ button &after(key: "after", w: 70px, h: 28px, a11y_label: "After")
         grid.selection_cursor().and_then(fret_grid::RowKey::as_str),
         Some("atlas")
     );
+    tester.pump(Duration::ZERO).unwrap();
+    assert!(super::ring_width(&tester, viewport) >= 2.);
     key(&mut tester, KeyCode::Tab);
     assert_eq!(tester.tree.focused(), Some(keyed(&tester, "after")));
+    tester.pump(Duration::ZERO).unwrap();
+    assert_eq!(super::ring_width(&tester, viewport), 0.);
 }
 
 #[test]
@@ -493,7 +499,20 @@ fn datatable_readonly_sort_preserves_the_indicator_without_activation() {
         };
         if sortable == "can_sort" {
             let name = header(&ui, "Name");
-            ui.click(&Finder::Id(name), true).unwrap();
+            ui.hover(&Finder::Id(name), true).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            let hover = ui.tree.style(name).unwrap().background;
+            let point = super::center(&ui, name);
+            let id = fret_core::PointerId::Mouse;
+            let button = fret_core::PointerButton::Primary;
+            ui.dispatch(InputEvent::PointerDown { id, point, button });
+            ui.pump(Duration::ZERO).unwrap();
+            let pressed = ui.tree.style(name).unwrap().background;
+            assert_ne!(pressed, hover);
+            assert!(pressed.a > 0.);
+            ui.dispatch(InputEvent::PointerUp { id, point, button });
+            ui.pump(Duration::ZERO).unwrap();
+            assert_ne!(ui.tree.style(name).unwrap().background, pressed);
             assert_eq!(sorted(&mut ui), 1);
             assert_eq!(ui.tree.focused(), Some(name));
             for code in [KeyCode::Enter, KeyCode::Space] {

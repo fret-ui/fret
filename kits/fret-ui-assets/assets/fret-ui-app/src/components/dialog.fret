@@ -201,8 +201,7 @@ component ModalDialog(
     ) {
         row(
             key: "dialog_trigger",
-            w: .fit,
-            skin: ValidatedAppControl,
+            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {

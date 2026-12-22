@@ -45,6 +45,13 @@ export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = t
     }
 }
 
+// A solid edge for targets without a contrasting focus border.
+export(package) skin SolidFocusSkin(inset: Bool = false) {
+    when .focus_visible && !.disabled {
+        outline: { width: 2px, offset: inset ? -2px : 0px, color: $AppTokens.border.focus }
+    }
+}
+
 export(package) skin NeutralFocusSkin {
     ...FocusOutlineSkin(validates: false)
     when .focus_visible && !.disabled { border_color: $AppTokens.border.focus }
@@ -58,8 +65,9 @@ export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
     }
 }
 
-export(package) skin AppControl {
-    h: clamp($AppDensityTokens.control.height, .fit, 80dp)
+export(package) skin AppControl(coarse: Bool = false) {
+    when coarse { w: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
+    h: clamp(action_button_height(coarse), .fit, 80dp)
     align_x: .center
     align_y: .center
     pad_x: $AppTokens.space.sm
@@ -85,8 +93,8 @@ export(package) skin AppControl {
     ...NeutralFocusSkin
 }
 
-export(package) skin ValidatedAppControl {
-    ...AppControl
+export(package) skin ValidatedAppControl(coarse: Bool = false) {
+    ...AppControl(coarse: coarse)
     when .invalid { border_color: $AppTokens.status.danger }
     ...FocusSkin
 }
@@ -248,6 +256,15 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
     let contrast = $AppTokens.contrast.high
     when .invalid && !.disabled {
         border_color: $AppTokens.status.danger
+        when .selected {
+            box_shadow: { inset: true, spread: 2px, color: $AppTokens.accent.selection_mark }
+            when variant == .Solid {
+                box_shadow: { inset: true, spread: 2px, color: $AppTokens.text.on_accent }
+            }
+            when variant == .DestructiveSolid {
+                box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger_on_solid }
+            }
+        }
         when .focus_visible {
             outline: {
                 width: $AppTokens.focus.halo_width,
@@ -264,6 +281,9 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
             when variant == .Destructive { border_color: $AppTokens.border.focus }
             when variant == .DestructiveSolid { border_color: $AppTokens.status.danger_on_solid }
         }
+    }
+    when .invalid && .focus_visible && !.disabled && (variant == .Solid || variant == .Outline) {
+        outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
     }
 }
 
@@ -357,7 +377,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
     }
 }
 
-fn icon_button_side(size: ButtonSize, coarse: Bool) -> Length {
+export(package) fn button_extent(size: ButtonSize, coarse: Bool) -> Length {
     let extent = match size {
         .Xs => $AppDensityTokens.control.height_xs,
         .Sm => $AppDensityTokens.control.height_sm,
@@ -368,7 +388,7 @@ fn icon_button_side(size: ButtonSize, coarse: Bool) -> Length {
     app_target(coarse, extent)
 }
 
-fn button_height_limit(size: ButtonSize) -> Length = match size {
+export(package) fn button_height_limit(size: ButtonSize) -> Length = match size {
     .Lg => 88dp,
     .Xl => 96dp,
     _ => 80dp,
@@ -393,7 +413,7 @@ export(package) component PressButton(
     consume attached_buttons as joined
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
-    let icon_side = icon_button_side(icon_tier, coarse)
+    let icon_side = button_extent(icon_tier, coarse)
     stack(
         key: "button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
@@ -418,7 +438,7 @@ export(package) component PressButton(
     ) as export part trigger: Skin<Paint, Typography> {
         when size == .Icon { h: icon_side }
         when coarse && size != .Icon {
-            h: clamp(icon_button_side(size, true), .fit, button_height_limit(size))
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
         }
         when joined { radius: 0dp }
         on press => emit self::activate()
@@ -456,7 +476,7 @@ export component HoldButton(
     consume attached_buttons as joined
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
-    let icon_side = icon_button_side(.Md, coarse)
+    let icon_side = button_extent(.Md, coarse)
     stack &trigger(
         key: "hold_button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
@@ -491,7 +511,7 @@ export component HoldButton(
     ) as export part trigger: Skin<Paint, Typography> {
         when size == .Icon { h: icon_side }
         when coarse && size != .Icon {
-            h: clamp(icon_button_side(size, true), .fit, button_height_limit(size))
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
         }
         when joined { radius: 0dp }
         on press => emit self::activate()

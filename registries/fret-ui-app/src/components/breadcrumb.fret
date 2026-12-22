@@ -1,4 +1,6 @@
 @fret(1)
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
@@ -13,11 +15,12 @@ component BreadcrumbLink(label: String, disabled: Bool) wraps headless::Button {
     row(
         key: "breadcrumb-link",
         skin: [ButtonSurfaceSkin(variant: .Ghost), ButtonSizeSkin(size: .Xs), NeutralFocusSkin],
-        w: clamp(0dp, .fit, 1fr),
+        w: clamp(app_target($env.pointer_coarse, 0dp), .fit, 1fr),
         align_y: .center,
         overflow: .clip,
         role: .link,
         a11y_label: label,
+        h: clamp(app_target($env.pointer_coarse, $AppDensityTokens.control.height_xs), .fit, 80dp),
         cursor: .pointer,
         disabled: disabled,
     ) as export part trigger: Skin<Paint, Typography> {

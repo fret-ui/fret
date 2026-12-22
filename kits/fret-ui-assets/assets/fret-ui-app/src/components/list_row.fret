@@ -73,6 +73,7 @@ component ListRowTrigger(
         disabled: disabled,
         role: link ? .link : .button,
         a11y_label: label,
+        a11y_description: subtitle != "" ? subtitle : null,
         aria_pressed: link ? null : selected,
         hit: .opaque,
     ) as export part trigger: Skin<Paint, Typography> {
@@ -109,6 +110,7 @@ export component ListRow(
         ...root,
         item_key: item_key,
         a11y_label: item_key != null ? label : null,
+        a11y_description: item_key != null && subtitle != "" ? subtitle : null,
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint, Typography> {
         when item_key != null {

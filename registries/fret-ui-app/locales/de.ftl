@@ -141,3 +141,42 @@ fret-ui-app-field-required = Dieses Feld ist erforderlich.
 fret-ui-app-pin-incomplete = Geben Sie die vollständige PIN ein.
 fret-ui-app-gallery-label = Komponentengalerie
 fret-ui-app-gallery-section = Galeriebereich
+
+# Spoken shortcut names
+fret-ui-app-key-combination = { $modifier } { $key }
+fret-ui-app-key-arrow-up = Pfeil nach oben
+fret-ui-app-key-arrow-down = Pfeil nach unten
+fret-ui-app-key-arrow-left = Pfeil nach links
+fret-ui-app-key-arrow-right = Pfeil nach rechts
+fret-ui-app-key-arrow-up-left = Pfeil nach links oben
+fret-ui-app-key-arrow-up-right = Pfeil nach rechts oben
+fret-ui-app-key-arrow-down-left = Pfeil nach links unten
+fret-ui-app-key-arrow-down-right = Pfeil nach rechts unten
+fret-ui-app-key-context-menu = Kontextmenü
+fret-ui-app-key-escape = Escape
+fret-ui-app-key-tab = Tabulator
+fret-ui-app-key-space = Leertaste
+fret-ui-app-key-backspace = Rücktaste
+fret-ui-app-key-delete = Entfernen
+fret-ui-app-key-control = Steuerung
+fret-ui-app-key-option = Wahltaste
+fret-ui-app-key-alt = Alt
+fret-ui-app-key-shift = Umschalttaste
+fret-ui-app-key-command = Befehlstaste
+fret-ui-app-key-meta = Meta
+
+# Date and time validation
+fret-ui-app-date-error-empty = Geben Sie einen Wert ein.
+fret-ui-app-date-error-format = Verwenden Sie das erwartete Datumsformat.
+fret-ui-app-date-error-invalid = Geben Sie ein gültiges gregorianisches Datum ein.
+fret-ui-app-date-error-separator = Verwenden Sie als Datumstrennzeichen weder Ziffern noch Leerzeichen.
+fret-ui-app-date-error-range = Trennen Sie Anfangs- und Enddatum durch einen Halbgeviertstrich.
+fret-ui-app-date-error-time-format = Verwenden Sie das erwartete Zeitformat.
+fret-ui-app-date-error-time-invalid = Geben Sie eine gültige Uhrzeit ein.
+fret-ui-app-date-error-meridiem = Geben Sie eine gültige Kennzeichnung für vormittags oder nachmittags ein.
+fret-ui-app-date-error-bounds = Das Datum liegt außerhalb des zulässigen Bereichs.
+fret-ui-app-date-error-unavailable = Die Auswahl enthält ein nicht verfügbares Datum.
+fret-ui-app-date-error-span = Die Dauer liegt außerhalb des zulässigen Bereichs.
+fret-ui-app-date-error-end = Wählen Sie ein Enddatum.
+fret-ui-app-date-error-mode = Die Datumsauswahl passt nicht zum Auswahlmodus.
+fret-ui-app-date-error-time-bounds = Die Uhrzeit liegt außerhalb des zulässigen Bereichs.

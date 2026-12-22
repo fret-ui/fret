@@ -51,8 +51,7 @@ export component Carousel(
     ) as export part root: Skin<Paint, Typography> {
         if autoplay > 0.0 || show_autoplay_toggle {
             row &autoplay_btn(
-                skin: AppControl,
-                w: .fit,
+                skin: AppControl(coarse: $env.pointer_coarse),
                 hit: .opaque,
                 a11y_label: autoplay > 0.0 ? pause_label : unavailable_label,
             ) as export part autoplay_toggle: Skin<Paint> {
@@ -111,8 +110,11 @@ export component Carousel(
             }
         }
         flow(dir: .row, wrap: true, gap: $AppTokens.space.xs, align_y: .center, w: 100%) {
-            row(skin: AppControl, hit: .opaque, a11y_label: previous_label)
-                as export part previous: Skin<Paint> {
+            row(
+                skin: AppControl(coarse: $env.pointer_coarse),
+                hit: .opaque,
+                a11y_label: previous_label,
+            ) as export part previous: Skin<Paint> {
                 icon(
                     vertical ? $Icons.chevron_up : $Icons.chevron_left,
                     size: 14dp,
@@ -129,7 +131,7 @@ export component Carousel(
                 direction: .ltr,
                 selectable: false,
             ) as export part status: Skin<Paint, Typography>
-            row(skin: AppControl, hit: .opaque, a11y_label: next_label)
+            row(skin: AppControl(coarse: $env.pointer_coarse), hit: .opaque, a11y_label: next_label)
                 as export part next: Skin<Paint> {
                 text(next_label, selectable: false)
                 icon(
@@ -148,7 +150,7 @@ export component Carousel(
                         page_count,
                     ) == dot_page
                     frame(
-                        skin: AppControl,
+                        skin: AppControl(coarse: $env.pointer_coarse),
                         item_key: f"{slide.id}",
                         a11y_label: f"{page_prefix} {dot_page:.0}",
                     ) as export part dot: Skin<Paint> {

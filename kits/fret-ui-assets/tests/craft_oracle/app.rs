@@ -2614,3 +2614,6 @@ export component Scene() {
         );
     }
 }
+
+#[path = "app_perfection.rs"]
+mod app_perfection;

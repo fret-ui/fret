@@ -65,8 +65,7 @@ export component Popover(
         trigger_wrapper: attached,
     ) as export part root: Skin<Paint> {
         row(
-            w: .fit,
-            skin: AppControl,
+            skin: AppControl(coarse: $env.pointer_coarse),
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {

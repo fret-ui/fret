@@ -1,4 +1,6 @@
 @fret(1)
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
@@ -40,6 +42,7 @@ component CommandRow(
     row &option(
         w: 100%,
         skin: OptionSkin,
+        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
         gap: $AppTokens.space.sm,
         align_y: .center,
         ...root,

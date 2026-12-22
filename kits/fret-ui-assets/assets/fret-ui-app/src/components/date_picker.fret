@@ -1,4 +1,6 @@
 @fret(1)
+import { DateValidationMessage } from "./date_field.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
@@ -64,14 +66,8 @@ export component DatePicker(
             }
         }
         if view.invalid && view.error != null {
-            text &date_error(
-                view.error ?? "",
-                key: "date_picker_error",
-                color: $AppTokens.status.danger_ink,
-                role: .alert,
-                overflow_wrap: .anywhere,
-                selectable: true,
-            ) as export part error: Skin<Paint, Typography>
+            DateValidationMessage &date_error(message: view.error ?? "", key: "date_picker_error")
+                as export part error = feedback: Skin<Paint, Typography>
         }
         grid(
             cols: [1fr],
