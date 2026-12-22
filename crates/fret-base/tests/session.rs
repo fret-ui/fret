@@ -123,3 +123,27 @@ fn rejected_control_attachment_removes_the_new_bundle() {
     ));
     assert!(ui.tree().is_empty());
 }
+
+#[test]
+fn unmount_bundle_retires_only_its_own_tree_and_controls() {
+    let mut ui = UiSession::new();
+    let bundle = FretBundle::compile_single_module(PANEL).unwrap();
+    let mount = ui
+        .mount_bundle(&bundle, "Panel", Default::default())
+        .unwrap();
+    let peer = ui
+        .mount_bundle(&bundle, "Panel", Default::default())
+        .unwrap();
+    let removed = mount.named_node("sound").unwrap();
+    let retained = peer.named_node("sound").unwrap();
+    assert!(ui.controls().control(removed).is_some());
+    assert!(ui.controls().control(retained).is_some());
+
+    let root = mount.root();
+    ui.unmount_bundle(mount).unwrap();
+
+    assert!(ui.tree().kind(root).is_none());
+    assert!(ui.controls().control(removed).is_none());
+    assert!(ui.tree().kind(peer.root()).is_some());
+    assert!(ui.controls().control(retained).is_some());
+}

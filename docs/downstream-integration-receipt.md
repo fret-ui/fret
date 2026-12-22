@@ -1309,3 +1309,85 @@ if __name__ == '__main__':
 ```
 
 </details>
+
+## Nara Engine Upgrade Trial
+
+The trial used Nara `0dae7ce63ff6eb19f54cd483ce077144dae22a49` on Windows x86-64 with
+Rust 1.100.0 and cargo-nextest 0.9.138. The Fret upgrade was
+`bb96e0a0302d932993a6ddd5e5604a24611ce18e` → `3e020a14232b9cdf2cc70b8ccf8d26580daa5858`.
+The feature trial also used the `UiSession::unmount_bundle` addition below.
+[Nara checkout](https://github.com/Latias94/nara/tree/0dae7ce63ff6eb19f54cd483ce077144dae22a49) · [Fret upgrade diff](https://github.com/fret-ui/fret/compare/bb96e0a0302d932993a6ddd5e5604a24611ce18e...3e020a14232b9cdf2cc70b8ccf8d26580daa5858)
+
+With sibling checkouts named `nara` and `fret`, append this block to Nara's root
+`Cargo.toml`. Keep the original `rev` while comparing the patched source with the pin.
+
+```toml
+[patch."https://github.com/fret-ui/fret"]
+fret-a11y = { path = "../fret/crates/fret-a11y" }
+fret-base = { path = "../fret/crates/fret-base" }
+fret-compiler = { path = "../fret/crates/fret-compiler" }
+fret-core = { path = "../fret/crates/fret-core" }
+fret-data = { path = "../fret/crates/fret-data" }
+fret-devtools = { path = "../fret/crates/fret-devtools" }
+fret-dockspace = { path = "../fret/kits/fret-dockspace" }
+fret-host = { path = "../fret/crates/fret-host" }
+fret-render = { path = "../fret/crates/fret-render" }
+fret-syntax = { path = "../fret/crates/fret-syntax" }
+fret-ui-assets = { path = "../fret/kits/fret-ui-assets" }
+fret-wgpu = { path = "../fret/crates/fret-wgpu" }
+```
+
+With `CARGO_INCREMENTAL=0` and a trial-local `CARGO_TARGET_DIR`, run
+`cargo metadata --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc`
+to update the trial lockfile. All 15 resolved Fret packages had `source: null`, including the
+transitive `fret-canvas`, `fret-driver` and `fret-loader`. Run the same locked verification
+before and after the override.
+
+```powershell
+cargo check --offline --locked -p nara_ui -p 'nara_editor*' --all-targets
+cargo nextest run --offline --locked -p nara_ui -p 'nara_editor*' --no-fail-fast
+```
+
+The pinned check passed. The initial patched check returned `E0639` at two `QuadPaint`
+literals in Nara's `crates/nara_editor/src/app/capture.rs` (lines 304 and 358).
+Plan 55 made `QuadPaint` non-exhaustive. Moving the existing corner and border values
+into `QuadPaint::default().with(|paint| { … })` took five added and nine removed lines
+in one file. The patched check then passed.
+[Nara capture painter](https://github.com/Latias94/nara/blob/0dae7ce63ff6eb19f54cd483ce077144dae22a49/crates/nara_editor/src/app/capture.rs#L304)
+
+The patched Nextest run passed 758 tests, failed one and skipped 19.
+`blueprints::editor_package_has_no_static_diagnostics` rejected 79 warnings in
+Nara's `crates/nara_editor/ui/editor.fret`. The report contained 44 `no_raw_radius`,
+16 `non_square_icon_button`, 11 `no_raw_color`, six `no_raw_interactive_shell`
+and two `no_raw_font_size` diagnostics. The trial left the warning policy and the
+editor source in place so the failure remains reproducible.
+[Nara diagnostic assertion](https://github.com/Latias94/nara/blob/0dae7ce63ff6eb19f54cd483ce077144dae22a49/crates/nara_editor/src/blueprints.rs#L199)
+
+The adoption diffs below use physical lines after Rust formatting and include the
+updated trial tests.
+
+| API | Trial diff | Integration friction |
+| --- | --- | --- |
+| `UiSession` | `nara_ui`'s `UiDocument` frame, mount, reload and input paths, +305 / −326 in nine files | `runtime()` supplies disjoint borrows for compiled mounts, host bindings, clocks and staged publication. The session owns the scratch draw list and Nara retains the last published list. The WGPU atlas guard had to borrow the session because `finish_with_layout_feedback` consumes the runtime (`E0507` when the guard owned it). Before the addition below, bundle teardown required splitting the session to call `BaseRuntime::unmount_bundle`. |
+| `NativeFileDialogProvider` | Editor service installation and queued tests, +50 / −171 in five files including deletion of the 159-line desktop shim | The editor opts in through `PlatformServices::install_native_file_dialogs` in the host's `ready` callback, when the event proxy can wake the polling surface. Open Project, Open Scene and Save Scene As reuse their request and outcome handlers. `FileFilter` accepts bare extensions, so the native filter broadens from `*.scene.ron` to `*.ron`. The request sets `New.scene.ron` as its default filename. The editor still validates the full suffix. |
+| `RouteHost<String>` / `NavigationStack<String>` | Assets panel folder and breadcrumb selection, mouse Back/Forward, and rescan reconciliation, +101 / −38 in four files | The host wraps the stack and projects its active path through the existing panel sync. `BackPolicy::History` opts into forward history. The caller resets admission with `begin_frame()`, supplies the path's UTF-8 length on push, and reconciles deleted folders after asset rescans. Back returns a disposition and Forward completes a prepared request. |
+
+The adoption check passed with both default and extended features. The extended
+check and test run used WGPU, accessibility, the debug HUD and Fret authoring.
+
+```powershell
+$features = 'nara_ui/wgpu,nara_ui/a11y,nara_ui/debug-hud,nara_ui/fret-authoring'
+cargo check --offline --locked -p nara_ui -p 'nara_editor*' --all-targets --features $features
+cargo nextest run --offline --locked -p nara_ui -p 'nara_editor*' --no-fail-fast --features $features
+```
+
+The extended suite passed 891 tests, failed two and skipped 27. The static
+diagnostic check failed again. `viewport_commands_leave_no_queued_pane_wakes`
+failed at `scene_siblings(false).is_empty()` and passed when rerun alone with
+the same features. The folder-history and queued-dialog tests passed. Native
+picker interaction remains unverified.
+
+Fret adds `UiSession::unmount_bundle` so `UiDocument` can retire a bundle's nodes and
+controls with one mutable session borrow. The regression test mounts two bundles
+and checks that unmounting one leaves the other's nodes and controller connected.
+[Fret session API](../crates/fret-base/src/session.rs) · [Session regression](../crates/fret-base/tests/session.rs)

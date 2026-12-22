@@ -20,6 +20,7 @@ use crate::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
 /// through [`UiSurfaceRuntime`].
 ///
 /// Use [`Self::runtime`] for split publication, custom measurement or overlays.
+/// Retire a bundle and its controls with [`Self::unmount_bundle`].
 #[derive(Debug)]
 pub struct UiSession {
     tree: UiTree,
@@ -81,6 +82,16 @@ impl UiSession {
             return Err(error);
         }
         Ok(mount)
+    }
+
+    /// Unmounts a bundle from this session and retires its attached controls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the bundle belongs to a different session or cannot be unmounted.
+    pub fn unmount_bundle(&mut self, mount: MountedBundle) -> Result<(), BundleError> {
+        self.controls
+            .unmount_bundle(&mut self.tree, &mut self.store, mount)
     }
 
     /// Compiles and mounts a blueprint, enabling change tracking and attaching its controls.
