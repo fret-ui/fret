@@ -3,7 +3,7 @@ use fret_core::{
     semantics::{LiveRegion, SemanticsFlags, SemanticsNode, SemanticsRole},
 };
 use jellyflow::{
-    CanvasEvent, NodeLayoutItem, format_node_item_a11y_label, format_selection_announcement_for,
+    CanvasEvent, MiniMapA11ySummary, NodeA11yContext, NodeLayoutItem, SelectionA11yContext,
 };
 
 use super::JellyflowFretBridge;
@@ -18,12 +18,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         item: &NodeLayoutItem,
         card: NodeId,
     ) -> bool {
-        if !self.is_live(tree)
-            || card == self.pane.node
-            || !std::iter::successors(tree.parent(card), |&node| tree.parent(node))
-                .any(|node| node == self.pane.node)
-            || !admits_label(tree, card)
-        {
+        if !self.can_label_child(tree, card) {
             return false;
         }
         let Some(node) = self.store.graph().nodes.get(&item.id) else {
@@ -33,12 +28,55 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             .authored_semantics(card)
             .cloned()
             .unwrap_or_else(|| SemanticsNode::new(SemanticsRole::ListItem));
-        semantics.label =
-            Some(format_node_item_a11y_label(item, self.title(item.id), Some(&node.kind)).into());
+        semantics.label = Some(
+            self.formatter
+                .node_label(NodeA11yContext::new(
+                    item,
+                    self.title(item.id),
+                    Some(&node.kind),
+                ))
+                .into(),
+        );
         semantics.flags.set(SemanticsFlags::SELECTED, item.selected);
         tree.node_mut(card)
             .and_then(|mut card| card.set_semantics(Some(semantics)))
             .is_ok()
+    }
+
+    /// Names the host's retained group while the completed frame shows a minimap.
+    /// As with cards, the host removes the group when the projection disappears.
+    pub fn project_minimap_semantics(&self, tree: &mut UiTree, group: NodeId) -> bool {
+        let Some(frame) = self.frame() else {
+            return false;
+        };
+        if frame.minimap_projection.is_none() || !self.can_label_child(tree, group) {
+            return false;
+        }
+        let mut semantics = tree
+            .authored_semantics(group)
+            .cloned()
+            .unwrap_or_else(|| SemanticsNode::new(SemanticsRole::Group));
+        semantics.role = SemanticsRole::Group;
+        semantics.label = Some(
+            self.formatter
+                .minimap_label(MiniMapA11ySummary::new(
+                    frame.foreground_nodes.len() + frame.backdrop_nodes.len(),
+                    self.store.graph().nodes.len(),
+                    frame.viewport.zoom,
+                ))
+                .into(),
+        );
+        tree.node_mut(group)
+            .and_then(|mut node| node.set_semantics(Some(semantics)))
+            .is_ok()
+    }
+
+    fn can_label_child(&self, tree: &UiTree, child: NodeId) -> bool {
+        self.is_live(tree)
+            && child != self.pane.node
+            && admits_label(tree, child)
+            && std::iter::successors(tree.parent(child), |&node| tree.parent(node))
+                .any(|node| node == self.pane.node)
     }
 
     pub(super) fn announce_selection(&self, tree: &mut UiTree, events: &[CanvasEvent]) {
@@ -57,7 +95,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 let title = selection.nodes.first().and_then(|&id| self.title(id));
                 tree.announce(
                     self.surface,
-                    format_selection_announcement_for(selection, title),
+                    self.formatter
+                        .selection_announcement(SelectionA11yContext::new(selection, title)),
                     LiveRegion::Polite,
                 );
             }

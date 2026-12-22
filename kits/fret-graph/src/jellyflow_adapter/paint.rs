@@ -161,7 +161,12 @@ impl FramePainter {
             } else {
                 paint.port
             };
-            let center = xy(item.screen_pos);
+            // The engine already publishes this exact logical hit rectangle.
+            quad(out, rect(item.screen_rect), paint.background, color, 8.0);
+            let Some(center) = item.screen_rect.center() else {
+                continue;
+            };
+            let center = xy(center);
             let [dx, dy] = xy(item.direction);
             let len = if item.count > 1 { 7.0 } else { 5.0 };
             triangle(

@@ -439,6 +439,27 @@ fn layered_layout_is_stable_and_keeps_feedback_cycles_together() {
 }
 
 #[test]
+fn smooth_zoom_retargets_the_displayed_world_before_the_first_tick() {
+    let mut graph = GraphController::new(
+        GraphSnapshot::default(),
+        Rect::new(0., 0., 320., 240.),
+        GraphConfig::default(),
+    )
+    .unwrap();
+    graph.set_motion_profile(MotionProfile::fluid());
+    let cursor = [200., 120.];
+    let anchor = graph.view().screen_to_data(cursor);
+    assert!(graph.zoom_at([100., 120.], 1.25));
+    assert!(graph.zoom_at([200., 120.], 1.2));
+    assert_eq!(graph.view().zoom(), 1.0);
+    graph.set_reduced_motion(true);
+    assert_eq!(graph.view().zoom(), 1.5);
+    for (actual, expected) in graph.view().screen_to_data(cursor).into_iter().zip(anchor) {
+        assert!((actual - expected).abs() < 0.0001);
+    }
+}
+
+#[test]
 fn motion_presets_coordinate_framing_zoom_and_coast() {
     let bounds = Rect::new(200.0, 400.0, 100.0, 100.0);
     let sample = |preset| {
@@ -625,6 +646,83 @@ fn side_anchor_fan_out_spreads_handles_without_moving_port_targets() {
 }
 
 #[test]
+fn quarter_crossings_cut_both_wire_paths_at_the_same_screen_point() {
+    for fraction in [0.25, 0.75] {
+        let x = 40.0 + 200.0 * fraction;
+        let mut lower = edge(WIRE, SOURCE, TARGET);
+        lower.style.color = Color::from_srgb8(255, 0, 0, 255);
+        lower.style.width = 4.;
+        lower.style.directed = false;
+        let mut upper = edge(EdgeId(2), OTHER, GraphNodeId(4));
+        upper.style.color = Color::from_srgb8(0, 255, 0, 255);
+        let snapshot = GraphSnapshot::new(
+            [
+                terminal(SOURCE, [10., 100.], PortDirection::Output),
+                terminal(TARGET, [240., 100.], PortDirection::Input),
+                terminal(OTHER, [x - 50., 40.], PortDirection::Output),
+                terminal(GraphNodeId(4), [x + 20., 160.], PortDirection::Input),
+            ],
+            [lower, upper],
+            [],
+        )
+        .unwrap();
+        let mut graph = GraphController::new(
+            snapshot,
+            Rect::new(0., 0., 320., 240.),
+            GraphConfig::default(),
+        )
+        .unwrap();
+        graph.set_view([160., 120.], 1.);
+        let mut options = GraphRenderOptions::default();
+        options.edge_crossings = EdgeCrossingPolicy::subtle();
+        graph.set_render_options(options);
+        let mut output = GraphRenderOutput::default();
+        let paint = GraphPaint::default();
+        let stroke = MaterialId(4);
+        let curve = MaterialId(5);
+        build_graph_sandwich(
+            &graph,
+            &paint,
+            GraphWirePaint::Analytic { curve, stroke },
+            &mut output,
+            |_, _| {},
+        );
+        let draw = output.draw_list();
+        let mut fragments = draw.commands().iter().filter_map(|cmd| match cmd {
+            DrawCmd::CustomMaterial {
+                material, payload, ..
+            } if *material == curve => draw.material_payload(*payload),
+            _ => None,
+        });
+        let mut edges = [0.; 2];
+        for (edge, offset) in edges.iter_mut().zip([6, 0]) {
+            let (words, _) = fragments.next().unwrap().as_chunks::<4>();
+            *edge = f32::from_le_bytes(words[offset]);
+        }
+        assert!(edges[0] < x - 3. && edges[1] > x + 3.);
+        assert!((edges[0].midpoint(edges[1]) - x).abs() < 0.05, "{edges:?}");
+        build_graph_scene(&graph, &paint, stroke, &mut output);
+        let mut left = f32::NEG_INFINITY;
+        let mut right = f32::INFINITY;
+        for vertex in output
+            .wire_mesh()
+            .vertices
+            .iter()
+            .filter(|v| v.color[0] > 0.)
+        {
+            let px = vertex.position[0];
+            if px < x {
+                left = left.max(px);
+            } else {
+                right = right.min(px);
+            }
+        }
+        assert!(left < x - 2.5 && right > x + 2.5);
+        assert!((left.midpoint(right) - x).abs() < 0.1, "{left} {right}");
+    }
+}
+
+#[test]
 fn crossing_gaps_cut_paint_and_leave_hit_geometry_intact() {
     let mut lower = edge(WIRE, SOURCE, TARGET);
     lower.style.color = Color::from_srgb8(255, 0, 0, 255);
@@ -745,6 +843,7 @@ fn offscreen_indicators_cluster_at_the_pane_edge_and_stay_out_of_picking() {
         max_indicators: 8,
         cluster_distance_px: 48.0,
         selected_only: true,
+        include_containers: false,
     };
     graph.set_render_options(options);
     build_graph_scene(&graph, &paint, wire, &mut output);

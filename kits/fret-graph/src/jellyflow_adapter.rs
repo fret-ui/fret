@@ -1,5 +1,7 @@
 //! Mounts a Jellyflow canvas in a retained Fret pane with injected input, layout, and time.
 
+use std::rc::Rc;
+
 mod input;
 mod paint;
 mod semantics;
@@ -12,10 +14,10 @@ use fret_core::{
 use fret_data::patch::{InstanceId, MountDelta, MountedBlueprint};
 use fret_render::{DrawList, Rect};
 use jellyflow::{
-    ApplyOutcome, CanvasEffects, CanvasEngine, CanvasInput, ChangeBatch, DebugOverlayLayers,
-    DebugOverlayScene, FocusEffect, FrameHits, FramePlan, GraphStore, InputContext, MiniMapOptions,
-    MiniMapScene, MountPlan, NodeMeasurement, PointerCaptureEffect, ViewSize, ViewportSettleAction,
-    ViewportSettleWake,
+    ApplyOutcome, CanvasA11yFormatter, CanvasEffects, CanvasEngine, CanvasInput, ChangeBatch,
+    DebugOverlayLayers, DebugOverlayScene, DefaultCanvasA11yFormatter, FocusOptions, FrameHits,
+    FramePlan, GraphStore, InputContext, MiniMapOptions, MiniMapScene, MountPlan, NodeMeasurement,
+    PointerCaptureEffect, ViewSize, ViewportSettleWake,
 };
 
 use crate::GraphPaint;
@@ -33,6 +35,8 @@ pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     retired: bool,
     engine: CanvasEngine,
     store: GraphStore<N, E, P>,
+    formatter: Rc<dyn CanvasA11yFormatter>,
+    pinch: Option<(InputDeviceId, PointerId)>,
     node_title: Option<fn(&N) -> &str>,
     capture: Option<PointerLease>,
     hover: Option<(InputDeviceId, PointerId)>,
@@ -75,7 +79,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             return None;
         }
         let occupant = tree.occupant_id(pane)?;
-        input::claim_canvas_keys(tree, pane);
+        input::claim_canvas_keys(tree, pane, engine.profile().bindings.tab_navigation);
         engine.sync(&store);
         engine.set_reduce_motion_with_effects(tree.reduced_motion());
         Some(Self {
@@ -85,6 +89,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             retired: false,
             engine,
             store,
+            formatter: Rc::new(DefaultCanvasA11yFormatter),
+            pinch: None,
             node_title: None,
             capture: None,
             hover: None,
@@ -108,6 +114,43 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     pub fn with_node_title(mut self, title: fn(&N) -> &str) -> Self {
         self.node_title = Some(title);
         self
+    }
+
+    /// Localizes retained labels and live announcements for this pane.
+    #[must_use]
+    pub fn with_a11y_formatter(mut self, formatter: Rc<dyn CanvasA11yFormatter>) -> Self {
+        self.formatter = formatter;
+        self
+    }
+
+    /// Frames a node using Jellyflow's safe-area anchor, zoom and selection options.
+    /// Call after the first layout has established a viewport size.
+    pub fn focus_node(
+        &mut self,
+        tree: &mut UiTree,
+        node: jellyflow::NodeId,
+        options: FocusOptions,
+    ) -> CanvasEffects {
+        if !self.is_live(tree) || !paint::valid_bounds(self.bounds) {
+            return CanvasEffects::default();
+        }
+        let effects = self.engine.focus_node_with(&self.store, node, options);
+        self.accept_effects(tree, &effects);
+        effects
+    }
+
+    /// Applies the app preference independently of the system preference in the tree.
+    pub fn set_host_reduce_motion(&mut self, tree: &mut UiTree, reduce: bool) -> CanvasEffects {
+        let Some(mut effects) = self.reconcile(tree, tree.frame_monotonic_ns()) else {
+            return CanvasEffects::default();
+        };
+        let mut change = self.engine.set_host_reduce_motion_with_effects(reduce);
+        if reduce {
+            change.merge(self.engine.settle_animations());
+        }
+        self.accept_effects(tree, &change);
+        effects.merge(change);
+        effects
     }
 
     /// Sets the palette used to record the pane.
@@ -170,8 +213,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         if self.retired || self.pane.tree != tree.id() {
             return CanvasEffects::default();
         }
-        let effects = self.dispatch(tree, CanvasInput::WindowBlur, InputContext::default());
-        self.release_capture(tree);
+        let effects = self.window_blur(tree);
         if self.pane.is_live_in(tree) {
             tree.set_control_keys(self.pane.node, Default::default());
         }
@@ -182,7 +224,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     }
 
     /// Applies a guarded remote batch and reconciles its receipt against live Jellyflow gestures.
-    /// Local Undo continues to use the store's guarded history.
+    /// Local Undo continues to use the store's guarded history. Inspect returned input
+    /// events for CanvasEvent::UndoConflict even when another entry replayed successfully.
     pub fn apply_remote(
         &mut self,
         tree: &mut UiTree,
@@ -198,7 +241,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 .engine
                 .sync_remote_receipt_animated(&self.store, receipt);
             self.accept_effects(tree, &remote);
-            merge_effects(&mut effects, remote);
+            effects.merge(remote);
         }
         effects.apply_outcome = Some(outcome);
         effects
@@ -239,7 +282,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             self.last_tick_ns = Some(self.now_ns);
             let dt_secs = (self.now_ns - last_tick) as f32 * 1e-9;
             let tick = self.dispatch(tree, CanvasInput::Tick { dt_secs }, InputContext::default());
-            merge_effects(&mut effects, tick);
+            effects.merge(tick);
         }
         if let Some((wake, deadline)) = self.settle
             && self.now_ns >= deadline
@@ -248,14 +291,16 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 .engine
                 .on_viewport_settle_timer_elapsed_for(wake.generation);
             self.accept_effects(tree, &settled);
-            merge_effects(&mut effects, settled);
+            effects.merge(settled);
         }
         effects
     }
 
     /// Runs the two-phase pipeline when dirty or resized. Use the mount plan to lay out retained
     /// cards, including measure-only cards, and write world-space measurements to the supplied
-    /// scratch vector. A painter-only host can pass `|_, _, _| {}`.
+    /// scratch vector. Idle calls reuse the completed plan without allocation. Even camera-only
+    /// changes require fresh owned Jellyflow mount and hit plans. Draw storage is reused separately.
+    /// A painter-only host can pass `|_, _, _| {}`.
     pub fn update_frame(
         &mut self,
         bounds: Rect,
@@ -383,16 +428,19 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             return None;
         }
         let mut effects = CanvasEffects::default();
-        if self.engine.reduce_motion() != tree.reduced_motion() {
+        if self.engine.system_reduce_motion() != tree.reduced_motion() {
             effects = self
                 .engine
                 .set_reduce_motion_with_effects(tree.reduced_motion());
+            if tree.reduced_motion() {
+                effects.merge(self.engine.settle_animations());
+            }
             self.accept_effects(tree, &effects);
         }
         if self.focus.is_some_and(|seat| !self.has_focus(tree, seat)) {
             let mut lost = self.dispatch(tree, CanvasInput::FocusLost, InputContext::default());
             lost.consumed = false;
-            merge_effects(&mut effects, lost);
+            effects.merge(lost);
             self.focus = None;
         }
         Some(effects)
@@ -400,6 +448,22 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
 
     fn has_focus(&self, tree: &UiTree, seat: SeatId) -> bool {
         tree.window_has_focus(self.surface) && tree.focused_for_seat(seat) == Some(self.pane.node)
+    }
+
+    fn window_blur(&mut self, tree: &mut UiTree) -> CanvasEffects {
+        self.hover = None;
+        self.pinch = None;
+        self.focus = None;
+        let mut effects = self.engine.cancel_active_gesture();
+        effects.merge(self.engine.dispatch(
+            &mut self.store,
+            CanvasInput::WindowBlur,
+            InputContext::default(),
+        ));
+        effects.merge(self.engine.settle_animations());
+        self.accept_effects(tree, &effects);
+        self.release_capture(tree);
+        effects
     }
 
     fn release_capture(&mut self, tree: &mut UiTree) {
@@ -458,32 +522,4 @@ impl<N: Clone, E: Clone + Default, P: Clone> PaintOverlay for JellyflowFretBridg
 
 fn minimap_options(engine: &CanvasEngine) -> MiniMapOptions {
     MiniMapOptions::default().with_safe_insets(engine.profile().camera.safe_insets)
-}
-
-fn merge_effects(result: &mut CanvasEffects, next: CanvasEffects) {
-    result.consumed |= next.consumed;
-    result.redraw |= next.redraw;
-    result.drop_handled |= next.drop_handled;
-    result.clear_text_selection |= next.clear_text_selection;
-    result.suppress_text_selection |= next.suppress_text_selection;
-    result.cursor = next.cursor;
-    result.needs_tick = next.needs_tick;
-    result.needs_visual_frame = next.needs_visual_frame;
-    if next.focus != FocusEffect::NoChange {
-        result.focus = next.focus;
-    }
-    if next.capture != PointerCaptureEffect::NoChange {
-        result.capture = next.capture;
-    }
-    if next.viewport_settle != ViewportSettleAction::None {
-        result.viewport_settle = next.viewport_settle;
-    }
-    if next.apply_outcome.is_some() {
-        result.apply_outcome = next.apply_outcome;
-    }
-    if result.events.is_empty() {
-        result.events = next.events;
-    } else {
-        result.events.extend(next.events);
-    }
 }

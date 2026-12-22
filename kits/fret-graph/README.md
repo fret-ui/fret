@@ -62,7 +62,10 @@ the active transition, make subsequent framing and zoom instant, and stop coasti
 direction indicators through `GraphController::set_render_options`. All three default to off.
 Fan-out offsets tangent handles while keeping wire tips attached to their ports. Crossing gaps
 cut the lower wire's paint in both rendering modes and preserve its full hit geometry.
-Indicators cluster near the pane edge and can be limited to selected nodes.
+Indicators cluster near the pane edge and can be limited to selected nodes. In all-node mode,
+the renderer samples the spatial index near each edge and prioritizes selected cards within
+each sector. The sample has a fixed work budget per edge, so a dense graph may omit distant
+cards. The retained Jellyflow bridge uses the engine's interactive indicators instead.
 
 `GraphMinimap::new` reuses content bounds across camera changes. Pan and zoom project the
 viewport lens from the current camera, while edits invalidate the content bounds cache.
@@ -72,3 +75,22 @@ index sizes, invalidation revisions, and camera wake state.
 `GraphController::solve_layout` sends immutable node bounds and edges to a `GraphLayoutSolver`.
 `LayeredLayoutSolver` assigns topological ranks with deterministic key ordering. Apply returned
 placements through the same document transaction path as other graph edits.
+
+## Retained Jellyflow panes
+
+Mount one `JellyflowFretBridge` per pane. Set `profile.bindings.tab_navigation` before
+mounting. `Host` leaves Tab traversal to Fret, `CycleNodes` cycles inside the canvas, and
+`ExitAtBoundary` returns traversal to Fret at either end. Retained children keep their own
+keys. Call `end_edit_with_policy` with `Preserve` when another editor owns composition.
+
+Pass the original Fret response to `handle_input`. Read all returned `CanvasEffects` events
+in order, including `CanvasEvent::UndoConflict` even when replay also produced a receipt.
+Use `set_host_reduce_motion` for application settings and `advance` after a system preference
+change. Schedule `wake_demand` in the same monotonic clock domain as input.
+
+After layout, `update_frame` runs mount, measurement and hit publication on dirty frames.
+It reuses the completed plan at rest. Jellyflow 0.17 still creates owned plans on camera
+changes. Project cards and the visible minimap group onto retained children with
+`project_card_semantics` and `project_minimap_semantics`. Supply localized labels through
+`with_a11y_formatter`. After the first frame, `focus_node` accepts `FocusOptions` including
+a safe-area `ViewportAnchor`.

@@ -1,33 +1,61 @@
 use fret_core::{
-    InputEvent, InputResponse, KeyCode, Modifiers, NavDirection, NodeId, PointerButton, UiTree,
+    EventKind, InputEvent, InputResponse, InputRoutingVerdict, KeyCode, Modifiers, NavDirection,
+    NodeId, PointerButton, SeatId, UiTree,
     input::{ControlKeys, PointerLease, PointerRoute, ScrollPhase, ShortcutPlatform},
 };
 use jellyflow::{
-    CanvasEffects, CanvasInput, FocusEffect, GesturePhase, InputContext, KeySample, LogicalKey,
-    ModifiersState, PinchSample, PointerButton as CanvasButton, PointerSample, ViewDelta,
-    ViewPoint, ViewSize, WheelSample, WheelSource,
+    CanvasEffects, CanvasInput, EndEditFocusPolicy, FocusEffect, GesturePhase, InputContext,
+    KeySample, LogicalKey, ModifiersState, PinchSample, PointerButton as CanvasButton,
+    PointerSample, TabNavigationPolicy, ViewDelta, ViewPoint, ViewSize, WheelSample, WheelSource,
 };
 
-use super::{JellyflowFretBridge, merge_effects};
+use super::JellyflowFretBridge;
 
-pub(super) fn claim_canvas_keys(tree: &mut UiTree, pane: NodeId) {
-    tree.set_control_keys(
-        pane,
-        ControlKeys::HORIZONTAL
-            | ControlKeys::VERTICAL
-            | ControlKeys::SPACE
-            | ControlKeys::DELETE
-            | ControlKeys::BACKSPACE
-            | ControlKeys::ENTER
-            | ControlKeys::F2
-            | ControlKeys::SELECT_ALL
-            | ControlKeys::ALT_UP
-            | ControlKeys::ALT_DOWN
-            | ControlKeys::KEYBOARD_ONLY,
-    );
+pub(super) fn claim_canvas_keys(tree: &mut UiTree, pane: NodeId, policy: TabNavigationPolicy) {
+    let mut keys = ControlKeys::SELF_ONLY
+        | ControlKeys::HORIZONTAL
+        | ControlKeys::VERTICAL
+        | ControlKeys::SPACE
+        | ControlKeys::DELETE
+        | ControlKeys::BACKSPACE
+        | ControlKeys::ENTER
+        | ControlKeys::F2
+        | ControlKeys::SELECT_ALL
+        | ControlKeys::ALT_UP
+        | ControlKeys::ALT_DOWN
+        | ControlKeys::KEYBOARD_ONLY;
+    keys.set(ControlKeys::TAB, policy != TabNavigationPolicy::Host);
+    tree.set_control_keys(pane, keys);
 }
 
 impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
+    /// Ends an external edit. Supply its retained editor for conditional focus
+    /// restoration. Preserve focus when a different editor owns composition.
+    pub fn end_edit_with_policy(
+        &mut self,
+        tree: &mut UiTree,
+        seat: SeatId,
+        editor: NodeId,
+        policy: EndEditFocusPolicy,
+    ) -> CanvasEffects {
+        if !self.is_live(tree) || !self.engine.is_external_text_editing() {
+            return CanvasEffects::default();
+        }
+        let mut effects = self.engine.set_external_text_editing(false);
+        let restore = policy == EndEditFocusPolicy::RequestCanvas
+            || (policy == EndEditFocusPolicy::RestoreIfOwned
+                && tree.focused_for_seat(seat) == Some(editor));
+        if restore
+            && tree.window_has_focus(self.surface)
+            && tree.set_focus_for_seat(self.surface, seat, self.pane.node)
+        {
+            self.focus = Some(seat);
+            effects.focus = FocusEffect::RequestCanvas;
+        }
+        self.accept_effects(tree, &effects);
+        effects
+    }
+
     /// Delivers a Fret event after Core/Base has routed it. Pass the original response so a
     /// terminal event can prove it belongs to the captured press. Set `is_text_editing` when an
     /// external editor owns keyboard input. Fret editors and IME ownership are also respected.
@@ -56,7 +84,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             let mut effects = self.engine.set_external_text_editing(editing);
             effects.consumed = false;
             self.accept_effects(tree, &effects);
-            merge_effects(&mut result, effects);
+            result.merge(effects);
         }
         let mut context = InputContext::default();
         context.has_keyboard_focus = self.has_focus(tree, route.seat())
@@ -67,9 +95,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             self.focus = Some(route.seat());
         }
         if matches!(event, InputEvent::WindowFocus(false)) {
-            self.hover = None;
-            let effects = self.dispatch(tree, CanvasInput::WindowBlur, context);
-            merge_effects(&mut result, effects);
+            let effects = self.window_blur(tree);
+            result.merge(effects);
             return result;
         }
 
@@ -121,6 +148,9 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             )
         };
 
+        let claimed_tab = matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Tab)
+            && tree.input_control_key() == Some(self.pane.node)
+            && keyboard;
         let input = match *event {
             InputEvent::PointerDown { id, point, button }
                 if self.capture.is_none()
@@ -209,7 +239,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 modifiers,
                 phase,
             } => {
-                if !self.camera_input_admitted(tree, route, response, id, point, phase) {
+                if !self.scroll_admitted(tree, route, response, id, point, phase) {
                     return result;
                 }
                 context.allow_wheel = targets_pane && inside(point) && !response.consumed;
@@ -235,11 +265,33 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 delta,
                 phase,
             } => {
-                if !self.camera_input_admitted(tree, route, response, pointer, position, phase) {
+                let contact = (route.device(), pointer);
+                let terminal = matches!(phase, ScrollPhase::Ended | ScrollPhase::Cancelled);
+                // A passive opaque hit can consume the route without handling Pinch.
+                let admitted = targets_pane
+                    && inside(position)
+                    && !route.is_cleanup_only()
+                    && self.capture.is_none()
+                    && tree
+                        .pointer_capture_for_device(route.device(), pointer)
+                        .is_none()
+                    && response.verdict != InputRoutingVerdict::Capture
+                    && (!response.consumed || passive_pinch_stop(tree, self.pane.node));
+                if terminal {
+                    if self.pinch != Some(contact) {
+                        return result;
+                    }
+                    self.pinch = None;
+                } else if admitted
+                    && (phase == ScrollPhase::Started
+                        || self.pinch.is_none_or(|owner| owner == contact))
+                {
+                    self.pinch = Some(contact);
+                } else {
                     return result;
                 }
-                context.allow_pinch = targets_pane && inside(position);
-                let factor = if phase == ScrollPhase::Cancelled {
+                context.allow_pinch = admitted;
+                let factor = if phase == ScrollPhase::Cancelled || !admitted {
                     1.0
                 } else {
                     (1.0 + delta) as f32
@@ -278,7 +330,18 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             _ => return result,
         };
 
-        let effects = self.dispatch(tree, input, context);
+        let mut effects = self.dispatch(tree, input, context);
+        if claimed_tab
+            && !effects.consumed
+            && let InputEvent::KeyDown { stroke, .. } = event
+        {
+            effects.consumed =
+                tree.tab_focus_for_seat(surface, route.seat(), stroke.modifiers.shift);
+            if !self.has_focus(tree, route.seat()) {
+                self.focus = None;
+                effects.merge(self.dispatch(tree, CanvasInput::FocusLost, InputContext::default()));
+            }
+        }
         if self.engine.captured_button().is_none() {
             self.release_capture(tree);
         }
@@ -288,7 +351,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         {
             self.focus = Some(route.seat());
         }
-        merge_effects(&mut result, effects);
+        result.merge(effects);
         result
     }
 
@@ -296,10 +359,10 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         self.hover = None;
         let cancel = self.dispatch(tree, CanvasInput::PointerCancel, InputContext::default());
         self.release_capture(tree);
-        merge_effects(result, cancel);
+        result.merge(cancel);
     }
 
-    fn camera_input_admitted(
+    fn scroll_admitted(
         &self,
         tree: &UiTree,
         route: PointerRoute<'_>,
@@ -308,27 +371,34 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         point: [f32; 2],
         phase: ScrollPhase,
     ) -> bool {
-        let is_pinch = matches!(route.event(), InputEvent::Pinch { .. });
         self.capture.is_none()
             && tree
                 .pointer_capture_for_device(route.device(), id)
                 .is_none()
             && if matches!(phase, ScrollPhase::Started | ScrollPhase::Moved) {
-                if is_pinch {
-                    !route.is_cleanup_only()
-                        && route.target() == Some(self.pane.node)
-                        && super::paint::valid_bounds(self.bounds)
-                        && self.bounds.contains(point[0], point[1])
-                } else {
-                    !route.is_cleanup_only()
-                        && !response.consumed
-                        && (route.target() == Some(self.pane.node)
-                            || self.bounds.contains(point[0], point[1]))
-                }
+                !route.is_cleanup_only()
+                    && !response.consumed
+                    && (route.target() == Some(self.pane.node)
+                        || self.bounds.contains(point[0], point[1]))
             } else {
                 !response.suppressed
             }
     }
+}
+
+// Mirror the bubble boundary. A listener above an opaque pane never saw the event.
+fn passive_pinch_stop(tree: &UiTree, pane: NodeId) -> bool {
+    for id in std::iter::successors(Some(pane), |&id| tree.parent(id)) {
+        if tree.has_node_event(id, &EventKind::Pinch) {
+            return false;
+        }
+        if tree.style(id).is_some_and(|style| {
+            style.stop_propagation || style.pointer_filter == fret_core::PointerFilter::Stop
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 fn canvas_button(button: PointerButton) -> Option<CanvasButton> {
