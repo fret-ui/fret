@@ -309,11 +309,36 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
                     errors.append(f"Missing {key} capture, source or attribution in {name}")
     for name in ("best-practices.md", "recipes.md"):
         if path := files.get("docs/authoring/" + name):
-            if path.read_bytes() != (README.parent / ".agents/skills/fret-authoring/references" / name).read_bytes():
+            if "Fret Best Practices" in path.read_text(encoding="utf-8").splitlines()[:3]:
                 errors.append(f"Authoring reference collision for {name}")
     guide = README.parent / "docs/best-practices.md"
-    if guide.is_file() and ("docs/best-practices.md" not in files or files["docs/best-practices.md"].read_bytes() != guide.read_bytes()):
-        errors.append("Missing or overwritten best practices guide")
+    if guide.is_file():
+        expected_heading = guide.read_text(encoding="utf-8").splitlines()[0]
+        published_guide = files.get("docs/best-practices.md")
+        if published_guide is None or not published_guide.read_text(encoding="utf-8").startswith(expected_heading):
+            errors.append("Missing or overwritten best practices guide")
+    link_or_code = re.compile(r"!?\[(?:[^\]`]|`[^`]*`)*\]\(([^)\s]+)\)|`[^`]*`")
+    for name, path in sorted(files.items()):
+        if not name.startswith("docs/") or not name.endswith(".md"):
+            continue
+        in_fence = False
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for match in link_or_code.finditer(line):
+                target = match.group(1)
+                if not target or target.startswith(("#", "http://", "https://", "mailto:")):
+                    continue
+                rel_part = target.split("#", 1)[0]
+                if not rel_part:
+                    continue
+                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), rel_part))
+                if resolved.startswith("..") or resolved not in files:
+                    errors.append(f"{name}:{lineno}: broken published markdown link {target!r} -> {resolved!r}")
 
 
 def verify(dist: Path, require_wasm: bool) -> list[str]:

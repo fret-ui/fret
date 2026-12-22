@@ -105,29 +105,50 @@ function sidebar(stories, choose) {
 async function main() {
   if (!routeMode('gallery')) return;
   let view;
+  let activeStory;
   let generation = 0;
-  const syncTheme = bindPreferences((theme, rtl) => view?.player.preferences(theme, rtl));
+  const updateEditLink = () => {
+    if (!activeStory) return;
+    const {theme, rtl} = syncTheme.state();
+    const edit = new URL('../playground/', location.href);
+    edit.searchParams.set('story', activeStory.id);
+    if (theme !== 'dark') edit.searchParams.set('theme', theme);
+    if (rtl) edit.searchParams.set('dir', 'rtl');
+    byId('story-edit').href = '../playground/' + edit.search;
+  };
+  const syncTheme = bindPreferences((theme, rtl) => {
+    view?.player.preferences(theme, rtl);
+    updateEditLink();
+  });
   const {stories, messages} = await storyManifest();
   const width = byId('story-width');
   width.addEventListener('change', () => { byId('surface').style.maxWidth = width.value; });
   byId('story-reset').addEventListener('click', () => location.reload());
   const mount = () => {
-    if (!view) return;
-    const result = view.loadSource(playable(files.get('tab-story').text, messages), false);
+    const story = files.get('tab-story');
+    if (!view || !story) return;
+    const result = view.loadSource(playable(story.text, messages), false);
     if (result.diagnostics.length) throw new Error(result.diagnostics[0].message);
     syncTheme();
   };
   const choose = async (story) => {
     const current = ++generation;
-    const text = await storyFile(story.source);
+    let text;
+    try {
+      text = await storyFile(story.source);
+    } catch (error) {
+      if (current !== generation) return;
+      throw error;
+    }
     if (current !== generation) return;
+    activeStory = story;
     files.set('tab-story', {path: story.source, text});
     selectTab(0);
     byId('story-title').textContent = story.title;
     byId('gallery-fallback').src = './previews/' + story.id + '.png';
     byId('gallery-fallback').alt = story.title;
     byId('story-hint').textContent = story.hint;
-    byId('story-edit').href = '../playground/?story=' + story.id;
+    updateEditLink();
     const url = new URL(location.href);
     url.searchParams.set('story', story.id);
     history.replaceState(null, '', url);
@@ -140,11 +161,13 @@ async function main() {
     files.set(tabs[i + 1].id, {path, text: await storyFile(path)});
   }));
   sidebar(stories, choose);
-  await choose(stories.find((story) => story.id === params.get('story')) ?? stories[0]);
   bindViewer();
+  const initialStory = choose(stories.find((story) => story.id === params.get('story')) ?? stories[0])
+    .catch((error) => showError(status, error));
   view = await PlayerView.load('gallery', ({fps}) => {
     if (fps) byId('fps').textContent = fps + ' FPS';
   });
+  await initialStory;
   if (view) mount();
   else {
     byId('gallery-fallback').hidden = false;

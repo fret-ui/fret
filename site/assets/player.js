@@ -48,6 +48,7 @@ export function bindPreferences(apply) {
       sync();
     }
   });
+  sync.state = () => ({theme, rtl});
   sync();
   return sync;
 }

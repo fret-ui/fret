@@ -12,9 +12,13 @@ export tokens SettingsTokens as st {
         card: Color = #252b36
         action: Color = #304f87
         action_hover: Color = #3a5a99
+        action_pressed: Color = #243c69
     }
     text {
         primary: Color = #f1f4fb
+    }
+    focus {
+        ring: Color = #93c5fd
     }
     space {
         sm: Length = 8dp
@@ -22,6 +26,9 @@ export tokens SettingsTokens as st {
     }
     radius {
         md: Length = 8dp
+    }
+    motion {
+        hover: Duration = 90ms
     }
 }
 
@@ -38,8 +45,16 @@ skin ActionButtonSkin {
     pad_y: 8dp
     radius: $st.radius.md
     bg: $st.surface.action
+    @transition(prop: .bg, duration: $st.motion.hover, curve: .ease_out)
     when .hover && !.disabled {
         bg: $st.surface.action_hover
+    }
+    when .focus_visible {
+        outline: { width: 2px, offset: 2dp, color: $st.focus.ring }
+    }
+    when .pressed && !.disabled {
+        bg: $st.surface.action_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
 }
 
@@ -124,8 +139,13 @@ export enum ChargeState { Charging, Ready }
 
 tokens ChargeHudTokens as hud {
     surface: Color = #181d2b
+    surface_hover: Color = #222a3e
+    surface_pressed: Color = #101521
+    focus: Color = #b0f1ec
     ink: Color = #ffffff
     accent: Color = #b0f1ec
+    radius: Length = 6dp
+    hover_duration: Duration = 90ms
 }
 
 action charge() = "hud.charge"
@@ -135,9 +155,27 @@ keyframes ready_pulse {
     to { opacity: 1.0 }
 }
 
+skin ChargeButtonSkin {
+    pad_x: 12dp
+    pad_y: 8dp
+    radius: $hud.radius
+    bg: $hud.surface
+    @transition(prop: .bg, duration: $hud.hover_duration, curve: .ease_out)
+    when .hover && !.disabled {
+        bg: $hud.surface_hover
+    }
+    when .focus_visible {
+        outline: { width: 2px, offset: 2dp, color: $hud.focus }
+    }
+    when .pressed && !.disabled {
+        bg: $hud.surface_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+}
+
 component ChargeButton() wraps headless::Button {
     event activate()
-    row(pad_x: 12dp, pad_y: 8dp, a11y_label: "Charge shield") as export part trigger: Skin<Paint, Motion> {
+    row(skin: ChargeButtonSkin, a11y_label: "Charge shield") as export part trigger: Skin<Paint, Motion> {
         on press => emit self::activate()
         rich_text(rich([span("Tap ", color: $hud.ink), span("to charge", color: $hud.accent)]), selectable: false)
     }

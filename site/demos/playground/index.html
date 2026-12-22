@@ -38,6 +38,7 @@
         <optgroup id="gallery-presets" label="Gallery stories"></optgroup>
       </select>
       <button class="btn btn-sm" id="apply" type="button" disabled>Apply patch</button>
+      <button class="btn btn-sm" id="reset-preset" type="button">Reset</button>
       <button class="btn btn-sm" id="share" type="button">Share link</button>
       <span id="source-status" class="inline-status" role="status"></span>
     </div>
@@ -63,6 +64,7 @@
         <div class="pane-toolbar">
           <h2>Live preview</h2>
           <div class="pane-actions">
+            <button class="btn btn-sm" type="button" id="rtl" aria-pressed="false">RTL</button>
             <button class="btn btn-sm" type="button" id="viewport" aria-pressed="false">Mobile viewport</button>
             <button class="btn btn-sm" type="button" id="backend-toggle" disabled>WebGPU ⇄ Canvas2D</button>
           </div>

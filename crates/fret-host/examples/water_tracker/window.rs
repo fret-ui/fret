@@ -174,6 +174,9 @@ impl Live {
                         .set_reduced_motion(prefers_reduced_motion());
                 }
                 self.tracker.dispatch(InputEvent::WindowFocus(focused))?;
+                if !self.occluded && self.next_redraw.is_none() {
+                    self.window.request_redraw();
+                }
             }
             WindowEvent::PointerMoved {
                 position,
@@ -185,6 +188,9 @@ impl Live {
                 let delta = [point[0] - previous[0], point[1] - previous[1]];
                 self.tracker
                     .dispatch(PointerPhase::Move(delta).at(PointerId::Mouse, point))?;
+                if !self.occluded && self.tracker.tree.reduced_motion() {
+                    self.window.request_redraw();
+                }
             }
             WindowEvent::PointerLeft {
                 kind: PointerKind::Mouse,
@@ -194,6 +200,9 @@ impl Live {
                 self.tracker.dispatch(InputEvent::PointerLeave {
                     id: PointerId::Mouse,
                 })?;
+                if !self.occluded && self.tracker.tree.reduced_motion() {
+                    self.window.request_redraw();
+                }
             }
             WindowEvent::PointerButton {
                 state,
@@ -209,6 +218,9 @@ impl Live {
                     PointerPhase::Up(PointerButton::Primary)
                 };
                 self.tracker.dispatch(phase.at(PointerId::Mouse, point))?;
+                if !self.occluded && self.tracker.tree.reduced_motion() {
+                    self.window.request_redraw();
+                }
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -227,6 +239,9 @@ impl Live {
                 });
                 if let Some(error) = error {
                     return Err(error);
+                }
+                if !self.occluded && self.tracker.tree.reduced_motion() {
+                    self.window.request_redraw();
                 }
             }
             _ => {}
@@ -297,7 +312,7 @@ impl Live {
         if suboptimal {
             self.configure(physical);
         }
-        self.schedule(Some(next));
+        self.schedule(next_deadline(self.tracker.tree.reduced_motion(), next));
         Ok(())
     }
 
@@ -308,4 +323,8 @@ impl Live {
             .surface
             .configure(&self.graphics.gpu.device, &self.graphics.config);
     }
+}
+
+pub(super) fn next_deadline(reduced_motion: bool, next: Instant) -> Option<Instant> {
+    (!reduced_motion).then_some(next)
 }

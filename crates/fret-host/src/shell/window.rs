@@ -503,22 +503,33 @@ impl NativeWindow {
     }
 
     #[cfg(target_os = "windows")]
-    pub(super) fn modal_deadline(&self) -> Option<Instant> {
-        if self.retiring || self.occluded || self.coordinates.pixels.contains(&0) {
+    pub(super) fn modal_deadline(&self, timer_deadline: Option<Instant>) -> Option<Instant> {
+        if self.retiring
+            || self.occluded
+            || self.coordinates.pixels.contains(&0)
+            || self.window.is_minimized() == Some(true)
+        {
             return None;
         }
         #[cfg(feature = "backend-wgpu")]
         if !self.has_cpu_presenter() {
-            return self.pacing.ready_deadline().filter(|_| {
-                !self.surface_schedule.configuration_rejected
-                    && self.surface_schedule.retry_at.is_none()
-                    && self.window.is_minimized() != Some(true)
-            });
+            if self.surface_schedule.configuration_rejected {
+                return None;
+            }
+            if let Some(retry_at) = self.surface_schedule.retry_at {
+                return Some(retry_at);
+            }
+            return self
+                .pacing
+                .ready_deadline()
+                .into_iter()
+                .chain(timer_deadline)
+                .min();
         }
         #[cfg(feature = "backend-cpu")]
-        return self.sim_frame_at;
+        return self.sim_frame_at.into_iter().chain(timer_deadline).min();
         #[cfg(not(feature = "backend-cpu"))]
-        None
+        timer_deadline
     }
 
     pub(super) fn redraw_on_move(&mut self, now: Instant, timer_due: bool) {
@@ -528,9 +539,11 @@ impl NativeWindow {
         }
         #[cfg(feature = "backend-wgpu")]
         if !self.has_cpu_presenter() {
-            if self.surface_schedule.configuration_rejected
-                || self.surface_schedule.retry_at.is_some()
-            {
+            if self.surface_schedule.configuration_rejected {
+                return;
+            }
+            if self.surface_schedule.retry_at.is_some() {
+                let _ = self.surface_wake(now);
                 return;
             }
             if self.pacing.promote_due(now) {

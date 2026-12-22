@@ -178,3 +178,78 @@ fn options_publish_selection_and_skip_disabled_items() {
     panel.activate("Primary", false);
     panel.target("Primary (selected)");
 }
+
+#[test]
+fn recipe_triggers_project_focus_outline_and_immediate_press_fill() {
+    for (entry, label) in [
+        ("SettingsScreen", "Toggle export history"),
+        ("SettingsScreen", "Save settings"),
+        ("ChargeHud", "Charge shield"),
+    ] {
+        let mut panel = Panel::new(RECIPES, entry);
+        panel
+            .tree
+            .layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
+        let root = panel.mount.root();
+        let target = panel.target(label);
+        let resting_bg = panel.tree.style(target).unwrap().background;
+
+        panel.base.dispatch(
+            &mut panel.tree,
+            &mut panel.store,
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Tab, Default::default()),
+                repeat: false,
+            },
+            Default::default(),
+        );
+        assert!(panel.tree.set_focus_in(root, target));
+        let _ = panel
+            .store
+            .publish_frame(&mut panel.tree, [&mut panel.mount])
+            .unwrap();
+        panel
+            .base
+            .flush(&mut panel.tree, &mut panel.store, &mut panel.mount)
+            .unwrap();
+        let focused = panel.tree.style(target).unwrap();
+        assert!(
+            focused
+                .decoration
+                .as_ref()
+                .is_some_and(|d| d.ring_width > 0.0),
+            "{entry} / {label} should project a visible focus outline"
+        );
+
+        let bounds = panel.tree.bounds(target).unwrap();
+        let point = [
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.5,
+        ];
+        panel.base.dispatch(
+            &mut panel.tree,
+            &mut panel.store,
+            root,
+            InputEvent::PointerDown {
+                id: PointerId::Mouse,
+                point,
+                button: PointerButton::Primary,
+            },
+            Default::default(),
+        );
+        let _ = panel
+            .store
+            .publish_frame(&mut panel.tree, [&mut panel.mount])
+            .unwrap();
+        panel
+            .base
+            .flush(&mut panel.tree, &mut panel.store, &mut panel.mount)
+            .unwrap();
+        let pressed_bg = panel.tree.style(target).unwrap().background;
+        assert_ne!(
+            pressed_bg, resting_bg,
+            "{entry} / {label} should change fill immediately on press"
+        );
+    }
+}

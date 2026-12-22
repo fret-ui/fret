@@ -214,7 +214,7 @@ async function main() {
 
   let incoming;
   try { incoming = await sharedCode(); } catch (error) { showError(status, error); }
-  const resume = !gallery.has(storyKey) && saved?.preset === preset.value && typeof saved.code === 'string';
+  const resume = saved?.preset === preset.value && typeof saved.code === 'string';
   const initial = incoming ?? (resume ? saved.code : await loadPreset(preset.value));
   source.value = initial;
   highlight([], []);
@@ -279,7 +279,7 @@ async function main() {
     }
   });
   apply.addEventListener('click', update);
-  preset.addEventListener('change', async () => {
+  const reloadOfficialPreset = async () => {
     const generation = ++loadGeneration;
     try {
       const text = await loadPreset(preset.value);
@@ -300,7 +300,9 @@ async function main() {
       syncGuards();
       update();
     } catch (error) { showError(status, error); }
-  });
+  };
+  preset.addEventListener('change', reloadOfficialPreset);
+  document.querySelector('#reset-preset').addEventListener('click', reloadOfficialPreset);
   document.querySelector('#share').addEventListener('click', () => share().catch((error) => showError(status, error)));
   document.querySelector('#viewport').addEventListener('click', (event) => {
     const mobile = document.querySelector('#preview-area').toggleAttribute('data-mobile');

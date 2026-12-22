@@ -448,20 +448,28 @@ impl<A: HostApp> Driver<A> {
                     }
                     self.app.on_error(id, &error.to_string());
                 }
-                // A deferred GPU paint or software simulation may have been
-                // scheduled inside the native move loop, before any wait hook.
+                // A deferred GPU paint, surface retry, software simulation, or
+                // one-shot control timer may have been scheduled inside the
+                // native move loop, before any wait hook.
                 #[cfg(target_os = "windows")]
                 if !self.session.gpu_is_lost()
                     && let Some(window) = self.session.windows.get(&id)
                 {
+                    let (_, timer_deadline) = super::redraw::window_control_timer(
+                        id,
+                        window.pending.or(window.active),
+                        self.session.dock.as_deref(),
+                        &self.session.surfaces,
+                        Instant::now(),
+                    );
                     self.session
                         .modal_redraw
-                        .schedule(&window.window, window.modal_deadline());
+                        .schedule(&window.window, window.modal_deadline(timer_deadline));
                 }
             }
             WindowEvent::Moved(position) => {
                 notify_window_moved(&mut self.app, id, position, window.coordinates);
-                let (timer_due, _) = super::redraw::window_control_timer(
+                let (timer_due, timer_deadline) = super::redraw::window_control_timer(
                     id,
                     window.pending.or(window.active),
                     self.session.dock.as_deref(),
@@ -472,7 +480,7 @@ impl<A: HostApp> Driver<A> {
                 #[cfg(target_os = "windows")]
                 self.session
                     .modal_redraw
-                    .schedule(&window.window, window.modal_deadline());
+                    .schedule(&window.window, window.modal_deadline(timer_deadline));
                 self.session.record_dock_window_placement(id);
                 self.sync_popups(event_loop, id);
             }
@@ -481,9 +489,18 @@ impl<A: HostApp> Driver<A> {
                 if let Some(window) = live_window(&mut self.session.windows, id) {
                     window.resize(size, limit);
                     #[cfg(target_os = "windows")]
-                    self.session
-                        .modal_redraw
-                        .schedule(&window.window, window.modal_deadline());
+                    {
+                        let (_, timer_deadline) = super::redraw::window_control_timer(
+                            id,
+                            window.pending.or(window.active),
+                            self.session.dock.as_deref(),
+                            &self.session.surfaces,
+                            now,
+                        );
+                        self.session
+                            .modal_redraw
+                            .schedule(&window.window, window.modal_deadline(timer_deadline));
+                    }
                 }
                 if size.width != 0 && size.height != 0 {
                     self.session.record_dock_window_placement(id);

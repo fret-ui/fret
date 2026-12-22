@@ -1,4 +1,5 @@
 //! Validate the browser modules on the host side of the compiler boundary.
+#![cfg(not(target_arch = "wasm32"))]
 mod host;
 
 use fret_base::CONTROL_TAGS;
