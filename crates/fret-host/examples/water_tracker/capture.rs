@@ -9,10 +9,11 @@ use super::{
 };
 
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
+pub const OUTPUT: [u32; 2] = [SIZE[0] * 2, SIZE[1] * 2];
 pub const SURFACE: UiSurface = UiSurface::Offscreen {
     width: SIZE[0] as f32,
     height: SIZE[1] as f32,
-    scale_factor: 1.0,
+    scale_factor: 2.0,
 };
 
 pub fn capture(dir: &Path) -> Result<()> {
@@ -27,46 +28,63 @@ pub fn capture(dir: &Path) -> Result<()> {
         info.name, info.backend
     );
     let mut gpu = Gpu::new(&adapter, CAPTURE_FORMAT)?;
-    let mut tracker = Tracker::new()?;
+    let mut tracker = Tracker::with_pond(super::Pond::at_doses(4))?;
     fs::create_dir_all(dir)?;
 
     tracker.frame(SURFACE, Duration::ZERO)?;
-    let initial = render(&mut gpu, &tracker)?.0;
-    tracker.click("add")?;
-    advance(&mut tracker, 24)?;
-    let pouring = render(&mut gpu, &tracker)?.0;
-    for _ in 0..2 {
-        advance(&mut tracker, 32)?;
-        tracker.click("add")?;
-    }
-    advance(&mut tracker, 72)?;
-    let high_fill = render(&mut gpu, &tracker)?.0;
-
-    let frames = [
-        ("01-initial.png", initial),
-        ("02-pouring.png", pouring),
-        ("03-high-fill.png", high_fill),
-    ];
-    for (name, pixels) in &frames {
-        write_png(&dir.join(name), SIZE, pixels)?;
-    }
-    const GUTTER: usize = 12;
-    let [width, height] = SIZE.map(|n| n as usize);
-    let sheet_size = [
-        width * frames.len() + GUTTER * (frames.len() + 1),
-        height + 2 * GUTTER,
-    ];
-    let mut sheet = [219, 230, 222, 255].repeat(sheet_size[0] * sheet_size[1]);
-    for (index, (_, pixels)) in frames.iter().enumerate() {
-        for (y, row) in pixels.chunks_exact(width * 4).enumerate() {
-            let x = GUTTER + index * (width + GUTTER);
-            let offset = ((y + GUTTER) * sheet_size[0] + x) * 4;
+    let [w, h] = OUTPUT.map(|n| n as usize);
+    let mut sheet = [244, 242, 230, 255].repeat(6 * w * h);
+    let caption = tracker.store.path("water.caption");
+    for (i, (file, title, frames)) in [
+        ("01-pouring.png", "01    Pour", 14),
+        ("02-splash-foam.png", "02    Impact", 45),
+        ("03-slosh-tilt.png", "03    Slosh", 59),
+        ("04-goal-leap.png", "04    Goal reached", 84),
+        ("05-undo-vortex.png", "05    Undo", 19),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 4 {
+            tracker.click("undo")?;
+            advance(&mut tracker, 90)?;
+            tracker.click("undo")?;
+        } else {
+            tracker.click("add")?;
+        }
+        tracker.dispatch(super::InputEvent::PointerLeave {
+            id: super::PointerId::Mouse,
+        })?;
+        advance(&mut tracker, frames)?;
+        if i == 2 {
+            let water = tracker.mount.named_node("water").ok_or("missing water")?;
+            let bounds = tracker.tree.bounds(water).ok_or("missing water layout")?;
+            let point = [
+                bounds.x + 0.4 * bounds.width,
+                bounds.y + 0.75 * bounds.height,
+            ];
+            let delta = [0.075 * bounds.width, 0.08 * bounds.height];
+            tracker
+                .dispatch(super::PointerPhase::Move(delta).at(super::PointerId::Mouse, point))?;
+            advance(&mut tracker, 13)?;
+        }
+        write_png(&dir.join(file), OUTPUT, &render(&mut gpu, &tracker)?.0)?;
+        let _ = tracker.store.set(caption, title.into());
+        tracker.mount.flush(&mut tracker.tree, &mut tracker.store)?;
+        tracker.frame(SURFACE, Duration::ZERO)?;
+        let labeled = render(&mut gpu, &tracker)?.0;
+        let x = (i % 3) * w + (i / 3) * w / 2;
+        for (y, row) in labeled.chunks_exact(4 * w).enumerate() {
+            let offset = 4 * ((i / 3 * h + y) * 3 * w + x);
             sheet[offset..offset + row.len()].copy_from_slice(row);
         }
+        let _ = tracker.store.set(caption, "".into());
+        tracker.mount.flush(&mut tracker.tree, &mut tracker.store)?;
+        advance(&mut tracker, 110)?;
     }
     write_png(
         &dir.join("water_tracker_sheet.png"),
-        sheet_size.map(|n| n as u32),
+        [3 * OUTPUT[0], 2 * OUTPUT[1]],
         &sheet,
     )
 }
@@ -82,8 +100,8 @@ pub fn render(gpu: &mut Gpu, tracker: &Tracker) -> Result<(Vec<u8>, FrameStats)>
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("water_tracker.capture_target"),
         size: wgpu::Extent3d {
-            width: SIZE[0],
-            height: SIZE[1],
+            width: OUTPUT[0],
+            height: OUTPUT[1],
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -98,7 +116,7 @@ pub fn render(gpu: &mut Gpu, tracker: &Tracker) -> Result<(Vec<u8>, FrameStats)>
         ..Default::default()
     });
     let stats = gpu.draw(tracker, &view, SURFACE)?;
-    let readback = Rgba8Readback::new(SIZE, &gpu.device.limits())?;
+    let readback = Rgba8Readback::new(OUTPUT, &gpu.device.limits())?;
     let encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

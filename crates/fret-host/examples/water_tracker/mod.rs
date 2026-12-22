@@ -27,9 +27,10 @@ pub use window::run;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SIZE: [u32; 2] = [496, 644];
+const SIZE: [u32; 2] = [528, 528];
 const ART: TextureId = TextureId(1);
 const SILHOUETTE: TextureId = TextureId(2);
+const FOREGROUND: TextureId = TextureId(3);
 
 struct Tracker {
     tree: UiTree,
@@ -50,11 +51,14 @@ struct Tracker {
 
 impl Tracker {
     fn new() -> Result<Self> {
+        Self::with_pond(Pond::new())
+    }
+
+    fn with_pond(pond: Pond) -> Result<Self> {
         let source = parse_blueprint_with_tags(include_str!("scene.fret"), CONTROL_TAGS)?;
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         let mut base = BaseRuntime::default();
-        let pond = Pond::new();
         let amount = store.path("water.amount");
         let progress = store.path("water.goal_progress");
         let full = store.path("water.full");
@@ -68,6 +72,7 @@ impl Tracker {
         )?;
         for (name, texture) in [
             ("water", ART),
+            ("foreground", FOREGROUND),
             ("dry_mask", SILHOUETTE),
             ("wet_mask", SILHOUETTE),
         ] {
@@ -113,17 +118,17 @@ impl Tracker {
     fn publish_volume(&mut self) -> Result<()> {
         let count = self.pond.doses;
         let centiliters = count * 25;
-        let progress = (count * 100 + DOSES_AT_GOAL / 2) / DOSES_AT_GOAL;
+        let remaining = DOSES_AT_GOAL - count;
         let _ = self.store.set(
             self.amount,
             format!("{}.{:02}", centiliters / 100, centiliters % 100).into(),
         );
         let _ = self.store.set(
             self.progress,
-            if count == DOSES_AT_GOAL {
-                "Daily goal reached".into()
-            } else {
-                format!("{progress}% of 2 L goal").into()
+            match remaining {
+                0 => "Goal reached".into(),
+                1 => "1 glass to go".into(),
+                n => format!("{n} glasses to go").into(),
             },
         );
         let _ = self.store.set(self.full, (count == DOSES_AT_GOAL).into());
@@ -134,6 +139,19 @@ impl Tracker {
 
     fn dispatch(&mut self, event: InputEvent) -> Result<InputResponse> {
         let root = self.root();
+        if let InputEvent::PointerMove { point, delta, .. } = &event
+            && let Some(bounds) = self
+                .mount
+                .named_node("water")
+                .and_then(|id| self.tree.bounds(id))
+        {
+            self.pond.stir(
+                (point[0] - bounds.x) / bounds.width,
+                (point[1] - bounds.y) / bounds.height,
+                delta[0] / bounds.width,
+                delta[1] / bounds.height,
+            );
+        }
         let response = self.base.dispatch(
             &mut self.tree,
             &mut self.store,
@@ -195,10 +213,10 @@ impl Tracker {
         }
 
         self.pond.advance(dt);
-        let (bob, tilt) = self.pond.odometer_motion();
+        let (line, tilt) = self.pond.odometer_motion();
         for node in self.odometers {
             self.tree.node_mut(node)?.set_transform(Transform2d {
-                translate: [0.0, bob],
+                translate: [27.0, line * 420.0 - 54.0],
                 rotation: tilt,
                 ..Default::default()
             })?;

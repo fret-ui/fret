@@ -1,6 +1,6 @@
 use super::{
-    DOSES_AT_GOAL, SILHOUETTE, SIZE, Tracker,
-    capture::{STEP, SURFACE, render},
+    DOSES_AT_GOAL, Pond, SILHOUETTE, Tracker,
+    capture::{OUTPUT, STEP, SURFACE, render},
     gpu::{CAPTURE_FORMAT, Gpu},
     pond::SIDE,
 };
@@ -15,6 +15,9 @@ fn controls_change_the_volume_and_excite_the_wave() {
     assert_eq!(tracker.pond.wave_energy(), 0.0);
     tracker.click("add").unwrap();
     assert_eq!(tracker.pond.doses, 6);
+    for _ in 0..16 {
+        tracker.frame(SURFACE, STEP).unwrap();
+    }
     assert!(tracker.pond.wave_energy() > 0.0);
     for _ in 0..35 {
         tracker.frame(SURFACE, STEP).unwrap();
@@ -34,10 +37,38 @@ fn controls_change_the_volume_and_excite_the_wave() {
 }
 
 #[test]
+fn keyboard_focus_and_activation_follow_header_order() {
+    use fret_core::{InputEvent, KeyCode, KeyStroke};
+    let mut tracker = Tracker::new().unwrap();
+    tracker.frame(SURFACE, STEP).unwrap();
+    fn press(tracker: &mut Tracker, key: KeyCode) {
+        let stroke = KeyStroke::logical(key, Default::default());
+        tracker
+            .dispatch(InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            })
+            .unwrap();
+        tracker.dispatch(InputEvent::KeyUp { stroke }).unwrap();
+        tracker.frame(SURFACE, STEP).unwrap();
+    }
+    press(&mut tracker, KeyCode::Tab);
+    assert_eq!(tracker.tree.focused(), tracker.mount.named_node("undo"));
+    press(&mut tracker, KeyCode::Space);
+    assert_eq!(tracker.pond.doses, 4);
+    press(&mut tracker, KeyCode::Tab);
+    assert_eq!(tracker.tree.focused(), tracker.mount.named_node("add"));
+    press(&mut tracker, KeyCode::Enter);
+    assert_eq!(tracker.pond.doses, 5);
+}
+
+#[test]
 fn animated_paint_reuses_its_storage_after_warmup() {
     let mut tracker = Tracker::new().unwrap();
     tracker.frame(SURFACE, STEP).unwrap();
-    tracker.click("add").unwrap();
+    for _ in 0..3 {
+        tracker.click("add").unwrap();
+    }
     for _ in 0..12 {
         tracker.frame(SURFACE, STEP).unwrap();
     }
@@ -99,7 +130,7 @@ fn gpu_frame_has_nearest_water_and_balanced_ink_masks() {
     );
     let mut gpu = Gpu::new(&adapter, CAPTURE_FORMAT).unwrap();
     let (pixels, stats) = render(&mut gpu, &tracker).unwrap();
-    assert_eq!(pixels.len(), (SIZE[0] * SIZE[1] * 4) as usize);
+    assert_eq!(pixels.len(), (OUTPUT[0] * OUTPUT[1] * 4) as usize);
     assert!(stats.glyph_instances > 0 && stats.draw_calls > 3);
     assert!(stats.layer_pass_count >= 4 && stats.external_textures >= 3);
 
@@ -110,42 +141,197 @@ fn gpu_frame_has_nearest_water_and_balanced_ink_masks() {
     }
     let (pixels, _) = render(&mut gpu, &tracker).unwrap();
     assert!(assert_waterline(&tracker, &pixels) < initial);
+
+    for _ in 0..2 {
+        tracker.click("add").unwrap();
+    }
+    for _ in 0..84 {
+        tracker.frame(SURFACE, STEP).unwrap();
+    }
+    let pill = tracker
+        .tree
+        .bounds(tracker.mount.named_node("add").unwrap())
+        .unwrap();
+    let (pixels, _) = render(&mut gpu, &tracker).unwrap();
+    let scale = SURFACE.scale_factor();
+    let width = OUTPUT[0] as usize;
+    let mut orange = 0;
+    for y in (pill.y * scale) as usize..((pill.y + pill.height) * scale) as usize {
+        for x in (pill.x * scale) as usize..((pill.x + pill.width) * scale) as usize {
+            let i = (y * width + x) * 4;
+            if pixels[i..i + 4] == [255, 95, 43, 255] {
+                orange += 1;
+            }
+        }
+    }
+    assert!(orange > 500, "the koi must paint over the pill");
 }
 
 fn assert_waterline(tracker: &Tracker, pixels: &[u8]) -> usize {
     let art = tracker.mount.named_node("water").unwrap();
     let bounds = tracker.tree.bounds(art).unwrap();
-    let left = bounds.x.round() as usize;
-    let top = bounds.y.round() as usize;
-    let edge = |x: usize| {
-        let column = (x - left) / 4;
-        let row = (0..SIDE)
-            .find(|&y| tracker.pond.silhouette[(y * SIDE + column) * 4 + 3] == 255)
-            .unwrap();
-        top + row * 4
-    };
+    let scale = SURFACE.scale_factor();
+    let left = (bounds.x * scale) as usize;
+    let top = (bounds.y * scale) as usize;
+    let cell = bounds.width * scale / SIDE as f32;
     let pixel = |x, y| -> [u8; 4] {
-        let offset = (y * SIZE[0] as usize + x) * 4;
+        let offset = (y * OUTPUT[0] as usize + x) * 4;
         pixels[offset..offset + 4].try_into().unwrap()
     };
-    let x = left + 33;
-    let y = edge(x);
-    let dry = pixel(x, y - 1);
-    let crest = pixel(x, y);
-    assert_eq!(crest, pixel(x, y + 3));
-    assert!(
-        dry[0] > crest[0] + 60,
-        "crisp waterline at ({x}, {y}): {dry:?} / {crest:?}"
-    );
+    let x = left + (3.5 * cell) as usize;
+    let first_wet = wet_row(&tracker.pond, 3);
+    let y = top + ((first_wet - 1) as f32 * cell).round() as usize;
+    assert_eq!(pixel(x, y - 2), [245, 216, 73, 255]);
+    assert_eq!(pixel(x, y + 1), [255; 4]);
+    assert_eq!(pixel(x, y + 8), [255; 4]);
+    assert!(pixel(x, y + 12)[0] < 200);
 
-    // The scale's vertical stroke changes ink on that same texel boundary.
-    let x = left + 392;
-    let y = edge(x);
-    let dark = pixel(x, y - 1);
-    let light = pixel(x, y);
-    assert!(
-        dark[0] < 40 && light[0] > 240,
-        "split ink at ({x}, {y}): {dark:?} / {light:?}"
-    );
+    // Count digit strokes that switch ink exactly where the binary mask switches.
+    let split = (7..43)
+        .filter(|&col| {
+            let x = left + ((col as f32 + 0.5) * cell) as usize;
+            let y = top + (wet_row(&tracker.pond, col) as f32 * cell).round() as usize;
+            pixel(x, y - 2) == [8, 27, 75, 255] && pixel(x, y + 1) == [245, 216, 73, 255]
+        })
+        .count();
+    assert!(split >= 4, "only {split} columns of split ink");
     y
+}
+
+fn wet_row(pond: &Pond, x: usize) -> usize {
+    (0..SIDE)
+        .find(|&y| pond.silhouette[(y * SIDE + x) * 4 + 3] == 255)
+        .unwrap_or(SIDE)
+}
+
+fn advance(pond: &mut Pond, frames: usize) {
+    for _ in 0..frames {
+        pond.advance(STEP);
+    }
+}
+
+#[test]
+fn pointer_stirs_only_in_water_and_the_readout_settles() {
+    use fret_core::{PointerId, input::PointerPhase};
+    let mut tracker = Tracker::new().unwrap();
+    tracker.frame(SURFACE, STEP).unwrap();
+    let movement = |at| PointerPhase::Move([43.0, 6.0]).at(PointerId::Mouse, at);
+    tracker.dispatch(movement([250.0, 180.0])).unwrap();
+    tracker.dispatch(movement([30.0, 400.0])).unwrap();
+    assert_eq!(tracker.pond.wave_energy(), 0.0);
+    tracker.dispatch(movement([230.0, 400.0])).unwrap();
+    let pond = &mut tracker.pond;
+    assert!(pond.wave_energy() > 0.0);
+    advance(pond, 13);
+    let (_, tilt) = pond.odometer_motion();
+    assert!((8.0..=14.0).contains(&tilt.to_degrees().abs()), "{tilt}");
+    advance(pond, 360);
+    let (line, tilt) = pond.odometer_motion();
+    assert!(tilt.abs() < 0.001);
+    assert!((line * SIDE as f32 - 47.5).abs() < 0.05);
+}
+
+#[test]
+fn pour_begins_at_the_pill_and_aerates_below_the_crest() {
+    let mut pond = Pond::new();
+    pond.pour();
+    advance(&mut pond, 14);
+    let pixel = |x, y| pond.pixels[(y * SIDE + x) * 4 + 3];
+    assert_eq!(pixel(60, 13), 0);
+    assert_eq!(pixel(60, 14), 255);
+    assert_eq!(pixel(60, 30), 255);
+    advance(&mut pond, 31);
+    let edge = wet_row(&pond, 60);
+    let plume = pond.pixels[edge * SIDE * 4..(edge + 16) * SIDE * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied();
+    assert!(plume.clone().any(|rgba| rgba == [255; 4]));
+    assert!(plume.filter(|rgba| *rgba == [184, 240, 255, 255]).count() > 10);
+    assert!(pond.foreground.iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn undo_carves_a_deep_funnel_then_rebounds_and_clears() {
+    let mut pond = Pond::at_doses(7);
+    pond.undo();
+    advance(&mut pond, 19);
+    assert!(wet_row(&pond, 60) > wet_row(&pond, 49) + 25);
+    assert_eq!(pond.pixels[(64 * SIDE + 60) * 4 + 3], 0);
+    advance(&mut pond, 22);
+    assert!(wet_row(&pond, 60) < 46);
+    assert!(pond.wave_energy() > 0.5);
+    advance(&mut pond, 300);
+    assert!(pond.wave_energy() < 0.001);
+    assert_eq!(wet_row(&pond, 60), 42);
+}
+
+#[test]
+fn goal_leap_crosses_the_pill_and_lands_with_an_impulse() {
+    let mut pond = Pond::at_doses(7);
+    pond.pour();
+    advance(&mut pond, 84);
+    assert!((pond.odometer_motion().0 * SIDE as f32 - 28.0).abs() < 2.0);
+    let fish = pond
+        .foreground
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(i, p)| {
+            (47..74).contains(&(i % SIDE))
+                && (6..15).contains(&(i / SIDE))
+                && *p == [255, 95, 43, 255]
+        })
+        .count();
+    assert!(fish > 10);
+    advance(&mut pond, 20);
+    let before = pond.wave_energy();
+    advance(&mut pond, 2);
+    assert!(pond.wave_energy() > before + 0.5);
+    assert!(pond.foreground.iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn rapid_undo_cancels_the_leap_and_the_last_glass_drains_cleanly() {
+    let mut pond = Pond::at_doses(7);
+    pond.pour();
+    advance(&mut pond, 84);
+    assert!(pond.foreground.iter().any(|&byte| byte != 0));
+    for _ in 0..DOSES_AT_GOAL {
+        assert!(pond.undo());
+        advance(&mut pond, 1);
+        assert!(pond.foreground.iter().all(|&byte| byte == 0));
+    }
+    advance(&mut pond, 130);
+    assert!(pond.silhouette.iter().all(|&byte| byte == 0));
+    assert!(pond.pixels.iter().all(|&byte| byte == 0));
+    assert_eq!(pond.odometer_motion().1, 0.0);
+    assert!(pond.pour());
+    advance(&mut pond, 360);
+    assert_eq!(wet_row(&pond, 30), 75);
+}
+
+#[test]
+fn repeated_simulation_cycles_reuse_all_buffers() {
+    let mut pond = Pond::at_doses(7);
+    advance(&mut pond, 3);
+    let start = std::time::Instant::now();
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..12 {
+            pond.pour();
+            advance(&mut pond, 120);
+            pond.undo();
+            pond.stir(0.25, 0.85, 0.11, 0.05);
+            advance(&mut pond, 60);
+            std::hint::black_box(&pond);
+        }
+    });
+    eprintln!(
+        "Mean CPU simulation and raster time: {:?}",
+        start.elapsed() / (12 * 180)
+    );
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
 }

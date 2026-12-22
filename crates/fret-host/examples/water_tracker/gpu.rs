@@ -4,7 +4,7 @@ use fret_wgpu::{
     UiPassState, UiRenderPass, WgpuUiRenderer,
 };
 
-use super::{ART, Result, SILHOUETTE, Tracker, pond::SIDE};
+use super::{ART, FOREGROUND, Result, SILHOUETTE, Tracker, pond::SIDE};
 
 pub const CAPTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const EXTENT: wgpu::Extent3d = wgpu::Extent3d {
@@ -20,6 +20,7 @@ pub struct Gpu {
     pass: UiPassState,
     target: PassTargetKey,
     art: wgpu::Texture,
+    foreground: wgpu::Texture,
     silhouette: wgpu::Texture,
 }
 
@@ -33,11 +34,16 @@ impl Gpu {
         let mut renderer = WgpuUiRenderer::new(&device, adapter)?;
         let art = create_texture(&device, "water_tracker.art");
         let silhouette = create_texture(&device, "water_tracker.silhouette");
+        let foreground = create_texture(&device, "water_tracker.foreground");
         let nearest = TextureSamplerDesc::LINEAR.with(|sampler| {
             sampler.min_filter = wgpu::FilterMode::Nearest;
             sampler.mag_filter = wgpu::FilterMode::Nearest;
         });
-        for (id, texture) in [(ART, &art), (SILHOUETTE, &silhouette)] {
+        for (id, texture) in [
+            (ART, &art),
+            (FOREGROUND, &foreground),
+            (SILHOUETTE, &silhouette),
+        ] {
             // The sRGB view decodes RGB in hardware. The mask's alpha remains binary.
             renderer.register_external_texture(
                 id,
@@ -61,6 +67,7 @@ impl Gpu {
             pass,
             target: PassTargetKey::new(format),
             art,
+            foreground,
             silhouette,
         })
     }
@@ -73,6 +80,11 @@ impl Gpu {
     ) -> Result<FrameStats> {
         for (id, texture, pixels) in [
             (ART, &self.art, tracker.pond.pixels.as_ref()),
+            (
+                FOREGROUND,
+                &self.foreground,
+                tracker.pond.foreground.as_ref(),
+            ),
             (
                 SILHOUETTE,
                 &self.silhouette,
