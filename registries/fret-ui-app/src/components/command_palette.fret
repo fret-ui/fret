@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, AppControl } from "./button.fret"
+import { AppTextSkin, AppControl, CloseButtonSkin } from "./button.fret"
 
 import { FieldSkin } from "./field.fret"
 
@@ -179,7 +179,7 @@ component CommandPaletteSurface(
             col(
                 key: "command_palette_panel",
                 h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)),
-                w: clamp(0dp, 416dp, 100vw),
+                w: clamp(0dp, 416dp, max(0dp, 100vw - 24dp)),
                 skin: CommandPaletteModalSkin,
                 gap: $AppTokens.space.sm,
                 a11y_label: title,
@@ -214,9 +214,12 @@ component CommandPalettePanel(
     row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
         text(title, w: 1fr, skin: OverlayTitleSkin, selectable: false)
         if show_close {
-            frame(key: "command_palette_close", skin: AppControl, a11y_label: close_label)
-                as export part close: Skin<Paint> {
-                Icon(glyph: $Icons.close, color: $AppTokens.text.secondary, a11y: .decorative)
+            frame(
+                key: "command_palette_close",
+                skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+                a11y_label: close_label,
+            ) as export part close: Skin<Paint> {
+                Icon(glyph: $Icons.close, size: 14dp, color: null, a11y: .decorative)
             }
         }
     }

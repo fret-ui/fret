@@ -391,3 +391,79 @@ fn specimen_review() {
         save(&tester, size, &format!("app-specimen-{theme}"));
     }
 }
+
+#[test]
+fn enterprise_dashboard_captures() {
+    use crate::enterprise_dashboard as dashboard;
+    use fret_core::layout::Direction;
+    use fret_render::BatchBreakReason;
+
+    let Some(dir) = std::env::var_os("FRET_ENTERPRISE_OUT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let dark = dashboard::compile(0);
+    let rows = dashboard::rows();
+    for (name, size, theme, direction) in [
+        ("enterprise-dark", dashboard::SIZE, 0, Direction::Ltr),
+        ("enterprise-light", dashboard::SIZE, 1, Direction::Ltr),
+        ("enterprise-hc", dashboard::SIZE, 2, Direction::Ltr),
+        (
+            "enterprise-nested-dialog",
+            dashboard::SIZE,
+            0,
+            Direction::Ltr,
+        ),
+        ("enterprise-narrow-rtl", [480, 900], 0, Direction::Rtl),
+    ] {
+        let module = if theme == 0 {
+            dark.clone()
+        } else {
+            dashboard::compile(theme)
+        };
+        let mut ui = dashboard::mount(module, size, direction, theme == 2, &rows);
+        let viewport = crate::craft_harness::keyed(&ui, "data_table_viewport");
+        let bounds = crate::craft_harness::required_bounds(&ui, viewport);
+        assert!(
+            bounds.y + bounds.height <= size[1] as f32,
+            "{name}: table {bounds:?}"
+        );
+        if name == "enterprise-nested-dialog" {
+            dashboard::open_editor(&mut ui);
+        }
+        let mut capture = capture_gpu(&ui, size).unwrap();
+        for _ in 0..8 {
+            if capture.stats.deferred_glyph_rasters == 0 {
+                break;
+            }
+            capture = capture_gpu(&ui, size).unwrap();
+        }
+        assert_eq!(
+            capture.stats.deferred_glyph_rasters, 0,
+            "{name} glyph atlas"
+        );
+        let pipeline_breaks = capture
+            .stats
+            .batch_breaks
+            .count(BatchBreakReason::PipelineKind);
+        assert_ne!(
+            capture.adapter.device_type,
+            fret_test::golden::wgpu::DeviceType::Cpu
+        );
+        assert!(capture.stats.glyph_instances > 0);
+        assert!(capture.stats.draw_calls > 0 && capture.stats.draw_calls < 64);
+        assert!(pipeline_breaks < 32);
+        eprintln!(
+            "enterprise capture={name} size={}x{} gpu={} backend={:?} draw_calls={} pipeline_kind_breaks={pipeline_breaks}",
+            size[0],
+            size[1],
+            capture.adapter.name,
+            capture.adapter.backend,
+            capture.stats.draw_calls
+        );
+        capture
+            .image
+            .save_png(&dir.join(format!("{name}.png")))
+            .unwrap();
+    }
+}

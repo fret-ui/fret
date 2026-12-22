@@ -76,11 +76,13 @@ component ResourceTrack(
         ) as export part shield: Skin<Paint> {
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
+        slot track_overlay {}
     }
 }
 
 /// With no authored sample, project the four full-width fills through GameHudMount before painting.
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
+/// Fill track_overlay with paint-only effects clipped to the track above the fills.
 export component ResourceBar(
     label: String = "",
     readout: String = "",
@@ -128,6 +130,9 @@ export component ResourceBar(
             export part current = current: Skin<Paint>
             export part preview = preview: Skin<Paint>
             export part shield = shield: Skin<Paint>
+            fill track_overlay {
+                slot track_overlay {}
+            }
         }
     }
 }

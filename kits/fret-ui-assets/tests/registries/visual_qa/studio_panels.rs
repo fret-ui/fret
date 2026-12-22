@@ -783,7 +783,16 @@ export component Scene() {
  }
 }"#;
     let mut ui = SceneBuilder::new(source, [528, 304]).store(store).mount();
-    let samples = parts(&ui, "sample").collect::<Vec<_>>();
+    let samples = ui
+        .find_all(&Finder::Role(SemanticsRole::Button))
+        .into_iter()
+        .filter(|&node| {
+            ui.tree
+                .authored_semantics(node)
+                .and_then(|s| s.label.as_deref())
+                .is_some_and(|label| label.starts_with('#'))
+        })
+        .collect::<Vec<_>>();
     assert_eq!(samples.len(), 47);
     assert_eq!(parts(&ui, "threshold").count(), 2);
     assert_eq!(parts(&ui, "span").count(), 5);
@@ -986,10 +995,21 @@ fn workspace_profiler_pressed_contrast_and_maximum_frame() {
             [295, 400],
             theme,
         );
-        let sample = part(&ui, "sample");
+        let caption = "#18446744073709551615   12345.67 ms";
+        let readout = keyed(&ui, "frame_sample_readout");
+        assert!(
+            matches!(ui.tree.text_content(readout), Some(fret_core::text::TextContent::Plain(text)) if text == caption)
+        );
+        let sample = only(
+            &ui,
+            Finder::Label(caption).and(Finder::Role(SemanticsRole::Button)),
+        );
         ui.hover(&Finder::Id(sample), true).unwrap();
         settle(&mut ui);
-        let tooltip = required_text(&ui, "#18446744073709551615   12345.67 ms");
+        let tooltip = keyed(&ui, "frame_sample_tooltip");
+        assert!(
+            matches!(ui.tree.text_content(tooltip), Some(fret_core::text::TextContent::Plain(text)) if text == caption)
+        );
         let plot = visual(&ui, ui.tree.parent(sample).unwrap());
         let bounds = visual(&ui, tooltip);
         assert!(

@@ -251,6 +251,7 @@ export(package) component VectorRow(
                         fill editor {
                             ScrubEditor(
                                 label: f"{label} X",
+                                mixed: is_provided(x) && x == null,
                                 reason: reason,
                                 placeholder: settings.placeholder,
                                 compact: settings.compact,
@@ -270,6 +271,7 @@ export(package) component VectorRow(
                         fill editor {
                             ScrubEditor(
                                 label: f"{label} Y",
+                                mixed: is_provided(y) && y == null,
                                 reason: reason,
                                 placeholder: settings.placeholder,
                                 compact: settings.compact,
@@ -304,6 +306,7 @@ export(package) component VectorRow(
                             fill editor {
                                 ScrubEditor(
                                     label: f"{label} Z",
+                                    mixed: is_provided(z) && z == null,
                                     reason: reason,
                                     placeholder: settings.placeholder,
                                     compact: settings.compact,
@@ -325,6 +328,7 @@ export(package) component VectorRow(
                             fill editor {
                                 ScrubEditor(
                                     label: f"{label} W",
+                                    mixed: is_provided(w_axis) && w_axis == null,
                                     reason: reason,
                                     placeholder: settings.placeholder,
                                     compact: settings.compact,

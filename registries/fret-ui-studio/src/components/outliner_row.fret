@@ -47,7 +47,7 @@ skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
     gap: 0dp
     color: $StudioTokens.text.primary
     border_width: 0px
-    border_start_width: compact ? 0px : 2px
+    border_start_width: 2px
     border_color: #0000
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when (.selected || selected) && !.drop_target {

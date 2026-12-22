@@ -108,6 +108,7 @@ export component AssetReferenceField(
     let detail = accepting ? t("fret-ui-studio-drop-to-assign") : rejecting || incompatible ? (
         reason == "" ? t("fret-ui-studio-incompatible-type") : reason
     ) : mixed || current == .Empty ? "" : reason != "" ? reason : subtitle
+    let diagnostic = detail != "" && (invalid || (reason != "" && !accepting))
     let compact = compact_empty && current == .Empty && !mixed && drag_state == .Idle
     let show_picker = editable && !pending
     let show_reveal = !disabled && !mixed && current == .Assigned && can_reveal
@@ -176,7 +177,7 @@ export component AssetReferenceField(
                         color: ink,
                         selectable: false,
                     ) as export part caption: Skin<Paint, Typography>
-                    if detail != "" {
+                    if detail != "" && !diagnostic {
                         text(
                             detail,
                             w: 1fr,
@@ -189,6 +190,20 @@ export component AssetReferenceField(
                     }
                 }
             }
+        }
+        if diagnostic {
+            text(
+                detail,
+                grid_col: 1,
+                grid_row: 3,
+                col_span: 2,
+                w: 100%,
+                pad_x: $StudioTokens.space.sm,
+                overflow_wrap: .anywhere,
+                font_size: $StudioTokens.font.size_sm,
+                color: invalid ? $StudioTokens.status.danger : $StudioTokens.text.secondary,
+                selectable: true,
+            ) as export part detail: Skin<Paint, Typography>
         }
         if (show_picker && !compact) || show_reveal {
             row(grid_col: 2, grid_row: 1, w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {

@@ -96,17 +96,32 @@ component PickerFocusStroke(radius: Length, ...root: Props<Paint>) {
     }
 }
 
+skin PickerModeSkin(selected: Bool = false) {
+    ...StudioButtonSkin
+    when selected {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+    }
+    when selected && .hover && !.disabled && !.pressed {
+        bg: mix_color($StudioTokens.accent.subtle, $StudioTokens.surface.hover, 0.35)
+    }
+}
+
 export(package) component PickerButton(
     label: String,
     disabled: Bool = false,
-    selected: Bool = false,
+    selected: Bool? = null,
 ) {
     event activate()
 
-    button(skin: StudioButtonSkin, align_y: .center, a11y_label: label, disabled: disabled)
-        as export part action: Skin<Paint> {
+    button(
+        skin: PickerModeSkin(selected: selected == true),
+        align_y: .center,
+        a11y_label: label,
+        aria_pressed: selected,
+        disabled: disabled,
+    ) as export part action: Skin<Paint> {
         on click => emit self::activate()
-        when selected { bg: $StudioTokens.accent.subtle }
         text(
             label,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
@@ -128,6 +143,11 @@ component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
         disabled: disabled,
     ) as export part swatch: Skin<Paint> {
         on click => emit self::choose(swatch.color)
+        when .hover && !.disabled { border_color: $StudioTokens.picker.marker_light }
+        when .pressed && !.disabled {
+            border_color: $StudioTokens.picker.marker_dark
+            outline: { width: 1px, offset: -3px, color: $StudioTokens.picker.marker_light }
+        }
         PickerFocusStroke(radius: $StudioTokens.radius.xs) @visual_from(&swatch, .focus_visible)
     }
 }
@@ -558,7 +578,7 @@ export component ColorPickerPopover(
                         PickerFocusStroke(radius: $StudioTokens.radius.sm)
                             @visual_from(&plane, .focus_visible)
                     }
-                    stack(w: 1fr, h: 12dp) {
+                    stack(w: 1fr, h: 12dp, direction: .ltr) {
                         frame(
                             w: 1fr,
                             h: 12dp,

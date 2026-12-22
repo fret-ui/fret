@@ -60,14 +60,27 @@ export component SplitPanel(
         col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as export part first: Skin<Paint> {
             slot first
         }
-        frame(
+        stack &handle(
             w: vertical ? 1fr : $StudioTokens.border.divider_width,
             h: vertical ? $StudioTokens.border.divider_width : 1fr,
             hit_slop: handle_hit_slop,
             cursor: vertical ? .row_resize : .col_resize,
             a11y_label: label,
             skin: SplitHandleSkin(vertical: vertical),
-        ) as export part handle: Skin<Paint> {}
+        ) as export part handle: Skin<Paint> {
+            frame(
+                w: vertical ? 24dp : $StudioTokens.border.divider_width,
+                h: vertical ? $StudioTokens.border.divider_width : 24dp,
+                anchor: .center,
+                bg: $StudioTokens.text.secondary,
+                hit: .none,
+                a11y: .decorative,
+            ) @visual_from(&handle, .hover, .pressed, .disabled) {
+                when .hover && !.disabled { bg: $StudioTokens.accent.text }
+                when .pressed && !.disabled { bg: $StudioTokens.focus.color }
+                when .disabled { bg: $StudioTokens.border.subtle }
+            }
+        }
         col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as export part second: Skin<Paint> {
             slot second
         }

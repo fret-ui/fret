@@ -1,7 +1,7 @@
 @fret(1)
 import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
-import { attached_buttons } from "./button_group.fret"
+import { attached_buttons, attached_button_orientation } from "./button_group.fret"
 
 import { motion_instant, AppTokens } from "../themes/light.fret"
 
@@ -294,7 +294,7 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
                 }
             }
             when variant == .Destructive || variant == .DestructiveSolid {
-                border_color: $AppTokens.status.danger_on_solid
+                border_color: $AppTokens.text.on_accent
             }
         }
     }
@@ -616,8 +616,11 @@ export component Button(
     let resolved_shortcuts = a11y_keyshortcuts ?? aria_keyshortcuts
     let full_width = block && size != .Icon
     let target_width = app_target($env.pointer_coarse, min_w)
+    consume attached_button_orientation as joined_orientation
     frame(w: full_width ? 100% : clamp(target_width, .fit, .unbounded), ...root)
         as export part surface: Skin<Layout, Paint, Typography> {
+        when joined_orientation == .Horizontal { margin_start: -1px }
+        when joined_orientation == .Vertical { margin_top: -1px }
         if hold_ms == null {
             PressButton(
                 label: label,

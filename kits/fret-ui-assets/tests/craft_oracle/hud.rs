@@ -827,6 +827,30 @@ export component Scene() {{
     }
 }
 #[test]
+fn resource_bar_track_overlay_paints_above_the_fill_inside_the_track() {
+    let source = r##"@fret(1)
+import { ResourceBar } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 12dp, bg: #101010) {
+        ResourceBar(label: "Shield", current: 0.8, w: 180dp) {
+            fill track_overlay {
+                frame(w: 25%, h: 40dp, anchor: .center, bg: #FF00FF, hit: .none, a11y: .decorative)
+            }
+        }
+    }
+}
+"##;
+    let ui = SceneBuilder::new(source, [220, 130]).mount();
+    let track = required_bounds(&ui, keyed(&ui, "hud-resource"));
+    let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+    let x = (track.x + track.width / 2.0) as u32;
+    let y = (track.y + track.height / 2.0) as u32;
+    let magenta = Some([255, 0, 255, 255]);
+    assert_eq!(image.pixel(x, y), magenta);
+    assert_ne!(image.pixel(x, (track.y + track.height).ceil() as u32 + 2), magenta);
+}
+
+#[test]
 fn hud_keybind_capture_uses_controller_activity_in_a_pure_fret_scene() {
     let source = r#"@fret(1)
 import { KeybindCapture } from "@fret_ui/hud_recipes"

@@ -313,3 +313,6 @@ fret-ui-studio-gallery-material-graph = Material graph
 fret-ui-studio-gallery-transform = Transform
 fret-ui-studio-gallery-focal-length = Focal length
 fret-ui-studio-gallery-observatory = Observatory
+
+fret-ui-studio-previous-sample = Previous sample
+fret-ui-studio-next-sample = Next sample

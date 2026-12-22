@@ -326,3 +326,6 @@ fret-ui-studio-gallery-material-graph = Materialgraph
 fret-ui-studio-gallery-transform = Transformation
 fret-ui-studio-gallery-focal-length = Brennweite
 fret-ui-studio-gallery-observatory = Observatorium
+
+fret-ui-studio-previous-sample = Vorherige Messung
+fret-ui-studio-next-sample = Nächste Messung

@@ -58,3 +58,5 @@ mod button_geometry;
 mod collection_feedback;
 mod game_menu;
 mod scroll_feedback;
+
+mod enterprise_dashboard;

@@ -32,6 +32,7 @@ struct LogRun {
     index: Int
     remaining: Int
     repeats: Int = 0
+    selected: Bool = false
 }
 
 fn log_step(
@@ -42,17 +43,20 @@ fn log_step(
     levels: LogLevels,
     run: LogRun,
     step: Int,
+    selected: RowKey?,
+    fallback: Int,
 ) -> LogRun {
     let i = run.index
     run.remaining == 0 || i < 0 || i >= len(rows) ? run : !log_visible(rows[i].level, levels) ? {
+        ...run,
         index: i + step,
         remaining: run.remaining - 1,
-        repeats: run.repeats,
     } : same_log_message(rows[i], entry, metadata_at(metadata, i), current) ? {
         index: i + step,
         remaining: run.remaining - 1,
         repeats: run.repeats + max(1, rows[i].repeats),
-    } : { index: i, remaining: 0, repeats: run.repeats }
+        selected: run.selected || (selected == rows[i].id && (selected != 0u64 || i == fallback)),
+    } : { ...run, remaining: 0 }
 }
 
 // Keep each step in its own expression. A nested fold would exceed the v1
@@ -65,25 +69,27 @@ export(package) component LogScan(
     index: Int,
     step: Int,
     limit: Int,
+    selected: RowKey? = null,
+    fallback: Int = -1,
 ) {
     let current = metadata_at(metadata, index)
     let start: LogRun = { index: index + step, remaining: limit }
-    let s1 = log_step(rows, metadata, entry, current, levels, start, step)
-    let s2 = log_step(rows, metadata, entry, current, levels, s1, step)
-    let s3 = log_step(rows, metadata, entry, current, levels, s2, step)
-    let s4 = log_step(rows, metadata, entry, current, levels, s3, step)
-    let s5 = log_step(rows, metadata, entry, current, levels, s4, step)
-    let s6 = log_step(rows, metadata, entry, current, levels, s5, step)
-    let s7 = log_step(rows, metadata, entry, current, levels, s6, step)
-    let s8 = log_step(rows, metadata, entry, current, levels, s7, step)
-    let s9 = log_step(rows, metadata, entry, current, levels, s8, step)
-    let s10 = log_step(rows, metadata, entry, current, levels, s9, step)
-    let s11 = log_step(rows, metadata, entry, current, levels, s10, step)
-    let s12 = log_step(rows, metadata, entry, current, levels, s11, step)
-    let s13 = log_step(rows, metadata, entry, current, levels, s12, step)
-    let s14 = log_step(rows, metadata, entry, current, levels, s13, step)
-    let s15 = log_step(rows, metadata, entry, current, levels, s14, step)
-    slot result(repeats: s15.repeats)
+    let s1 = log_step(rows, metadata, entry, current, levels, start, step, selected, fallback)
+    let s2 = log_step(rows, metadata, entry, current, levels, s1, step, selected, fallback)
+    let s3 = log_step(rows, metadata, entry, current, levels, s2, step, selected, fallback)
+    let s4 = log_step(rows, metadata, entry, current, levels, s3, step, selected, fallback)
+    let s5 = log_step(rows, metadata, entry, current, levels, s4, step, selected, fallback)
+    let s6 = log_step(rows, metadata, entry, current, levels, s5, step, selected, fallback)
+    let s7 = log_step(rows, metadata, entry, current, levels, s6, step, selected, fallback)
+    let s8 = log_step(rows, metadata, entry, current, levels, s7, step, selected, fallback)
+    let s9 = log_step(rows, metadata, entry, current, levels, s8, step, selected, fallback)
+    let s10 = log_step(rows, metadata, entry, current, levels, s9, step, selected, fallback)
+    let s11 = log_step(rows, metadata, entry, current, levels, s10, step, selected, fallback)
+    let s12 = log_step(rows, metadata, entry, current, levels, s11, step, selected, fallback)
+    let s13 = log_step(rows, metadata, entry, current, levels, s12, step, selected, fallback)
+    let s14 = log_step(rows, metadata, entry, current, levels, s13, step, selected, fallback)
+    let s15 = log_step(rows, metadata, entry, current, levels, s14, step, selected, fallback)
+    slot result(repeats: s15.repeats, selected: s15.selected)
 }
 
 export(package) fn log_selected(

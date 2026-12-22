@@ -61,6 +61,7 @@ component SheetButton(
         ...root,
         disabled: disabled,
         a11y_label: label,
+        aria_pressed: channel ? active : null,
     ) as part trigger {
         when active { border_color: $StudioTokens.accent.primary }
         when channel && container.w < 380dp { w: 92dp }
@@ -71,6 +72,7 @@ component SheetButton(
             truncate: true,
             selectable: false,
             color: disabled ? $StudioTokens.text.disabled : active ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+            line_height: channel ? 1.0x : $StudioTokens.font.line_height,
         )
     }
 }
@@ -323,17 +325,27 @@ export component DopesheetEditor(
                 ) {
                     stack(w: track_width, h: 1fr, overflow: .clip) {
                         for track, index in tracks key track.id {
-                            let top = track.top_px ?? (index * track.height_px)
+                            let minimum = max(
+                                $StudioDensityTokens.density.row,
+                                $StudioTokens.font.size_md * 1.4 + 2dp,
+                            )
+                            let reserved = track.height_px * 1dp
+                            let extent = track.top_px == null ? max(reserved, minimum) : reserved
+                            let top = track.top_px == null ? index * extent : (track.top_px ?? 0.0) * 1dp
                             row(
                                 key: f"ds_row_{track.id}",
                                 w: 1fr,
                                 anchor: .top_start,
-                                offset_y: top * 1dp - scroll_y,
-                                h: track.height_px * 1dp,
+                                offset_y: top - scroll_y,
+                                h: extent,
                                 overflow: .clip,
                                 align_y: .center,
                                 pad_start: min(24dp, track.depth * 8dp),
                                 bg: track.selected ? $StudioTokens.accent.subtle : $StudioTokens.surface.panel,
+                                border_start: {
+                                    width: 2px,
+                                    color: track.selected ? $StudioTokens.accent.text : #0000,
+                                },
                             ) {
                                 if track.kind == "group" {
                                     IconButton(

@@ -178,6 +178,7 @@ export(package) component LogSelection(
         a11y_label: entry.message,
         selected: selected,
         bg: selected ? $StudioTokens.accent.subtle : #0000,
+        border_start: { width: 2px, color: selected ? $StudioTokens.accent.text : #0000 },
     ) {
         when .hover && !selected { bg: $StudioTokens.surface.hover }
         when .pressed { bg: $StudioTokens.surface.pressed }

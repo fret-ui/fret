@@ -6,3 +6,6 @@ pub mod craft_harness;
 mod craft_oracle_sweep;
 #[path = "fixtures/packages.rs"]
 pub mod package_fixtures;
+
+#[path = "fixtures/enterprise_dashboard.rs"]
+mod enterprise_dashboard;

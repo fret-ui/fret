@@ -248,6 +248,7 @@ component StudioDataTableRowView(
         a11y_role: .row,
         border_bottom_width: $StudioTokens.border.divider_width,
         border_bottom_color: $StudioTokens.border.hairline,
+        border_start: { width: 2px, color: item.id == selected ? $StudioTokens.accent.text : #0000 },
     ) as export part row: Skin<Paint> {
         when .hover && item.id != selected { bg: $StudioTokens.surface.hover }
         when .pressed { bg: $StudioTokens.surface.pressed }

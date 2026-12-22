@@ -5,8 +5,9 @@ import { LayoutOrientation } from "./separator.fret"
 
 export(package) context attached_buttons: Bool = false
 
-// Slot fills retain the caller's theme. Apply this to each attached button
-// so adjacent 1px borders share a single edge, including in RTL layouts.
+export(package) context attached_button_orientation: LayoutOrientation? = null
+
+// Custom group children can opt into the same one-pixel overlap as Button.
 export skin JoinedButtonSkin(orientation: LayoutOrientation = .Horizontal) {
     radius: 0dp
     margin_start: orientation == .Horizontal ? -1px : 0px
@@ -37,6 +38,7 @@ export component ButtonGroup(
             pad_top: vertical ? 1px : 0px
         }
         provide attached_buttons: attached
+        provide attached_button_orientation: attached ? orientation : null
         slot
     }
 }

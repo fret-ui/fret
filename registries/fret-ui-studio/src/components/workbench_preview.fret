@@ -113,7 +113,9 @@ export component PreviewInspector(
                         overflow_wrap: .anywhere,
                         color: $StudioTokens.text.secondary,
                         selectable: true,
-                    )
+                    ) {
+                        when inventory.reference != "" { direction: .ltr }
+                    }
                 }
             }
             if feedback != "" {
