@@ -177,6 +177,23 @@ fn dispatch_explains_moved_targets_and_empty_hits() {
         true
     );
 
+    let before_action = exchange(&mut driver, &mut host, query.clone())
+        .result
+        .unwrap();
+    let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
+    let save = ui.tree.find_by_key(ui.root, "save").unwrap();
+    ui.tree
+        .node_mut(save)
+        .unwrap()
+        .set_bounds(fret_render::Rect::new(40., 45., 80., 20.))
+        .unwrap();
+    let moved_action = exchange(&mut driver, &mut host, invoke(&before_action));
+    assert_eq!(moved_action.error, Some(DriverErrorCode::StaleCapture));
+    assert_eq!(
+        serde_json::to_value(moved_action).unwrap()["routing"]["moved_target"],
+        true
+    );
+
     let current = exchange(&mut driver, &mut host, query).result.unwrap();
     let empty = exchange(&mut driver, &mut host, click(&current, [200., 200.]));
     assert_eq!(

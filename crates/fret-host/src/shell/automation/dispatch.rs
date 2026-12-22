@@ -699,6 +699,23 @@ impl ExternalDriverExecutor {
         response
     }
 
+    fn lease_routing(
+        &self,
+        session: &HostSession,
+        surface: SurfaceId,
+        capture_id: u64,
+        point: Option<[f32; 2]>,
+    ) -> Result<DriverRoutingReceipt, Error> {
+        if let Some(lease) = self
+            .leases
+            .get(&surface)
+            .filter(|lease| lease.id == capture_id)
+        {
+            return Ok(lease.routing(ui(session, surface)?, point));
+        }
+        Ok(DriverRoutingReceipt::default())
+    }
+
     fn claim(
         &mut self,
         session: &HostSession,
@@ -742,8 +759,9 @@ impl ExternalDriverExecutor {
                 surface,
                 action,
             } => {
-                response.routing = Some(DriverRoutingReceipt::default());
+                let routing = response.routing.insert(DriverRoutingReceipt::default());
                 let surface = host.target(surface)?;
+                *routing = self.lease_routing(host.parts().0, surface, capture_id, None)?;
                 let lease = self.claim(host.parts().0, surface, capture_id)?;
                 let before = work_counts(host.parts().0, surface, DriverWorkCounts::default());
                 let outcome = host.perform(surface, lease, element_token, action);
@@ -775,7 +793,7 @@ impl ExternalDriverExecutor {
             CaptureFrame { surface, format } => {
                 let surface = host.target(surface)?;
                 self.leases.remove(&surface);
-                let mut frame = host.frame(surface, 0, Some(&self.clock), Some(self.limits))?;
+                let mut frame = host.frame(surface, 0, None, Some(self.limits))?;
                 let rgba = self.render_frame(host.parts().0, &mut frame)?;
                 response.work = Some(frame.work);
                 self.frames.capture(frame, format, rgba, self.limits)
@@ -814,13 +832,7 @@ impl ExternalDriverExecutor {
         let routing = response.routing.insert(DriverRoutingReceipt::default());
         let surface = host.target(requested)?;
         let session = host.parts().0;
-        if let Some(lease) = self
-            .leases
-            .get(&surface)
-            .filter(|lease| lease.id == capture_id)
-        {
-            *routing = lease.routing(ui(session, surface)?, input.point());
-        }
+        *routing = self.lease_routing(session, surface, capture_id, input.point())?;
         self.claim(session, surface, capture_id)?;
         let (first, second) = input.events()?;
         let before = work_counts(session, surface, DriverWorkCounts::default());
@@ -1038,5 +1050,61 @@ impl DriverInput {
             Self::Text { text } => InputEvent::TextCommit(text.into()),
         };
         Ok((first, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HostConfig, session::HostedSurface};
+    use fret_base::BaseRuntime;
+    use fret_core::{NodeKind, NodeStyle, UiTree};
+    use fret_data::DataStore;
+
+    #[test]
+    fn capture_frame_does_not_install_driver_virtual_clock() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.node_mut(root)
+            .unwrap()
+            .set_bounds(fret_render::Rect::new(0.0, 0.0, 64.0, 64.0))
+            .unwrap();
+        let surface = HostedSurface::new(tree, DataStore::new(), BaseRuntime::default(), root);
+        let mut session = HostSession::new(HostConfig::default(), surface);
+        let mut driver = ExternalDriverExecutor::default();
+
+        let response = driver.execute_headless(
+            &mut session,
+            DriverRequest::new(DriverCommand::CaptureFrame {
+                surface: None,
+                format: super::super::DriverFrameFormat::Png,
+            }),
+        );
+        assert_eq!(response.error, None, "{response:?}");
+        assert!(
+            session
+                .surface(SurfaceId::ROOT)
+                .unwrap()
+                .driver_time
+                .is_none(),
+            "one-shot capture_frame must not hijack live window time"
+        );
+
+        let advanced = driver.execute_headless(
+            &mut session,
+            DriverRequest::new(DriverCommand::Advance {
+                ms: 16,
+                surface: None,
+            }),
+        );
+        assert_eq!(advanced.error, None, "{advanced:?}");
+        assert!(
+            session
+                .surface(SurfaceId::ROOT)
+                .unwrap()
+                .driver_time
+                .is_some(),
+            "explicit advance installs the driver clock"
+        );
     }
 }

@@ -77,7 +77,7 @@ pub use runtime::{
     BaseDelta, BaseRuntime, ControlEvent, ControlInput, ControlInputSnapshot, ControlState,
     ControlledPort, SemanticDispatch,
 };
-pub use session::UiSession;
+pub use session::{UiSession, UnmountBundleError};
 pub use spec::{
     AUTOCOMPLETE_OPTIONS_ADAPTER, COMBOBOX_OPTIONS_ADAPTER, COMMAND_PALETTE_OPTIONS_ADAPTER,
     ControlKind, ControlMetadata, ControlPartSpec, ControlPortSpec, ControlSpec,

@@ -5,7 +5,7 @@ use fret_render::DamageRegion;
 #[cfg(feature = "backend-wgpu")]
 use fret_render::{Color, DrawList, UiSurface};
 #[cfg(feature = "backend-wgpu")]
-use fret_wgpu::{BackdropSource, PassTargetKey, Rgba8Readback};
+use fret_wgpu::{BackdropSource, GlyphAtlasPressure, PassTargetKey, Rgba8Readback};
 
 use crate::{HostSession, SurfaceId, surface::SharedCpuContext};
 
@@ -133,18 +133,49 @@ fn render_gpu(
     let scopes = crate::surface::GpuErrorScopes::new(device);
     let rendered = (|| {
         // A capture must release its atlas leases and device resources before returning.
+        const MAX_GLYPH_PREPARE_PASSES: usize = 64;
         let renderer = &mut gpu.renderer;
         let mut pass = renderer.create_pass_state();
-        let stats = renderer
-            .prepare_with_resolver(
-                &mut pass,
-                &gpu.queue,
-                list,
-                PassTargetKey::new(FORMAT),
-                surface,
-                fonts,
-            )
-            .map_err(|_| Error::Frame)?;
+        let mut total_uploads = 0u32;
+        let mut stalled_passes = 0u8;
+        for _ in 0..MAX_GLYPH_PREPARE_PASSES {
+            let stats = renderer
+                .prepare_with_resolver(
+                    &mut pass,
+                    &gpu.queue,
+                    list,
+                    PassTargetKey::new(FORMAT),
+                    surface,
+                    fonts,
+                )
+                .map_err(|_| Error::Frame)?;
+            total_uploads = total_uploads.saturating_add(stats.atlas_uploads);
+            if !pass.has_deferred_glyphs() {
+                break;
+            }
+            match pass.glyph_atlas_pressure() {
+                GlyphAtlasPressure::None => break,
+                GlyphAtlasPressure::WorkQuota => {
+                    if stats.atlas_rasterizations == 0
+                        && stats.glyph_evictions == 0
+                        && stats.reclaimed_tiles == 0
+                    {
+                        stalled_passes += 1;
+                        if stalled_passes >= 2 {
+                            return Err(Error::Frame);
+                        }
+                    } else {
+                        stalled_passes = 0;
+                    }
+                }
+                GlyphAtlasPressure::AwaitingSubmit | GlyphAtlasPressure::PinnedByPeer => {
+                    return Err(Error::Frame);
+                }
+            }
+        }
+        if pass.has_deferred_glyphs() {
+            return Err(Error::Frame);
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fret.host.automation_capture_target"),
             size: readback.extent(),
@@ -168,7 +199,7 @@ fn render_gpu(
             .read(device, &gpu.queue, encoder, &texture)
             .map_err(|_| Error::Frame)?;
         straighten_alpha(&mut pixels);
-        Ok((pixels, stats.atlas_uploads))
+        Ok((pixels, total_uploads))
     })();
     if scopes.resolve().is_some() || gpu.errors.is_lost() {
         return Err(Error::Frame);
@@ -197,5 +228,82 @@ fn straighten_alpha(pixels: &mut [u8]) {
                 *pixel = [encode(r / a), encode(g / a), encode(b / a), alpha];
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "backend-wgpu", not(target_arch = "wasm32")))]
+mod tests {
+    use std::num::NonZeroU32;
+    use std::sync::Arc;
+
+    use fret_core::text::TextLayoutCache;
+    use fret_driver::surface::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
+    use fret_render::{Color, DrawList, Icon, IconPath, IconStyle, Rect};
+
+    use super::*;
+
+    fn test_gpu() -> Option<SharedGpuContext> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::all() - wgpu::Backends::NOOP;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .or_else(|_| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: true,
+                ..Default::default()
+            }))
+        })
+        .ok()?;
+        let limits = adapter.limits();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("fret.host.offscreen_test"),
+            required_features: wgpu::Features::empty(),
+            required_limits: limits,
+            ..Default::default()
+        }))
+        .ok()?;
+        let errors = Arc::new(DeviceErrorState::default());
+        let config = SharedGpuConfig::new(instance, adapter, device, queue, errors);
+        SharedGpuContext::from_shared(&config).ok()?
+    }
+
+    #[test]
+    fn gpu_offscreen_capture_drains_deferred_glyphs_before_readback() {
+        let Some(mut gpu) = test_gpu() else {
+            return;
+        };
+        gpu.renderer
+            .set_max_new_glyphs_per_frame(NonZeroU32::new(1).unwrap());
+        let mut list = DrawList::new();
+        for i in 0..4u32 {
+            let x = 8.0 + (i as f32) * 20.0;
+            let icon = Icon::new([IconPath::new(
+                format!("M 2 2 L 14 {} L 2 14 Z", 4 + i * 2),
+                IconStyle::Fill,
+            )]);
+            list.push_icon(&icon, Rect::new(x, 8.0, 16.0, 16.0), Color::WHITE);
+        }
+        let fonts = TextLayoutCache::new();
+        let (cold_pixels, cold_uploads) =
+            render_gpu(&mut gpu, &list, &fonts, Color::BLACK, [96, 32], 1.0)
+                .expect("cold capture must drain deferred glyphs");
+        assert!(
+            cold_uploads >= 4,
+            "expected at least 4 incremental atlas uploads under 1-glyph/pass budget, got {cold_uploads}"
+        );
+        let (warm_pixels, warm_uploads) =
+            render_gpu(&mut gpu, &list, &fonts, Color::BLACK, [96, 32], 1.0).expect("warm capture");
+        assert_eq!(warm_uploads, 0);
+        assert_eq!(
+            cold_pixels, warm_pixels,
+            "cold capture with deferred glyphs must match warmed capture byte-for-byte"
+        );
     }
 }

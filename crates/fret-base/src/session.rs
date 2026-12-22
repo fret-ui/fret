@@ -1,3 +1,5 @@
+use std::fmt;
+
 use fret_core::{
     DispatchOptions, InputResponse, InputSample, NodeId, UiTree, paint::PaintCache,
     text::TextLayoutCache,
@@ -11,6 +13,51 @@ use fret_data::{
 use fret_render::DrawList;
 
 use crate::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
+
+/// Returned when [`UiSession::unmount_bundle`] rejects a bundle owned by another session.
+///
+/// The bundle handle is returned intact so the caller can unmount it from its owning session.
+/// Implements `Into<BundleError>` so callers using `?` on `BundleError` keep working directly.
+#[derive(Debug)]
+pub struct UnmountBundleError {
+    error: BundleError,
+    mount: Box<MountedBundle>,
+}
+
+impl UnmountBundleError {
+    /// Returns the underlying bundle ownership error.
+    pub fn error(&self) -> &BundleError {
+        &self.error
+    }
+
+    /// Recovers the unmounted bundle handle.
+    pub fn into_bundle(self) -> MountedBundle {
+        *self.mount
+    }
+
+    /// Splits this error into its underlying [`BundleError`] and recovered [`MountedBundle`].
+    pub fn into_parts(self) -> (BundleError, MountedBundle) {
+        (self.error, *self.mount)
+    }
+}
+
+impl fmt::Display for UnmountBundleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for UnmountBundleError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl From<UnmountBundleError> for BundleError {
+    fn from(value: UnmountBundleError) -> Self {
+        value.error
+    }
+}
 
 /// Owns the retained state for one hostless UI surface.
 ///
@@ -88,10 +135,22 @@ impl UiSession {
     ///
     /// # Errors
     ///
-    /// Returns an error if the bundle belongs to a different session or cannot be unmounted.
-    pub fn unmount_bundle(&mut self, mount: MountedBundle) -> Result<(), BundleError> {
+    /// Returns an [`UnmountBundleError`] carrying the untouched bundle handle if the bundle
+    /// belongs to a different session or cannot be unmounted.
+    pub fn unmount_bundle(&mut self, mount: MountedBundle) -> Result<(), UnmountBundleError> {
+        if let Err(error) =
+            self.controls
+                .check_bundle_owner_identity(&self.tree, &self.store, &mount)
+        {
+            return Err(UnmountBundleError {
+                error,
+                mount: Box::new(mount),
+            });
+        }
         self.controls
             .unmount_bundle(&mut self.tree, &mut self.store, mount)
+            .expect("owner identity checked before unmount");
+        Ok(())
     }
 
     /// Compiles and mounts a blueprint, enabling change tracking and attaching its controls.

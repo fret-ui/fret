@@ -2169,3 +2169,86 @@ export component Scene() {
         required_text(&ui, text);
     }
 }
+
+#[test]
+fn hud_resource_bar_bind_with_damage_projects_damage_span_struct_end_to_end() {
+    use fret_game::{
+        mount::ResourceBarPaths,
+        resource_bar::{ResourceBar, TrailDecay},
+    };
+
+    let source = r#"@fret(1)
+import { DamageSpan, ResourceBar } from "@fret_ui/hud_recipes"
+extern readonly current: Number = "health.current"
+extern readonly ghost: Number = "health.ghost_trail"
+extern readonly preview: Number = "health.preview"
+extern readonly shield: Number = "health.shield"
+extern readonly hit_flash: Number = "health.hit_flash"
+extern readonly last_damage_span: DamageSpan? = "health.last_damage_span"
+
+export component Scene() {
+    col(w: 100%, h: 100%, bg: #1C2936, pad: 12dp) {
+        ResourceBar(
+            label: "Health",
+            readout: "60 / 100",
+            current: current,
+            ghost: ghost,
+            preview: preview,
+            shield: shield,
+            hit_flash: hit_flash,
+            last_damage_span: last_damage_span,
+            w: 240dp,
+        ) {
+            fill track_overlay(hit_flash: flash, last_damage_span: span) {
+                if let damage = span {
+                    text(
+                        f"flash={flash:.2} after={damage.after:.2} before={damage.before:.2}",
+                        key: "damage-probe",
+                    )
+                } else {
+                    text(f"flash={flash:.2} settled", key: "damage-probe")
+                }
+            }
+        }
+    }
+}"#;
+    let mut store = DataStore::new();
+    let paths = ResourceBarPaths::bind_with_damage(&mut store, "health").unwrap();
+    let mut bar = ResourceBar::new(1.0, 0.25, TrailDecay::Linear { units_per_second: 2.0 });
+    bar.set_hit_flash_duration(0.2);
+    paths.publish(&mut store, bar.project());
+
+    let mut ui = SceneBuilder::new(source, [280, 120])
+        .store(store)
+        .mount();
+    assert_eq!(
+        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        "flash=0.00 settled"
+    );
+
+    bar.set_current(0.6);
+    assert!(paths.publish(&mut ui.store, bar.project()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        "flash=1.00 after=0.60 before=1.00"
+    );
+
+    bar.tick(0.1);
+    bar.set_current(0.3);
+    assert!(paths.publish(&mut ui.store, bar.project()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        "flash=1.00 after=0.30 before=1.00"
+    );
+
+    bar.tick(1.0);
+    assert_eq!(bar.wake_demand(), fret_core::WakeDemand::Parked);
+    assert!(paths.publish(&mut ui.store, bar.project()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        "flash=0.00 settled"
+    );
+}

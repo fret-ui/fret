@@ -10,10 +10,34 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
+REQUIRED_EXEMPLARS = ("A", "B", "C")
+
+
 def read_exemplars(spec):
     document = spec.read_text(encoding="utf-8")
     section = re.search(r"^## 6\.[^\n]*\n(.*?)(?=^## |\Z)", document, re.MULTILINE | re.DOTALL)
-    return re.findall(r"^```fret[ \t]*\n(.*?)^```[ \t]*$", section[1], re.MULTILINE | re.DOTALL) if section else []
+    if not section:
+        raise ValueError("section 6 not found in language specification")
+    body = section[1]
+    headings = list(re.finditer(r"^### Exemplar ([A-Z]):[^\n]*\n", body, re.MULTILINE))
+    by_label = {}
+    for idx, match in enumerate(headings):
+        label = match.group(1)
+        start = match.end()
+        end = headings[idx + 1].start() if idx + 1 < len(headings) else len(body)
+        blocks = re.findall(r"^```fret[ \t]*\n(.*?)^```[ \t]*$", body[start:end], re.MULTILINE | re.DOTALL)
+        if blocks:
+            by_label.setdefault(label, []).extend(blocks)
+    missing = [label for label in REQUIRED_EXEMPLARS if not by_label.get(label)]
+    if missing:
+        raise ValueError(f"missing Fret exemplar code blocks in section 6 for: {', '.join(missing)}")
+    ordered = []
+    for label in REQUIRED_EXEMPLARS:
+        ordered.extend(by_label[label])
+    for label, blocks in by_label.items():
+        if label not in REQUIRED_EXEMPLARS:
+            ordered.extend(blocks)
+    return ordered
 
 
 def main():
@@ -34,9 +58,10 @@ def main():
     source = Path(__file__).resolve().parents[1]
     editors = source.parent
     repo = editors.parent
-    exemplars = read_exemplars(repo / "docs" / "fret-language-spec.md")
-    if not exemplars:
-        parser.error("no Fret exemplars found in section 6")
+    try:
+        exemplars = read_exemplars(repo / "docs" / "fret-language-spec.md")
+    except ValueError as err:
+        parser.error(str(err))
     if not args.exemplars_only:
         examples = sorted((repo / "examples").rglob("*.fret"))
         registries = sorted((repo / "registries").rglob("*.fret"))

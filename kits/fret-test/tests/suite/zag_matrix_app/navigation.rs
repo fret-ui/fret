@@ -727,6 +727,14 @@ extern picked: RowKey?
                 fret_render::Color::from_hex(primary).unwrap()
             );
             assert_ne!(selected, backdrop);
+            assert!(selection.border_width >= 1. && border.a > 0.);
+            assert!(
+                selection.decoration.as_ref().is_some_and(|d| d
+                    .shadows
+                    .iter()
+                    .any(|s| !s.inset && s.color.a > 0. && s.blur > 0.)),
+                "{theme} {component} selected pill should carry elevation shadow"
+            );
             assert_ne!(
                 selection.text_color,
                 ui.tree.style(second).unwrap().text_color

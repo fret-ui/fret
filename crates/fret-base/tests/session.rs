@@ -147,3 +147,28 @@ fn unmount_bundle_retires_only_its_own_tree_and_controls() {
     assert!(ui.tree().kind(peer.root()).is_some());
     assert!(ui.controls().control(retained).is_some());
 }
+
+#[test]
+fn unmount_bundle_returns_handle_intact_on_wrong_session_error() {
+    let mut owner = UiSession::new();
+    let mut other = UiSession::new();
+    let bundle = FretBundle::compile_single_module(PANEL).unwrap();
+    let mount = owner
+        .mount_bundle(&bundle, "Panel", Default::default())
+        .unwrap();
+    let root = mount.root();
+    let sound = mount.named_node("sound").unwrap();
+
+    let err = other.unmount_bundle(mount).unwrap_err();
+    assert!(matches!(
+        err.error(),
+        BundleError::Mount { code: "E609", .. }
+    ));
+    assert!(owner.tree().kind(root).is_some());
+    assert!(owner.controls().control(sound).is_some());
+
+    let recovered = err.into_bundle();
+    owner.unmount_bundle(recovered).unwrap();
+    assert!(owner.tree().kind(root).is_none());
+    assert!(owner.controls().control(sound).is_none());
+}

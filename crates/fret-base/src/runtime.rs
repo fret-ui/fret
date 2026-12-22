@@ -1886,7 +1886,7 @@ impl BaseRuntime {
         mount.check_control_owner(tree, store)
     }
 
-    fn check_bundle_owner_identity(
+    pub(crate) fn check_bundle_owner_identity(
         &self,
         tree: &UiTree,
         store: &DataStore,

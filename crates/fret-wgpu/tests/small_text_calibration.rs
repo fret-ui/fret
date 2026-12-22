@@ -114,9 +114,14 @@ fn windows_100_dpi_small_text_matches_software() {
         for (row, ppem) in SIZES.into_iter().enumerate() {
             let y = row * ROW_HEIGHT * WIDTH;
             let band = y..y + ROW_HEIGHT * WIDTH;
+            let max_rgb_lsb = if paper[3] < 255 || paper[0] >= 64 {
+                2
+            } else {
+                1
+            };
             report_row(
                 &format!("{label} {ppem}px"),
-                paper[3] < 255,
+                max_rgb_lsb,
                 [&cpu_premultiplied[band.clone()], &gpu[band.clone()]],
                 [&coverage[0][band.clone()], &coverage[1][band.clone()]],
                 [&neutral[0][band.clone()], &neutral[1][band]],
@@ -240,7 +245,7 @@ fn render_gpu(
 
 fn report_row(
     label: &str,
-    translucent: bool,
+    max_rgb_lsb: u8,
     display: [&[Rgba]; 2],
     coverage: [&[Rgba]; 2],
     neutral: [&[Rgba]; 2],
@@ -255,9 +260,7 @@ fn report_row(
     let mut blend_mismatch = None;
     let mut gamma_delta = 0;
     let mut edge_pixels = 0;
-    // Opaque colors have one sRGB code point or one linear UNORM8 step of tolerance.
-    // The extra step for translucent RGB accounts for the CPU straight-to-premul conversion.
-    let blend_tolerance = 1 + u8::from(translucent);
+    // Gate sRGB premultiplied RGB parity directly (1 LSB dark, 2 LSB light/translucent).
     for (i, (&cpu, &gpu)) in cpu.iter().zip(gpu).enumerate() {
         let [dr, dg, db, da] = channel_deltas(cpu, gpu);
         let rgb = [dr, dg, db];
@@ -287,7 +290,7 @@ fn report_row(
             .zip([(cr - gr).abs(), (cg - gg).abs(), (cb - gb).abs()].map(|v| v * 255.0))
         {
             max_linear_lsb = max_linear_lsb.max(linear_lsb);
-            if byte_delta > blend_tolerance && linear_lsb > f32::from(blend_tolerance) + 0.0001 {
+            if byte_delta > max_rgb_lsb {
                 blend_mismatch.get_or_insert((i % WIDTH, i / WIDTH, cpu, gpu));
             }
         }
@@ -305,8 +308,8 @@ fn report_row(
         "{label} alpha parity drifted by {alpha_max} LSB"
     );
     assert!(
-        blend_mismatch.is_none(),
-        "{label} exceeded the blend budget at {blend_mismatch:?}"
+        rgb_max <= max_rgb_lsb && blend_mismatch.is_none(),
+        "{label} exceeded the {max_rgb_lsb}-LSB RGB budget (max={rgb_max}) at {blend_mismatch:?}"
     );
     assert!(
         edge_pixels > 32 && gamma_delta > 0,
