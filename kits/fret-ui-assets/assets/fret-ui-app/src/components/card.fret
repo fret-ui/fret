@@ -13,7 +13,11 @@ export skin PanelSkin {
     radius: $AppTokens.radius.lg
     corner_smoothing: $AppTokens.radius.smoothing
     when !($AppTokens.contrast.high || .high_contrast) {
-        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+            { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+            { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
+        ]
     }
 }
 

@@ -17,7 +17,7 @@ import {
     calendar_presets_extent,
 } from "./calendar.fret"
 
-import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
 export struct DatePickerView {
     open: Bool,
@@ -89,7 +89,7 @@ export component DatePicker(
             cols: [1fr],
             rows: [1fr],
             w: clamp(0dp, popup_width, 100vw - 16dp),
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
             pad: $AppTokens.space.sm,
             open: view.open && !disabled,
             layer: .popover,

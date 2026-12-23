@@ -65,7 +65,11 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                     z_index: -1
                 }
                 when .reduced_motion {
-                    box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+                    box_shadow: [
+                        { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+                        { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
+                        { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+                    ]
                 }
                 when $AppTokens.contrast.high || .high_contrast {
                     bg: $AppTokens.accent.primary
@@ -77,7 +81,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         }
         when .pressed && !.disabled {
             bg: $AppTokens.surface.pressed
-            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.overlay }
+            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
             when $AppTokens.contrast.high || .high_contrast {
                 border_color: $AppTokens.border.strong
                 box_shadow: null
@@ -93,7 +97,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         }
     }
     ...FocusSkin
-    when .focus_visible && !.disabled && !.pressed { box_shadow: null }
+    when .focus_visible && !.disabled { box_shadow: null }
 }
 
 skin TabSelectionSkin {
@@ -110,7 +114,11 @@ skin TabSelectionSkin {
         when !.pressed && !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
             bg: $AppTokens.surface.raised
             border_color: $AppTokens.border.default
-            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+            box_shadow: [
+                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+            ]
             when .focus_visible {
                 bg_clip: .padding_box
                 border_color: #00000000

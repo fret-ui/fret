@@ -43,7 +43,11 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
         when .reduced_motion {
             bg: $AppTokens.surface.raised
             border_color: $AppTokens.border.default
-            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+            box_shadow: [
+                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+            ]
             when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.25) }
         }
         when $AppTokens.contrast.high || .high_contrast {
@@ -54,17 +58,16 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
             when .hover { bg: $AppTokens.accent.hover }
         }
     }
-    when .pressed && .checked && !.disabled {
-        bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.elevated, 0.35)
-        color: $AppTokens.text.primary
-        border_color: $AppTokens.border.strong
-        box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
-    }
-    when .pressed && !.checked && !.disabled {
+    when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed
+        when .checked {
+            bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.elevated, 0.35)
+        }
         color: $AppTokens.text.primary
         border_color: $AppTokens.border.strong
-        box_shadow: { offset_y: 1dp, blur: 0dp, inset: true, color: $AppTokens.shadow.overlay }
+        when !($AppTokens.contrast.high || .high_contrast) {
+            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
+        }
     }
     when .disabled {
         color: $AppTokens.text.disabled
@@ -82,7 +85,7 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     ...FocusSkin(invalid: invalid)
-    when .focus_visible && !.disabled && !.pressed { box_shadow: null }
+    when .focus_visible && !.disabled { box_shadow: null }
     when .focus_visible && .checked && !.disabled && !.pressed {
         box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         when $AppTokens.contrast.high || .high_contrast {
@@ -105,7 +108,11 @@ skin SegmentSelectionSkin(invalid: Bool) {
         when !.pressed && !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
             bg: $AppTokens.surface.raised
             border_color: $AppTokens.border.default
-            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+            box_shadow: [
+                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+            ]
             when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.25) }
             when invalid || .invalid || .focus_visible {
                 bg_clip: .padding_box

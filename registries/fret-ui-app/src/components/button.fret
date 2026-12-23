@@ -78,7 +78,23 @@ export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
     }
 }
 
+skin RaisedControlSkin(enabled: Bool = true) {
+    when enabled && !.disabled && !.focus_visible && !($AppTokens.contrast.high || .high_contrast) {
+        when !.pressed {
+            box_shadow: [
+                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+            ]
+        }
+        when .pressed && !.selected && !.checked {
+            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
+        }
+    }
+}
+
 export(package) skin AppControl(coarse: Bool = false) {
+    ...RaisedControlSkin
     when coarse { w: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
     h: clamp(action_button_height(coarse), .fit, 80dp)
     align_x: .center
@@ -164,22 +180,18 @@ export(package) skin ActionButtonSkin(variant: ButtonVariant = .Solid) {
 
 export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     ...InstantPressMotionSkin
+    ...RaisedControlSkin(enabled: variant == .Secondary || variant == .Outline)
     let contrast = $AppTokens.contrast.high
     corner_smoothing: $AppTokens.radius.smoothing
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     border: { width: 1px, color: $AppTokens.border.default }
-    when !contrast && !.high_contrast && !.focus_visible && !.disabled && variant != .Ghost {
-        when variant != .Secondary {
-            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
-            border_top_color: $AppTokens.rim.highlight
-        }
-        when .pressed && !.selected {
-            box_shadow: {
-                offset_y: 1dp,
-                inset: true,
-                color: with_alpha($AppTokens.shadow.overlay, 0.25),
-            }
+    when variant == .Solid || variant == .Destructive || variant == .DestructiveSolid {
+        when !.pressed && !.disabled && !.focus_visible && !(contrast || .high_contrast) {
+            box_shadow: [
+                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_solid },
+                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
+            ]
         }
     }
     when variant == .Solid {
@@ -460,6 +472,7 @@ export(package) component PressButton(
         },
         test_id: test_id,
     ) as export part trigger: Skin<Paint, Typography> {
+        when role == .Link && !(.invalid && .selected) { box_shadow: null }
         when size == .Icon { h: icon_side }
         when coarse && size != .Icon {
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))
@@ -533,6 +546,7 @@ export component HoldButton(
         },
         test_id: test_id,
     ) as export part trigger: Skin<Paint, Typography> {
+        when role == .Link && !(.invalid && .selected) { box_shadow: null }
         when size == .Icon { h: icon_side }
         when coarse && size != .Icon {
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))

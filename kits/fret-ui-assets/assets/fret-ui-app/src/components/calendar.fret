@@ -1,5 +1,5 @@
 @fret(1)
-import { InstantPressMotionSkin } from "./overlay_motion.fret"
+import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
@@ -7,7 +7,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppControl, FocusOutlineSkin } from "./button.fret"
+import { action_button_height, FocusOutlineSkin, NeutralFocusSkin } from "./button.fret"
 
 // Records projected by fret-datetime into the skin.
 export struct CalendarDay {
@@ -89,15 +89,31 @@ skin CalendarDaySkin {
 }
 
 skin CalendarNavSkin {
-    ...AppControl
+    ...InteractiveSurfaceMotionSkin
+    h: clamp(action_button_height(false), .fit, 80dp)
+    align_x: .center
+    align_y: .center
+    pad_y: $AppTokens.space.xs
+    gap: $AppTokens.space.xs
+    radius: $AppTokens.radius.sm
+    corner_smoothing: $AppTokens.radius.smoothing
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    bg: #00000000
+    border: { width: 1px, color: #00000000 }
+    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.default }
+    when .hover && !.disabled { bg: $AppTokens.surface.hover }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled {
         opacity: 0.6
-        when $AppTokens.contrast.high || .high_contrast { opacity: 1.0 }
-        border_width: 1px
         color: $AppTokens.text.disabled
-        border_color: $AppTokens.border.default
         cursor: .auto
+        when $AppTokens.contrast.high || .high_contrast {
+            opacity: 1.0
+            border_style: .dashed
+        }
     }
+    ...NeutralFocusSkin
 }
 
 skin CalendarPaneSkin(jumping: Bool) {
@@ -110,14 +126,9 @@ skin CalendarPaneSkin(jumping: Bool) {
 }
 
 skin PresetSkin {
-    ...AppControl
-    bg: #00000000
-    border_color: #00000000
+    ...CalendarNavSkin
+    pad_x: $AppTokens.space.sm
     align_x: .start
-    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.default }
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
-    when .focus_visible && !.disabled { border_color: $AppTokens.border.focus }
 }
 
 component PresetButton(label: String, enabled: Bool) {
