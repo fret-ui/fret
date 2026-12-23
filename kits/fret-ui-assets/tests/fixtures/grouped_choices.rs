@@ -99,10 +99,18 @@ pub fn mount(theme: &str, direction: Direction, scale: f32) -> FretTester {
         r#"Create "bir""#
     );
     let style = ui.tree.style(create).unwrap();
-    assert!(
-        crate::craft_harness::color_contrast(style.border_color, style.background) >= 3.0,
-        "{theme}: the active option needs a visible outline"
-    );
+    if theme == "high_contrast" {
+        assert!(
+            crate::craft_harness::color_contrast(style.border_color, style.background) >= 3.0,
+            "{theme}: the active option needs a visible outline"
+        );
+    } else {
+        assert!(
+            style.background.a > 0.0
+                && crate::craft_harness::color_contrast(style.text_color, style.background) >= 4.5,
+            "{theme}: the active option needs a filled highlight with readable text contrast"
+        );
+    }
 
     for (label, position) in [
         ("Documents", "first"),

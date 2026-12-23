@@ -35,7 +35,7 @@ extern readonly presets: List<ChoiceItem>
 
 export component Main() {
     col(w: 200px) @theme(apply: select_density) {
-        frame(key: "active_option_border", w: 0px, h: 0px, bg: $AppTokens.border.strong)
+        frame(key: "active_option_bg", w: 0px, h: 0px, bg: $AppTokens.accent.subtle)
         Select(label: "Quality", options: presets, value <=> chosen, max_popup_height: 112)
         button &after(key: "after", w: 80px, h: 24px, a11y_label: "After")
     }
@@ -241,13 +241,10 @@ fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
                 .contains(SemanticsFlags::DISABLED)
         );
         let draft = option(&ui, "Draft");
-        let border = ui
-            .tree
-            .find_by_key(ui.root(), "active_option_border")
-            .unwrap();
-        let expected_border = ui.tree.style(border).unwrap().background;
-        let active_border = |ui: &FretTester, node| ui.tree.style(node).unwrap().border_color;
-        assert_ne!(active_border(&ui, draft), expected_border);
+        let active_probe = ui.tree.find_by_key(ui.root(), "active_option_bg").unwrap();
+        let expected_bg = ui.tree.style(active_probe).unwrap().background;
+        let active_bg = |ui: &FretTester, node| ui.tree.style(node).unwrap().background;
+        assert_ne!(active_bg(&ui, draft), expected_bg);
         key(
             &mut ui,
             KeyCode::Arrow(NavDirection::Down),
@@ -258,7 +255,7 @@ fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
             Some(draft)
         );
         ui.pump(Duration::ZERO).unwrap();
-        assert_eq!(active_border(&ui, draft), expected_border);
+        assert_eq!(active_bg(&ui, draft), expected_bg);
         key(
             &mut ui,
             KeyCode::Character("h".into()),
@@ -270,8 +267,8 @@ fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
             Some(high)
         );
         ui.pump(Duration::ZERO).unwrap();
-        assert_ne!(active_border(&ui, draft), expected_border);
-        assert_eq!(active_border(&ui, high), expected_border);
+        assert_ne!(active_bg(&ui, draft), expected_bg);
+        assert_eq!(active_bg(&ui, high), expected_bg);
         assert_eq!(ui.tree.focused(), Some(trigger));
         assert_eq!(ui.store.get(chosen).and_then(UiValue::as_u64), Some(3u64));
         assert!(ui.tree.scroll_offset(viewport)[1] > 0.0);
