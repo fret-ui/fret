@@ -966,6 +966,9 @@ toast_viewport &toast_viewport(key: "toast_viewport", gap: 3px) {
         assert!(ui.tree.set_focus_for_seat(root, SeatId::PRIMARY, expand));
         key(&mut ui, KeyCode::Enter);
         pump(&mut ui, 0);
+        for _ in 0..24 {
+            pump(&mut ui, 16);
+        }
         replay.update(&ui);
         let first_node = ui
             .base

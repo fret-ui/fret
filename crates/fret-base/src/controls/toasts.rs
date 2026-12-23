@@ -775,7 +775,7 @@ impl Deck {
         entry: &'a Entry,
         now: Duration,
     ) -> ToastPresentation<'a> {
-        let interactive = entry.node.is_some() && (self.expanded || index == 0);
+        let interactive = entry.node.is_some() && (self.fan_out || index == 0);
         let timer = match entry.deadline {
             None => ToastTimer::Persistent,
             Some(ToastDeadline::Running(deadline)) => {
@@ -813,7 +813,7 @@ impl Deck {
     fn interactive_slots(&self) -> impl DoubleEndedIterator<Item = &Slot> + Clone + '_ {
         self.slots
             .iter()
-            .filter(|slot| self.expanded || slot.index == 0)
+            .filter(|slot| self.fan_out || slot.index == 0)
     }
 
     fn card(&self, tree: &UiTree, node: NodeId) -> Option<ToastPresentation<'_>> {
@@ -835,6 +835,11 @@ impl Deck {
             .any(|(_, focus)| within(tree, focus, root))
     }
 
+    fn focus_within_slots(&self, tree: &UiTree) -> bool {
+        tree.focused_seats()
+            .any(|(_, focus)| self.slots.iter().any(|slot| within(tree, focus, slot.node)))
+    }
+
     fn should_pause(&self, tree: &UiTree, root: NodeId) -> bool {
         self.hovered(tree, root)
             || self.swipe.is_some_and(|swipe| swipe.has_capture(tree))
@@ -845,7 +850,7 @@ impl Deck {
         self.pinned_expanded
             || self.stack.is_some()
                 && !self.should_suspend(tree, root)
-                && (self.hovered(tree, root) || Self::focus_within(tree, root))
+                && (self.hovered(tree, root) || self.focus_within_slots(tree))
     }
 
     fn collapse_finished(&self, tree: &UiTree) -> bool {
@@ -1025,7 +1030,7 @@ impl Deck {
 
     fn countdowns(&self) -> impl Iterator<Item = ToastDeadline> + '_ {
         self.queue.iter().enumerate().filter_map(|(index, entry)| {
-            (entry.node.is_some() && (self.expanded || index == 0))
+            (entry.node.is_some() && (self.fan_out || index == 0))
                 .then_some(entry.deadline)
                 .flatten()
         })
@@ -1541,7 +1546,7 @@ impl Deck {
         presented: &[ToastId],
     ) {
         self.timer_time = now;
-        let expanded = self.expanded;
+        let expanded = self.fan_out;
         let running = !self.paused && !self.suspended;
         for (index, entry) in self.queue.iter_mut().enumerate() {
             let active = running && entry.node.is_some() && (expanded || index == 0);
