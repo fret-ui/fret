@@ -6,7 +6,7 @@ use fret_base::{BaseRuntime, ControlEvent, ControlInput, UiSurfaceRuntime};
 use fret_core::{
     ActiveInputDevice, ChangeSource, InputEvent, InputResponse, KeyCode, KeyStroke, NodeId, PathId,
     PointerButton, PointerId, SeatId, UiAction, UiTree,
-    input::{CueTrigger, DispatchOptions, GamepadAxis, PointerPhase},
+    input::{CueTrigger, DispatchOptions, GamepadAxis},
     layout::{Length, ViewportMetrics},
     paint::PaintCache,
     text::{Blob, TextLayoutCache},
@@ -34,33 +34,6 @@ const DEADZONE: f32 = 0.38;
 const CUTIN_TIME: f32 = 1.4;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-pub(super) struct PointerAnchor(Option<[f32; 2]>);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl PointerAnchor {
-    pub(super) fn reset(&mut self) {
-        self.0 = None;
-    }
-
-    pub(super) fn button(&mut self, point: [f32; 2], pressed: bool) -> InputEvent {
-        self.0 = Some(point);
-        let phase = if pressed {
-            PointerPhase::Down(PointerButton::Primary)
-        } else {
-            PointerPhase::Up(PointerButton::Primary)
-        };
-        phase.at(PointerId::Mouse, point)
-    }
-
-    pub(super) fn moved(&mut self, point: [f32; 2]) -> InputEvent {
-        let previous = self.0.replace(point).unwrap_or(point);
-        let delta = [point[0] - previous[0], point[1] - previous[1]];
-        PointerPhase::Move(delta).at(PointerId::Mouse, point)
-    }
-}
 
 pub struct Hud {
     pub tree: UiTree,
@@ -792,6 +765,33 @@ mod tests {
     use fret_host::session::SurfaceCoordinates;
 
     use super::*;
+
+    #[derive(Default)]
+    struct PointerAnchor(Option<[f32; 2]>);
+
+    impl PointerAnchor {
+        fn reset(&mut self) {
+            self.0 = None;
+        }
+
+        fn button(&mut self, point: [f32; 2], pressed: bool) -> InputEvent {
+            use fret_core::input::PointerPhase;
+            self.0 = Some(point);
+            let phase = if pressed {
+                PointerPhase::Down(PointerButton::Primary)
+            } else {
+                PointerPhase::Up(PointerButton::Primary)
+            };
+            phase.at(PointerId::Mouse, point)
+        }
+
+        fn moved(&mut self, point: [f32; 2]) -> InputEvent {
+            use fret_core::input::PointerPhase;
+            let previous = self.0.replace(point).unwrap_or(point);
+            let delta = [point[0] - previous[0], point[1] - previous[1]];
+            PointerPhase::Move(delta).at(PointerId::Mouse, point)
+        }
+    }
 
     fn arena() -> Result<Hud> {
         let mut hud = Hud::new()?;

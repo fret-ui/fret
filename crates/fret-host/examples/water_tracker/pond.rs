@@ -247,7 +247,12 @@ impl Pond {
             }
             _ => {}
         }
-        let target = self.doses as f32 / DOSES_AT_GOAL as f32;
+        // Hold the new glass's volume until the falling stream actually hits the surface.
+        let target = if matches!(self.action, Action::Pour) && self.age < FALL {
+            self.doses.saturating_sub(1) as f32 / DOSES_AT_GOAL as f32
+        } else {
+            self.doses as f32 / DOSES_AT_GOAL as f32
+        };
         let rate = if matches!(self.action, Action::Pour) {
             0.075
         } else {

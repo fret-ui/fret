@@ -325,13 +325,24 @@ fn pointer_stirs_only_in_water_and_the_readout_settles() {
 #[test]
 fn pour_begins_at_the_pill_and_aerates_below_the_crest() {
     let mut pond = Pond::new();
+    pond.advance(Duration::ZERO);
+    let pre_pour_row = wet_row(&pond, 20);
     pond.pour();
     advance(&mut pond, 14);
+    assert_eq!(
+        wet_row(&pond, 20),
+        pre_pour_row,
+        "waterline must not rise before the falling stream hits the surface"
+    );
     let pixel = |x, y| pond.pixels[(y * SIDE + x) * 4 + 3];
     assert_eq!(pixel(60, 13), 0);
     assert_eq!(pixel(60, 14), 255);
     assert_eq!(pixel(60, 30), 255);
     advance(&mut pond, 31);
+    assert!(
+        wet_row(&pond, 20) < pre_pour_row,
+        "waterline should rise once the stream lands and pours in"
+    );
     let edge = wet_row(&pond, 60);
     let plume = pond.pixels[edge * SIDE * 4..(edge + 16) * SIDE * 4]
         .as_chunks::<4>()

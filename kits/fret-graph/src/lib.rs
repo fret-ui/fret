@@ -16,6 +16,8 @@ mod placement;
 pub mod render;
 pub mod transaction;
 
+pub use jellyflow;
+
 pub use geometry::{GraphGeometry, GraphHit, PortAnchor, WireGeometry};
 pub use interaction::{
     AutoPan, ConnectionPreview, ConnectionTarget, GraphConfig, GraphController, GraphInput,

@@ -1,32 +1,20 @@
-//! Native Plan 17a `winit 0.31-beta.4` + `accesskit_xplat` window host AND
-//! headless Metal/Vulkan visual capture runner for `three_kingdoms_menu`.
+//! Native custom-pass window host AND headless Metal/Vulkan visual capture runner
+//! for `three_kingdoms_menu`.
 
-use std::{
-    path::Path,
-    sync::{Arc, mpsc},
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Duration};
 
-use accesskit_xplat::{Adapter, EventHandler, WindowEvent as AccessEvent};
-use fret_a11y::{Accessibility, GraftTarget};
-use fret_core::{
-    InputEvent, InputResponse, NodeId, PointerButton, PointerId, WakeDemand, input::PointerPhase,
-};
-use fret_host::session::{NativeKey, SurfaceCoordinates};
+use fret_a11y::Accessibility;
+use fret_core::{InputEvent, InputResponse, NodeId, UiTree, WakeDemand, text::TextLayoutCache};
 use fret_render::UiSurface;
-use winit::{
-    application::ApplicationHandler,
-    dpi::LogicalSize,
-    event::{ButtonSource, MouseButton, PointerKind, PointerSource, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    raw_window_handle::HasWindowHandle,
-    window::{Window, WindowAttributes, WindowId},
-};
 
 use super::{
     gpu::Gpu,
     state::{Result, SIZE, Showcase},
 };
+
+#[path = "../support/custom_pass_host.rs"]
+mod custom_pass_host;
+use custom_pass_host::{CustomPassScene, WindowSpec};
 
 pub fn capture_headless_suite(out_dir: &Path) -> Result<()> {
     capture_suite(out_dir, SIZE, false)
@@ -232,447 +220,82 @@ fn frame_summary(stats: fret_wgpu::FrameStats) -> String {
 }
 
 pub fn run() -> Result<()> {
-    let mut event_loop = EventLoop::new()?;
-    let (sender, events) = mpsc::channel();
-    let mut app = App {
-        access: Arc::new(AccessHandler {
-            sender,
-            proxy: event_loop.create_proxy(),
-        }),
-        events,
-        window: None,
-        error: None,
-    };
-    event_loop
-        .run_on_demand_ext()
-        .ok_or("this example requires an on-demand event loop")?
-        .run_app_on_demand(&mut app)?;
-    app.error.map_or(Ok(()), Err)
+    custom_pass_host::run(|| Ok(MenuScene(Showcase::new()?)))
 }
 
-struct App {
-    access: Arc<AccessHandler>,
-    events: mpsc::Receiver<AccessEvent>,
-    window: Option<MenuWindow>,
-    error: Option<Box<dyn std::error::Error>>,
-}
+struct MenuScene(Showcase);
 
-struct AccessHandler {
-    sender: mpsc::Sender<AccessEvent>,
-    proxy: EventLoopProxy,
-}
+impl CustomPassScene for MenuScene {
+    type Gpu = Gpu;
 
-impl EventHandler for AccessHandler {
-    fn handle_accesskit_event(&self, event: AccessEvent) {
-        if self.sender.send(event).is_ok() {
-            self.proxy.wake_up();
-        }
-    }
-}
-
-impl App {
-    fn stop(&mut self, event_loop: &dyn ActiveEventLoop, error: Box<dyn std::error::Error>) {
-        self.error = Some(error);
-        event_loop.exit();
-    }
-
-    fn accessibility_event(&mut self, event_loop: &dyn ActiveEventLoop, event: AccessEvent) {
-        let Some(window) = self.window.as_mut() else {
-            return;
-        };
-        let result = match event {
-            AccessEvent::InitialTreeRequested => {
-                window.a11y.set_active(true);
-                Ok(())
-            }
-            AccessEvent::AccessibilityDeactivated => {
-                window.a11y.set_active(false);
-                Ok(())
-            }
-            AccessEvent::ActionRequested(request) => {
-                window.app.accessibility_action(&window.a11y, request)
-            }
-        };
-        if let Err(error) = result {
-            self.stop(event_loop, error);
-        } else {
-            window.window.request_redraw();
-        }
-    }
-}
-
-#[path = "../support/native_gamepad.rs"]
-mod native_gamepad;
-#[path = "../support/overlay_window.rs"]
-mod overlay_window;
-use overlay_window::OverlayWindowAdapter;
-#[path = "../support/overlay_gpu.rs"]
-mod overlay_gpu;
-use overlay_gpu::OverlayGpu;
-
-impl ApplicationHandler for App {
-    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if self.window.is_none() {
-            match MenuWindow::new(event_loop, self.access.clone()) {
-                Ok(window) => self.window = Some(window),
-                Err(error) => self.stop(event_loop, error),
-            }
+    fn spec(&self) -> WindowSpec {
+        WindowSpec {
+            title: "三国志 · 军议 — Fret P5R Showcase",
+            size: SIZE,
+            min_size: [960, 540],
+            validation_error: "invalid Three Kingdoms surface",
         }
     }
 
-    fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        let Some(window) = self.window.as_mut().filter(|w| w.window.id() == id) else {
-            return;
-        };
-        if let WindowEvent::Focused(focused) = &event {
-            window.adapter.set_focus(*focused);
-        }
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            event => {
-                if let Err(error) = window.event(event) {
-                    self.stop(event_loop, error);
-                }
-            }
-        }
+    fn new_gpu(&self, adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self::Gpu> {
+        Gpu::new(adapter, format, &self.0)
     }
 
-    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if let Some(window) = &self.window
-            && window.graphics.errors.needs_recovery()
-        {
-            window.window.request_redraw();
-        }
-        while let Ok(event) = self.events.try_recv() {
-            self.accessibility_event(event_loop, event);
-        }
+    fn gpu_device(gpu: &Self::Gpu) -> &wgpu::Device {
+        &gpu.device
     }
 
-    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(window) = &mut self.window else {
-            return;
-        };
-        let mut gamepad_events = Vec::new();
-        window
-            .overlay
-            .gamepads
-            .poll(|event| gamepad_events.push(event));
-        for event in gamepad_events {
-            if let Some(input) = event.apply_to(&mut window.app.tree, NodeId::default())
-                && window.window.has_focus()
-                && let Err(error) = window.dispatch(input)
-            {
-                self.stop(event_loop, error);
-                return;
-            }
-        }
-        let now = Instant::now();
-        let deadline = window
-            .redraw_deadline(now)
-            .into_iter()
-            .chain(window.overlay.gamepads.poll_deadline(now))
-            .min();
-        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
-    }
-}
-
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-
-#[derive(Default)]
-struct PresentSchedule {
-    occluded: bool,
-    retry_at: Option<Instant>,
-}
-
-impl PresentSchedule {
-    fn timed_out(&mut self, now: Instant) {
-        self.retry_at = Some(now + FRAME_INTERVAL);
+    fn gpu_queue(gpu: &Self::Gpu) -> &wgpu::Queue {
+        &gpu.queue
     }
 
-    fn presented(&mut self) {
-        self.occluded = false;
-        self.retry_at = None;
+    fn tree_mut(&mut self) -> &mut UiTree {
+        &mut self.0.tree
     }
 
-    fn deadline(&self, clock: Instant, frame_ns: u64, wake: WakeDemand) -> Option<Instant> {
-        if self.occluded {
-            return None;
-        }
-        if let Some(retry) = self.retry_at {
-            return Some(retry);
-        }
-        match wake {
-            WakeDemand::Parked => None,
-            WakeDemand::ContinuousFrame => Some(clock + FRAME_INTERVAL),
-            WakeDemand::OneShotDeadline { deadline_ns } => {
-                Some(clock + Duration::from_nanos(deadline_ns.saturating_sub(frame_ns)))
-            }
-        }
-    }
-}
-
-struct MenuWindow {
-    adapter: Adapter,
-    window: Arc<dyn Window>,
-    graphics: OverlayGpu,
-    proxy: winit::event_loop::EventLoopProxy,
-    app: Showcase,
-    a11y: Accessibility,
-    clock: Instant,
-    present: PresentSchedule,
-    overlay: OverlayWindowAdapter<Option<[f32; 2]>>,
-}
-
-impl MenuWindow {
-    fn new(event_loop: &dyn ActiveEventLoop, access: Arc<AccessHandler>) -> Result<Self> {
-        let window: Arc<dyn Window> = Arc::from(
-            event_loop.create_window(
-                WindowAttributes::default()
-                    .with_title("三国志 · 军议 — Fret P5R Showcase")
-                    .with_visible(false)
-                    .with_surface_size(LogicalSize::new(SIZE[0], SIZE[1]))
-                    .with_min_surface_size(LogicalSize::new(960, 540)),
-            )?,
-        );
-        let mut adapter = Adapter::with_combined_handler(window.window_handle()?.as_raw(), access);
-        adapter.set_focus(window.has_focus());
-        let app = Showcase::new()?;
-        let proxy = event_loop.create_proxy();
-        let graphics = OverlayGpu::create(&window, proxy.clone(), |adapter, format| {
-            Gpu::new(adapter, format, &app)
-        })?;
-        window.set_visible(true);
-        window.request_redraw();
-        Ok(Self {
-            window,
-            graphics,
-            proxy,
-            app,
-            adapter,
-            a11y: Accessibility::default(),
-            clock: Instant::now(),
-            present: PresentSchedule::default(),
-            overlay: OverlayWindowAdapter::new(),
-        })
-    }
-
-    fn coordinates(&self) -> SurfaceCoordinates {
-        SurfaceCoordinates::new(
-            [self.graphics.config.width, self.graphics.config.height],
-            self.window.scale_factor(),
-            1.0,
-        )
-    }
-
-    fn resize(&mut self) {
-        let size = self.window.surface_size();
-        if size.width > 0 && size.height > 0 {
-            let limit = self.graphics.gpu.device.limits().max_texture_dimension_2d;
-            self.graphics.config.width = size.width.min(limit);
-            self.graphics.config.height = size.height.min(limit);
-            self.graphics
-                .surface
-                .configure(&self.graphics.gpu.device, &self.graphics.config);
-        }
-    }
-
-    fn redraw_deadline(&self, now: Instant) -> Option<Instant> {
-        let size = self.window.surface_size();
-        if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
-            return None;
-        }
-        let deadline = self.present.deadline(
-            self.clock,
-            self.app.tree.frame_monotonic_ns(),
-            self.app.wake_demand(),
-        )?;
-        if now < deadline {
-            Some(deadline)
-        } else {
-            self.window.request_redraw();
-            None
-        }
+    fn a11y_parts(&mut self) -> (&UiTree, NodeId, &mut TextLayoutCache) {
+        let root = self.0.root();
+        (&self.0.tree, root, &mut self.0.text)
     }
 
     fn dispatch(&mut self, event: InputEvent) -> Result<InputResponse> {
-        let response = self.app.dispatch(event)?;
-        self.window.request_redraw();
-        Ok(response)
+        self.0.dispatch(event)
     }
 
-    fn event(&mut self, event: WindowEvent) -> Result<()> {
-        match event {
-            WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.resize();
-                self.window.request_redraw();
-            }
-            WindowEvent::Occluded(occluded) => {
-                self.present.occluded = occluded;
-                if !occluded {
-                    self.window.request_redraw();
-                }
-            }
-            WindowEvent::RedrawRequested => self.redraw()?,
-            WindowEvent::ModifiersChanged(modifiers) => self.overlay.input.modifiers = modifiers,
-            WindowEvent::Focused(focused) => {
-                self.overlay.focus(focused);
-                self.dispatch(InputEvent::WindowFocus(focused))?;
-            }
-            WindowEvent::PointerMoved {
-                position,
-                source: PointerSource::Mouse,
-                ..
-            } => {
-                let dpi = self.window.scale_factor();
-                let point = [
-                    position.x as f32 / dpi as f32,
-                    position.y as f32 / dpi as f32,
-                ];
-                let previous = self.overlay.input.cursor.replace(point).unwrap_or(point);
-                let delta = [point[0] - previous[0], point[1] - previous[1]];
-                self.dispatch(PointerPhase::Move(delta).at(PointerId::Mouse, point))?;
-            }
-            WindowEvent::PointerLeft {
-                kind: PointerKind::Mouse,
-                ..
-            } => {
-                self.overlay.input.cursor = None;
-                self.dispatch(InputEvent::PointerLeave {
-                    id: PointerId::Mouse,
-                })?;
-            }
-            WindowEvent::PointerButton {
-                state,
-                position,
-                button: ButtonSource::Mouse(MouseButton::Left),
-                ..
-            } => {
-                let dpi = self.window.scale_factor() as f32;
-                let point = [position.x as f32 / dpi, position.y as f32 / dpi];
-                self.overlay.input.cursor = Some(point);
-                let phase = if state.is_pressed() {
-                    PointerPhase::Down(PointerButton::Primary)
-                } else {
-                    PointerPhase::Up(PointerButton::Primary)
-                };
-                self.dispatch(phase.at(PointerId::Mouse, point))?;
-            }
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic,
-                ..
-            } => {
-                let mut error = None;
-                NativeKey::from_winit(&event, self.overlay.input.modifiers, is_synthetic).dispatch(
-                    |event| match self.dispatch(event) {
-                        Ok(response) => response,
-                        Err(failure) => {
-                            error = Some(failure);
-                            InputResponse::default()
-                        }
-                    },
-                );
-                if let Some(error) = error {
-                    return Err(error);
-                }
-            }
-            _ => {}
-        }
-        Ok(())
+    fn accessibility_action(
+        &mut self,
+        a11y: &Accessibility,
+        request: accesskit::ActionRequest,
+    ) -> Result<()> {
+        self.0.accessibility_action(a11y, request)
     }
 
-    fn redraw(&mut self) -> Result<()> {
-        if !self.overlay.drawable(self.window.as_ref()) {
-            return Ok(());
-        }
-        if self.graphics.errors.needs_recovery() {
-            self.graphics =
-                OverlayGpu::create(&self.window, self.proxy.clone(), |adapter, format| {
-                    Gpu::new(adapter, format, &self.app)
-                })?;
-        }
-        let size = self.window.surface_size();
-        if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
-            return Ok(());
-        }
-        let (frame, suboptimal) = match self.graphics.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.resize();
-                self.window.request_redraw();
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                self.present.timed_out(Instant::now());
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                self.present.occluded = true;
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err("invalid Three Kingdoms surface".into());
-            }
-        };
-        let now = Instant::now();
-        let dt = now.saturating_duration_since(std::mem::replace(&mut self.clock, now));
-        let surface = self.coordinates().surface();
-        self.app.advance(surface, dt)?;
-        self.graphics.gpu.draw(
-            &self.app,
-            &frame.texture.create_view(&wgpu::TextureViewDescriptor {
+    fn wake_demand(&self) -> WakeDemand {
+        self.0.wake_demand()
+    }
+
+    fn frame_monotonic_ns(&self) -> u64 {
+        self.0.tree.frame_monotonic_ns()
+    }
+
+    fn advance(&mut self, surface: UiSurface, dt: Duration) -> Result<()> {
+        self.0.advance(surface, dt)
+    }
+
+    fn draw(
+        &mut self,
+        gpu: &mut Self::Gpu,
+        target: &wgpu::Texture,
+        surface: UiSurface,
+    ) -> Result<()> {
+        gpu.draw(
+            &self.0,
+            &target.create_view(&wgpu::TextureViewDescriptor {
                 label: Some("fret.three_kingdoms_menu.surface_view"),
                 ..Default::default()
             }),
             surface,
         )?;
-        self.a11y.update_if_active(
-            &self.app.tree,
-            self.app.root(),
-            &mut self.app.text,
-            GraftTarget {
-                tree_id: accesskit::TreeId::ROOT,
-                scale: self.window.scale_factor(),
-            },
-            |update| self.adapter.update_if_active(update),
-        );
-        self.window.pre_present_notify();
-        self.graphics.gpu.queue.present(frame);
-        self.present.presented();
-        if suboptimal {
-            self.resize();
-        }
         Ok(())
     }
-}
-
-#[cfg(test)]
-#[test]
-fn parked_window_retries_a_timed_out_present_and_parks_after_success() {
-    let clock = Instant::now();
-    let mut present = PresentSchedule::default();
-    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), None);
-
-    let timeout = clock + Duration::from_secs(1);
-    present.timed_out(timeout);
-    let retry = timeout + FRAME_INTERVAL;
-    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), Some(retry));
-    assert_eq!(
-        present.deadline(clock, 0, WakeDemand::ContinuousFrame),
-        Some(retry)
-    );
-
-    present.occluded = true;
-    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), None);
-    present.occluded = false;
-    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), Some(retry));
-    present.timed_out(retry);
-    assert_eq!(
-        present.deadline(clock, 0, WakeDemand::Parked),
-        Some(retry + FRAME_INTERVAL)
-    );
-
-    present.presented();
-    assert_eq!(present.deadline(retry, 0, WakeDemand::Parked), None);
 }
