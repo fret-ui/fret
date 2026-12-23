@@ -341,6 +341,7 @@ impl BaseRuntime {
                     value,
                     label,
                     disabled: false,
+                    matched: FuzzyMatch::default(),
                 });
             }
             rows.push(row);
@@ -657,6 +658,7 @@ impl BaseRuntime {
             let backdrop = collection.backdrop_blur;
             let inset = collection.placement_inset;
             let gap = collection.placement_gap;
+            let has_parent_page = collection.has_parent_page;
             let controlled = collection.is_controlled_open();
             self.floating.update_layer(tree, content, |layer| {
                 layer.focus_outside_requires_receipt = controlled;
@@ -664,6 +666,7 @@ impl BaseRuntime {
                     layer.scrim_color = scrim;
                     layer.backdrop_blur = backdrop;
                     layer.placement_target = Some(PlacementTarget::ViewportTop(inset));
+                    layer.dismiss_on_escape = !has_parent_page;
                 } else if let Some(placement) = &mut layer.placement {
                     placement.gap = gap;
                 }

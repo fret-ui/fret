@@ -1,6 +1,9 @@
 use fret_core::{
-    FocusMode, behaviors::LogicalFocusRow, input::FocusOnPointer, semantics::HasPopup,
-    text::TextContent,
+    FocusMode, NodeKind,
+    behaviors::LogicalFocusRow,
+    input::FocusOnPointer,
+    semantics::HasPopup,
+    text::{FontWeight, RichText, TextContent, TextSpan},
 };
 
 use crate::{
@@ -57,6 +60,34 @@ impl Collection {
             tree.set_control_hidden(failure, !self.results_error());
         }
         let chip = self.active_chip(tree);
+        let group_nodes: FxHashSet<NodeId> = control
+            .parts
+            .iter()
+            .filter_map(|part| (part.owner.part == GROUP).then_some(part.node))
+            .collect();
+        let mut visible_groups = FxHashSet::default();
+        if !group_nodes.is_empty() && !self.blocked() {
+            for &row in &self.rows {
+                let index = self.row_index(row);
+                let visible = self.position(index).is_some()
+                    && (if self.registered_palette() {
+                        self.results.get(index).is_some()
+                    } else {
+                        self.items.get(index).is_some()
+                    });
+                if !visible {
+                    continue;
+                }
+                for ancestor in successors(tree.parent(row.node), |&id| tree.parent(id))
+                    .take_while(|&id| id != control.root)
+                {
+                    if group_nodes.contains(&ancestor) {
+                        visible_groups.insert(ancestor);
+                    }
+                }
+            }
+        }
+        let mut seen_visible_group = false;
         for part in control.parts.iter().filter(|part| {
             matches!(
                 part.owner.part,
@@ -72,6 +103,19 @@ impl Collection {
                     if part.owner.part == GROUP {
                         projection.semantics.labelled_by =
                             self.parts.labels.get(&part.node).copied();
+                        let group_visible = !self.blocked() && visible_groups.contains(&part.node);
+                        tree.set_control_hidden(part.node, !group_visible);
+                        if group_visible {
+                            projection.attr(
+                                "data-group-position",
+                                if !seen_visible_group {
+                                    seen_visible_group = true;
+                                    "first"
+                                } else {
+                                    "subsequent"
+                                },
+                            );
+                        }
                     }
                 }
                 CHIP => {
@@ -546,6 +590,17 @@ impl Collection {
             projection.semantics.label = Some(item.label.clone());
             projection.attr("data-key", key_text(&item.value));
             projection.attr("data-label", item.label.clone());
+            if self.palette() {
+                if !item.matched.grapheme_ranges.is_empty() {
+                    projection.attr(
+                        "data-match-graphemes",
+                        match_ranges(&item.matched.grapheme_ranges),
+                    );
+                }
+                if let Some(label_node) = row.label {
+                    apply_match_highlight(tree, label_node, &item.label, &item.matched.byte_ranges);
+                }
+            }
         }
         if let Some(result) = command {
             Self::project_command_row(tree, row, result, &mut projection);
@@ -581,9 +636,13 @@ impl Collection {
             std::sync::Arc::make_mut(properties).keyshortcuts = Some(shortcut.clone());
         }
         if let Some(node) = row.label.or_else(|| {
-            matches!(tree.text_content(row.node), Some(TextContent::Plain(_))).then_some(row.node)
+            matches!(
+                tree.text_content(row.node),
+                Some(TextContent::Plain(_) | TextContent::Rich(_))
+            )
+            .then_some(row.node)
         }) {
-            set_text(tree, node, &result.label);
+            apply_match_highlight(tree, node, &result.label, &result.matched.byte_ranges);
         }
         if let Some(node) = row.shortcut {
             set_text(tree, node, result.shortcut.as_deref().unwrap_or_default());
@@ -636,6 +695,47 @@ fn match_ranges(ranges: &[Range<usize>]) -> String {
         let _ = write!(text, "{}:{}", range.start, range.end);
     }
     text
+}
+
+fn apply_match_highlight(
+    tree: &mut UiTree,
+    node: NodeId,
+    label: &str,
+    byte_ranges: &[Range<usize>],
+) {
+    if byte_ranges.is_empty() {
+        if matches!(tree.kind(node), Some(NodeKind::RichText(_))) {
+            let _ = tree
+                .node_mut(node)
+                .and_then(|mut node| node.set_inline_text_alt(None));
+        }
+        set_text(tree, node, label);
+        return;
+    }
+    let spans: Vec<TextSpan> = byte_ranges
+        .iter()
+        .filter(|range| {
+            range.start < range.end
+                && range.end <= label.len()
+                && label.is_char_boundary(range.start)
+                && label.is_char_boundary(range.end)
+        })
+        .map(|range| TextSpan {
+            range: range.clone(),
+            weight: Some(FontWeight::new(700.0)),
+            ..TextSpan::default()
+        })
+        .collect();
+    if spans.is_empty() {
+        set_text(tree, node, label);
+        return;
+    }
+    let rich = RichText {
+        text: SmolStr::new(label),
+        spans,
+        inline_boxes: Vec::new(),
+    };
+    let _ = tree.set_rich_inline_text(node, rich, label, Vec::new());
 }
 
 fn set_text(tree: &mut UiTree, node: NodeId, text: &str) {

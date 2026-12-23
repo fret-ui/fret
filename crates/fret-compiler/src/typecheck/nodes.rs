@@ -568,6 +568,7 @@ impl Controller {
             | (SlotTransfer, "preview_target")
             | (Combobox | Autocomplete | CommandPalette, "results_revision")
             | (Combobox, "selected_items")
+            | (CommandPalette, "item_metadata")
             | (Menu, "placement_point")
             | (Button | HoldButton | Menu | MenuItem, "arg") => Any,
             (
@@ -638,7 +639,7 @@ impl Controller {
             )
             | (Listbox | Select | Combobox | ToggleGroup | Accordion, "multiple")
             | (ToggleGroup, "allow_empty")
-            | (Combobox | Autocomplete, "local_filter")
+            | (Combobox | Autocomplete | CommandPalette, "local_filter")
             | (Combobox | Autocomplete | CommandPalette, "error")
             | (
                 Select | Combobox | Menu | MenuItem | MenuItemCheckbox | MenuItemRadio,
@@ -649,7 +650,7 @@ impl Controller {
                 "open",
             )
             | (Menu | Overlay | Collapsible, "default_open")
-            | (CommandPalette, "authored_results")
+            | (CommandPalette, "authored_results" | "wrap_navigation" | "has_parent_page")
             | (Collapsible, "atomic_change")
             | (Accordion, "collapsible")
             | (Tabs, "dirty" | "lock_close_width")
@@ -1341,6 +1342,7 @@ impl Checker<'_> {
             (SlotTransfer, "pickup" | "cancel") => &[("key", row_key)],
             (SlotTransfer, "transfer" | "preview") => &[("from", row_key), ("to", row_key)],
             (Overlay | Menu | CommandPalette, "dismiss")
+            | (CommandPalette, "back")
             | (InputCapture, "cancel")
             | (Button | HoldButton, "press")
             | (Typewriter, "complete" | "advance")

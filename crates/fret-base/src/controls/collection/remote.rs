@@ -314,6 +314,12 @@ impl Collection {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ItemMetadata {
+    pub(super) keywords: SmallVec<[SmolStr; 4]>,
+    pub(super) always_visible: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct ChipMetadata {
     label: Option<SmolStr>,
@@ -321,7 +327,64 @@ pub(super) struct ChipMetadata {
     pub(super) reason: Option<SmolStr>,
 }
 
+fn collect_item_metadata(entries: &[UiValue], target: &mut FxHashMap<RowKey, ItemMetadata>) {
+    for entry in entries {
+        let Some(fields) = entry.as_object() else {
+            continue;
+        };
+        if let Some(nested) = fields.get("items").and_then(UiValue::as_list) {
+            collect_item_metadata(nested, target);
+            continue;
+        }
+        let Some(key) = fields.get("id").and_then(RowKey::from_value) else {
+            continue;
+        };
+        let mut keywords = SmallVec::<[SmolStr; 4]>::new();
+        if let Some(value) = fields.get("keywords") {
+            if let Some(text) = value.as_str() {
+                for token in text
+                    .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+                    .filter(|token| !token.is_empty())
+                {
+                    keywords.push(SmolStr::new(token));
+                }
+            } else if let Some(list) = value.as_list() {
+                for alias in list.iter().filter_map(UiValue::as_str) {
+                    let trimmed = alias.trim();
+                    if !trimmed.is_empty() {
+                        keywords.push(SmolStr::new(trimmed));
+                    }
+                }
+            }
+        }
+        let always_visible = fields
+            .get("always_visible")
+            .and_then(UiValue::as_bool)
+            .unwrap_or(false);
+        if !keywords.is_empty() || always_visible {
+            target.insert(
+                key,
+                ItemMetadata {
+                    keywords,
+                    always_visible,
+                },
+            );
+        }
+    }
+}
+
 impl Collection {
+    pub(super) fn configure_item_metadata(&mut self, source: UiValue) -> bool {
+        let mut next = FxHashMap::default();
+        if let Some(list) = source.as_list() {
+            collect_item_metadata(list, &mut next);
+        }
+        if next == self.item_metadata {
+            return false;
+        }
+        self.item_metadata = next;
+        true
+    }
     /// Monotonic token for the committed query. Capture this with the query
     /// when starting a search and return it as results_revision with its rows.
     /// Preedit does not advance the token. Revision zero denotes initial results.

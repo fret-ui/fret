@@ -988,13 +988,60 @@ impl BaseRuntime {
         let editable = editor && collection.editable();
         let palette = collection.palette();
         if palette
-            && collection.embedded
             && collection.open.presented
             && matches!(input.key(), Some(KeyCode::Escape))
             && !input.composing
             && !collection.composing(input.tree)
         {
-            self.close_collection(input.tree, input.store, id, input.source());
+            if collection.has_parent_page {
+                self.emit_control_action(
+                    input.tree,
+                    id,
+                    EditOrigin {
+                        target,
+                        surface: input.surface,
+                        seat,
+                        source: input.source(),
+                    },
+                    "back",
+                    None,
+                );
+                return true;
+            }
+            if collection.embedded {
+                self.close_collection(input.tree, input.store, id, input.source());
+                return true;
+            }
+        }
+        if palette
+            && editable
+            && collection.open.presented
+            && collection.has_parent_page
+            && !input.composing
+            && !collection.composing(input.tree)
+            && collection.inline_input_value.is_empty()
+            && input.editor_at_start
+            && matches!(
+                input.event,
+                InputEvent::KeyDown {
+                    stroke,
+                    repeat: false,
+                } if stroke.key == KeyCode::Backspace
+                    && stroke.modifiers.without_locks() == Modifiers::default()
+            )
+        {
+            self.emit_control_action(
+                input.tree,
+                id,
+                EditOrigin {
+                    target,
+                    surface: input.surface,
+                    seat,
+                    source: input.source(),
+                },
+                "back",
+                None,
+            );
             return true;
         }
         if editable && input.tree.semantic_flags(target).contains(F::SECRET) {
@@ -1092,16 +1139,49 @@ impl BaseRuntime {
         let open = self
             .collection(id)
             .is_some_and(|collection| collection.open.presented);
-        if input.tree.input_control_key() != Some(target) || (editable && modifiers.shift) {
+        let popup = self.collection(id).is_some_and(Collection::popup);
+        let ctrl_nav = if palette
+            && (!popup || open)
+            && modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.meta
+            && !modifiers.shift
+        {
+            match key {
+                KeyCode::Character(ch) if ch.eq_ignore_ascii_case("n") => {
+                    Some(KeyCode::Arrow(NavDirection::Down))
+                }
+                KeyCode::Character(ch) if ch.eq_ignore_ascii_case("p") => {
+                    Some(KeyCode::Arrow(NavDirection::Up))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let effective_key = ctrl_nav.as_ref().unwrap_or(key);
+        let alt_group_jump = palette
+            && (!popup || open)
+            && modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.meta
+            && !modifiers.shift
+            && matches!(
+                effective_key,
+                KeyCode::Arrow(NavDirection::Down | NavDirection::Up)
+            );
+        let claimed_by_control = input.tree.input_control_key() == Some(target)
+            || ((ctrl_nav.is_some() || alt_group_jump) && input.target == Some(target));
+        if !claimed_by_control || (editable && modifiers.shift) {
             return false;
         }
-        let popup = self.collection(id).is_some_and(Collection::popup);
-        match key {
+        match effective_key {
             KeyCode::Arrow(NavDirection::Down | NavDirection::Up)
             | KeyCode::Home
             | KeyCode::End
             | KeyCode::PageUp
             | KeyCode::PageDown => {
+                let key = effective_key;
                 let was_closed = popup && !open;
                 if was_closed
                     && self.collection(id).is_some_and(|collection| {
@@ -1138,7 +1218,13 @@ impl BaseRuntime {
                     return true;
                 }
                 let accepted = self.controls[id].accepted_value();
-                let next = if was_closed {
+                let next = if alt_group_jump {
+                    let current = collection.current_index(input.tree, accepted, seat);
+                    let forward = matches!(key, KeyCode::Arrow(NavDirection::Down));
+                    collection
+                        .navigate_group(input.tree, &self.controls[id], current, forward)
+                        .or_else(|| collection.move_active(input.tree, accepted, key, seat))
+                } else if was_closed {
                     collection.open_navigation_index(input.tree, accepted, key, seat)
                 } else {
                     collection

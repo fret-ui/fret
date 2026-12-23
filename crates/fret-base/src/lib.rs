@@ -45,7 +45,7 @@ pub use fret_core::{
 };
 pub use fret_data::WriterAuthority;
 pub use fret_data::schema::{ControlAttachError, ControlAttachErrorKind};
-pub use fuzzy::{FuzzyMatch, fuzzy_match};
+pub use fuzzy::{CommandMatcher, DefaultCommandMatcher, FuzzyMatch, fuzzy_match};
 pub use label::split_label_suffix;
 pub use mounted_parts::MountedParts;
 pub use overlay::{

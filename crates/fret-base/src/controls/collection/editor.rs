@@ -1,5 +1,3 @@
-use crate::fuzzy::fuzzy_is_match;
-
 use super::*;
 
 pub(super) enum QueryUpdate {
@@ -83,24 +81,36 @@ impl Collection {
     pub(super) fn filter_options(&mut self) {
         self.remote.ordered_keys = None;
         self.positions.clear();
-        self.visible = (self.filter_locally && !self.filter_query.is_empty()).then(|| {
-            self.items
-                .iter()
-                .enumerate()
-                .filter_map(|(index, item)| {
-                    fuzzy_is_match(&item.label, self.filter_query.trim()).then_some(index)
-                })
-                .collect()
-        });
-        if let Some(visible) = &self.visible {
-            self.positions.extend(
-                visible
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .map(|(position, index)| (index, position)),
-            );
+        let query = self.filter_query.trim();
+        if !self.filter_locally || query.is_empty() {
+            for item in &mut self.items {
+                item.matched = FuzzyMatch::default();
+            }
+            self.visible = None;
+            return;
         }
+        let mut visible = Vec::new();
+        for (index, item) in self.items.iter_mut().enumerate() {
+            let meta = self.item_metadata.get(&item.key);
+            let aliases = meta.map_or(&[][..], |meta| meta.keywords.as_slice());
+            if let Some(matched) = self.matcher.match_command(&item.label, aliases, query) {
+                item.matched = matched;
+                visible.push(index);
+            } else if meta.is_some_and(|meta| meta.always_visible) {
+                item.matched = FuzzyMatch::default();
+                visible.push(index);
+            } else {
+                item.matched = FuzzyMatch::default();
+            }
+        }
+        self.positions.extend(
+            visible
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(position, index)| (index, position)),
+        );
+        self.visible = Some(visible);
     }
 
     pub(super) fn reset_search(&mut self) {

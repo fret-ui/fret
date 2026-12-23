@@ -8,12 +8,22 @@ use crate::EditProposal;
 
 use super::*;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Eq)]
 pub(super) struct OptionItem {
     pub(super) key: RowKey,
     pub(super) value: UiValue,
     pub(super) label: SmolStr,
     pub(super) disabled: bool,
+    pub(super) matched: FuzzyMatch,
+}
+
+impl PartialEq for OptionItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.value == other.value
+            && self.label == other.label
+            && self.disabled == other.disabled
+    }
 }
 
 pub(super) enum OptionChoice {
@@ -184,6 +194,39 @@ impl Collection {
     }
 
     pub(super) fn initial_active(&self, tree: &UiTree) -> Option<usize> {
+        if self.palette()
+            && !self.registered_palette()
+            && self.filter_locally
+            && !self.filter_query.trim().is_empty()
+            && let Some(visible) = &self.visible
+        {
+            // Highlight the strongest fuzzy match first while keeping visual arrow
+            // traversal strictly top-to-bottom.
+            let mut best: Option<(usize, bool, i64)> = None;
+            for &index in visible {
+                if !self.enabled_live(tree, index) {
+                    continue;
+                }
+                let Some(item) = self.items.get(index) else {
+                    continue;
+                };
+                let is_fallback = item.matched.byte_ranges.is_empty()
+                    && item.matched.score == 0
+                    && self
+                        .item_metadata
+                        .get(&item.key)
+                        .is_some_and(|meta| meta.always_visible);
+                let candidate = (!is_fallback, item.matched.score);
+                if best.is_none_or(|(_, best_matched, best_score)| {
+                    candidate > (best_matched, best_score)
+                }) {
+                    best = Some((index, candidate.0, candidate.1));
+                }
+            }
+            if let Some((index, _, _)) = best {
+                return Some(index);
+            }
+        }
         self.navigate(tree, None, &KeyCode::Home)
     }
 
@@ -261,7 +304,9 @@ impl Collection {
     ) -> Option<usize> {
         let page_size = self.page_size(tree);
         let mut options = OptionsTopology::new(self, tree);
-        if let Some(position) = current.and_then(|index| self.position(index)) {
+        let wrap = self.wrap_navigation
+            && matches!(key, KeyCode::Arrow(NavDirection::Down | NavDirection::Up));
+        if !wrap && let Some(position) = current.and_then(|index| self.position(index)) {
             match key {
                 KeyCode::Arrow(NavDirection::Down) | KeyCode::PageDown => {
                     options.order.start = position
@@ -276,17 +321,72 @@ impl Collection {
             let from = current
                 .and_then(|index| self.results.get(index))
                 .map(|result| &result.action);
-            let action = LinearNavDelegate::new(Orientation::Vertical, false, page_size)
+            let action = LinearNavDelegate::new(Orientation::Vertical, wrap, page_size)
                 .navigate_key(&options, from, key)?;
             self.command_indices.get(action).copied()
         } else {
             let from = current
                 .and_then(|index| self.items.get(index))
                 .map(|item| &item.key);
-            let key = LinearNavDelegate::new(Orientation::Vertical, false, page_size)
+            let key = LinearNavDelegate::new(Orientation::Vertical, wrap, page_size)
                 .navigate_key(&options, from, key)?;
             self.indices.get(key).copied()
         }
+    }
+
+    pub(super) fn navigate_group(
+        &self,
+        tree: &UiTree,
+        control: &ControlState,
+        current: Option<usize>,
+        forward: bool,
+    ) -> Option<usize> {
+        let groups: FxHashSet<NodeId> = control
+            .parts
+            .iter()
+            .filter_map(|part| (part.owner.part == GROUP).then_some(part.node))
+            .collect();
+        if groups.is_empty() {
+            return None;
+        }
+        let group_of = |index: usize| -> Option<NodeId> {
+            let node = self.bound_node(tree, index)?;
+            successors(tree.parent(node), |&id| tree.parent(id))
+                .take_while(|&id| id != control.root)
+                .find(|id| groups.contains(id))
+        };
+        let mut ordered_groups: Vec<(Option<NodeId>, usize)> = Vec::new();
+        for pos in 0..self.len() {
+            let index = if self.registered_palette() {
+                pos
+            } else if let Some(visible) = &self.visible {
+                visible[pos]
+            } else {
+                pos
+            };
+            if !self.enabled_live(tree, index) {
+                continue;
+            }
+            let group = group_of(index);
+            if ordered_groups.last().map(|(g, _)| *g) != Some(group) {
+                ordered_groups.push((group, index));
+            }
+        }
+        if ordered_groups.len() <= 1 {
+            return None;
+        }
+        let current_group = current.and_then(group_of);
+        let current_pos = ordered_groups.iter().position(|(g, _)| *g == current_group);
+        let next_pos = match (current_pos, forward) {
+            (Some(pos), true) if pos + 1 < ordered_groups.len() => pos + 1,
+            (Some(_), true) if self.wrap_navigation => 0,
+            (Some(pos), false) if pos > 0 => pos - 1,
+            (Some(_), false) if self.wrap_navigation => ordered_groups.len() - 1,
+            (None, true) => 0,
+            (None, false) => ordered_groups.len() - 1,
+            _ => return None,
+        };
+        Some(ordered_groups[next_pos].1)
     }
 
     fn page_size(&self, tree: &UiTree) -> usize {
@@ -993,6 +1093,7 @@ impl BaseRuntime {
                     key,
                     label: item.label,
                     disabled: item.disabled,
+                    matched: FuzzyMatch::default(),
                 }
             })
             .collect();

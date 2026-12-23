@@ -251,3 +251,307 @@ fn palette_close_veto_preserves_the_opening_and_allows_exactly_one_new_execution
     assert_eq!(scene.tree.focused(), Some(search));
     assert!(scene.actions().is_empty());
 }
+
+const CMDK_PALETTE: &str = r#"@fret(1)
+struct ItemMeta {
+    id: RowKey
+    keywords: String? = null
+    always_visible: Bool = false
+}
+extern shown: Bool
+extern has_parent: Bool
+extern query: String
+extern meta: List<ItemMeta>
+action go_back() = "palette.back"
+export component Main() {
+    col {
+        button(key: "outside", w: 130px, h: 24px)
+        command_palette(
+            key: "palette",
+            open <=> shown,
+            query: query,
+            authored_results: true,
+            wrap_navigation: true,
+            has_parent_page: has_parent,
+            item_metadata: meta,
+        ) {
+            on back => emit go_back()
+            button(key: "launcher", w: 130px, h: 24px) as export part trigger
+            col(key: "panel", w: 320px, h: 240px) as export part content {
+                text_input(key: "search", w: 300px, h: 24px) as export part input
+                col(key: "results") as export part results {
+                    text("No matches", key: "empty") as export part empty
+                    col(key: "grp_nav") as export part group {
+                        text("Navigation", key: "grp_nav_lbl") as export part group_label
+                        row(key: "opt_tasks", item_key: 1u64, w: 300px, h: 24px) as export part option {
+                            text("Go to Tasks", key: "lbl_tasks") as export part option_label
+                        }
+                        row(key: "opt_analytics", item_key: 2u64, w: 300px, h: 24px) as export part option {
+                            text("Open Analytics", key: "lbl_analytics") as export part option_label
+                        }
+                    }
+                    col(key: "grp_pref") as export part group {
+                        text("Preferences", key: "grp_pref_lbl") as export part group_label
+                        row(key: "opt_theme", item_key: 3u64, w: 300px, h: 24px) as export part option {
+                            text("切换深色主题", key: "lbl_theme") as export part option_label
+                        }
+                        row(key: "opt_fallback", item_key: 4u64, w: 300px, h: 24px) as export part option {
+                            text("Search workspace", key: "lbl_fallback") as export part option_label
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+
+fn cmdk_meta() -> UiValue {
+    let record = |pairs: &[(&str, UiValue)]| {
+        UiValue::Object(std::sync::Arc::new(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), v.clone()))
+                .collect(),
+        ))
+    };
+    UiValue::List(std::sync::Arc::from([
+        record(&[
+            ("id", 3u64.into()),
+            ("keywords", "dark theme appearance".into()),
+            ("always_visible", false.into()),
+        ]),
+        record(&[
+            ("id", 4u64.into()),
+            ("keywords", UiValue::Null),
+            ("always_visible", true.into()),
+        ]),
+    ]))
+}
+
+#[test]
+fn cmdk_groups_auto_hide_highlights_keywords_and_always_visible_fallback() {
+    use fret_core::text::{FontWeight, TextContent};
+    let mut scene = Scene::new(
+        CMDK_PALETTE,
+        &[
+            ("shown", true.into()),
+            ("has_parent", false.into()),
+            ("query", "".into()),
+            ("meta", cmdk_meta()),
+        ],
+    );
+    let grp_nav = scene.node("grp_nav");
+    let grp_pref = scene.node("grp_pref");
+    assert!(scene.tree.eligibility(grp_nav).is_painted());
+    assert!(scene.tree.eligibility(grp_pref).is_painted());
+    assert_eq!(
+        scene.tree.state_attr(grp_nav, "data-group-position"),
+        Some("first")
+    );
+    assert_eq!(
+        scene.tree.state_attr(grp_pref, "data-group-position"),
+        Some("subsequent")
+    );
+
+    // Cross-field Chinese + English keyword query hides Navigation group completely,
+    // promotes Preferences to "first", highlights "主题" in bold, and keeps fallback visible.
+    let q = scene.store.path("query");
+    assert!(scene.store.set(q, "dark 主题".into()));
+    scene.flush();
+    assert!(!scene.tree.eligibility(grp_nav).is_painted());
+    assert!(scene.tree.eligibility(grp_pref).is_painted());
+    assert_eq!(
+        scene.tree.state_attr(grp_pref, "data-group-position"),
+        Some("first")
+    );
+    assert!(!scene.tree.eligibility(scene.node("empty")).is_painted());
+    assert!(scene.tree.eligibility(scene.node("opt_theme")).is_painted());
+    assert!(
+        scene
+            .tree
+            .eligibility(scene.node("opt_fallback"))
+            .is_painted()
+    );
+    assert_eq!(
+        scene
+            .tree
+            .state_attr(scene.node("opt_theme"), "data-match-graphemes"),
+        Some("4:6")
+    );
+    match scene.tree.text_content(scene.node("lbl_theme")) {
+        Some(TextContent::Rich(rich)) => {
+            assert_eq!(rich.text.as_str(), "切换深色主题");
+            assert_eq!(rich.spans.len(), 1);
+            assert_eq!(&rich.text[rich.spans[0].range.clone()], "主题");
+            assert_eq!(rich.spans[0].weight, Some(FontWeight::new(700.0)));
+        }
+        other => panic!("expected bold RichText highlight, got {other:?}"),
+    }
+
+    // Unmatched query still retains always_visible fallback row and hides empty state.
+    assert!(scene.store.set(q, "zzz-no-match".into()));
+    scene.flush();
+    assert!(!scene.tree.eligibility(scene.node("opt_theme")).is_painted());
+    assert!(
+        scene
+            .tree
+            .eligibility(scene.node("opt_fallback"))
+            .is_painted()
+    );
+    assert!(!scene.tree.eligibility(scene.node("empty")).is_painted());
+
+    // Clearing query restores plain text and both groups.
+    assert!(scene.store.set(q, "".into()));
+    scene.flush();
+    assert!(scene.tree.eligibility(grp_nav).is_painted());
+    assert!(matches!(
+        scene.tree.text_content(scene.node("lbl_theme")),
+        Some(TextContent::Plain("切换深色主题"))
+    ));
+}
+
+#[test]
+fn cmdk_wrap_navigation_ctrl_np_and_alt_group_jump() {
+    use fret_core::{InputEvent, KeyStroke, Modifiers, input::NavDirection};
+    let mut scene = Scene::new(
+        CMDK_PALETTE,
+        &[
+            ("shown", true.into()),
+            ("has_parent", false.into()),
+            ("query", "".into()),
+            ("meta", cmdk_meta()),
+        ],
+    );
+    let search = scene.node("search");
+    let active = |scene: &Scene| scene.tree.semantic_node(search).unwrap().active_descendant;
+    assert_eq!(active(&scene), Some(scene.node("opt_tasks")));
+
+    // Wrap backward from first item to last item.
+    assert!(scene.key(KeyCode::Arrow(NavDirection::Up)).consumed);
+    assert_eq!(active(&scene), Some(scene.node("opt_fallback")));
+
+    // Wrap forward from last item to first item via Ctrl+N.
+    let ctrl_n = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(
+            KeyCode::Character("n".into()),
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        ),
+        repeat: false,
+    };
+    assert!(scene.send(ctrl_n).consumed);
+    assert_eq!(active(&scene), Some(scene.node("opt_tasks")));
+
+    // Alt+Down jumps straight to the first item of the second group ("opt_theme").
+    let alt_down = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(
+            KeyCode::Arrow(NavDirection::Down),
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        ),
+        repeat: false,
+    };
+    assert!(scene.send(alt_down).consumed);
+    assert_eq!(active(&scene), Some(scene.node("opt_theme")));
+
+    // Ctrl+P moves up one item back into group 1 ("opt_analytics").
+    let ctrl_p = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(
+            KeyCode::Character("p".into()),
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        ),
+        repeat: false,
+    };
+    assert!(scene.send(ctrl_p).consumed);
+    assert_eq!(active(&scene), Some(scene.node("opt_analytics")));
+}
+
+#[test]
+fn cmdk_nested_page_back_on_escape_and_empty_backspace_plus_custom_matcher() {
+    use fret_base::{CommandMatcher, DefaultCommandMatcher, FuzzyMatch};
+    use smol_str::SmolStr;
+    use std::sync::Arc;
+
+    struct PinyinMatcher;
+    impl CommandMatcher for PinyinMatcher {
+        fn match_command(
+            &self,
+            label: &str,
+            aliases: &[SmolStr],
+            query: &str,
+        ) -> Option<FuzzyMatch> {
+            if label == "切换深色主题" && query.eq_ignore_ascii_case("qhszt") {
+                return Some(FuzzyMatch {
+                    score: 500,
+                    byte_ranges: std::iter::once(0..label.len()).collect(),
+                    grapheme_ranges: std::iter::once(0..6).collect(),
+                });
+            }
+            DefaultCommandMatcher.match_command(label, aliases, query)
+        }
+    }
+
+    let mut scene = Scene::new(
+        CMDK_PALETTE,
+        &[
+            ("shown", true.into()),
+            ("has_parent", true.into()),
+            ("query", "".into()),
+            ("meta", cmdk_meta()),
+        ],
+    );
+    let back_action = scene.store.action_interner_mut().intern("palette.back");
+    assert!(opening(&scene).is_some());
+
+    // Escape in nested page emits `back` without closing the modal.
+    assert!(scene.key(KeyCode::Escape).consumed);
+    assert!(opening(&scene).is_some());
+    assert!(matches!(
+        scene.actions().as_slice(),
+        [UiAction::Trigger { action, .. }] if *action == back_action
+    ));
+
+    // Backspace on empty query emits `back` without closing the modal.
+    assert!(scene.key(KeyCode::Backspace).consumed);
+    assert!(opening(&scene).is_some());
+    assert!(matches!(
+        scene.actions().as_slice(),
+        [UiAction::Trigger { action, .. }] if *action == back_action
+    ));
+
+    // Once popped to root (has_parent = false), Escape requests modal close instead of `back`.
+    let has_parent = scene.store.path("has_parent");
+    assert!(scene.store.set(has_parent, false.into()));
+    scene.flush();
+    assert!(scene.key(KeyCode::Escape).consumed);
+    assert!(scene.actions().iter().all(|action| !matches!(
+        action,
+        UiAction::Trigger { action, .. } if *action == back_action
+    )));
+
+    // Inject custom Pinyin CommandMatcher live while open.
+    let q = scene.store.path("query");
+    assert!(scene.store.set(q, "qhszt".into()));
+    scene.flush();
+    assert!(!scene.tree.eligibility(scene.node("opt_theme")).is_painted());
+
+    scene
+        .base
+        .set_command_matcher(&mut scene.tree, Arc::new(PinyinMatcher));
+    scene.flush();
+    assert!(scene.tree.eligibility(scene.node("opt_theme")).is_painted());
+    assert_eq!(
+        scene
+            .tree
+            .state_attr(scene.node("opt_theme"), "data-match-graphemes"),
+        Some("0:6")
+    );
+}

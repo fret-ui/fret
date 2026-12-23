@@ -401,7 +401,7 @@ impl BaseRuntime {
                 layer,
                 crate::overlay::OverlayDismissMode::SwallowOutsidePress,
             );
-            layer.dismiss_on_escape = true;
+            layer.dismiss_on_escape = !(palette && collection.has_parent_page);
             layer.dismiss_on_focus_outside = !palette;
             layer.focus_outside_requires_receipt = collection.is_controlled_open();
             layer.auto_focus = palette;

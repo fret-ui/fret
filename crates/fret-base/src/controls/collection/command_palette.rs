@@ -1,5 +1,3 @@
-use crate::fuzzy::fuzzy_match_aliases;
-
 use super::*;
 
 impl Collection {
@@ -42,8 +40,11 @@ impl Collection {
                     .command_aliases
                     .get(&command.action)
                     .map_or(&[][..], Vec::as_slice);
-                let matched =
-                    fuzzy_match_aliases(&command.label, self.filter_query.trim(), aliases)?;
+                let matched = self.matcher.match_command(
+                    &command.label,
+                    aliases,
+                    self.filter_query.trim(),
+                )?;
                 let availability = if self.embedded {
                     tree.evaluate_command(command.action, context, None)
                 } else {
@@ -124,6 +125,63 @@ impl Collection {
 }
 
 impl BaseRuntime {
+    /// Installs a host-supplied [`crate::CommandMatcher`] for all collections and
+    /// command palettes managed by this runtime, refreshing live open palettes.
+    pub fn set_command_matcher(
+        &mut self,
+        tree: &mut UiTree,
+        matcher: Arc<dyn crate::CommandMatcher>,
+    ) {
+        self.command_matcher.set(Some(matcher));
+        self.sync_collection_matchers(tree);
+    }
+
+    /// Restores the default built-in [`crate::DefaultCommandMatcher`] for all
+    /// collections and command palettes managed by this runtime.
+    pub fn clear_command_matcher(&mut self, tree: &mut UiTree) {
+        self.command_matcher.set(None);
+        self.sync_collection_matchers(tree);
+    }
+
+    fn sync_collection_matchers(&mut self, tree: &mut UiTree) {
+        let matcher = self.command_matcher.clone();
+        let ids: SmallVec<[ControlId; 8]> = self
+            .controls
+            .iter()
+            .filter_map(|(id, state)| {
+                matches!(state.behavior, Behavior::Collection(_)).then_some(id)
+            })
+            .collect();
+        let owned = self.owner.is_some_and(|(owner, _)| owner == tree.id());
+        for id in ids {
+            let mut should_project = false;
+            if let Some(collection) = self.collection_mut(id) {
+                collection.matcher = matcher.clone();
+                if owned {
+                    if collection.registered_palette() {
+                        if collection.open.presented {
+                            collection.refresh_commands(tree);
+                            should_project = true;
+                        }
+                    } else if collection.filter_locally && !collection.filter_query.is_empty() {
+                        collection.filter_options();
+                        collection.sync_row_visibility(tree);
+                        if collection
+                            .active
+                            .is_none_or(|index| !collection.enabled_live(tree, index))
+                        {
+                            collection.active = collection.initial_active(tree);
+                        }
+                        should_project = true;
+                    }
+                }
+            }
+            if should_project {
+                self.project(tree, id);
+            }
+        }
+    }
+
     /// Re-evaluates visible commands after a caller changes registry bindings or availability.
     pub fn set_command_palette_aliases(
         &mut self,

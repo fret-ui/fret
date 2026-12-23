@@ -570,6 +570,7 @@ pub struct BaseRuntime {
     authored_read_only: FxHashSet<NodeId>,
     delta: BaseDelta,
     authored_cues: FxHashMap<ControlId, (OccupantId, fret_core::CueTrigger)>,
+    command_matcher: crate::fuzzy::CommandMatcherSlot,
 }
 
 impl BaseRuntime {
@@ -1923,6 +1924,10 @@ impl BaseRuntime {
             if spec.kind == crate::ControlKind::Tabs {
                 self.tabs.tabs_count += 1;
             }
+            let mut behavior = Behavior::new(spec.kind);
+            if let Behavior::Collection(collection) = &mut behavior {
+                collection.set_matcher(self.command_matcher.clone());
+            }
             let id = self.controls.insert_with_key(|id| ControlState {
                 root,
                 spec,
@@ -1930,7 +1935,7 @@ impl BaseRuntime {
                 value_state: PortValueState::new(id),
                 parts: SmallVec::new(),
                 self_part: None,
-                behavior: Behavior::new(spec.kind),
+                behavior,
                 keys: FxHashMap::default(),
                 decorator_anchor: None,
                 decorator_route: None,
@@ -2123,7 +2128,11 @@ impl BaseRuntime {
         };
         self.timed.remove(&id);
         if reset && rebuild {
-            self.controls[id].behavior = Behavior::new(spec.kind);
+            let mut behavior = Behavior::new(spec.kind);
+            if let Behavior::Collection(collection) = &mut behavior {
+                collection.set_matcher(self.command_matcher.clone());
+            }
+            self.controls[id].behavior = behavior;
         }
         if !reset {
             self.controls_with_readbacks.remove(&id);

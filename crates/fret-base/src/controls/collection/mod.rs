@@ -113,7 +113,12 @@ const POPUP_PART: ControlPartSpec = ControlPartSpec::new(CONTENT.0, Count::One);
 const EDITOR_PART: ControlPartSpec = ControlPartSpec::new(INPUT.0, Count::One);
 const OPTION_PROJECTION: crate::ProjectionSpec =
     project(Some(OPTION), Role::Option, P::SELECTED, ROW_STATUS);
-const GROUP_PROJECTION: crate::ProjectionSpec = project(Some(GROUP), Role::Group, P::empty(), &[]);
+const GROUP_PROJECTION: crate::ProjectionSpec = project(
+    Some(GROUP),
+    Role::Group,
+    P::empty(),
+    &["data-group-position"],
+);
 const COMMAND_INK_STATE: &[&str] = &["data-disabled"];
 const SELECTION_PROPERTIES: &[PropSpec] = &[
     value_props(VALUE)[0],
@@ -190,13 +195,15 @@ const EDITOR_PROPERTIES: [PropSpec; 8] = [
     ERROR_PROP,
     LOCAL_FILTER_PROP,
 ];
-const PALETTE_PARTS: [ControlPartSpec; 12] = [
+const PALETTE_PARTS: [ControlPartSpec; 14] = [
     ControlPartSpec::new(LOADING.0, Count::ZeroOrOne),
     ControlPartSpec::new(FAILURE.0, Count::ZeroOrOne),
     TRIGGER_PART,
     POPUP_PART,
     EDITOR_PART,
     OPTION_PART,
+    GROUP_PART,
+    ControlPartSpec::new(GROUP_LABEL.0, Count::ZeroOrMore),
     LABEL_PART,
     ControlPartSpec::new(RESULTS.0, Count::ZeroOrOne),
     ControlPartSpec::new(SHORTCUT.0, Count::ZeroOrMore),
@@ -208,11 +215,15 @@ const PALETTE_PROPERTIES: &[PropSpec] = &[
     RESULTS_REVISION,
     LOADING_PROP,
     ERROR_PROP,
+    LOCAL_FILTER_PROP,
     PropSpec::new("open", PropType::Bool),
     PropSpec::new("query", PropType::Text),
     PropSpec::new("presentation", PropType::Text),
     PropSpec::new("placement-inset", PropType::Length),
     PropSpec::new("authored-results", PropType::Bool),
+    PropSpec::new("wrap-navigation", PropType::Bool),
+    PropSpec::new("has-parent-page", PropType::Bool),
+    PropSpec::new("item-metadata", PropType::Any),
     PropSpec::new("scrim-color", PropType::Color),
     PropSpec::new("backdrop-blur", PropType::Length),
 ];
@@ -370,7 +381,12 @@ pub(crate) const COMMAND_PALETTE: ControlSpec = ControlSpec {
     kind: ControlKind::CommandPalette,
     sandbox_tag: SandboxTags::BOX,
     parts: &PALETTE_PARTS,
-    ports: &[VISIBILITY, action_port("select"), action_port("dismiss")],
+    ports: &[
+        VISIBILITY,
+        action_port("select"),
+        action_port("dismiss"),
+        action_port("back"),
+    ],
     schema_parts: &schema_parts(PALETTE_PARTS),
     properties: PALETTE_PROPERTIES,
     focus_owner: Some(INPUT),
@@ -386,6 +402,7 @@ pub(crate) const COMMAND_PALETTE: ControlSpec = ControlSpec {
         project(Some(INPUT), Role::ComboBox, OPEN, STATUS),
         project(Some(RESULTS), Role::ListBox, OPEN, STATUS),
         OPTION_PROJECTION,
+        GROUP_PROJECTION,
         project(
             Some(OPTION_LABEL),
             Role::Auto,
@@ -529,11 +546,19 @@ pub struct Collection {
     results: Vec<CommandMatch>,
     command_indices: FxHashMap<ActionId, usize>,
     command_aliases: FxHashMap<ActionId, Vec<SmolStr>>,
+    item_metadata: FxHashMap<RowKey, remote::ItemMetadata>,
+    matcher: crate::fuzzy::CommandMatcherSlot,
+    wrap_navigation: bool,
+    has_parent_page: bool,
     result_offset: usize,
     result_slots: FxHashMap<NodeId, ActionId>,
 }
 
 impl Collection {
+    pub(crate) fn set_matcher(&mut self, matcher: crate::fuzzy::CommandMatcherSlot) {
+        self.matcher = matcher;
+    }
+
     pub(crate) fn typeahead_active(&self, now: std::time::Duration) -> bool {
         self.typeahead.is_active(now)
     }
@@ -613,6 +638,10 @@ impl Collection {
             results: Vec::new(),
             command_indices: FxHashMap::default(),
             command_aliases: FxHashMap::default(),
+            item_metadata: FxHashMap::default(),
+            matcher: crate::fuzzy::CommandMatcherSlot::default(),
+            wrap_navigation: false,
+            has_parent_page: false,
             result_offset: 0,
             result_slots: FxHashMap::default(),
         }
@@ -665,6 +694,11 @@ impl Collection {
             self.placement_inset = prop.pixels("placement-inset").unwrap_or_default();
             self.scrim_color = prop.color("scrim-color");
             self.backdrop_blur = prop.pixels("backdrop-blur").unwrap_or_default();
+            self.wrap_navigation = prop.bool("wrap-navigation", false);
+            self.has_parent_page = prop.bool("has-parent-page", false);
+            if self.configure_item_metadata(prop.raw("item-metadata")) {
+                self.filter_options();
+            }
         }
     }
 
