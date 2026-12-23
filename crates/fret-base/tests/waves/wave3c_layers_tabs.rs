@@ -593,7 +593,7 @@ fn persistent_suspended_and_hover_paused_toasts_park_their_deadlines() {
 }
 
 #[test]
-fn tooltip_wakes_at_its_absolute_dwell_and_warm_deadlines() {
+fn tooltip_wakes_at_its_absolute_dwell_deadline_and_parks_while_warm() {
     let mut scene = Scene::new(
         r#"
         @fret(1)
@@ -635,10 +635,7 @@ fn tooltip_wakes_at_its_absolute_dwell_and_warm_deadlines() {
     scene.input(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [400.0, 300.0]));
     assert!(scene.tree.layer_open_generation(content).is_none());
     let warm = dwell + 400_000_000;
-    assert_eq!(
-        scene.wake(dwell),
-        WakeDemand::OneShotDeadline { deadline_ns: warm }
-    );
+    assert_eq!(scene.wake(dwell), WakeDemand::Parked);
     scene.clock(2, warm);
     assert_eq!(scene.wake(warm), WakeDemand::Parked);
 }

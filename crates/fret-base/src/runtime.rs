@@ -1728,6 +1728,17 @@ impl BaseRuntime {
                 },
                 self.timed.now(tree),
             );
+            if let Behavior::Layers(layers) = &mut control.behavior
+                && control.spec.kind == crate::ControlKind::Tooltip
+            {
+                let bundle = match mount {
+                    ControlMount::Source(source) => source.mounted_bundle(),
+                    ControlMount::Bundle(bundle) => Some(bundle),
+                };
+                layers.warm_group.provider = bundle.and_then(|bundle| {
+                    bundle.property_context_provider(tree, root, "skip-delay-ms")
+                });
+            }
             if let Behavior::Tabs(tabs) = &mut control.behavior {
                 let mut sync = |source: &MountedBlueprint| {
                     tabs.sync_parts(tree, root, source, store, &control.parts)

@@ -441,6 +441,8 @@ pub enum BuiltinProp {
     DismissOnBlur,
     /// Dismiss overlay on scroll wheel (`dismiss_on_wheel`).
     DismissOnWheel,
+    /// Enable the hover corridor between a portal panel and its anchor (`safe_corridor`).
+    SafeCorridor,
     /// Draggable flag (`draggable`).
     Draggable,
     /// Drag kind identifier (`drag_kind`).
@@ -819,6 +821,7 @@ impl_builtin_props! {
         (DismissOnBackdrop, "dismiss_on_backdrop"),
         (DismissOnBlur, "dismiss_on_blur"),
         (DismissOnWheel, "dismiss_on_wheel"),
+        (SafeCorridor, "safe_corridor"),
         (Draggable, "draggable"),
         (DragKind, "drag_kind"),
         (DragHandle, "drag_handle"),
@@ -959,6 +962,7 @@ impl BuiltinProp {
             | DismissOnBackdrop
             | DismissOnBlur
             | DismissOnWheel
+            | SafeCorridor
             | Draggable
             | DragKind
             | DragHandle

@@ -315,7 +315,7 @@ impl Layer {
             arrow: None,
             hide_when_detached: false,
             occlude: kind != LayerKind::Tooltip,
-            safe_corridor: false,
+            safe_corridor: kind == LayerKind::Menu,
             toggle_opener: false,
             scrim_color: Color::TRANSPARENT,
             scrim_opacity: 1.0,

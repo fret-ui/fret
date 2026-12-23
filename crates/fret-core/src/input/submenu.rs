@@ -395,7 +395,7 @@ impl UiTree {
                 && self.layer_applies_at(layer.root, point)
         });
         self.dismissal_layers(surface).rev().filter(move |layer| {
-            (layer.safe_corridor || layer.kind == LayerKind::Menu && layer.parent_layer.is_some())
+            layer.safe_corridor
                 && self.layer_applies_at(layer.root, point)
                 && !self.has_pending_dismiss_attempt(layer.root)
                 && top.is_none_or(|top| {

@@ -1,5 +1,7 @@
 //! Clock-driven tooltip behavior for native and embedded surfaces.
 
+use std::time::Duration;
+
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -13,7 +15,8 @@ use crate::{
     machine::{Attempt, Effects, Seq},
 };
 
-const WARM_GRACE_NS: u64 = 400_000_000;
+/// Default time that a recently closed tooltip keeps its group warm.
+pub const DEFAULT_SKIP_DELAY: Duration = Duration::from_millis(400);
 
 fn seconds_to_ns(seconds: f32) -> u64 {
     (f64::from(finite(seconds).max(0.0)) * 1e9).ceil() as u64
@@ -1174,7 +1177,7 @@ impl UiTree {
             return false;
         }
         let transfer = shown.map(|tip| Warm {
-            until: now.saturating_add(WARM_GRACE_NS),
+            until: now.saturating_add(DEFAULT_SKIP_DELAY.as_nanos() as u64),
             mount: self.mount_scope(tip.anchor),
         });
         let focus = self

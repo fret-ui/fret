@@ -1012,7 +1012,14 @@ export component Main() {
         app_bounds.height <= 220.0,
         "App menu panel must fit within short viewport, got {app_bounds:?}"
     );
-    let app_limit = ui.tree.scroll_limit(app_panel);
+    let app_viewport = ui
+        .tree
+        .children(app_panel)
+        .iter()
+        .copied()
+        .find(|&child| ui.tree.scroll_viewport_rect(child).is_some())
+        .expect("App menu scroll viewport");
+    let app_limit = ui.tree.scroll_limit(app_viewport);
     assert!(
         app_limit[1] > 0.0,
         "Long App menu must scroll vertically, got limit={app_limit:?}"

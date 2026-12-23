@@ -1,0 +1,46 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+
+export(package) skin PopupSurfaceSkin(inverted: Bool = false) {
+    ...ElevatedSurfaceSkin
+    when inverted {
+        bg: $AppTokens.text.primary
+        color: $AppTokens.surface.overlay
+        border_color: $AppTokens.text.primary
+        radius: $AppTokens.radius.sm
+        font_size: $AppTokens.font.size_sm
+    }
+}
+
+export(package) skin PopupPanelSkin {
+    ...PopupSurfaceSkin
+    ...PopupMotionSkin
+}
+
+const popup_arrow_size: Length = 10dp
+
+export(package) skin PopupArrowSkin(inverted: Bool = false) {
+    w: popup_arrow_size
+    h: popup_arrow_size
+    bg: inverted ? $AppTokens.text.primary : $AppTokens.border.subtle
+    clip_path: [(0%, 50%), (50%, 0%), (100%, 50%)]
+}
+
+export(package) component PopupArrow(inverted: Bool = false) {
+    // Layer placement projects the arrow onto the panel edge. Reserve no flow space.
+    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+        stack(key: "popup_arrow", size: popup_arrow_size, hit: .none)
+            as export part arrow: Skin<Paint> {
+            // Keep the fill outside the border triangle's clip so it covers the panel seam.
+            frame(skin: PopupArrowSkin(inverted: inverted))
+            frame(
+                w: 100%,
+                h: 100%,
+                bg: inverted ? $AppTokens.text.primary : $AppTokens.surface.overlay,
+                clip_path: [(14%, 50%), (50%, 14%), (86%, 50%), (86%, 68%), (14%, 68%)],
+            )
+        }
+    }
+}

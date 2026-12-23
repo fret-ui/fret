@@ -160,9 +160,13 @@ impl Layers {
                     crate::overlay::OverlayDismissMode::SwallowOutsidePress
                 },
             );
-            if self.kind == ControlKind::Popover {
-                layer.placement_size = PlacementSize::FIT_AVAILABLE_MAIN;
-            }
+            layer.placement_size = match self.kind {
+                ControlKind::Tooltip => {
+                    PlacementSize::FIT_AVAILABLE_MAIN | PlacementSize::FIT_AVAILABLE_CROSS
+                }
+                ControlKind::Popover => PlacementSize::FIT_AVAILABLE_MAIN,
+                _ => layer.placement_size,
+            };
             layer.hide_when_detached = !self.modal() && anchor.is_some();
             layer.dismiss_on_escape = self.dismiss_escape;
             layer.dismiss_on_backdrop = self.dismisses_on_backdrop(alert);
@@ -528,7 +532,6 @@ impl BaseRuntime {
                 if !live && layers.hover_kind() {
                     layers.hover.clear_dwell();
                     layers.hover.patient_after = Some(now.saturating_add(PATIENT_CLICK));
-                    layers.hover.warm = None;
                 }
             }
         } else {
@@ -547,11 +550,16 @@ impl BaseRuntime {
             layers.hover.warm_open = false;
         }
         if was_presented && !presented && layers.hover_kind() {
-            if layers.close_delay.is_zero() {
-                layers.hover.warm = Some(now.saturating_add(WARM_GRACE));
-            } else {
-                layers.hover.clear_close_timing();
+            if !requested && (layers.kind == ControlKind::Tooltip || layers.close_delay.is_zero()) {
+                self.floating.remember_hover_close(
+                    tree,
+                    (surface, root),
+                    layers.kind,
+                    &layers.warm_group,
+                    (self.timed.hover_elapsed(tree), layers.skip_delay),
+                );
             }
+            layers.hover.clear_close_timing();
             layers.hover.patient_after = None;
         }
         let touch_target = handle.filter(|_| layers.swipe_enabled && presented);

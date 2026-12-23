@@ -445,6 +445,7 @@ impl BaseRuntime {
                 )
         });
         let dismissible = !control.secret && (control.writable() || has_dismiss);
+        let arrow = control.part(ARROW);
         let occlude = parent.map_or(dismissible, |parent| {
             tree.surface_layers(surface)
                 .any(|layer| layer.root == parent && layer.occlude)
@@ -580,7 +581,8 @@ impl BaseRuntime {
                             );
                             // Root menu-bar dropdowns need the same anchor-to-panel bridge as
                             // nested submenus. There is no parent layer for these roots.
-                            layer.safe_corridor = parent.is_some() || from_bar;
+                            layer.safe_corridor =
+                                menu.safe_corridor.unwrap_or(parent.is_some() || from_bar);
                             layer.hide_when_detached = anchor.is_some();
                             layer.dismiss_on_escape = occlude;
                             layer.dismiss_on_backdrop = occlude;
@@ -599,8 +601,19 @@ impl BaseRuntime {
                                     if menu.direction != direction {
                                         placement.side = side;
                                     }
+                                    // Submenu triggers sit inside the parent panel's inset.
+                                    let arrow_gap = if parent.is_some() { 12.0 } else { 8.0 };
+                                    if arrow.is_some() && placement.gap == 0.0 {
+                                        placement.gap = arrow_gap;
+                                    } else if arrow.is_none()
+                                        && layer.arrow.is_some()
+                                        && placement.gap == arrow_gap
+                                    {
+                                        placement.gap = 0.0;
+                                    }
                                     placement
                                 });
+                            layer.arrow = arrow;
                             layer.dismiss_on_focus_outside = occlude;
                         });
                     let mut request = FloatingRequest::new(surface, opening_seat, layer);

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use fret_core::{
     CommandContext, NodeId, OccupantId, PointerId, SeatId, TreeError, UiTree,
@@ -11,6 +11,8 @@ use fret_core::{
 use fret_data::{patch::InstanceId, runtime::AnchorPlacementOverrides};
 use fret_render::Rect;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
+use smol_str::SmolStr;
 
 pub use fret_core::behaviors::{DismissAttempt, DismissReason};
 
@@ -203,8 +205,35 @@ struct FloatingOpening {
     surface_parent: Option<NodeId>,
     parent: Option<OpeningId>,
     portal: Option<PortalSpec>,
+    portal_corridor: Option<bool>,
     placement: Option<AnchorPlacementOverrides>,
     retired: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct HoverGroup {
+    pub(crate) provider: Option<OccupantId>,
+    pub(crate) name: SmolStr,
+}
+
+#[derive(Debug)]
+struct WarmHover {
+    surface: NodeId,
+    owner: OccupantId,
+    kind: crate::ControlKind,
+    group: HoverGroup,
+    until: Duration,
+}
+
+impl WarmHover {
+    fn is_live(&self, tree: &UiTree, now: Duration) -> bool {
+        now < self.until
+            && self.owner.is_live_in(tree)
+            && self
+                .group
+                .provider
+                .is_none_or(|provider| provider.is_live_in(tree))
+    }
 }
 
 /// Owns the credentials for Base openings. Core owns their logical edges and retirement order.
@@ -218,9 +247,57 @@ pub(crate) struct FloatingTree {
     changed: Vec<FloatingRequest>,
     authored_placement: FxHashMap<NodeId, (InstanceId, AnchorPlacementOverrides)>,
     placement_roots: FxHashMap<InstanceId, FxHashSet<NodeId>>,
+    warm_hover: SmallVec<[WarmHover; 4]>,
 }
 
 impl FloatingTree {
+    pub(crate) fn hover_is_warm(
+        &self,
+        tree: &UiTree,
+        (surface, owner): (NodeId, NodeId),
+        kind: crate::ControlKind,
+        group: &HoverGroup,
+        now: Duration,
+    ) -> bool {
+        self.warm_hover.iter().any(|entry| {
+            entry.surface == surface
+                && entry.kind == kind
+                && entry.group == *group
+                && entry.is_live(tree, now)
+                && tree.same_interaction_mount(entry.owner.node, owner)
+        })
+    }
+
+    // The window is consulted on input. Its expiration cannot change the displayed UI.
+    pub(crate) fn remember_hover_close(
+        &mut self,
+        tree: &UiTree,
+        (surface, owner): (NodeId, NodeId),
+        kind: crate::ControlKind,
+        group: &HoverGroup,
+        (now, delay): (Duration, Duration),
+    ) {
+        let Some(owner) = tree.occupant_id(owner) else {
+            return;
+        };
+        self.warm_hover.retain(|entry| {
+            entry.is_live(tree, now)
+                && !(entry.surface == surface
+                    && entry.kind == kind
+                    && entry.group == *group
+                    && tree.same_interaction_mount(entry.owner.node, owner.node))
+        });
+        if !delay.is_zero() {
+            self.warm_hover.push(WarmHover {
+                surface,
+                owner,
+                kind,
+                group: group.clone(),
+                until: now.saturating_add(delay),
+            });
+        }
+    }
+
     pub(crate) fn set_placement(
         &mut self,
         instance: InstanceId,
@@ -370,6 +447,9 @@ impl FloatingTree {
         }
         let live = self.opening(tree, root);
         let mut layer = request.layer;
+        let portal_corridor = portal
+            .as_ref()
+            .and_then(|_| tree.declarative_portal_safe_corridor(root));
         let mut floating = None;
         let placement = self
             .authored_placement
@@ -386,6 +466,7 @@ impl FloatingTree {
                 .unwrap_or(layer.dismiss_on_backdrop);
             layer.dismiss_on_blur = spec.dismiss_on_blur.unwrap_or(layer.dismiss_on_blur);
             layer.dismiss_on_wheel = spec.dismiss_on_wheel.unwrap_or(layer.dismiss_on_wheel);
+            layer.safe_corridor = portal_corridor.unwrap_or(layer.safe_corridor);
             floating = spec.floating;
             if let (Some(placement), Some(floating)) = (placement, &mut floating) {
                 placement.apply(&mut layer, floating);
@@ -503,6 +584,7 @@ impl FloatingTree {
                     .presentation_layer(opening)
                     .and_then(|layer| tree.opening_id(layer.parent_layer?)),
                 portal,
+                portal_corridor,
                 placement,
                 retired: false,
             },
@@ -537,6 +619,7 @@ impl FloatingTree {
                 anchor_override,
                 parent,
                 portal: None,
+                portal_corridor: None,
                 placement: None,
                 retired: false,
             },
@@ -553,6 +636,8 @@ impl FloatingTree {
                 Some(AnchorSource::Pointer { .. })
             );
             let declaration_changed = entry.portal.as_ref() != portal
+                || entry.portal_corridor
+                    != portal.and_then(|_| tree.declarative_portal_safe_corridor(root))
                 || entry.placement
                     != self
                         .authored_placement

@@ -3,12 +3,9 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin, AppControl } from "./button.fret"
 
-import {
-    ElevatedSurfaceSkin,
-    OverlayTitleSkin,
-    OverlayDescriptionSkin,
-    PopupMotionSkin,
-} from "./overlay_motion.fret"
+import { OverlayTitleSkin, OverlayDescriptionSkin } from "./overlay_motion.fret"
+
+import { PopupArrow, PopupPanelSkin } from "./popup_chrome.fret"
 
 export enum PopupSide { Top, Right, Bottom, Left }
 
@@ -20,13 +17,6 @@ export(package) fn popup_side_name(side: PopupSide) -> String {
 
 export(package) fn popup_align_name(align: PopupAlign) -> String {
     match align { .Start => "start", .Center => "center", .End => "end" }
-}
-
-export(package) skin PopupArrowSkin {
-    w: 8dp
-    h: 8dp
-    bg: $AppTokens.surface.overlay
-    border: { width: 1px, color: $AppTokens.border.subtle }
 }
 
 export component Popover(
@@ -83,8 +73,7 @@ export component Popover(
         col(
             w: clamp(0dp, 272dp, 100vw),
             h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
-            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
-            gap: $AppTokens.space.sm,
+            skin: PopupPanelSkin,
             labelled_by: &popover_title,
             described_by: &popover_description,
         ) as export part content: Skin<Paint, Typography> {
@@ -93,6 +82,7 @@ export component Popover(
                 title,
                 skin: OverlayTitleSkin,
                 font_size: $AppTokens.font.size_md,
+                margin_bottom: $AppTokens.space.sm,
                 selectable: false,
             )
             scroll_view(
@@ -113,13 +103,7 @@ export component Popover(
             }
             slot footer
             if show_arrow {
-                frame(
-                    key: "popup_arrow",
-                    skin: PopupArrowSkin,
-                    anchor: .top_start,
-                    hit: .none,
-                    a11y: .decorative,
-                ) as export part arrow: Skin<Paint>
+                PopupArrow() as export part arrow = arrow
             }
         }
     }

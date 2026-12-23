@@ -11,8 +11,6 @@ use crate::{
 
 use super::*;
 
-pub(super) const WARM_GRACE: Duration = Duration::from_millis(400);
-
 pub(super) const PATIENT_CLICK: Duration = Duration::from_millis(500);
 
 const HOVER_JITTER: f32 = 5.0;
@@ -30,7 +28,6 @@ pub(super) struct Hover {
     pointers: HoverTracker<LayerHoverMeta>,
     pub(super) focus: Option<SeatStamp>,
     pub(super) suppressed_focus: Option<(SeatStamp, u64)>,
-    pub(super) warm: Option<Duration>,
     pub(super) warm_open: bool,
     pub(super) waiting_for_group: bool,
     pub(super) patient_after: Option<Duration>,
@@ -60,15 +57,13 @@ impl Hover {
             .min()
     }
 
-    pub(super) fn sample(&mut self, tree: &UiTree, surface: NodeId, now: Duration) {
+    pub(super) fn sample(&mut self, tree: &UiTree, surface: NodeId) {
         self.prune_focus(tree, surface);
-        self.warm = self.warm.filter(|&deadline| deadline > now);
         self.retain_eligible_pointers(tree, surface, |_| true);
     }
 
     pub(super) fn clear_close_timing(&mut self) {
         self.close_deadline = None;
-        self.warm = None;
     }
 
     pub(super) fn lose_trigger(&mut self) {
@@ -264,7 +259,6 @@ impl Layers {
     pub(in crate::runtime) fn rebase_deadlines(&mut self, old: Duration, now: Duration) {
         let hover = &mut self.hover;
         let rebase = |deadline: Duration| now.saturating_add(deadline.saturating_sub(old));
-        hover.warm = hover.warm.filter(|&deadline| deadline > old).map(rebase);
         hover.patient_after = hover
             .patient_after
             .filter(|&deadline| deadline > old)
@@ -292,7 +286,6 @@ impl Layers {
                 .then(|| hover.close_deadline.unwrap_or(now)),
             (hover.pending_drive && !hover.waiting_for_group).then_some(now),
             hover.dwell().filter(|_| waiting_to_open),
-            hover.warm.filter(|&deadline| deadline > now),
         ]
         .into_iter()
         .flatten()
@@ -654,15 +647,20 @@ impl BaseRuntime {
             || control
                 .part(CONTENT)
                 .is_some_and(|content| tree.layers().active_descendant_lock(content));
-        let warming = layers.hover.warm.is_some_and(|deadline| deadline > now) || self.timed.iter().copied().chain(
-            tree.layers().paint_order_in(surface).filter_map(|layer| self.part_owner(layer.root).map(|owner| owner.control)),
-        ).any(|other| {
-            let other = &self.controls[other];
-            matches!(&other.behavior, Behavior::Layers(peer) if peer.kind == layers.kind
-                && (peer.presented(tree) || peer.hover.warm.is_some_and(|deadline| deadline > now)) && peer.warm_group == layers.warm_group)
-                && tree.interaction_root(other.root) == surface
-                && tree.same_interaction_mount(control.root, other.root)
-        });
+        let warming = !layers.skip_delay.is_zero()
+            && (self.floating.hover_is_warm(
+                tree,
+                (surface, root),
+                layers.kind,
+                &layers.warm_group,
+                self.timed.hover_elapsed(tree),
+            ) || tree.layers().paint_order_in(surface).any(|layer| {
+                self.part_owner(layer.root).is_some_and(|owner| {
+                    self.same_hover_group(tree, id, owner.control)
+                        && matches!(&self.controls[owner.control].behavior,
+                            Behavior::Layers(peer) if peer.presented(tree))
+                })
+            }));
         let target = control.part(TRIGGER);
         let content = control.part(CONTENT);
         let pointer = layers
@@ -705,10 +703,15 @@ impl BaseRuntime {
             (seat, ChangeSource::Programmatic)
         };
         let reason = ChangeReason::Programmatic;
-        if request_open && layers.kind == ControlKind::Tooltip {
+        if request_open
+            && layers.kind == ControlKind::Tooltip
+            && (layers.warm_group.provider.is_some() || !layers.warm_group.name.is_empty())
+        {
             let peers = self.tooltip_group_peers(tree, surface, id);
-            for peer in peers {
-                self.handoff_tooltip(tree, store, peer, (surface, seat, source), now);
+            if !layers.hover.waiting_for_group {
+                for peer in peers {
+                    self.handoff_tooltip(tree, store, peer, (surface, seat, source));
+                }
             }
             if !self.tooltip_group_peers(tree, surface, id).is_empty() {
                 if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
@@ -813,21 +816,7 @@ impl BaseRuntime {
         surface: NodeId,
         id: ControlId,
     ) -> SmallVec<[ControlId; 4]> {
-        let control = &self.controls[id];
-        let Behavior::Layers(layers) = &control.behavior else {
-            return SmallVec::new();
-        };
-        if layers.warm_group.is_empty() {
-            return SmallVec::new();
-        }
-        let same_group = |peer| {
-            let other = &self.controls[peer];
-            peer != id
-                && tree.same_interaction_mount(control.root, other.root)
-                && matches!(&other.behavior, Behavior::Layers(other)
-                    if other.kind == ControlKind::Tooltip
-                        && other.warm_group == layers.warm_group)
-        };
+        let same_group = |peer| self.same_hover_group(tree, id, peer);
         let mut peers = SmallVec::new();
         for peer in tree
             .layers()
@@ -859,13 +848,21 @@ impl BaseRuntime {
         peers
     }
 
+    fn same_hover_group(&self, tree: &UiTree, id: ControlId, peer: ControlId) -> bool {
+        let control = &self.controls[id];
+        let other = &self.controls[peer];
+        peer != id
+            && tree.same_interaction_mount(control.root, other.root)
+            && matches!((&control.behavior, &other.behavior),
+                (Behavior::Layers(a), Behavior::Layers(b)) if a.kind == b.kind && a.warm_group == b.warm_group)
+    }
+
     fn handoff_tooltip(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         id: ControlId,
         (surface, seat, source): (NodeId, SeatId, ChangeSource),
-        now: Duration,
     ) {
         let control = &mut self.controls[id];
         let Some((trigger, content)) = control.part(TRIGGER).zip(control.part(CONTENT)) else {
@@ -892,9 +889,6 @@ impl BaseRuntime {
         ) {
             layers.hover.close_attempted = true;
             self.request_layer_close(tree, store, id, trigger, intent);
-            if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
-                layers.hover.warm = Some(now.saturating_add(WARM_GRACE));
-            }
             self.project(tree, id);
         }
     }

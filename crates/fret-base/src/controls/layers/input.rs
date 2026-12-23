@@ -159,7 +159,7 @@ impl BaseRuntime {
                 let presented = layers.presented(input.tree);
                 let hover = &mut layers.hover;
                 let interested = hover.interested();
-                hover.sample(input.tree, input.surface, now);
+                hover.sample(input.tree, input.surface);
                 if let InputEvent::PointerMove { id, .. } = *input.event
                     && hover.close_deadline.is_some_and(|deadline| now < deadline)
                     && let Some(opening) = self.floating.opening(input.tree, content)

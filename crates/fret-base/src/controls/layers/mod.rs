@@ -12,7 +12,10 @@ use std::time::Duration;
 use fret_core::{
     ChangeReason, ChangeSource, EventKind, InputEvent, NodeId, OccupantId, PointerButton,
     PointerId, PseudoState as P, SeatId, UiTree,
-    behaviors::{DragSpring, Interaction, LayerKind, Placement, PlacementAlign, PlacementSide},
+    behaviors::{
+        DragSpring, Interaction, LayerKind, Placement, PlacementAlign, PlacementSide,
+        tooltip::DEFAULT_SKIP_DELAY,
+    },
     semantics::{SemanticsFlags as Flags, SemanticsRole as Role},
 };
 use fret_data::{
@@ -21,7 +24,6 @@ use fret_data::{
 };
 use fret_render::Color;
 use smallvec::SmallVec;
-use smol_str::SmolStr;
 
 use super::{BaseRuntime, RoutedInput, within};
 use crate::{
@@ -37,7 +39,7 @@ pub(super) use dismissal::{
     has_deliverable_dismiss, interactive_modal_close,
 };
 use dismissal::{LayerDismiss, LayerWrite, PendingClosePayload, top_modal};
-use hover::{Hover, PATIENT_CLICK, Truncation, WARM_GRACE, hover_focus, opposite};
+use hover::{Hover, PATIENT_CLICK, Truncation, hover_focus, opposite};
 use presentation::layer_live;
 pub(super) use swipe::{Swipe, SwipeDirection, SwipeRelease, cancel_swipe, route_swipe};
 
@@ -78,6 +80,7 @@ const PROPERTIES: &[PropSpec] = &[
     PropSpec::new("dismiss-on-blur", PropType::Bool),
     PropSpec::new("delay-ms", PropType::Scalar),
     PropSpec::new("close-delay", PropType::Scalar),
+    PropSpec::new("skip-delay-ms", PropType::Scalar),
     PropSpec::new("spring-load-delay", PropType::Scalar),
     PropSpec::new("warm-group", PropType::Text),
     PropSpec::new("interactive", PropType::Bool),
@@ -387,7 +390,8 @@ pub(crate) struct Layers {
     close_delay: Duration,
     modal: bool,
     auto_focus: bool,
-    warm_group: SmolStr,
+    pub(in crate::runtime) warm_group: crate::overlay::HoverGroup,
+    skip_delay: Duration,
     hover: Hover,
     swipe_threshold: f32,
     swipe_enabled: bool,
@@ -437,7 +441,8 @@ impl Layers {
             close_delay: Duration::ZERO,
             modal: true,
             auto_focus: true,
-            warm_group: SmolStr::default(),
+            warm_group: crate::overlay::HoverGroup::default(),
+            skip_delay: DEFAULT_SKIP_DELAY,
             hover: Hover::default(),
             swipe_threshold: 48.0,
             swipe_enabled: false,
@@ -502,7 +507,12 @@ impl Layers {
             self.close_delay = close_delay;
             self.hover.close_deadline = None;
         }
-        self.warm_group = prop.smol_str("warm-group").unwrap_or_default();
+        self.warm_group.name = prop.smol_str("warm-group").unwrap_or_default();
+        self.skip_delay = prop.clamped_duration_ms(
+            "skip-delay-ms",
+            DEFAULT_SKIP_DELAY.as_millis() as u64,
+            Duration::MAX,
+        );
         self.swipe_threshold = prop.nonnegative_pixels("swipe-threshold", 48.0).max(1.0);
         self.swipe_enabled = self.at_edge() && prop.bool("swipe", self.kind == ControlKind::Drawer);
         if self.at_edge() {
@@ -528,7 +538,6 @@ impl BaseRuntime {
         id: ControlId,
         elapsed: Duration,
     ) {
-        let now = self.timed.now(tree);
         let control = &mut self.controls[id];
         let trigger = control.part(TRIGGER);
         let content = control.part(CONTENT);
@@ -550,7 +559,7 @@ impl BaseRuntime {
             }
             let presented = layers.presented(tree);
             let hover = &mut layers.hover;
-            hover.sample(tree, surface, now);
+            hover.sample(tree, surface);
             if let (Some(trigger), Some(content)) = (trigger, content) {
                 hover.reconcile_interest(tree, surface, trigger, content, !layers.interactive);
                 hover.focus = hover_focus(

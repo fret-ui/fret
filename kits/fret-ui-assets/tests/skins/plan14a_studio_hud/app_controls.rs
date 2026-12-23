@@ -581,15 +581,22 @@ extern readonly items: List<MenuItem>
     key(&mut ui, KeyCode::Arrow(NavDirection::Right));
     assert_eq!(ui.tree.layers().paint_order().count(), 5);
     let panel = ui.tree.layers().paint_order().last().unwrap().root;
+    let viewport = ui
+        .tree
+        .children(panel)
+        .iter()
+        .copied()
+        .find(|&child| ui.tree.scroll_viewport_rect(child).is_some())
+        .expect("App submenu scroll viewport");
     let blocked = labelled(&ui, "Unsupported branch · Menu depth limit");
     assert!(A11y::new(&ui).node(blocked).is_disabled());
     click(&mut ui, blocked);
     assert!(triggers(&mut ui).is_empty());
     let last = labelled(&ui, "Last command");
-    assert!(ui.tree.scroll_limit(panel)[1] > 0.0);
+    assert!(ui.tree.scroll_limit(viewport)[1] > 0.0);
     key(&mut ui, KeyCode::End);
     assert_eq!(ui.tree.focused(), Some(last));
-    assert!(ui.tree.scroll_offset(panel)[1] > 0.0);
+    assert!(ui.tree.scroll_offset(viewport)[1] > 0.0);
     let [x, y] = point(&ui, last);
     assert!(ui.tree.visual_bounds(panel).unwrap().contains(x, y));
     key(&mut ui, KeyCode::Enter);

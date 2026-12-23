@@ -170,6 +170,9 @@ fn portal_request(tree: &UiTree, node: NodeId, spec: &PortalSpec) -> OpenPresent
     request.parent_opening = spec
         .anchor
         .and_then(|anchor| tree.containing_opening(spec.host.surface(), anchor.node));
+    request.layer.safe_corridor = tree
+        .declarative_portal_safe_corridor(node)
+        .unwrap_or(request.layer.kind == LayerKind::Menu && request.parent_opening.is_some());
     request
 }
 
@@ -294,7 +297,14 @@ impl MountedBundle {
                     }),
                 None => (None, None),
             };
-            tree.publish_declarative_portal(self.root, id, controller.is_some(), policy.clone());
+            let safe_corridor = self.portal_bool(index, "safe_corridor", tree, store);
+            tree.publish_declarative_portal_with_corridor(
+                self.root,
+                id,
+                controller.is_some(),
+                policy.clone(),
+                safe_corridor,
+            );
             if controller.is_some() {
                 if let Some(PortalBinding::Open { opening, .. }) =
                     self.tables.portal_bindings.get(&id)
@@ -401,9 +411,10 @@ impl MountedBundle {
                         .map_err(tree_error)?;
                 if policy == *prior
                     && same_parent
-                    && tree
-                        .presentation_layer(opening)
-                        .is_some_and(|prior| prior.arrow == request.layer.arrow)
+                    && tree.presentation_layer(opening).is_some_and(|prior| {
+                        prior.arrow == request.layer.arrow
+                            && prior.safe_corridor == request.layer.safe_corridor
+                    })
                 {
                     continue;
                 } else if policy.host == prior.host
@@ -1047,5 +1058,60 @@ impl MountedBundle {
             let _ = tree.retire_presentation(*opening);
             false
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::{NodeKind, SeatId};
+
+    #[test]
+    fn nested_menu_portal_defaults_to_a_corridor_and_honors_explicit_policy() {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, Default::default());
+        let menu = tree
+            .spawn_child(surface, NodeKind::Box, Default::default())
+            .unwrap();
+        let anchor = tree
+            .spawn_child(menu, NodeKind::Box, Default::default())
+            .unwrap();
+        let panel = tree
+            .spawn_child(surface, NodeKind::Box, Default::default())
+            .unwrap();
+        let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+        let parent = tree
+            .open_presentation(OpenPresentation::surface(
+                surface,
+                Layer::new(menu, LayerKind::Menu),
+            ))
+            .unwrap();
+        let spec = PortalSpec {
+            host: tree
+                .capture_portal_host(surface, surface, PortalClip::Surface, PortalModal::Local)
+                .unwrap(),
+            seat,
+            anchor: tree.occupant_id(anchor),
+            floating: None,
+            kind: Some(LayerKind::Menu),
+            initial_focus: None,
+            dismiss_on_escape: None,
+            dismiss_on_backdrop: None,
+            dismiss_on_blur: None,
+            dismiss_on_wheel: None,
+            command: None,
+        };
+        for policy in [None, Some(true), Some(false)] {
+            tree.publish_declarative_portal_with_corridor(
+                surface,
+                panel,
+                false,
+                Some(spec.clone()),
+                policy,
+            );
+            let request = portal_request(&tree, panel, &spec);
+            assert_eq!(request.parent_opening, Some(parent));
+            assert_eq!(request.layer.safe_corridor, policy.unwrap_or(true));
+        }
     }
 }

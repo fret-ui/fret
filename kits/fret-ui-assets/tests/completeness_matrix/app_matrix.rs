@@ -51,7 +51,7 @@ import {
     Accordion, ActionBar, AppTokens, Button, CardFrame, Collapsible, CommandGroup, CommandOption,
     CommandSeparator, ConfirmDialog, DataGrid, Drawer, FieldGroup, Frame, FramePanel, ListRow,
     PageHeader, PasswordInput, RadioGroup, SettingsRow, Sheet, Slider, Submenu, TextArea,
-    ToggleGroup, Toolbar, light,
+    ToggleGroup, Toolbar, Tooltip, TooltipProvider, light,
 } from "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
 
@@ -111,7 +111,11 @@ export component CoreExtras() {
         CardFrame(title: "Card frame", description: "Card frame body") {
             text("Card frame content")
         }
-        Submenu(item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
+        Submenu(show_arrow: true, item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
+        TooltipProvider(delay_ms: 80, skip_delay_ms: 220) {
+            Tooltip(trigger_label: "Help", message: "View export formats", show_arrow: true)
+            Tooltip(trigger_label: "History", message: "View recent exports", show_arrow: true)
+        }
         ActionBar {
             Button(label: "Save")
         }
@@ -156,6 +160,7 @@ export component GalleryEntry() {
         "TextArea",
         "ToggleGroup",
         "Toolbar",
+        "TooltipProvider",
         "Gallery",
     ]);
 }

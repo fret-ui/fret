@@ -174,7 +174,7 @@ impl TimedControls {
         }
     }
 
-    fn hover_elapsed(&self, tree: &UiTree) -> Duration {
+    pub(super) fn hover_elapsed(&self, tree: &UiTree) -> Duration {
         self.clock.injected_at.map_or_else(
             || self.now(tree),
             |(host, elapsed)| elapsed.saturating_add(self.clock.now.saturating_sub(host)),

@@ -11,8 +11,8 @@ use fret_render::DrawCmd;
 use fret_test::{Finder, check_a11y_invariants};
 
 use super::{
-    SCALE, bounds, center, click, content, glyphs_in, key, mount_with_materials, paint_commands,
-    part_in, quad, settle, visual,
+    SCALE, bounds, center, click, content, glyphs_in, key, mount, mount_with_materials,
+    paint_commands, part_in, quad, settle, visual,
 };
 gpu_only! { use super::{mount_with_declarations, pixels}; }
 gpu_only! { use crate::craft_harness::composite_over; }
@@ -454,3 +454,82 @@ state hex: String = ""
 }
 
 gpu_only! { include!("overlays_gpu.rs"); }
+
+#[test]
+fn tooltip_provider_shares_skip_delay_only_with_its_own_descendants() {
+    use fret_core::WakeDemand;
+
+    let mut ui = mount(
+        "app",
+        "light",
+        &["TooltipProvider", "Tooltip", "Button"],
+        r#"
+row(gap: 16dp) {
+    TooltipProvider(delay_ms: 80, skip_delay_ms: 120) {
+        Tooltip &first(message: "Save your draft", attached: true, show_arrow: true) {
+            fill trigger { Button(key: "save", label: "Save") }
+        }
+        Tooltip &second(message: "Send for review", attached: true, show_arrow: true) {
+            fill trigger { Button(key: "send", label: "Send") }
+        }
+    }
+    TooltipProvider(delay_ms: 80, skip_delay_ms: 120) {
+        Tooltip &isolated(message: "Copy the link", attached: true, show_arrow: true) {
+            fill trigger { Button(key: "copy", label: "Copy") }
+        }
+    }
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let [first, second, isolated] = ["first", "second", "isolated"].map(|handle| {
+        part_in(
+            &ui,
+            ui.mounted().unwrap().named_node(handle).unwrap(),
+            "content",
+        )
+    });
+    let open = |ui: &fret_test::FretTester, panel| ui.tree.layer_open_generation(panel).is_some();
+    let hover = |ui: &mut fret_test::FretTester, button| {
+        ui.hover(&Finder::Key(button), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+    };
+    let leave = |ui: &mut fret_test::FretTester| {
+        ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [490.0, 360.0]));
+        ui.pump(Duration::ZERO).unwrap();
+    };
+
+    hover(&mut ui, "save");
+    ui.pump(Duration::from_millis(79)).unwrap();
+    assert!(!open(&ui, first));
+    ui.pump(Duration::from_millis(1)).unwrap();
+    assert!(open(&ui, first));
+
+    hover(&mut ui, "send");
+    assert!(!open(&ui, first));
+    assert!(open(&ui, second));
+    assert_eq!(ui.tree.state_attr(second, "data-instant"), Some("group"));
+
+    leave(&mut ui);
+    assert!(!open(&ui, second));
+    assert_eq!(
+        ui.tree.surface_wake_demand(ui.root(), 80_000_000).demand,
+        WakeDemand::Parked
+    );
+    ui.pump(Duration::from_millis(119)).unwrap();
+    hover(&mut ui, "save");
+    assert!(open(&ui, first));
+
+    hover(&mut ui, "copy");
+    assert!(!open(&ui, isolated));
+    ui.pump(Duration::from_millis(80)).unwrap();
+    assert!(open(&ui, isolated));
+
+    leave(&mut ui);
+    ui.pump(Duration::from_millis(121)).unwrap();
+    hover(&mut ui, "send");
+    assert!(!open(&ui, second));
+    ui.pump(Duration::from_millis(80)).unwrap();
+    assert!(open(&ui, second));
+}

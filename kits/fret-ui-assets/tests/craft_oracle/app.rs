@@ -1516,12 +1516,29 @@ export component Scene() {{
                     assert!(ui.tree.layers().contains(content));
                     let panel = required_bounds(&ui, content);
                     inside(panel, Rect::new(0.0, 0.0, 220.0, 240.0));
-                    assert!(
-                        (200.0..=204.0).contains(&panel.width) && panel.height <= 224.0,
-                        "{panel:?}"
-                    );
-                    if !interactive && !arrow {
-                        assert!(ui.tree.text_content(content).is_some());
+                    assert!(panel.width <= 204.0 && panel.height <= 224.0, "{panel:?}");
+                    if !interactive {
+                        assert!(
+                            ui.tree
+                                .children(content)
+                                .iter()
+                                .all(|&id| { ui.tree.scroll_viewport_rect(id).is_none() })
+                        );
+                        let message = if arrow {
+                            required_text(
+                                &ui,
+                                "Changes are saved automatically.\nWorkspaceRevisionIdentifier",
+                            )
+                        } else {
+                            assert!(ui.tree.text_content(content).is_some());
+                            content
+                        };
+                        let text = required_bounds(&ui, message);
+                        assert!(text.width > 0.0 && text.height > 0.0, "{text:?}");
+                        assert!(
+                            text.x >= panel.x
+                                && text.x + text.width <= panel.x + panel.width + 0.01
+                        );
                         continue;
                     }
                     let scroll = ui
@@ -1542,10 +1559,6 @@ export component Scene() {{
                                 && text.x + text.width <= viewport.x + viewport.width + 0.01,
                             "{text:?} vs {viewport:?}"
                         );
-                    }
-                    // Passive tooltips intentionally pass pointer input through to the trigger.
-                    if !interactive {
-                        continue;
                     }
                     if !arrow && capture_dir().is_some() {
                         frames.push(capture(&mut ui));
@@ -1940,7 +1953,11 @@ export component Scene() {
         let surface = craft_harness::composite_over(style.background, base);
         let mark = ui.tree.style(indicator).unwrap();
         assert!(mark.border_width > 0.0);
-        let edge_min = if checked || mark.border_color.a == 1.0 { 3.0 } else { 1.06 };
+        let edge_min = if checked || mark.border_color.a == 1.0 {
+            3.0
+        } else {
+            1.06
+        };
         contrast(mark.border_color, surface, edge_min, context);
         contrast(
             ui.tree.node_foreground(required_text(ui, label)),

@@ -5,20 +5,24 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, AppControl } from "./button.fret"
 
-import {
-    ElevatedSurfaceSkin,
-    OverlayTitleSkin,
-    OverlayDescriptionSkin,
-    PopupMotionSkin,
-} from "./overlay_motion.fret"
+import { OverlayTitleSkin, OverlayDescriptionSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
-import {
-    PopupSide,
-    PopupAlign,
-    PopupArrowSkin,
-    popup_side_name,
-    popup_align_name,
-} from "./popover.fret"
+import { PopupArrow, PopupPanelSkin, PopupSurfaceSkin } from "./popup_chrome.fret"
+
+import { PopupSide, PopupAlign, popup_side_name, popup_align_name } from "./popover.fret"
+
+context tooltip_delay: Int = 500
+
+context tooltip_skip_delay: Number = 400.0
+
+/// Shares hover timing and peer handoff among descendant tooltips.
+export component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 300.0) {
+    col(display: .contents) {
+        provide tooltip_delay: delay_ms
+        provide tooltip_skip_delay: skip_delay_ms
+        slot
+    }
+}
 
 component HoverTrigger(label: String, attached: Bool) {
     if attached {
@@ -46,7 +50,7 @@ component TooltipCaption(label: String) {
 export component Tooltip(
     trigger_label: String = t("fret-ui-app-help"),
     message: String = "",
-    delay: Duration = 500ms,
+    delay: Duration? = null,
     close_delay: Duration = 0ms,
     attached: Bool = false,
     warm_group: String = "",
@@ -106,7 +110,7 @@ export component Tooltip(
 component TooltipPopup(
     trigger_label: String,
     message: String,
-    delay: Duration,
+    delay: Duration?,
     close_delay: Duration,
     attached: Bool,
     warm_group: String,
@@ -119,10 +123,15 @@ component TooltipPopup(
     interactive: Bool,
     follow_cursor: Bool,
 ) wraps headless::Tooltip {
-    col &host(
+    consume tooltip_delay as inherited_delay
+    consume tooltip_skip_delay as inherited_skip_delay
+    // Standalone tooltips keep their exit motion. Group handoff replaces the previous tip immediately.
+    let animate = !is_provided(inherited_skip_delay) && warm_group == ""
+    col(
         key: "tooltip",
         w: .fit,
-        delay: delay,
+        delay: delay ?? 1ms * inherited_delay,
+        skip_delay_ms: inherited_skip_delay,
         close_delay: close_delay,
         warm_group: warm_group,
         trigger_wrapper: attached,
@@ -133,58 +142,51 @@ component TooltipPopup(
         only_when_truncated: only_when_truncated,
         interactive: interactive,
         follow_cursor: follow_cursor,
-    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
+    ) {
         HoverTrigger(label: trigger_label, attached: attached) as export part trigger = trigger {
             slot trigger(tooltip_text: message)
         }
         if interactive || show_arrow {
             col(
-                w: clamp(0dp, 272dp, max(0dp, 100vw - 16dp)),
+                w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
                 h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-                skin: [ElevatedSurfaceSkin, PopupMotionSkin],
-                pad: $AppTokens.space.sm,
+                skin: [PopupSurfaceSkin(inverted: true), animate ? PopupMotionSkin : null],
+                pad_x: $AppTokens.space.sm,
+                pad_y: $AppTokens.space.xs,
                 a11y_label: message,
                 hit: interactive ? .opaque : .none,
-            )
-                as export part content: Skin<Paint, Typography>
-                @portal(to: &host)
-                @anchor_to(&host, collision: .flip_shift, size: .fit_available) {
-                scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), hit: interactive ? .opaque : .none) {
-                    text(
-                        message,
-                        w: 100%,
-                        h: .fit,
-                        overflow_wrap: .anywhere,
-                        selectable: false,
-                        hit: .none,
-                    )
+            ) as export part content: Skin<Paint, Typography> {
+                if interactive {
+                    scroll_view(h: clamp(0dp, .fit, 1fr)) {
+                        text(
+                            message,
+                            w: .fit,
+                            overflow_wrap: .anywhere,
+                            selectable: false,
+                            hit: .none,
+                        )
+                    }
+                } else {
+                    text(message, overflow_wrap: .anywhere, selectable: false, hit: .none)
                 }
                 if show_arrow {
-                    frame(
-                        key: "popup_arrow",
-                        skin: PopupArrowSkin,
-                        anchor: .top_start,
-                        hit: .none,
-                        a11y: .decorative,
-                    ) as export part arrow: Skin<Paint>
+                    PopupArrow(inverted: true) as export part arrow = arrow
                 }
             }
         } else {
             // Keep the passive description on the tooltip's semantic owner.
             text(
                 message,
-                w: clamp(0dp, 272dp, max(0dp, 100vw - 16dp)),
+                w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
                 h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-                skin: [ElevatedSurfaceSkin, PopupMotionSkin],
-                pad: $AppTokens.space.sm,
+                skin: [PopupSurfaceSkin(inverted: true), animate ? PopupMotionSkin : null],
+                pad_x: $AppTokens.space.sm,
+                pad_y: $AppTokens.space.xs,
                 overflow_wrap: .anywhere,
                 overflow: .clip,
                 hit: .none,
                 selectable: false,
-            )
-                as export part content: Skin<Paint, Typography>
-                @portal(to: &host)
-                @anchor_to(&host, collision: .flip_shift, size: .fit_available)
+            ) as export part content: Skin<Paint, Typography>
         }
     }
 }
@@ -233,7 +235,7 @@ export component HoverCard(
         col(
             w: clamp(0dp, 272dp, max(0dp, 100vw - 16dp)),
             h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp))),
-            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+            skin: PopupPanelSkin,
             labelled_by: &hover_card_title,
             described_by: &hover_card_description,
         )
@@ -269,13 +271,7 @@ export component HoverCard(
                 slot
             }
             if show_arrow {
-                frame(
-                    key: "popup_arrow",
-                    skin: PopupArrowSkin,
-                    anchor: .top_start,
-                    hit: .none,
-                    a11y: .decorative,
-                ) as export part arrow: Skin<Paint>
+                PopupArrow() as export part arrow = arrow
             }
         }
     }

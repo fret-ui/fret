@@ -1317,7 +1317,8 @@ impl Projection<'_> {
             // The skin pass expands skins, and text bindings publish their own payloads.
             Skin | Text | Content | RichText | Rich => (),
             // The portal publishes these properties when it resolves the layer.
-            Layer | DismissOnEscape | DismissOnBackdrop | DismissOnBlur | DismissOnWheel => (),
+            Layer | DismissOnEscape | DismissOnBackdrop | DismissOnBlur | DismissOnWheel
+            | SafeCorridor => (),
             Placeholder => {
                 if self.editor.is_some() {
                     self.semantics.placeholder = Some(

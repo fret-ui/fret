@@ -430,6 +430,48 @@ impl MountedBundle {
         published.public(store, known, &paths)
     }
 
+    /// Returns the lexical provider of a property that reads a single supplied context.
+    pub fn property_context_provider(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+        name: &str,
+    ) -> Option<fret_core::OccupantId> {
+        if self.tree != tree.id() || !self.is_live_node(node) {
+            return None;
+        }
+        let [(instance, dag)] = self.active_sample(node, name)?.reads.as_slice() else {
+            return None;
+        };
+        let dag = self.bundle.dag(*dag)?;
+        let mut sources = dag.sources();
+        let source = sources.next()?;
+        if source.opcode != OP_LOAD_CONTEXT || sources.next().is_some() || dag.taint != TAINT_PUBLIC
+        {
+            return None;
+        }
+        let slot = source.a;
+        let frame = &self.instances[self.value_slot(*instance, OP_LOAD_CONTEXT, slot).0?];
+        if !frame.provided.contains(&slot) {
+            return None;
+        }
+        let provider = frame
+            .live_bindings
+            .iter()
+            .find_map(|binding| match binding {
+                super::LiveBinding::Context {
+                    slot: target,
+                    theme_parent,
+                    ..
+                } if *target == slot => *theme_parent,
+                _ => None,
+            })?;
+        let provider = self.nodes.get(provider)?;
+        (!provider.exiting)
+            .then(|| tree.occupant_id(provider.node))
+            .flatten()
+    }
+
     pub(super) fn published_presence(&self, index: usize) -> Option<bool> {
         // The verified property sample is already projected when the replacement's
         // Store paths are still being assigned. Compare those two published samples.

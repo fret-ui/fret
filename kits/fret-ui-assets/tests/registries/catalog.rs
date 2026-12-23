@@ -384,7 +384,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
         let standalone = (
             package_fixtures::fixture(
                 r#"@fret(1)
-import { DateField, RadioGroup, ScrollArea, light } from "@fret_ui/app"
+import { DateField, RadioGroup, ScrollArea, Tooltip, TooltipProvider, light } from "@fret_ui/app"
 
 export component Story() {
     state selected: RowKey? = 1u64
@@ -400,6 +400,10 @@ export component Story() {
         })
         ScrollArea(w: 120px, h: 80px) {
             fill { text("Scrollable content", h: 160px) }
+        }
+        TooltipProvider(delay_ms: 80, skip_delay_ms: 220) {
+            Tooltip(trigger_label: "Draft help", message: "Save an editable draft", show_arrow: true)
+            Tooltip(trigger_label: "Final help", message: "Export a final copy", show_arrow: true)
         }
     }
 }

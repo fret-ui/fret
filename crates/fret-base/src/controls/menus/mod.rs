@@ -201,17 +201,22 @@ impl BaseRuntime {
 const CHECKED: ControlPortSpec = ControlPortSpec::value(PortKind::Bool);
 const RADIAL_VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::String);
 const ENTRY: PartId = PartId("entry");
+const ARROW: PartId = PartId("arrow");
 const INDICATOR: PartId = PartId("indicator");
 const CHECK_PARTS: [ControlPartSpec; 1] = [ControlPartSpec::new(INDICATOR.0, Count::ZeroOrOne)];
 const MENU_PARTS: [ControlPartSpec; 2] = [
     ControlPartSpec::new(ITEM.0, Count::ZeroOrMore),
     ControlPartSpec::new(ENTRY.0, Count::ZeroOrMore),
 ];
-const POPUP_PARTS: [ControlPartSpec; 4] = [
+const POPUP_PARTS: [ControlPartSpec; 5] = [
     ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne),
     ControlPartSpec::new(CONTENT.0, Count::One),
     MENU_PARTS[0],
     MENU_PARTS[1],
+    ControlPartSpec {
+        placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
+        ..ControlPartSpec::new(ARROW.0, Count::ZeroOrOne)
+    },
 ];
 const GROUP_PARTS: [ControlPartSpec; 1] = [ControlPartSpec::new(ITEM.0, Count::OneOrMore)];
 const ITEM_STATE: &[&str] = &["data-state", "data-invalid", "data-disabled"];
@@ -220,12 +225,14 @@ const PANEL_STATE: &[&str] = &["data-state", "data-orientation", "data-instant"]
 const CLOSE_ON_SELECT: PropSpec = PropSpec::new("close-on-select", PropType::Bool);
 const ARG: PropSpec = PropSpec::new("arg", PropType::Any);
 const MENU_GROUP: PropSpec = PropSpec::new("menu-group", PropType::Text);
-const MENU_PROPERTIES: [PropSpec; 5] = [
+const SAFE_CORRIDOR: PropSpec = PropSpec::new("safe-corridor", PropType::Bool);
+const MENU_PROPERTIES: [PropSpec; 6] = [
     value_props(OPEN)[0],
     value_props(OPEN)[1],
     MENU_GROUP,
     CLOSE_ON_SELECT,
     ARG,
+    SAFE_CORRIDOR,
 ];
 const MENU_KEYS: ControlKeys = ControlKeys::VERTICAL
     .union(ControlKeys::HORIZONTAL)
@@ -276,6 +283,7 @@ pub(crate) const CONTEXT_MENU: ControlSpec = ControlSpec {
         MENU_GROUP,
         CLOSE_ON_SELECT,
         ARG,
+        SAFE_CORRIDOR,
         PropSpec::new("placement-point", PropType::Value(ValueKind::Vec2)),
     ],
     ..MENU
@@ -418,6 +426,7 @@ pub(crate) struct Menus {
     opening: Option<MenuOpening>,
     direction: fret_core::layout::LayoutDirection,
     close_on_select: Option<bool>,
+    safe_corridor: Option<bool>,
     selected_close: Option<(EditKey, bool, MenuSelection)>,
     active_child: Option<ControlId>,
     hover: Option<MenuHover>,
@@ -464,6 +473,7 @@ impl Menus {
             opening: None,
             direction: fret_core::layout::LayoutDirection::Inherit,
             close_on_select: None,
+            safe_corridor: None,
             selected_close: None,
             active_child: None,
             hover: None,
@@ -501,6 +511,7 @@ impl Menus {
                 prop.vec2("placement-point").map(crate::AnchorSource::Point);
         }
         self.close_on_select = prop.opt_bool("close-on-select");
+        self.safe_corridor = prop.opt_bool("safe-corridor");
         self.group = prop
             .smol_str(if self.popup() { "menu-group" } else { "group" })
             .unwrap_or_default();

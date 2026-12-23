@@ -568,10 +568,7 @@ fn rejected_unavailable_close_recovers_when_the_original_trigger_reenables() {
     }
 }
 
-#[test]
-fn warm_group_waits_for_controlled_close_and_exit_after_dwell() {
-    let mut scene = Scene::new(
-        r#"@fret(1)
+const CONTROLLED_TOOLTIP_GROUP: &str = r#"@fret(1)
 extern shown: Bool
 action change_open(Bool) = "change_open"
 export component Main() {
@@ -586,9 +583,11 @@ export component Main() {
             text("B", key: "tip-b", w: 30px, h: 18px) as export part content
         }
     }
-}"#,
-        &[("shown", false.into())],
-    );
+}"#;
+
+#[test]
+fn warm_group_waits_for_controlled_close_and_exit_after_dwell() {
+    let mut scene = Scene::new(CONTROLLED_TOOLTIP_GROUP, &[("shown", false.into())]);
     let first = scene.node("tip-a");
     let second = scene.node("tip-b");
     scene.tree.set_exit_transition(first, true);
@@ -620,6 +619,49 @@ export component Main() {
     scene.advance_to(121);
     assert_eq!(scene.tree.layer_open_generation(first), None);
     assert!(scene.tree.layer_open_generation(second).is_some());
+}
+
+#[test]
+fn tooltip_peer_close_veto_blocks_handoff_without_scheduling_a_retry() {
+    use fret_core::WakeDemand;
+
+    let mut scene = Scene::new(CONTROLLED_TOOLTIP_GROUP, &[("shown", false.into())]);
+    let first = scene.node("tip-a");
+    let second = scene.node("tip-b");
+    motion(&mut scene, 0, "a");
+    scene.advance_to(20);
+    let open = hover_receipt(&mut scene, true);
+    accept_hover(&mut scene, open, true);
+    let generation = scene.tree.layer_open_generation(first).unwrap();
+
+    motion(&mut scene, 30, "b");
+    let close = hover_receipt(&mut scene, false);
+    assert!(scene.base.acknowledge_write(
+        &mut scene.tree,
+        &mut scene.store,
+        close,
+        WriteOutcome::Rejected(WriteRejection {
+            code: "busy".into(),
+            message: "Keep open".into(),
+        }),
+    ));
+    scene.flush();
+    scene.tree.admit_anim_frame_requests(scene.mount.root());
+    scene.advance_to(500);
+    assert_eq!(scene.tree.layer_open_generation(first), Some(generation));
+    assert_eq!(scene.tree.layer_open_generation(second), None);
+    assert!(scene.actions().is_empty());
+    assert_eq!(
+        scene
+            .tree
+            .surface_wake_demand(scene.mount.root(), 500_000_000)
+            .demand,
+        WakeDemand::Parked,
+        "{:?}",
+        scene
+            .tree
+            .surface_wake_snapshot(scene.mount.root(), 500_000_000),
+    );
 }
 
 #[test]

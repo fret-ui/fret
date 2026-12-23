@@ -116,10 +116,18 @@ export component CraftPage() {
                             title: "Live draft",
                             description: "Edits stay in this workspace until you export.",
                         )
-                        app::Tooltip &preview_help(
-                            trigger_label: "Preview help",
-                            message: "Changes appear in the next preview.",
-                        )
+                        app::TooltipProvider() {
+                            app::Tooltip &preview_help(
+                                trigger_label: "Preview help",
+                                message: "Changes appear in the next preview.",
+                                show_arrow: true,
+                            )
+                            app::Tooltip(
+                                trigger_label: "Export profile",
+                                message: "Exports use the current display profile.",
+                                show_arrow: true,
+                            )
+                        }
                     }
                     app::Menu &workspace_menu(
                         title: "Workspace actions",

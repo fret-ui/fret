@@ -105,6 +105,7 @@ pub(in crate::behaviors) struct DeclarativePortal {
     root: OccupantId,
     managed: bool,
     spec: Option<PortalSpec>,
+    safe_corridor: Option<bool>,
 }
 
 impl UiTree {
@@ -116,6 +117,18 @@ impl UiTree {
         managed: bool,
         spec: Option<PortalSpec>,
     ) {
+        self.publish_declarative_portal_with_corridor(owner, root, managed, spec, None);
+    }
+
+    /// Publishes a portal with its optional anchor-to-panel hover policy.
+    pub fn publish_declarative_portal_with_corridor(
+        &mut self,
+        owner: NodeId,
+        root: NodeId,
+        managed: bool,
+        spec: Option<PortalSpec>,
+        safe_corridor: Option<bool>,
+    ) {
         if let Some(root) = self.occupant_id(root) {
             self.layers.declarative_portals.insert(
                 root.node,
@@ -124,9 +137,15 @@ impl UiTree {
                     root,
                     managed,
                     spec,
+                    safe_corridor,
                 },
             );
         }
+    }
+
+    /// Returns the explicit corridor policy of a live portal declaration.
+    pub fn declarative_portal_safe_corridor(&self, root: NodeId) -> Option<bool> {
+        self.declarative_portal(root)?.safe_corridor
     }
 
     /// Retains portal declarations still present in a mount after reconciliation.

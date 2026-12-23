@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use fret_base::{BaseRuntime, ControlEvent, ControlInput};
 use fret_core::{
     ChangeSource, DispatchOptions, Modifiers, NodeId, PointerId, PseudoState, SeatId, UiTree,
+    WakeDemand,
     behaviors::{Animation, PlacementSide, PlacementTarget},
     input::{PointerPhase, ScrollPhase},
     layout::{LayoutPass, ViewportMetrics},
@@ -65,6 +66,10 @@ struct MenuChain {
 
 impl MenuChain {
     fn open() -> Self {
+        Self::open_source(SOURCE)
+    }
+
+    fn open_source(source: &str) -> Self {
         let mut tree = UiTree::new();
         let mut controls = BaseRuntime::default();
         let mut store = DataStore::new();
@@ -72,7 +77,7 @@ impl MenuChain {
             .mount(
                 &mut tree,
                 &mut store,
-                parse_blueprint(SOURCE).unwrap(),
+                parse_blueprint(source).unwrap(),
                 "MenuChain",
                 Default::default(),
             )
@@ -131,6 +136,128 @@ impl MenuChain {
                 source: ChangeSource::Keyboard,
                 event: ControlEvent::Activate,
             },
+        );
+    }
+}
+
+#[test]
+fn submenu_safe_corridor_tracks_flipped_geometry_and_parks_after_stall() {
+    for authored in [None, Some(true), Some(false)] {
+        let source = authored.map_or_else(
+            || SOURCE.to_owned(),
+            |enabled| {
+                SOURCE.replace(
+                    r#"menu &second(key: "second")"#,
+                    &format!(r#"menu &second(key: "second", safe_corridor: {enabled})"#),
+                )
+            },
+        );
+        let mut chain = MenuChain::open_source(&source);
+        let surface = chain.mount.root();
+        let [first, second, third] = chain.panels();
+        let mut third_layer = chain
+            .tree
+            .surface_layers(surface)
+            .find(|layer| layer.root == third)
+            .unwrap();
+        third_layer.placement.as_mut().unwrap().side = PlacementSide::Left;
+        chain.tree.update_open_layer(surface, third_layer).unwrap();
+        let mut first_layer = chain
+            .tree
+            .surface_layers(surface)
+            .find(|l| l.root == first)
+            .unwrap();
+        first_layer.placement_target = Some(PlacementTarget::Point([320.0, 32.0]));
+        chain.tree.update_open_layer(surface, first_layer).unwrap();
+        let mut second_layer = chain
+            .tree
+            .surface_layers(surface)
+            .find(|l| l.root == second)
+            .unwrap();
+        second_layer.placement.as_mut().unwrap().gap = 28.0;
+        chain.tree.update_open_layer(surface, second_layer).unwrap();
+        chain
+            .tree
+            .set_safe_corridor_stall(Duration::from_millis(100));
+        chain.layout();
+        assert_eq!(
+            chain.tree.layer_placement(second).unwrap().side,
+            PlacementSide::Left
+        );
+        let trigger = chain.node("second_trigger");
+        let anchor = chain.tree.visual_bounds(trigger).unwrap();
+        let panel = chain.tree.visual_bounds(second).unwrap();
+        let from = [anchor.x + 1.0, anchor.y + 12.0];
+        let gap = [from[0].midpoint(panel.x + panel.width), from[1] + 3.0];
+        let scroll_content = chain.node("scroll_content");
+        let filter = |node, _| node != scroll_content;
+        let cursor = |chain: &mut MenuChain, point| {
+            chain.controls.dispatch(
+                &mut chain.tree,
+                &mut chain.store,
+                surface,
+                PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point),
+                DispatchOptions::default().with_hit_filter(&filter),
+            )
+        };
+        assert_eq!(cursor(&mut chain, from).target, Some(trigger));
+        let crossing = cursor(&mut chain, gap);
+        let enabled = authored.unwrap_or(true);
+        assert_eq!(
+            crossing.target == Some(trigger),
+            enabled,
+            "{authored:?} {anchor:?} -> {panel:?}, {gap:?}: {:?}",
+            crossing.target
+        );
+        if enabled {
+            assert!(matches!(
+                chain.tree.surface_wake_demand(surface, 0).demand,
+                WakeDemand::OneShotDeadline { .. }
+            ));
+        }
+        chain.controls.advance(
+            &mut chain.tree,
+            &mut chain.store,
+            1,
+            Duration::from_millis(110),
+        );
+        assert_eq!(chain.tree.safe_corridor_wake(surface, 110_000_000), None);
+        assert_eq!(
+            chain.tree.surface_wake_demand(surface, 110_000_000).demand,
+            WakeDemand::Parked
+        );
+    }
+}
+
+#[test]
+fn portal_safe_corridor_changes_apply_to_an_open_submenu() {
+    let source = SOURCE
+        .replace("@fret(1)", "@fret(1)\nextern readonly corridor: Bool")
+        .replace(
+            "col(w: 400px, h: 160px) {",
+            "col &host(w: 400px, h: 160px) @portal_host(space: .local, clip: .surface, modal: .surface) {",
+        )
+        .replace(
+            r#"col &second_panel(key: "second_panel", w: 72px, h: 48px) as export part content {"#,
+            r#"col &second_panel(key: "second_panel", w: 72px, h: 48px, safe_corridor: corridor)
+                as export part content @portal(to: &host)
+                @anchor_to(&second_trigger, placement: .end_top, collision: .flip_shift) {"#,
+        );
+    let mut chain = MenuChain::open_source(&source);
+    let second = chain.panels()[1];
+    let opening = chain.tree.opening_id(second).unwrap();
+    let path = chain.store.path("corridor");
+    for enabled in [false, true, false] {
+        assert!(chain.store.set(path, enabled.into()));
+        chain.layout();
+        assert_eq!(chain.tree.opening_id(second), Some(opening));
+        assert_eq!(
+            chain
+                .tree
+                .presentation_layer(opening)
+                .unwrap()
+                .safe_corridor,
+            enabled
         );
     }
 }

@@ -658,6 +658,7 @@ impl Controller {
                 "open",
             )
             | (Menu | Overlay | Collapsible, "default_open")
+            | (Menu, "safe_corridor")
             | (CommandPalette, "authored_results" | "wrap_navigation" | "has_parent_page")
             | (Collapsible, "atomic_change")
             | (Accordion, "collapsible")
@@ -713,7 +714,7 @@ impl Controller {
                 | "reset_size",
             )
             | (Select | Combobox | Autocomplete | Overlay, "placement_gap")
-            | (Overlay, "placement_margin" | "default_snap_point")
+            | (Overlay, "placement_margin" | "default_snap_point" | "skip_delay_ms")
             | (Accordion, "heading_level")
             | (Overlay | ToastViewport | Carousel, "swipe_threshold")
             | (ToastViewport, "queue_capacity" | "visible_count" | "peek_size")

@@ -1,6 +1,6 @@
 # Plan 67: Core Frontend Component Parity & App Shell Primitives
 
-- **Status**: Planned
+- **Status**: Completed (Merged to `main`)
 - **Goal**: Bring Fret's everyday application primitives (`Tooltip`/`HoverCard`/`Menu`, `Calendar`/`DatePicker`, `Combobox`/`Select`, `Kbd`, `AppSidebar`, `ResizablePanelGroup`) to full parity with `Radix` / `Base UI` / `React DayPicker` / `shadcn/ui`, retiring discovered P1/P2 overlay, datetime, and split-pane tech debt in the process.
 
 ---

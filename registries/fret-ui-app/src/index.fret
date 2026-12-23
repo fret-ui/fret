@@ -1,6 +1,8 @@
 @fret(1)
 export import "./core.fret"
 
+export import { TooltipProvider } from "./components/tooltip.fret"
+
 export import { ComparisonRow, MetricTile } from "./components/summary.fret"
 
 export import "./components/calendar.fret"

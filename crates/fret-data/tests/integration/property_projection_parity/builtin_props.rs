@@ -67,6 +67,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | DismissOnBackdrop
         | DismissOnBlur
         | DismissOnWheel
+        | SafeCorridor
         | Draggable
         | DropAllowUiDescendant
         | Reverse
