@@ -7,10 +7,10 @@ use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::Ime::{
     ATTR_TARGET_CONVERTED, ATTR_TARGET_NOTCONVERTED, CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT,
-    COMPOSITIONFORM, CPS_COMPLETE, GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC,
-    IACE_DEFAULT, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmAssociateContextEx,
-    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
-    ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
+    COMPOSITIONFORM, CPS_CANCEL, CPS_COMPLETE, GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS,
+    GCS_RESULTSTR, HIMC, IACE_DEFAULT, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW,
+    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
+    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -128,6 +128,22 @@ impl Imm32 {
         state.activation.get() == Activation::Active
     }
 
+    pub(super) fn finish_composition(&self, complete: bool) {
+        let state = &self.state;
+        // The default HIMC may already belong to another window on this thread.
+        if let Some(hwnd) = state.hwnd.get()
+            && state.activation.get() != Activation::Inactive
+            && has_focus(hwnd)
+            && let Some(context) = state.context()
+            && has_focus(hwnd)
+        {
+            let action = if complete { CPS_COMPLETE } else { CPS_CANCEL };
+            // SAFETY: The guarded context belongs to this still-focused HWND. No queue
+            // borrow crosses this call, which may synchronously send a result string.
+            let _ = unsafe { ImmNotifyIME(context.himc, NI_COMPOSITIONSTR, action, 0) };
+        }
+    }
+
     pub(super) fn disable(&self) -> bool {
         let state = &self.state;
         let Some(hwnd) = state.hwnd.get() else {
@@ -138,15 +154,11 @@ impl Imm32 {
             Activation::Active => state.activation.set(Activation::Disabling),
             Activation::Enabling | Activation::Disabling => return false,
         }
-        // The default HIMC is shared by windows on the thread. Complete only the focused
-        // window's composition, and keep capturing its result during the synchronous call.
-        if has_focus(hwnd)
-            && let Some(context) = state.context()
-            && has_focus(hwnd)
-        {
-            // SAFETY: The HIMC is held by the RAII guard for the still-focused HWND.
-            let _ = unsafe { ImmNotifyIME(context.himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0) };
-        }
+        // No owner remains at disable time. Cancel any residual composition and
+        // discard even a nonconforming IME's synchronous result on this path.
+        self.finish_composition(false);
+        state.events.borrow_mut().clear();
+        state.caret.set(None);
         if state.hwnd.get().is_none() {
             return true;
         }
@@ -162,14 +174,18 @@ impl Imm32 {
         }
         state.activation.set(Activation::Inactive);
         state.cancel_composition();
+        state.events.borrow_mut().clear();
         true
     }
 
-    pub(super) fn set_cursor_area(&self, area: PhysicalRect) -> bool {
+    pub(super) fn set_cursor_area(&self, area: Option<PhysicalRect>) -> bool {
         if self.state.activation.get() != Activation::Active {
             return false;
         }
-        self.state.caret.set(Some(caret_point(area)));
+        self.state.caret.set(area.map(caret_point));
+        if area.is_none() {
+            return true;
+        }
         self.state.position_caret()
     }
 
@@ -275,6 +291,25 @@ impl WindowState {
     }
 
     fn update_composition(&self, flags: u32) {
+        self.read_composition(flags, |revision, refresh| {
+            let context = self.context()?;
+            let result = (flags & GCS_RESULTSTR.0 != 0)
+                .then(|| context.result())
+                .flatten();
+            let preedit = if refresh && self.composition_is_current(revision) {
+                context.preedit()
+            } else {
+                None
+            };
+            Some((result, preedit))
+        });
+    }
+
+    fn read_composition(
+        &self,
+        flags: u32,
+        read: impl FnOnce(u64, bool) -> Option<(Option<String>, Option<Win32ImeEvent>)>,
+    ) {
         if self.composition.get() == Composition::Idle {
             return;
         }
@@ -287,20 +322,10 @@ impl WindowState {
             }]);
             return;
         }
-        let Some(context) = self.context() else {
+        let refresh = flags & (GCS_COMPSTR.0 | GCS_CURSORPOS.0 | GCS_COMPATTR.0) != 0;
+        let Some((result, preedit)) = read(revision, refresh) else {
             return;
         };
-        let result = if flags & GCS_RESULTSTR.0 != 0 {
-            context.result()
-        } else {
-            None
-        };
-        let preedit = if flags & GCS_COMPSTR.0 != 0 && self.composition_is_current(revision) {
-            context.preedit()
-        } else {
-            None
-        };
-        drop(context);
         // Native calls can synchronously supersede this message or destroy the window.
         if !self.composition_is_current(revision) {
             return;
@@ -590,6 +615,42 @@ mod tests {
     }
 
     #[test]
+    fn cursor_and_attribute_only_messages_refresh_the_preedit() {
+        let window = TestWindow::new();
+        let ime = Imm32::new(window.0).unwrap();
+        assert!(ime.enable(None));
+        ime.state.start_composition();
+        assert_eq!(ime.pop_event(), Some(Win32ImeEvent::Enabled));
+        let event = |selection| Win32ImeEvent::Preedit {
+            text: "abc".into(),
+            selection_utf8: Some(selection),
+            replacement_utf16: None,
+        };
+        for (flags, selection) in [(GCS_CURSORPOS.0, (1, 1)), (GCS_COMPATTR.0, (1, 3))] {
+            ime.state.read_composition(flags, |_, refresh| {
+                Some((None, refresh.then(|| event(selection))))
+            });
+            assert_eq!(ime.pop_event(), Some(event(selection)));
+        }
+        ime.state.read_composition(GCS_CURSORPOS.0, |_, refresh| {
+            ime.state.advance_composition();
+            Some((None, refresh.then(|| event((0, 0)))))
+        });
+        assert_eq!(ime.pop_event(), None);
+    }
+
+    #[test]
+    fn invalidated_caret_is_not_reused_on_composition_start() {
+        let window = TestWindow::new();
+        let ime = Imm32::new(window.0).unwrap();
+        assert!(ime.enable(Some(CARET)));
+        assert!(ime.set_cursor_area(None));
+        window.send(WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+        assert_eq!(ime.state.caret.get(), None);
+        assert!(!ime.state.position_caret());
+    }
+
+    #[test]
     fn subclass_routes_composition_only_while_enabled() {
         let window = TestWindow::new();
         let ime = Imm32::new(window.0).expect("subclass attaches");
@@ -606,7 +667,7 @@ mod tests {
         assert!(ime.state.context().is_none());
         assert!(ime.enable(None));
         assert_eq!(ime.state.caret.get(), None);
-        assert!(ime.set_cursor_area(CARET));
+        assert!(ime.set_cursor_area(Some(CARET)));
         {
             let context = ime.state.context().expect("default context is associated");
             let mut composition = COMPOSITIONFORM::default();
@@ -667,7 +728,7 @@ mod tests {
             LRESULT(1)
         );
         assert_eq!(ime.pop_event(), None);
-        assert!(!ime.set_cursor_area(CARET));
+        assert!(!ime.set_cursor_area(Some(CARET)));
         assert!(!ime.enable(Some(CARET)));
         assert!(ime.disable());
     }

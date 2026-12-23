@@ -328,6 +328,8 @@ pub(super) struct ImeCache {
     windows_area: Option<Option<fret_platform_windows::PhysicalRect>>,
     #[cfg(target_os = "windows")]
     tsf_document: Option<windows::TsfDocument>,
+    #[cfg(target_os = "windows")]
+    imm_document: Option<ImeSessionStamp>,
     surrounding: Option<SurroundingSnapshot>,
     escape: ImeEscape,
 }
@@ -583,6 +585,7 @@ impl ImeCache {
         #[cfg(target_os = "windows")]
         {
             self.tsf_document = None;
+            self.imm_document = None;
         }
         self.confirm_disable(send);
     }
@@ -810,6 +813,8 @@ impl NativeWindow {
 
     pub(in crate::session) fn retire_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
         if let Some(ui) = ui {
+            #[cfg(target_os = "windows")]
+            self.complete_imm32(ui);
             self.ime.discard_retired_preedit(ui);
         }
         self.invalidate_ime_session();
@@ -911,11 +916,7 @@ impl NativeWindow {
     pub(in crate::session) fn invalidate_ime_area(&mut self) -> bool {
         let changed = self.ime.invalidate_cursor_area();
         #[cfg(target_os = "windows")]
-        if let Some(platform) = self
-            .windows_ime
-            .as_mut()
-            .filter(|platform| platform.uses_tsf())
-        {
+        if let Some(platform) = self.windows_ime.as_mut() {
             let _busy = fret_platform_windows::defer_ime_locks();
             if platform.set_cursor_area(None) {
                 self.ime.windows_area = Some(None);

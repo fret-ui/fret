@@ -339,9 +339,8 @@ impl<A: HostApp> Driver<A> {
             return;
         };
         #[cfg(target_os = "windows")]
-        if !matches!(event, WindowEvent::Focused(false)) {
-            self.drain_windows_ime(event_loop, id);
-        }
+        // A result string may already be queued when WM_KILLFOCUS arrives.
+        self.drain_windows_ime(event_loop, id);
         #[cfg(target_os = "windows")]
         let _ime_busy = fret_platform_windows::defer_ime_locks();
         let now = Instant::now();

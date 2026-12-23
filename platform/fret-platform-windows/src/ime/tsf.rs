@@ -19,7 +19,7 @@ use windows::Win32::{
         Threading::GetCurrentThreadId,
     },
     UI::{
-        Input::KeyboardAndMouse::GetFocus,
+        Input::KeyboardAndMouse::{GetFocus, VK_ESCAPE, VK_RETURN},
         TextServices::{
             CLSID_TF_ThreadMgr, ITfContext, ITfDocumentMgr, ITfKeystrokeMgr, ITfThreadMgr,
             TF_POPF_ALL,
@@ -121,7 +121,10 @@ impl Tsf {
             // SAFETY: The document has a context and belongs to the calling thread manager.
             unsafe { self.thread.active.manager.SetFocus(&self.document)? };
         }
-        self.thread.windows.borrow_mut().push(self.hwnd);
+        self.thread
+            .windows
+            .borrow_mut()
+            .push((self.hwnd, Rc::downgrade(&self.bridge)));
         self.bridge.wake();
         Ok(())
     }
@@ -131,7 +134,7 @@ impl Tsf {
         self.thread
             .windows
             .borrow_mut()
-            .retain(|hwnd| *hwnd != self.hwnd);
+            .retain(|(_, bridge)| !bridge.ptr_eq(&Rc::downgrade(&self.bridge)));
         let detached = !self.associated
             || !on_window_thread(self.hwnd)
             || self.thread.active.disassociate(self.hwnd).is_ok();
@@ -149,6 +152,17 @@ impl Tsf {
             self.bridge = Rc::new(TextStoreBridge::new(self.hwnd));
         }
         detached && popped
+    }
+
+    pub(super) fn set_grapheme_validator(&self, validate: fn(&str, [usize; 2]) -> bool) {
+        self.bridge.set_grapheme_validator(validate);
+    }
+
+    pub(super) fn measure_layout(
+        &self,
+        measure: impl FnMut(super::store::LayoutQuery) -> Option<super::store::Measurement>,
+    ) {
+        self.bridge.measure_layout(measure);
     }
 
     pub(super) fn set_cursor_area(&self, area: Option<PhysicalRect>) {
@@ -249,7 +263,7 @@ struct ThreadTsf {
     _hook: MessageHook,
     keys: ITfKeystrokeMgr,
     active: ActivatedManager,
-    windows: RefCell<Vec<HWND>>,
+    windows: RefCell<Vec<(HWND, Weak<TextStoreBridge>)>>,
     _apartment: Apartment,
 }
 
@@ -285,9 +299,17 @@ impl ThreadTsf {
             WM_KEYUP | WM_SYSKEYUP => false,
             _ => return false,
         };
-        if !self.windows.borrow().contains(&message.hwnd) {
+        let Some(bridge) = self
+            .windows
+            .borrow()
+            .iter()
+            .find(|(hwnd, _)| *hwnd == message.hwnd)
+            .and_then(|(_, bridge)| bridge.upgrade())
+        else {
             return false;
-        }
+        };
+        let terminal = down && [VK_RETURN.0, VK_ESCAPE.0].contains(&(message.wParam.0 as u16));
+        let first = bridge.event_count();
         // SAFETY: The hook and keystroke manager are on the owning UI thread. The
         // copied key parameters are from a removed Win32 keyboard message.
         unsafe {
@@ -307,7 +329,11 @@ impl ThreadTsf {
             } else {
                 self.keys.KeyUp(message.wParam, message.lParam)
             };
-            handled.is_ok_and(|eaten| eaten.as_bool())
+            let eaten = handled.is_ok_and(|eaten| eaten.as_bool());
+            if eaten && terminal {
+                bridge.mark_consumed_key(first);
+            }
+            eaten
         }
     }
 }

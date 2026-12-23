@@ -1,4 +1,10 @@
-use std::{fmt, num::NonZeroIsize};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, btree_map::Entry},
+    fmt,
+    num::NonZeroIsize,
+    rc::Rc,
+};
 
 use windows::Win32::{
     Foundation::HWND, System::Threading::GetCurrentThreadId,
@@ -6,6 +12,42 @@ use windows::Win32::{
 };
 
 use super::{PhysicalRect, Win32ImeEvent, imm32::Imm32, tsf::Tsf};
+
+thread_local! {
+    static OWNERS: RefCell<BTreeMap<usize, Rc<()>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+struct Registration {
+    key: usize,
+    ticket: Rc<()>,
+}
+
+impl Registration {
+    fn acquire(hwnd: HWND) -> Option<Self> {
+        let key = hwnd.0.addr();
+        OWNERS.with(|owners| {
+            let mut owners = owners.borrow_mut();
+            let Entry::Vacant(slot) = owners.entry(key) else {
+                return None;
+            };
+            let ticket = Rc::new(());
+            slot.insert(ticket.clone());
+            Some(Self { key, ticket })
+        })
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let _ = OWNERS.try_with(|owners| {
+            if let Entry::Occupied(slot) = owners.borrow_mut().entry(self.key)
+                && Rc::ptr_eq(slot.get(), &self.ticket)
+            {
+                slot.remove();
+            }
+        });
+    }
+}
 
 enum Backend {
     Tsf(Tsf),
@@ -20,6 +62,8 @@ enum Backend {
 pub struct WindowsIme {
     hwnd: HWND,
     backend: Backend,
+    // Keep the HWND reserved through native teardown, including reentrant callbacks.
+    _registration: Registration,
 }
 
 impl fmt::Debug for WindowsIme {
@@ -43,11 +87,16 @@ impl WindowsIme {
         if !on_window_thread(hwnd) {
             return None;
         }
+        let registration = Registration::acquire(hwnd)?;
         let backend = match tsf(hwnd) {
             Some(tsf) => Backend::Tsf(tsf),
             None => Backend::Imm32(Imm32::new(hwnd)?),
         };
-        Some(Self { hwnd, backend })
+        Some(Self {
+            hwnd,
+            backend,
+            _registration: registration,
+        })
     }
 
     /// Whether this HWND uses TSF, including between editor sessions.
@@ -74,12 +123,37 @@ impl WindowsIme {
         matches!(&self.backend, Backend::Imm32(imm32) if imm32.enable(area))
     }
 
+    /// Complete the focused IMM32 composition while the host still owns the old editor.
+    /// Drain the resulting events before disabling the connection.
+    pub fn complete_imm32(&mut self) {
+        if let Backend::Imm32(imm) = &self.backend {
+            imm.finish_composition(true);
+        }
+    }
+
     /// Retires the editor and removes its native focus association.
     pub fn disable(&mut self) -> bool {
         match &mut self.backend {
             Backend::Tsf(tsf) => tsf.disable(),
             Backend::Imm32(imm32) => imm32.disable(),
             Backend::Unavailable => true,
+        }
+    }
+
+    /// Use the editor's extended grapheme boundaries for TSF writes.
+    pub fn set_grapheme_validator(&self, validate: fn(&str, [usize; 2]) -> bool) {
+        if let Backend::Tsf(tsf) = &self.backend {
+            tsf.set_grapheme_validator(validate);
+        }
+    }
+
+    /// Resolve deferred TSF geometry against the currently published document.
+    pub fn measure_layout(
+        &self,
+        measure: impl FnMut(super::store::LayoutQuery) -> Option<super::store::Measurement>,
+    ) {
+        if let Backend::Tsf(tsf) = &self.backend {
+            tsf.measure_layout(measure);
         }
     }
 
@@ -90,7 +164,7 @@ impl WindowsIme {
                 tsf.set_cursor_area(area);
                 true
             }
-            Backend::Imm32(imm32) => area.is_none_or(|area| imm32.set_cursor_area(area)),
+            Backend::Imm32(imm32) => imm32.set_cursor_area(area),
             Backend::Unavailable => false,
         }
     }
@@ -166,6 +240,20 @@ pub(super) mod tests {
             // SAFETY: This HWND was created on the current test thread.
             let _ = unsafe { DestroyWindow(self.0) };
         }
+    }
+
+    #[test]
+    fn duplicate_adapter_cannot_associate_or_unregister_a_live_hwnd() {
+        let window = TestWindow::new();
+        let mut first = WindowsIme::new(window.handle()).unwrap();
+        assert!(
+            WindowsIme::connect(window.handle(), |_| panic!("duplicate association")).is_none()
+        );
+        assert!(first.enable(None));
+        assert!(WindowsIme::new(window.handle()).is_none());
+        assert!(first.disable());
+        drop(first);
+        assert!(WindowsIme::connect(window.handle(), |_| None).is_some());
     }
 
     #[test]

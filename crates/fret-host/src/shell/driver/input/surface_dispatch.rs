@@ -643,6 +643,17 @@ impl<A: HostApp> Driver<A> {
                 .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
             return InputResponse::default().with(|response| response.consumed = true);
         }
+        // A press can blur and commit the editor inside Core. Ask IMM32 for the
+        // final converted text while the old selection and revision still exist.
+        #[cfg(target_os = "windows")]
+        if window.active == Some(surface)
+            && (matches!(
+                event,
+                InputEvent::PointerDown { .. } | InputEvent::WindowFocus(false)
+            ) || matches!(&event,InputEvent::KeyDown {stroke,..} if stroke.key == fret_core::KeyCode::Tab))
+        {
+            window.complete_imm32(ui);
+        }
         let mut clipboard_error = None;
         let mut dispatch = |ui: &mut HostedSurface| {
             dispatch_stamped_input(ui, &event, origin, stamp, now, |write| {
@@ -667,6 +678,13 @@ impl<A: HostApp> Driver<A> {
         } else {
             dispatch(ui)
         };
+        #[cfg(target_os = "windows")]
+        if let InputStamp::Ime(owner) = stamp
+            && response.consumed
+            && !response.suppressed
+        {
+            window.accept_imm32_revision(ui, owner);
+        }
         #[cfg(not(target_os = "windows"))]
         let mut response = dispatch(ui);
         if let Some(error) = clipboard_error {

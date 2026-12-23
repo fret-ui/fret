@@ -15,7 +15,7 @@ use windows::Win32::{
         E_INVALIDARG, E_NOTIMPL, E_POINTER, E_UNEXPECTED, HWND, POINT, RECT, RPC_E_WRONG_THREAD,
         S_OK,
     },
-    Graphics::Gdi::{ClientToScreen, InvalidateRect},
+    Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient},
     System::{
         Com::{FORMATETC, IDataObject},
         Ole::{CONNECT_E_ADVISELIMIT, CONNECT_E_NOCONNECTION},
@@ -29,7 +29,7 @@ use windows_core::{
 use super::{defer_ime_locks, host_busy};
 use crate::{
     PhysicalRect, Win32ImeEvent,
-    store::{LockAccess, LockRequest, StoreError, TextChange, TextStore},
+    store::{LayoutQuery, LockAccess, LockRequest, Measurement, StoreError, TextChange, TextStore},
 };
 
 const VIEW: u32 = 1;
@@ -87,6 +87,14 @@ impl TextStoreBridge {
         drop(advice);
     }
 
+    pub(super) fn event_count(&self) -> usize {
+        self.state.borrow().event_count()
+    }
+
+    pub(super) fn mark_consumed_key(&self, first: usize) {
+        self.state.borrow_mut().mark_consumed_key(first);
+    }
+
     pub(super) fn pop_event(&self) -> Option<Win32ImeEvent> {
         self.state.borrow_mut().pop_event()
     }
@@ -121,7 +129,12 @@ impl TextStoreBridge {
                         .OnTextChange(TEXT_STORE_TEXT_CHANGE_FLAGS(0), &abi_change(text))
                 };
             }
-            if changes.selection && advice.mask & TS_AS_SEL_CHANGE != 0 {
+            // OnTextChange can revoke or replace the connection, even with the same IUnknown.
+            if changes.selection
+                && self.advice.borrow().as_ref().is_some_and(|current| {
+                    Rc::ptr_eq(current, &advice) && current.mask & TS_AS_SEL_CHANGE != 0
+                })
+            {
                 // SAFETY: The advised sink is retained on its owning apartment for this call.
                 let _ = unsafe { advice.sink.OnSelectionChange() };
             }
@@ -132,6 +145,19 @@ impl TextStoreBridge {
     pub(super) fn set_area(&self, area: Option<PhysicalRect>) {
         let area = area.filter(|area| area.right >= area.left && area.bottom > area.top);
         let changed = self.state.borrow_mut().set_area(area);
+        self.notify_layout(changed);
+    }
+
+    pub(super) fn set_grapheme_validator(&self, validate: fn(&str, [usize; 2]) -> bool) {
+        self.state.borrow_mut().set_grapheme_validator(validate);
+    }
+
+    pub(super) fn measure_layout(&self, measure: impl FnMut(LayoutQuery) -> Option<Measurement>) {
+        let changed = self.state.borrow_mut().measure_layout(measure);
+        self.notify_layout(changed);
+    }
+
+    fn notify_layout(&self, changed: bool) {
         let advice = self.advice.borrow().clone();
         if changed
             && let Some(advice) = advice.filter(|advice| advice.mask & TS_AS_LAYOUT_CHANGE != 0)
@@ -180,13 +206,13 @@ impl TextStoreBridge {
         Ok(abi_change(self.state.borrow_mut().replace(range, text)?))
     }
 
-    fn text_ext(&self, range: Range<usize>) -> Result<RECT> {
-        let area = self.state.borrow_mut().text_area(range)?;
-        let Some(area) = area else {
+    fn text_ext(&self, range: Range<usize>) -> Result<(RECT, bool)> {
+        let area = self.state.borrow_mut().text_extent(range)?;
+        let Some((area, clipped)) = area else {
             self.wake_for_events();
             return Err(Error::from_hresult(TS_E_NOLAYOUT));
         };
-        screen_rect(self.hwnd, area)
+        Ok((screen_rect(self.hwnd, area)?, clipped))
     }
 }
 
@@ -229,11 +255,13 @@ impl ITextStoreACP_Impl for ComTextStore_Impl {
         }
         let unknown = punk.ok()?;
         let identity: IUnknown = unknown.cast()?;
+        // Both QueryInterface calls may reenter AdviseSink.
+        let sink = unknown.cast()?;
         let previous = bridge.advice.borrow().clone();
         if previous.is_some_and(|advice| advice.identity.as_raw() != identity.as_raw()) {
             return Err(Error::from_hresult(CONNECT_E_ADVISELIMIT));
         }
-        let sink = unknown.cast()?;
+
         let retired = bridge.advice.replace(Some(Rc::new(Advice {
             identity,
             sink,
@@ -607,17 +635,23 @@ impl ITextStoreACP_Impl for ComTextStore_Impl {
             return Err(Error::from_hresult(E_POINTER));
         }
         let bridge = self.bridge()?;
-        let [_, caret] = bridge.state.borrow().selection()?;
-        let rect = bridge.text_ext(caret..caret)?;
-        // SAFETY: COM supplies a readable point for this call.
-        let point = unsafe { *point };
-        if flags & GXFPF_NEAREST != 0
-            || ((rect.left..=rect.right).contains(&point.x)
-                && (rect.top..rect.bottom).contains(&point.y))
-        {
-            Ok(caret as i32)
-        } else {
-            Err(Error::from_hresult(TS_E_INVALIDPOINT))
+        // SAFETY: COM supplies a readable point and the copy is writable on this thread.
+        let mut point = unsafe { *point };
+        // SAFETY: The HWND belongs to this store and the local POINT remains live.
+        if !unsafe { ScreenToClient(bridge.hwnd, &mut point) }.as_bool() {
+            return Err(Error::from_hresult(TS_E_INVALIDPOINT));
+        }
+        let hit = bridge
+            .state
+            .borrow_mut()
+            .index_at([point.x, point.y], flags & GXFPF_NEAREST != 0)?;
+        match hit {
+            Some(Measurement::Index(Some(index))) => Ok(index as i32),
+            Some(Measurement::Index(None)) => Err(Error::from_hresult(TS_E_INVALIDPOINT)),
+            _ => {
+                bridge.wake_for_events();
+                Err(Error::from_hresult(TS_E_NOLAYOUT))
+            }
         }
     }
 
@@ -633,11 +667,11 @@ impl ITextStoreACP_Impl for ComTextStore_Impl {
         if out.is_null() || clipped.is_null() {
             return Err(Error::from_hresult(E_POINTER));
         }
-        let rect = self.bridge()?.text_ext(acp_range(start, end)?)?;
+        let (rect, is_clipped) = self.bridge()?.text_ext(acp_range(start, end)?)?;
         // SAFETY: COM supplies two non-null output pointers for the screen rect and clip flag.
         unsafe {
             out.write(rect);
-            clipped.write(BOOL(0));
+            clipped.write(BOOL::from(is_clipped));
         }
         Ok(())
     }

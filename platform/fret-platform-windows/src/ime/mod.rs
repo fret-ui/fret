@@ -34,6 +34,8 @@ pub enum Win32ImeEvent {
         replacement_utf16: Option<Range<usize>>,
     },
     Commit(String),
+    /// A terminal event produced synchronously by a key-down that TSF consumed.
+    ConsumedKey(Box<Win32ImeEvent>),
     ReplaceRange {
         range: Range<usize>,
         text: String,

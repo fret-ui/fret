@@ -327,6 +327,7 @@ impl TextEditState {
         text: &str,
         kind: EditKind,
         time_ns: u64,
+        selection: Option<EditSelection>,
     ) -> bool {
         let removed = &self.document.draft[range.clone()];
         let before = self.document.selection;
@@ -335,8 +336,9 @@ impl TextEditState {
         let changed = self.document.replace(range, text);
         let at = start + text.len();
         let context = self.document.offsets.context(self.draft(), at);
-        let after =
-            EditSelection::at(context + grapheme_ceil(&self.draft()[context..], at - context));
+        let after = selection.unwrap_or_else(|| {
+            EditSelection::at(context + grapheme_ceil(&self.draft()[context..], at - context))
+        });
         if let Some(edit) = edit {
             self.document.share_source = false;
             self.document.history.record(
@@ -743,7 +745,7 @@ impl UiTree {
             return false;
         };
         if !discard && edit.composing() {
-            let Some(changed) = edit.commit_mark(None, time_ns) else {
+            let Some(changed) = edit.commit_mark(None, time_ns, None) else {
                 return false;
             };
             self.publish_text_change(id, changed, source, ChangeReason::ImeCommit);
@@ -1170,6 +1172,18 @@ impl UiTree {
         source: ChangeSource,
         (kind, reason): (EditKind, ChangeReason),
     ) -> bool {
+        self.replace_draft_with_selection(root, id, range, text, source, (kind, reason, None))
+    }
+
+    pub(super) fn replace_draft_with_selection(
+        &mut self,
+        root: NodeId,
+        id: NodeId,
+        range: Range<usize>,
+        text: &str,
+        source: ChangeSource,
+        (kind, reason, selection): (EditKind, ChangeReason, Option<EditSelection>),
+    ) -> bool {
         let seat = self.event_seat();
         if !self.owns_text_session(root, seat, id)
             || !self.can_interact_for_seat(root, seat, id, Interaction::Edit)
@@ -1189,7 +1203,7 @@ impl UiTree {
             if reason != ChangeReason::ImeCommit || edit.marked_range().as_ref() != Some(&range) {
                 return false;
             }
-            let Some(changed) = edit.commit_mark(Some(text), time_ns) else {
+            let Some(changed) = edit.commit_mark(Some(text), time_ns, selection) else {
                 return false;
             };
             changed
@@ -1199,7 +1213,7 @@ impl UiTree {
             {
                 return false;
             }
-            edit.replace_recorded(range, text, kind, time_ns)
+            edit.replace_recorded(range, text, kind, time_ns, selection)
         };
         if reason == ChangeReason::ImeCommit {
             edit.ime_commit = ImeCommitState::Idle;

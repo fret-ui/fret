@@ -82,7 +82,7 @@ impl<A: HostApp> Driver<A> {
         let host = &mut self.session;
         let window = live_window(&mut host.windows, id)?;
         let ui = window.active_surface(&mut host.surfaces).map(|(_, ui)| ui);
-        if blocked {
+        if blocked || ui.as_deref().is_some_and(|ui| !window.imm32_current(ui)) {
             window.retire_ime_session(ui);
             return None;
         }

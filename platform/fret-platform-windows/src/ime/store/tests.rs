@@ -217,10 +217,34 @@ fn ime_layout_is_requested_once_while_pending_and_invalidated_on_edits() {
     assert_eq!(store.pop_event(), Some(Win32ImeEvent::RequestLayout));
     assert!(store.pop_event().is_none());
     assert!(store.set_area(Some(area)));
+    assert_eq!(store.text_area(0..0), Ok(Some(area)));
+    assert_eq!(store.text_area(0..1), Ok(None));
+    assert_eq!(store.pop_event(), Some(Win32ImeEvent::RequestLayout));
+    assert!(store.measure_layout(|query| {
+        (query == LayoutQuery::Range([0, 1])).then_some(Measurement::Bounds(area, true))
+    }));
     assert_eq!(store.text_area(0..1), Ok(Some(area)));
+    assert_eq!(store.text_extent(0..1), Ok(Some((area, true))));
     assert_eq!(store.set_selection([1, 1]), Ok(()));
     assert_eq!(store.text_area(1..1), Ok(None));
     assert_eq!(store.pop_event(), Some(Win32ImeEvent::RequestLayout));
     assert_eq!(store.text_area(0..2), Err(StoreError::InvalidPosition));
     store.finish_lock();
+}
+
+#[test]
+fn ime_eaten_key_only_tags_its_own_terminal_event() {
+    let mut store = store("a", [1, 1]);
+    store.events.push_back(Win32ImeEvent::Cancel);
+    let first = store.event_count();
+    store.mark_consumed_key(first);
+    store.events.push_back(Win32ImeEvent::Commit("b".into()));
+    store.mark_consumed_key(first);
+    assert_eq!(store.pop_event(), Some(Win32ImeEvent::Cancel));
+    assert_eq!(
+        store.pop_event(),
+        Some(Win32ImeEvent::ConsumedKey(Box::new(Win32ImeEvent::Commit(
+            "b".into()
+        ))))
+    );
 }

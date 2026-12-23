@@ -1,7 +1,9 @@
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::{ImeQuery, SurfaceMapping};
 use fret_core::{InputResponse, Utf16Range};
-use fret_platform_windows::{PhysicalRect, Win32ImeEvent, WindowsIme, defer_ime_locks};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_platform_windows::PhysicalRect;
+use fret_platform_windows::{Win32ImeEvent, WindowsIme, defer_ime_locks};
 
 use super::{ChangeSource, ImeWindowEvent, InputEvent, Instant, NodeId, SurfaceId, ime_input};
 use super::{HostedSurface, ImeCache, ImeSessionStamp, ImeTarget, NativeWindow};
@@ -36,6 +38,7 @@ pub(in crate::session) struct WindowsImeInput {
     document: TsfDocument,
     edit: TsfEdit,
     phase: Option<ImeWindowEvent>,
+    consumed_key: bool,
 }
 
 impl WindowsImeInput {
@@ -46,17 +49,31 @@ impl WindowsImeInput {
     }
 }
 
+trait Imm32Completion {
+    fn complete_imm32(&mut self);
+    fn pop_event(&mut self) -> Option<Win32ImeEvent>;
+}
+
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-trait WindowsImeSeam {
+trait WindowsImeSeam: Imm32Completion {
     fn supports_surrounding_text(&self) -> bool;
     fn enable(&mut self, area: Option<PhysicalRect>) -> bool;
     fn disable(&mut self) -> bool;
     fn set_cursor_area(&mut self, area: Option<PhysicalRect>) -> bool;
     fn set_surrounding(&mut self, draft: &str, selection_utf16: [usize; 2]) -> bool;
-    fn pop_event(&mut self) -> Option<Win32ImeEvent>;
 }
 
-#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+impl Imm32Completion for WindowsIme {
+    fn complete_imm32(&mut self) {
+        self.complete_imm32();
+    }
+
+    fn pop_event(&mut self) -> Option<Win32ImeEvent> {
+        self.pop_event()
+    }
+}
+
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 impl WindowsImeSeam for WindowsIme {
     fn supports_surrounding_text(&self) -> bool {
         self.uses_tsf()
@@ -75,11 +92,8 @@ impl WindowsImeSeam for WindowsIme {
     }
 
     fn set_surrounding(&mut self, draft: &str, selection_utf16: [usize; 2]) -> bool {
+        self.set_grapheme_validator(fret_core::text::TextEditState::valid_grapheme_selection_utf16);
         self.set_surrounding(draft, selection_utf16)
-    }
-
-    fn pop_event(&mut self) -> Option<Win32ImeEvent> {
-        self.pop_event()
     }
 }
 
@@ -112,6 +126,90 @@ fn candidate_area(
         top: top.floor() as i32,
         right: right.ceil() as i32,
         bottom: bottom.ceil() as i32,
+    })
+}
+
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+fn measure_query(
+    ui: &HostedSurface,
+    node: NodeId,
+    text: &mut fret_core::text::TextLayoutCache,
+    mapping: SurfaceMapping,
+    pane: Option<fret_dockspace::PanePlacement>,
+    query: fret_platform_windows::store::LayoutQuery,
+) -> Option<fret_platform_windows::store::Measurement> {
+    use fret_platform_windows::store::{LayoutQuery, Measurement};
+    let offset = pane.map_or([0.0; 2], |p| [p.layout_bounds.x, p.layout_bounds.y]);
+    let physical = |rect: fret_render::Rect| mapping.physical_rect(rect.translated(offset));
+    let mut clip = mapping
+        .physical_content_rect()
+        .intersection(physical(ui.tree.visual_bounds(node)?));
+    // Placed layers start a new layout root. Restrict each axis only where
+    // an ancestor actually clips that axis (e.g. a vertical scroll viewport).
+    let mut ancestor = ui.tree.layout_box_parent(node);
+    while let (Some(parent), Some(view)) = (ancestor, clip) {
+        let [x, y] = ui.tree.clip_axes(parent);
+        if x || y {
+            let bounds = physical(ui.tree.visual_bounds(parent)?);
+            clip = view.intersection(fret_render::Rect::new(
+                if x { bounds.x } else { view.x },
+                if y { bounds.y } else { view.y },
+                if x { bounds.width } else { view.width },
+                if y { bounds.height } else { view.height },
+            ));
+        }
+        ancestor = ui.tree.layout_box_parent(parent);
+    }
+    if let Some(pane) = pane {
+        clip = clip.and_then(|rect| rect.intersection(mapping.physical_rect(pane.clip)));
+    }
+    Some(match query {
+        LayoutQuery::Range([start, end]) => {
+            let mut bounds = physical(ui.tree.bounds_for_range_utf16(
+                node,
+                Utf16Range::new(start, end),
+                text,
+            )?);
+            bounds.width = bounds.width.max(1.0);
+            let visible = clip.and_then(|clip| bounds.intersection(clip));
+            let Some(rect) = visible else {
+                return Some(Measurement::Bounds(
+                    PhysicalRect {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    },
+                    true,
+                ));
+            };
+            Measurement::Bounds(
+                PhysicalRect {
+                    left: rect.x.floor() as i32,
+                    top: rect.y.floor() as i32,
+                    right: (rect.x + rect.width).ceil() as i32,
+                    bottom: (rect.y + rect.height).ceil() as i32,
+                },
+                rect.x > bounds.x
+                    || rect.y > bounds.y
+                    || rect.x + rect.width < bounds.x + bounds.width
+                    || rect.y + rect.height < bounds.y + bounds.height,
+            )
+        }
+        LayoutQuery::Point { client, nearest } => {
+            let [x, y] = client.map(|n| n as f32);
+            let [lx, ly] = mapping.logical_point([x, y]);
+            let point = [lx - offset[0], ly - offset[1]];
+            if !nearest
+                && (clip.is_none_or(|c| {
+                    x < c.x || y < c.y || x >= c.x + c.width || y >= c.y + c.height
+                }) || !ui.tree.point_passes_clips(node, point))
+            {
+                Measurement::Index(None)
+            } else {
+                Measurement::Index(Some(ui.tree.char_index_for_point_utf16(node, point, text)?))
+            }
+        }
     })
 }
 
@@ -228,19 +326,8 @@ impl TsfDocument {
         if marked.is_none() && !self.clear_preedit(ui) {
             return false;
         }
-        if !ui.tree.replace_text_in_range_utf16(
-            ui.root,
-            node,
-            marked.unwrap_or(range),
-            text,
-            ChangeSource::Keyboard,
-        ) {
-            return false;
-        }
-        // Core can limit or normalize the replacement. Its resulting caret is
-        // still valid if the requested selection cannot be applied to that draft.
-        let _ = ui.tree.set_text_selection_utf16(node, selection);
-        true
+        ui.tree
+            .replace_and_select_utf16(ui.root, node, marked.unwrap_or(range), text, selection)
     }
 }
 
@@ -265,6 +352,14 @@ impl ImeCache {
             }
             self.target = Some(target);
             self.occupant = ui.tree.occupant_id(target.node);
+        }
+        if self
+            .imm_document
+            .is_some_and(|owner| self.stamp(surface, ui) != Some(owner))
+            && (ui.tree.text_commit_is_ime(target.node) || platform.pop_event().is_some())
+        {
+            // A redraw must not re-stamp old native input onto a changed draft.
+            return false;
         }
         if platform.supports_surrounding_text() {
             let Some(stamp) = self.editor_stamp(surface, ui) else {
@@ -319,10 +414,57 @@ impl ImeCache {
             self.handoff.enabled_for(self.target);
             self.windows_area = Some(area);
         }
+        if !platform.supports_surrounding_text() {
+            self.imm_document = self.stamp(surface, ui);
+        }
         if self.windows_area != Some(area) && platform.set_cursor_area(area) {
             self.windows_area = Some(area);
         }
         true
+    }
+
+    fn complete_imm32(&mut self, ui: &mut HostedSurface, platform: &mut impl Imm32Completion) {
+        let Some(owner) = self.imm_document else {
+            return;
+        };
+        if self.stamp(owner.surface, ui) != Some(owner) {
+            return;
+        }
+        // No application callbacks or changes of focus between the synchronous
+        // CPS_COMPLETE and delivery. The modal fence can already be closed.
+        platform.complete_imm32();
+        while let Some(event) = platform.pop_event() {
+            if matches!(event, Win32ImeEvent::Enabled) {
+                if self.accepts_phase(ImeWindowEvent::Enabled) {
+                    ui.tree.resume_text_ime(ui.root, owner.occupant.node);
+                }
+                continue;
+            }
+            let Win32ImeEvent::Commit(text) = event else {
+                continue;
+            };
+            if self.stamp(owner.surface, ui) != self.imm_document
+                || !self.accepts_phase(ImeWindowEvent::Commit)
+            {
+                break;
+            }
+            let response = dispatch_surface_input_at(
+                ui,
+                &InputEvent::TextCommit(text.into()),
+                fret_core::InputOrigin::Real,
+                None,
+                (None, None),
+                Instant::now(),
+                |_| None,
+            );
+            if response.suppressed || !response.consumed {
+                break;
+            }
+            self.imm_document = self.stamp(owner.surface, ui);
+            if self.imm_document.is_none() {
+                break;
+            }
+        }
     }
 
     fn admit_tsf_input(
@@ -334,6 +476,10 @@ impl ImeCache {
         let document = self
             .tsf_document
             .filter(|document| document.stamp == stamp)?;
+        let (event, consumed_key) = match event {
+            Win32ImeEvent::ConsumedKey(terminal) => (*terminal, true),
+            other => (other, false),
+        };
         let (event, edit, phase) = match event {
             Win32ImeEvent::Preedit {
                 text,
@@ -381,6 +527,7 @@ impl ImeCache {
                 document,
                 edit,
                 phase,
+                consumed_key,
             },
         ))
     }
@@ -396,6 +543,7 @@ impl ImeCache {
             mut document,
             edit,
             phase,
+            consumed_key,
         } = *input;
         let stamp = document.stamp;
         let node = stamp.occupant.node;
@@ -487,8 +635,11 @@ impl ImeCache {
                 document.stamp = stamp;
                 self.tsf_document = Some(document);
                 if let Some(phase) = phase {
+                    if consumed_key {
+                        ui.tree.finish_ime_key_sequence(ui.root);
+                    }
                     self.escape
-                        .observe_phase(current, phase, marked, now, false);
+                        .observe_phase(current, phase, marked, now, consumed_key);
                 }
             }
         }
@@ -507,6 +658,33 @@ fn empty_preedit() -> InputEvent {
 }
 
 impl NativeWindow {
+    pub(in crate::session) fn complete_imm32(&mut self, ui: &mut HostedSurface) {
+        if let Some(platform) = &mut self.windows_ime
+            && self
+                .ime
+                .imm_document
+                .is_some_and(|stamp| self.active == Some(stamp.surface))
+        {
+            self.ime.complete_imm32(ui, platform);
+        }
+    }
+
+    pub(in crate::session) fn imm32_current(&self, ui: &HostedSurface) -> bool {
+        self.ime
+            .imm_document
+            .is_none_or(|stamp| self.ime.stamp(stamp.surface, ui) == Some(stamp))
+    }
+
+    pub(in crate::session) fn accept_imm32_revision(
+        &mut self,
+        ui: &HostedSurface,
+        stamp: ImeSessionStamp,
+    ) {
+        if self.ime.imm_document == Some(stamp) && self.matches_ime_owner(stamp, ui) {
+            self.ime.imm_document = self.ime.stamp(stamp.surface, ui);
+        }
+    }
+
     #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn settle_windows_ime(
         &mut self,
@@ -516,7 +694,9 @@ impl NativeWindow {
         let Some((surface, ui)) = self.active.zip(ui).filter(|_| !self.retiring) else {
             return;
         };
-        let area = if !self.occluded && ui.tree.has_settled_surface_layout(ui.root) {
+        let ready = !self.occluded && ui.tree.has_settled_surface_layout(ui.root);
+        let mapping = self.input_mapping();
+        let area = if ready {
             ui.tree
                 .ime_query(ui.root, text)
                 .and_then(|query| candidate_area(query, self.input_mapping(), self.pane_placement))
@@ -530,6 +710,21 @@ impl NativeWindow {
                 .settle_windows_target((surface, ui), area, platform)
         {
             self.retire_ime_session(Some(ui));
+        } else if ready
+            && let Some(platform) = &self.windows_ime
+            && let Some(doc) = self.ime.tsf_document
+            && self.ime.stamp(surface, ui) == Some(doc.stamp)
+        {
+            platform.measure_layout(|query| {
+                measure_query(
+                    ui,
+                    doc.stamp.occupant.node,
+                    text,
+                    mapping,
+                    self.pane_placement,
+                    query,
+                )
+            });
         }
     }
 
@@ -537,10 +732,11 @@ impl NativeWindow {
         &mut self,
         active: Option<(SurfaceId, &HostedSurface)>,
     ) {
-        if self.uses_tsf_ime()
-            && self.ime.windows_area.flatten().is_some()
+        if self.has_windows_ime()
+            && (self.ime.windows_area.is_some() || self.ime.tsf_document.is_some())
             && active.is_none_or(|(surface, ui)| {
                 !ui.tree.has_settled_surface_layout(ui.root)
+                    || !self.imm32_current(ui)
                     || self
                         .ime
                         .tsf_document

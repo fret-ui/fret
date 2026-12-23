@@ -11,6 +11,8 @@ struct Calls {
     nested_async: Cell<HRESULT>,
     layout_deferral: Cell<HRESULT>,
     writes: Cell<u32>,
+    selections: Cell<u32>,
+    revoke: RefCell<Option<(IUnknown, bool)>>,
 }
 
 #[implement(ITextStoreACPSink, Agile = false)]
@@ -21,10 +23,22 @@ struct TestSink {
 
 impl ITextStoreACPSink_Impl for TestSink_Impl {
     fn OnTextChange(&self, _: TEXT_STORE_TEXT_CHANGE_FLAGS, _: *const TS_TEXTCHANGE) -> Result<()> {
+        let action = self.calls.revoke.borrow_mut().take();
+        if let Some((sink, renew)) = action {
+            // SAFETY: The callback and the original advice are on this test's apartment.
+            unsafe {
+                self.store.UnadviseSink(&sink)?;
+                if renew {
+                    self.store
+                        .AdviseSink(&ITextStoreACPSink::IID, &sink, TS_AS_SEL_CHANGE)?;
+                }
+            }
+        }
         Ok(())
     }
 
     fn OnSelectionChange(&self) -> Result<()> {
+        self.calls.selections.set(self.calls.selections.get() + 1);
         Ok(())
     }
 
@@ -173,6 +187,58 @@ fn ime_com_extents_use_screen_pixels_and_pending_layout_returns_no_layout() {
             [21, 14, 22, 29]
         );
         assert!(!clipped.as_bool());
+        // A successful caret query must not stand in for an unrelated range or hit.
+        let point = POINT {
+            x: screen.left + 60,
+            y: screen.top + 40,
+        };
+        assert_eq!(
+            store
+                .GetTextExt(VIEW, 0, 4, &mut rect, &mut clipped)
+                .unwrap_err()
+                .code(),
+            TS_E_NOLAYOUT
+        );
+        assert_eq!(
+            store
+                .GetACPFromPoint(VIEW, &point, GXFPF_NEAREST)
+                .unwrap_err()
+                .code(),
+            TS_E_NOLAYOUT
+        );
+        bridge.measure_layout(|query| match query {
+            LayoutQuery::Range([0, 4]) => Some(Measurement::Bounds(
+                PhysicalRect {
+                    left: 2,
+                    top: 10,
+                    right: 70,
+                    bottom: 50,
+                },
+                true,
+            )),
+            LayoutQuery::Point {
+                client: [60, 40],
+                nearest: true,
+            } => Some(Measurement::Index(Some(3))),
+            _ => None,
+        });
+        store
+            .GetTextExt(VIEW, 0, 4, &mut rect, &mut clipped)
+            .unwrap();
+        assert!(clipped.as_bool());
+        assert_eq!((rect.left - screen.left, rect.bottom - screen.top), (2, 50));
+        assert_eq!(
+            store.GetACPFromPoint(VIEW, &point, GXFPF_NEAREST).unwrap(),
+            3
+        );
+        bridge.set_area(None);
+        assert_eq!(
+            store
+                .GetTextExt(VIEW, 0, 4, &mut rect, &mut clipped)
+                .unwrap_err()
+                .code(),
+            TS_E_NOLAYOUT
+        );
         let mut unit = [0u16; 1];
         let mut run = [TS_RUNINFO::default(); 1];
         store
@@ -201,4 +267,36 @@ fn ime_com_extents_use_screen_pixels_and_pending_layout_returns_no_layout() {
         assert_eq!((unit[0], next), (0xde00, 3));
     }
     bridge.state.borrow_mut().finish_lock();
+}
+
+#[test]
+fn ime_reentrant_unadvise_and_readvise_stop_the_old_notification_batch() {
+    for renew in [false, true] {
+        let window = TestWindow::new();
+        let bridge = Rc::new(TextStoreBridge::new(window.0));
+        bridge.enable();
+        let store: ITextStoreACP = bridge.com_object().cast().unwrap();
+        let calls = Rc::new(Calls::default());
+        let sink: IUnknown = TestSink {
+            store: store.clone(),
+            calls: calls.clone(),
+        }
+        .into();
+        *calls.revoke.borrow_mut() = Some((sink.clone(), renew));
+        // SAFETY: Both interfaces belong to the calling test apartment.
+        unsafe {
+            store
+                .AdviseSink(
+                    &ITextStoreACPSink::IID,
+                    &sink,
+                    TS_AS_TEXT_CHANGE | TS_AS_SEL_CHANGE,
+                )
+                .unwrap();
+        }
+        assert!(bridge.publish("abc", [1, 1]));
+        assert!(calls.revoke.borrow().is_none());
+        assert_eq!(calls.selections.get(), 0);
+        assert!(bridge.publish("abc", [2, 2]));
+        assert_eq!(calls.selections.get(), u32::from(renew));
+    }
 }

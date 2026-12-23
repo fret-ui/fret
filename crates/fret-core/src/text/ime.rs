@@ -245,6 +245,13 @@ impl TextEditState {
         }
     }
 
+    /// Checks directed ACP endpoints against the same clusters as editor commands.
+    pub fn valid_grapheme_selection_utf16(draft: &str, [a, b]: [usize; 2]) -> bool {
+        byte_range(draft, Utf16Range::new(a.min(b), a.max(b))).is_some_and(|range| {
+            is_grapheme_boundary(draft, range.start) && is_grapheme_boundary(draft, range.end)
+        })
+    }
+
     fn update_mark(&mut self, span: Range<usize>, text: &str, selected: Option<Range<usize>>) {
         let marked = span.start..span.start + text.len();
         let mut composition = self.document.composition.take().unwrap_or_else(|| {
@@ -288,14 +295,20 @@ impl TextEditState {
         true
     }
 
-    pub(super) fn commit_mark(&mut self, text: Option<&str>, time_ns: u64) -> Option<bool> {
+    pub(super) fn commit_mark(
+        &mut self,
+        text: Option<&str>,
+        time_ns: u64,
+        selection: Option<EditSelection>,
+    ) -> Option<bool> {
         let range = self.marked_range()?;
         let mark = self.document.composition.take()?;
         let start = range.start;
         let len = text.map_or(range.len(), str::len);
         let content_changed = text.is_some_and(|text| self.document.replace(range, text));
         let text = &self.document.draft[start..start + len];
-        let after = replacement_caret(&self.document.draft, start, text);
+        let after =
+            selection.unwrap_or_else(|| replacement_caret(&self.document.draft, start, text));
         let changed = if mark.replaced.as_str() != text {
             self.document.share_source = false;
             self.document.history.record(
@@ -674,6 +687,77 @@ impl UiTree {
             let area = edit.range_bounds(&view.geometry, bytes).translated(view.origin);
             self.content_to_surface(id)?.bounds(area)
         };
+    }
+
+    /// Applies a native replacement and directed selection in one history entry.
+    /// Validate both sides of the splice before mutating the draft or its mark.
+    #[must_use]
+    pub fn replace_and_select_utf16(
+        &mut self,
+        root: NodeId,
+        id: NodeId,
+        range: Utf16Range,
+        text: &str,
+        [anchor, caret]: [usize; 2],
+    ) -> bool {
+        let Some(edit) = self.active_text_edit(id) else {
+            return false;
+        };
+        let Some(bytes) = edit.utf16_byte_range(range) else {
+            return false;
+        };
+        let owned = if edit.composing() {
+            edit.marked_range()
+        } else {
+            edit.pending_ime_range()
+        };
+        let reason = if owned.as_ref() == Some(&bytes) {
+            ChangeReason::ImeCommit
+        } else {
+            if edit.composing()
+                || ![bytes.start, bytes.end]
+                    .into_iter()
+                    .all(|i| is_grapheme_boundary(edit.draft(), i))
+            {
+                return false;
+            }
+            ChangeReason::Typing
+        };
+        if single_line_text(edit, text).is_some() || edit.limit_replacement(&bytes, text) != text {
+            return false;
+        }
+        let mut candidate = edit.draft().to_owned();
+        candidate.replace_range(bytes.clone(), text);
+        let Some(result) = byte_range(
+            &candidate,
+            Utf16Range::new(anchor.min(caret), anchor.max(caret)),
+        ) else {
+            return false;
+        };
+        if ![result.start, result.end]
+            .into_iter()
+            .all(|i| is_grapheme_boundary(&candidate, i))
+        {
+            return false;
+        }
+        let mut selection = EditSelection::at(result.start);
+        selection.bytes = if anchor <= caret {
+            [result.start, result.end]
+        } else {
+            [result.end, result.start]
+        };
+        let settled = self.replace_draft_with_selection(
+            root,
+            id,
+            bytes,
+            text,
+            ChangeSource::Keyboard,
+            (EditKind::Isolated, reason, Some(selection)),
+        );
+        if settled && reason == ChangeReason::ImeCommit {
+            self.finish_dispatched_composition(id);
+        }
+        settled
     }
 
     /// Applies a native accessibility text edit through the same binding commit path as IME.

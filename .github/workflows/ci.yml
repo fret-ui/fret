@@ -241,7 +241,7 @@ jobs:
 
       - name: Run core CPU tests (default + complex-scripts)
         run: |
-          cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host
+          cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-platform-windows
           cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
           cargo nextest run --locked --profile ci -p fret-host --features external-driver --test suite external_driver
           cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary

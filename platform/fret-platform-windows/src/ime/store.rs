@@ -83,6 +83,19 @@ struct Composition {
     dirty: bool,
 }
 
+/// A TSF layout query in client pixels or UTF-16 document offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutQuery {
+    Range([usize; 2]),
+    Point { client: [i32; 2], nearest: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measurement {
+    Bounds(PhysicalRect, bool),
+    Index(Option<usize>),
+}
+
 /// A single editor's text store. Offsets and selections use UTF-16 code units.
 ///
 /// The caller releases its state borrow after a lock grant and completes the
@@ -90,6 +103,9 @@ struct Composition {
 #[derive(Debug, Default)]
 pub struct TextStore {
     enabled: bool,
+    // The host supplies its own Unicode segmenter, so the ACP layer and editor
+    // agree even when Unicode versions change.
+    graphemes: Option<fn(&str, [usize; 2]) -> bool>,
     active_lock: Option<LockAccess>,
     pending_lock: Option<LockAccess>,
     text: Vec<u16>,
@@ -100,10 +116,22 @@ pub struct TextStore {
     composition: Option<Composition>,
     area: Option<PhysicalRect>,
     layout_requested: bool,
+    geometry: Vec<(LayoutQuery, Option<Measurement>)>,
     events: VecDeque<Win32ImeEvent>,
 }
 
 impl TextStore {
+    pub fn set_grapheme_validator(&mut self, validate: fn(&str, [usize; 2]) -> bool) {
+        self.graphemes = Some(validate);
+    }
+
+    fn valid_edit(&self, selection: [usize; 2]) -> bool {
+        valid_selection(&self.text, selection)
+            && self.graphemes.is_none_or(|validate| {
+                String::from_utf16(&self.text).is_ok_and(|draft| validate(&draft, selection))
+            })
+    }
+
     pub fn enable(&mut self) {
         if !self.enabled {
             self.enabled = true;
@@ -112,7 +140,10 @@ impl TextStore {
     }
 
     pub fn disable(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            graphemes: self.graphemes,
+            ..Self::default()
+        };
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -164,12 +195,38 @@ impl TextStore {
         !self.events.is_empty()
     }
 
+    #[cfg(any(test, target_os = "windows"))]
+    pub(crate) fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
+    #[cfg(any(test, target_os = "windows"))]
+    pub(crate) fn mark_consumed_key(&mut self, first: usize) {
+        if let Some(event) = self.events.iter_mut().skip(first).rfind(|event| {
+            matches!(
+                event,
+                Win32ImeEvent::Commit(_)
+                    | Win32ImeEvent::ReplaceRange { .. }
+                    | Win32ImeEvent::Cancel
+            )
+        }) {
+            let terminal = std::mem::replace(event, Win32ImeEvent::Cancel);
+            *event = Win32ImeEvent::ConsumedKey(Box::new(terminal));
+        }
+    }
+
     pub fn pop_event(&mut self) -> Option<Win32ImeEvent> {
         self.events.pop_front()
     }
 
     pub fn publish(&mut self, text: &str, selection: [usize; 2]) -> Option<SnapshotChanges> {
         if self.active_lock.is_some() || self.composition.is_some() || self.change.is_some() {
+            return None;
+        }
+        if self
+            .graphemes
+            .is_some_and(|validate| !validate(text, selection))
+        {
             return None;
         }
         let same_text = self.text.iter().copied().eq(text.encode_utf16());
@@ -189,6 +246,9 @@ impl TextStore {
             Some(change)
         };
         let selection_changed = self.selection != selection;
+        if selection_changed || change.is_some() {
+            self.invalidate_document_layout();
+        }
         self.selection = selection;
         self.committed_selection = selection;
         Some(SnapshotChanges {
@@ -209,7 +269,7 @@ impl TextStore {
 
     pub fn set_selection(&mut self, selection: [usize; 2]) -> Result<(), StoreError> {
         self.require_write()?;
-        if !valid_selection(&self.text, selection) {
+        if !self.valid_edit(selection) {
             return Err(StoreError::InvalidPosition);
         }
         self.update_selection(selection);
@@ -217,7 +277,7 @@ impl TextStore {
     }
 
     pub fn query_insert(&self, range: Range<usize>, len: usize) -> Result<(), StoreError> {
-        if !self.valid_range(&range) {
+        if range.start > range.end || !self.valid_edit([range.start, range.end]) {
             return Err(StoreError::InvalidPosition);
         }
         let remaining = i32::MAX as usize - (self.text.len() - range.len());
@@ -243,20 +303,34 @@ impl TextStore {
             new_end: range.start + replacement.len(),
         };
         if self.text[range.clone()] != *replacement {
+            // The splice itself can join clusters (e.g. inserting a ZWJ). Reject
+            // an impossible resulting caret before recording any change.
+            if let Some(validate) = self.graphemes {
+                let mut candidate = self.text.clone();
+                candidate.splice(range.clone(), replacement.iter().copied());
+                let draft = String::from_utf16(&candidate).map_err(|_| StoreError::InvalidText)?;
+                if !validate(&draft, [change.new_end; 2]) {
+                    return Err(StoreError::InvalidPosition);
+                }
+            }
             self.change = Some(self.change.map_or(change, |previous| previous.then(change)));
             self.text.splice(range, replacement.iter().copied());
             if let Some(composition) = &mut self.composition {
                 composition.range = change.rebase(&composition.range);
                 composition.dirty = true;
             }
-            self.area = None;
+            self.invalidate_document_layout();
         }
         self.update_selection([change.new_end; 2]);
         Ok(change)
     }
 
     pub fn start_composition(&mut self, range: Range<usize>) -> bool {
-        if !self.enabled || self.composition.is_some() || !self.valid_range(&range) {
+        if !self.enabled
+            || self.composition.is_some()
+            || range.start > range.end
+            || !self.valid_edit([range.start, range.end])
+        {
             return false;
         }
         self.composition = Some(Composition {
@@ -269,7 +343,8 @@ impl TextStore {
     }
 
     pub fn update_composition(&mut self, range: Range<usize>) {
-        if self.valid_range(&range)
+        if range.start <= range.end
+            && self.valid_edit([range.start, range.end])
             && let Some(composition) = &mut self.composition
             && composition.range != range
         {
@@ -287,25 +362,95 @@ impl TextStore {
         self.settle_change(change, Some(composition));
     }
 
+    fn invalidate_document_layout(&mut self) {
+        self.area = None;
+        self.geometry.clear();
+        self.layout_requested = false;
+    }
+
     pub fn set_area(&mut self, area: Option<PhysicalRect>) -> bool {
         let previous = std::mem::replace(&mut self.area, area);
-        if area.is_some() {
-            self.layout_requested = false;
+        if area.is_none() || previous != area {
+            self.geometry.retain(|(_, answer)| answer.is_none());
         }
-        // An unchanged client rectangle may have moved on screen.
+        self.layout_requested = false;
         self.enabled && (area.is_some() || previous.is_some())
     }
 
+    /// Resolve outstanding queries only at a settled host layout boundary.
+    pub fn measure_layout(
+        &mut self,
+        mut measure: impl FnMut(LayoutQuery) -> Option<Measurement>,
+    ) -> bool {
+        let mut changed = false;
+        for (query, answer) in &mut self.geometry {
+            if answer.is_none() {
+                *answer = measure(*query);
+                changed |= answer.is_some();
+            }
+        }
+        self.layout_requested = false;
+        changed
+    }
+
+    fn lookup(&mut self, query: LayoutQuery) -> Option<Measurement> {
+        if let Some((_, answer)) = self.geometry.iter().find(|(key, _)| *key == query) {
+            if answer.is_some() {
+                return *answer;
+            }
+        } else {
+            // Bound memory even when a service probes every pixel during a drag.
+            if self.geometry.len() == 128 {
+                self.geometry.remove(0);
+            }
+            self.geometry.push((query, None));
+        }
+        if !self.layout_requested {
+            self.layout_requested = true;
+            self.events.push_back(Win32ImeEvent::RequestLayout);
+        }
+        None
+    }
+
     pub fn text_area(&mut self, range: Range<usize>) -> Result<Option<PhysicalRect>, StoreError> {
+        Ok(self.text_extent(range)?.map(|(rect, _)| rect))
+    }
+
+    pub fn text_extent(
+        &mut self,
+        range: Range<usize>,
+    ) -> Result<Option<(PhysicalRect, bool)>, StoreError> {
         self.text()?;
         if !self.valid_range(&range) {
             return Err(StoreError::InvalidPosition);
         }
-        if self.area.is_none() && !self.layout_requested {
-            self.layout_requested = true;
-            self.events.push_back(Win32ImeEvent::RequestLayout);
+        if range.is_empty()
+            && range.start == self.selection[1]
+            && let Some(area) = self.area
+        {
+            return Ok(Some((area, false)));
         }
-        Ok(self.area)
+        Ok(
+            match self.lookup(LayoutQuery::Range([range.start, range.end])) {
+                Some(Measurement::Bounds(rect, clipped)) => Some((rect, clipped)),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn index_at(
+        &mut self,
+        client: [i32; 2],
+        nearest: bool,
+    ) -> Result<Option<Measurement>, StoreError> {
+        self.text()?;
+        if let Some(rect) = self.area
+            && (rect.left..rect.right).contains(&client[0])
+            && (rect.top..rect.bottom).contains(&client[1])
+        {
+            return Ok(Some(Measurement::Index(Some(self.selection[1]))));
+        }
+        Ok(self.lookup(LayoutQuery::Point { client, nearest }))
     }
 
     fn require_write(&self) -> Result<(), StoreError> {
@@ -321,7 +466,7 @@ impl TextStore {
     fn update_selection(&mut self, selection: [usize; 2]) {
         if self.selection != selection {
             self.selection = selection;
-            self.area = None;
+            self.invalidate_document_layout();
             if let Some(composition) = &mut self.composition {
                 composition.dirty = true;
             }
