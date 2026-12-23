@@ -215,6 +215,48 @@ export component Main() {
     }
 }
 
+#[test]
+fn toast_slot_tones_are_a_read_only_list_in_the_control_catalog() {
+    let catalog = builtin_descriptor_catalog().unwrap();
+    let viewport = catalog.get("fret-base", "toast_viewport").unwrap();
+    let tones = viewport.value_output("slot_tones").unwrap();
+    assert_eq!(tones.kind, "List<String>?");
+    assert_eq!(tones.source, "root");
+    assert!(viewport.effective_property("slot_tones").is_none());
+    let source = r#"@fret(1)
+export component Main() {
+    out tones: List<String>? = &deck.slot_tones
+    toast_viewport &deck {
+        frame as part item
+    }
+}
+"#;
+    let mount = |blueprint| {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        BaseRuntime::default()
+            .mount(&mut tree, &mut store, blueprint, "Main", Default::default())
+            .map(|_| ())
+    };
+    mount(compiler_catalog(source, [viewport]).unwrap()).unwrap();
+    assert!(compiler_catalog(&source.replace("List<String>?", "Bool?"), [viewport]).is_err());
+
+    // A package catalog cannot change the element type accepted by the native host.
+    let mut mismatched = viewport.clone();
+    mismatched
+        .outputs
+        .iter_mut()
+        .find(|output| output.key == "slot_tones")
+        .unwrap()
+        .kind = "List<Int>?".into();
+    let blueprint = compiler_catalog(
+        &source.replace("List<String>?", "List<Int>?"),
+        [&mismatched],
+    )
+    .unwrap();
+    assert!(mount(blueprint).is_err());
+}
+
 const FAMILIES: &str = r#"@fret(1)
 action pressed()
 export component Main() {

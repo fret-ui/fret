@@ -197,9 +197,17 @@ impl Checker<'_> {
             let ty = if let Some(id) = properties.custom {
                 self.catalog_output(site, field.syntax(), id, member)
             } else {
-                properties
+                match properties
                     .controller
                     .and_then(|controller| controller.output_type(member))
+                {
+                    Some(nodes::NativeOutput::Scalar(ty)) => Some(ty),
+                    Some(nodes::NativeOutput::NullableList(element)) => {
+                        let list = self.checked.types.list(element);
+                        Some(nullable(self.type_result(list, site, field.syntax())?))
+                    }
+                    None => None,
+                }
             };
             match ty {
                 Some(ty) => ty,

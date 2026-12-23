@@ -1404,6 +1404,32 @@ const KNOB: &str = r#"{
 }"#;
 
 #[test]
+fn toast_slot_tones_support_indexed_card_paint() {
+    let source = r#"
+tokens ToastColors as toast {
+    danger: Color = #ff0000
+    neutral: Color = #ffffff
+}
+export component Main() wraps headless::ToastViewport {
+    out tones: List<String>? = &deck.slot_tones
+    col &deck {
+        for i in [0, 1, 2] key i {
+            frame(bg: (&deck.slot_tones?.[i] ?? "neutral") == "danger" ? $toast.danger : $toast.neutral) as export part item
+        }
+    }
+}
+"#;
+    let output = package("app", source);
+    clean(&output);
+    Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
+    rejects(
+        &package("app", &source.replace("List<String>?", "List<Int>?")),
+        "E205",
+        "expression type",
+    );
+}
+
+#[test]
 fn custom_catalog_types_values_and_emits_native_event_field_names() {
     let source = r#"
 export component App(duration: Duration = 75ms) {

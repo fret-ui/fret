@@ -2241,6 +2241,20 @@ impl TagSpec {
                 );
             }
         }
+        if self.tag == "toast_viewport" {
+            let key = "slot_tones".to_owned();
+            outputs.insert(
+                key.clone(),
+                OutputDescriptor {
+                    key,
+                    source: "root".into(),
+                    owner: OutputOwner::Controller,
+                    kind: "List<String>?".into(),
+                    visibility: OutputVisibility::Public,
+                    usage: OutputUse::Value,
+                },
+            );
+        }
         let forward_groups = StyleGroup::ALL
             .into_iter()
             .map(|group| GroupDescriptor {

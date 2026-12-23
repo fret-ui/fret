@@ -5,6 +5,133 @@ use fret_core::{ChangeSource, SeatId, UiTree};
 use fret_data::{DataStore, UiValue, parse_blueprint};
 
 #[test]
+fn toast_slot_tones_repaint_retained_cards_and_park_without_allocating() {
+    use fret_base::{Toast, ToastOutcome};
+    use fret_render::Color;
+
+    let source = r#"@fret(1)
+tokens ToastColors as toast {
+    neutral: Color = #ffffff
+    ink: Color = #000000
+    info: Color = #0000ff
+    success: Color = #00ff00
+    danger: Color = #ff0000
+}
+skin CardSkin {
+    w: 160dp
+    h: 32dp
+    border: { width: 1dp, color: $toast.ink }
+}
+component ToastCard(tone: String) {
+    let accent: Color = tone == "success" ? $toast.success :
+        (tone == "danger" ? $toast.danger : (tone == "info" ? $toast.info : $toast.ink))
+    row(skin: CardSkin, bg: tone == "neutral" ? $toast.neutral : accent, border_color: accent) as export part item {
+        text(tone == "success" ? "✓" : "!", color: accent, selectable: false)
+    }
+}
+export component Main() wraps headless::ToastViewport {
+    col &deck(key: "deck", visible_count: 2) {
+        for i in [0, 1] key i {
+            ToastCard(tone: &deck.slot_tones?.[i] ?? "neutral") as export part item = item
+        }
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut base = BaseRuntime::default();
+    let mut mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(source).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = find_by_key(&tree, &store, &mount, mount.root(), "deck").unwrap();
+    assert!(mount.has_controller_output(root, "slot_tones"));
+    assert!(!mount.has_controller_output(root, "expanded"));
+    let deck = base.control(root).unwrap();
+    let cards = base.state(deck).unwrap().parts();
+    let [front, back] = [cards[0].node, cards[1].node];
+    let info = Color::from_srgb8(0, 0, 255, 255);
+    let success = Color::from_srgb8(0, 255, 0, 255);
+    let danger = Color::from_srgb8(255, 0, 0, 255);
+    let check = |tree: &UiTree, node, accent: Color| {
+        let style = tree.style(node).unwrap();
+        let background = if accent == Color::BLACK {
+            Color::WHITE
+        } else {
+            accent
+        };
+        assert_eq!(style.background, background);
+        assert_eq!(style.border_color, accent);
+        assert_eq!(
+            tree.style(tree.children(node)[0]).unwrap().text_color,
+            accent
+        );
+    };
+    let first = base
+        .push_toast_with_tone(&mut tree, deck, Toast::new("Saving", None), "info")
+        .unwrap();
+    let second = base
+        .push_toast(&mut tree, deck, Toast::new("Sending", None))
+        .unwrap();
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    check(&tree, front, info);
+    check(&tree, back, Color::BLACK);
+
+    assert!(base.settle_toast(
+        &mut tree,
+        deck,
+        first,
+        ToastOutcome::Success,
+        Toast::new("Saved", None)
+    ));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    check(&tree, front, success);
+    check(&tree, back, Color::BLACK);
+    assert!(base.settle_toast(
+        &mut tree,
+        deck,
+        second,
+        ToastOutcome::Error,
+        Toast::new("Failed", None)
+    ));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    check(&tree, front, success);
+    check(&tree, back, danger);
+
+    let third = base
+        .push_toast_with_tone(&mut tree, deck, Toast::new("Queued", None), "info")
+        .unwrap();
+    assert!(base.dismiss_toast(&mut tree, deck, first));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert!(
+        base.toast_presentations(deck)
+            .map(|entry| (entry.id, entry.node))
+            .eq([(second, Some(back)), (third, Some(front))])
+    );
+    check(&tree, front, info);
+    check(&tree, back, danger);
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let idle = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, _, _| {
+                panic!("unchanged toast cards must not produce a mount delta")
+            })
+            .unwrap();
+        }
+    });
+    assert_eq!(idle.bytes_total, 0, "{idle:?}");
+    assert!(base.dismiss_toast(&mut tree, deck, third));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    check(&tree, front, Color::BLACK);
+    check(&tree, back, danger);
+}
+
+#[test]
 fn native_outputs_follow_controller_defaults_and_local_commits() {
     let source = r#"@fret(1)
 export component Selection() {

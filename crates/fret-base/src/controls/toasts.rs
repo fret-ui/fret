@@ -39,6 +39,7 @@ pub(crate) use crate::controls::meter::METER;
 const MESSAGE: PartId = PartId("message");
 const TOAST_ACTION: PartId = PartId("toast_action");
 const TOAST_DISMISS: PartId = PartId("toast_dismiss");
+pub(super) const SLOT_TONES: &str = "slot_tones";
 const TOAST_PARTS: [ControlPartSpec; 5] = [
     ControlPartSpec::new(ITEM.0, Count::OneOrMore),
     ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne),
@@ -601,6 +602,8 @@ impl SlotRow {
 pub(crate) struct Deck {
     queue: VecDeque<Entry>,
     slots: SmallVec<[Slot; 3]>,
+    pub(super) slot_tones: UiValue,
+    pub(super) slot_tones_pending: bool,
     retained: SmallVec<[RetainedSlot; 3]>,
     grid_rows: SmallVec<[SlotRow; 3]>,
     pointer_dismissed: Option<(ToastId, PointerContact)>,
@@ -635,6 +638,8 @@ impl Default for Deck {
         Self {
             queue: VecDeque::new(),
             slots: SmallVec::new(),
+            slot_tones: UiValue::Null,
+            slot_tones_pending: false,
             retained: SmallVec::new(),
             grid_rows: SmallVec::new(),
             pointer_dismissed: None,
@@ -819,6 +824,29 @@ impl Deck {
             .iter()
             .find(|slot| within(tree, node, slot.node))?;
         Some((slot.index, self.queue.get(slot.index)?))
+    }
+
+    fn sync_slot_tones(&mut self, nodes: &[NodeId]) -> bool {
+        // The queue advances on dismissal, but surviving cards keep their authored nodes.
+        let tones = nodes.iter().map(|&node| {
+            self.slots
+                .iter()
+                .find(|slot| slot.node == node)
+                .and_then(|slot| self.queue.get(slot.index))
+                .and_then(|entry| entry.tone.as_deref())
+                .unwrap_or("neutral")
+        });
+        if self.slot_tones.as_list().is_some_and(|previous| {
+            previous
+                .iter()
+                .map(UiValue::as_str)
+                .eq(tones.clone().map(Some))
+        }) {
+            return false;
+        }
+        self.slot_tones = UiValue::List(tones.map(UiValue::from).collect());
+        self.slot_tones_pending = true;
+        true
     }
 
     fn interactive_slots(&self) -> impl DoubleEndedIterator<Item = &Slot> + Clone + '_ {
@@ -1782,7 +1810,7 @@ impl Deck {
 }
 
 impl BaseRuntime {
-    fn toast_deck(&self, viewport: ControlId) -> Option<&Deck> {
+    pub(super) fn toast_deck(&self, viewport: ControlId) -> Option<&Deck> {
         let Behavior::Feedback(feedback) = &self.controls.get(viewport)?.behavior else {
             return None;
         };
@@ -2069,6 +2097,7 @@ impl BaseRuntime {
             })
             .collect();
         deck.sync_slots(tree, root, &nodes, reset_reflow, sampled);
+        let tones_changed = deck.sync_slot_tones(&nodes);
         deck.sync_grid_rows(tree, &nodes);
         // Authored grid rows supply the measured expanded positions. Flow-based
         // viewports keep their existing explicit expansion behavior.
@@ -2177,6 +2206,9 @@ impl BaseRuntime {
         }
         self.timed
             .schedule_toast_deck(tree, id, root, deck.next_deadline(), deck.needs_frame());
+        if tones_changed {
+            self.queue_value_output(id);
+        }
     }
 
     pub(super) fn rebase_toast_control(
@@ -2672,6 +2704,125 @@ impl BaseRuntime {
                 .schedule_toast_deck(tree, id, root, deadline, moving);
         }
     }
+}
+
+#[test]
+fn toast_slot_tones_follow_authored_cards_through_reuse_and_settlement() {
+    let source = r#"@fret(1)
+export component Main() wraps headless::ToastViewport {
+    col &deck(visible_count: 3) {
+        frame as export part trigger
+        frame as export part item
+        frame as export part item
+        frame as export part item
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut base = BaseRuntime::default();
+    let mut mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            fret_data::parse_blueprint(source).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount
+        .live_nodes()
+        .find(|&node| base.control(node).is_some())
+        .unwrap();
+    let id = base.control(root).unwrap();
+    let instance = mount.root_instance();
+    let nodes: Vec<_> = base.controls[id]
+        .parts
+        .iter()
+        .filter(|part| part.owner.part == ITEM)
+        .map(|part| part.node)
+        .collect();
+    let check = |base: &BaseRuntime, tree: &UiTree, expected: [&str; 3]| {
+        let value = base
+            .retained_controller_output(instance, root, SLOT_TONES)
+            .unwrap();
+        assert_eq!(value, UiValue::List(expected.map(UiValue::from).into()));
+        for (&node, tone) in nodes.iter().zip(expected) {
+            assert_eq!(
+                tree.state_attr(node, "data-tone").unwrap_or("neutral"),
+                tone
+            );
+        }
+    };
+    check(&base, &tree, ["neutral"; 3]);
+    let first = base
+        .push_toast(&mut tree, id, Toast::new("First", None))
+        .unwrap();
+    let [second, third, fourth, fifth, custom] = ["info", "warning", "success", "danger", "brand"]
+        .map(|tone| {
+            base.push_toast_with_tone(&mut tree, id, Toast::new(tone, None), tone)
+                .unwrap()
+        });
+    check(&base, &tree, ["neutral", "info", "warning"]);
+    assert!(base.settle_toast(
+        &mut tree,
+        id,
+        first,
+        ToastOutcome::Success,
+        Toast::new("Saved", None)
+    ));
+    check(&base, &tree, ["success", "info", "warning"]);
+    assert!(base.settle_toast(
+        &mut tree,
+        id,
+        second,
+        ToastOutcome::Error,
+        Toast::new("Failed", None)
+    ));
+    check(&base, &tree, ["success", "danger", "warning"]);
+    assert!(base.dismiss_toast(&mut tree, id, third));
+    check(&base, &tree, ["success", "danger", "success"]);
+    assert!(base.dismiss_toast(&mut tree, id, first));
+    check(&base, &tree, ["danger", "danger", "success"]);
+    assert!(base.dismiss_toast(&mut tree, id, second));
+    check(&base, &tree, ["danger", "brand", "success"]);
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let deck = base.toast_deck_mut(id).unwrap();
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            assert!(!deck.sync_slot_tones(&nodes));
+        }
+    });
+    assert_eq!(allocations.bytes_total, 0);
+    assert!(!deck.slot_tones_pending);
+    let trigger = base.controls[id].part(TRIGGER).unwrap();
+    for expanded in [true, false] {
+        base.handle(
+            &mut tree,
+            &mut store,
+            mount.root(),
+            crate::ControlInput {
+                target: trigger,
+                source: ChangeSource::Keyboard,
+                seat: SeatId::PRIMARY,
+                event: crate::ControlEvent::Activate,
+            },
+        )
+        .unwrap();
+        assert_eq!(base.toast_deck(id).unwrap().pinned_expanded, expanded);
+        check(&base, &tree, ["danger", "brand", "success"]);
+        assert!(!base.pending_value_outputs[&instance].contains(&id));
+    }
+    for toast in [fourth, fifth, custom] {
+        assert!(base.dismiss_toast(&mut tree, id, toast));
+    }
+    check(&base, &tree, ["neutral"; 3]);
+    let timeout = Duration::from_millis(50);
+    base.push_toast_with_tone(&mut tree, id, Toast::new("Brief", Some(timeout)), "info")
+        .unwrap();
+    check(&base, &tree, ["info", "neutral", "neutral"]);
+    base.advance(&mut tree, &mut store, 1, timeout);
+    check(&base, &tree, ["neutral"; 3]);
 }
 
 #[test]

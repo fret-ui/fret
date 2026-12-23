@@ -10,12 +10,17 @@ use fret_data::{
 };
 use smallvec::SmallVec;
 
+use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
 use super::{
     BaseRuntime, ControlId, ControlMount, DataStore, InstanceId, MountedBlueprint, UiValue,
 };
 use crate::controls::rating::RatingDomain;
-use crate::{CONTROL_SPECS, ValuePort, controls::Behavior, port::ReadPort};
+use crate::{
+    CONTROL_SPECS, ValuePort,
+    controls::{Behavior, Feedback},
+    port::ReadPort,
+};
 
 impl BaseRuntime {
     pub(super) fn retained_controller_output(
@@ -24,7 +29,11 @@ impl BaseRuntime {
         node: NodeId,
         name: &str,
     ) -> Option<UiValue> {
-        let control = self.state(self.mount_control(instance, node)?)?;
+        let id = self.mount_control(instance, node)?;
+        let control = self.state(id)?;
+        if name == SLOT_TONES && !control.secret {
+            return Some(self.toast_deck(id)?.slot_tones.clone());
+        }
         (control.spec.value_port()?.name == name && !control.secret)
             .then(|| control.accepted_value().clone())
     }
@@ -79,7 +88,13 @@ impl BaseRuntime {
 
     pub(super) fn queue_value_output(&mut self, id: ControlId) {
         let control = &self.controls[id];
-        if let Some(instance) = control.mount_instance.filter(|_| control.has_value_output) {
+        // has_value_output tracks the primary port (expanded), independently of slot_tones.
+        if let Some(instance) = control.mount_instance
+            && (control.has_value_output
+                || self
+                    .toast_deck(id)
+                    .is_some_and(|deck| deck.slot_tones_pending))
+        {
             self.pending_value_outputs
                 .entry(instance)
                 .or_default()
@@ -89,7 +104,14 @@ impl BaseRuntime {
 
     pub(super) fn clear_pending_value_outputs(&mut self, instance: InstanceId) {
         if let Some(pending) = self.pending_value_outputs.get_mut(&instance) {
-            pending.clear();
+            for id in pending.drain() {
+                if let Some(control) = self.controls.get_mut(id)
+                    && let Behavior::Feedback(feedback) = &mut control.behavior
+                    && let Feedback::Toast(deck) = feedback.as_mut()
+                {
+                    deck.slot_tones_pending = false;
+                }
+            }
         }
     }
 
@@ -142,13 +164,23 @@ impl BaseRuntime {
         for id in pending.drain(..) {
             seen.remove(&id);
             let Some(control) = self.controls.get(id).filter(|control| {
-                control.mount_instance == Some(instance)
-                    && control.has_value_output
-                    && tree.occupant_id(control.root).is_some()
+                control.mount_instance == Some(instance) && tree.occupant_id(control.root).is_some()
             }) else {
                 continue;
             };
-            let Some(port) = control.spec.value_port() else {
+            if let Some(deck) = self.toast_deck(id)
+                && deck.slot_tones_pending
+                && mount.has_controller_output(control.root, SLOT_TONES)
+                && !control.secret
+                && !control.port.is_secret(store)
+            {
+                mount.publish_controller_output(store, control.root, SLOT_TONES, &deck.slot_tones);
+            }
+            let Some(port) = control
+                .spec
+                .value_port()
+                .filter(|_| control.has_value_output)
+            else {
                 continue;
             };
             let value = if control.secret || control.port.is_secret(store) {
@@ -215,6 +247,21 @@ impl BaseRuntime {
         else {
             return;
         };
+        if spec.tag == TOAST_VIEWPORT.tag && candidate.has_output(SLOT_TONES) {
+            let tones = candidate
+                .previous()
+                .and_then(|node| self.retained_controller_output(instance, node, SLOT_TONES))
+                .unwrap_or_else(|| {
+                    UiValue::List(
+                        candidate
+                            .bundle_parts()
+                            .filter(|part| part.is_part("item"))
+                            .map(|_| UiValue::from("neutral"))
+                            .collect(),
+                    )
+                });
+            edits.value(SLOT_TONES, tones);
+        }
         let Some(port) = spec
             .value_port()
             .filter(|port| candidate.has_output(port.name))

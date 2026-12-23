@@ -676,6 +676,12 @@ pub(super) fn link_native(
             "Int" => TY_INT_ID,
             "Number" => TY_NUMBER_ID,
             "String" => TY_STRING_ID,
+            "List<String>"
+                if mount.bundle.nominal_kind(ty) == Some(fret_loader::NominalTypeKind::List)
+                    && mount.bundle.child_type(ty, 0) == Some(TY_STRING_ID) =>
+            {
+                ty & !NULLABLE_TYPE_BIT
+            }
             "Value"
                 if matches!(
                     ty & !NULLABLE_TYPE_BIT,

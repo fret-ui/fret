@@ -475,6 +475,11 @@ pub(crate) enum Controller {
     InputCapture,
 }
 
+pub(super) enum NativeOutput {
+    Scalar(Ty),
+    NullableList(Ty),
+}
+
 impl Controller {
     pub(crate) fn for_node_tag(tag: &str) -> Option<Self> {
         if tag.contains("::") || tag.bytes().any(|byte| byte.is_ascii_uppercase()) {
@@ -540,20 +545,22 @@ impl Controller {
         })
     }
 
-    pub(crate) fn output_type(self, name: &str) -> Option<Ty> {
+    pub(super) fn output_type(self, name: &str) -> Option<NativeOutput> {
         use Controller::*;
-        Some(match (self, name) {
+        let ty = match (self, name) {
             (Toggle | Switch | MenuItemCheckbox | MenuItemRadio, "value")
             | (
                 Collapsible | Menu | Overlay | Select | Combobox | Autocomplete | CommandPalette,
                 "open",
             )
             | (ToastViewport, "expanded") => TY_BOOL_ID,
+            (ToastViewport, "slot_tones") => return Some(NativeOutput::NullableList(TY_STRING_ID)),
             (Field | PinInput | InputCapture | RadialMenu, "value") => nullable(TY_STRING_ID),
             (Carousel, "page") => nullable(TY_INT_ID),
             (Rating | Meter | ScrollBar | SplitPane | DragNumber, "value") => TY_NUMBER_ID,
             _ => return None,
-        })
+        };
+        Some(NativeOutput::Scalar(ty))
     }
 
     pub(crate) fn property(self, property: &str) -> Option<NativeProperty> {
