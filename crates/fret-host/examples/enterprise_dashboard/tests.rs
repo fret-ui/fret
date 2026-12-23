@@ -110,7 +110,7 @@ fn scroll_and_filter_keep_stable_row_keys() -> Result<()> {
 }
 
 #[test]
-fn palette_shortcut_theme_and_direction() -> Result<()> {
+fn palette_shortcut_subpages_fuzzy_fallback_and_direction() -> Result<()> {
     let mut s = Scene::new()?;
     s.press(
         KeyCode::Character("k".into()),
@@ -121,12 +121,45 @@ fn palette_shortcut_theme_and_direction() -> Result<()> {
         },
     )?;
     assert_eq!(s.layers(), 1);
+    // Fuzzy keyword search matches "Change theme" (has_submenu) and pushes the "Theme" sub-page.
+    s.event(InputEvent::TextCommit("appearance".into()))?;
+    s.settle()?;
+    s.press(KeyCode::Enter, Default::default())?;
+    assert_eq!(s.layers(), 1);
+    assert_eq!(s.app.command_pages, vec!["Theme"]);
+
+    // Empty Backspace pops back to root without dismissing the modal.
+    s.press(KeyCode::Backspace, Default::default())?;
+    assert_eq!(s.layers(), 1);
+    assert!(s.app.command_pages.is_empty());
+
+    // Push "Theme" again, then pop via Escape without closing, then re-enter and select High contrast.
+    s.event(InputEvent::TextCommit("theme".into()))?;
+    s.settle()?;
+    s.press(KeyCode::Enter, Default::default())?;
+    assert_eq!(s.app.command_pages, vec!["Theme"]);
+    s.press(KeyCode::Escape, Default::default())?;
+    assert_eq!(s.layers(), 1);
+    assert!(s.app.command_pages.is_empty());
+
+    s.event(InputEvent::TextCommit("theme".into()))?;
+    s.settle()?;
+    s.press(KeyCode::Enter, Default::default())?;
     s.event(InputEvent::TextCommit("contrast".into()))?;
     s.settle()?;
-    assert_eq!(s.value("commands.matches").as_list().unwrap().len(), 1);
     s.press(KeyCode::Enter, Default::default())?;
     assert_eq!(s.value("view.palette"), &2i64.into());
     assert_eq!(s.layers(), 0);
+
+    // Unmatched query keeps the always_visible fallback row and applies it to task search.
+    s.click("command_palette_trigger")?;
+    s.event(InputEvent::TextCommit("ORB-1200".into()))?;
+    s.settle()?;
+    s.press(KeyCode::Enter, Default::default())?;
+    assert_eq!(s.layers(), 0);
+    assert_eq!(&*s.app.tasks.ids, &[1]);
+    s.click("search_clear")?;
+
     let x = s.ui.tree.visual_bounds(s.node("Tasks")?).unwrap().x;
     s.click("command_palette_trigger")?;
     s.event(InputEvent::TextCommit("rtl".into()))?;

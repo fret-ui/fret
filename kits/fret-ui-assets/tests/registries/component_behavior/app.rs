@@ -650,6 +650,10 @@ fn command_palette_shows_empty_state_only_when_the_query_has_no_matches() {
                         ("shortcut", UiValue::Null),
                         ("detail", UiValue::Null),
                         ("disabled_reason", UiValue::Null),
+                        ("icon", UiValue::Null),
+                        ("keywords", UiValue::Null),
+                        ("always_visible", false.into()),
+                        ("has_submenu", false.into()),
                     ])
                 })
                 .collect(),

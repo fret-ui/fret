@@ -341,7 +341,7 @@ impl Collection {
         current: Option<usize>,
         forward: bool,
     ) -> Option<usize> {
-        let groups: FxHashSet<NodeId> = control
+        let groups: SmallVec<[NodeId; 16]> = control
             .parts
             .iter()
             .filter_map(|part| (part.owner.part == GROUP).then_some(part.node))
@@ -355,7 +355,7 @@ impl Collection {
                 .take_while(|&id| id != control.root)
                 .find(|id| groups.contains(id))
         };
-        let mut ordered_groups: Vec<(Option<NodeId>, usize)> = Vec::new();
+        let mut ordered_groups: SmallVec<[(Option<NodeId>, usize); 16]> = SmallVec::new();
         for pos in 0..self.len() {
             let index = if self.registered_palette() {
                 pos

@@ -422,7 +422,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
+import { CommandGroup, CommandOption, CommandSeparator, Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -439,6 +439,10 @@ export component Story() {
         RangeSlider &range(label: "Export range", value <=> limits)
         Select &select(label: "Format", items: ["PNG", "JPEG"], value: "PNG")
         Submenu &submenu(item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
+        CommandGroup &command_group(heading: "Actions") {
+            CommandOption(item: { id: 1u64, label: "Export PNG" })
+        }
+        CommandSeparator &command_sep()
     }
 }
 "#,
@@ -454,6 +458,16 @@ export component Story() {
     components.extend(live_component_names(&pack, &ui, &catalog));
     let mount = ui.mounted().unwrap();
     for (path, name, handle) in [
+        (
+            "components/command_palette.fret",
+            "CommandGroup",
+            "command_group",
+        ),
+        (
+            "components/command_palette.fret",
+            "CommandSeparator",
+            "command_sep",
+        ),
         ("components/button.fret", "IconButton", "close"),
         ("components/empty_state.fret", "Empty", "empty"),
         ("components/field.fret", "NumberField", "number"),

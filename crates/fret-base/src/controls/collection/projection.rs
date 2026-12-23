@@ -60,12 +60,12 @@ impl Collection {
             tree.set_control_hidden(failure, !self.results_error());
         }
         let chip = self.active_chip(tree);
-        let group_nodes: FxHashSet<NodeId> = control
+        let group_nodes: SmallVec<[NodeId; 16]> = control
             .parts
             .iter()
             .filter_map(|part| (part.owner.part == GROUP).then_some(part.node))
             .collect();
-        let mut visible_groups = FxHashSet::default();
+        let mut visible_groups: SmallVec<[NodeId; 16]> = SmallVec::new();
         if !group_nodes.is_empty() && !self.blocked() {
             for &row in &self.rows {
                 let index = self.row_index(row);
@@ -81,8 +81,8 @@ impl Collection {
                 for ancestor in successors(tree.parent(row.node), |&id| tree.parent(id))
                     .take_while(|&id| id != control.root)
                 {
-                    if group_nodes.contains(&ancestor) {
-                        visible_groups.insert(ancestor);
+                    if group_nodes.contains(&ancestor) && !visible_groups.contains(&ancestor) {
+                        visible_groups.push(ancestor);
                     }
                 }
             }
@@ -712,17 +712,36 @@ fn apply_match_highlight(
         set_text(tree, node, label);
         return;
     }
-    let spans: Vec<TextSpan> = byte_ranges
-        .iter()
-        .filter(|range| {
-            range.start < range.end
-                && range.end <= label.len()
-                && label.is_char_boundary(range.start)
-                && label.is_char_boundary(range.end)
-        })
+    let valid_ranges = byte_ranges.iter().filter(|range| {
+        range.start < range.end
+            && range.end <= label.len()
+            && label.is_char_boundary(range.start)
+            && label.is_char_boundary(range.end)
+    });
+    let bold = Some(FontWeight::new(700.0));
+    if let Some(NodeKind::RichText(current)) = tree.kind(node)
+        && current.text == label
+        && current.inline_boxes.is_empty()
+        && current.spans.len() == valid_ranges.clone().count()
+        && current
+            .spans
+            .iter()
+            .zip(valid_ranges.clone())
+            .all(|(span, range)| {
+                *span
+                    == TextSpan {
+                        range: range.clone(),
+                        weight: bold,
+                        ..TextSpan::default()
+                    }
+            })
+    {
+        return;
+    }
+    let spans: Vec<TextSpan> = valid_ranges
         .map(|range| TextSpan {
             range: range.clone(),
-            weight: Some(FontWeight::new(700.0)),
+            weight: bold,
             ..TextSpan::default()
         })
         .collect();

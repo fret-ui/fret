@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "App overlays", "symbols": ["AlertDialog", "CommandPalette", "ContextMenu", "Button", "Submenu", "ToastViewport", "Toast", "UndoToast"], "viewport": [720, 760]}
+// fret-story {"schema": 1, "title": "App overlays", "symbols": ["AlertDialog", "CommandGroup", "CommandOption", "CommandPalette", "CommandSeparator", "ContextMenu", "Button", "Submenu", "ToastViewport", "Toast", "UndoToast"], "viewport": [720, 760]}
 @fret(1)
 @story("app.overlays")
 
@@ -42,11 +42,12 @@ export component Story() {
                 open: true,
                 presentation: .Embedded,
                 show_trigger: false,
-                items: commands,
+                groups: [{ id: 1u64, heading: "Workspace", items: commands }],
                 results_height: 160,
             ) {
                 on select(key) => set selection = action_label(key)
             }
+            app::CommandSeparator()
             app::ContextMenu(
                 label: "Project actions",
                 items: [

@@ -20,7 +20,7 @@ use fret_data::{
 use fret_host::{
     AppHost, ClipboardService, HostApp, HostCommand, HostConfig, SurfaceId, session::HostedSurface,
 };
-use state::{ADAPTER, Settings, Tasks, get, put, search_commands};
+use state::{ADAPTER, NAVIGATION_TARGETS, Settings, Tasks, get, publish_command_pages, put};
 pub type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 const SIZE: [u32; 2] = [1280, 800];
 const SOURCE: &str = include_str!("dashboard.fret");
@@ -59,6 +59,7 @@ struct Dashboard {
     routes: RouteHost<Page>,
     saved: Settings,
     tasks: Tasks,
+    command_pages: Vec<&'static str>,
     pending_team: Option<u64>,
     prompt: Option<fret_base::PendingLeaveReceipt>,
 }
@@ -101,10 +102,10 @@ impl Dashboard {
             },
         );
         put(&mut store, "commands.query", "");
+        publish_command_pages(&mut store, &[]);
         let saved = Settings::new();
         saved.publish(&mut store);
         let mut tasks = Tasks::new(&mut store);
-        search_commands(&mut store);
         let command = store.action_interner_mut().intern("commands");
         tree.commands_mut()
             .register(CommandDescriptor::new(command, "Workspace commands"));
@@ -134,6 +135,7 @@ impl Dashboard {
                 routes,
                 saved,
                 tasks,
+                command_pages: Vec::new(),
                 pending_team: None,
                 prompt: None,
             },
@@ -246,16 +248,58 @@ impl Dashboard {
         Ok(())
     }
 
+    fn push_command_page(&mut self, store: &mut DataStore, page: &'static str) {
+        self.command_pages.push(page);
+        put(store, "commands.query", "");
+        publish_command_pages(store, &self.command_pages);
+    }
+
+    fn pop_command_page(&mut self, store: &mut DataStore) {
+        if self.command_pages.pop().is_some() {
+            put(store, "commands.query", "");
+            publish_command_pages(store, &self.command_pages);
+        }
+    }
+
+    fn reset_commands(&mut self, store: &mut DataStore) {
+        self.command_pages.clear();
+        put(store, "commands.query", "");
+        publish_command_pages(store, &self.command_pages);
+    }
+
     fn execute(&mut self, ui: &mut HostedSurface, id: u64) -> Result<()> {
-        put(&mut ui.store, "commands.open", false);
         match id {
-            1..=3 => self.navigate(ui, state::COMMANDS[id as usize - 1], None)?,
+            10 => {
+                self.push_command_page(&mut ui.store, "Theme");
+                return Ok(());
+            }
+            11 => {
+                self.push_command_page(&mut ui.store, "Team");
+                return Ok(());
+            }
+            _ => {}
+        }
+        let active_query = get(&ui.store, "commands.query")
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        put(&mut ui.store, "commands.open", false);
+        self.reset_commands(&mut ui.store);
+        match id {
+            1..=3 => self.navigate(ui, NAVIGATION_TARGETS[id as usize - 1], None)?,
             4..=6 => put(&mut ui.store, "view.palette", id as i64 - 4),
             7 => {
                 let rtl = get(&ui.store, "view.rtl").as_bool() == Some(true);
                 put(&mut ui.store, "view.rtl", !rtl);
             }
             8 => self.tasks.edit(&mut ui.store),
+            21..=24 => self.navigate(ui, "Tasks", Some(id - 20))?,
+            99 => {
+                self.navigate(ui, "Tasks", None)?;
+                put(&mut ui.store, "tasks.search", active_query.as_str());
+                self.filter(ui);
+            }
             _ => {}
         }
         Ok(())
@@ -290,7 +334,9 @@ impl Dashboard {
                     Some("settings.name" | "settings.notifications" | "settings.channel") => {
                         self.update_guard(&mut ui.store)
                     }
-                    Some("commands.query") => search_commands(&mut ui.store),
+                    Some("commands.open") if value == &UiValue::Bool(false) => {
+                        self.reset_commands(&mut ui.store)
+                    }
                     _ => {}
                 }
             }
@@ -338,10 +384,10 @@ impl Dashboard {
                     (Some("commands"), _)
                         if get(&ui.store, "edit.open").as_bool() != Some(true) =>
                     {
-                        put(&mut ui.store, "commands.query", "");
-                        search_commands(&mut ui.store);
+                        self.reset_commands(&mut ui.store);
                         put(&mut ui.store, "commands.open", true);
                     }
+                    (Some("commands_back"), _) => self.pop_command_page(&mut ui.store),
                     (Some("execute"), Some(UiValue::U64(id))) => self.execute(ui, id)?,
                     _ => {}
                 }

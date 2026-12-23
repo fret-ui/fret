@@ -141,6 +141,10 @@ fn window(
                 ("shortcut", "Ctrl+P".into()),
                 ("detail", UiValue::Null),
                 ("disabled_reason", UiValue::Null),
+                ("icon", UiValue::Null),
+                ("keywords", UiValue::Null),
+                ("always_visible", UiValue::Bool(false)),
+                ("has_submenu", UiValue::Bool(false)),
             ])
         } else {
             record(common)
@@ -563,6 +567,10 @@ export component Main() {
                                         UiValue::Null
                                     },
                                 ),
+                                ("icon", UiValue::Null),
+                                ("keywords", UiValue::Null),
+                                ("always_visible", UiValue::Bool(false)),
+                                ("has_submenu", UiValue::Bool(false)),
                             ]),
                         )
                     })

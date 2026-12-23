@@ -92,6 +92,10 @@ fn snapshot(
                     ("label", label),
                     ("disabled", false.into()),
                     ("shortcut", "Ctrl+K".into()),
+                    ("icon", UiValue::Null),
+                    ("keywords", UiValue::Null),
+                    ("always_visible", false.into()),
+                    ("has_submenu", false.into()),
                 ]),
                 "DevToolsNode" => record([
                     ("id", key.into()),

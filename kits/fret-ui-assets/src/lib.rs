@@ -67,6 +67,10 @@ pub fn menu_fallback_commands(items: &fret_data::UiValue, branch: u64) -> fret_d
                     "shortcut".into(),
                     fields.get("shortcut").cloned().unwrap_or_default(),
                 ),
+                ("icon".into(), UiValue::Null),
+                ("keywords".into(), UiValue::Null),
+                ("always_visible".into(), UiValue::Bool(false)),
+                ("has_submenu".into(), UiValue::Bool(false)),
             ]);
             // App's CommandItem has two additional nullable fields.
             if fields.contains_key("variant") {

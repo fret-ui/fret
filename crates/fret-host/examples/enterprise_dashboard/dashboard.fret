@@ -2,7 +2,7 @@
 import {
     Badge,
     Button,
-    CommandItem,
+    CommandGroupSection,
     CommandPalette,
     Dialog,
     IconButton,
@@ -95,7 +95,7 @@ extern commands_open: Bool = "commands.open"
 
 extern query: String = "commands.query"
 
-extern readonly matches: List<CommandItem> = "commands.matches"
+extern readonly command_pages: List<String> = "commands.pages"
 
 action navigate(String) = "navigate"
 
@@ -114,6 +114,8 @@ action cancel_leave() = "cancel_leave"
 action discard() = "discard"
 
 action commands() = "commands"
+
+action commands_back() = "commands_back"
 
 action execute(RowKey) = "execute"
 
@@ -237,6 +239,55 @@ component Sidebar() {
     }
 }
 
+const nav_group: CommandGroupSection = {
+    id: 1u64,
+    heading: "Navigation",
+    items: [
+        {
+            id: 1u64,
+            label: "Tasks",
+            icon: $Icons.success,
+            shortcut: "G T",
+            keywords: "issues backlog list work",
+        },
+        {
+            id: 2u64,
+            label: "Analytics",
+            icon: $Icons.sliders,
+            shortcut: "G A",
+            keywords: "metrics velocity sprint charts",
+        },
+        {
+            id: 3u64,
+            label: "Settings",
+            icon: $Icons.settings,
+            shortcut: "G S",
+            keywords: "preferences workspace config",
+        },
+    ],
+}
+
+const prefs_group: CommandGroupSection = {
+    id: 3u64,
+    heading: "Preferences",
+    items: [
+        {
+            id: 10u64,
+            label: "Change theme",
+            icon: $Icons.palette,
+            has_submenu: true,
+            keywords: "dark light contrast appearance color",
+        },
+        {
+            id: 7u64,
+            label: "Toggle LTR / RTL",
+            icon: $Icons.refresh,
+            shortcut: "R",
+            keywords: "direction layout mirror arabic hebrew",
+        },
+    ],
+}
+
 component Header() {
     row(
         w: 100%,
@@ -274,16 +325,69 @@ component Header() {
         )
         text(page, font_weight: 530, selectable: false)
         frame(w: 1fr, h: 1dp, a11y: .decorative)
+        let active_command_page = len(command_pages) > 0 ? command_pages[len(command_pages) - 1] : ""
+        let command_groups: List<CommandGroupSection> = active_command_page == "Theme" ? [
+            {
+                id: 100u64,
+                heading: "Appearance",
+                items: [
+                    {
+                        id: 4u64,
+                        label: "Dark theme",
+                        icon: $Icons.layers,
+                        keywords: "zinc night oled dark",
+                    },
+                    {
+                        id: 5u64,
+                        label: "Light theme",
+                        icon: $Icons.light,
+                        keywords: "day paper bright light",
+                    },
+                    {
+                        id: 6u64,
+                        label: "High contrast",
+                        icon: $Icons.eye,
+                        keywords: "accessibility a11y wcag contrast",
+                    },
+                ],
+            },
+        ] : [
+            nav_group,
+            {
+                id: 2u64,
+                heading: "Actions",
+                items: [
+                    {
+                        id: 8u64,
+                        label: "Edit selected task",
+                        icon: $Icons.edit,
+                        shortcut: "E",
+                        disabled: selected == null,
+                        disabled_reason: "Select a task first",
+                        keywords: "rename assignee update",
+                    },
+                    {
+                        id: 99u64,
+                        label: query == "" ? "Search tasks" : f"Search tasks for \"{query}\"",
+                        icon: $Icons.search,
+                        detail: "Filter task list with query",
+                        always_visible: query != "",
+                        keywords: "find filter query",
+                    },
+                ],
+            },
+            prefs_group,
+        ]
         CommandPalette(
             w: .fit,
             open <=> commands_open,
             query <=> query,
-            matches: matches,
+            groups: command_groups,
+            pages: command_pages,
             trigger_label: "Commands",
             title: "Workspace commands",
-            placement_inset: 72dp,
-            results_height: 340,
-            show_close: true,
+            placement_inset: 64dp,
+            results_height: 360,
         ) {
             fill trigger {
                 Icon(
@@ -297,6 +401,7 @@ component Header() {
             }
             on open => emit commands()
             on select(id) => emit execute(id)
+            on back => emit commands_back()
             on dismiss => set commands_open = false
         }
         IconButton(key: "theme", icon: $Icons.light, a11y_label: "Cycle color theme") {

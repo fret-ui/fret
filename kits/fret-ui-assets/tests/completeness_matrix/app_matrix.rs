@@ -47,9 +47,10 @@ fn app_bidirectional_exported_catalog_is_complete() {
     // in the stories above plus required direct mounts (`PasswordInput`, `CardFrame`, `Gallery`).
     let extra_source = r#"@fret(1)
 import {
-    Accordion, ActionBar, AppTokens, Button, CardFrame, Collapsible, ConfirmDialog, DataGrid,
-    Drawer, FieldGroup, Frame, FramePanel, ListRow, PageHeader, PasswordInput, RadioGroup,
-    SettingsRow, Sheet, Slider, Submenu, TextArea, ToggleGroup, Toolbar, light,
+    Accordion, ActionBar, AppTokens, Button, CardFrame, Collapsible, CommandGroup, CommandOption,
+    CommandSeparator, ConfirmDialog, DataGrid, Drawer, FieldGroup, Frame, FramePanel, ListRow,
+    PageHeader, PasswordInput, RadioGroup, SettingsRow, Sheet, Slider, Submenu, TextArea,
+    ToggleGroup, Toolbar, light,
 } from "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
 
@@ -120,6 +121,10 @@ export component CoreExtras() {
         Sheet(open <=> sheet_open, title: "Details sheet") {
             text("Sheet body")
         }
+        CommandGroup(heading: "Actions") {
+            CommandOption(item: { id: 1u64, label: "Export PNG" })
+        }
+        CommandSeparator()
     }
 }
 

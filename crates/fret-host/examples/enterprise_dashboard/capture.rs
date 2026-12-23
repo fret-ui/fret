@@ -219,6 +219,32 @@ pub fn capture(directory: &Path) -> Result<()> {
     save(&scene, "enterprise-dark.png")?;
     scene.click("command_palette_trigger")?;
     save(&scene, "enterprise-command-palette.png")?;
+    scene.event(InputEvent::TextCommit("edit".into()))?;
+    scene.settle()?;
+    save(&scene, "enterprise-command-palette-search.png")?;
+    for _ in 0..4 {
+        scene.event(InputEvent::KeyDown {
+            stroke: fret_core::KeyStroke::logical(
+                fret_core::KeyCode::Backspace,
+                Default::default(),
+            ),
+            repeat: false,
+        })?;
+    }
+    scene.settle()?;
+    scene.event(InputEvent::TextCommit("theme".into()))?;
+    scene.settle()?;
+    scene.event(InputEvent::KeyDown {
+        stroke: fret_core::KeyStroke::logical(fret_core::KeyCode::Enter, Default::default()),
+        repeat: false,
+    })?;
+    scene.settle()?;
+    save(&scene, "enterprise-command-palette-subpage.png")?;
+    scene.event(InputEvent::KeyDown {
+        stroke: fret_core::KeyStroke::logical(fret_core::KeyCode::Escape, Default::default()),
+        repeat: false,
+    })?;
+    scene.settle()?;
     scene.event(InputEvent::KeyDown {
         stroke: fret_core::KeyStroke::logical(fret_core::KeyCode::Escape, Default::default()),
         repeat: false,

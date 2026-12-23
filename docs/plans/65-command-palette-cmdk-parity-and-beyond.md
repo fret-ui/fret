@@ -1,6 +1,6 @@
 # Plan 65: `CommandPalette` `cmdk++` — Full Parity & Beyond (App, Studio & Headless)
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Goal**: Bring Fret's `CommandPalette` (`headless::CommandPalette` + `@fret_ui/app` + `@fret_ui/studio`) to full parity with — and surpass — `cmdk` / Linear / Raycast, combining Fret's existing desktop-grade context evaluation, virtualization, and revision-safe async loading with `cmdk`'s signature ergonomics: grouped sections with automatic empty-group hiding, keyword-weighted fuzzy ranking, live matched-character highlighting, leading icons, `always_visible` fallback actions, circular wrap + `Ctrl+N`/`Ctrl+P` + `Alt+Up/Down` group navigation, and nested sub-page stacks with breadcrumb pills and empty-query `Backspace`/`Escape` back navigation.
 
 ---

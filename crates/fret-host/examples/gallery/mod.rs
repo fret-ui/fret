@@ -604,6 +604,10 @@ impl GalleryApp {
                         ("shortcut", text(shortcut.as_deref().unwrap_or(""))),
                         ("detail", UiValue::Null),
                         ("disabled_reason", UiValue::Null),
+                        ("icon", UiValue::Null),
+                        ("keywords", UiValue::Null),
+                        ("always_visible", UiValue::Bool(false)),
+                        ("has_submenu", UiValue::Bool(false)),
                         (
                             "disabled",
                             UiValue::Bool(matches!(

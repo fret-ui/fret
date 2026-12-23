@@ -139,6 +139,10 @@ export component Fixture() {
             ("disabled", UiValue::Bool(disabled)),
             ("detail", UiValue::Null),
             ("disabled_reason", UiValue::Null),
+            ("icon", UiValue::Null),
+            ("keywords", UiValue::Null),
+            ("always_visible", UiValue::Bool(false)),
+            ("has_submenu", UiValue::Bool(false)),
         ]);
         set_list(&mut ui.store, "showcase.palette_results", [entry]);
         ui.pump(Duration::ZERO).unwrap();

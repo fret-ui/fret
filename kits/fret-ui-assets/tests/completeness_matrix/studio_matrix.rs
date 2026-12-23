@@ -51,7 +51,7 @@ fn studio_bidirectional_exported_catalog_is_complete() {
 
     let extra_source = r#"@fret(1)
 import {
-    CurveEditor, DopeSheet, StudioTokens, TreeOutliner, studio_dark,
+    CommandGroup, CommandOption, CommandSeparator, CurveEditor, DopeSheet, StudioTokens, TreeOutliner, studio_dark,
 } from "@fret_ui/studio"
 
 export component StudioExtras() {
@@ -72,6 +72,10 @@ export component StudioExtras() {
             rows: [{ id: "pos", label: "Position", top: 0dp, height: 24dp }],
         )
         CurveEditor(h: 120dp)
+        CommandGroup(heading: "Tools") {
+            CommandOption(command: { id: 1u64, label: "Snap to grid" })
+        }
+        CommandSeparator()
     }
 }
 "#;

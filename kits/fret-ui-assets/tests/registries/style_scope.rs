@@ -143,6 +143,10 @@ fn app_select_and_command_results_keep_their_chrome() {
                 ("shortcut", UiValue::Null),
                 ("detail", UiValue::Null),
                 ("disabled_reason", UiValue::Null),
+                ("icon", UiValue::Null),
+                ("keywords", UiValue::Null),
+                ("always_visible", false.into()),
+                ("has_submenu", false.into()),
             ])
         }),
     );

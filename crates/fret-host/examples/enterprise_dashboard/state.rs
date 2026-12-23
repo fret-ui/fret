@@ -110,42 +110,14 @@ impl Settings {
     }
 }
 
-pub const COMMANDS: [&str; 8] = [
-    "Tasks",
-    "Analytics",
-    "Settings",
-    "Dark theme",
-    "Light theme",
-    "High contrast",
-    "Toggle LTR / RTL",
-    "Edit selected task",
-];
-pub fn search_commands(store: &mut DataStore) {
-    let query = get(store, "commands.query")
-        .as_str()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
-    let results = list(
-        COMMANDS
-            .iter()
-            .enumerate()
-            .filter(|(_, label)| label.to_lowercase().contains(&query))
-            .map(|(index, &label)| {
-                record([
-                    ("id", (index as u64 + 1).into()),
-                    ("label", label.into()),
-                    (
-                        "disabled",
-                        (index == 7 && get(store, "tasks.selected") == &UiValue::Null).into(),
-                    ),
-                    ("shortcut", UiValue::Null),
-                    ("detail", UiValue::Null),
-                    ("disabled_reason", UiValue::Null),
-                ])
-            }),
+pub const NAVIGATION_TARGETS: [&str; 3] = ["Tasks", "Analytics", "Settings"];
+
+pub fn publish_command_pages(store: &mut DataStore, pages: &[&'static str]) {
+    put(
+        store,
+        "commands.pages",
+        list(pages.iter().map(|&page| page.into())),
     );
-    put(store, "commands.matches", results);
 }
 
 struct Task {

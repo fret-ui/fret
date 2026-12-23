@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Studio commands and chrome", "symbols": ["MenuBar", "Breadcrumb", "IconButton", "ToggleButton", "CommandPalette", "ContextMenu", "Submenu", "SplitPanel", "CanvasEditors", "DevTools", "DevToolsElement", "StudioScrollArea", "LogRow"], "viewport": [720, 800]}
+// fret-story {"schema": 1, "title": "Studio commands and chrome", "symbols": ["MenuBar", "Breadcrumb", "IconButton", "ToggleButton", "CommandGroup", "CommandOption", "CommandPalette", "CommandSeparator", "ContextMenu", "Submenu", "SplitPanel", "CanvasEditors", "DevTools", "DevToolsElement", "StudioScrollArea", "LogRow"], "viewport": [720, 800]}
 @fret(1)
 @story("studio.tools")
 
@@ -72,7 +72,11 @@ export component Story() {
             studio::IconButton(label: "Save", icon: $Icons.pin)
             studio::ToggleButton(label: "Snap", icon: $Icons.pin, checked <=> snap)
         }
-        studio::CommandPalette(open <=> palette_open, query <=> query, commands: commands) {
+        studio::CommandPalette(
+            open <=> palette_open,
+            query <=> query,
+            groups: [{ id: 1u64, heading: "Scene", items: commands }],
+        ) {
             on open => set palette_open = true
             on close => set palette_open = false
             on select(key) => {
@@ -80,6 +84,7 @@ export component Story() {
                 set palette_open = false
             }
         }
+        studio::CommandSeparator()
         studio::ContextMenu(
             label: "Asset actions",
             items: [

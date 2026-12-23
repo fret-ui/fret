@@ -24,7 +24,17 @@ export struct CommandItem {
     disabled: Bool = false,
     shortcut: String? = null,
     detail: String? = null,
-    disabled_reason: String? = null
+    disabled_reason: String? = null,
+    icon: AssetRef<Icon>? = null,
+    keywords: String? = null,
+    always_visible: Bool = false,
+    has_submenu: Bool = false
+}
+
+export struct CommandGroupSection {
+    id: RowKey,
+    heading: String,
+    items: List<CommandItem>
 }
 
 // The fixed-window adapter uses the same scalable baseline as its authored row.
@@ -68,7 +78,52 @@ skin CommandSearchSkin {
     }
 }
 
-component CommandRow(
+export component CommandGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+    col(w: 100%, h: .fit, gap: 2dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
+        as export part group: Skin<Paint> {
+        if heading != "" {
+            text(
+                heading,
+                w: 100%,
+                pad_x: $AppTokens.space.sm,
+                pad_top: 4dp,
+                pad_bottom: 4dp,
+                color: $AppTokens.text.muted,
+                font_size: $AppTokens.font.size_xs,
+                font_weight: 560,
+                truncate: true,
+                selectable: false,
+            ) as export part group_label: Skin<Paint, Typography>
+        }
+        slot
+    }
+}
+
+export component CommandSeparator(...root: Props<Layout, Paint, A11y>) {
+    col(w: 100%, pad_y: 4dp, a11y: .decorative, ...root) as export part root: Skin<Paint> {
+        frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+    }
+}
+
+component CommandBackButton(label: String) wraps headless::Button {
+    event activate()
+    frame(
+        key: "command_palette_back",
+        skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+        a11y_label: label,
+    ) as export part trigger: Skin<Paint> {
+        on click => emit self::activate()
+        Icon(
+            glyph: $Icons.chevron_left,
+            size: 14dp,
+            mirror_rtl: true,
+            color: null,
+            a11y: .decorative,
+        )
+    }
+}
+
+export component CommandOption(
     item: CommandItem,
     compact_secondary: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -90,6 +145,13 @@ component CommandRow(
         on click => {
             if !item.disabled {
                 emit self::select(item.id)
+            }
+        }
+        if let glyph = item.icon {
+            Icon(glyph: glyph, size: 15dp, color: $AppTokens.text.muted, a11y: .decorative)
+                @visual_from(&option, .active, .selected, .disabled) {
+                when .active || .selected { color: $AppTokens.text.primary }
+                when .disabled { color: $AppTokens.text.disabled }
             }
         }
         col(w: 1fr, gap: 2px) {
@@ -149,6 +211,18 @@ component CommandRow(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
+        if item.has_submenu {
+            Icon(
+                glyph: $Icons.chevron_right,
+                size: 14dp,
+                mirror_rtl: true,
+                color: $AppTokens.text.muted,
+                a11y: .decorative,
+            ) @visual_from(&option, .active, .disabled) {
+                when .active && !.disabled { color: $AppTokens.text.primary }
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
     }
 }
 
@@ -194,9 +268,15 @@ component CommandPaletteSurface(
     loading: Bool = false,
     error: Bool = false,
     results_revision: Int? = null,
+    groups: List<CommandGroupSection>? = null,
+    flat_items: List<CommandItem> = [],
+    wrap_navigation: Bool = true,
+    local_filter: Bool = true,
+    has_parent_page: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
+    event back()
     col(
         w: 100%,
         gap: $AppTokens.space.sm,
@@ -205,8 +285,14 @@ component CommandPaletteSurface(
         backdrop_blur: backdrop_blur,
         loading: loading,
         error: error,
+        wrap_navigation: wrap_navigation,
+        local_filter: local_filter,
+        has_parent_page: has_parent_page,
     ) as export part root: Skin<Paint> {
+        on back => emit self::back()
         when results_revision != null { results_revision: results_revision }
+        when groups != null { item_metadata: groups }
+        when groups == null { item_metadata: flat_items }
         when embedded { h: clamp(0dp, .fit, 100vh) }
         slot trigger
         if embedded {
@@ -238,6 +324,8 @@ component CommandPaletteSurface(
 
 component CommandPalettePanel(
     inout query: String = "",
+    pages: List<String> = [],
+    back_label: String,
     close_label: String,
     search_label: String,
     empty_label: String,
@@ -249,6 +337,7 @@ component CommandPalettePanel(
     adapter: VirtualAdapter<CommandItem>?,
 ) {
     event select(RowKey)
+    event back()
     let results_limit = min(480dp, max(command_row_extent, results_height * 1dp))
     // Instantiate the virtual loop only when its adapter is enabled.
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
@@ -263,7 +352,29 @@ component CommandPalettePanel(
         align_y: .center,
         border_bottom: { width: 1px, color: $AppTokens.border.subtle },
     ) {
-        Icon(glyph: $Icons.search, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
+        if len(pages) > 0 {
+            CommandBackButton(label: back_label) {
+                on activate => emit self::back()
+            }
+            for page in pages key page {
+                text(
+                    page,
+                    w: clamp(0dp, .fit, 120dp),
+                    pad_x: 6dp,
+                    pad_y: 2dp,
+                    radius: $AppTokens.radius.xs,
+                    bg: $AppTokens.surface.hover,
+                    border: { width: 1px, color: $AppTokens.border.subtle },
+                    color: $AppTokens.text.secondary,
+                    font_size: $AppTokens.font.size_xs,
+                    font_weight: 540,
+                    truncate: true,
+                    selectable: false,
+                )
+            }
+        } else {
+            Icon(glyph: $Icons.search, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
+        }
         text_input(
             key: "command_palette_search",
             w: 1fr,
@@ -327,7 +438,7 @@ component CommandPalettePanel(
                     capacity: 64,
                     overscan: 4,
                 ) {
-                    CommandRow(item: item, compact_secondary: true, h: command_row_extent)
+                    CommandOption(item: item, compact_secondary: true, h: command_row_extent)
                         as export part option = option {
                         export part option_label = option_label
                         export part shortcut = shortcut
@@ -349,6 +460,8 @@ export component CommandPalette(
     items: List<CommandItem>? = null,
     // Supply the current query's matches when filling the results slot.
     matches: List<CommandItem>? = null,
+    groups: List<CommandGroupSection>? = null,
+    pages: List<String> = [],
     virtualized: Bool = false,
     adapter: VirtualAdapter<CommandItem>? = null,
     inout open: Bool = false,
@@ -357,6 +470,7 @@ export component CommandPalette(
     title: String = t("fret-ui-app-command-palette"),
     trigger_label: String = t("fret-ui-app-command-open"),
     close_label: String = t("fret-ui-app-close"),
+    back_label: String = t("fret-ui-app-previous"),
     search_label: String = t("fret-ui-app-command-search"),
     empty_label: String = t("fret-ui-app-command-empty"),
     loading: Bool = false,
@@ -368,15 +482,19 @@ export component CommandPalette(
     show_close: Bool = false,
     show_footer_hints: Bool = true,
     footer_hint: String = t("fret-ui-app-command-hint"),
+    wrap_navigation: Bool = true,
+    local_filter: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette {
     event open()
     event dismiss()
     event select(RowKey)
+    event back()
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     let empty_items: List<CommandItem> = []
     let rows = items ?? empty_items
     let result_matches = matches ?? (query == "" ? rows : empty_items)
+    let effective_local_filter = local_filter ?? (matches == null)
     let effective_inset = min(placement_inset, max(12dp, $view.h / 8))
     CommandPaletteSurface(
         embedded: presentation == .Embedded,
@@ -385,16 +503,22 @@ export component CommandPalette(
         loading: loading,
         error: error != "" && !loading,
         results_revision: results_revision,
+        groups: groups,
+        flat_items: matches ?? rows,
+        wrap_navigation: wrap_navigation,
+        local_filter: effective_local_filter,
+        has_parent_page: len(pages) > 0,
         ...root,
         open <=>? open,
         query: query,
         placement_inset: effective_inset,
         presentation: presentation == .Embedded ? "embedded" : "modal",
-        authored_results: virtualized || items != null || matches != null,
+        authored_results: virtualized || items != null || matches != null || groups != null,
         scrim_color: scrim.color,
     ) as export part root = root: Skin<Paint> {
         export part content = content
         on dismiss => emit self::dismiss()
+        on back => emit self::back()
         fill trigger {
             row &palette_trigger(
                 key: "command_palette_trigger",
@@ -421,6 +545,8 @@ export component CommandPalette(
         fill panel {
             CommandPalettePanel(
                 query <=>? query,
+                pages: pages,
+                back_label: back_label,
                 close_label: close_label,
                 search_label: search_label,
                 empty_label: empty_label,
@@ -442,21 +568,39 @@ export component CommandPalette(
                 export part shortcut = shortcut
                 export part disabled_reason = disabled_reason
                 on select(key) => emit self::select(key)
+                on back => emit self::back()
                 fill results(relay: true) {
                     slot results(search_query: query, matches: result_matches) {
-                        for item in matches ?? rows key item.id {
-                            CommandRow(item: item) as export part option = option {
-                                export part option_label = option_label
-                                export part shortcut = shortcut
-                                export part disabled_reason = disabled_reason
-                                on select(key) => emit self::select(key)
+                        if let sections = groups {
+                            for section in sections key section.id {
+                                CommandGroup(heading: section.heading)
+                                    as export part group = group {
+                                    export part group_label = group_label
+                                    for item in section.items key item.id {
+                                        CommandOption(item: item) as export part option = option {
+                                            export part option_label = option_label
+                                            export part shortcut = shortcut
+                                            export part disabled_reason = disabled_reason
+                                            on select(key) => emit self::select(key)
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        if items == null && matches == null {
-                            for index in [0, 1, 2, 3, 4, 5] key index {
-                                RegisteredCommandRow() as export part option = option {
+                        } else {
+                            for item in matches ?? rows key item.id {
+                                CommandOption(item: item) as export part option = option {
                                     export part option_label = option_label
                                     export part shortcut = shortcut
+                                    export part disabled_reason = disabled_reason
+                                    on select(key) => emit self::select(key)
+                                }
+                            }
+                            if items == null && matches == null {
+                                for index in [0, 1, 2, 3, 4, 5] key index {
+                                    RegisteredCommandRow() as export part option = option {
+                                        export part option_label = option_label
+                                        export part shortcut = shortcut
+                                    }
                                 }
                             }
                         }
