@@ -106,7 +106,10 @@ impl Rig {
 }
 #[test]
 fn canonical_workbench_compiles_without_diagnostics() -> Result<()> {
-    assert_eq!(fret_compiler::format_source(SOURCE)?, SOURCE);
+    assert_eq!(
+        fret_compiler::format_source(SOURCE)?,
+        SOURCE.replace("\r\n", "\n")
+    );
     let r = Rig::new()?;
     assert_eq!(r.value("graph.title").as_str(), Some("PBR Shader"));
     let f = r.app.bridge.frame().unwrap();
