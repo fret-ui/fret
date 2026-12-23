@@ -97,6 +97,13 @@ pub(crate) const FIELDSET: ControlSpec = ControlSpec {
 
 pub(crate) const FORM: ControlSpec = ControlSpec {
     tag: "form",
+    properties: &[
+        PropSpec::new("cue-asset", PropType::Asset),
+        PropSpec::new(
+            "cue-haptic",
+            PropType::Enum(fret_data::runtime::controller_keywords::CUE_HAPTIC),
+        ),
+    ],
     kind: ControlKind::Form,
     parts: &FORM_PARTS,
     ports: &[action_port(SUBMIT), action_port(RESET.0)],
@@ -127,7 +134,7 @@ pub(crate) const PIN_INPUT: ControlSpec = ControlSpec {
         PropSpec::new("length", PropType::Value(fret_data::ValueKind::I64)),
         PropSpec::new(
             "pattern",
-            PropType::Enum(&["numeric", "alphanumeric", "any"]),
+            PropType::Enum(fret_data::runtime::controller_keywords::PATTERN),
         ),
         PropSpec::new("mask", PropType::Bool),
     ],

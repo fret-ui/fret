@@ -285,6 +285,58 @@ mod tests {
     use crate::{BaseRuntime, CONTROL_TAGS};
 
     #[test]
+    fn split_pane_reads_typed_orientation_and_geometric_parameters() {
+        let module = parse_blueprint(r#"@fret(1)
+component Pair(axis: Orientation, limit: Length) {
+    split_pane(key: "pair", orientation: axis, value_unit: .pixels, min_first: 0.5rem, min_second: 8dp, reset_size: limit) {
+        frame as part first
+        frame(key: "divider") as part handle
+        frame as part second
+    }
+}
+export component Main() { Pair(axis: .vertical, limit: 12px) }
+"#).unwrap().compile(CONTROL_TAGS).unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut mount = module
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions {
+                    track_changes: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut runtime = BaseRuntime::default();
+        runtime.attach(&mut tree, &mut store, &mount).unwrap();
+        let node = tree.find_by_key(mount.root(), "pair").unwrap();
+        let id = runtime.control(node).unwrap();
+        assert_eq!(
+            runtime.state(id).unwrap().accepted_value(),
+            &UiValue::F64(12.0)
+        );
+        assert_eq!(
+            mount.active_prop(&store, node, "orientation"),
+            Some("vertical".into())
+        );
+        let divider = tree.find_by_key(mount.root(), "divider").unwrap();
+        for scale in [1.0, 1.5] {
+            let env = fret_data::SurfaceEnvironment::new(
+                fret_core::layout::ViewportMetrics::new([400.0, 320.0]),
+                1.0,
+                1.0,
+            )
+            .with_font_scale(scale);
+            store.set_surface_environment(&tree, mount.root(), env);
+            runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+            let bounds = tree.semantic_node(divider).unwrap().numeric.unwrap();
+            assert_eq!(bounds.min, 8.0 * f64::from(scale));
+        }
+    }
+
+    #[test]
     fn writer_authority_follows_the_winning_port_and_live_occupant() {
         let module = parse_blueprint(
             r#"

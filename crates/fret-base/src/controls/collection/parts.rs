@@ -545,6 +545,26 @@ impl BaseRuntime {
         let Behavior::Collection(collection) = &mut control.behavior else {
             return;
         };
+        if collection.results_height.is_some() || collection.applied_height.is_some() {
+            use crate::controls::props::LayoutOverride;
+            use fret_core::layout::{AxisSizing, Length};
+            let target = collection
+                .parts
+                .results
+                .or(collection.parts.content)
+                .and_then(|node| tree.occupant_id(node));
+            if let Some(height) = collection.results_height {
+                LayoutOverride::apply(
+                    &mut collection.applied_height,
+                    tree,
+                    target,
+                    |style| &mut style.h,
+                    Some(AxisSizing::Fixed(Length::Px(height))),
+                );
+            } else {
+                LayoutOverride::clear(&mut collection.applied_height, tree, |style| &mut style.h);
+            }
+        }
         let content = collection.parts.content;
         collection.reconcile_select_press(tree);
         if collection.content != content {

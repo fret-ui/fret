@@ -46,7 +46,10 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         value_props(VALUE)[0],
         value_props(VALUE)[1],
         PropSpec::new("cue-asset", PropType::Asset),
-        PropSpec::new("cue-haptic", PropType::Text),
+        PropSpec::new(
+            "cue-haptic",
+            PropType::Enum(fret_data::runtime::controller_keywords::CUE_HAPTIC),
+        ),
         PropSpec::new("reset-on-disable", PropType::Bool),
     ],
     projections: &[

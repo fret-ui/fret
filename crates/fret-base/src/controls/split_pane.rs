@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlSpec, PartBinding,
     PartCardinality as Count, PartId, PartPlacement, PortKind,
-    controls::props::{TypedProps, scalar, value_props},
+    controls::props::{LayoutOverride, TypedProps, pixel_property, scalar, value_props},
     logical_axis::{horizontal_reversed, is_rtl},
     registry::{HANDLE, PANEL, project, schema_parts, value_ports},
 };
@@ -24,8 +24,10 @@ const SECOND: PartId = PartId("second");
 const MAX_PANELS: usize = 32;
 const MAX_SIZE: f64 = f32::MAX as f64;
 const PIXEL_STEP: f64 = 10.0;
-const ORIENTATION: PropSpec =
-    PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"]));
+const ORIENTATION: PropSpec = PropSpec::new(
+    "orientation",
+    PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
+);
 const STEP: PropSpec = PropSpec::new("step", PropType::Scalar);
 const ATTRS: &[&str] = &[
     "data-orientation",
@@ -58,7 +60,16 @@ pub(crate) const SPLIT_PANE: ControlSpec = ControlSpec {
     keyed_parts: &[],
     visual_outputs: ATTRS,
     parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[
+            pixel_property("min-first"),
+            pixel_property("max-first"),
+            pixel_property("min-second"),
+            pixel_property("max-second"),
+            pixel_property("reset-size"),
+        ],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     schema_parts: &schema_parts(SPLIT_PARTS),
     properties: &[
         value_props(SPLIT_VALUE)[0],
@@ -71,7 +82,10 @@ pub(crate) const SPLIT_PANE: ControlSpec = ControlSpec {
         PropSpec::new("max-second", PropType::Scalar),
         PropSpec::new("reset-ratio", PropType::Scalar),
         PropSpec::new("reset-size", PropType::Scalar),
-        PropSpec::new("value-unit", PropType::Enum(&["ratio", "pixels"])),
+        PropSpec::new(
+            "value-unit",
+            PropType::Enum(fret_data::runtime::controller_keywords::VALUE_UNIT),
+        ),
         PropSpec::new("collapse-when-empty", PropType::Bool),
     ],
     projections: &[
@@ -86,6 +100,7 @@ const GROUP_PARTS: [ControlPartSpec; 2] = [
     direct(HANDLE, Count::ZeroOrMore),
 ];
 pub(crate) const RESIZABLE_PANEL_GROUP: ControlSpec = ControlSpec {
+    metadata: crate::spec::TagMetadata::EMPTY,
     tag: "resizable_panel_group",
     kind: ControlKind::ResizablePanelGroup,
     parts: &GROUP_PARTS,
@@ -188,12 +203,19 @@ impl PairConfig {
             _ => Unit::Ratio,
         };
         Self {
-            limits: [("min-first", "max-first"), ("min-second", "max-second")]
-                .map(|(min, max)| Limits::new(prop.f64(min, 0.0), prop.finite_f64(max))),
+            limits: [("min-first", "max-first"), ("min-second", "max-second")].map(|(min, max)| {
+                Limits::new(
+                    prop.length_px_or_scalar(min).unwrap_or_default(),
+                    prop.length_px_or_scalar(max),
+                )
+            }),
             unit,
             reset: match unit {
                 Unit::Ratio => prop.f64("reset-ratio", 0.5).clamp(0.0, 1.0),
-                Unit::Pixels => prop.f64("reset-size", 240.0).clamp(0.0, MAX_SIZE),
+                Unit::Pixels => prop
+                    .length_px_or_scalar("reset-size")
+                    .unwrap_or(240.0)
+                    .clamp(0.0, MAX_SIZE),
             },
             collapse_when_empty: prop.bool("collapse-when-empty", false),
         }
@@ -1012,71 +1034,5 @@ fn axis_field(axis: Orientation, style: &mut NodeStyle) -> &mut Option<AxisSizin
     match axis {
         Orientation::Horizontal => &mut style.w,
         Orientation::Vertical => &mut style.h,
-    }
-}
-
-#[derive(Debug)]
-struct LayoutOverride<T> {
-    occupant: OccupantId,
-    authored: T,
-    applied: T,
-}
-
-impl<T: Copy + PartialEq> LayoutOverride<T> {
-    fn apply(
-        active: &mut Option<Self>,
-        tree: &mut UiTree,
-        target: Option<OccupantId>,
-        field: impl Fn(&mut NodeStyle) -> &mut T,
-        next: T,
-    ) {
-        if active
-            .as_ref()
-            .is_some_and(|old| Some(old.occupant) != target)
-        {
-            Self::clear(active, tree, &field);
-        }
-        let Some(occupant) = target.filter(|occupant| occupant.is_live_in(tree)) else {
-            return;
-        };
-        let Some(mut style) = tree.style(occupant.node) else {
-            return;
-        };
-        let current = *field(&mut style);
-        let authored = active
-            .as_ref()
-            .filter(|old| old.applied == current)
-            .map_or(current, |old| old.authored);
-        if current != next {
-            let _ = tree
-                .node_mut(occupant.node)
-                .and_then(|mut node| node.edit_style(|style| *field(style) = next));
-        }
-        *active = Some(Self {
-            occupant,
-            authored,
-            applied: next,
-        });
-    }
-
-    fn is_current(&self, tree: &UiTree, field: impl Fn(&mut NodeStyle) -> &mut T) -> bool {
-        self.occupant.is_live_in(tree)
-            && tree
-                .style(self.occupant.node)
-                .is_some_and(|mut style| *field(&mut style) == self.applied)
-    }
-
-    fn clear(
-        active: &mut Option<Self>,
-        tree: &mut UiTree,
-        field: impl Fn(&mut NodeStyle) -> &mut T,
-    ) {
-        if let Some(old) = active.take()
-            && old.is_current(tree, &field)
-        {
-            let _ = tree
-                .node_mut(old.occupant.node)
-                .and_then(|mut node| node.edit_style(|style| *field(style) = old.authored));
-        }
     }
 }

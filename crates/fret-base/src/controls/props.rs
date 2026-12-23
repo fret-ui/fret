@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fret_core::{layout::Length, semantics::Orientation};
+use fret_core::{NodeStyle, OccupantId, UiTree, layout::Length, semantics::Orientation};
 use fret_data::UiValue;
 use fret_render::Color;
 use smol_str::SmolStr;
@@ -16,6 +16,97 @@ pub(crate) const OPEN: crate::ControlPortSpec = crate::ControlPortSpec {
 pub(crate) const fn value_props(port: crate::ControlPortSpec) -> [fret_data::schema::PropSpec; 2] {
     port.value_and_default_properties()
         .expect("port declares a default")
+}
+
+/// Publish Length in the catalog while accepting numeric pixels at the mount boundary.
+pub(crate) const fn pixel_property(name: &'static str) -> fret_data::schema::PropertyCoercionSpec {
+    fret_data::schema::PropertyCoercionSpec::new(
+        name,
+        name,
+        fret_data::schema::PropertyCoercion::LengthPxToF64,
+    )
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AnchorProps {
+    side: Option<fret_data::runtime::AnchorPlacementKeyword>,
+    align: Option<fret_core::behaviors::PlacementAlign>,
+    gap: Option<f32>,
+    margin: Option<f32>,
+}
+
+impl AnchorProps {
+    pub(crate) fn read(prop: &TypedProps<impl Fn(&str) -> UiValue>) -> Self {
+        use fret_core::behaviors::PlacementAlign::*;
+        use fret_data::runtime::AnchorPlacementKeyword as K;
+        let placement = prop.str("placement", K::from_name).flatten();
+        let side = prop.str("side", K::from_name).flatten().or(placement);
+        let align = prop
+            .str("align", |name| match name {
+                "start" => Some(Start),
+                "center" => Some(Center),
+                "end" => Some(End),
+                _ => None,
+            })
+            .flatten()
+            .or_else(|| {
+                placement.map(|p| match p {
+                    K::TopStart
+                    | K::BottomStart
+                    | K::LeftStart
+                    | K::RightStart
+                    | K::StartTop
+                    | K::EndTop => Start,
+                    K::TopEnd
+                    | K::BottomEnd
+                    | K::LeftEnd
+                    | K::RightEnd
+                    | K::StartBottom
+                    | K::EndBottom => End,
+                    _ => Center,
+                })
+            });
+        Self {
+            side,
+            align,
+            gap: prop.pixels("placement-gap").filter(|v| *v >= 0.0),
+            margin: prop.pixels("placement-margin").filter(|v| *v >= 0.0),
+        }
+    }
+
+    pub(crate) fn resolve(
+        self,
+        mut placement: fret_core::behaviors::Placement,
+        rtl: bool,
+    ) -> fret_core::behaviors::Placement {
+        use fret_core::behaviors::PlacementSide::*;
+        use fret_data::runtime::AnchorPlacementKeyword as K;
+        placement.side = match self.side {
+            Some(K::Top | K::TopStart | K::TopEnd) => Above,
+            Some(K::Bottom | K::BottomStart | K::BottomEnd) => Below,
+            Some(K::Left | K::LeftStart | K::LeftEnd) => Left,
+            Some(K::Right | K::RightStart | K::RightEnd) => Right,
+            Some(K::Start | K::StartTop | K::StartBottom) => {
+                if rtl {
+                    Right
+                } else {
+                    Left
+                }
+            }
+            Some(K::End | K::EndTop | K::EndBottom) => {
+                if rtl {
+                    Left
+                } else {
+                    Right
+                }
+            }
+            Some(K::Center) | None => placement.side,
+        };
+        placement.align = self.align.unwrap_or(placement.align);
+        placement.gap = self.gap.unwrap_or(placement.gap);
+        placement.margin = self.margin.unwrap_or(placement.margin);
+        placement
+    }
 }
 
 /// Reads evaluated controller props using the same conversions across control families.
@@ -86,7 +177,15 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
     }
 
     pub(crate) fn length_px_or_scalar(&self, name: &str) -> Option<f64> {
-        length_px_or_scalar(&self.raw(name))
+        match self.raw(name) {
+            UiValue::Length(Length::Rem(rem)) => {
+                let scale = self.positive("__controller_font_scale").unwrap_or(1.0);
+                let root = fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size;
+                let pixels = f64::from(rem) * f64::from(root) * scale;
+                pixels.is_finite().then_some(pixels)
+            }
+            value => length_px_or_scalar(&value),
+        }
     }
 
     pub(crate) fn pixels(&self, name: &str) -> Option<f32> {
@@ -199,9 +298,100 @@ pub(crate) fn scaled_pixels(step: f32, count: usize) -> f32 {
     (f64::from(step) * count as f64).min(f64::from(f32::MAX)) as f32
 }
 
+#[derive(Debug)]
+pub(crate) struct LayoutOverride<T> {
+    occupant: OccupantId,
+    authored: T,
+    applied: T,
+}
+
+impl<T: Copy + PartialEq> LayoutOverride<T> {
+    pub(crate) fn apply(
+        active: &mut Option<Self>,
+        tree: &mut UiTree,
+        target: Option<OccupantId>,
+        field: impl Fn(&mut NodeStyle) -> &mut T,
+        next: T,
+    ) {
+        if active
+            .as_ref()
+            .is_some_and(|old| Some(old.occupant) != target)
+        {
+            Self::clear(active, tree, &field);
+        }
+        let Some(occupant) = target.filter(|occupant| occupant.is_live_in(tree)) else {
+            return;
+        };
+        let Some(mut style) = tree.style(occupant.node) else {
+            return;
+        };
+        let current = *field(&mut style);
+        let authored = active
+            .as_ref()
+            .filter(|old| old.applied == current)
+            .map_or(current, |old| old.authored);
+        if current != next {
+            let _ = tree
+                .node_mut(occupant.node)
+                .and_then(|mut node| node.edit_style(|style| *field(style) = next));
+        }
+        *active = Some(Self {
+            occupant,
+            authored,
+            applied: next,
+        });
+    }
+
+    pub(crate) fn is_current(
+        &self,
+        tree: &UiTree,
+        field: impl Fn(&mut NodeStyle) -> &mut T,
+    ) -> bool {
+        self.occupant.is_live_in(tree)
+            && tree
+                .style(self.occupant.node)
+                .is_some_and(|mut style| *field(&mut style) == self.applied)
+    }
+
+    pub(crate) fn clear(
+        active: &mut Option<Self>,
+        tree: &mut UiTree,
+        field: impl Fn(&mut NodeStyle) -> &mut T,
+    ) {
+        if let Some(old) = active.take()
+            && old.is_current(tree, &field)
+        {
+            let _ = tree
+                .node_mut(old.occupant.node)
+                .and_then(|mut node| node.edit_style(|style| *field(style) = old.authored));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anchor_properties_resolve_inline_sides_and_preserve_host_defaults() {
+        use fret_core::behaviors::{Placement, PlacementAlign, PlacementSide};
+        let args = AnchorProps::read(&TypedProps::new(|key: &str| match key {
+            "placement" => "end_bottom".into(),
+            "placement-gap" => UiValue::Length(Length::Px(8.0)),
+            _ => UiValue::Null,
+        }));
+        for (rtl, side) in [(true, PlacementSide::Left), (false, PlacementSide::Right)] {
+            let placed = args.resolve(
+                Placement {
+                    margin: 12.0,
+                    ..Default::default()
+                },
+                rtl,
+            );
+            assert_eq!((placed.side, placed.align), (side, PlacementAlign::End));
+            assert_eq!((placed.gap, placed.margin), (8.0, 12.0));
+        }
+    }
 
     #[test]
     fn integer_scalars_require_an_exact_float_round_trip() {

@@ -10,7 +10,7 @@ mod selection;
 mod virtual_item;
 mod virtual_window;
 
-use crate::controls::props::{TypedProps, value_props};
+use crate::controls::props::{TypedProps, pixel_property, value_props};
 use std::{iter::successors, ops::Range, sync::Arc};
 
 use fret_core::{
@@ -203,11 +203,13 @@ const LOADING_PROP: PropSpec = PropSpec::new("loading", PropType::Bool);
 const ERROR_PROP: PropSpec = PropSpec::new("error", PropType::Bool);
 const LOCAL_FILTER_PROP: PropSpec = PropSpec::new("local-filter", PropType::Bool);
 const QUERY_PROP: PropSpec = PropSpec::new("query", PropType::Text);
-const EDITOR_PROPERTIES: [PropSpec; 8] = [
+const RESULTS_HEIGHT: PropSpec = PropSpec::new("results-height", PropType::Scalar);
+const EDITOR_PROPERTIES: [PropSpec; 9] = [
     value_props(VALUE)[0],
     value_props(VALUE)[1],
     PropSpec::new("open", PropType::Bool),
     PropSpec::new("placement-gap", PropType::Scalar),
+    RESULTS_HEIGHT,
     RESULTS_REVISION,
     LOADING_PROP,
     ERROR_PROP,
@@ -237,7 +239,8 @@ const PALETTE_PROPERTIES: &[PropSpec] = &[
     PropSpec::new("open", PropType::Bool),
     QUERY_PROP,
     PropSpec::new("presentation", PropType::Text),
-    PropSpec::new("placement-inset", PropType::Length),
+    PropSpec::new("placement-inset", PropType::Scalar),
+    RESULTS_HEIGHT,
     PropSpec::new("authored-results", PropType::Bool),
     PropSpec::new("wrap-navigation", PropType::Bool),
     PropSpec::new("has-parent-page", PropType::Bool),
@@ -301,6 +304,7 @@ pub(crate) const SELECT: ControlSpec = ControlSpec {
         SELECTION_PROPERTIES[2],
         PropSpec::new("open", PropType::Bool),
         PropSpec::new("placement-gap", PropType::Scalar),
+        RESULTS_HEIGHT,
         CLOSE_ON_SELECT,
         QUERY_PROP,
     ],
@@ -309,7 +313,13 @@ pub(crate) const SELECT: ControlSpec = ControlSpec {
     keyed_parts: &[OPTION],
     visual_outputs: STATUS,
     parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[
+            pixel_property("placement-gap"),
+            pixel_property("results-height"),
+        ],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     projections: &[
         project(None, Role::Box, OPEN, STATUS),
         project(Some(TRIGGER), Role::ComboBox, OPEN, STATUS),
@@ -336,6 +346,7 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
         EDITOR_PROPERTIES[1],
         EDITOR_PROPERTIES[2],
         EDITOR_PROPERTIES[3],
+        RESULTS_HEIGHT,
         SELECTION_PROPERTIES[2],
         CLOSE_ON_SELECT,
         RESULTS_REVISION,
@@ -394,7 +405,13 @@ pub(crate) const AUTOCOMPLETE: ControlSpec = ControlSpec {
     keyed_parts: &[OPTION],
     visual_outputs: STATUS,
     parked_input_keepalive: true,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[
+            pixel_property("placement-gap"),
+            pixel_property("results-height"),
+        ],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     projections: &EDITOR_PROJECTIONS,
 };
 
@@ -416,7 +433,13 @@ pub(crate) const COMMAND_PALETTE: ControlSpec = ControlSpec {
     keyed_parts: &[OPTION],
     visual_outputs: STATUS,
     parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[
+            pixel_property("placement-inset"),
+            pixel_property("results-height"),
+        ],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     projections: &[
         project(None, Role::Box, OPEN, STATUS),
         project(Some(TRIGGER), Role::Button, OPEN, STATUS),
@@ -546,6 +569,9 @@ pub struct Collection {
     bound_query: Option<SmolStr>,
     query_read_pending: bool,
     embedded_context: Option<Arc<fret_core::CommandContext>>,
+    results_height: Option<f32>,
+    applied_height:
+        Option<crate::controls::props::LayoutOverride<Option<fret_core::layout::AxisSizing>>>,
     placement_inset: f32,
     placement_gap: f32,
     reveal_after_layout: bool,
@@ -640,6 +666,8 @@ impl Collection {
             bound_query: None,
             query_read_pending: false,
             embedded_context: None,
+            results_height: None,
+            applied_height: None,
             placement_inset: 0.0,
             placement_gap: 4.0,
             reveal_after_layout: false,
@@ -715,6 +743,7 @@ impl Collection {
         if self.popup() {
             self.authored_open = prop.opt_bool("open");
         }
+        self.results_height = prop.pixels("results-height").filter(|h| *h >= 0.0);
         self.placement_gap = prop.pixels("placement-gap").map_or(4.0, |gap| gap.max(0.0));
         if self.palette() || self.kind == ControlKind::Select {
             let query = prop.smol_str("query");

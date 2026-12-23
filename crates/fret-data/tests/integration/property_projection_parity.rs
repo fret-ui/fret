@@ -125,8 +125,11 @@ fn core_authored_enum_tables_match_compiler_closed_keyword_domains() {
 
 #[test]
 fn controller_keyword_contract_stays_in_sync_with_runtime_decoder() {
-    // Every controller keyword table in `fret-compiler` must be non-empty and
-    // contain only valid snake_case identifiers for the bundle's control keyword decoder.
+    assert_eq!(
+        CONTROLLER_KEYWORDS,
+        fret_loader::schema::CONTROLLER_KEYWORDS
+    );
+    // Protect the expected surface independently of the implementation table.
     let expected_keys: BTreeSet<&str> = [
         "orientation",
         "value_unit",
@@ -140,6 +143,7 @@ fn controller_keyword_contract_stays_in_sync_with_runtime_decoder() {
         "cue_haptic",
         "side",
         "align",
+        "placement",
         "swipe_direction",
         "selection_mode",
     ]
@@ -147,6 +151,7 @@ fn controller_keyword_contract_stays_in_sync_with_runtime_decoder() {
     .collect();
     let actual_keys: BTreeSet<&str> = CONTROLLER_KEYWORDS.iter().map(|&(k, _)| k).collect();
     assert_eq!(actual_keys, expected_keys);
+    assert_eq!(actual_keys.len(), CONTROLLER_KEYWORDS.len());
     for &(prop, cases) in CONTROLLER_KEYWORDS {
         assert!(!cases.is_empty(), "empty keyword list for `{prop}`");
         for &case in cases {
@@ -811,10 +816,20 @@ fn every_controller_keyword_decodes_to_its_runtime_property_value() {
             "pattern" => "pin_input",
             "cue_haptic" => "button",
             "side" | "align" => "popover",
+            "placement" => "menu",
             "swipe_direction" => "toast_viewport",
             "selection_mode" => "tree_view",
             _ => panic!("missing receiver for controller keyword `{prop}`"),
         };
+        assert_eq!(
+            fret_compiler::contract::property_keywords(
+                Some(tag),
+                prop,
+                fret_compiler::contract::PropertyAuthoringContext::Node
+            ),
+            Some(cases),
+            "{tag}.{prop}"
+        );
         for &keyword in cases {
             let handle = format!("case_{}", expected.len());
             writeln!(source, "        {tag} &{handle}({prop}: .{keyword})").unwrap();
@@ -835,6 +850,96 @@ fn every_controller_keyword_decodes_to_its_runtime_property_value() {
             Some(&keyword.into()),
             "{prop}: .{keyword}"
         );
+    }
+}
+
+#[test]
+fn environment_scheme_projects_unit_enum_discriminants_and_null() {
+    use fret_data::ColorScheme;
+    use fret_loader::schema::{AuthoringSchema, QueryRoot};
+    let field = AuthoringSchema::query_field(QueryRoot::Env, "color_scheme").unwrap();
+    assert_eq!(field.type_name(), "ColorScheme?");
+    let bundle = app(r#"@fret(1)
+export component Main() {
+    menu &probe(arg: $env.color_scheme)
+}
+"#);
+    let mut scene = Scene::new(
+        &bundle,
+        DataStore::new(),
+        BundleMountOptions::default().with(|o| o.capture_properties = true),
+    );
+    let node = scene.node("probe");
+    for (scheme, expected) in [
+        (Some(ColorScheme::Dark), UiValue::U64(1)),
+        (Some(ColorScheme::Light), UiValue::U64(0)),
+        (None, UiValue::Null),
+    ] {
+        let env = SurfaceEnvironment::new(ViewportMetrics::new([480.0, 240.0]), 1.0, 1.0)
+            .with(|e| e.color_scheme = scheme);
+        scene
+            .store
+            .set_surface_environment(&scene.tree, scene.mount.root(), env);
+        scene.flush();
+        assert_eq!(
+            scene.mount.active_property(&scene.store, node, "arg"),
+            Some(&expected)
+        );
+    }
+}
+
+#[test]
+fn prelude_parameters_project_keywords_and_scaled_controller_lengths() {
+    let bundle = app(r#"@fret(1)
+component Panel(edge: AnchorSide, alignment: AnchorAlign, pos: Placement, axis: Orientation, space: Length) {
+    col {
+        popover(key: "panel", side: edge, align: alignment, placement_gap: space)
+        menu(key: "actions", placement: pos)
+        tabs(key: "tabs", orientation: axis)
+        split_pane(key: "split", orientation: axis, min_first: 0.5rem, reset_size: 12px)
+    }
+}
+export component Main() {
+    Panel(edge: $env.prefers_high_contrast ? .start : .bottom, alignment: .center, pos: .end_bottom, axis: .vertical, space: 8dp)
+}
+"#);
+    let mut scene = Scene::new(
+        &bundle,
+        DataStore::new(),
+        BundleMountOptions::default().with(|o| o.capture_properties = true),
+    );
+    let root = scene.mount.root();
+    for scale in [1.0, 2.0] {
+        let env = SurfaceEnvironment::new(ViewportMetrics::new([480.0, 240.0]), 1.0, 1.0)
+            .with_hud_scale(scale)
+            .with(|e| e.high_contrast = scale > 1.0);
+        scene.store.set_surface_environment(&scene.tree, root, env);
+        scene.flush();
+        for (key, prop, expected) in [
+            (
+                "panel",
+                "side",
+                UiValue::from(if scale > 1.0 { "start" } else { "bottom" }),
+            ),
+            ("panel", "align", "center".into()),
+            ("actions", "placement", "end_bottom".into()),
+            ("tabs", "orientation", "vertical".into()),
+            ("split", "orientation", "vertical".into()),
+            (
+                "panel",
+                "placement_gap",
+                UiValue::Length(Length::Px(8.0 * scale)),
+            ),
+            ("split", "min_first", UiValue::Length(Length::Rem(0.5))),
+            ("split", "reset_size", UiValue::Length(Length::Px(12.0))),
+        ] {
+            let node = scene.tree.find_by_key(root, key).unwrap();
+            assert_eq!(
+                scene.mount.active_property(&scene.store, node, prop),
+                Some(&expected),
+                "{key}.{prop} at {scale}x"
+            );
+        }
     }
 }
 

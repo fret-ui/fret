@@ -233,6 +233,7 @@ mod typecheck;
 pub use component_contracts::{
     ComponentContract, ComponentContracts, SlotCardinality, SlotContract, SlotField,
 };
+pub use fret_loader::schema::CONTROLLER_KEYWORDS;
 pub use semver_check::{AbiSnapshot, ExportedTokenAbi, HostSlotPresence, diff_app_abi};
 pub use streaming::{
     StreamingCompileContext, StreamingCompileOutcome, StreamingCompiler, StreamingProgress,
@@ -242,12 +243,12 @@ pub use typecheck::Taint;
 /// Canonical closed built-in property and dot-enum tables shared with runtime parity tests.
 pub mod contract {
     pub use crate::typecheck::nodes::{
-        BUILTIN_PROPERTY_KEYWORDS, COMMON_PROPERTIES, CONTROLLER_KEYWORDS, ELEMENT_PROPERTIES,
-        PropertyAuthoringContext, native_property_allowed, property_keywords,
+        BUILTIN_PROPERTY_KEYWORDS, COMMON_PROPERTIES, ELEMENT_PROPERTIES, PropertyAuthoringContext,
+        native_property_allowed, property_keywords,
     };
     pub use fret_loader::schema::{
-        AnchorSizeKeyword, AuthoringSchema, ContainerAxisKeyword, DirectiveArgument,
-        DirectiveSchema, DirectiveTarget, QueryField, QueryRoot,
+        AnchorSizeKeyword, AuthoringSchema, CONTROLLER_KEYWORDS, ContainerAxisKeyword,
+        DirectiveArgument, DirectiveSchema, DirectiveTarget, PRELUDE_ENUMS, QueryField, QueryRoot,
     };
 }
 
@@ -667,5 +668,73 @@ fn manifest_path(package: &str) -> String {
         MANIFEST_FILENAME.to_owned()
     } else {
         format!("{package}/{MANIFEST_FILENAME}")
+    }
+}
+
+#[cfg(test)]
+mod controller_tests {
+    use super::*;
+
+    fn compile(source: &str) -> CompileOutput {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "fret.toml",
+            "[package]\nname = 'controls'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n",
+        );
+        fs.insert_text("main.fret", source);
+        compile_package(&fs, "", None, &CompileOptions::default())
+    }
+
+    #[test]
+    fn controller_prelude_params_and_legacy_inputs_coexist() {
+        let source = r#"@fret(1)
+component Panel(edge: AnchorSide, alignment: AnchorAlign, pos: Placement, axis: Orientation, space: Length, legacy: String) {
+    col {
+        popover(side: edge, align: alignment, placement_gap: space, placement_margin: 0.5rem)
+        tooltip(side: .top, align: .start, placement: .bottom_start, placement_gap: 8dp)
+        menu(placement: pos, side: edge == .right ? .start : .end, placement_gap: 12px)
+        menu(arg: $env.color_scheme == "light")
+        tabs(orientation: axis)
+        split_pane(orientation: .vertical, min_first: 8dp, max_first: 120px, min_second: 1rem, max_second: 90dp, reset_size: space)
+        popover(side: legacy, align: "end", placement_gap: 4.5)
+        tabs(orientation: axis == .horizontal ? "horizontal" : "vertical")
+        toast_viewport(peek_size: space, swipe_threshold: 10dp)
+        carousel(swipe_threshold: 0.5rem)
+        command_palette(placement_inset: 4, results_height: 12px)
+        scroll_bar(content_size: 48dp, viewport_size: 20px, min_thumb_length: space)
+    }
+}
+export component Main() {
+    Panel(edge: .right, alignment: .center, pos: .end_bottom, axis: .horizontal, space: 8dp, legacy: "left")
+}
+"#;
+        let output = compile(source);
+        assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    }
+
+    #[test]
+    fn controller_domains_reject_cross_enum_and_non_length_values() {
+        for expr in [
+            "popover(side: axis)",
+            "tabs(orientation: .top)",
+            "menu(placement: .diagonal)",
+            "tooltip(align: \"left\")",
+            "carousel(swipe_threshold: 8ms)",
+            "split_pane(reset_ratio: 12px)",
+            "text($env.color_scheme ?? \"dark\")",
+        ] {
+            let output = compile(&format!(
+                "@fret(1)\nexport component Main(axis: Orientation = .vertical) {{ {expr} }}"
+            ));
+            assert!(
+                output.fretb.is_none()
+                    && output
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.severity == Severity::Error),
+                "{expr}: {:#?}",
+                output.diagnostics
+            );
+        }
     }
 }

@@ -119,6 +119,15 @@ impl Checker<'_> {
         if op == K::Coalesce {
             return self.coalesce(site, syntax, left, right);
         }
+        if matches!(op, K::EqEq | K::NotEq) {
+            let mode = u16::from(op == K::NotEq);
+            if let Some(literal) = self.color_scheme_literal(&left, &right) {
+                return Some(binary(TY_BOOL_ID, OP_EQ_NE_CMP, mode, left, literal));
+            }
+            if let Some(literal) = self.color_scheme_literal(&right, &left) {
+                return Some(binary(TY_BOOL_ID, OP_EQ_NE_CMP, mode, literal, right));
+            }
+        }
         if matches!(op, K::EqEq | K::NotEq)
             && (left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL)
         {

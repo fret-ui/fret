@@ -105,21 +105,27 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     properties: &[
         value_props(VALUE)[0],
         value_props(VALUE)[1],
-        PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"])),
-        PropSpec::new("activation", PropType::Enum(&["automatic", "manual"])),
+        PropSpec::new(
+            "orientation",
+            PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
+        ),
+        PropSpec::new(
+            "activation",
+            PropType::Enum(fret_data::runtime::controller_keywords::ACTIVATION),
+        ),
         PropSpec::new(
             "selection-fallback",
-            PropType::Enum(&["adjacent", "recent"]),
+            PropType::Enum(fret_data::runtime::controller_keywords::SELECTION_FALLBACK),
         ),
         PropSpec::new("dirty", PropType::Bool),
         PropSpec::new("lock-close-width", PropType::Bool),
         PropSpec::new(
             "keep-lifecycle",
-            PropType::Enum(&["keep", "release", "destroy"]),
+            PropType::Enum(fret_data::runtime::controller_keywords::KEEP_LIFECYCLE),
         ),
         PropSpec::new(
             "indicator-space",
-            PropType::Enum(&["layout", "transformed"]),
+            PropType::Enum(fret_data::runtime::controller_keywords::INDICATOR_SPACE),
         ),
         PropSpec::new("indicator-duration", PropType::Scalar),
     ],

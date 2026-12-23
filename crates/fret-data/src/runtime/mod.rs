@@ -6,6 +6,7 @@ mod vm;
 
 pub use bundle::{BundleError, EntryParameterError, FretBundle, ModArchive};
 pub use fret_core::behaviors::PortalSpec;
+pub use fret_loader::schema::{AnchorPlacementKeyword, controller_keywords};
 pub(crate) use mount::ExternType;
 pub use mount::{
     AnchorPlacementOverrides, BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding,
@@ -23,18 +24,16 @@ fn builtin_token_input(
     rtl: bool,
     reduced_motion: bool,
 ) -> Option<vm::Input<'static>> {
+    let bits = crate::environment::builtin_token(env, schema, slot, rtl, reduced_motion);
     if (schema, slot) == (1, 7) {
-        return Some(match env.and_then(|env| env.color_scheme) {
-            Some(crate::ColorScheme::Light) => vm::Input::Text("light"),
-            Some(crate::ColorScheme::Dark) => vm::Input::Text("dark"),
+        // The v1 verifier pins this input to String?. The compiler projects
+        // the transport value back into the nominal enum at the load site.
+        return Some(match bits {
+            Some(variant) => {
+                vm::Input::Text(fret_loader::schema::COLOR_SCHEME_CASES.get(variant as usize)?)
+            }
             None => vm::Input::Ui(&NULL_VALUE),
         });
     }
-    Some(vm::Input::Bits(crate::environment::builtin_token(
-        env,
-        schema,
-        slot,
-        rtl,
-        reduced_motion,
-    )?))
+    bits.map(vm::Input::Bits)
 }

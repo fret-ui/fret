@@ -6,14 +6,15 @@ use fret_core::{
 };
 
 use crate::UiValue;
+use fret_loader::schema::COLOR_SCHEME_CASES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// The host's preferred palette for the presenting surface.
 pub enum ColorScheme {
     /// Prefer the light palette.
-    Light,
+    Light = 0,
     /// Prefer the dark palette.
-    Dark,
+    Dark = 1,
 }
 
 /// Minimum logical widths for the four `$env.bp` buckets, in ascending order.
@@ -113,7 +114,7 @@ pub(crate) const METRIC_COUNT: usize = 12;
 
 static BREAKPOINTS: LazyLock<[Arc<str>; 4]> =
     LazyLock::new(|| ["sm", "md", "lg", "xl"].map(Arc::from));
-static COLOR_SCHEMES: LazyLock<[Arc<str>; 2]> = LazyLock::new(|| ["light", "dark"].map(Arc::from));
+static COLOR_SCHEMES: LazyLock<[Arc<str>; 2]> = LazyLock::new(|| COLOR_SCHEME_CASES.map(Arc::from));
 
 impl SurfaceEnvironment {
     /// Whether `name` identifies a value published independently for each presenting surface.
@@ -231,8 +232,7 @@ impl SurfaceEnvironment {
 
     pub(crate) fn preferences(self) -> [UiValue; 6] {
         let scheme = match self.color_scheme {
-            Some(ColorScheme::Light) => UiValue::Str(Arc::clone(&COLOR_SCHEMES[0])),
-            Some(ColorScheme::Dark) => UiValue::Str(Arc::clone(&COLOR_SCHEMES[1])),
+            Some(scheme) => UiValue::Str(Arc::clone(&COLOR_SCHEMES[scheme as usize])),
             None => UiValue::Null,
         };
         [
@@ -283,11 +283,7 @@ pub(crate) fn builtin_token(
         (1, 4) => u64::from(env.is_some_and(|env| env.pointer_coarse)),
         (1, 5) => length(env.map_or(0.0, |env| env.keyboard_inset())),
         (1, 6) => u64::from(env.is_some_and(|env| env.reduced_transparency)),
-        (1, 7) => match env.and_then(|env| env.color_scheme) {
-            None => 0,
-            Some(ColorScheme::Light) => 1,
-            Some(ColorScheme::Dark) => 2,
-        },
+        (1, 7) => env?.color_scheme? as u64,
         _ => return None,
     })
 }

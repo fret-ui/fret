@@ -98,8 +98,10 @@ const HOLD_STATUS: &[&str] = &[
     "data-disabled",
     "data-loading",
 ];
-const ORIENTATION: PropSpec =
-    PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"]));
+const ORIENTATION: PropSpec = PropSpec::new(
+    "orientation",
+    PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
+);
 const ENTER: PropSpec = PropSpec::new("enter-activates", PropType::Bool);
 const LOADING: PropSpec = PropSpec::new("loading", PropType::Bool);
 const BUTTON_STATUS: &[&str] = &[
@@ -124,7 +126,10 @@ pub(crate) const BUTTON: ControlSpec = ControlSpec {
         LOADING,
         PropSpec::new("arg", PropType::Any),
         PropSpec::new("cue-asset", PropType::Asset),
-        PropSpec::new("cue-haptic", PropType::Text),
+        PropSpec::new(
+            "cue-haptic",
+            PropType::Enum(fret_data::runtime::controller_keywords::CUE_HAPTIC),
+        ),
     ],
     projections: &[
         project(None, Role::Button, P::empty(), BUTTON_STATUS),
@@ -147,7 +152,10 @@ pub(crate) const HOLD_BUTTON: ControlSpec = ControlSpec {
         LOADING,
         PropSpec::new("arg", PropType::Any),
         PropSpec::new("cue-asset", PropType::Asset),
-        PropSpec::new("cue-haptic", PropType::Text),
+        PropSpec::new(
+            "cue-haptic",
+            PropType::Enum(fret_data::runtime::controller_keywords::CUE_HAPTIC),
+        ),
         PropSpec::new("hold-ms", PropType::Scalar),
         PropSpec::new("cancel-threshold", PropType::Scalar),
         PropSpec::new("decay-rate", PropType::Scalar),
@@ -237,7 +245,10 @@ pub(crate) const RADIO_GROUP: ControlSpec = ControlSpec {
         value_props(VALUE)[0],
         value_props(VALUE)[1],
         ORIENTATION,
-        PropSpec::new("activation", PropType::Enum(&["automatic", "manual"])),
+        PropSpec::new(
+            "activation",
+            PropType::Enum(fret_data::runtime::controller_keywords::ACTIVATION),
+        ),
         ENTER,
     ],
     projections: &[

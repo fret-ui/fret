@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use fret_compiler::contract::{
-    AnchorSizeKeyword, AuthoringSchema, ContainerAxisKeyword, DirectiveArgument, DirectiveSchema,
-    DirectiveTarget, PropertyAuthoringContext, QueryField, QueryRoot, property_keywords,
+    AnchorSizeKeyword, AuthoringSchema, CONTROLLER_KEYWORDS, ContainerAxisKeyword,
+    DirectiveArgument, DirectiveSchema, DirectiveTarget, PRELUDE_ENUMS, PropertyAuthoringContext,
+    QueryField, QueryRoot, property_keywords,
 };
 use fret_data::schema::{DescriptorCatalog, OutputVisibility, TagDescriptor};
 use fret_syntax::{
@@ -999,6 +1000,11 @@ impl DocumentIndex {
             property,
             authoring_context,
         )?;
+        let domain = CONTROLLER_KEYWORDS
+            .iter()
+            .find(|(key, cases)| *key == property && *cases == keywords)
+            .and_then(|(_, cases)| PRELUDE_ENUMS.iter().find(|(_, values)| values == cases))
+            .map(|(name, _)| *name);
         let insertion = ByteSpan {
             start: byte,
             end: byte,
@@ -1023,7 +1029,7 @@ impl DocumentIndex {
                 .map(|keyword| Completion {
                     label: format!(".{keyword}"),
                     kind: CompletionKind::Value,
-                    detail: format!("{property} keyword"),
+                    detail: domain.map_or_else(|| format!("{property} keyword"), str::to_owned),
                 })
                 .collect(),
         ))
@@ -1485,38 +1491,39 @@ fn all_part_names(component: &ast::Component) -> std::collections::BTreeSet<Stri
 }
 
 fn is_builtin_type_name(name: &str) -> bool {
-    matches!(
-        name,
-        "Bool"
-            | "Int"
-            | "u64"
-            | "Number"
-            | "Ratio"
-            | "RatioScale"
-            | "Length"
-            | "NonPercentLength"
-            | "Angle"
-            | "Duration"
-            | "Color"
-            | "Gradient"
-            | "String"
-            | "RichSpan"
-            | "RichText"
-            | "Size"
-            | "TrackSize"
-            | "List"
-            | "Secret"
-            | "VirtualAdapter"
-            | "TextStyle"
-            | "VirtualCell"
-            | "RowKey"
-            | "AssetRef"
-            | "Icon"
-            | "Image"
-            | "Cue"
-            | "Font"
-            | "Cursor"
-    )
+    PRELUDE_ENUMS.iter().any(|(ty, _)| *ty == name)
+        || matches!(
+            name,
+            "Bool"
+                | "Int"
+                | "u64"
+                | "Number"
+                | "Ratio"
+                | "RatioScale"
+                | "Length"
+                | "NonPercentLength"
+                | "Angle"
+                | "Duration"
+                | "Color"
+                | "Gradient"
+                | "String"
+                | "RichSpan"
+                | "RichText"
+                | "Size"
+                | "TrackSize"
+                | "List"
+                | "Secret"
+                | "VirtualAdapter"
+                | "TextStyle"
+                | "VirtualCell"
+                | "RowKey"
+                | "AssetRef"
+                | "Icon"
+                | "Image"
+                | "Cue"
+                | "Font"
+                | "Cursor"
+        )
 }
 
 fn is_builtin_fn_name(name: &str) -> bool {

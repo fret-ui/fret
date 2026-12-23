@@ -129,7 +129,10 @@ pub(crate) const TREE_VIEW: ControlSpec = ControlSpec {
         PropSpec::new("row-template", PropType::Text),
         PropSpec::new("row-capacity", PropType::Value(ValueKind::I64)),
         PropSpec::new("row-overscan", PropType::Value(ValueKind::I64)),
-        PropSpec::new("selection-mode", PropType::Enum(&["single", "multiple"])),
+        PropSpec::new(
+            "selection-mode",
+            PropType::Enum(fret_data::runtime::controller_keywords::SELECTION_MODE),
+        ),
         PropSpec::new("indentation", PropType::Scalar),
         PropSpec::new("drag-kind", PropType::Value(ValueKind::I64)),
         PropSpec::new("external-drop-kind", PropType::Value(ValueKind::I64)),

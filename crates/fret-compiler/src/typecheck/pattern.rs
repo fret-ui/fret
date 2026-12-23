@@ -57,20 +57,24 @@ impl Coverage<'_, '_> {
         match nominal.kind {
             NominalTypeKind::Tuple | NominalTypeKind::Struct => Some(vec![Constructor::Product]),
             NominalTypeKind::Enum => {
-                let (module, _) = nominal.origin?;
-                let symbol = self
-                    .checker
-                    .program
-                    .resolve(module, nominal.name.rsplit("::").next()?)?;
-                (!self
-                    .checker
-                    .program
-                    .is_external_enum(self.site.module, symbol))
-                .then(|| {
+                if let Some((module, _)) = nominal.origin {
+                    let symbol = self
+                        .checker
+                        .program
+                        .resolve(module, nominal.name.rsplit("::").next()?)?;
+                    if self
+                        .checker
+                        .program
+                        .is_external_enum(self.site.module, symbol)
+                    {
+                        return None;
+                    }
+                }
+                Some(
                     (0..nominal.members.len())
                         .filter_map(|index| u16::try_from(index).ok().map(Constructor::Variant))
-                        .collect()
-                })
+                        .collect(),
+                )
             }
             _ => None,
         }

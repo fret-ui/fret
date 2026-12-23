@@ -13,7 +13,7 @@ type SchemaKey = (usize, u32);
 pub(crate) const TEXT_STYLE_TAG: u8 = 12;
 pub(crate) const IMPORTED_SCHEMA_ID: u16 = 2;
 
-fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
+pub(super) fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
     let field = AuthoringSchema::query_field(root, key.strip_prefix('.')?)?;
     Some(load(
         field.type_id,
@@ -37,6 +37,27 @@ pub(super) fn preference_predicate(name: &str) -> Option<Expr> {
         }),
         "reduced_motion" => builtin_token(QueryRoot::Env, ".prefers_reduced_motion"),
         _ => None,
+    }
+}
+
+impl Checker<'_> {
+    pub(super) fn color_scheme_literal(&self, scheme: &Expr, text: &Expr) -> Option<Expr> {
+        let ty = base(scheme.ty);
+        let nominal = self.checked.types.get(ty)?;
+        if nominal.origin.is_some() || nominal.name != "ColorScheme" {
+            return None;
+        }
+        let text = self::text(text)?;
+        let variant = schema::COLOR_SCHEME_CASES
+            .iter()
+            .position(|&case| case == text)?;
+        Some(Expr {
+            ty,
+            kind: ExprKind::Enum {
+                variant: u16::try_from(variant).ok()?,
+                payload: None,
+            },
+        })
     }
 }
 
@@ -331,6 +352,37 @@ impl Checker<'_> {
                 QueryRoot::Env
             };
             let value = builtin_token(root, &key);
+            if root == QueryRoot::Env && key == ".color_scheme" {
+                // The v1 DAG source verifier requires String? for slot 7. Convert at
+                // the load boundary so all DSL consumers see a nominal ColorScheme?.
+                let input = value?;
+                let result = self.checked.types.prelude_enum("ColorScheme");
+                let ty = self.type_result(result, site, ast.syntax())?;
+                let scheme = |variant| Expr {
+                    ty,
+                    kind: ExprKind::Enum {
+                        variant,
+                        payload: None,
+                    },
+                };
+                return Some(branch(
+                    types::nullable(ty),
+                    unary(TY_BOOL_ID, OP_IS_NULL, 0, input.clone()),
+                    constant(TY_NULL_LITERAL, 0),
+                    branch(
+                        ty,
+                        binary(
+                            TY_BOOL_ID,
+                            OP_EQ_NE_CMP,
+                            0,
+                            input,
+                            string_expr(schema::COLOR_SCHEME_CASES[1].into()),
+                        ),
+                        scheme(1),
+                        scheme(0),
+                    ),
+                ));
+            }
             if value.is_none() {
                 self.error(site, ast.syntax(), "E413", "unknown built-in token slot");
             }

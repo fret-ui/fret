@@ -1,5 +1,4 @@
-use crate::controls::props::value_props;
-use crate::controls::props::{TypedProps, scaled_pixels};
+use crate::controls::props::{TypedProps, pixel_property, scaled_pixels, value_props};
 use fret_core::behaviors::{DragSpring, DragSpringConfig, PanelExit, PanelPresence};
 
 use std::{collections::VecDeque, fmt, num::ParseIntError, str::FromStr, time::Duration};
@@ -83,7 +82,13 @@ pub(crate) const TOAST_VIEWPORT: ControlSpec = ControlSpec {
     keyed_parts: &[ITEM],
     visual_outputs: TOAST_ATTRS,
     parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[
+            pixel_property("peek-size"),
+            pixel_property("swipe-threshold"),
+        ],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     properties: &[
         value_props(EXPANDED)[0],
         value_props(EXPANDED)[1],
@@ -94,7 +99,7 @@ pub(crate) const TOAST_VIEWPORT: ControlSpec = ControlSpec {
         PropSpec::new("swipe-motion", PropType::Bool),
         PropSpec::new(
             "swipe-direction",
-            PropType::Enum(&["left", "right", "up", "down"]),
+            PropType::Enum(fret_data::runtime::controller_keywords::SWIPE_DIRECTION),
         ),
     ],
     projections: &[

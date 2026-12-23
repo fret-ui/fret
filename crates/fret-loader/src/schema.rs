@@ -2090,6 +2090,90 @@ define_keyword_enum! {
     }
 }
 
+impl AnchorPlacementKeyword {
+    /// Controller placements have an attachment side. Only `@anchor_to` supports center.
+    pub const SIDED_NAMES: &'static [&'static str] = Self::NAMES.split_at(Self::Center as usize).0;
+}
+
+/// Canonical controller keyword domains, also used by Base's static descriptors.
+pub mod controller_keywords {
+    use super::AnchorPlacementKeyword;
+
+    /// Allowed values of `orientation`.
+    pub const ORIENTATION: &[&str] = &["horizontal", "vertical"];
+    /// Allowed values of `value_unit`.
+    pub const VALUE_UNIT: &[&str] = &["ratio", "pixels"];
+    /// Allowed values of `collision`.
+    pub const COLLISION: &[&str] = &["none", "push", "swap"];
+    /// Allowed values of `activation`.
+    pub const ACTIVATION: &[&str] = &["automatic", "manual"];
+    /// Allowed values of `visibility`.
+    pub const VISIBILITY: &[&str] = &["always", "hover", "scrolling"];
+    /// Allowed values of `pattern`.
+    pub const PATTERN: &[&str] = &["numeric", "alphanumeric", "any"];
+    /// Allowed values of `selection_fallback`.
+    pub const SELECTION_FALLBACK: &[&str] = &["adjacent", "recent"];
+    /// Allowed values of `keep_lifecycle`.
+    pub const KEEP_LIFECYCLE: &[&str] = &["keep", "release", "destroy"];
+    /// Allowed values of `indicator_space`.
+    pub const INDICATOR_SPACE: &[&str] = &["layout", "transformed"];
+    /// Allowed values of `cue_haptic`.
+    pub const CUE_HAPTIC: &[&str] = &[
+        "none",
+        "light",
+        "medium",
+        "heavy",
+        "selection",
+        "success",
+        "warning",
+        "error",
+    ];
+    /// Allowed values of `side`.
+    pub const SIDE: &[&str] = &["top", "right", "bottom", "left", "start", "end"];
+    /// Allowed values of `align`.
+    pub const ALIGN: &[&str] = &["start", "center", "end"];
+    /// Allowed values of `placement`.
+    pub const PLACEMENT: &[&str] = AnchorPlacementKeyword::SIDED_NAMES;
+    /// Allowed values of `swipe_direction`.
+    pub const SWIPE_DIRECTION: &[&str] = &["left", "right", "up", "down"];
+    /// Allowed values of `selection_mode`.
+    pub const SELECTION_MODE: &[&str] = &["single", "multiple"];
+}
+
+/// Closed dot-enum domains for built-in headless controller keyword properties.
+pub const CONTROLLER_KEYWORDS: &[(&str, &[&str])] = &[
+    ("orientation", controller_keywords::ORIENTATION),
+    ("value_unit", controller_keywords::VALUE_UNIT),
+    ("collision", controller_keywords::COLLISION),
+    ("activation", controller_keywords::ACTIVATION),
+    ("visibility", controller_keywords::VISIBILITY),
+    ("pattern", controller_keywords::PATTERN),
+    (
+        "selection_fallback",
+        controller_keywords::SELECTION_FALLBACK,
+    ),
+    ("keep_lifecycle", controller_keywords::KEEP_LIFECYCLE),
+    ("indicator_space", controller_keywords::INDICATOR_SPACE),
+    ("cue_haptic", controller_keywords::CUE_HAPTIC),
+    ("side", controller_keywords::SIDE),
+    ("align", controller_keywords::ALIGN),
+    ("placement", controller_keywords::PLACEMENT),
+    ("swipe_direction", controller_keywords::SWIPE_DIRECTION),
+    ("selection_mode", controller_keywords::SELECTION_MODE),
+];
+
+/// Source variant order for the nullable host color scheme.
+pub const COLOR_SCHEME_CASES: [&str; 2] = ["light", "dark"];
+
+/// Named, unit-only enums available to every module. Order defines the variant indices.
+pub const PRELUDE_ENUMS: &[(&str, &[&str])] = &[
+    ("AnchorSide", controller_keywords::SIDE),
+    ("AnchorAlign", controller_keywords::ALIGN),
+    ("Placement", controller_keywords::PLACEMENT),
+    ("Orientation", controller_keywords::ORIENTATION),
+    ("ColorScheme", &COLOR_SCHEME_CASES),
+];
+
 define_keyword_enum! {
     /// Closed keyword domain for `@anchor_to(collision: ...)`.
     pub enum AnchorCollisionKeyword {
@@ -2902,6 +2986,9 @@ pub struct QueryField {
 impl QueryField {
     /// Type name displayed in source documentation.
     pub const fn type_name(self) -> &'static str {
+        if matches!(self.root, QueryRoot::Env) && self.slot == 7 {
+            return "ColorScheme?";
+        }
         match self.type_id {
             crate::TY_BOOL_ID => "Bool",
             crate::TY_NUMBER_ID => "Number",
@@ -3045,8 +3132,10 @@ const QUERY_FIELDS: &[QueryField] = &[
         Env,
         "color_scheme",
         7,
+        // v1 encodes the host input as nullable text. The query expression
+        // projects it to the bundle-local ColorScheme enum.
         TY_STRING_ID | NULLABLE_TYPE_BIT,
-        "System preferred color scheme (`\"light\"`, `\"dark\"`, or `null`).",
+        "System preferred color scheme (`.light`, `.dark`, or `null`).",
     ),
     query_field(
         Env,

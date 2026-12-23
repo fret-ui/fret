@@ -19,6 +19,7 @@ pub(crate) type Substitution = BTreeMap<String, Ty>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TypeKey {
+    Prelude(&'static str),
     Decl(usize, u32, Vec<Ty>),
     Anonymous(u8, Vec<(String, Ty)>),
     Adapter(Ty),
@@ -438,6 +439,7 @@ impl Types {
                             .map_or_else(String::new, |(_, ty)| link(*ty))
                     };
                     match entry.kind {
+                        NominalTypeKind::Enum => Type::Atom(entry.name.clone()),
                         NominalTypeKind::List => Type::List(element()),
                         NominalTypeKind::SecretWrap => Type::Secret(element()),
                         NominalTypeKind::Tuple => {
@@ -823,6 +825,33 @@ impl Types {
         Ok(if node.is_nullable() { nullable(ty) } else { ty })
     }
 
+    pub(super) fn prelude_enum(&mut self, name: &str) -> Result<Ty, TypeError> {
+        let &(name, cases) = schema::PRELUDE_ENUMS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .ok_or(TypeError::Unknown)?;
+        let key = TypeKey::Prelude(name);
+        if let Some(&ty) = self.interned.get(&key) {
+            return Ok(ty);
+        }
+        let count = u16::try_from(cases.len()).map_err(|_| TypeError::Capacity)?;
+        self.intern(
+            key,
+            Nominal {
+                kind: NominalTypeKind::Enum,
+                name: name.to_owned(),
+                origin: None,
+                members: cases
+                    .iter()
+                    .map(|&case| (case.to_owned(), TY_BOOL_ID))
+                    .collect(),
+                units: (0..count).collect(),
+                adapter: false,
+                arguments: Vec::new(),
+            },
+        )
+    }
+
     pub(crate) fn named(
         &mut self,
         program: &LinkedProgram,
@@ -860,6 +889,8 @@ impl Types {
         }
         if let Some(symbol) = program.resolve(module, n) {
             self.declaration(program, symbol.module, &symbol.node, args)
+        } else if args.is_empty() && schema::PRELUDE_ENUMS.iter().any(|(name, _)| *name == n) {
+            self.prelude_enum(n)
         } else if n == "RowKey" && args.is_empty() {
             Ok(TY_U64_ID)
         } else {

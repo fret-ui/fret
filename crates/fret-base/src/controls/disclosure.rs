@@ -40,7 +40,10 @@ const REPEATED: [ControlPartSpec; 3] = [
     ControlPartSpec::new(CONTENT.0, Count::OneOrMore),
     ControlPartSpec::new(HEADING.0, Count::ZeroOrMore),
 ];
-const AXIS: PropSpec = PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"]));
+const AXIS: PropSpec = PropSpec::new(
+    "orientation",
+    PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
+);
 const REVEAL: PropSpec = PropSpec::new("reveal-duration", PropType::Scalar);
 const PROJECTIONS: [crate::ProjectionSpec; 3] = [
     project(None, R::Group, P::INVALID, ATTRS),

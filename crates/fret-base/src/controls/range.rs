@@ -1,4 +1,4 @@
-use crate::controls::props::{TypedProps, value_props};
+use crate::controls::props::{TypedProps, pixel_property, value_props};
 use std::{cmp::Ordering, time::Duration};
 
 use fret_core::{
@@ -52,8 +52,10 @@ const AREA_TRACKS: [PartId; 2] = [PartId("horizontal_track"), PartId("vertical_t
 const AREA_THUMBS: [PartId; 2] = [PartId("horizontal_thumb"), PartId("vertical_thumb")];
 const AXES: [Orientation; 2] = [Orientation::Horizontal, Orientation::Vertical];
 
-const ORIENTATION: PropSpec =
-    PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"]));
+const ORIENTATION: PropSpec = PropSpec::new(
+    "orientation",
+    PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
+);
 const STEP: PropSpec = PropSpec::new("step", PropType::Scalar);
 const MIN_THUMB: PropSpec = PropSpec::new("min-thumb-length", PropType::Scalar);
 const SCROLL_IDLE: Duration = Duration::from_millis(600);
@@ -120,7 +122,10 @@ pub(crate) const SLIDER: ControlSpec = ControlSpec {
         STEP,
         PropSpec::new("large-step", PropType::Scalar),
         ORIENTATION,
-        PropSpec::new("collision", PropType::Enum(&["none", "push", "swap"])),
+        PropSpec::new(
+            "collision",
+            PropType::Enum(fret_data::runtime::controller_keywords::COLLISION),
+        ),
         PropSpec::new("min-steps-between-values", PropType::Scalar),
     ],
     projections: &[
@@ -134,7 +139,7 @@ pub(crate) const SLIDER: ControlSpec = ControlSpec {
 const NUMBER_VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::Number);
 const SCROLL_VISIBILITY: PropSpec = PropSpec::new(
     "visibility",
-    PropType::Enum(&["always", "hover", "scrolling"]),
+    PropType::Enum(fret_data::runtime::controller_keywords::VISIBILITY),
 );
 const SCROLL_PARTS: [ControlPartSpec; 3] = [
     ControlPartSpec::new(TRACK.0, Count::One),
@@ -152,7 +157,14 @@ pub(crate) const SCROLL_BAR: ControlSpec = ControlSpec {
     keyed_parts: &[],
     visual_outputs: SCROLL_ATTRS,
     parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[
+            pixel_property("min-thumb-length"),
+            pixel_property("content-size"),
+            pixel_property("viewport-size"),
+        ],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     schema_parts: &schema_parts(SCROLL_PARTS),
     properties: &[
         value_props(NUMBER_VALUE)[0],
@@ -191,7 +203,10 @@ pub(crate) const SCROLL_AREA: ControlSpec = ControlSpec {
     keyed_parts: &[],
     visual_outputs: SCROLL_ATTRS,
     parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[pixel_property("min-thumb-length")],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     schema_parts: &schema_parts(AREA_PARTS),
     properties: &[STEP, MIN_THUMB, SCROLL_VISIBILITY],
     projections: &[
@@ -983,11 +998,12 @@ impl Range {
             }
             Model::Split(split) => split.configure(&prop),
             Model::Bar(bar) => {
-                bar.has_metrics = prop.finite_f64("content-size").is_some()
-                    || prop.finite_f64("viewport-size").is_some();
+                let content = prop.length_px_or_scalar("content-size");
+                let viewport = prop.length_px_or_scalar("viewport-size");
+                bar.has_metrics = content.is_some() || viewport.is_some();
                 let scroll = &mut bar.virtual_metrics;
-                scroll.page = prop.f64("viewport-size", 0.0).max(0.0);
-                scroll.limit = (prop.f64("content-size", 0.0) - scroll.page).max(0.0);
+                scroll.page = viewport.unwrap_or_default().max(0.0);
+                scroll.limit = (content.unwrap_or_default() - scroll.page).max(0.0);
                 step.unwrap_or(40.0)
             }
             Model::Area(_) => step.unwrap_or(40.0),

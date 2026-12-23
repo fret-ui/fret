@@ -366,7 +366,7 @@ impl Checker<'_> {
                     && let Some(native) = native.filter(|p| !matches!(p, NativeProperty::Style))
                     && secret_sink.is_none()
                 {
-                    self.expr(site, env, e, native.hint())
+                    self.native_expr(site, env, &k, native, e)
                 } else if let Some(e) = ast_value {
                     let expected = if (matches!(
                         n.as_str(),
@@ -438,6 +438,15 @@ impl Checker<'_> {
                             "blend_mode" => mask_blend.1 = true,
                             _ => {}
                         }
+                    }
+                    if matches!(
+                        native,
+                        Some(
+                            NativeProperty::ScalarOr(TY_LENGTH_ID)
+                                | NativeProperty::Exact(TY_LENGTH_ID)
+                        )
+                    ) {
+                        self.emit_controller_scale(site, actual.syntax(), &value);
                     }
                     self.emit_style_value(site, actual.syntax(), &k, value.clone());
                 }

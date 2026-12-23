@@ -1,4 +1,4 @@
-use crate::controls::props::{TypedProps, value_props};
+use crate::controls::props::{TypedProps, pixel_property, value_props};
 use std::time::Duration;
 
 use fret_core::{
@@ -59,13 +59,20 @@ const SLIDE_ATTRS: &[&str] = &["data-active", "aria-roledescription"];
 const BUTTON_ATTRS: &[&str] = &["data-active", "data-disabled"];
 
 pub(crate) const SPEC: ControlSpec = ControlSpec {
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[pixel_property("swipe-threshold")],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     parts: &PARTS,
     schema_parts: &schema_parts(PARTS),
     ports: &value_ports(PAGE),
     properties: &[
         value_props(PAGE)[0],
         value_props(PAGE)[1],
-        PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"])),
+        PropSpec::new(
+            "orientation",
+            PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
+        ),
         PropSpec::new("wrap", PropType::Bool),
         PropSpec::new("loop", PropType::Bool),
         PropSpec::new("slides-per-page", PropType::Scalar),

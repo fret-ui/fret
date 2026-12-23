@@ -318,6 +318,10 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &mut control.behavior else {
             return;
         };
+        layers.resolve_placement(
+            tree.resolved_layout_direction(trigger.unwrap_or(control.root))
+                .is_rtl(),
+        );
         let was_presented = layers
             .content
             .and_then(|node| self.floating.expected_opening(node))

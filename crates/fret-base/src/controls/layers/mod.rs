@@ -1,4 +1,3 @@
-use crate::controls::props::OPEN;
 mod dismissal;
 mod hover;
 mod input;
@@ -6,7 +5,7 @@ mod presentation;
 mod projection;
 mod swipe;
 
-use crate::controls::props::{TypedProps, value_props};
+use crate::controls::props::{AnchorProps, OPEN, TypedProps, pixel_property, value_props};
 use std::time::Duration;
 
 use fret_core::{
@@ -68,10 +67,20 @@ const ATTRS: &[&str] = &[
 const PROPERTIES: &[PropSpec] = &[
     value_props(OPEN)[0],
     value_props(OPEN)[1],
-    PropSpec::new("side", PropType::Enum(&["top", "right", "bottom", "left"])),
-    PropSpec::new("align", PropType::Enum(&["start", "center", "end"])),
+    PropSpec::new(
+        "side",
+        PropType::Enum(fret_data::runtime::controller_keywords::SIDE),
+    ),
+    PropSpec::new(
+        "align",
+        PropType::Enum(fret_data::runtime::controller_keywords::ALIGN),
+    ),
     PropSpec::new("placement-gap", PropType::Scalar),
     PropSpec::new("placement-margin", PropType::Scalar),
+    PropSpec::new(
+        "placement",
+        PropType::Enum(fret_data::runtime::controller_keywords::PLACEMENT),
+    ),
     PropSpec::new("dismiss-on-escape", PropType::Bool),
     PropSpec::new("dismiss-on-backdrop", PropType::Bool),
     PropSpec::new("allow-alert-backdrop", PropType::Bool),
@@ -185,11 +194,12 @@ const OVERLAY_METADATA: crate::spec::TagMetadata = crate::spec::TagMetadata {
         "delay-ms",
         PropertyCoercion::DurationToMs,
     )],
-    scalar_coercions: &[PropertyCoercionSpec::new(
-        "scrim-blur",
-        "scrim-blur",
-        PropertyCoercion::LengthPxToF64,
-    )],
+    scalar_coercions: &[
+        pixel_property("scrim-blur"),
+        pixel_property("placement-gap"),
+        pixel_property("placement-margin"),
+        pixel_property("swipe-threshold"),
+    ],
     ..crate::spec::TagMetadata::EMPTY
 };
 
@@ -371,6 +381,7 @@ pub(crate) struct Layers {
     guarded_revision: Option<u64>,
     anchor_hidden: bool,
     safe_focus: Option<(NodeId, bool)>,
+    anchor_props: AnchorProps,
     placement: Placement,
     dismiss_escape: bool,
     dismiss_backdrop: bool,
@@ -422,6 +433,7 @@ impl Layers {
             guarded_revision: None,
             anchor_hidden: false,
             safe_focus: None,
+            anchor_props: Default::default(),
             placement: Placement::default(),
             dismiss_escape: true,
             dismiss_backdrop: false,
@@ -458,31 +470,11 @@ impl Layers {
     }
 
     pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
-        let side = match prop.smol_str("side").as_deref() {
-            Some("top") => PlacementSide::Above,
-            Some("left") => PlacementSide::Left,
-            Some("right") => PlacementSide::Right,
-            Some("bottom") => PlacementSide::Below,
-            _ if self.kind == ControlKind::Sheet => PlacementSide::Right,
-            _ => PlacementSide::Below,
-        };
-        if self.placement.side != side {
-            self.recovery = None;
-        }
-        self.placement.side = side;
-        self.placement.align = match prop.smol_str("align").as_deref() {
-            Some("center") => PlacementAlign::Center,
-            Some("end") => PlacementAlign::End,
-            _ => PlacementAlign::Start,
-        };
+        self.anchor_props = AnchorProps::read(&prop);
         self.modal = self.kind != ControlKind::Dialog || prop.bool("modal", true);
         self.auto_focus = prop.bool("auto-focus", true);
         self.scrim = prop.color("scrim-color").unwrap_or(Color::TRANSPARENT);
         self.scrim_blur = prop.nonnegative_pixels("scrim-blur", 0.0);
-        self.placement.gap =
-            prop.nonnegative_pixels("placement-gap", if self.modal() { 0.0 } else { 8.0 });
-        self.placement.margin =
-            prop.nonnegative_pixels("placement-margin", if self.modal() { 0.0 } else { 4.0 });
         self.dismiss_escape = prop.bool("dismiss-on-escape", true);
         self.allow_alert_backdrop = prop.bool("allow-alert-backdrop", false);
         self.dismiss_backdrop = prop.bool("dismiss-on-backdrop", !self.hover_kind());
@@ -520,6 +512,26 @@ impl Layers {
         } else {
             None
         };
+    }
+
+    fn resolve_placement(&mut self, rtl: bool) {
+        let placement = self.anchor_props.resolve(
+            Placement {
+                side: if self.kind == ControlKind::Sheet {
+                    PlacementSide::Right
+                } else {
+                    PlacementSide::Below
+                },
+                gap: if self.modal() { 0.0 } else { 8.0 },
+                margin: if self.modal() { 0.0 } else { 4.0 },
+                ..Default::default()
+            },
+            rtl,
+        );
+        if placement.side != self.placement.side {
+            self.recovery = None;
+        }
+        self.placement = placement;
     }
 
     pub fn default_value(&self) -> UiValue {

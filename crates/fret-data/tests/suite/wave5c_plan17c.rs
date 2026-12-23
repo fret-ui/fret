@@ -395,7 +395,8 @@ fn environment_transparency_and_color_scheme_are_typed_and_reactive() {
         r#"@fret(1)
 export component Main() {
     text &trans($env.prefers_reduced_transparency ? "opaque" : "translucent")
-    text &scheme($env.color_scheme ?? "none")
+    let scheme: ColorScheme? = $env.color_scheme
+    text &scheme(scheme == null ? "none" : (scheme ?? .light) == .dark ? "dark" : "light")
 }
 "#,
     )

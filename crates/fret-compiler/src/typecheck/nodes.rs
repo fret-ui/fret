@@ -98,6 +98,16 @@ impl NodeProperties {
     ) -> Option<(&'a Control, &'a Property)> {
         let control = catalogs.get(self.custom?)?;
         let property = control.property(name)?;
+        // The standard catalog mirrors native properties. Keep the native bidirectional
+        // checker for Prelude enums and transitional numeric length inputs.
+        if control.package == "fret-base"
+            && matches!(
+                self.controller.and_then(|c| c.property(name)),
+                Some(NativeProperty::Keyword(_) | NativeProperty::ScalarOr(TY_LENGTH_ID))
+            )
+        {
+            return None;
+        }
         // Shared style fields use the richer built-in type and record rules.
         if BuiltinProp::from_name(name).is_some_and(|prop| prop.mod_caps() != 0) {
             return None;
@@ -322,36 +332,6 @@ pub const BUILTIN_PROPERTY_KEYWORDS: &[(&str, &[&str])] = &[
     ("stroke_linecap", StrokeLineCapKeyword::NAMES),
     ("stroke_linejoin", StrokeLineJoinKeyword::NAMES),
     ("truncate", TruncateKeyword::NAMES),
-];
-
-/// Closed dot-enum domains for built-in headless controller keyword properties.
-pub const CONTROLLER_KEYWORDS: &[(&str, &[&str])] = &[
-    ("orientation", &["horizontal", "vertical"]),
-    ("value_unit", &["ratio", "pixels"]),
-    ("collision", &["none", "push", "swap"]),
-    ("activation", &["automatic", "manual"]),
-    ("visibility", &["always", "hover", "scrolling"]),
-    ("pattern", &["numeric", "alphanumeric", "any"]),
-    ("selection_fallback", &["adjacent", "recent"]),
-    ("keep_lifecycle", &["keep", "release", "destroy"]),
-    ("indicator_space", &["layout", "transformed"]),
-    (
-        "cue_haptic",
-        &[
-            "none",
-            "light",
-            "medium",
-            "heavy",
-            "selection",
-            "success",
-            "warning",
-            "error",
-        ],
-    ),
-    ("side", &["top", "right", "bottom", "left"]),
-    ("align", &["start", "center", "end"]),
-    ("swipe_direction", &["left", "right", "up", "down"]),
-    ("selection_mode", &["single", "multiple"]),
 ];
 
 pub(crate) fn builtin_property_keywords(name: &str) -> Option<&'static [&'static str]> {
@@ -586,34 +566,26 @@ impl Controller {
                 RadioGroup | ToggleGroup | Toolbar | Slider | ScrollBar | SplitPane
                 | ResizablePanelGroup | Collapsible | Accordion | Tabs | Carousel,
                 "orientation",
-            ) => Keyword(&["horizontal", "vertical"]),
+            )
+            | (SplitPane, "value_unit")
+            | (Slider, "collision")
+            | (RadioGroup | Tabs, "activation")
+            | (ScrollBar | ScrollArea, "visibility")
+            | (PinInput, "pattern")
+            | (Tabs, "selection_fallback" | "keep_lifecycle" | "indicator_space")
+            | (Button | HoldButton | Toggle | Form | RadialMenu, "cue_haptic")
+            | (Overlay | Menu, "side" | "align" | "placement")
+            | (ToastViewport, "swipe_direction")
+            | (TreeView, "selection_mode") => Keyword(
+                CONTROLLER_KEYWORDS
+                    .iter()
+                    .find_map(|&(key, names)| (key == property).then_some(names))?,
+            ),
             (Rating, "item_label") => Exact(TY_STRING_ID),
-            (SplitPane, "value_unit") => Keyword(&["ratio", "pixels"]),
-            (Slider, "collision") => Keyword(&["none", "push", "swap"]),
-            (RadioGroup | Tabs, "activation") => Keyword(&["automatic", "manual"]),
-            (ScrollBar | ScrollArea, "visibility") => Keyword(&["always", "hover", "scrolling"]),
-            (PinInput, "pattern") => Keyword(&["numeric", "alphanumeric", "any"]),
-            (Tabs, "selection_fallback") => Keyword(&["adjacent", "recent"]),
-            (Tabs, "keep_lifecycle") => Keyword(&["keep", "release", "destroy"]),
-            (Tabs, "indicator_space") => Keyword(&["layout", "transformed"]),
             (Button | HoldButton | Toggle | Form | RadialMenu, "cue_asset") => {
                 Exact(TY_ASSET_CUE_ID)
             }
-            (Button | HoldButton | Toggle | Form | RadialMenu, "cue_haptic") => Keyword(&[
-                "none",
-                "light",
-                "medium",
-                "heavy",
-                "selection",
-                "success",
-                "warning",
-                "error",
-            ]),
-            (Overlay, "side") => Keyword(&["top", "right", "bottom", "left"]),
-            (Overlay, "align") => Keyword(&["start", "center", "end"]),
             (Overlay, "snap_points") => NumberList,
-            (ToastViewport, "swipe_direction") => Keyword(&["left", "right", "up", "down"]),
-            (TreeView, "selection_mode") => Keyword(&["single", "multiple"]),
             (DragNumber, "precision")
             | (PinInput, "length")
             | (TreeView, "row_capacity" | "row_overscan" | "drag_kind" | "external_drop_kind") => {
@@ -713,22 +685,23 @@ impl Controller {
             | (Slider, "large_step" | "min_steps_between_values")
             | (DragNumber, "drag_speed" | "soft_min" | "soft_max" | "snap_step")
             | (Meter, "low" | "high" | "optimum")
-            | (ScrollBar | ScrollArea, "min_thumb_length")
-            | (ScrollBar, "content_size" | "viewport_size")
-            | (
-                SplitPane,
-                "min_first" | "min_second" | "max_first" | "max_second" | "reset_ratio"
-                | "reset_size",
-            )
-            | (Select | Combobox | Autocomplete | Overlay, "placement_gap")
-            | (Overlay, "placement_margin" | "default_snap_point" | "skip_delay_ms")
+            | (SplitPane, "reset_ratio")
+            | (Overlay, "default_snap_point" | "skip_delay_ms")
             | (Accordion, "heading_level")
-            | (Overlay | ToastViewport | Carousel, "swipe_threshold")
-            | (ToastViewport, "queue_capacity" | "visible_count" | "peek_size")
+            | (ToastViewport, "queue_capacity" | "visible_count")
             | (Carousel, "slides_per_page" | "slides_per_move" | "autoplay")
             | (RadialMenu, "stick_deadzone")
             | (Typewriter, "speed" | "punctuation_pause") => Scalar,
-            (HoldButton, "cancel_threshold")
+            (ScrollBar | ScrollArea, "min_thumb_length")
+            | (ScrollBar, "content_size" | "viewport_size")
+            | (SplitPane, "min_first" | "min_second" | "max_first" | "max_second" | "reset_size")
+            | (Select | Combobox | Autocomplete | Overlay | Menu, "placement_gap")
+            | (CommandPalette, "placement_inset")
+            | (Select | Combobox | Autocomplete | CommandPalette, "results_height")
+            | (Overlay | Menu, "placement_margin")
+            | (Overlay | ToastViewport | Carousel, "swipe_threshold")
+            | (ToastViewport, "peek_size")
+            | (HoldButton, "cancel_threshold")
             | (TreeView, "row_height" | "indentation")
             | (RadialMenu, "deadzone" | "confirm_radius")
             | (Overlay, "scrim_blur") => ScalarOr(TY_LENGTH_ID),
@@ -739,7 +712,7 @@ impl Controller {
                 ScalarOr(TY_DURATION_ID)
             }
             (HoldButton, "hold_duration") | (Overlay, "delay") => Exact(TY_DURATION_ID),
-            (CommandPalette, "placement_inset" | "backdrop_blur") => Exact(TY_LENGTH_ID),
+            (CommandPalette, "backdrop_blur") => Exact(TY_LENGTH_ID),
             (Overlay | CommandPalette, "scrim_color")
             | (TextEdit, "placeholder_color" | "caret_color" | "selection_color") => {
                 Exact(TY_COLOR_ID)
@@ -775,6 +748,20 @@ pub(crate) enum NativeProperty {
     Keyword(&'static [&'static str]),
 }
 
+// A dot in a condition or match pattern does not constrain the result type.
+fn needs_keyword_hint(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::DotEnum(_) => true,
+        ast::Expr::Group(group) => group.expression().as_ref().is_some_and(needs_keyword_hint),
+        ast::Expr::Ternary(choice) => choice.operands().skip(1).any(|v| needs_keyword_hint(&v)),
+        ast::Expr::Match(choice) => choice
+            .arms()
+            .filter_map(|arm| arm.value())
+            .any(|v| needs_keyword_hint(&v)),
+        _ => false,
+    }
+}
+
 impl NativeProperty {
     pub(super) fn hint(self) -> Option<Ty> {
         if let Self::Exact(ty @ (TY_LENGTH_ID | TY_DURATION_ID)) = self {
@@ -786,6 +773,92 @@ impl NativeProperty {
 }
 
 impl Checker<'_> {
+    // The v1 controller transport preserves rem. Keep the presenting surface's
+    // accessibility scale reactive even when the length comes from a parameter.
+    pub(super) fn emit_controller_scale(&mut self, site: Site, node: &SyntaxNode, value: &Expr) {
+        if base(value.ty) == TY_LENGTH_ID
+            && expr::scalar(value).is_none_or(|bits| expr::length_parts(bits).0 == LEN_TAG_REM)
+            && let Some(scale) = tokens::builtin_token(QueryRoot::View, ".text_a11y_scale")
+        {
+            self.emit_value(site, node, "__controller_font_scale", scale, None);
+        }
+    }
+
+    pub(super) fn native_expr(
+        &mut self,
+        site: Site,
+        env: &Env,
+        name: &str,
+        property: NativeProperty,
+        ast: ast::Expr,
+    ) -> Option<Expr> {
+        let NativeProperty::Keyword(cases) = property else {
+            return self.expr(site, env, ast, property.hint());
+        };
+        let enum_name = match name {
+            "side" => "AnchorSide",
+            "align" => "AnchorAlign",
+            "placement" => "Placement",
+            "orientation" => "Orientation",
+            _ => return self.expr(site, env, ast, None),
+        };
+        // Keep legacy String parameters and literals inferable during migration.
+        let hint = if needs_keyword_hint(&ast) {
+            let ty = self.checked.types.prelude_enum(enum_name);
+            Some(nullable(self.type_result(ty, site, ast.syntax())?))
+        } else {
+            None
+        };
+        let value = self.expr(site, env, ast, hint)?;
+        if !self
+            .checked
+            .types
+            .get(value.ty)
+            .is_some_and(|nominal| nominal.origin.is_none() && nominal.name == enum_name)
+        {
+            return Some(value);
+        }
+        // Base consumes canonical keyword strings. Fold literals and preserve
+        // dynamic parameters as a closed selection in the verified DAG.
+        if let ExprKind::Enum { variant, .. } = value.kind {
+            return Some(string_expr(cases.get(usize::from(variant))?.to_string()));
+        }
+        let mut result = string_expr(cases.first()?.to_string());
+        let ty = base(value.ty);
+        let present = if optional(value.ty) {
+            unary(ty, OP_UNWRAP_OPT, 0, value.clone())
+        } else {
+            value.clone()
+        };
+        for (index, case) in cases.iter().enumerate().skip(1) {
+            let test = unary(
+                TY_BOOL_ID,
+                OP_IS_VARIANT,
+                u16::try_from(index).ok()?,
+                present.clone(),
+            );
+            // The 18 Placement variants exceed v1's branch nesting limit.
+            // All arms are constants, so a select is safe and needs no branch frame.
+            result = Expr {
+                ty: TY_STRING_ID,
+                kind: ExprKind::Apply {
+                    opcode: OP_SELECT,
+                    mode: 0,
+                    args: vec![string_expr((*case).into()), result, test],
+                },
+            };
+        }
+        if optional(value.ty) {
+            result = branch(
+                nullable(TY_STRING_ID),
+                unary(TY_BOOL_ID, OP_IS_NULL, 0, value),
+                constant(TY_NULL_LITERAL, 0),
+                result,
+            );
+        }
+        Some(result)
+    }
+
     pub(super) fn validate_native_property(
         &mut self,
         site: Site,

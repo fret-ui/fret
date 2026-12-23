@@ -1,4 +1,3 @@
-use crate::controls::props::OPEN;
 mod context_menu;
 mod dismissal;
 mod hover;
@@ -9,7 +8,7 @@ mod projection;
 mod radial_menu;
 mod radio;
 
-use crate::controls::props::{TypedProps, value_props};
+use crate::controls::props::{AnchorProps, OPEN, TypedProps, pixel_property, value_props};
 use std::{sync::Arc, time::Duration};
 
 use fret_core::{
@@ -226,7 +225,21 @@ const CLOSE_ON_SELECT: PropSpec = PropSpec::new("close-on-select", PropType::Boo
 const ARG: PropSpec = PropSpec::new("arg", PropType::Any);
 const MENU_GROUP: PropSpec = PropSpec::new("menu-group", PropType::Text);
 const SAFE_CORRIDOR: PropSpec = PropSpec::new("safe-corridor", PropType::Bool);
-const MENU_PROPERTIES: [PropSpec; 6] = [
+const MENU_PROPERTIES: [PropSpec; 11] = [
+    PropSpec::new(
+        "side",
+        PropType::Enum(fret_data::runtime::controller_keywords::SIDE),
+    ),
+    PropSpec::new(
+        "align",
+        PropType::Enum(fret_data::runtime::controller_keywords::ALIGN),
+    ),
+    PropSpec::new("placement-gap", PropType::Scalar),
+    PropSpec::new("placement-margin", PropType::Scalar),
+    PropSpec::new(
+        "placement",
+        PropType::Enum(fret_data::runtime::controller_keywords::PLACEMENT),
+    ),
     value_props(OPEN)[0],
     value_props(OPEN)[1],
     MENU_GROUP,
@@ -259,7 +272,13 @@ pub(crate) const MENU: ControlSpec = ControlSpec {
     keyed_parts: &[ITEM],
     visual_outputs: PANEL_STATE,
     parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
+    metadata: crate::spec::TagMetadata {
+        scalar_coercions: &[
+            pixel_property("placement-gap"),
+            pixel_property("placement-margin"),
+        ],
+        ..crate::spec::TagMetadata::EMPTY
+    },
     properties: &MENU_PROPERTIES,
     projections: &[
         project(None, R::Box, P::OPEN.union(P::INVALID), OPEN_STATE),
@@ -277,15 +296,35 @@ pub(crate) const CONTEXT_MENU: ControlSpec = ControlSpec {
     tag: "context_menu",
     kind: ControlKind::ContextMenu,
     focus_owner: Some(ITEM),
-    properties: &[
-        value_props(OPEN)[0],
-        value_props(OPEN)[1],
-        MENU_GROUP,
-        CLOSE_ON_SELECT,
-        ARG,
-        SAFE_CORRIDOR,
-        PropSpec::new("placement-point", PropType::Value(ValueKind::Vec2)),
-    ],
+    properties: &{
+        let [
+            side,
+            align,
+            gap,
+            margin,
+            placement,
+            open,
+            default_open,
+            group,
+            close,
+            arg,
+            corridor,
+        ] = MENU_PROPERTIES;
+        [
+            side,
+            align,
+            gap,
+            margin,
+            placement,
+            open,
+            default_open,
+            group,
+            close,
+            arg,
+            corridor,
+            PropSpec::new("placement-point", PropType::Value(ValueKind::Vec2)),
+        ]
+    },
     ..MENU
 };
 const COMPOSITE_TRIGGER: ControlSpec = ControlSpec {
@@ -299,6 +338,7 @@ const COMPOSITE_TRIGGER: ControlSpec = ControlSpec {
 };
 pub(crate) const MENU_BAR: ControlSpec = ControlSpec {
     tag: "menu_bar",
+    metadata: crate::spec::TagMetadata::EMPTY,
     kind: ControlKind::MenuBar,
     parts: &MENU_PARTS,
     schema_parts: &schema_parts(MENU_PARTS),
@@ -398,7 +438,10 @@ pub(crate) const RADIAL_MENU: ControlSpec = ControlSpec {
         value_props(RADIAL_VALUE)[0],
         value_props(RADIAL_VALUE)[1],
         PropSpec::new("cue-asset", PropType::Asset),
-        PropSpec::new("cue-haptic", PropType::Text),
+        PropSpec::new(
+            "cue-haptic",
+            PropType::Enum(fret_data::runtime::controller_keywords::CUE_HAPTIC),
+        ),
         PropSpec::new("deadzone", PropType::Scalar),
         PropSpec::new("stick-deadzone", PropType::Scalar),
         PropSpec::new("drag-through", PropType::Bool),
@@ -426,6 +469,7 @@ pub(crate) struct Menus {
     opening: Option<MenuOpening>,
     direction: fret_core::layout::LayoutDirection,
     close_on_select: Option<bool>,
+    anchor_props: AnchorProps,
     safe_corridor: Option<bool>,
     selected_close: Option<(EditKey, bool, MenuSelection)>,
     active_child: Option<ControlId>,
@@ -473,6 +517,7 @@ impl Menus {
             opening: None,
             direction: fret_core::layout::LayoutDirection::Inherit,
             close_on_select: None,
+            anchor_props: Default::default(),
             safe_corridor: None,
             selected_close: None,
             active_child: None,
@@ -512,6 +557,9 @@ impl Menus {
         }
         self.close_on_select = prop.opt_bool("close-on-select");
         self.safe_corridor = prop.opt_bool("safe-corridor");
+        if self.popup() {
+            self.anchor_props = AnchorProps::read(&prop);
+        }
         self.group = prop
             .smol_str(if self.popup() { "menu-group" } else { "group" })
             .unwrap_or_default();

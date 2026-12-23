@@ -1215,15 +1215,16 @@ impl Checker<'_> {
                     } else if properties.accepts(self.catalogs, &n) {
                         if let Some(native) = native.filter(|p| !matches!(p, NativeProperty::Style))
                         {
-                            self.expr(site, env, value, native.hint()).filter(|value| {
-                                self.validate_native_property(
-                                    site,
-                                    prop.syntax(),
-                                    &n,
-                                    native,
-                                    value,
-                                ) && self.public(site, prop.syntax(), value, &n, true)
-                            })
+                            self.native_expr(site, env, &n, native, value)
+                                .filter(|value| {
+                                    self.validate_native_property(
+                                        site,
+                                        prop.syntax(),
+                                        &n,
+                                        native,
+                                        value,
+                                    ) && self.public(site, prop.syntax(), value, &n, true)
+                                })
                         } else {
                             let expected = if matches!(n.as_str(), "cols" | "rows") {
                                 self.track_list_ty(site, prop.syntax())
@@ -1248,6 +1249,15 @@ impl Checker<'_> {
                         let canonical = properties
                             .catalog_property(self.catalogs, &n)
                             .map_or(n, |(_, property)| crate::catalog::source_key(&property.key));
+                        if matches!(
+                            native,
+                            Some(
+                                NativeProperty::ScalarOr(TY_LENGTH_ID)
+                                    | NativeProperty::Exact(TY_LENGTH_ID)
+                            )
+                        ) {
+                            self.emit_controller_scale(site, prop.syntax(), &value);
+                        }
                         self.emit_style_value(site, prop.syntax(), &canonical, value);
                     }
                 }

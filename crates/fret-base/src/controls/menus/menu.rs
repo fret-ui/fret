@@ -601,6 +601,9 @@ impl BaseRuntime {
                                     if menu.direction != direction {
                                         placement.side = side;
                                     }
+                                    placement = menu
+                                        .anchor_props
+                                        .resolve(placement, direction == LayoutDirection::Rtl);
                                     // Submenu triggers sit inside the parent panel's inset.
                                     let arrow_gap = if parent.is_some() { 12.0 } else { 8.0 };
                                     if arrow.is_some() && placement.gap == 0.0 {
